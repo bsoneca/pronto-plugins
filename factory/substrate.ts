@@ -10,13 +10,12 @@ import { StateClient } from "./state.ts";
 import type { MoveFields } from "./state.ts";
 import {
   buildBrief,
-  branchName,
   checkAdmission,
+  branchName,
   checkAttemptLimit,
   checkPublish,
   effectiveCap,
   gitleaksConfigWithFactoryRules,
-  hasReleaseHold,
   lastPushedHead,
   checkClaudeTokenExpiry,
   parseClaudeResult,
@@ -27,8 +26,15 @@ import {
 } from "./run.js";
 import {
   actorTemplateManifest,
-  actorTemplateDiff,
-  assertNoLiveActors,
+  actorTemplateName,
+  admitByCapacity,
+  actorPlacementProblem,
+  clusterConfigDrift,
+  resumeStep,
+  parseActorTemplateName,
+  staleRunTemplates,
+  templateDeleteSucceeded,
+  activeRunIdsOf,
   buildProntoWorkflowCommands,
   capTranscriptEntries,
   classifyHttpsResult,
@@ -80,7 +86,6 @@ const CACHE_ROOT = join(Deno.env.get("XDG_CACHE_HOME") ?? join(HOME, ".cache"), 
 const DEFAULT_DB = join(CACHE_ROOT, "ledger.sqlite");
 const DEFAULT_PROJECTS = join(HOME, ".claude", "projects");
 const USER_CONFIG_CUE = Deno.env.get("PRONTO_FACTORY_CONFIG") ?? join(HOME, ".config", "pronto", "factory.cue");
-const CUE_MEM_FILE = join(HOME, ".config", "pronto", "cue-mem-gb");
 const COLIMA_HOME = Deno.env.get("COLIMA_HOME") ?? join(HOME, ".colima");
 const REPO_ROOT = decodeURIComponent(new URL("../", import.meta.url).pathname).replace(/\/+$/, "");
 
@@ -183,57 +188,6 @@ export async function loadUnifiedConfig() {
     throw new Error(`failed to unify ${publicCue} with ${USER_CONFIG_CUE}: ${r.stderr.trim()}`);
   }
   return { exists: true as const, config: JSON.parse(r.stdout) };
-}
-
-/** Reads effective `CUE_MEM_GB` from env or `~/.config/pronto/cue-mem-gb`. */
-function readCueMemGB(): number | null {
-  const fromEnv = Deno.env.get("CUE_MEM_GB");
-  if (fromEnv && fromEnv.trim()) {
-    const n = Number(fromEnv.trim());
-    return Number.isFinite(n) ? n : null;
-  }
-  try {
-    const text = Deno.readTextFileSync(CUE_MEM_FILE).trim();
-    const n = Number(text);
-    return Number.isFinite(n) ? n : null;
-  } catch {
-    return null;
-  }
-}
-
-async function processAlive(pid: number): Promise<boolean> {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  const r = await runCmd("kill", ["-0", String(pid)], { env: { LC_ALL: "C" } });
-  return r.ok || /not permitted/i.test(r.stderr);
-}
-
-/** Checks whether a live release holds or waits in `machine/slot.ts` pool. */
-export async function isReleaseHeld(poolDir = Deno.env.get("STACK_POOL") ?? "/tmp/pronto-stacks"): Promise<boolean> {
-  const records: string[] = [];
-  for (const q of ["queue", "cue-queue"]) {
-    const qDir = join(poolDir, q);
-    try {
-      for (const e of Deno.readDirSync(qDir)) {
-        if (!e.isFile) continue;
-        const m = /^([0-9]+)-([0-9]+)(?:-w)?$/.exec(e.name);
-        if (!m) continue;
-        const pid = Number(m[2]);
-        if (!(await processAlive(pid))) continue;
-        try { records.push(Deno.readTextFileSync(join(qDir, e.name))); } catch { /* raced away */ }
-      }
-    } catch { /* absent */ }
-  }
-  try {
-    for (const e of Deno.readDirSync(poolDir)) {
-      if (!e.isDirectory || !/^(slot|job)-[0-9]+$/.test(e.name)) continue;
-      let text = "";
-      try { text = Deno.readTextFileSync(join(poolDir, e.name, "weight")); } catch { continue; }
-      const pid = Number(text.trim().split(/\s+/)[0]);
-      if (!(await processAlive(pid))) continue;
-      records.push(text);
-    }
-  } catch { /* absent */ }
-  return hasReleaseHold(records);
 }
 
 /** Reads a secret from macOS Keychain via `security find-generic-password -w` into memory. */
@@ -829,27 +783,37 @@ async function deleteRunKeySecret(transport: "host" | "colima", profile: string,
   throw new Error(`run key Secret for ${mr.runId} not confirmed gone: ${last}`);
 }
 
-/** Deletes run-key Secrets that no live actor belongs to (a run whose controller died before its teardown) and revokes their registrations at the meter.
- * A Secret younger than `controller.sweepGraceMs` is left (its run may be about to create its actor). Anything not readable is left alone. Returns the run ids swept. */
-async function sweepRunKeys(transport: "host" | "colima", profile: string): Promise<string[]> {
+/** The runs the meter holds an active attempt for (live whatever their actors do at the moment), or null when it cannot be asked: then nothing is swept. */
+async function liveRunIds(transport: "host" | "colima", profile: string): Promise<string[] | null> {
+  if ((await meterReady(transport, profile)) !== null) return null;
+  const tunnels = new Set<ProxyHandle>();
+  const mr: MeterRun = { runId: "sweep", runKey: "", secretCreated: false, registered: false, tunnel: null, tunnels, reopens: 0, token: null };
+  try {
+    const res = await meterCall(transport, profile, mr, "GET", "/v1/attempts");
+    return res.status === 200 ? activeRunIdsOf(res.json) : null;
+  } catch {
+    return null;
+  } finally {
+    for (const t of [...tunnels]) await t.close().catch(() => {});
+  }
+}
+
+/** Deletes run-key Secrets of runs with no active attempt (a controller that died before its teardown) and revokes their registrations at the meter.
+ * A Secret younger than `controller.sweepGraceMs` is left. Anything not readable is left alone. Returns the run ids swept. */
+async function sweepRunKeys(transport: "host" | "colima", profile: string, live: string[]): Promise<string[]> {
   const secs = await runKubectl(transport, profile, ["get", "secrets", "-n", substrateCfg.runKeys.namespace, "-o", "json"], { timeoutMs: 20_000 }).catch(() => null);
-  const acts = await runKubectl(transport, profile, ["ate", "get", "actors", "-a", substrateCfg.atespace, "-o", "json"], { timeoutMs: 20_000 }).catch(() => null);
-  if (!secs?.ok || !acts?.ok) return [];
+  if (!secs?.ok) return [];
   let secrets: { name: string; createdAt: string }[];
-  let actorNames: string[];
   try {
     secrets = (JSON.parse(secs.stdout).items ?? []).map((i: { metadata: { name: string; creationTimestamp: string } }) => ({ name: i.metadata.name, createdAt: i.metadata.creationTimestamp }));
-    const parsed = JSON.parse(acts.stdout);
-    const list = Array.isArray(parsed) ? parsed : (parsed.items ?? parsed.actors ?? []);
-    actorNames = list.map((a: { metadata?: { name?: string }; name?: string }) => a.metadata?.name ?? a.name ?? "");
   } catch {
     return [];
   }
-  const stale = staleRunKeys(secrets, actorNames, Date.now());
+  const stale = staleRunKeys(secrets, live, Date.now());
   if (stale.length === 0) return [];
   const tunnels = new Set<ProxyHandle>();
   const swept: string[] = [];
-  const meterUp = (await meterReady(transport, profile)) === null;
+  const meterUp = true;
   for (const runId of stale) {
     const mr: MeterRun = { runId, runKey: "", secretCreated: true, registered: meterUp, tunnel: null, tunnels, reopens: 0, token: null };
     try {
@@ -878,45 +842,63 @@ async function meterReady(transport: "host" | "colima", profile: string): Promis
   return null;
 }
 
-async function ensureActorTemplates(transport: "host" | "colima", profile: string) {
-  const specs = [
-    { cfg: substrateCfg.actors.implement, pool: substrateCfg.workerPools.a },
-    { cfg: substrateCfg.actors.verify, pool: substrateCfg.workerPools.b },
-  ];
-  for (const { cfg, pool } of specs) {
-    const manifest = actorTemplateManifest(cfg, substrateCfg, null, pool);
-    const getRes = await runKubectl(transport, profile, [
-      "ate", "get", "actor-template", cfg.templateName, "-a", substrateCfg.atespace, "-o", "json",
-    ]);
-    if (getRes.ok) {
-      let diffPath: string | null = "";
-      try {
-        const existing = JSON.parse(getRes.stdout);
-        diffPath = actorTemplateDiff(manifest, existing);
-        if (diffPath === null) continue;
-      } catch { diffPath = "(unreadable existing template)"; }
-      const actorsRes = await runKubectl(transport, profile, [
-        "ate", "get", "actors", "-a", substrateCfg.atespace, "-o", "json",
-      ]);
-      if (!actorsRes.ok) {
-        throw new Error(`cannot list actors before recreating actor-template ${cfg.templateName}: ${actorsRes.stderr.trim()}`);
-      }
-      assertNoLiveActors(cfg.templateName, diffPath, JSON.parse(actorsRes.stdout || "[]"));
-      console.error(`actor-template ${cfg.templateName}: differs at ${diffPath}; recreating`);
-      const delRes = await runKubectl(transport, profile, [
-        "ate", "delete", "actor-template", cfg.templateName, "-a", substrateCfg.atespace,
-      ]);
-      if (!delRes.ok) {
-        throw new Error(`failed to delete actor-template ${cfg.templateName}: ${delRes.stderr.trim()}`);
-      }
-    }
-    const createRes = await runKubectl(transport, profile, [
-      "ate", "create", "actor-template", "-f", "-",
-    ], { stdinText: JSON.stringify(manifest) });
-    if (!createRes.ok) {
-      throw new Error(`failed to create actor-template ${cfg.templateName}: ${createRes.stderr.trim()}`);
-    }
+/** Creates a run's ActorTemplates, one per role (`fa-<runId>-implement`, `fa-<runId>-verify`). Each name is added to `created` before its create, so a create that
+ * landed but reported an error is still deleted at teardown. A name is never reused (run ids are UUIDs): nothing is recreated, nothing is left for a live actor to block. */
+async function createRunTemplates(transport: "host" | "colima", profile: string, runId: string, created: Set<string>) {
+  for (const role of ["implement", "verify"] as const) {
+    const manifest = actorTemplateManifest(runId, role, substrateCfg);
+    created.add(manifest.metadata.name);
+    const res = await runKubectl(transport, profile, ["ate", "create", "actor-template", "-f", "-"], { stdinText: JSON.stringify(manifest) });
+    if (!res.ok) throw new Error(`failed to create actor-template ${manifest.metadata.name}: ${res.stderr.trim()}`);
   }
+}
+
+/** Deletes a run's ActorTemplates (after its actors are gone); the names it could not confirm gone are returned as leaks. */
+async function deleteRunTemplates(transport: "host" | "colima", profile: string, created: Set<string>): Promise<string[]> {
+  const leaks: string[] = [];
+  for (const name of [...created]) {
+    const res = await runKubectl(transport, profile, ["ate", "delete", "actor-template", name, "-a", substrateCfg.atespace], { timeoutMs: 20_000 })
+      .catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
+    if (templateDeleteSucceeded(res, name)) created.delete(name);
+    else leaks.push(`actor-template/${name}: ${String(res.stderr ?? "").trim()}`);
+  }
+  return leaks;
+}
+
+/** Deletes the per-run ActorTemplates a dead controller left (older than the sweep's grace, no active attempt of the run at the meter), at `substrate up` and at each run's start.
+ * Returns the run ids it cleaned. */
+async function sweepRunTemplates(transport: "host" | "colima", profile: string, live: string[]): Promise<string[]> {
+  const tpls = await runKubectl(transport, profile, ["ate", "get", "actor-templates", "-a", substrateCfg.atespace, "-o", "json"], { timeoutMs: 20_000 }).catch(() => null);
+  if (!tpls?.ok) return [];
+  let templates: { name: string; createdAt: string }[];
+  try {
+    const parsed = JSON.parse(tpls.stdout || "{}");
+    const list: { metadata?: { name?: string; createTime?: string } }[] = parsed.actorTemplates ?? parsed.items ?? [];
+    templates = list.map((t) => ({ name: t.metadata?.name ?? "", createdAt: t.metadata?.createTime ?? "" }));
+  } catch {
+    return [];
+  }
+  const swept: string[] = [];
+  for (const runId of staleRunTemplates(templates, live, Date.now())) {
+    const names = new Set(templates.filter((t) => parseActorTemplateName(t.name)?.runId === runId).map((t) => t.name));
+    const leaks = await deleteRunTemplates(transport, profile, names);
+    if (leaks.length === 0) swept.push(runId);
+    else for (const l of leaks) console.error(`sweep: ${l}`);
+  }
+  return swept;
+}
+
+/** Both sweeps, when the meter says which runs are live; with no answer from it nothing is swept (a live run's templates must never go). Returns what it swept. */
+async function sweepLeftovers(transport: "host" | "colima", profile: string, say: (line: string) => void) {
+  const live = await liveRunIds(transport, profile);
+  if (live === null) {
+    say("sweep skipped: the meter cannot say which runs are live");
+    return;
+  }
+  const keys = await sweepRunKeys(transport, profile, live);
+  if (keys.length > 0) say(`swept ${keys.length} stale run key(s)`);
+  const templates = await sweepRunTemplates(transport, profile, live);
+  if (templates.length > 0) say(`swept the actor templates of ${templates.length} dead run(s)`);
 }
 
 async function checkWorkerPoolsReady(transport: "host" | "colima", profile: string) {
@@ -929,9 +911,9 @@ async function checkWorkerPoolsReady(transport: "host" | "colima", profile: stri
   for (const item of data.items ?? []) {
     if (item.metadata?.name) byName.set(item.metadata.name, Number(item.status?.readyReplicas ?? 0));
   }
-  const aReady = (byName.get(substrateCfg.workerPools.a.name) ?? 0) >= 1;
-  const bReady = (byName.get(substrateCfg.workerPools.b.name) ?? 0) >= 1;
-  return { aReady, bReady, ready: aReady && bReady, byName: Object.fromEntries(byName) };
+  const implementReady = (byName.get(substrateCfg.workerPools.implement.name) ?? 0) >= 1;
+  const verifyReady = (byName.get(substrateCfg.workerPools.verify.name) ?? 0) >= 1;
+  return { implementReady, verifyReady, ready: implementReady && verifyReady, byName: Object.fromEntries(byName) };
 }
 
 async function createAndResumeActor(opts: {
@@ -942,6 +924,10 @@ async function createAndResumeActor(opts: {
   injectCredential: boolean;
   /** The run whose key the actor's route to the meter carries (required with injectCredential). */
   runId?: string;
+  /** The role it plays: after the resume the actor must be on its role's pool and node (fail closed). */
+  role: "implement" | "verify";
+  /** Aborts the wait for a worker (the phase's own). */
+  signal?: AbortSignal;
   createdActors: Set<string>;
 }) {
   // Registered before the create: an apply that landed on the server but reported an error here is still torn down.
@@ -973,13 +959,76 @@ async function createAndResumeActor(opts: {
     throw new Error(`create egress-policy for ${opts.actorName} failed: ${polRes.stderr.trim()}`);
   }
 
-  const resRes = await runKubectl(opts.transport, opts.profile, [
-    "ate", "resume", "actor", opts.actorName, "-a", substrateCfg.atespace,
-  ]);
-  if (!resRes.ok) {
-    throw new Error(`resume actor ${opts.actorName} failed: ${resRes.stderr.trim()}`);
+  // The reservation of a worker is this resume: ate gives a worker with room to one resume at a time, or answers ResourceExhausted. The count at admission
+  // is only a look, so a run that lost the race for the last worker waits here (bounded) and tries again.
+  const resumeStart = Date.now();
+  for (;;) {
+    const resRes = await runKubectl(opts.transport, opts.profile, [
+      "ate", "resume", "actor", opts.actorName, "-a", substrateCfg.atespace,
+    ]);
+    if (resRes.ok) break;
+    const step = resumeStep(resRes.stderr, Date.now() - resumeStart);
+    if (step.action === "fail") throw new Error(`resume actor ${opts.actorName} failed: ${resRes.stderr.trim()} (${step.why})`);
+    console.error(`[actor ${opts.actorName}] ${step.why}; waiting for a worker`);
+    await sleepAbortable(substrateCfg.admission.resumePollMs, opts.signal);
   }
+  const problem = actorPlacementProblem(await listActors(opts.transport, opts.profile), opts.actorName, opts.role);
+  if (problem !== null) throw new Error(`actor ${opts.actorName} refused: ${problem}`);
 }
+
+async function sleepAbortable(ms: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  await new Promise((r) => setTimeout(r, ms));
+  signal?.throwIfAborted();
+}
+
+/** `kubectl ate get actors -o json`, parsed; a failed list is tried again (`admission.listRetries`), so one hiccup is not a refusal. */
+async function listActors(transport: "host" | "colima", profile: string): Promise<unknown> {
+  const adm = substrateCfg.admission;
+  let last = "";
+  for (let i = 0; i < adm.listRetries; i++) {
+    const res = await runKubectl(transport, profile, ["ate", "get", "actors", "-a", substrateCfg.atespace, "-o", "json"], { timeoutMs: 30_000 })
+      .catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
+    if (res.ok) {
+      try {
+        return JSON.parse(res.stdout || "{}");
+      } catch (e) {
+        last = `unreadable answer: ${(e as Error).message}`;
+      }
+    } else last = res.stderr.trim();
+    if (i < adm.listRetries - 1) await new Promise((r) => setTimeout(r, adm.listRetryMs * (i + 1)));
+  }
+  throw new Error(`could not list actors: ${last}`);
+}
+
+/** Admission by capacity for `roles`: waits (looking every `admission.pollMs`, `say` each time) while a role has no free worker, up to `maxWaitMin`. */
+async function waitForCapacity(transport: "host" | "colima", profile: string, roles: string[], maxWaitMin: number, say: (l: string) => void) {
+  let d = admitByCapacity(substrateCfg.workerPools, await listActors(transport, profile), { maxWaitMin, roles });
+  const start = Date.now();
+  while (d.action === "wait") {
+    say(`waiting for a worker: ${d.reasons.join("; ")}`);
+    await new Promise((r) => setTimeout(r, substrateCfg.admission.pollMs));
+    d = admitByCapacity(substrateCfg.workerPools, await listActors(transport, profile), { waitedMs: Date.now() - start, maxWaitMin, roles });
+  }
+  return d;
+}
+
+/** Refuses a cluster that this version did not configure: a WorkerPool whose labels, node or replicas differ from the config, or a global template an earlier
+ * version left. Returns the refusal text, or null. */
+async function checkClusterConfig(transport: "host" | "colima", profile: string): Promise<string | null> {
+  const pools = await runKubectl(transport, profile, ["-n", substrateCfg.namespace, "get", "workerpools", "-o", "json"], { timeoutMs: 30_000 }).catch(() => null);
+  const tpls = await runKubectl(transport, profile, ["ate", "get", "actor-templates", "-a", substrateCfg.atespace, "-o", "json"], { timeoutMs: 30_000 }).catch(() => null);
+  if (!pools?.ok || !tpls?.ok) return `cluster configuration cannot be read: ${(pools?.ok ? tpls?.stderr : pools?.stderr)?.trim() ?? "no answer"}`;
+  let drift: string[];
+  try {
+    const names = (JSON.parse(tpls.stdout || "{}").actorTemplates ?? []).map((t: { metadata?: { name?: string } }) => t.metadata?.name ?? "");
+    drift = clusterConfigDrift(JSON.parse(pools.stdout), names);
+  } catch (e) {
+    return `cluster configuration cannot be read: ${(e as Error).message}`;
+  }
+  return drift.length === 0 ? null : `cluster configured by another version: run substrate up (${drift.join("; ")})`;
+}
+
 
 /** Resources the teardown could not confirm gone, across this process; any makes the command exit non-zero. */
 let leakedCount = 0;
@@ -1223,15 +1272,14 @@ console.log(JSON.stringify(out));`,
 /** Command: `status` */
 async function cmdStatus(): Promise<number> {
   const profile = substrateCfg.vm.profile;
-  const [mem, cueMemGB, releaseHeld, vms] = await Promise.all([
+  const [mem, vms] = await Promise.all([
     readMacMemory(),
-    Promise.resolve(readCueMemGB()),
-    isReleaseHeld(),
     listColimaVms(["factory", profile]),
   ]);
   let nodes = null;
   let pools = null;
   let actors = null;
+  let capacity = null;
   let transport: "host" | "colima" | null = null;
   try {
     transport = await resolveKubeTransport(profile);
@@ -1239,18 +1287,20 @@ async function cmdStatus(): Promise<number> {
     if (nodesRes.ok) nodes = parseNodeStatuses(nodesRes.stdout);
     pools = await checkWorkerPoolsReady(transport, profile).catch(() => null);
     const actorsRes = await runKubectl(transport, profile, ["ate", "get", "actors", "-a", substrateCfg.atespace, "-o", "json"]);
-    if (actorsRes.ok) actors = JSON.parse(actorsRes.stdout);
+    if (actorsRes.ok) {
+      actors = JSON.parse(actorsRes.stdout);
+      capacity = admitByCapacity(substrateCfg.workerPools, actors).roles;
+    }
   } catch { /* cluster down */ }
 
   console.log(JSON.stringify({
     profile,
     transport,
-    cueMemGB,
-    releaseHeld,
     memory: mem,
     colima: vms,
     nodes,
     workerPools: pools,
+    capacity,
     actors,
   }, null, 2));
   return 0;
@@ -1342,7 +1392,7 @@ async function cmdUp(): Promise<number> {
     "registry": () => applyRegistry(transport, profile),
     "atelet-registry": () => applyAteletRegistry(transport, profile),
     "worker-pools": async () => {
-      for (const pool of [substrateCfg.workerPools.a, substrateCfg.workerPools.b]) {
+      for (const pool of Object.values(substrateCfg.workerPools)) {
         const wp = workerPoolManifest(pool, substrateCfg.workerImage);
         const appRes = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify(wp) });
         if (!appRes.ok) throw new Error(`failed to apply WorkerPool ${pool.name}: ${appRes.stderr.trim()}`);
@@ -1357,12 +1407,10 @@ async function cmdUp(): Promise<number> {
         throw new Error(`WorkerPools did not become Ready: ${JSON.stringify(poolStatus.byName)}`);
       }
     },
-    "actor-templates": () => ensureActorTemplates(transport, profile),
     "meter": async () => { meterApplied = await applyMeter(transport, profile); },
   };
   for (const step of upOrder(substrateCfg)) await steps[step]();
-  const swept = await sweepRunKeys(transport, profile);
-  if (swept.length > 0) console.error(`swept ${swept.length} stale run key(s)`);
+  await sweepLeftovers(transport, profile, (l) => console.error(l));
   console.log(JSON.stringify({ ok: true, nodes, workerPools: poolStatus, meter: meterApplied }, null, 2));
   return 0;
 }
@@ -1376,7 +1424,7 @@ async function cmdCheckToken(args: string[]): Promise<number> {
     return 2;
   }
   const waitStr = flag(args, "--max-wait-min");
-  const maxWaitMin = waitStr !== null ? Number(waitStr) : 180;
+  const maxWaitMin = waitStr !== null ? Number(waitStr) : substrateCfg.admission.maxWaitMin;
   if (!Number.isFinite(maxWaitMin) || maxWaitMin < 0) {
     console.error(`invalid --max-wait-min value: ${waitStr}`);
     return 2;
@@ -1456,10 +1504,21 @@ async function cmdVerifyIsolation(): Promise<number> {
     console.error(`verify-isolation refused: ${notReady}`);
     return 3;
   }
+  const drifted = await checkClusterConfig(transport, profile);
+  if (drifted !== null) {
+    console.error(`verify-isolation refused: ${drifted}`);
+    return 3;
+  }
+  // The probe is admitted like a run: a free worker in each role's pool, or it waits.
+  const probeAdmit = await waitForCapacity(transport, profile, ["implement", "verify"], substrateCfg.admission.maxWaitMin, (l) => console.error(`[verify-isolation] ${l}`));
+  if (!probeAdmit.admitted) {
+    console.error(`verify-isolation refused: ${probeAdmit.reasons.join("; ")}`);
+    return 3;
+  }
   await ensureNamespaceAndAtespace(transport, profile);
-  await ensureActorTemplates(transport, profile);
 
   const createdActors = new Set<string>();
+  const createdTemplates = new Set<string>();
   const activeProxies = new Set<ProxyHandle>();
   const tunnels = new Set<ProxyHandle>();
   // The implement probe's run: a key at the meter for one actor, deleted with it.
@@ -1491,6 +1550,7 @@ async function cmdVerifyIsolation(): Promise<number> {
       if (leaks.length === 0) createdActors.delete(a);
       else for (const l of leaks) { console.error(`LEAK: ${l}`); remaining.push(l); }
     }
+    for (const l of await deleteRunTemplates(transport, profile, createdTemplates)) { console.error(`LEAK: ${l}`); remaining.push(l); }
     await endMeterRun(transport, profile, mr);
     for (const t of [...tunnels]) await t.close().catch(() => {});
     if (mr.secretCreated) {
@@ -1516,6 +1576,9 @@ async function cmdVerifyIsolation(): Promise<number> {
   try {
     const probe = substrateCfg.isolation.probeRun;
     await track(() => startMeterRun(transport, profile, mr, { issue: probe.issue, caps: { attempt: probe.capUsd, issue: probe.capUsd, week: probe.capUsd } }, tunnels));
+    // This probe's own templates, made like a run's and deleted with it.
+    await track(() => createRunTemplates(transport, profile, mr.runId, createdTemplates));
+    const templates = [...createdTemplates];
     const results: Record<string, unknown> = {};
     let passed = true;
     // Each role in its own actor, one after the other: the implement actor with its route to the meter, the verify actor with none.
@@ -1525,9 +1588,10 @@ async function cmdVerifyIsolation(): Promise<number> {
         transport,
         profile,
         actorName,
-        templateName: substrateCfg.actors[role].templateName,
+        templateName: actorTemplateName(mr.runId, role),
         injectCredential: substrateCfg.actors[role].injectCredential,
         runId: mr.runId,
+        role,
         createdActors,
       }));
       const proxy = await track(() => startActorProxy(transport, profile, substrateCfg.atespace, actorName, activeProxies));
@@ -1538,7 +1602,7 @@ async function cmdVerifyIsolation(): Promise<number> {
       const leaks = await teardownActor(transport, profile, actorName);
       if (leaks.length === 0) createdActors.delete(actorName);
     }
-    console.log(JSON.stringify({ passed, roles: results }, null, 2));
+    console.log(JSON.stringify({ passed, templates, roles: results }, null, 2));
     return passed ? 0 : 1;
   } finally {
     finalizing = true;
@@ -1627,12 +1691,6 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   }
   const cfg = loaded.config;
 
-  const cueMemGB = readCueMemGB();
-  if (cueMemGB === null || cueMemGB > substrateCfg.cueMemGB) {
-    console.error(`admit refused: CUE_MEM_GB must be <= ${substrateCfg.cueMemGB} (got ${cueMemGB})`);
-    return 3;
-  }
-
   await importAll(projectsDir, dbPath, null);
   const db = open(dbPath);
   const prior = attemptsForKey(db, key);
@@ -1649,16 +1707,17 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
   const capDecision = effectiveCap(cfg.caps, issueSpent, weekSpent, cliCap);
   const profile = substrateCfg.vm.profile;
-  const [mem, vms, releaseHeld] = await Promise.all([
+  // This controller runs on the Mac, so the Mac's free memory, swap and foreign Colima VMs still gate a run (the in-cluster controller of the design drops
+  // them). A release's hold (/tmp/pronto-stacks) is not read: slot.ts guards the release lane. The cluster's capacity is asked below.
+  const [mem, vms] = await Promise.all([
     readMacMemory(),
     listColimaVms([...Object.keys(cfg.vm), profile]),
-    isReleaseHeld(),
   ]);
   const admit = checkAdmission({
     configExists: true,
     freeMemFrac: mem.freeMemFrac,
     swapGB: mem.swapGB,
-    releaseHeld,
+    releaseHeld: false,
     foreignVms: vms.foreignRunning,
     cap: capDecision.cap,
     capReason: capDecision.reason,
@@ -1697,9 +1756,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     return 3;
   }
   const nodesStatus = parseNodeStatuses(nodesRes.stdout);
-  const placement = planMultiNodeActors(nodesStatus, substrateCfg.workerPools, substrateCfg.actors);
+  const placement = planMultiNodeActors(nodesStatus, substrateCfg.workerPools);
   if (!placement.valid || !placement.implement || !placement.verify) {
     console.error(`admit refused: ${placement.reason ?? "invalid multi-node placement"}`);
+    return 3;
+  }
+  const drifted = await checkClusterConfig(transport, profile);
+  if (drifted !== null) {
+    console.error(`admit refused: ${drifted}`);
     return 3;
   }
   const poolReady = await checkWorkerPoolsReady(transport, profile);
@@ -1715,15 +1779,35 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     return 3;
   }
 
+  // Admission by the cluster's capacity: a free worker in each role's pool, counted from the live actors. With none free the run waits (the slot-wait
+  // budget, --max-wait-min) and then is refused; --dry-admit looks once and says what it found.
+  const maxWaitStr = flag(args, "--max-wait-min");
+  const maxWaitMin = maxWaitStr !== null ? Number(maxWaitStr) : substrateCfg.admission.maxWaitMin;
+  if (!Number.isFinite(maxWaitMin) || maxWaitMin < 0) {
+    console.error(`invalid --max-wait-min value: ${maxWaitStr}`);
+    return 2;
+  }
+  let capacity;
+  try {
+    capacity = await waitForCapacity(transport, profile, ["implement", "verify"], dryAdmit ? 0 : maxWaitMin, (l) => console.error(`[run ${key}] ${l}`));
+  } catch (err) {
+    console.error(`admit refused: ${(err as Error).message}`);
+    return 3;
+  }
+  if (!capacity.admitted) {
+    console.error(`admit refused: ${capacity.reasons.join("; ")}`);
+    return 3;
+  }
+
   if (dryAdmit) {
     console.log(JSON.stringify({
       key,
       repoKind,
       attempt: limitCheck.nextN,
       capUsd: capDecision.cap,
-      cueMemGB,
       nodes: nodesStatus,
       placement,
+      capacity: capacity.roles,
       workerPools: poolReady,
       workflowCommands: wf.commands.length,
       meter: { ready: true, caps: meterCaps(capDecision.cap, cfg.caps) },
@@ -1821,6 +1905,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   const actorA = `fa-${key.toLowerCase()}-${shortId}`;
   const actorB = `fb-${key.toLowerCase()}-${shortId}`;
   const createdActors = new Set<string>();
+  const createdTemplates = new Set<string>();
   const activeProxies = new Set<ProxyHandle>();
   const tmpDir = Deno.makeTempDirSync({ prefix: "factory-sub-" });
 
@@ -1906,6 +1991,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       if (leaks.length === 0) createdActors.delete(a);
       else for (const l of leaks) { console.error(`LEAK: ${l}`); remaining.push(l); }
     }
+    // After the actors: a template with a live actor cannot be deleted. Every exit path (finally or signal) comes through here.
+    for (const l of await deleteRunTemplates(transport, profile, createdTemplates)) { console.error(`LEAK: ${l}`); remaining.push(l); }
     if (meterWatch !== null) clearInterval(meterWatch);
     meterWatch = null;
     await endMeterRun(transport, profile, mr);
@@ -1970,11 +2057,11 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   };
 
   try {
-    progress("admitted; preparing the namespace, atespace and actor templates");
+    progress("admitted; preparing the namespace and atespace");
     await ensureNamespaceAndAtespace(transport, profile);
-    await ensureActorTemplates(transport, profile);
-    const swept = await sweepRunKeys(transport, profile);
-    if (swept.length > 0) progress(`swept ${swept.length} stale run key(s)`);
+    await sweepLeftovers(transport, profile, progress);
+    // This run's own ActorTemplates, named by its run id: created here, deleted in the teardown, never recreated or shared.
+    await track(() => createRunTemplates(transport, profile, mr.runId, createdTemplates));
     progress("actor templates ready; creating Actor 1");
     // The run key's Secret and the registration come first: the actor's route reads the key from the Secret. (Marked before the create
     // inside, so a half-applied create is still deleted at teardown.)
@@ -1998,14 +2085,16 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       }
     }, substrateCfg.controller.pollMs);
 
-    // Actor 1: implement on worker-a (kind-worker); its one route is the meter's, with this run's key injected
+    // Actor 1: implement, on the implement pool; its one route is the meter's, with this run's key injected
     await track(() => createAndResumeActor({
       transport,
       profile,
       actorName: actorA,
-      templateName: placement.implement.templateName,
+      templateName: actorTemplateName(mr.runId, "implement"),
       injectCredential: true,
       runId: mr.runId,
+      role: "implement",
+      signal: phase.signal,
       createdActors,
     }));
     progress(`Actor 1 ${actorA} resumed; starting its proxy`);
@@ -2248,22 +2337,29 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     await endMeterRun(transport, profile, mr);
     await deleteRunKeySecret(transport, profile, mr);
 
-    // Actor 2: verify on worker-b (kind-worker2): no route at all, no Claude credential
+    // Actor 2: verify, on the verify pool: no route at all, no Claude credential
     const verifyTimeoutMin = verifyDeadlineMin(wf.steps, verifyTimeoutFlagMin);
     phase.signal.throwIfAborted();
     newPhase();
     phase.signal.throwIfAborted();
-    deadlineMs = Date.now() + verifyTimeoutMin * 60_000;
+    // The wait for a verify worker is bounded on its own (`admission.resumeWaitMin`); the verify deadline starts when the actor is up, so a wait never eats it.
+    deadlineMs = Number.MAX_SAFE_INTEGER;
     deadlineMin = verifyTimeoutMin;
     progress("Actor 2 creating");
+    // Before the actor is made (and after Claude's paid work): a free verify worker, waited for, never a failure found at the resume.
+    const verifyRoom = await track(() => waitForCapacity(transport, profile, ["verify"], substrateCfg.admission.resumeWaitMin, progress));
+    if (!verifyRoom.admitted) throw new Error(`no verify worker: ${verifyRoom.reasons.join("; ")}`);
     await track(() => createAndResumeActor({
       transport,
       profile,
       actorName: actorB,
-      templateName: placement.verify.templateName,
+      templateName: actorTemplateName(mr.runId, "verify"),
       injectCredential: false,
+      role: "verify",
+      signal: phase.signal,
       createdActors,
     }));
+    deadlineMs = Date.now() + verifyTimeoutMin * 60_000;
     proxyB = await track(() => startActorProxy(transport, profile, substrateCfg.atespace, actorB, activeProxies));
 
     // Isolation is proven on the fresh Actor 2, before any bundle byte reaches it: code from Actor 1's bundle could otherwise

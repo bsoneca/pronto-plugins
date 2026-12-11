@@ -7,6 +7,9 @@ import { meter as meterRules, validateRegistration } from "./meter.js";
 export const config = configJson;
 export const substrate = substrateJson;
 
+/** The label that names a worker's role: a WorkerPool carries it and its roles' ActorTemplates select on it (never a node name). */
+export const ROLE_LABEL = "pronto.dev/factory-role";
+
 const DIGEST_RE = /^([a-z0-9.-]+(:[0-9]+)?\/)?[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/;
 const TOKEN_RE = /sk-ant-(?:oat|api)\d*-[A-Za-z0-9_-]{8,}/;
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
@@ -68,6 +71,9 @@ export function workerPoolManifest(poolCfg, workerImageOverride = null) {
   assertRegistryRef(workerImage, substrate.registry, `workerPool ${poolCfg.name}`);
   const labels = { ...(poolCfg.labels ?? {}) };
   assertNoReservedAteLabels(labels, `workerPool ${poolCfg.name}`);
+  if (labels[ROLE_LABEL] !== poolCfg.role) {
+    throw new Error(`workerPool ${poolCfg.name}: label ${ROLE_LABEL} must be the pool's role ${String(poolCfg.role)}`);
+  }
   return {
     apiVersion: "ate.dev/v1",
     kind: "WorkerPool",
@@ -100,61 +106,90 @@ export function workerPoolManifest(poolCfg, workerImageOverride = null) {
   };
 }
 
-/** Generates a protojson-compliant ActorTemplate manifest with headroom, trustBundle, and golden snapshot checks.
- * @param {any} actorCfg
+/** The worker pool of a role (the one whose role is it), or null.
+ * @param {string} role @param {any} [substrateCfg] */
+export function poolOfRole(role, substrateCfg = substrate) {
+  return Object.values(substrateCfg.workerPools ?? {}).find((p) => /** @type {any} */ (p).role === role) ?? null;
+}
+
+/** A run's ActorTemplate name for a role: `<prefix>-<runId>-<role>`. Run ids are UUIDs and never reused, so a name never is (atenet caches policies for 10 s).
+ * @param {string} runId @param {string} role @param {any} [substrateCfg] */
+export function actorTemplateName(runId, role, substrateCfg = substrate) {
+  assertRunId(runId);
+  if (!substrateCfg.actors?.[role]) throw new Error(`actor template: unknown role ${String(role)}`);
+  return `${substrateCfg.actorTemplates.prefix}-${runId}-${role}`;
+}
+
+/** The run id and role a per-run template name carries, or null for any other name.
+ * @param {string} name @param {any} [substrateCfg] */
+export function parseActorTemplateName(name, substrateCfg = substrate) {
+  const lead = `${substrateCfg.actorTemplates.prefix}-`;
+  const text = String(name);
+  if (!text.startsWith(lead)) return null;
+  for (const role of Object.keys(substrateCfg.actors ?? {})) {
+    const tail = `-${role}`;
+    if (!text.endsWith(tail)) continue;
+    const runId = text.slice(lead.length, text.length - tail.length);
+    if (new RegExp(meterRules.state.registration.runId).test(runId)) return { runId, role };
+  }
+  return null;
+}
+
+/** Generates a run's protojson-compliant ActorTemplate for a role, with headroom, trustBundle, and golden snapshot checks. It selects the role's pool by
+ * that pool's labels (the role label), so it never names a node.
+ * @param {string} runId
+ * @param {string} role "implement" | "verify"
  * @param {any} [substrateCfg]
  * @param {string | null} [imageOverride]
- * @param {any} [poolCfg]
  */
-export function actorTemplateManifest(actorCfg, substrateCfg = substrate, imageOverride = null, poolCfg = null) {
-  if (!actorCfg || typeof actorCfg !== "object") {
-    throw new Error("actorCfg is required");
-  }
+export function actorTemplateManifest(runId, role, substrateCfg = substrate, imageOverride = null) {
+  const templateName = actorTemplateName(runId, role, substrateCfg);
+  const actorCfg = substrateCfg.actors[role];
   const image = String(imageOverride ?? substrateCfg.actorImage ?? "").trim();
   if (!DIGEST_RE.test(image)) {
-    throw new Error(`actorTemplate ${actorCfg.templateName}: container image must be pinned by @sha256 digest: ${image}`);
+    throw new Error(`actorTemplate ${templateName}: container image must be pinned by @sha256 digest: ${image}`);
   }
-  assertRegistryRef(image, substrateCfg.registry, `actorTemplate ${actorCfg.templateName}`);
+  assertRegistryRef(image, substrateCfg.registry, `actorTemplate ${templateName}`);
   const defaults = substrateCfg.actorDefaults;
   if (defaults.goldenSnapshotMode !== "GOLDEN_SNAPSHOT_MODE_DISABLED") {
-    throw new Error(`actorTemplate ${actorCfg.templateName}: goldenSnapshotConfig.mode must be GOLDEN_SNAPSHOT_MODE_DISABLED`);
+    throw new Error(`actorTemplate ${templateName}: goldenSnapshotConfig.mode must be GOLDEN_SNAPSHOT_MODE_DISABLED`);
   }
   const tb = substrateCfg.trustBundle;
   if (!tb || !Array.isArray(tb.names) || !tb.names.includes("egress-mitm.ate.dev")) {
-    throw new Error(`actorTemplate ${actorCfg.templateName}: trustBundle must include egress-mitm.ate.dev`);
+    throw new Error(`actorTemplate ${templateName}: trustBundle must include egress-mitm.ate.dev`);
   }
-  const resolvedPool = poolCfg ?? Object.values(substrateCfg.workerPools ?? {}).find((p) => p.slot === actorCfg.workerSlot);
+  const resolvedPool = poolOfRole(role, substrateCfg);
   if (!resolvedPool) {
-    throw new Error(`actorTemplate ${actorCfg.templateName}: no worker pool for slot ${actorCfg.workerSlot}`);
+    throw new Error(`actorTemplate ${templateName}: no worker pool for role ${role}`);
   }
   const poolLimitMiB = resolvedPool.poolMemoryLimitsMiB;
   const maxActorMemBytes = (poolLimitMiB - 64) * 1024 * 1024;
   if (defaults.actorMemoryBytes > maxActorMemBytes) {
     throw new Error(
-      `actorTemplate ${actorCfg.templateName}: memoryBytes ${defaults.actorMemoryBytes} exceeds headroom ceiling ${maxActorMemBytes}`,
+      `actorTemplate ${templateName}: memoryBytes ${defaults.actorMemoryBytes} exceeds headroom ceiling ${maxActorMemBytes}`,
     );
   }
   const direct = substrateCfg.isolation?.directHost;
   const env = [...(defaults.env ?? []), ...(actorCfg.env ?? [])].map((e) => {
     const val = String(e.value ?? "");
     if (direct && val.includes(direct)) {
-      throw new Error(`actorTemplate ${actorCfg.templateName}: env ${e.name} names the model API ${direct}: actors reach Claude only through the meter`);
+      throw new Error(`actorTemplate ${templateName}: env ${e.name} names the model API ${direct}: actors reach Claude only through the meter`);
     }
     if (TOKEN_RE.test(val)) {
-      throw new Error(`actorTemplate ${actorCfg.templateName}: refused real Anthropic token in env ${e.name}`);
+      throw new Error(`actorTemplate ${templateName}: refused real Anthropic token in env ${e.name}`);
     }
     if (e.name === "CLAUDE_CODE_OAUTH_TOKEN" && val !== defaults.placeholderToken) {
-      throw new Error(`actorTemplate ${actorCfg.templateName}: CLAUDE_CODE_OAUTH_TOKEN must be placeholder-do-not-use`);
+      throw new Error(`actorTemplate ${templateName}: CLAUDE_CODE_OAUTH_TOKEN must be placeholder-do-not-use`);
     }
     return { name: e.name, value: val };
   });
   return {
     metadata: {
       atespace: substrateCfg.atespace,
-      name: actorCfg.templateName,
+      name: templateName,
     },
     workerSelector: {
-      matchLabels: { ...(actorCfg.workerSelector ?? {}) },
+      matchLabels: { ...(resolvedPool.labels ?? {}) },
     },
     snapshotConfig: {
       preferredFidelity: defaults.preferredFidelity,
@@ -260,12 +295,20 @@ export function runShortId(runId) {
   return runId.slice(0, 8);
 }
 
-/** The run ids whose key Secret is stale: older than the sweep's grace, and no live actor carries the run's short id.
+/** The run ids of the active attempts (open, running or publishing) in the meter's `GET /v1/attempts` answer: the runs that are live, whatever their actors are
+ * doing at the moment (a run has none between its two actors). Anything it cannot read is an error, never "no runs live".
+ * @param {any} json */
+export function activeRunIdsOf(json) {
+  if (!json || !Array.isArray(json.attempts)) throw new Error("the meter's attempt list has an unknown shape");
+  return json.attempts.filter((a) => a?.active === true && typeof a.runId === "string").map((a) => a.runId);
+}
+
+/** The run ids whose key Secret is stale: older than the sweep's grace, and with no active attempt at the meter (`activeRunIds`, from `activeRunIdsOf`).
  * @param {{ name: string, createdAt: string }[]} secrets the run-key namespace's Secrets
- * @param {string[]} actorNames the atespace's live actors
+ * @param {string[]} activeRunIds the runs the meter holds an active attempt for
  * @param {number} nowMs
  * @param {any} [cfg] substrate (runKeys, controller) */
-export function staleRunKeys(secrets, actorNames, nowMs, cfg = substrate) {
+export function staleRunKeys(secrets, activeRunIds, nowMs, cfg = substrate) {
   const prefix = `${cfg.runKeys.secretPrefix}-`;
   const out = [];
   for (const sec of secrets ?? []) {
@@ -274,8 +317,7 @@ export function staleRunKeys(secrets, actorNames, nowMs, cfg = substrate) {
     if (!new RegExp(meterRules.state.registration.runId).test(runId)) continue;
     const created = Date.parse(sec.createdAt);
     if (!Number.isFinite(created) || nowMs - created < cfg.controller.sweepGraceMs) continue;
-    const short = runShortId(runId);
-    if ((actorNames ?? []).some((a) => String(a).endsWith(`-${short}`))) continue;
+    if ((activeRunIds ?? []).includes(runId)) continue;
     out.push(runId);
   }
   return out;
@@ -458,63 +500,23 @@ export function parseNodeStatuses(nodesInput) {
   };
 }
 
-/** Plans two-node placement assigning Actor 1 (implement) and Actor 2 (verify) to distinct Ready worker nodes. */
-export function planMultiNodeActors(nodesStatus, pools = substrate.workerPools, actors = substrate.actors) {
+/** Plans the placement of the two roles: each role's pool must sit on a Ready worker node, and the two on different nodes (the implement
+ * actor runs untrusted model output and the verify actor the gate, so they never share a kernel host).
+ * @param {any} nodesStatus `parseNodeStatuses` output
+ * @param {any} [pools] substrate.workerPools */
+export function planMultiNodeActors(nodesStatus, pools = substrate.workerPools) {
+  const fail = (reason) => ({ valid: false, reason, implement: null, verify: null });
   const readySet = new Set(nodesStatus?.readyWorkerNames ?? []);
-  if (readySet.size < 2) {
-    return {
-      valid: false,
-      reason: `need at least 2 Ready worker nodes, found ${readySet.size}`,
-      implement: null,
-      verify: null,
-    };
+  if (readySet.size < 2) return fail(`need at least 2 Ready worker nodes, found ${readySet.size}`);
+  const impl = poolOfRole("implement", { workerPools: pools });
+  const ver = poolOfRole("verify", { workerPools: pools });
+  if (!impl || !ver || impl === ver) return fail("workerPools need one pool for each of the roles implement and verify");
+  if (!readySet.has(impl.nodeName) || !readySet.has(ver.nodeName)) {
+    return fail(`configured workerPool nodes not Ready (${impl.nodeName}, ${ver.nodeName})`);
   }
-  const poolList = [pools.a, pools.b];
-  const readyPools = poolList.filter((p) => readySet.has(p.nodeName));
-  if (readyPools.length < 2) {
-    return {
-      valid: false,
-      reason: `configured workerPool nodes not Ready (${poolList.map((p) => p.nodeName).join(", ")})`,
-      implement: null,
-      verify: null,
-    };
-  }
-  if (pools.a.nodeName === pools.b.nodeName || pools.a.slot === pools.b.slot) {
-    return {
-      valid: false,
-      reason: "workerPools must target distinct nodes and slots",
-      implement: null,
-      verify: null,
-    };
-  }
-  const implPool = poolList.find((p) => p.slot === actors.implement.workerSlot);
-  const verPool = poolList.find((p) => p.slot === actors.verify.workerSlot);
-  if (!implPool || !verPool || implPool.nodeName === verPool.nodeName) {
-    return {
-      valid: false,
-      reason: "implement and verify actors must resolve to distinct worker pools/nodes",
-      implement: null,
-      verify: null,
-    };
-  }
-  return {
-    valid: true,
-    reason: null,
-    implement: {
-      templateName: actors.implement.templateName,
-      poolName: implPool.name,
-      nodeName: implPool.nodeName,
-      slot: implPool.slot,
-      injectCredential: true,
-    },
-    verify: {
-      templateName: actors.verify.templateName,
-      poolName: verPool.name,
-      nodeName: verPool.nodeName,
-      slot: verPool.slot,
-      injectCredential: false,
-    },
-  };
+  if (impl.nodeName === ver.nodeName || impl.name === ver.name) return fail("implement and verify actors must resolve to distinct worker pools/nodes");
+  const place = (pool, injectCredential) => ({ poolName: pool.name, nodeName: pool.nodeName, role: pool.role, replicas: pool.replicas, injectCredential });
+  return { valid: true, reason: null, implement: place(impl, true), verify: place(ver, false) };
 }
 
 /** Evaluates sandbox isolation & fail-closed egress probe results for an actor role ("verify" by default: no route to the meter, and no Claude credential). */
@@ -723,6 +725,21 @@ export function secretDeleteSucceeded(res, name = "") {
     new RegExp(`^Error: rpc error: code = NotFound desc = Actor [^\\s/]+/${q} not found$`, "m").test(err);
 }
 
+/** Whether a `kubectl ate delete actor-template` left the template gone: it succeeded, or it was already not there. Its own predicate (not `secretDeleteSucceeded`):
+ * the ate NotFound forms for a template (live, Colima factory-spike, 2026-12-10) are
+ *   delete: `Error: failed to delete actor template: rpc error: code = NotFound desc = ActorTemplate <atespace>/<name> not found`
+ *   get:    `Error: failed to get actor template "<name>": rpc error: code = NotFound desc = ActorTemplate <atespace>/<name> not found`
+ * and only for this exact name: another template's NotFound, or any other error, is a leak.
+ * @param {{ ok?: boolean, stderr?: string }} res
+ * @param {string} name */
+export function templateDeleteSucceeded(res, name) {
+  if (res?.ok === true) return true;
+  if (!name) return false;
+  const q = String(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const err = String(res?.stderr ?? "");
+  return new RegExp(`^Error: failed to (?:delete|get) actor template(?: "${q}")?: rpc error: code = NotFound desc = ActorTemplate [^\\s/]+/${q} not found$`, "m").test(err);
+}
+
 /** Environment names child processes may inherit: enough for git (ssh, proxies, CA bundle), gitleaks, kubectl and colima, never tokens. */
 export const CHILD_ENV_ALLOW = [
   "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM",
@@ -850,74 +867,143 @@ export function resolveImplementModel(cliModel, substrateCfg = substrate) {
   return cliModel;
 }
 
-/** Maps of an ActorTemplate the manifest owns whole: a key only the existing one holds there is a change. */
-const OWNED_MAPS = ["workerSelector.matchLabels"];
-
-/** The first path at which an existing ActorTemplate differs from the desired manifest, or null when it carries
- * everything the manifest sets. Fields only the server adds (status, uid, resourceVersion, defaults) are ignored,
- * except inside an owned map (workerSelector.matchLabels), where a non-empty extra key counts. A number and its
- * decimal string are equal (protojson prints int64 as a string), and an empty value the server leaves out equals
- * one the manifest holds. Arrays compare in order.
- * @param {any} desired
- * @param {any} existing
- * @returns {string | null}
- */
-export function actorTemplateDiff(desired, existing) {
-  const empty = (v) =>
-    v === undefined || v === null || v === "" ||
-    (Array.isArray(v) && v.length === 0) ||
-    (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0);
-  /** @returns {string | null} */
-  const walk = (d, e, path) => {
-    if (empty(d)) return empty(e) ? null : path;
-    if (Array.isArray(d)) {
-      if (!Array.isArray(e) || d.length !== e.length) return path;
-      for (let i = 0; i < d.length; i++) {
-        const r = walk(d[i], e[i], `${path}[${i}]`);
-        if (r !== null) return r;
-      }
-      return null;
-    }
-    if (typeof d === "object") {
-      if (typeof e !== "object" || e === null || Array.isArray(e)) return path;
-      for (const k of Object.keys(d)) {
-        const r = walk(d[k], e[k], path ? `${path}.${k}` : k);
-        if (r !== null) return r;
-      }
-      if (OWNED_MAPS.includes(path)) {
-        for (const k of Object.keys(e)) {
-          if (!(k in d) && !empty(e[k])) return `${path}.${k}`;
-        }
-      }
-      return null;
-    }
-    return String(d) === String(e) ? null : path;
-  };
-  return walk(desired, existing, "");
-}
-
-/** Refuses to delete an ActorTemplate while any actor lives in the atespace: names the template, the actors and
- * the differing field. `actorsJson` is the parsed `ate get actors -o json` (a list, or an object holding one).
- * @param {string} templateName
- * @param {string} diffPath
+/** The actors of an `ate get actors -o json` answer: `{}` for none (protojson drops an empty list), `{actors: [...]}`, or a bare list. Any other shape it
+ * is not known to print is refused, never read as "no actors": a count made from it would fail open.
  * @param {any} actorsJson
- * @returns {null}
- */
-export function assertNoLiveActors(templateName, diffPath, actorsJson) {
-  // `ate get actors -o json` prints `{}` for none (protojson drops an empty list). Any other shape it is not known to print
-  // is refused, never read as "no actors": the check fails closed.
-  let list;
-  if (Array.isArray(actorsJson)) list = actorsJson;
-  else if (actorsJson && typeof actorsJson === "object" && Object.keys(actorsJson).length === 0) list = [];
-  else if (Array.isArray(actorsJson?.actors)) list = actorsJson.actors;
-  else if (Array.isArray(actorsJson?.items)) list = actorsJson.items;
-  else throw new Error(`actor-template ${templateName} differs at ${diffPath}, and the actor list has an unknown shape: not recreating it`);
-  if (list.length === 0) return null;
-  const names = list.map((a) => a?.metadata?.name ?? a?.name ?? "?");
-  throw new Error(
-    `actor-template ${templateName} differs at ${diffPath} but actors are live (${names.join(", ")}): not recreating it`,
-  );
+ * @returns {any[]} */
+export function actorList(actorsJson) {
+  if (Array.isArray(actorsJson)) return actorsJson;
+  if (actorsJson && typeof actorsJson === "object") {
+    if (Object.keys(actorsJson).length === 0) return [];
+    if (Array.isArray(actorsJson.actors)) return actorsJson.actors;
+    if (Array.isArray(actorsJson.items)) return actorsJson.items;
+  }
+  throw new Error("the actor list has an unknown shape: refusing to count workers from it");
 }
+
+/** The name of an actor of an `ate get actors` answer. @param {any} a */
+export function actorName(a) {
+  return String(a?.metadata?.name ?? a?.name ?? "");
+}
+
+/** The role of an actor, from the per-run template it was made from (`actorTemplate.name`), or null for one made from any other (an unknown owner).
+ * @param {any} actor @param {any} [cfg] substrate */
+export function actorRole(actor, cfg = substrate) {
+  const t = actor?.actorTemplate?.name ?? actor?.templateName ?? actor?.template;
+  return parseActorTemplateName(String(t ?? ""), cfg)?.role ?? null;
+}
+
+/** Admission by the cluster's own capacity: each role's workers (its pool's `replicas`) less the live actors of that role. A run needs one free worker
+ * for each role. Every live actor holds its worker, suspended or not (it is resumed next); one whose role cannot be told counts against every role, so an
+ * unknown actor never makes room. With no free worker the answer is `wait` until `maxWaitMin` has been waited (`waitedMs`), then `refuse`; a role with no
+ * pool, or one that can never hold an actor, is `refuse` at once.
+ * @param {any} pools substrate.workerPools (an object or a list)
+ * @param {any} actorsJson `ate get actors -o json`, parsed
+ * @param {{ waitedMs?: number, maxWaitMin?: number, roles?: string[], cfg?: any }} [opts]
+ * @returns {{ action: "admit" | "wait" | "refuse", admitted: boolean, roles: Record<string, { replicas: number, used: number, free: number }>, reasons: string[] }} */
+export function admitByCapacity(pools, actorsJson, opts = {}) {
+  const cfg = opts.cfg ?? substrate;
+  const roles = opts.roles ?? ["implement", "verify"];
+  const poolList = Array.isArray(pools) ? pools : Object.values(pools ?? {});
+  const actors = actorList(actorsJson);
+  const out = {};
+  const never = [];
+  const full = [];
+  for (const role of roles) {
+    const pool = poolList.find((p) => /** @type {any} */ (p)?.role === role);
+    const replicas = Number(pool?.replicas ?? 0);
+    const used = actors.filter((a) => {
+      const r = actorRole(a, cfg);
+      return r === null || r === role;
+    }).length;
+    const free = Math.max(0, replicas - used);
+    out[role] = { replicas, used, free };
+    if (!pool || !(replicas >= 1)) never.push(`no ${role} worker pool with a replica`);
+    else if (free < 1) full.push(`no free ${role} worker (${used} of ${replicas} in use)`);
+  }
+  if (never.length > 0) return { action: "refuse", admitted: false, roles: out, reasons: never };
+  if (full.length === 0) return { action: "admit", admitted: true, roles: out, reasons: [] };
+  const left = Number(opts.maxWaitMin ?? 0) * 60_000 - Number(opts.waitedMs ?? 0);
+  return { action: left > 0 ? "wait" : "refuse", admitted: false, roles: out, reasons: full };
+}
+
+/** The run ids whose per-run ActorTemplates are stale: older than the sweep's grace, and with no active attempt at the meter (a controller that died before its
+ * teardown). A run between its two actors has none, but its attempt is active, so it is never stale. Lists each run once.
+ * @param {{ name: string, createdAt: string }[]} templates the atespace's ActorTemplates
+ * @param {string[]} activeRunIds the runs the meter holds an active attempt for
+ * @param {number} nowMs
+ * @param {any} [cfg] substrate */
+export function staleRunTemplates(templates, activeRunIds, nowMs, cfg = substrate) {
+  const out = [];
+  for (const t of templates ?? []) {
+    const parsed = parseActorTemplateName(t?.name, cfg);
+    if (!parsed) continue;
+    const created = Date.parse(t.createdAt);
+    if (!Number.isFinite(created) || nowMs - created < cfg.controller.sweepGraceMs) continue;
+    if ((activeRunIds ?? []).includes(parsed.runId)) continue;
+    if (!out.includes(parsed.runId)) out.push(parsed.runId);
+  }
+  return out;
+}
+
+/** Whether a `kubectl ate resume` was refused for want of a worker with room (live, Colima factory-spike, 2026-12-10):
+ * `Error: failed to resume actor: rpc error: code = ResourceExhausted desc = no worker has room for the actor`.
+ * @param {string} stderr */
+export function noWorkerRoom(stderr) {
+  return /code = ResourceExhausted desc = no worker has room for the actor/.test(String(stderr ?? ""));
+}
+
+/** What to do with a refused resume: `wait` (look again after `resumePollMs`) while the refusal is "no worker has room" and `resumeWaitMin` is not spent, else `fail`.
+ * The reservation of a worker is ate's own atomic resume: of two runs the count let through for one free worker, one resumes and the other waits here.
+ * @param {string} stderr @param {number} waitedMs @param {any} [cfg] substrate.admission */
+export function resumeStep(stderr, waitedMs, cfg = substrate.admission) {
+  if (!noWorkerRoom(stderr)) return { action: "fail", why: "the resume was refused for another reason" };
+  if (Number(waitedMs) >= cfg.resumeWaitMin * 60_000) return { action: "fail", why: `no worker had room within ${cfg.resumeWaitMin} min` };
+  return { action: "wait", why: "no worker has room yet" };
+}
+
+/** What differs between the cluster's WorkerPools and templates and what this version of the config would apply: each pool's replicas, template labels and
+ * nodeSelector (the role label and the node), a pool that is missing, and a global template an earlier version left. Empty when the cluster is as configured.
+ * @param {any} poolsJson `kubectl get workerpools -o json`, parsed
+ * @param {string[]} templateNames the atespace's ActorTemplates
+ * @param {any} [cfg] substrate */
+export function clusterConfigDrift(poolsJson, templateNames, cfg = substrate) {
+  const out = [];
+  const items = Array.isArray(poolsJson?.items) ? poolsJson.items : [];
+  const same = (a, b) => JSON.stringify(Object.entries(a ?? {}).sort()) === JSON.stringify(Object.entries(b ?? {}).sort());
+  for (const pool of Object.values(cfg.workerPools ?? {})) {
+    const live = items.find((i) => i?.metadata?.name === pool.name);
+    if (!live) {
+      out.push(`WorkerPool ${pool.name} does not exist`);
+      continue;
+    }
+    const want = workerPoolManifest(pool, cfg.workerImage);
+    if (!same(live.spec?.template?.labels, want.spec.template.labels)) out.push(`WorkerPool ${pool.name}: template labels differ (want ${JSON.stringify(want.spec.template.labels)})`);
+    if (!same(live.spec?.template?.nodeSelector, want.spec.template.nodeSelector)) out.push(`WorkerPool ${pool.name}: nodeSelector differs (want ${JSON.stringify(want.spec.template.nodeSelector)})`);
+    if (Number(live.spec?.replicas) !== want.spec.replicas) out.push(`WorkerPool ${pool.name}: replicas ${String(live.spec?.replicas)}, want ${want.spec.replicas}`);
+  }
+  for (const name of cfg.actorTemplates?.legacy ?? []) {
+    if ((templateNames ?? []).includes(name)) out.push(`global ActorTemplate ${name} left by an earlier version`);
+  }
+  return out;
+}
+
+/** Why a resumed actor is not where its role belongs, or null: `ate get actors -o json` says which node and pool (`status.assignedNode`,
+ * `status.workerAssignment.workerPool`) took it, and the role's pool and node come from CUE. A missing answer is a refusal (fail closed).
+ * @param {any} actorsJson @param {string} name @param {string} role @param {any} [cfg] substrate */
+export function actorPlacementProblem(actorsJson, name, role, cfg = substrate) {
+  const pool = poolOfRole(role, cfg);
+  if (!pool) return `no worker pool for role ${role}`;
+  const actor = actorList(actorsJson).find((a) => actorName(a) === name);
+  if (!actor) return `actor ${name} is not listed`;
+  const node = actor.status?.assignedNode ?? actor.status?.workerAssignment?.nodeName;
+  const workerPool = actor.status?.workerAssignment?.workerPool;
+  if (!node || !workerPool) return `actor ${name} reports no worker assignment`;
+  if (workerPool !== pool.name) return `actor ${name} (${role}) runs in pool ${workerPool}, not ${pool.name}`;
+  if (node !== pool.nodeName) return `actor ${name} (${role}) runs on node ${node}, not ${pool.nodeName}`;
+  return null;
+}
+
 
 /** Minutes a run's setup (actor create, repo copy, image check) may take before Claude starts, and the post-processing budget after it. */
 export const SETUP_BUDGET_MIN = 15;
@@ -1037,11 +1123,11 @@ export function ateletRegistryPatch(ds, registryCfg = substrate.registry) {
   return { changed: true, patch: [{ op: "replace", path: `/spec/template/spec/containers/${idx}/args`, value: args }] };
 }
 
-/** What `substrate up` does, in order: the registry is applied before the pools and actor templates that pull from it.
+/** What `substrate up` does, in order: the registry is applied before the pools that pull from it (a run's actor templates are made with the run, not here).
  * @param {any} [cfg]
  * @returns {string[]} */
 export function upOrder(cfg = substrate) {
-  return ["namespace", ...(cfg.registry ? ["registry", "atelet-registry"] : []), "worker-pools", "actor-templates", "meter"];
+  return ["namespace", ...(cfg.registry ? ["registry", "atelet-registry"] : []), "worker-pools", "meter"];
 }
 
 /** Whether the meter's image is still the all-zero placeholder in meter.cue (not built and pushed yet): `substrate up` leaves the meter out until it is. */

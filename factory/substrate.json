@@ -9,18 +9,6 @@
         "runtime": "docker",
         "mountDir": "empty-ro"
     },
-    "admit": {
-        "freeMemMin": 0.35,
-        "swapMaxGB": 4
-    },
-    "evict": {
-        "freeMemBelow": 0.15,
-        "swapAboveGB": 8,
-        "forSeconds": 60
-    },
-    "cueMemGB": 40,
-    "slotWeight": 2,
-    "macMemGiB": 128,
     "systemReserveMiB": 4096,
     "kind": {
         "clusterName": "kind",
@@ -123,16 +111,16 @@
     "workerImage": "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
     "actorImage": "localhost:30500/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0",
     "workerPools": {
-        "a": {
+        "implement": {
             "name": "factory-worker-a",
             "namespace": "pronto-factory",
-            "slot": "worker-a",
+            "role": "implement",
             "nodeName": "kind-worker",
             "replicas": 1,
             "sandboxClass": "gvisor",
             "labels": {
-                "workload": "pronto-factory",
-                "pronto.dev/node-slot": "worker-a"
+                "pronto.dev/factory-role": "implement",
+                "workload": "pronto-factory"
             },
             "requestsCpu": "250m",
             "requestsMemory": "2Gi",
@@ -141,16 +129,16 @@
             "limitsMemory": "8704Mi",
             "poolMemoryLimitsMiB": 8704
         },
-        "b": {
+        "verify": {
             "name": "factory-worker-b",
             "namespace": "pronto-factory",
-            "slot": "worker-b",
+            "role": "verify",
             "nodeName": "kind-worker2",
             "replicas": 1,
             "sandboxClass": "gvisor",
             "labels": {
-                "workload": "pronto-factory",
-                "pronto.dev/node-slot": "worker-b"
+                "pronto.dev/factory-role": "verify",
+                "workload": "pronto-factory"
             },
             "requestsCpu": "250m",
             "requestsMemory": "2Gi",
@@ -159,6 +147,21 @@
             "limitsMemory": "8704Mi",
             "poolMemoryLimitsMiB": 8704
         }
+    },
+    "actorTemplates": {
+        "prefix": "fa",
+        "legacy": [
+            "factory-actor-a",
+            "factory-actor-b"
+        ]
+    },
+    "admission": {
+        "pollMs": 15000,
+        "maxWaitMin": 180,
+        "resumeWaitMin": 60,
+        "resumePollMs": 5000,
+        "listRetries": 3,
+        "listRetryMs": 2000
     },
     "actorDefaults": {
         "containerName": "actor",
@@ -229,16 +232,8 @@
     },
     "actors": {
         "implement": {
-            "templateName": "factory-actor-a",
-            "namePrefix": "factory-actor-a",
             "role": "implement",
-            "workerSlot": "worker-a",
-            "nodeName": "kind-worker",
             "injectCredential": true,
-            "workerSelector": {
-                "workload": "pronto-factory",
-                "pronto.dev/node-slot": "worker-a"
-            },
             "env": [
                 {
                     "name": "ANTHROPIC_BASE_URL",
@@ -247,16 +242,8 @@
             ]
         },
         "verify": {
-            "templateName": "factory-actor-b",
-            "namePrefix": "factory-actor-b",
             "role": "verify",
-            "workerSlot": "worker-b",
-            "nodeName": "kind-worker2",
             "injectCredential": false,
-            "workerSelector": {
-                "workload": "pronto-factory",
-                "pronto.dev/node-slot": "worker-b"
-            },
             "env": []
         }
     },

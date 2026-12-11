@@ -16,7 +16,7 @@ import {
   runningUsd, settleCall, stateRoute, streamUsage, transcriptAllowed, transcriptsToDelete, usageFromJson, validateAttemptMove, validateAttemptOpen, validateRegistration, admitCall,
 } from "./meter.js";
 import {
-  callCount, figures, finishedRuns, getAttempt, getRatelimit, getRun, listAttempts, markStopped, moveAttempt, open, openAttempt, registerRun, removeRunKey, reserve, runByKeyHash, settleOrphans, settleReservation,
+  callCount, figures, finishedRuns, getAttempt, getRatelimit, getRun, listActiveAttempts, listAttempts, markStopped, moveAttempt, open, openAttempt, registerRun, removeRunKey, reserve, runByKeyHash, settleOrphans, settleReservation,
   setRatelimit, touchAttempt, touchRunAttempt,
 } from "./ledger.ts";
 import type { CallRecord } from "./ledger.ts";
@@ -347,6 +347,7 @@ export function createStateApi(deps: StateDeps): (req: Request) => Promise<Respo
       }
       return json(201, { ...attemptJson(r.attempt), takenOver: r.takenOver });
     }
+    if (route.name === "attemptsActive") return json(200, { attempts: listActiveAttempts(db).map(attemptJson) });
     const issue = route.issue as string;
     if (route.name === "attemptList") return json(200, { attempts: listAttempts(db, issue).map(attemptJson) });
     const n = route.n as number;

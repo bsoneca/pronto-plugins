@@ -821,6 +821,12 @@ export function listAttempts(db: DatabaseSync, key: string): AttemptRow[] {
   return (db.prepare(`SELECT ${ATTEMPT_COLS} FROM attempts WHERE key = ? ORDER BY started, n`).all(key) as AttemptSql[]).map(attemptOf);
 }
 
+/** Every active attempt of every issue (open, running or publishing), newest first: what the controller asks to tell a live run from a dead one. */
+export function listActiveAttempts(db: DatabaseSync): AttemptRow[] {
+  const rows = db.prepare(`SELECT ${ATTEMPT_COLS} FROM attempts WHERE state IN (${meterRules.attempts.active.map(() => "?").join(", ")}) ORDER BY started DESC, key`).all(...meterRules.attempts.active) as AttemptSql[];
+  return rows.map(attemptOf);
+}
+
 /** The issue's active attempt (open, running or publishing), or null. */
 export function activeAttempt(db: DatabaseSync, key: string): AttemptRow | null {
   const r = db.prepare(`SELECT ${ATTEMPT_COLS} FROM attempts WHERE key = ? AND state IN (${meterRules.attempts.active.map(() => "?").join(", ")})`).get(key, ...meterRules.attempts.active) as AttemptSql | undefined;

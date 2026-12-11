@@ -3,6 +3,8 @@
 // Every key, token and amount is an invented placeholder; the price of a call is what meter.js settles at list price (opus: $4/M in, $20/M out).
 package unit
 
+import fy "github.com/bsoneca/pronto-plugins/factory"
+
 _mToken: "real-token-for-the-cases"
 _mKey:   "run-key-0123456789abcdef0123456789abcdef"
 _mRun: {runId: "run-aaaaaaaa-1111", issue: "PRONTO-1", key: _mKey, caps: {attempt: 1, issue: 2, week: 5}}
@@ -300,7 +302,7 @@ cases: {
 			mountsSecret: ["Deployment/factory-meter"]
 			claudeMounts: [{mountPath: "/run/secrets/claude", readOnly: true}]
 		}},
-		{call: "factoryrun.actorTemplateManifest", args: [{templateName: "t", namePrefix: "t", role: "implement", workerSlot: "worker-a", nodeName: "n", injectCredential: true, workerSelector: {}}], matches: "^((?!claude-oauth).)*$", why: "an actor template never names the Secret"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, fy.substrate.actorImage], matches: "^((?!claude-oauth).)*$", why: "an actor template never names the Secret"},
 	]}
 	"factory meter service: the NetworkPolicy lets only the egress gateway reach the relay and only the controller reach the state API": {suite: "factory", steps: [
 		{call: "factoryrun.meterManifestView", args: [], holds: {
