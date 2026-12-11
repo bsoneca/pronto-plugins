@@ -5,7 +5,11 @@
 // reads them from prices.json, and every model named below must have an entry in `prices`.
 package factory
 
+import "list"
+
 import "strings"
+
+#AttemptState: "open" | "running" | "publishing" | "closed" | "stopped" | "failed"
 
 #MeterPath: =~"^/[a-z0-9_/.-]*$" & !~"//" & !~"\\.\\." & !~"/$"
 
@@ -72,6 +76,49 @@ import "strings"
 			maxCapUsd: number & >0
 		}
 	}
+	// The attempt ledger (PRONTO-3374): the meter is the one writer of the attempts table, and an open attempt is the run lock. An
+	// attempt moves open -> running -> publishing -> closed, and may end `stopped` (a cap, a deadline, an interrupt) or `failed` from any
+	// state before; a terminal state is final. One attempt per issue may be `active` at a time (a unique partial index in the ledger):
+	// opening a second is refused 409, unless the first has gone `staleAfterS` seconds without a sign of life (a heartbeat, a transition
+	// or a status poll of its run), when it is ended `failed` and the new one opens (a controller that died must not wedge the issue).
+	// `exitStates` says which terminal state a finished run's exit code means; any other exit is `otherExit`.
+	attempts: {
+		kinds: [string, ...string]
+		initial: #AttemptState
+		active: [#AttemptState, ...#AttemptState]
+		terminal: [#AttemptState, ...#AttemptState]
+		transitions: {[#AttemptState]: [...#AttemptState]}
+		exitStates: {[string]: #AttemptState}
+		otherExit:   #AttemptState
+		staleAfterS: int & >0
+		// A move to one of these must say why (`reason`); an attempt the meter ends for silence is `takeoverExit` (the run's own "failed" exit).
+		reasonRequired: [...#AttemptState]
+		takeoverExit: int & >=0 & <=255
+		// A transcript is a file named for its run: at most `maxBytes` each, `maxFiles` and `maxTotalBytes` per attempt, under `runsDir`/<runId>/;
+		// a name is `nameMax` characters of `name` at most. They share the state volume with the SQLite ledger, so the volume is held to a budget:
+		// the transcripts of the newest `retainAttempts` finished attempts that ended within `retainDays` are kept (the sweep runs at start and every
+		// `sweepEveryS`, and deletes a leftover temporary file older than `tmpGraceS`), and a PUT that would take the folder past `storeBytes`
+		// (the volume less `headroomMi` for SQLite) is refused 507. `_storeFits`: the budget holds `retainAttempts` finished attempts plus two
+		// running ones at `maxTotalBytes` each.
+		transcripts: {
+			nameMax:        int & >0
+			name:           string
+			maxBytes:       int & >0
+			maxFiles:       int & >0
+			maxTotalBytes:  int & >0
+			retainDays:     int & >0
+			retainAttempts: int & >0
+			sweepEveryS:    int & >0
+			tmpGraceS:      int & >0
+			storeBytes:     int & >0
+			_storeFits:     ((retainAttempts+2)*maxTotalBytes <= storeBytes) & true
+		}
+		// `sha`: what a head or pushed head may look like; `body`: the most a JSON request body may hold.
+		fields: {reason: int & >0, session: int & >0, sha: string, body: int & >0}
+		// A terminal state has no way out, and an attempt starts in an active state.
+		_terminalFinal: {for s in terminal {(s): transitions[s] & []}}
+		_initialActive: list.Contains(active, initial) & true
+	}
 	// What `substrate up` applies (factory/substrate.js meterManifests): one replica that keeps the whole ledger on a PVC (Recreate,
 	// so two never hold the database), the Claude Secret mounted here and nowhere else, and a NetworkPolicy that lets only
 	// the egress gateway's pods reach the relay port and only the controller's pods reach the state port. The container ports are
@@ -85,10 +132,13 @@ import "strings"
 		relayPort: int & >=1024
 		statePort: int & >=1024
 		stateVolume: {
-			claim:     =~"^[a-z0-9-]+$"
-			size:      =~"^[0-9]+(Mi|Gi)$"
-			mountPath: =~"^/[a-z]+$"
-			db:        =~"^/[a-z/.]+$"
+			claim:      =~"^[a-z0-9-]+$"
+			size:       =~"^[0-9]+(Mi|Gi)$"
+			mountPath:  =~"^/[a-z]+$"
+			db:         =~"^/[a-z/.]+$"
+			runsDir:    =~"^/[a-z/]+$"
+			sizeGi:     int & >0
+			headroomMi: int & >0
 		}
 		claudeSecret: {
 			name:      =~"^[a-z0-9-]+$"
@@ -152,16 +202,49 @@ meter: #Meter & {
 			maxCapUsd: 1000
 		}
 	}
+	attempts: {
+		kinds: ["implement", "fix", "review"]
+		initial: "open"
+		active: ["open", "running", "publishing"]
+		terminal: ["closed", "stopped", "failed"]
+		transitions: {
+			open: ["running", "stopped", "failed"]
+			running: ["publishing", "closed", "stopped", "failed"]
+			publishing: ["closed", "stopped", "failed"]
+			closed: []
+			stopped: []
+			failed: []
+		}
+		// 0 finished, 5 the meter stopped it (a cap), 7 a deadline or an interrupt; every other exit failed.
+		exitStates: {"0": "closed", "5": "stopped", "7": "stopped"}
+		otherExit:   "failed"
+		staleAfterS: 1800
+		reasonRequired: ["failed", "stopped"]
+		takeoverExit: 6
+		transcripts: {
+			nameMax:        128
+			name:           "^[A-Za-z0-9][A-Za-z0-9._-]{0,\(nameMax-1)}$"
+			maxBytes:       16777216
+			maxFiles:       64
+			maxTotalBytes:  67108864
+			retainDays:     7
+			retainAttempts: 8
+			sweepEveryS:    3600
+			tmpGraceS:      3600
+			storeBytes:     deploy.stateVolume.sizeGi*1073741824 - deploy.stateVolume.headroomMi*1048576
+		}
+		fields: {reason: 2000, session: 200, sha: "^[0-9a-f]{7,64}$", body: 16384}
+	}
 	deploy: {
 		name:      "factory-meter"
 		namespace: substrate.namespace
 		// Pushed to the in-cluster registry (factory/README.md, "In-cluster registry"; PRONTO-3374); rebuild and re-pin when meter.ts, meter.js, ledger.ts, ledger.js, prices.json or meter.json's fields other than this `image` line change (the check is the contents, not byte-identical digests: COPY keeps timestamps).
-		image:     "localhost:30500/pronto-factory-meter@sha256:022f63cce010039b9af50f823e582e78c689cbcd3e5002197da6cd1fa7b5b133"
+		image:     "localhost:30500/pronto-factory-meter@sha256:72ba48da52e6f7c27dea8375ea931e03d3b01ddfd774b4984b661c4e11c09096"
 		replicas:  1
 		uid:       1000
 		relayPort: 8080
 		statePort: 8081
-		stateVolume: {claim: "factory-meter-state", size: "1Gi", mountPath: "/state", db: "/state/ledger.sqlite"}
+		stateVolume: {claim: "factory-meter-state", sizeGi: 1, headroomMi: 256, size: "\(sizeGi)Gi", mountPath: "/state", db: "/state/ledger.sqlite", runsDir: "/state/runs"}
 		claudeSecret: {
 			name:      substrate.secret.name
 			namespace: substrate.secret.namespace

@@ -57,7 +57,7 @@ import {
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
-export { controllerReview, imagePending, meterManifestView, meterRun, orphanRestart } from './factory_meter.js';
+export { activeIndexRefuses, attemptMoves, attemptsRun, controllerReview, exitStates, imagePending, meterManifestView, meterRun, orphanRestart, retentionDeletes, stateClientRun, sweepRun, transcriptDistinct, transcriptName, transcriptVerdict } from './factory_meter.js';
 
 export {
   adminProbePaths,

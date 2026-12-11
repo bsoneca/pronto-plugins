@@ -147,6 +147,9 @@ import "strings"
 		tokenTtlS:      int & >=600
 		tokenRefreshMs: int & >=60000
 		sweepGraceMs:   int & >=60000
+		// A sign of life to the attempt ledger (PRONTO-3374) every `heartbeatMs`; at least five fit in the time the meter waits before it ends a silent attempt.
+		heartbeatMs: int & >=1000
+		_beatsStale: (heartbeatMs*5 <= meter.attempts.staleAfterS*1000) & true
 	}
 	// The scoped GitHub token (PRONTO-3369): Keychain item and Secret are named `<prefix>-<owner>-<repo>`; only a fine-grained token qualifies.
 	ghToken: {
@@ -330,6 +333,7 @@ substrate: #Substrate & {
 		tokenTtlS:      3600
 		tokenRefreshMs: 1800000
 		sweepGraceMs:   600000
+		heartbeatMs:    60000
 	}
 	ghToken: {
 		keychainPrefix: "pronto-factory-gh"

@@ -1,10 +1,11 @@
 // What the meter service's cases call (tests/unit/factory_meter_service.cue, namespace `factoryrun`): the relay and the state API run over a
 // temporary SQLite ledger, with a fake upstream and a fake TokenReview. Every token, key and amount is an invented placeholder.
 import { createHash } from 'node:crypto';
-import { meter } from '../../factory/meter.js';
+import { attemptMove, exitState, meter, transcriptAllowed, transcriptNameOf, transcriptsToDelete } from '../../factory/meter.js';
+import { StateClient } from '../../factory/state.ts';
 import { meterImagePending, meterManifests } from '../../factory/substrate.js';
 import { open, registerRun } from '../../factory/ledger.ts';
-import { createRelay, createStateApi } from '../../factory/meter.ts';
+import { createRelay, createStateApi, sweepTranscripts } from '../../factory/meter.ts';
 
 const enc = new TextEncoder();
 const sha = (s) => createHash('sha256').update(s).digest('hex');
@@ -153,3 +154,183 @@ export function meterManifestView(imageOverride = null) {
 
 /** Whether the shipped image is still the placeholder. */
 export const imagePending = () => meterImagePending();
+
+/** The attempt table's moves, over every `from` -> `to` pair: `allowed` as `from>to` and `refused` as `from>to` with its status (409 for all). */
+export function attemptMoves() {
+  const states = ['open', 'running', 'publishing', 'closed', 'stopped', 'failed'];
+  const all = states.flatMap((from) => states.map((to) => ({ pair: `${from}>${to}`, r: attemptMove(from, to) })));
+  return { allowed: all.filter((x) => x.r.ok).map((x) => x.pair), refused: all.filter((x) => !x.r.ok).map((x) => x.pair), statuses: [...new Set(all.filter((x) => !x.r.ok).map((x) => x.r.status))] };
+}
+
+/** Two active attempts of one issue written straight into the ledger: the unique partial index refuses the second (its error text), a terminal one is not held to it. */
+export function activeIndexRefuses() {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-index-' });
+  const db = open(`${dir}/ledger.sqlite`);
+  try {
+    const put = db.prepare("INSERT INTO attempts (key, n, kind, started, cap_usd, state) VALUES (?, ?, 'implement', '2026-12-10T15:00:00Z', 1, ?)");
+    put.run('PRONTO-1', 1, 'closed');
+    put.run('PRONTO-1', 2, 'failed');
+    put.run('PRONTO-2', 1, 'running');
+    let error = null;
+    try { put.run('PRONTO-2', 2, 'open'); } catch (e) { error = String(e.message); }
+    let other = null;
+    try { put.run('PRONTO-3', 1, 'open'); } catch (e) { other = String(e.message); }
+    let mac = null;
+    try { db.prepare("INSERT INTO attempts (key, n, kind, started, cap_usd) VALUES ('PRONTO-2', 3, 'implement', '2026-12-10T15:00:00Z', 1)").run(); } catch (e) { mac = String(e.message); }
+    return { error, other, mac };
+  } finally {
+    db.close();
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** The exit codes and the terminal state each means. */
+export const exitStates = (codes) => Object.fromEntries(codes.map((c) => [c, exitState(c)]));
+
+/** Whether a transcript of `bytes` named `name` may be stored beside `existing`: status and the pure rule's word. */
+export const transcriptVerdict = (name, bytes, existing = {}, stored = 0) => {
+  const r = transcriptAllowed(name, bytes, existing, meter, stored);
+  return { ok: r.ok, status: r.ok ? 200 : r.status };
+};
+
+/** Whether every path gets a name of its own. */
+export const transcriptDistinct = (rels) => new Set(rels.map((r) => transcriptNameOf(r))).size === rels.length;
+
+/** The name a transcript file is stored under. */
+export const transcriptName = (rel) => transcriptNameOf(rel);
+
+/** A transcript folder's whole check: every file under it as `{ name, size }`, sorted. */
+const filesUnder = (dir) => {
+  const out = [];
+  const walk = (d, prefix) => {
+    let es = [];
+    try { es = [...Deno.readDirSync(d)]; } catch { return; }
+    for (const e of es) {
+      if (e.isDirectory) walk(`${d}/${e.name}`, `${prefix}${e.name}/`);
+      else out.push({ name: `${prefix}${e.name}`, size: Deno.statSync(`${d}/${e.name}`).size });
+    }
+  };
+  walk(dir, '');
+  return out.sort((a, b) => (a.name < b.name ? -1 : 1));
+};
+
+/**
+ * Runs the attempt ledger through the state API over one fresh ledger and transcript folder. `steps` are `{ method, path, headers?, body?, bytes?, at? }`:
+ * `body` is JSON, `bytes` a transcript of that many bytes (a letter each), `at` the clock for that step (ISO, default the base time); the caller is the controller unless
+ * `headers` says otherwise. Returns each answer, the attempts table and the files under the transcript folder.
+ */
+export async function attemptsRun(scenario) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-attempts-' });
+  let db = open(`${dir}/ledger.sqlite`);
+  try {
+    let clock = NOW;
+    const rules = scenario.limits ? { ...meter, attempts: { ...meter.attempts, transcripts: { ...meter.attempts.transcripts, ...scenario.limits } } } : meter;
+    const make = () => createStateApi({ db, now: () => clock, rules, tokenReview: fakeReview({ ctl: controllerReview, ...(scenario.reviews ?? {}) }), runsDir: `${dir}/runs` });
+    let state = make();
+    for (const a of scenario.seed ?? []) {
+      db.prepare('INSERT INTO attempts (key, n, kind, started, ended, cap_usd, exit) VALUES (?, ?, ?, ?, ?, ?, ?)').run(a.key, a.n, a.kind ?? 'implement', NOW.toISOString(), NOW.toISOString(), 1, 0);
+    }
+    // a directory where a transcript is to be renamed to: the rename fails after the temporary file was written
+    for (const b of scenario.blockNames ?? []) Deno.mkdirSync(`${dir}/runs/${b}`, { recursive: true });
+    const out = [];
+    for (const step of scenario.steps) {
+      clock = step.at ? new Date(step.at) : NOW;
+      if (step.restart) {
+        // The meter pod restarted: its database is opened again from the volume, its transcripts are the files left.
+        db.close();
+        db = open(`${dir}/ledger.sqlite`);
+        state = make();
+        continue;
+      }
+      const body = step.bytes !== undefined ? new Uint8Array(step.bytes).fill(120) : step.body === undefined ? undefined : typeof step.body === 'string' ? step.body : JSON.stringify(step.body);
+      const req = new Request(`http://meter.test${step.path}`, { method: step.method, headers: step.headers ?? { authorization: 'Bearer ctl' }, body });
+      const res = await state(req);
+      const text = await res.text();
+      let json = null;
+      try { json = JSON.parse(text); } catch { /* not JSON */ }
+      out.push({ status: res.status, json, text: text.length > 200 ? `${text.slice(0, 200)}...` : text });
+    }
+    const attempts = db.prepare('SELECT key, n, kind, state, run_id, ended IS NOT NULL AS ended, exit, reason, session, pr FROM attempts ORDER BY key, n').all().map((r) => ({ ...r }));
+    const runRows = db.prepare('SELECT run_id, stopped, stop_reason FROM runs ORDER BY run_id').all().map((r) => ({ ...r }));
+    const index = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'attempts_one_active'").get();
+    return { steps: out, attempts, runs: runRows, files: filesUnder(`${dir}/runs`), index: index?.sql ?? null };
+  } finally {
+    db.close();
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/**
+ * The controller's StateClient against the state API itself (no network): `ops` run in order on one client or on a named one (`as`): `open` (issue, runId, capUsd),
+ * `move` (to, fields), `close` (exit, reason), `put` (rel, bytes) and `get` (name), each answered as `{ op, ... }`. `down` makes every call throw (a meter that cannot be reached).
+ */
+export async function stateClientRun(scenario) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-client-' });
+  const db = open(`${dir}/ledger.sqlite`);
+  try {
+    const state = createStateApi({ db, now: () => NOW, tokenReview: fakeReview({ ctl: controllerReview }), runsDir: `${dir}/runs` });
+    const call = (method, path, body) => {
+      if (scenario.down) return Promise.reject(new Error('connection refused'));
+      if (path.endsWith('/transition') && !(body instanceof Uint8Array) && (scenario.failMoves ?? []).includes(body?.to)) return Promise.reject(new Error('connection reset'));
+      const raw = body instanceof Uint8Array;
+      return state(new Request(`http://meter.test${path}`, { method, headers: { authorization: 'Bearer ctl' }, body: body === undefined ? undefined : raw ? body : JSON.stringify(body) }))
+        .then(async (r) => {
+          const bytes = new Uint8Array(await r.arrayBuffer());
+          let json = null;
+          try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch { /* not JSON */ }
+          return { status: r.status, json, bytes };
+        });
+    };
+    const logs = [];
+    const lost = [];
+    const clients = {};
+    const out = [];
+    for (const op of scenario.ops) {
+      const c = clients[op.as ?? 'a'] ??= new StateClient(call, { retries: 0, retryMs: 1, log: (l) => logs.push(l), onLost: (w) => lost.push(w) });
+      if (op.op === 'open') out.push({ op: 'open', ...(await c.open({ issue: op.issue, kind: op.kind ?? 'implement', runId: op.runId, capUsd: op.capUsd ?? 1 })) });
+      else if (op.op === 'move') out.push({ op: 'move', ...(await c.move(op.to, op.fields ?? {})) });
+      else if (op.op === 'close') out.push({ op: 'close', ...(await c.close(op.exit, op.reason ?? null, op.fields ?? {})) });
+      else if (op.op === 'put') out.push({ op: 'put', ok: await c.putTranscript(op.rel, new Uint8Array(op.bytes).fill(121)) });
+      else if (op.op === 'external') out.push({ op: 'external', status: (await call(op.method, op.path, op.body)).status });
+      else if (op.op === 'beat') {
+        c.startHeartbeat(5);
+        await new Promise((res) => setTimeout(res, 80));
+        c.stopHeartbeat();
+        out.push({ op: 'beat', lost: lost.length });
+      } else if (op.op === 'get') out.push({ op: 'get', size: (await c.getTranscript(op.name))?.length ?? null });
+      out.push({ op: 'state', state: c.state, held: c.held });
+    }
+    const attempts = db.prepare('SELECT key, n, state, exit, reason, run_id FROM attempts ORDER BY key, n').all().map((r) => ({ ...r }));
+    return { ops: out, attempts, logs, lost, files: filesUnder(`${dir}/runs`).map((f) => f.name) };
+  } finally {
+    db.close();
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** The retention sweep on a ledger and a runs folder: `attempts` (`{ runId, state, endedAt }`), `files` (`{ run, name, bytes, ageS? }`) and `now`; returns the folders left, the run ids swept and the files left. */
+export function sweepRun(scenario) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-sweep-' });
+  const db = open(`${dir}/ledger.sqlite`);
+  try {
+    let n = 0;
+    for (const a of scenario.attempts) {
+      n++;
+      db.prepare('INSERT INTO attempts (key, n, kind, started, ended, cap_usd, state, run_id) VALUES (?, ?, ?, ?, ?, 1, ?, ?)').run(`PRONTO-${n}`, 1, 'implement', a.endedAt ?? NOW.toISOString(), a.state === 'running' ? null : (a.endedAt ?? NOW.toISOString()), a.state, a.runId);
+    }
+    for (const f of scenario.files) {
+      Deno.mkdirSync(`${dir}/runs/${f.run}`, { recursive: true });
+      const path = `${dir}/runs/${f.run}/${f.name}`;
+      Deno.writeFileSync(path, new Uint8Array(f.bytes ?? 1));
+      if (f.ageS) Deno.utimeSync(path, new Date(NOW.getTime() - f.ageS * 1000), new Date(NOW.getTime() - f.ageS * 1000));
+    }
+    const gone = sweepTranscripts(db, `${dir}/runs`, NOW);
+    return { gone: gone.sort(), left: filesUnder(`${dir}/runs`).map((f) => f.name) };
+  } finally {
+    db.close();
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Which of `finished` (`{ runId, ended }`) the retention rule deletes at the base time. */
+export const retentionDeletes = (finished) => transcriptsToDelete(finished, NOW.toISOString()).sort();
