@@ -270,7 +270,7 @@ export async function pulls(seed, lane, n, session = undefined) {
     error = e.message;
   }
   const said = Object.values(f.comments).flat().map((c) => c.html).filter((h) => h.includes('→'));
-  return { started, error, said, writes: f.take() };
+  return { started, error, said, writes: f.take(), requests: Object.values(f.served).reduce((a, b) => a + b, 0), activity: f.served.stateMoves ?? 0 };
 }
 
 /** `wait` of one issue on the seed's board (devflow/queue.ts wait) under a fake GitHub: `gh` `{repo, repoError, merged, open}` says the repository's name (acme/repo),

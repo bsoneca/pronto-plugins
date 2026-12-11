@@ -3,6 +3,9 @@
 # api.anthropic.com. What was baked is named by the hash of hatch-src's dependency files (deno.lock, package.json,
 # package-lock.json; not the vite configs' own imports); a run whose checkout has other files fails here, naming the cause,
 # rather than at `hatch build`'s DNS error.
+# The same record and check cover the app's toolchain pins (PRONTO-3562): the hash of apps/brawl-chess's mise.lock, cue.mod/module.cue and saytw, which name
+# the gate's tools, the CUE modules the image's cue cache holds and the sayt it carries. A checkout whose pins differ would make the offline gate download
+# something after spend, so it fails here by name instead.
 #   usage: hatch-deps.sh write <repo-root>   (image build: records the hash)
 #          hatch-deps.sh check <repo-root>   (run: compares; a checkout without hatch-src passes only if the image has no record)
 set -eu
@@ -12,6 +15,9 @@ rel=apps/brawl-chess/hatch-src
 files="deno.lock package.json package-lock.json"
 dir="$repo/$rel"
 baked="${XDG_CACHE_HOME:-/home/dev/.cache}/factory-actor/hatch-deps.sha256"
+bakedpins="${XDG_CACHE_HOME:-/home/dev/.cache}/factory-actor/pins.sha256"
+app=apps/brawl-chess
+pinfiles="mise.lock cue.mod/module.cue saytw"
 rebuild="Rebuild the actor image (factory/README.md, Actor image build) and pin its digest in factory/substrate.cue."
 
 # The hash of the working tree's files; a missing one fails by name.
@@ -33,13 +39,44 @@ main_sum() {
   printf '%s' "$out" | sha256sum | cut -d' ' -f1
 }
 
+# The pins' hash: each file's sha256 (a missing one counts as "missing"), so a deleted file differs from a present one.
+pin_tree_sum() {
+  for f in $pinfiles; do
+    if [ -f "$repo/$app/$f" ]; then (cd "$repo/$app" && sha256sum "$f"); else echo "missing  $f"; fi
+  done | sha256sum | cut -d' ' -f1
+}
+pin_main_sum() {
+  git -c safe.directory='*' -C "$repo" rev-parse --verify -q main >/dev/null 2>&1 || return 0
+  for f in $pinfiles; do
+    if git -c safe.directory='*' -C "$repo" cat-file -e "main:$app/$f" 2>/dev/null; then
+      printf '%s  %s\n' "$(git -c safe.directory='*' -C "$repo" show "main:$app/$f" | sha256sum | cut -d' ' -f1)" "$f"
+    else echo "missing  $f"; fi
+  done | sha256sum | cut -d' ' -f1
+}
+# The pins' check: 0 when the checkout's pins are what the image was built with, else 1 with the reason.
+pin_check() {
+  if [ ! -f "$bakedpins" ]; then
+    [ ! -d "$repo/$app" ] && return 0
+    echo "actor image has no toolchain-pins record; rebuild. $rebuild" >&2; return 1
+  fi
+  psum=$(pin_tree_sum); pwant=$(cat "$bakedpins")
+  [ "$psum" = "$pwant" ] && return 0
+  if [ "$(pin_main_sum)" = "$pwant" ]; then
+    echo "the change edits the app's toolchain pins ($app/{mise.lock,cue.mod/module.cue,saytw}), which the sandbox cannot fetch: the image holds main's tools, CUE modules and sayt." >&2
+  else
+    echo "actor image is stale: $app/{mise.lock,cue.mod/module.cue,saytw} differ from what the image was built with (image $pwant, checkout $psum). $rebuild" >&2
+  fi
+  return 1
+}
+
 case "$mode" in
   write)
     sum=$(tree_sum)
-    mkdir -p "$(dirname "$baked")" && printf '%s\n' "$sum" > "$baked" ;;
+    mkdir -p "$(dirname "$baked")" && printf '%s\n' "$sum" > "$baked"
+    printf '%s\n' "$(pin_tree_sum)" > "$bakedpins" ;;
   check)
     if [ ! -d "$dir" ]; then
-      [ ! -f "$baked" ] && exit 0
+      if [ ! -f "$baked" ]; then pin_check; exit $?; fi
       echo "actor image has a hatch-deps record but the checkout has no $rel. $rebuild" >&2
       exit 1
     fi
@@ -49,7 +86,7 @@ case "$mode" in
     fi
     sum=$(tree_sum)
     want=$(cat "$baked")
-    [ "$sum" = "$want" ] && exit 0
+    if [ "$sum" = "$want" ]; then pin_check; exit $?; fi
     if [ "$(main_sum)" = "$want" ]; then
       echo "the change edits hatch-src's dependencies ($rel/{deno.lock,package.json,package-lock.json}), which the sandbox cannot fetch: the image's npm cache matches main's, not this branch's." >&2
     else

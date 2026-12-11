@@ -38,6 +38,12 @@ import {
   capTranscriptEntries,
   classifyUdpResult,
   evaluateWorkflowRun,
+  shapeStepOutput,
+  shapeKeptWork,
+  stripAnsi,
+  headBytes,
+  capReason,
+  tailBytes as tailBytesRaw,
   assertRegistryRef,
   kindClusterConfigYaml,
   namespacePolicyConfigMap,
@@ -128,6 +134,11 @@ export {
   capTranscriptEntries,
   classifyUdpResult,
   evaluateWorkflowRun,
+  shapeStepOutput,
+  shapeKeptWork,
+  stripAnsi,
+  headBytes,
+  capReason,
   assertRegistryRef,
   kindClusterConfigYaml,
   namespacePolicyConfigMap,
@@ -545,7 +556,8 @@ export function publishArgsAudit(branch, lease) {
 
 /** Runs factory/sandbox/actor/hatch-deps.sh `check` on a temporary checkout and reports its exit and which message it gave.
  * `spec`: `main` and `files` (each `null` or `{ lock, pkg, pkgLock }`: main's committed copy, the working tree's), and `baked`
- * (`'main'`: the image was warmed with main's files, `'other'`: with something else, `'none'`: no record). */
+ * (`'main'`: the image was warmed with main's files, `'other'`: with something else, `'none'`: no record). `pinsBaked` (optional, after the image record is written: `'other'`: the pins record holds another hash, `'none'`: no pins record). `pins` (optional) is the same for the toolchain pins:
+ * `{ main, files }`, each `{ lock, mod, saytw }` (`apps/brawl-chess/{mise.lock,cue.mod/module.cue,saytw}`). */
 export function hatchDepsCheck(spec) {
   const dir = Deno.makeTempDirSync({ prefix: 'factory-hatchdeps-' });
   const script = new URL('../../factory/sandbox/actor/hatch-deps.sh', import.meta.url).pathname;
@@ -563,10 +575,18 @@ export function hatchDepsCheck(spec) {
         if (files[key] === undefined) { try { Deno.removeSync(`${hs}/${name}`); } catch { /* absent */ } } else Deno.writeTextFileSync(`${hs}/${name}`, files[key]);
       }
     };
+    const putPins = (pins) => {
+      const app = `${repo}/apps/brawl-chess`;
+      Deno.mkdirSync(`${app}/cue.mod`, { recursive: true });
+      for (const [name, key] of [['mise.lock', 'lock'], ['cue.mod/module.cue', 'mod'], ['saytw', 'saytw']]) {
+        if (pins[key] === undefined) { try { Deno.removeSync(`${app}/${name}`); } catch { /* absent */ } } else Deno.writeTextFileSync(`${app}/${name}`, pins[key]);
+      }
+    };
     Deno.mkdirSync(repo, { recursive: true });
     run('git', ['init', '-q', '-b', 'main'], repo);
     if (spec.main) {
       put(spec.main);
+      if (spec.pins?.main) putPins(spec.pins.main);
       run('git', ['add', '-A'], repo);
       run('git', ['-c', 'user.email=a@b.invalid', '-c', 'user.name=x', 'commit', '-qm', 'main'], repo);
       if (spec.baked === 'main') run('sh', [script, 'write', repo], repo);
@@ -575,10 +595,16 @@ export function hatchDepsCheck(spec) {
       Deno.mkdirSync(`${dir}/cache/factory-actor`, { recursive: true });
       Deno.writeTextFileSync(`${dir}/cache/factory-actor/hatch-deps.sha256`, 'not-the-hash\n');
     }
+    if (spec.pinsBaked === 'other') Deno.writeTextFileSync(`${dir}/cache/factory-actor/pins.sha256`, 'not-the-pins-hash\n');
+    else if (spec.pinsBaked === 'none') { try { Deno.removeSync(`${dir}/cache/factory-actor/pins.sha256`); } catch { /* absent */ } }
     if (spec.files) put(spec.files);
     else if (spec.main) Deno.removeSync(hs, { recursive: true });
+    if (spec.pins?.files) putPins(spec.pins.files);
     const r = run('sh', [script, 'check', repo], repo);
     const kind = r.code === 0 ? 'pass'
+      : /edits the app's toolchain pins/.test(r.stderr) ? 'pinsedit'
+      : /no toolchain-pins record/.test(r.stderr) ? 'nopins'
+      : /toolchain pins|\{mise\.lock/.test(r.stderr) ? 'pinsstale'
       : /edits hatch-src's dependencies/.test(r.stderr) ? 'edits'
       : /no hatch-deps record/.test(r.stderr) ? 'norecord'
       : /is missing/.test(r.stderr) ? 'missing'
@@ -652,4 +678,14 @@ export function actorSaytView() {
     writesRecord: text.includes('> /usr/local/lib/factory-actor/sayt-version'),
     labelled: text.includes('LABEL pronto.factory.sayt-version="${SAYT_VERSION}"'),
   };
+}
+
+/** tailBytes with a redact that hides the word SECRET: shows the redaction runs before the cut. */
+export function tailRedacted(text, maxBytes) {
+  return tailBytesRaw(text, maxBytes, (t) => t.replaceAll("SECRET", "[REDACTED]"));
+}
+
+/** shapeKeptWork with the default patch bound and a small diffstat bound. */
+export function keptWithStatBound(stat, patch, maxStatBytes) {
+  return shapeKeptWork({ stat, patch }, 65536, (t) => t, maxStatBytes);
 }

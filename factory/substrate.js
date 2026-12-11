@@ -657,6 +657,70 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
   throw new Error(`unsupported repoKind for substrate workflow: ${repoKind}`);
 }
 
+/** Strips every terminal escape sequence (CSI, OSC, DCS/PM/APC/SOS strings, charset and other ESC pairs, a lone ESC) and every C0 control but
+ * newline and tab (BEL, BS, NUL, lone or paired CR), plus DEL, so output Claude controls cannot redraw or forge a log line. */
+export function stripAnsi(text) {
+  return String(text ?? "")
+    // deno-lint-ignore no-control-regex -- the control characters are what this strips
+    .replace(/\u001b[PX^_\]][^\u001b\u0007]*(?:\u0007|\u001b\\|$)/g, "")
+    // deno-lint-ignore no-control-regex -- the control characters are what this strips
+    .replace(/\u001b\[[0-?]*[ -\/]*[@-~]/g, "")
+    // deno-lint-ignore no-control-regex -- the control characters are what this strips
+    .replace(/\u001b[ -\/]*[0-~]?/g, "")
+    // deno-lint-ignore no-control-regex -- the control characters are what this strips
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+}
+
+/** Marks every line as quoted output ("| "), so a line of it can never pass for the controller's own. */
+export function quoteLines(text) {
+  const t = String(text ?? "");
+  return t === "" ? "" : t.split("\n").map((l) => `| ${l}`).join("\n");
+}
+
+/** The last `maxBytes` bytes of `text` (UTF-8 safe), after ANSI is stripped, `redact` applied to the whole text (before any cut, so a secret
+ * across the cut cannot leave a fragment) and trailing blanks trimmed; a cut tail starts with a "...[cut N bytes]" marker. */
+export function tailBytes(text, maxBytes = 4096, redact = (t) => t) {
+  const clean = redact(stripAnsi(text)).trimEnd();
+  const bytes = new TextEncoder().encode(clean);
+  if (bytes.length <= maxBytes) return clean;
+  let start = bytes.length - maxBytes;
+  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+  return `...[cut ${start} bytes]\n${new TextDecoder().decode(bytes.subarray(start))}`;
+}
+
+/** The first `maxBytes` bytes of `text` (UTF-8 safe), ANSI stripped and redacted before the cut; a cut text ends with a "[cut N bytes]" marker. */
+export function headBytes(text, maxBytes = 65536, redact = (t) => t) {
+  const clean = redact(stripAnsi(text));
+  const bytes = new TextEncoder().encode(clean);
+  if (bytes.length <= maxBytes) return clean;
+  let end = maxBytes;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return `${new TextDecoder().decode(bytes.subarray(0, end))}\n[cut ${bytes.length - end} bytes]`;
+}
+
+/** What a failed gate step printed: the bounded tail of both streams, labelled and quoted line by line. A step that printed nothing (or only blanks) says so. */
+export function shapeStepOutput({ stdout = "", stderr = "" } = {}, maxBytes = 4096, redact = (t) => t) {
+  const out = tailBytes(stdout, maxBytes, redact);
+  const err = tailBytes(stderr, maxBytes, redact);
+  if (out === "" && err === "") return "(no output)";
+  return [out !== "" ? `stdout:\n${quoteLines(out)}` : "", err !== "" ? `stderr:\n${quoteLines(err)}` : ""].filter(Boolean).join("\n");
+}
+
+/** Claude's work kept in the log when verify fails: the diffstat (bounded to `maxStatBytes`), then the patch bounded to `maxPatchBytes`, each quoted line by line. */
+export function shapeKeptWork({ stat = "", patch = "" } = {}, maxPatchBytes = 65536, redact = (t) => t, maxStatBytes = 8192) {
+  return `diffstat:\n${quoteLines(headBytes(stat, maxStatBytes, redact).trimEnd())}\npatch:\n${quoteLines(headBytes(patch, maxPatchBytes, redact))}`;
+}
+
+/** `text` cut to at most `max` UTF-16 units without splitting a surrogate pair. */
+export function capReason(text, max) {
+  const t = String(text ?? "");
+  if (t.length <= max) return t;
+  let end = max;
+  const c = t.charCodeAt(end - 1);
+  if (c >= 0xd800 && c <= 0xdbff) end--;
+  return t.slice(0, end);
+}
+
 /** Evaluates executed workflow step results into a clean summary verdict. */
 export function evaluateWorkflowRun(stepResults = []) {
   const steps = Array.isArray(stepResults) ? stepResults : [];
@@ -669,7 +733,7 @@ export function evaluateWorkflowRun(stepResults = []) {
     failedSteps: failedSteps.map((s) => ({
       name: String(s?.name ?? "unknown"),
       code: Number(s?.code ?? 1),
-      reason: String(s?.reason ?? s?.stderr ?? "failed"),
+      reason: String(s?.reason ?? s?.output ?? s?.stderr ?? "failed"),
     })),
   };
 }
@@ -1253,8 +1317,10 @@ export function meterManifests(rules = meterRules, imageOverride = null) {
  * verify actor's `./saytw generate` download sayt after Claude had spent; the controller refuses it first, with exit 3 and this one line. */
 export function saytVersionRefusal({ image, saytw }) {
   if (saytw === null || saytw === undefined) return null;
+  // The first assignment only: it is the pin; later lines (the launcher's own normalising of it) are not read.
   const m = /^SAYT_VERSION="\$\{SAYT_VERSION:-([^}"]+)\}"/m.exec(saytw);
   if (!m) return "the target's saytw has no SAYT_VERSION default to compare with the actor image's sayt; fix the launcher or this check (factory/substrate.js saytVersionRefusal)";
+  if (m[1] === "latest") return "the target's saytw pins sayt `latest`, which is no pin: a run gates with whatever release is current, which the actor image cannot hold; pin a release in saytw";
   const want = m[1].startsWith("v") ? m[1] : `v${m[1]}`;
   const have0 = String(image ?? "").trim();
   const have = have0 === "" || have0.startsWith("v") ? have0 : `v${have0}`;
