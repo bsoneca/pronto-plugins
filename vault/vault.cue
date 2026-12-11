@@ -4,14 +4,17 @@
 // closed, so one written here is an error, and the emitter refuses one too.
 package vault
 
-import "list"
+import (
+	"list"
+	"strings"
+)
 
 // A key id: a name and a version, `app-key@3`.
 #Kid: =~"^[a-z0-9_-]{1,56}@[0-9]{1,6}$"
 
 // A public key, base64url without padding: `pk1.` an X25519 key (32 bytes), or `pk2.` an X-Wing key (1216 bytes;
-// pv2, experimental, held back by `experimental: pv2`). A private key is `sk1.` or `sk2.`, and has no place here.
-#PublicKey: =~"^pk1\\.[A-Za-z0-9_-]{43}$" | =~"^pk2\\.[A-Za-z0-9_-]{1622}$"
+// pv2, experimental, held back by `experimental: pv2`; 1622 characters after the prefix, counted apart from the pattern: RE2 repeats at most 1000). A private key is `sk1.` or `sk2.`, and has no place here.
+#PublicKey: =~"^pk1\\.[A-Za-z0-9_-]{43}$" | (=~"^pk2\\.[A-Za-z0-9_-]+$" & strings.MinRunes(1626) & strings.MaxRunes(1626))
 
 // Where a private key is read from, as a vals reference (github.com/helmfile/vals): a secret store the
 // reader's runtime already has. Only these three, written so that no vals option fits: no query (so no
