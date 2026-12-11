@@ -17,7 +17,7 @@ The rules of each stay in that skill; this one only says what starts, when, and 
 | --- | --- |
 | The lead itself, an architect's design, every review of a pull request | Opus |
 | An issue's code, a bug fix, a release-found fix, a merge conflict | Sonnet |
-| A watcher: runs one command, reports its lines, changes nothing | Haiku |
+| A watcher: runs one command, reports its lines, changes nothing but the bugs `alerts` files and prod-watch's own cursor | Haiku |
 
 A watcher only reads and reports. What it finds becomes an issue on the board (`alerts` files its
 own; the lead files the rest with the pronto-bug skill), and the board's queue gives it to a lane.
@@ -60,8 +60,9 @@ From the repository's root, in this order:
 
 ## Rules
 
-- Every pull request, the watchers' fixes included, gets one Opus review before auto-merge is armed,
-  then merges by the repository's own path (pronto's automerge after ci); never `--admin`.
+- Every pull request, fixes of what a watcher found included, gets one Opus review before auto-merge is armed,
+  then merges by the repository's own path (pronto's automerge after ci); never `--admin`, except a held
+  pull request on the terms of the repository's dev-flow doc ("Held pull requests").
 - Recurring session jobs end with the session (and expire after some days): run this skill again
   to restore them. It adds only what is missing.
 - Stop a watcher with CronDelete, never by leaving it to fail. Stop every stack, browser or gate a
