@@ -88,6 +88,11 @@ that sets none gets upstream's render as it is, which the contract test holds):
   {replicas, preview}` for the one named (upstream's full name; an unknown name, and `<app>-electric`, are refused). A preview without a number keeps upstream's one pod.
 - `daprProbes: {liveness, readiness}: {period, timeout, threshold}`: the Dapr sidecar's probes, as pod annotations on every
   Deployment that joins the mesh (a tenant's pods are left alone). Dapr's own fail on a node whose load outruns its cores.
+- `startupProbe: {period, timeout, threshold}` (5 s, 5 s, 30: 150 s, under the 180 s `waits.rollout`, so a container that never starts is restarted before the rollout wait ends): a startup probe on every container of upstream's
+  Deployments that has a liveness probe and no startup probe (a readiness-only container is never killed by a probe, and stays so), asking the same handler, so liveness and readiness
+  begin once the container listens. A container starved of CPU (Caddy, Electric) takes about a minute to start on a loaded node,
+  longer than upstream's liveness window (about 35 s), and was killed before it listened (PRONTO-3647). `<app>-electric` is also
+  rendered with the `Recreate` strategy: a rolling update starts the new pod beside the old, which holds Electric's lock.
 - `previewYield`: a preview yields to production on the node they share. Its pods run under a PriorityClass (default
   name `pronto-preview`, value -1000 always, never preempting) that the engine applies before the preview's objects; each container's CPU
   request and limit are the preview's (`requests.cpu` 25m, `limits.cpu` 300m) and a container with no memory request gets
