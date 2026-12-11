@@ -57,7 +57,7 @@ The context `pv1|app|table|column|row|owner` is the associated data of the encry
 
 ### Store one text string per value, with typed keys
 
-A sealed value is `pv1.<n>.<kid>.<enc>.<wrapped>[…].<iv>.<ct>` in base64url, with 1 to 64 recipients and at most 1 MiB of plaintext. The parser accepts only the canonical spelling and checks sizes before any decryption. Public keys are `pk1.…` and private keys `sk1.…`. `seal` accepts only the first kind, and `open` and `rewrap` only the second. A key id (kid) is a name and a version, such as `coach-key@1`. The API is five functions: `generateKeyPair`, `seal`, `open`, `rewrap` and `kidsOf` ([README](README.md)).
+A sealed value is `pv1.<n>.<kid>.<enc>.<wrapped>[…].<iv>.<ct>`, with enc, wrapped, iv and ct in base64url, and 1 to 64 recipients and at most 1 MiB of plaintext. The parser accepts only the canonical spelling and checks sizes before any decryption. Public keys are `pk1.…` and private keys `sk1.…`. `seal` accepts only public keys and `open` only a private key; `rewrap` takes a private key to open and public keys for the new recipients. A key id (kid) is a name and a version, such as `coach-key@1`. The API is five functions: `generateKeyPair`, `seal`, `open`, `rewrap` and `kidsOf` ([README](README.md)).
 
 ### Rotate keys by expand, rewrap, contract
 
@@ -88,7 +88,7 @@ Each app names where its private keys live, as a [vals](https://github.com/helmf
 | App | `keySource` | Store |
 | --- | --- | --- |
 | Coach | `ref+vault://…` | OpenBao key-value store |
-| Ume | `ref+gcpsecrets://PROJECT/SECRET` | Google Secret Manager |
+| An app on Google Cloud | `ref+gcpsecrets://PROJECT/SECRET` | Google Secret Manager |
 | Default | `ref+sops://file#/key` | SOPS + age in git, as today |
 
 Each release target resolves the reference at deploy time into what it delivers: a Kubernetes Secret, an environment variable or a file. The reader's hatch reads `sk1.` from there, so no app calls a secrets service at run time. vals is Apache-2.0 and a single CLI, so nothing ties an app to Kubernetes or to one cloud. External Secrets Operator was rejected because it runs only on Kubernetes.
