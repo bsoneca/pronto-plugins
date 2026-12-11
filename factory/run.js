@@ -362,15 +362,49 @@ export function branchName(key, title = "work") {
   return `${k}/${slug}`;
 }
 
-/** Builds the implementation brief handed to `claude -p` inside the job container. */
+/** A verifier step as Claude runs it: the full-suite switch taken off (`UNIT_ALL=1` as an env var, a prefix or an `export`; a trailing
+ * ` --all`, which tests/unit.ts reads as UNIT_ALL). A form it cannot take off safely (UNIT_ALL left over) stays as it was.
+ * @returns {{cmd: string, env: Record<string,string>}} */
+function plainStep(st) {
+  const env = Object.fromEntries(Object.entries(st?.env ?? {}).filter(([k]) => k !== "UNIT_ALL"));
+  const cmd = String(st?.cmd)
+    .replace(/\bexport\s+UNIT_ALL=[^\s;)]+\s*;\s*/g, "")
+    .replace(/\bUNIT_ALL=[^\s;)]+(\s+|\s*;\s*)/g, "")
+    .replace(/\s+--all(?=[\s)]*$)/, "");
+  return /UNIT_ALL/.test(cmd) ? { cmd: String(st?.cmd), env: st?.env ?? {} } : { cmd, env };
+}
+
+/** One step as the text of a command: its env as `export` prefixes, then its command. */
+function stepText({ cmd, env }) {
+  return `\`${Object.entries(env ?? {}).map(([k, v]) => `export ${k}=${v}; `).join("")}${cmd}\``;
+}
+
+/** A step that checks the tree has no diff: it fails until Claude has committed, so it is not part of Claude's pre-commit list. */
+const isNoDiffStep = (st) => /git status --porcelain/.test(String(st?.cmd));
+
+/** Builds the implementation brief handed to `claude -p` inside the job container.
+ * Claude runs the verifier's steps with the full-suite switch (`UNIT_ALL`, `--all`) taken off: a plain `./saytw test` reports a suite whose
+ * inputs are unchanged since its last green run as cached, while the full run costs most of the time budget (PRONTO-3628); the verifier
+ * runs the full gate afterwards, offline. The verifier's own steps are listed as the bar only when they differ from Claude's. */
 export function buildBrief(issue, rulesText = "", gateSteps = []) {
-  const gate = (gateSteps ?? []).map((st) => {
-    const env = Object.entries(st?.env ?? {}).map(([k, v]) => `export ${k}=${v}; `).join("");
-    return `\`${env}${st?.cmd}\``;
-  });
-  const verify = gate.length > 0
-    ? `Before you commit, run what the verifier runs, in this order, from the repository root, and fix what fails (the verifier fails on a generated file you did not stage, so \`git add\` what generate wrote):\n${gate.map((g) => `- ${g}`).join("\n")}`
-    : "Before you commit, in the app's folder you changed: run `./saytw generate`, `git add` everything it wrote, then run `./saytw lint` and `./saytw test`, and fix what they report. The verifier runs the same steps and fails on a generated file you did not stage.";
+  const steps = (gateSteps ?? []).filter((st) => st?.cmd);
+  const noSwitch = "Never set UNIT_ALL or pass --all when you test: the verifier runs the full gate afterwards, offline, and a failure there is a failed run.";
+  const cachedNote = "In a fresh actor your first plain test runs every suite (the green-run records are not seeded, PRONTO-3630); repeats run only the suites your edits touched.";
+  let verify;
+  if (steps.length > 0) {
+    const mine = [...new Set(steps.filter((st) => !isNoDiffStep(st)).map((st) => stepText(plainStep(st))))];
+    const bar = [...new Set(steps.map((st) => stepText({ cmd: String(st.cmd), env: st.env ?? {} })))];
+    const differs = mine.join("\n") !== bar.join("\n");
+    const generates = steps.some((st) => /\bgenerate\b/.test(String(st.cmd)));
+    const tests = steps.some((st) => /\btest\b/.test(String(st.cmd)));
+    verify = [
+      `Before you commit, run these, in this order, from the repository root, and fix what fails${generates ? " (the verifier fails on a generated file you did not stage, so `git add` what generate wrote)" : ""}:\n${mine.map((g) => `- ${g}`).join("\n")}`,
+      tests ? cachedNote : "",
+      differs ? `${noSwitch} For the bar only (not commands to copy), the verifier runs:\n${bar.map((g) => `- ${g}`).join("\n")}` : "",
+    ].filter(Boolean).join("\n\n");
+  } else {
+    verify = `Before you commit, in the app's folder you changed: run \`./saytw generate\`, \`git add\` everything it wrote, then run \`./saytw lint\` and the plain \`./saytw test\`, and fix what they report. ${cachedNote} ${noSwitch} It fails on a generated file you did not stage.`;
+  }
   const lines = [
     `Implement ${issue.key}: ${issue.title}`,
     "",

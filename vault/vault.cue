@@ -12,6 +12,20 @@ import "list"
 // An X25519 public key, `pk1.` and base64url without padding. A private key is `sk1.`, and has no place here.
 #PublicKey: =~"^pk1\\.[A-Za-z0-9_-]{43}$"
 
+// Where a private key is read from, as a vals reference (github.com/helmfile/vals): a secret store the
+// reader's runtime already has. Only these three, written so that no vals option fits: no query (so no
+// `address`, `token_file` or `auth_*`, which send a token or a local file to any host; gcpsecrets keeps its
+// `version`), no absolute path, no `..`, and never echo, file, envsubst or exec. keys.ts reads the two
+// patterns below from here (vault/emit.ts refRules), so they are written once.
+//   sops:        ref+sops://<relative path>.enc.yaml|.json#/<key>
+//   vault:       ref+vault://<kv path>#/<field>
+//   gcpsecrets:  ref+gcpsecrets://<project>/<secret>[?version=<n>][#/<key>]
+refRules: {
+	allow: "^ref\\+(sops://[A-Za-z0-9_][A-Za-z0-9_./-]*\\.enc\\.(yaml|json)#/[a-z0-9_@/-]+|vault://[A-Za-z0-9_/-]+#/?[A-Za-z0-9_-]+|gcpsecrets://[a-z0-9-]+/[A-Za-z0-9_-]+(\\?version=[0-9]+)?(#/[A-Za-z0-9_/-]+)?)$"
+	deny:  "\\.\\."
+}
+#Ref: =~refRules.allow & !~refRules.deny
+
 #Recipient: {
 	kid:       #Kid
 	publicKey: #PublicKey
@@ -35,6 +49,13 @@ import "list"
 	keys: [#Kid]: {publicKey: #PublicKey}
 	// A sealed field's name is a plain lowercase label (never `__proto__`).
 	sealed: [=~"^[a-z][a-z0-9_]{0,62}$"]: #Sealed
+
+	// Where each key's private half is read from by a service that holds it: `vault/keys.ts` resolves these.
+	// Never emitted to the page's or the services' JS. Defaults to a sops file beside the app.
+	keySource: {for k, _ in keys {(k): *"ref+sops://vault.enc.yaml#/\(k)" | #Ref}}
+	// A source for a kid that has no key is a typo.
+	_orphan: [for k, _ in keySource if keys[k] == _|_ {k}]
+	_orphan: []
 
 	// Every recipient of a sealed field is a key of the app.
 	_missing: [for _, s in sealed for r in s.recipients if keys[r] == _|_ {r}]
