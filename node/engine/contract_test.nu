@@ -328,12 +328,12 @@ def restore-dapr-probes [o: record]: nothing -> record {
 	if ($kept | columns | is-empty) { $o | reject spec.template.metadata.annotations } else { $o | update spec.template.metadata.annotations $kept }
 }
 
-# The startup probe the engine gives a container with a liveness or readiness probe (node.cue's Release.startupProbe, at its defaults: the fixtures set none), and Electric's Recreate strategy,
+# The startup probe the engine gives a container with a liveness probe (node.cue's Release.startupProbe, at its defaults: the fixtures set none), and Electric's Recreate strategy,
 # as declared additions: the same values, so a change to them is a change here. Undone only where the value is the engine's (a startup probe or strategy upstream set otherwise stays).
-const startup_timing = {periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 36}
+const startup_timing = {periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 30}
 def restore-startup [o: record]: nothing -> record {
 	let containers = ($o.spec.template.spec.containers | each {|c|
-		let from = (if ($c | get -o livenessProbe) != null { $c.livenessProbe } else if ($c | get -o readinessProbe) != null { $c.readinessProbe } else { null })
+		let from = ($c | get -o livenessProbe)
 		if $from == null or ($c | get -o startupProbe) == null { $c } else {
 			let timing = ($from | reject -o initialDelaySeconds periodSeconds timeoutSeconds failureThreshold successThreshold terminationGracePeriodSeconds | merge $startup_timing)
 			if $c.startupProbe == $timing { $c | reject startupProbe } else { $c }

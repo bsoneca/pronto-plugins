@@ -1005,12 +1005,12 @@ import (
 		liveness:  {period: int & >=1 | *20, timeout: int & >=1 | *5, threshold: int & >=1 | *5}
 		readiness: {period: int & >=1 | *10, timeout: int & >=1 | *5, threshold: int & >=1 | *5}
 	}
-	// The startup probe of every container of upstream's Deployments that has a liveness or readiness probe and no startup probe of its own: the same handler (the HTTP path or
-	// TCP port the liveness probe asks, else the readiness probe's), asked every `period` seconds for up to `period` x `threshold` seconds (3 minutes) before the kubelet
+	// The startup probe of every container of upstream's Deployments that has a liveness probe and no startup probe of its own: the same handler (the HTTP path or
+	// TCP port the liveness probe asks), asked every `period` seconds for up to `period` x `threshold` seconds (150 s: under the release's 180 s rollout wait, so a container that never starts is restarted once before the wait ends) before the kubelet
 	// gives up and restarts the container; the liveness and readiness probes begin only once it passes. On a node whose load outruns its cores a container under its CPU limit
 	// takes a minute to start (Caddy, Electric's BEAM: PRONTO-3647), longer than the liveness window upstream's probes allow (about 35 s), so each start was killed before
 	// it listened, and the restart began the slow start again. A container that starts at once passes it on its first ask: nothing is delayed.
-	startupProbe: {period: int & >=1 | *5, timeout: int & >=1 | *5, threshold: int & >=1 | *36}
+	startupProbe: {period: int & >=1 | *5, timeout: int & >=1 | *5, threshold: int & >=1 | *30}
 	// A preview yields to production on the one node they share. Its pods run under a PriorityClass below every other pod's (the engine applies the class before the
 	// preview's objects), so the scheduler and the kubelet's eviction give way to production's; and each of its containers states its CPU: the request and the limit
 	// below replace the app's own (a preview's budget is what the node's other tenants leave, not what production is sized for), and a container with no memory
@@ -2727,14 +2727,10 @@ import (
 					if !production {priorityClassName: release.previewYield.priorityClass}
 					containers: [for c in in.spec.template.spec.containers {
 						for k, v in c if k != "resources" && k != "env" {(k): v}
-						// The startup probe (Release.startupProbe), on a container that has a probe to hold back and none of its own.
-						let handlerOf = [
-							if c.livenessProbe != _|_ {c.livenessProbe},
-							if c.readinessProbe != _|_ {c.readinessProbe},
-						]
-						if c.startupProbe == _|_ if len(handlerOf) > 0 {
+						// Only a container with a liveness probe: one with a readiness probe alone (the lake writer's "patient" one, vector, a daprd on a TCP port) is not one a probe kills, and stays so.
+						if c.startupProbe == _|_ if c.livenessProbe != _|_ {
 							startupProbe: {
-								for k, v in handlerOf[0] if !list.Contains(["initialDelaySeconds", "periodSeconds", "timeoutSeconds", "failureThreshold", "successThreshold", "terminationGracePeriodSeconds"], k) {(k): v}
+								for k, v in c.livenessProbe if !list.Contains(["initialDelaySeconds", "periodSeconds", "timeoutSeconds", "failureThreshold", "successThreshold", "terminationGracePeriodSeconds"], k) {(k): v}
 								periodSeconds:    release.startupProbe.period
 								timeoutSeconds:   release.startupProbe.timeout
 								failureThreshold: release.startupProbe.threshold

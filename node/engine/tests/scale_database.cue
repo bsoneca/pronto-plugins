@@ -145,12 +145,13 @@ cases: {
 		_got:  list.SortStrings(_ann["app-crud"])
 		_want: ["dapr.io/sidecar-liveness-probe-period-seconds=30", "dapr.io/sidecar-liveness-probe-threshold=5", "dapr.io/sidecar-liveness-probe-timeout-seconds=5", "dapr.io/sidecar-readiness-probe-period-seconds=10", "dapr.io/sidecar-readiness-probe-threshold=5", "dapr.io/sidecar-readiness-probe-timeout-seconds=5"]
 	}
-	"a container with a probe gets a startup probe of the same handler and the release's timing, one with none or its own is left, and Electric alone is Recreate": {
+	"a container with a liveness probe gets a startup probe of its handler and the release's timing, one with a readiness probe alone or its own startup probe is left, and Electric alone is Recreate": {
 		_m: (_tuned & {release: startupProbe: threshold: 60}).objects
 		_d: {for o in _m if o.kind == "Deployment" {(o.metadata.name): o}}
 		_got: {
 			caddy:    _d["app-caddy"].spec.template.spec.containers[0].startupProbe
 			crud:     _d["app-crud"].spec.template.spec.containers[0].startupProbe != _|_
+			electricProbe: _d["app-electric"].spec.template.spec.containers[0].startupProbe
 			electric: _d["app-electric"].spec.strategy
 			ticker:   _d["app-ticker"].spec.strategy
 			crudStrategy: _d["app-crud"].spec.strategy != _|_
@@ -158,6 +159,7 @@ cases: {
 		_want: {
 			caddy: {httpGet: {path: "/health", port: 8080}, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 60}
 			crud:         false
+			electricProbe: {tcpSocket: {port: 3000}, failureThreshold: 7}
 			electric:     {type: "Recreate"}
 			ticker:       {type: "Recreate"}
 			crudStrategy: false
