@@ -41,15 +41,16 @@ From the repository's root, in this order:
    | --- | --- | --- | --- |
    | PRs | hourly, :47 | `pronto-devflow prs .` | exit 1: each forgotten PR to its session or a lane (pronto-sprint-plan, step 4), after `pronto-devflow why <owner/repo>#<n>` |
    | Alerts | hourly, :23 | `pronto-devflow alerts . --new` | `N filed`: the bugs it filed, at their priority, join the queue; `unavailable`: say which project could not be read, never "all is well" |
-   | Logs, per app | every 30 min, :13 and :43 | from `apps/<app>`: `deno run -A prod-watch/prod-watch.ts <app>` | each new, regressed or rising fingerprint: noise or a bug, as the pronto-prod-watch skill says; a bug is filed (pronto-bug) and goes through the queue |
+   | Logs, per app | every 30 min, :13 and :43 | from `apps/<app>`: `deno run -A prod-watch/prod-watch.ts <app>` | each new, regressed or rising fingerprint, by the pronto-prod-watch skill's steps 2 to 4: noise is marked by the lead; a bug is filed (pronto-bug), and the session that fixes it runs `mark <fp> watching --pr N`, then `mark <fp> fixed --pr N` once the release shows it stopped |
    | Flags | hourly, :37 | `pronto-devflow flags . --new` | each pending flag goes to the flag lane (pronto-flip), one at a time |
 
    A job names the repository path in its prompt, since a fire runs with no memory of this turn.
-3. **Fill every lane.** For each free slot `status` shows, start the lane's next issue: `pronto-devflow
-   pull . [--lane SRE|architect]` takes the first of its queue (oldest filed, a P1 or P0 bug first).
-   Each issue is its own session on Sonnet working it with the pronto-issue skill; an architect's
-   issue runs on Opus (the pronto-architect skill). `pull` refuses past the usage cap: then start
-   nothing, a P0 excepted.
+3. **Fill every lane.** For each free slot `status` shows, start a session whose first step is
+   `pronto-devflow pull . [--lane SRE|architect]`: the session pulls, so the claim is its own, and
+   `pull` takes the first of the lane's queue (oldest filed, a P1 or P0 bug first). An engineer's or
+   SRE's session runs on Sonnet with the pronto-issue skill; an architect's on the model
+   `devFlow.architectModel` names (the pronto-architect skill). `pull` refuses past the usage cap:
+   then start nothing, a P0 excepted.
 4. **Run the loop.** From here the session is the pronto-sprint-plan loop, self-paced with /loop
    (about 20 minutes when nothing waits): `now`, stock each lane's queue, starving, stuck, forgotten
    PRs, approved suggestions, the report. A watcher's report is one more input to the next pass, read
