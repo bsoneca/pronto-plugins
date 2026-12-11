@@ -15,6 +15,8 @@ _saytw: {
 	text: "#!/bin/sh\nset -e\n\nSAYT_VERSION=\"${SAYT_VERSION:-\(v)}\"\n"
 }
 
+_pinsSame: {lock: *"M1" | string, mod: *"C1" | string, saytw: *"S1" | string}
+
 _hatchSame: {lock: "L1", pkg: "P1", pkgLock: "K1"}
 
 _subTpl: {
@@ -895,15 +897,24 @@ cases: {
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "none"}], holds: {code: 1, kind: "norecord"}},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: {lock: "L1", pkg: "P1"}, baked: "main"}], holds: {code: 1, kind: "missing"}, why: "a missing lockfile is named, not hashed as empty"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: null, baked: "main"}], holds: {code: 1, kind: "nosrc"}, why: "no hatch-src but the image has a record"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame}}], holds: {code: 0, kind: "pass"}, why: "the app's mise.lock, cue.mod and saytw are what the image was built with"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame & {lock: "M2"}}}], holds: {code: 1, kind: "pinsedit"}, why: "the branch moved mise.lock (a tool the offline gate would download): named, not an opaque failure"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame & {mod: "C2"}}}], holds: {code: 1, kind: "pinsedit"}, why: "a CUE module version the image's cue cache lacks"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame & {saytw: "S2"}}}], holds: {code: 1, kind: "pinsedit"}, why: "Claude bumped saytw"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: {lock: "M1", mod: "C1"}}}], holds: {code: 1, kind: "pinsedit"}, why: "a deleted pin file differs from a present one"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pinsBaked: "other", pins: {main: _pinsSame, files: _pinsSame & {lock: "M2"}}}], holds: {code: 1, kind: "pinsstale"}, why: "the pins record is neither the checkout's nor main's: the image is stale, rebuild"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pinsBaked: "none", pins: {main: _pinsSame, files: _pinsSame}}], holds: {code: 1, kind: "nopins"}, why: "an image with a hatch-deps record but no pins.sha256"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: null, files: null, baked: "none", pins: {files: _pinsSame}}], holds: {code: 1, kind: "nopins"}, why: "no hatch-src and no record, but the app is there: the image has no toolchain-pins record"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: null, files: null, baked: "none"}], holds: {code: 0, kind: "pass"}, why: "a checkout of another target passes only against an image with no record"},
 	]}
 	"factory substrate: the actor image carries the sayt the target's saytw pins, or the run is refused before Claude starts": {suite: "factory", steps: [
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.51.1\n", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: null, why: "the same version passes"},
-		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.49.7\n", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image carries sayt v0.49.7 but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "PRONTO-1135: the offline verify actor's generate tried to download v0.51.1 after Claude had spent"},
+		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.49.7\n", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image carries sayt v0.49.7 but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "PRONTO-3562 (seen in the PRONTO-1135 trial): the offline verify actor's generate tried to download v0.51.1 after Claude had spent"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.52.0", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image carries sayt v0.52.0 but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "a newer image is as stale as an older one: the check is equality"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "0.51.1", saytw: (_saytw & {v: "0.51.1"}).text}], expect: null, why: "saytw adds the v itself, so a pin written without it is the same release"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: null, saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image has no sayt version record, but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an image built before the record existed"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image has no sayt version record, but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)"},
+		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.51.1", saytw: (_saytw & {v: "latest"}).text}], expect: "the target's saytw pins sayt `latest`, which is no pin: a run gates with whatever release is current, which the actor image cannot hold; pin a release in saytw", why: "a moving release is refused as unpinned, not compared"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.51.1", saytw: null}], expect: null, why: "a target with no saytw has nothing to compare"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.51.1", saytw: "#!/bin/sh\nset -e\n"}], expect: "the target's saytw has no SAYT_VERSION default to compare with the actor image's sayt; fix the launcher or this check (factory/substrate.js saytVersionRefusal)", why: "a launcher this rule cannot read fails closed, not open"},
 	]}

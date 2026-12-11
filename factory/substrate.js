@@ -1253,8 +1253,10 @@ export function meterManifests(rules = meterRules, imageOverride = null) {
  * verify actor's `./saytw generate` download sayt after Claude had spent; the controller refuses it first, with exit 3 and this one line. */
 export function saytVersionRefusal({ image, saytw }) {
   if (saytw === null || saytw === undefined) return null;
+  // The first assignment only: it is the pin; later lines (the launcher's own normalising of it) are not read.
   const m = /^SAYT_VERSION="\$\{SAYT_VERSION:-([^}"]+)\}"/m.exec(saytw);
   if (!m) return "the target's saytw has no SAYT_VERSION default to compare with the actor image's sayt; fix the launcher or this check (factory/substrate.js saytVersionRefusal)";
+  if (m[1] === "latest") return "the target's saytw pins sayt `latest`, which is no pin: a run gates with whatever release is current, which the actor image cannot hold; pin a release in saytw";
   const want = m[1].startsWith("v") ? m[1] : `v${m[1]}`;
   const have0 = String(image ?? "").trim();
   const have = have0 === "" || have0.startsWith("v") ? have0 : `v${have0}`;
