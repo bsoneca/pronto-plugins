@@ -13,7 +13,7 @@ const timeoutMs = () => Number(Deno.env.get("PLANE_TIMEOUT_MS") ?? "") || 30_000
 // limit. So every process on the machine shares, in a directory of files: a cap on requests in flight
 // (a token file each, held only while a fetch runs), a breaker (down-until) that stops new calls
 // while Plane is answering 502, 503, 504 or nothing, and each process has a budget of retries.
-const callsDir = () => Deno.env.get("PLANE_CALLS_DIR") || `${Deno.env.get("HOME") ?? "/tmp"}/.cache/pronto/devflow/plane-calls`;
+export const callsDir = () => Deno.env.get("PLANE_CALLS_DIR") || `${Deno.env.get("HOME") ?? "/tmp"}/.cache/pronto/devflow/plane-calls`;
 const concurrency = () => Number(Deno.env.get("PLANE_CONCURRENCY") ?? "") || 4;
 const retryBudget = () => Number(Deno.env.get("PLANE_RETRY_BUDGET") ?? "") || 6;
 let retriesSpent = 0;
@@ -21,7 +21,8 @@ let retriesSpent = 0;
 const brt = (ms: number) => new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(ms);
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
-async function downUntil(dir: string): Promise<number | null> {
+/** When the machine-wide breaker opens until (ms since the epoch), or null when no call has opened it. */
+export async function downUntil(dir: string): Promise<number | null> {
   try {
     return Number(await Deno.readTextFile(`${dir}/down-until`));
   } catch {

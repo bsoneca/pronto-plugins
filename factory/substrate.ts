@@ -3,6 +3,7 @@
 // Pure planning, manifest generation, and verdicts live in factory/substrate.js.
 import { dirname, join } from "node:path";
 import { boardOf, devflowOf } from "../devflow/spec.ts";
+import { callsDir, downUntil } from "../devflow/plane.ts";
 import { dayOf } from "./ledger.js";
 import { meter as meterRules } from "./meter.js";
 import { attemptsForKey, importAll, open, recordAttempt, sessionListUsd, spendForCaps, walk } from "./ledger.ts";
@@ -103,6 +104,8 @@ import {
   substrate as substrateCfg,
   tokenMarginMs,
   workerPoolManifest,
+  BOARD_MOVE_EXIT,
+  boardMoveVerdict,
 } from "./substrate.js";
 import { ghKeychainService, annotationClearTolerated, credentialArgs, ghSecretManifest, gitEnvFrom, parseGithubRemote, secretAnnotationClearArgs, secretApplyArgs, verifyDeadlineMin } from "./publish.js";
 import { checkTokenCapabilities, readScopedToken } from "./ghtoken.ts";
@@ -3119,40 +3122,61 @@ async function cmdSubmit(key: string, args: string[]): Promise<number> {
   console.error(`submit: Job ${ns}/${name} created (run ${runId})`);
 
   // The board moves once the controller says it holds the issue's lock (as `run` moves it once it holds the lock), not when the Job is merely created: a pod that is refused
-  // admission (exit 3) never touched the board. A failure of the move ends the Job.
+  // admission (exit 3) never touched the board. When Plane's shared breaker is open the move waits it out and asks again (boardMoveVerdict, at most a few minutes); a refusal that is
+  // not Plane's, or a Plane that stays down, ends the Job, and the follow loop below ends with it (`board.ended`).
   let boardMoved = f.dryAdmit;
+  const board: { ended: { code: number } | null } = { ended: null };
+  let logs: Deno.ChildProcess | null = null;
+  let detached = false;
+  const endedCode = (): number | null => board.ended?.code ?? null;
+  // Runs beside the log feed (never awaited by it), so Ctrl-C works while it waits; real time counts against the wait, the command's own too.
   const moveBoard = async () => {
     if (boardMoved) return;
     boardMoved = true;
     const planeEnv: Record<string, string> = {};
-    for (const n of ["PLANE_API_KEY", "PLANE_TOKEN", "PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"]) {
+    // The breaker file the child writes is the one read here: the same directory and timeout reach both.
+    for (const n of ["PLANE_API_KEY", "PLANE_TOKEN", "PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG", "PLANE_CALLS_DIR", "PLANE_TIMEOUT_MS"]) {
       const v = Deno.env.get(n);
       if (v !== undefined) planeEnv[n] = v;
     }
-    const st = await runCmd(join(REPO_ROOT, "bin", "pronto-devflow"), ["start", repoDir, key], { env: planeEnv }).catch((e) => ({ ok: false, stderr: String(e) }));
-    if (!st.ok) {
-      console.error(`devflow start ${key} failed: ${st.stderr.trim()}; ending the Job`);
+    const began = Date.now();
+    let tries = 0;
+    for (;;) {
+      const st = await runCmd(join(REPO_ROOT, "bin", "pronto-devflow"), ["start", repoDir, key], { env: planeEnv, timeoutMs: 120_000 }).catch((e) => ({ ok: false, code: 3, stdout: "", stderr: String(e) }));
+      if (st.ok) return;
+      if (detached) return;
+      tries++;
+      const verdict = boardMoveVerdict({ stderr: st.stderr, downUntil: await downUntil(callsDir()), now: Date.now(), waitedMs: Date.now() - began, tries });
+      if (verdict.action === "retry") {
+        console.error(`submit: devflow start ${key} failed (${st.stderr.trim().split("\n")[0]}); ${verdict.reason}, asking again in ${Math.round(verdict.waitMs / 1000)} s`);
+        for (let left = verdict.waitMs; left > 0 && !detached; left -= 1000) await new Promise((r) => setTimeout(r, Math.min(left, 1000)));
+        if (detached) return;
+        continue;
+      }
+      console.error(`devflow start ${key} failed: ${[st.stderr.trim(), st.stdout.trim()].filter((t) => t !== "").join(" | ")}; ${verdict.reason}; ending the Job`);
       await endJob();
+      board.ended = { code: BOARD_MOVE_EXIT };
+      try { logs?.kill("SIGTERM"); } catch { /* already ended */ }
+      return;
     }
   };
 
   // Follow it: its logs (the controller's own progress lines and final JSON), then the Job's verdict.
-  let detached = false;
-  let logs: Deno.ChildProcess | null = null;
   const onSig = () => {
     detached = true;
     try { logs?.kill("SIGTERM"); } catch { /* already ended */ }
   };
   Deno.addSignalListener("SIGINT", onSig);
   Deno.addSignalListener("SIGTERM", onSig);
-  const onLine = async (line: string) => {
-    if (line.startsWith(ADMITTED_MARKER)) await moveBoard();
+  const onLine = (line: string) => {
+    if (line.startsWith(ADMITTED_MARKER)) moveBoard().catch((e) => console.error(`submit: the board move failed: ${(e as Error).message}`));
   };
   try {
     const startBy = Date.now() + substrateCfg.controllerJob.podStartTimeoutS * 1000;
     let streamed = false;
     let printed = 0;
     for (;;) {
+      { const e = endedCode(); if (e !== null) return e; }
       if (detached) break;
       const seen = await readJob(transport, profile, name);
       const out = jobOutcome(seen?.job, seen?.pods);
@@ -3163,7 +3187,7 @@ async function cmdSubmit(key: string, args: string[]): Promise<number> {
         for (let tries = 0; !streamed && printed === 0 && tries < 4 && !detached; tries++) {
           const r = await streamKubectl(transport, profile, ["logs", `job/${name}`, "-n", ns], (c) => { logs = c; }, onLine);
           printed += r.lines;
-          if (r.code === 0) break;
+          if (r.code === 0 || endedCode() !== null) break;
           await new Promise((res) => setTimeout(res, 2000));
         }
         console.error(`submit: Job ${name} finished: exit ${out.code}${out.reason ? ` (${out.reason})` : ""}`);
@@ -3190,6 +3214,7 @@ async function cmdSubmit(key: string, args: string[]): Promise<number> {
         onLine,
       );
       printed += r.lines;
+      { const e = endedCode(); if (e !== null) return e; }
       if (detached) break;
       if (r.code === 0) {
         streamed = true;

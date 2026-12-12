@@ -73,6 +73,7 @@ import {
   substrate as substrateConfig,
   tokenMarginMs,
   upOrder,
+  boardMoveVerdict,
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
@@ -165,6 +166,7 @@ export {
   ateletRegistryPatch,
   resolveImplementModel,
   tokenMarginMs,
+  boardMoveVerdict,
   upOrder,
   workerPoolManifest,
 };
