@@ -95,6 +95,30 @@ import {
 } from '../../factory/substrate.js';
 
 export { saytVersionRefusal, initRefusal, upVmVerdict, seedUnitPlan };
+
+const seedScript = new URL('../../factory/sandbox/actor/seed-unit.sh', import.meta.url).pathname;
+/** PRONTO-3630: sandbox/actor/seed-unit.sh run by sh on a scratch folder. Options: `records` {"suite/slot.json": text} the image kept; `existing` {path under apps/brawl-chess: text}
+ *  the checkout already has; `links` {path under apps/brawl-chess: "outside" (a folder beside the repo) | "dangling" (a target that does not exist)}; `noApp` (no apps/brawl-chess).
+ *  Returns {code, stderr, seeded: the records under .task/unit with their text, outside: what the link target folder holds, dangling: whether a file appeared at a dangling target}. */
+export const seedUnitRun = ({ records = {}, existing = {}, links = {}, noApp = false } = {}) => {
+  const dir = Deno.makeTempDirSync();
+  try {
+    const from = `${dir}/image/brawl-chess`, repo = `${dir}/repo`, outside = `${dir}/outside`, app = `${repo}/apps/brawl-chess`;
+    for (const [r, text] of Object.entries(records)) { Deno.mkdirSync(`${from}/${r.split('/')[0]}`, { recursive: true }); Deno.writeTextFileSync(`${from}/${r}`, text); }
+    Deno.mkdirSync(outside, { recursive: true });
+    if (!noApp) Deno.mkdirSync(app, { recursive: true });
+    for (const [r, text] of Object.entries(existing)) { Deno.mkdirSync(`${app}/${r.split('/').slice(0, -1).join('/')}`, { recursive: true }); Deno.writeTextFileSync(`${app}/${r}`, text); }
+    for (const [r, kind] of Object.entries(links)) {
+      Deno.mkdirSync(`${app}/${r.split('/').slice(0, -1).join('/')}`, { recursive: true });
+      Deno.symlinkSync(kind === 'dangling' ? `${outside}/missing` : outside, `${app}/${r}`);
+    }
+    const out = new Deno.Command('sh', { args: [seedScript, repo, 'brawl-chess'], env: { SEED_UNIT_FROM: `${dir}/image` }, stdout: 'piped', stderr: 'piped' }).outputSync();
+    const seeded = {};
+    const walk = (d, rel) => { for (const e of Deno.readDirSync(d)) { const p = `${d}/${e.name}`; if (e.isSymlink) continue; if (e.isDirectory) walk(p, `${rel}${e.name}/`); else seeded[`${rel}${e.name}`] = Deno.readTextFileSync(p); } };
+    try { walk(`${app}/.task/unit`, ''); } catch { /* none seeded */ }
+    return { code: out.code, stderr: new TextDecoder().decode(out.stderr), seeded, outside: [...Deno.readDirSync(outside)].map((e) => e.name).sort(), dangling: (() => { try { Deno.lstatSync(`${outside}/missing`); return true; } catch { return false; } })() };
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+};
 export { bundleShape, connectAnswer, dockerfileView, graceView, issueView, jobWithIssue, sourceHashMoves, sourceHashPinned, inClusterObject, controllerJobError, controllerJobView, rbacView, submitFlagsView } from './factory_controller.js';
 export {
   accessPolicyPlan, capsConfigMap, runBudgetProblem, controllerImagePending, controllerJobName, controllerRbacManifests, inclusterArgs, inclusterMeterUrl, jobOutcome, parseCapsConfig, routerAllowPatch, selectTransport, splitCredentialBundle, submitStep, connectRequest,

@@ -307,7 +307,11 @@ ENV MISE_AUTO_INSTALL=false \
 # run. A unit suite's green-run record (`.task/unit/<suite>/<slot>.json`) is keyed by the suite's inputs, paths relative to the app included, and the env
 # it read, so these records are the ones an actor's own gate would write. They are kept in /cache-base/unit/brawl-chess (the build fails if there
 # are none) and seed-unit.sh seeds them into Actor 1's checkout. The build then proves the seed: on an emptied /work/repo, a fresh checkout of the
-# same context, seeded, must report every suite cached on a plain `./saytw test` (no UNIT_ALL); a suite that runs fails the build. /work/repo is
+# same context, seeded, must report every suite cached on a plain `./saytw test` (no UNIT_ALL); a suite that runs fails the build, but `store` and
+# `schema`: each records the whole app folder (`tree .`), which holds `.pronto/development/mecha-coverage.json`, a 3.6 MB report of the test run's own
+# mechaCoverage check, written while the suites run and different on every run (measured: two runs, two hashes), so no record of theirs can match another
+# run, the actor's own included: they are expected to run, and only for that reason. sayt hides each suite's output in the per-suite log named on its
+# `✓ test <suite>` line, so the proof reads the `<suite>: cached|runs, <reason>` line from there. /work/repo is
 # emptied at the end, so the image ships it empty. OFFLINE_CHECK=0 skips only the forced `hatch build` check (the record and the proof always run).
 RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     set -eu; \
@@ -331,11 +335,28 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     && /usr/local/lib/factory-actor/seed-unit.sh /work/repo brawl-chess \
     && cd apps/brawl-chess \
     && ./saytw test > /tmp/seeded-test.log 2>&1 || { cat /tmp/seeded-test.log; exit 1; }; \
-    if grep -q 'runs, its inputs changed' /tmp/seeded-test.log; then \
-      echo "a plain test on a fresh seeded checkout ran suites (the unit records do not match):" >&2; \
-      grep 'runs, its inputs changed' /tmp/seeded-test.log >&2; exit 1; \
+    sed -n 's/^.*✓ test \([A-Za-z0-9_-][A-Za-z0-9_-]*\) (.*log: \([^ )]*\)).*$/\2/p' /tmp/seeded-test.log \
+      | while read -r f; do grep -aEm1 '^[A-Za-z0-9_-]+: (runs|cached),' "$f" || true; done > /tmp/seeded-suites.log; \
+    n=$(ls /cache-base/unit/brawl-chess | wc -l); \
+    if [ "$(wc -l < /tmp/seeded-suites.log)" != "$n" ]; then \
+      echo "a plain test on a fresh seeded checkout: expected a cached/runs line from each of the $n suites with a record:" >&2; cat /tmp/seeded-suites.log >&2; exit 1; \
     fi; \
-    rm -f /tmp/seeded-test.log; cd / && find /work/repo -mindepth 1 -delete
+    if grep -Ev ': cached,|^(store|schema): runs, its inputs changed: tree \.$' /tmp/seeded-suites.log >&2; then \
+      echo "a plain test on a fresh seeded checkout ran suites (the unit records do not match):" >&2; exit 1; \
+    fi; \
+    if ! grep -q ': cached,' /tmp/seeded-suites.log; then \
+      echo "a plain test on a fresh seeded checkout reported no suite cached:" >&2; cat /tmp/seeded-suites.log >&2; exit 1; \
+    fi; \
+    rm -f /tmp/seeded-test.log /tmp/seeded-suites.log; cd / && find /work/repo -mindepth 1 -delete
+
+# The kept records are the trusted copy the seed starts from: root-owned and read-only (dirs 0755, files 0644), so the actor (dev) cannot rewrite them;
+# seed-unit.sh copies them into the dev-owned checkout. /cache-base itself is root's too, so dev cannot swap /cache-base/unit for another folder.
+USER root
+RUN chown -R root:root /cache-base \
+ && chmod 0755 /cache-base \
+ && find /cache-base/unit -type d -exec chmod 0755 {} + \
+ && find /cache-base/unit -type f -exec chmod 0644 {} +
+USER dev
 
 # PID 1 is tini, not Deno (PRONTO-3627): Deno never reaps orphans, so a process the gate's suites kill (brawl-chess's slot suite kills a browser
 # tree) stays a zombie that a liveness probe (kill -0) still sees, and the verify's `UNIT_ALL=1 ./saytw test` can never pass. -s: reap as a
