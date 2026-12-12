@@ -126,12 +126,13 @@
         "claude-sonnet-5": 200000,
         "claude-haiku-5-5": 200000,
         "claude-fable-5-2": 200000,
-        "claude-opus-4-8": 200000
+        "claude-opus-4-8": 200000,
+        "qwen4-local": 200000
     },
     "deploy": {
         "name": "factory-meter",
         "namespace": "pronto-factory",
-        "image": "localhost:30500/pronto-factory-meter@sha256:3ba3349dac08ff7fad71979fc7b4ff67e54e7854acbd87a1622582d24c7b63ea",
+        "image": "localhost:30500/pronto-factory-meter@sha256:ccb40e67da0be65d19c998dcafe52d7b8deecc1cbce49ad29051aef36a93926f",
         "replicas": 1,
         "uid": 1000,
         "relayPort": 8080,
@@ -177,6 +178,21 @@
     },
     "relay": {
         "upstream": "https://api.anthropic.com",
+        "local": {
+            "url": "http://192.168.5.2:8000",
+            "port": 8000,
+            "models": [
+                "qwen4-local"
+            ],
+            "key": "local",
+            "caps": {
+                "calls": 800,
+                "outputTokens": 600000,
+                "inflight": 2,
+                "maxBodyBytes": 4194304,
+                "maxTokens": 32000
+            }
+        },
         "maxBodyBytes": 33554432,
         "requestHeaders": {
             "allow": [
@@ -230,7 +246,13 @@
             "runId": "^[a-z0-9][a-z0-9-]{7,62}$",
             "issue": "^[A-Z]+-[0-9]+$",
             "key": "^[A-Za-z0-9._~-]{32,200}$",
-            "maxCapUsd": 1000
-        }
+            "maxCapUsd": 1000,
+            "upstream": "anthropic"
+        },
+        "upstreams": [
+            "anthropic",
+            "local"
+        ],
+        "upstreamDefault": "anthropic"
     }
 }

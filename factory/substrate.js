@@ -138,12 +138,15 @@ export function parseActorTemplateName(name, substrateCfg = substrate) {
 
 /** Generates a run's protojson-compliant ActorTemplate for a role, with headroom, trustBundle, and golden snapshot checks. It selects the role's pool by
  * that pool's labels (the role label), so it never names a node.
+ * `extraEnv` (PRONTO-3671) are the env a local implement run adds to the template (`implementModel.local.<model>.env`), layered
+ * over the role's own; the same refusals apply to them, so a local model's env can never name the Mac the actors may not reach.
  * @param {string} runId
  * @param {string} role "implement" | "verify"
  * @param {any} [substrateCfg]
  * @param {string | null} [imageOverride]
+ * @param {{ name: string, value: string }[]} [extraEnv]
  */
-export function actorTemplateManifest(runId, role, substrateCfg = substrate, imageOverride = null) {
+export function actorTemplateManifest(runId, role, substrateCfg = substrate, imageOverride = null, extraEnv = null) {
   const templateName = actorTemplateName(runId, role, substrateCfg);
   const actorCfg = substrateCfg.actors[role];
   const image = String(imageOverride ?? substrateCfg.actorImage ?? "").trim();
@@ -171,10 +174,19 @@ export function actorTemplateManifest(runId, role, substrateCfg = substrate, ima
     );
   }
   const direct = substrateCfg.isolation?.directHost;
-  const env = [...(defaults.env ?? []), ...(actorCfg.env ?? [])].map((e) => {
+  // The local model server on the Mac (PRONTO-3671): the meter alone reaches it, so no actor's env names its address or its port.
+  const gateway = substrateCfg.isolation?.hostGateway ?? null;
+  const localPort = `:${meterRules.relay?.local?.port ?? ""}`;
+  const env = [...(defaults.env ?? []), ...(actorCfg.env ?? []), ...(extraEnv ?? [])].map((e) => {
     const val = String(e.value ?? "");
     if (direct && val.includes(direct)) {
       throw new Error(`actorTemplate ${templateName}: env ${e.name} names the model API ${direct}: actors reach Claude only through the meter`);
+    }
+    if (gateway && val.includes(gateway)) {
+      throw new Error(`actorTemplate ${templateName}: env ${e.name} names the local model server ${gateway}: the meter reaches it, never an actor`);
+    }
+    if (localPort !== ":" && val.includes(localPort)) {
+      throw new Error(`actorTemplate ${templateName}: env ${e.name} names port ${localPort.slice(1)}, the local model server's: actors reach Claude only through the meter`);
     }
     if (TOKEN_RE.test(val)) {
       throw new Error(`actorTemplate ${templateName}: refused real Anthropic token in env ${e.name}`);
@@ -359,10 +371,13 @@ export function meterCaps(attemptCap, caps) {
   return { attempt: Math.round(attemptCap * 1e6) / 1e6, issue: caps.issue, week: caps.week };
 }
 
-/** The body of `POST /v1/runs`, checked by the meter's own rule before it is sent.
- * @param {{ runId: string, issue: string, key: string, caps: { attempt: number, issue: number, week: number } }} run */
+/** The body of `POST /v1/runs`, checked by the meter's own rule before it is sent. `upstream` binds the run to the model API its
+ * calls go to (PRONTO-3671): `"local"` for an implement run on the Mac's local model, and the meter's default (`"anthropic"`)
+ * when the run does not say.
+ * @param {{ runId: string, issue: string, key: string, upstream?: string, caps: { attempt: number, issue: number, week: number } }} run */
 export function meterRegistration(run) {
   const body = { runId: run.runId, issue: run.issue, key: run.key, caps: run.caps };
+  if (run.upstream !== undefined && run.upstream !== null) body.upstream = run.upstream;
   const v = validateRegistration(body);
   if (!v.ok) throw new Error(`meter registration refused: ${v.error?.error?.message ?? "invalid"}`);
   return body;
@@ -930,6 +945,98 @@ export function resolveImplementModel(cliModel, substrateCfg = substrate) {
     throw new Error(`--model ${cliModel} is not one of ${m.allowed.join(", ")}`);
   }
   return cliModel;
+}
+
+/** The `#LocalModel` a resolved `--model` names (`implementModel.local[model]`), or null for one that runs on Anthropic
+ * (PRONTO-3671): the tools and prompt its `claude` command carries, the env its ActorTemplate adds and the upstream the run is
+ * registered with. */
+export function implementLocalOf(model, substrateCfg = substrate) {
+  const local = substrateCfg.implementModel?.local ?? {};
+  return typeof model === "string" && Object.hasOwn(local, model) ? local[model] : null;
+}
+
+/** Quotes a word for the actor's shell (single quotes; a quote inside is ended, escaped and reopened). */
+const shQuote = (s) => `'${String(s).replaceAll("'", `'\\''`)}'`;
+
+/**
+ * The implement actor's `claude` command line (PRONTO-3671), fed Claude's brief on stdin.
+ * - a model that runs on Anthropic (the default, Sonnet): `--model`, `--max-budget-usd <cap>` and nothing else;
+ * - a `#LocalModel` (`implementModel.local`): `--model`, `--tools <its tools, comma-joined>` and `--append-system-prompt <its
+ *   prompt>`, and no `--max-budget-usd` — its calls cost no dollars (prices.json's zero rates), so there is no budget to hand
+ *   Claude Code, and the run's spend is the meter's own call and output-token caps instead.
+ * The permission mode is the one the sandbox already runs under, for both.
+ * @param {string} model the resolved `--model`
+ * @param {number} cap the attempt's cap in dollars (used by the Anthropic route alone)
+ * @param {any} [substrateCfg]
+ */
+export function implementClaudeCommand(model, cap, substrateCfg = substrate) {
+  const local = implementLocalOf(model, substrateCfg);
+  const head = `claude -p --model ${shQuote(model)}`;
+  const tail = ` --output-format json --permission-mode bypassPermissions`;
+  if (!local) return `${head} --max-budget-usd ${cap}${tail}`;
+  const tools = (local.tools ?? []).join(",");
+  return `${head} --tools ${shQuote(tools)} --append-system-prompt ${shQuote(local.appendSystemPrompt ?? "")}${tail}`;
+}
+
+/** Whether the run's `claude` may start on the Mac's local model server (PRONTO-3671): `{ ok, exit, reason }`. Two steps, one function:
+ * - the route: `code-route` is asked first and a run it routes to Sonnet is refused here (`route` is its whole answer, its first word the
+ *   tier). A call with no `leaseExit` is this step alone ("the lease is not asked yet"): the server is started and the lease taken only if it passes;
+ * - the lease: `leaseExit` is what `qwen4-lease take` gave (0 with the lease's folder on stdout, 75 when every lease is held).
+ * A refusal exits 3 and moves no board and spends nothing: there is no silent fallback to Sonnet, which the owner did not ask for.
+ * @param {{ route?: string | null, leaseExit?: number | null }} v */
+export function localLeaseVerdict(v) {
+  const line = String(v?.route ?? "").trim();
+  if (line === "") return { ok: false, exit: 3, reason: "code-route gave no answer: the local model's route cannot be told" };
+  if (!/^local/.test(line)) return { ok: false, exit: 3, reason: `code-route routed this task away: ${line}` };
+  if (v?.leaseExit === undefined || v?.leaseExit === null) return { ok: true, exit: 0, reason: null };
+  const exit = Number(v.leaseExit);
+  if (exit !== 0) {
+    return { ok: false, exit: 3, reason: exit === 75 ? "local busy: every Qwen4 lease is held" : `qwen4-lease take exited ${exit}` };
+  }
+  return { ok: true, exit: 0, reason: null };
+}
+
+/** Where the local model's helpers live (PRONTO-3671): `PRONTO_QWEN4_BIN`, else `$HOME/bin`. `null` when neither is set (or the answer is not an
+ * absolute path): a relative path would run whatever the working folder holds, so the caller refuses instead.
+ * @param {{ PRONTO_QWEN4_BIN?: string | null, HOME?: string | null }} env */
+export function qwen4BinDir(env) {
+  const bin = env?.PRONTO_QWEN4_BIN;
+  const dir = typeof bin === "string" && bin !== "" ? bin : typeof env?.HOME === "string" && env.HOME !== "" ? `${env.HOME.replace(/\/+$/, "")}/bin` : null;
+  return dir !== null && dir.startsWith("/") && !dir.split("/").includes("..") ? dir : null;
+}
+
+/** Whether `dir` is a lease folder `qwen4-lease take` may have printed: an absolute path with no `..` segment, ending in `.mlx-serve/leases/slot-<n>`.
+ * Only such a folder is ever removed, whatever the script printed. */
+export function leaseDirOk(dir) {
+  const d = String(dir ?? "");
+  return /^\/.*\/\.mlx-serve\/leases\/slot-[0-9]+$/.test(d) && !d.split("/").includes("..");
+}
+
+/** Runs `run(held)` and releases the lease it took (`held.release`, set by whoever takes it) on every way out: a return, a refusal after the lease was
+ * taken, a throw. A holder that never took one releases nothing. (PRONTO-3671)
+ * @template T @param {{ release: (() => void) | null }} held @param {(held: { release: (() => void) | null }) => Promise<T>} run @returns {Promise<T>} */
+export async function withLease(held, run) {
+  try {
+    return await run(held);
+  } finally {
+    held.release?.();
+  }
+}
+
+/** The number of earlier LOCAL failures `code-route --attempt` counts (PRONTO-3671): 1 when the issue's latest implement attempt ran on a local model and
+ * failed (a non-zero exit), 0 otherwise (no attempt, one that succeeded, one that is still running, or one that ran on Anthropic). `prior` is the
+ * attempts' rows in order (`attemptsForKey`), `model` as recorded.
+ * @param {{ kind?: string, model?: string | null, exit?: number | null }[]} prior @param {any} [substrateCfg] */
+export function localFailuresBefore(prior, substrateCfg = substrate) {
+  const last = [...(prior ?? [])].reverse().find((a) => a.kind === "implement");
+  if (!last || implementLocalOf(last.model, substrateCfg) === null) return 0;
+  return typeof last.exit === "number" && last.exit !== 0 ? 1 : 0;
+}
+
+/** `--timeout-min` when the flag is not given: the local model's own (`implementModel.local.<model>.timeoutMin`), else `fallback`.
+ * @param {string | null | undefined} model @param {number} fallback @param {any} [substrateCfg] */
+export function defaultTimeoutMin(model, fallback, substrateCfg = substrate) {
+  return implementLocalOf(model, substrateCfg)?.timeoutMin ?? fallback;
 }
 
 /** The actors of an `ate get actors -o json` answer: `{}` for none (protojson drops an empty list), `{actors: [...]}`, or a bare list. Any other shape it

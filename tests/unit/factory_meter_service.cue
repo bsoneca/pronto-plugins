@@ -29,6 +29,18 @@ _mSse: [
 	{type: "message_stop"},
 ]
 
+// PRONTO-3671: a run registered for the meter's local upstream, and the body Claude Code sends it.
+_mLocalRun:  {runId: "run-aaaaaaaa-1111", issue: "PRONTO-1", key: _mKey, upstream: "local", caps: {attempt: 1, issue: 2, week: 5}}
+_mLocalBody: {model: "qwen4-local", max_tokens: 100, stream: false, messages: [{role: "user", content: "hi"}]}
+_mLocalReq:  {_mReq, path: _mPath, headers: _mCred, body: _mLocalBody}
+_mLocalStream: {model: "qwen4-local", max_tokens: 100, stream: true, messages: [{role: "user", content: "hi"}]}
+_mLocalReg:  {runId: "run-bbbbbbbb-2222", issue: "PRONTO-2", key: "another-run-key-0123456789abcdefghij", upstream: "local", caps: {attempt: 1, issue: 2, week: 5}}
+_mLocalSse: [
+	{type: "message_start", message: {id: "chatcmpl-1", model: "qwen4-local", usage: {input_tokens: 9, output_tokens: 1}}},
+	{type: "message_delta", usage: {input_tokens: 1, cache_read_input_tokens: 22, output_tokens: 2}},
+	{type: "message_stop"},
+]
+
 _mReview: {authenticated: true, audiences: ["factory-meter"], username: "system:serviceaccount:pronto-factory:factory-controller"}
 _mCtl: {authorization: "Bearer controller-token"}
 _mReg: {runId: "run-bbbbbbbb-2222", issue: "PRONTO-2", key: "another-run-key-0123456789abcdefghij", caps: {attempt: 1, issue: 2, week: 5}}
@@ -222,6 +234,187 @@ cases: {
 		{call: "factoryrun.meterRun", args: [{
 			run: _mRun, upstream: {kind: "throw"}, steps: [_mMessages]
 		}], holds: {steps: [{status: 503}], sent: [], calls: [], reservations: 0}},
+	]}
+	"factory meter service: a local run goes to the Mac's model server with the local key, and the Claude credential is never read": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken
+			tokenThrows: true
+			run: _mLocalRun
+			upstream: {kind: "json", plain: true, body: {id: "chatcmpl-1", content: [], usage: {input_tokens: 9, output_tokens: 2}}}
+			steps: [_mLocalReq]
+		}], holds: {
+			steps: [{status: 200}]
+			sent: [{url: "http://192.168.5.2:8000/v1/messages?beta=true", method: "POST", authorization: "Bearer local", apiKey: false}]
+			tokenRead: 0
+			tokenEchoed: false
+			calls: [{status: 200, source: "usage", usd: 0}]
+			runs: [{run_id: "run-aaaaaaaa-1111", upstream: "local", stopped: 0}]
+			reservations: 0
+		}, why: "a meter with no credential still serves a local run: the real token is never read, so it never leaves the cluster"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken
+			tokenThrows: true
+			run: _mLocalRun
+			upstream: {kind: "sse", plain: true, events: _mLocalSse}
+			steps: [{_mReq, path: "/v1/messages", headers: _mCred, body: _mLocalStream}]
+		}], holds: {steps: [{status: 200}], calls: [{source: "usage", usd: 0}], tokenRead: 0}, why: "mlx-serve's stream is read by the same parser"},
+	]}
+	"factory meter service: a local run's answer comes back as it is, nothing redacted out of it": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken
+			run: _mLocalRun
+			upstream: {kind: "json", plain: true, body: {text: "the local model answered, locally"}}
+			steps: [{_mReq, path: _mPath, headers: _mCred, body: _mLocalBody}]
+		}], holds: {steps: [{status: 200}]}},
+		// The word "local" is the key the relay forwards and part of the answer: redacting either would corrupt it.
+		{get: "steps.0.text", matches: "the local model answered, locally"},
+	]}
+	"factory meter service: a local run's call past its cap is 402 and stops the run": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken
+			tokenThrows: true
+			run: _mLocalRun
+			// 800 settled calls: the run's cap. Its next call is the 801st.
+			calls: 800
+			upstream: {kind: "json", plain: true, body: {usage: {input_tokens: 1, output_tokens: 1}}}
+			steps: [_mLocalReq]
+		}], holds: {
+			steps: [{status: 402, json: {type: "error", error: {type: "cap_exceeded", limiting: "calls"}}}]
+			sent: []
+			runs: [{upstream: "local", stopped: 1, stop_reason: "cap: calls"}]
+		}, why: "a local call costs no dollars, so the run's own call count is the cap that binds it, and the run is stopped as a cap stop (exit 5), not a Claude failure"},
+	]}
+	"factory meter service: a local run is held to its in-flight, body, max_tokens and output-token limits (PRONTO-3671)": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun, reservations: [{maxTokens: 100}, {maxTokens: 100}]
+			upstream: {kind: "json", plain: true, body: {usage: {input_tokens: 1, output_tokens: 1}}}
+			steps: [_mLocalReq]
+		}], holds: {steps: [{status: 429, headers: {"retry-after": "5"}, json: {error: {type: "rate_limit_error", limiting: "inflight"}}}], sent: [], runs: [{stopped: 0}]}, why: "two calls are running: a third is 429 and is not a stop, the actor retries"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun, reservations: [{maxTokens: 100}]
+			upstream: {kind: "json", plain: true, body: {usage: {input_tokens: 1, output_tokens: 1}}}
+			steps: [_mLocalReq]
+		}], holds: {steps: [{status: 200}]}, why: "one running leaves room for a second"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun, localCaps: {maxBodyBytes: 50}
+			upstream: {kind: "json", plain: true, body: {}}
+			steps: [_mLocalReq]
+		}], holds: {steps: [{status: 413}], sent: [], calls: [], reservations: 0}, why: "a local run's body is held to caps.maxBodyBytes (here 50 bytes: the body is larger)"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun
+			upstream: {kind: "json", plain: true, body: {}}
+			steps: [{via: "relay", method: "POST", path: _mPath, headers: _mCred, body: {model: "qwen4-local", max_tokens: 32001, messages: [{role: "user", content: "hi"}]}}]
+		}], holds: {steps: [{status: 400}], sent: [], reservations: 0}, why: "max_tokens above caps.maxTokens (32000)"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun
+			upstream: {kind: "json", plain: true, body: {}}
+			steps: [{via: "relay", method: "POST", path: _mPath, headers: _mCred, body: {model: "qwen4-local", messages: [{role: "user", content: "hi"}]}}]
+		}], holds: {steps: [{status: 400}], sent: [], reservations: 0}, why: "no max_tokens: a call that names no bound is not admitted (the 400 comes from the local rule or the request's own validation)"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun, tokensSettled: 599950
+			upstream: {kind: "json", plain: true, body: {}}
+			steps: [_mLocalReq]
+		}], holds: {steps: [{status: 402, json: {error: {type: "cap_exceeded", limiting: "outputTokens"}}}], sent: [], runs: [{stopped: 1, stop_reason: "cap: outputTokens"}]}, why: "599950 settled + this call's max_tokens 100 would pass 600000: refused at admission and the run stopped"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun, tokensSettled: 599500, reservations: [{maxTokens: 450}]
+			upstream: {kind: "json", plain: true, body: {}}
+			steps: [_mLocalReq]
+		}], holds: {steps: [{status: 402, json: {error: {limiting: "outputTokens"}}}], sent: []}, why: "the call in flight holds its 450: settled + reserved + 100 passes the cap"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun, tokensSettled: 599900
+			upstream: {kind: "json", plain: true, body: {usage: {input_tokens: 1, output_tokens: 7}}}
+			steps: [_mLocalReq]
+		}], holds: {steps: [{status: 200}], runs: [{stopped: 0}]}, why: "settled + max_tokens lands exactly on the cap: admitted"},
+	]}
+	"factory meter service: a local stream is cut when its output passes the room it was admitted with, and a call with no usage settles as max_tokens spent": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun, tokensSettled: 599900
+			upstream: {kind: "sse", plain: true, events: [
+				{type: "message_start", message: {id: "chatcmpl-1", model: "qwen4-local", usage: {input_tokens: 9, output_tokens: 1}}},
+				{type: "message_delta", usage: {output_tokens: 150}},
+				{type: "message_stop"},
+			]}
+			steps: [{_mReq, path: "/v1/messages", headers: _mCred, body: _mLocalStream}]
+		}], holds: {steps: [{status: 200, errorEvent: true}], runs: [{stopped: 1, stop_reason: "cap: outputTokens"}]}, why: "the room was 100 tokens (cap - settled); the server streamed 150: cut, the run stopped"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun
+			upstream: {kind: "json", plain: true, body: {content: []}}
+			steps: [_mLocalReq]
+		}], holds: {steps: [{status: 200}], calls: [{usd: 0, output: 100, source: "worst"}], reservations: 0}, why: "mlx-serve reported no usage: the call settles as its max_tokens (100) spent, so the run's token cap cannot be dodged by a server that says nothing"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun
+			upstream: {kind: "sse", plain: true, events: [{type: "message_start", message: {id: "chatcmpl-1", usage: {input_tokens: 9, output_tokens: 1}}}]}
+			steps: [{_mReq, path: "/v1/messages", headers: _mCred, body: _mLocalStream}]
+		}], holds: {calls: [{usd: 0, output: 100}]}, why: "a stream that ends with no final usage settles the same way"},
+	]}
+	"factory meter service: a local run's free paths are counted and bounded, and count_tokens is 404": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun
+			upstream: {kind: "json", plain: true, body: {data: []}}
+			steps: [{via: "relay", method: "GET", path: "/v1/models", headers: _mCred}]
+		}], holds: {steps: [{status: 200}], sent: [{url: "http://192.168.5.2:8000/v1/models", method: "GET", authorization: "Bearer local"}], calls: [{status: 200, usd: 0}], reservations: 0, tokenRead: 0}, why: "the model list reaches the Mac's server and is one of the run's calls"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun
+			upstream: {kind: "json", plain: true, body: {}}
+			steps: [{_mReq, path: "/v1/messages/count_tokens", headers: _mCred, body: _mLocalBody}]
+		}], holds: {steps: [{status: 404}], sent: [], calls: [], reservations: 0}, why: "a body that is not metered is never relayed to the Mac: 404, as the server answers"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun, reservations: [{maxTokens: 10}, {maxTokens: 10}]
+			upstream: {kind: "json", plain: true, body: {}}
+			steps: [{via: "relay", method: "GET", path: "/v1/models", headers: _mCred}]
+		}], holds: {steps: [{status: 429}], sent: []}, why: "a free path counts toward the calls in flight"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun, calls: 800
+			upstream: {kind: "json", plain: true, body: {}}
+			steps: [{via: "relay", method: "GET", path: "/v1/models", headers: _mCred}]
+		}], holds: {steps: [{status: 402}], sent: [], runs: [{stopped: 1, stop_reason: "cap: calls"}]}, why: "and toward the call cap"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRun
+			upstream: {kind: "json", body: {data: []}}
+			steps: [{_mReq, path: "/v1/messages/count_tokens", headers: _mAuth, body: _mBodyPlain}]
+		}], holds: {steps: [{status: 200}], sent: [{url: "https://api.anthropic.com/v1/messages/count_tokens"}]}, why: "an Anthropic run's free paths are unchanged"},
+	]}
+	"factory meter service: the upstream fetch gets a signal that aborts when the client disconnects, streaming or not": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun
+			upstream: {kind: "json", plain: true, body: {usage: {input_tokens: 1, output_tokens: 1}}}
+			steps: [{via: "relay", method: "POST", path: _mPath, headers: _mCred, body: _mLocalBody, abortAfter: true}]
+		}], holds: {signalPassed: [true], signalAborted: [true]}, why: "a non-streaming call: the upstream's generation is cancelled with the client"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRun
+			upstream: {kind: "json", body: {usage: {input_tokens: 1, output_tokens: 1}}}
+			steps: [{via: "relay", method: "POST", path: _mPath, headers: _mAuth, body: _mBodyPlain, abortAfter: true}]
+		}], holds: {signalPassed: [true], signalAborted: [true]}, why: "an Anthropic run's too"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, tokenThrows: true, run: _mLocalRun
+			upstream: {kind: "sse", plain: true, events: _mLocalSse}
+			steps: [{_mReq, path: "/v1/messages", headers: _mCred, body: _mLocalStream}]
+		}], holds: {signalPassed: [true], signalAborted: [false]}, why: "a client still connected leaves it running"},
+	]}
+	"factory meter service: an Anthropic run asking for a local model is 403 and nothing is forwarded": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken
+			run: _mRun
+			upstream: {kind: "json", body: {}}
+			steps: [_mLocalReq]
+		}], holds: {steps: [{status: 403, json: {type: "error", error: {type: "permission_error"}}}], sent: [], calls: [], reservations: 0}},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken
+			run: _mLocalRun
+			upstream: {kind: "json", body: {}}
+			steps: [{_mReq, path: _mPath, headers: _mCred, body: _mBodyPlain}]
+		}], holds: {steps: [{status: 403}], sent: [], calls: [], reservations: 0}, why: "and the other way: a local run never reaches Anthropic by accident"},
+	]}
+	"factory meter service: a run's upstream is bound when it registers, and a second registration for the other is 409": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			reviews: {"controller-token": _mReview}
+			steps: [
+				{via: "state", method: "POST", path: "/v1/runs", headers: _mCtl, body: _mLocalReg},
+				{via: "state", method: "POST", path: "/v1/runs", headers: _mCtl, body: _mLocalReg},
+				{via: "state", method: "POST", path: "/v1/runs", headers: _mCtl, body: {runId: "run-bbbbbbbb-2222", issue: "PRONTO-2", key: "another-run-key-0123456789abcdefghij", upstream: "anthropic", caps: {attempt: 1, issue: 2, week: 5}}},
+				{via: "state", method: "POST", path: "/v1/runs", headers: _mCtl, body: {runId: "run-bbbbbbbb-2222", issue: "PRONTO-2", key: "another-run-key-0123456789abcdefghij", upstream: "other", caps: {attempt: 1, issue: 2, week: 5}}},
+			]
+		}], holds: {steps: [{status: 201}, {status: 200}, {status: 409}, {status: 400}], runs: [{run_id: "run-bbbbbbbb-2222", upstream: "local"}]}, why: "a controller that changed its mind mid-flight cannot move a run's calls to the other API; an unknown upstream is 400"},
 	]}
 	"factory meter service: the account's rate-limit headers are recorded and shown by the state API": {suite: "factory", steps: [
 		{call: "factoryrun.meterRun", args: [{

@@ -298,6 +298,109 @@ export function reservationFor(bodyText, bodyBytes, prices = pricesJson, day = n
   }
 }
 
+/**
+ * Where a run's call goes (PRONTO-3671): `{ ok: true, url, key }`, or `{ ok: false, status: 403, error }`. A run is bound to one
+ * upstream when it registers (`state.registration.upstream`), and a model must belong to it:
+ * - a `local` run and a model in `relay.local.models` go to `relay.local.url`, with `relay.local.key` as the token (mlx-serve
+ *   accepts any token; it is not a credential, and the meter's own Claude credential never leaves it);
+ * - a `local` run and a model it does not serve are refused 403 (a Claude model on the Mac's server would answer nothing, and
+ *   silently falling back would spend the owner's Anthropic credits with no one asking for it);
+ * - an `anthropic` run and a local model are refused 403 for the same reason the other way;
+ * - an `anthropic` run goes to `relay.upstream`, and its `key` is null: the caller swaps in the real credential.
+ * `model` is null for a free path (`/v1/models`, `count_tokens`), which has no body to price: it follows the run's upstream, and
+ * a server that does not serve it answers 404, which is passed on.
+ */
+export function upstreamFor(run, model, rules = meter) {
+  const local = rules.relay.local;
+  const no = (why) => ({ ok: false, status: 403, error: errorBody("permission_error", why) });
+  if (run?.upstream === "local") {
+    if (model === null || model === undefined) return { ok: true, url: local.url, key: local.key };
+    if (local.models.includes(model)) return { ok: true, url: local.url, key: local.key };
+    return no(`${model} does not run on this run's upstream (local)`);
+  }
+  if (typeof model === "string" && local.models.includes(model)) return no(`${model} runs locally only: this run is registered as anthropic`);
+  return { ok: true, url: rules.relay.upstream, key: null };
+}
+
+/**
+ * Whether a local run may make another call (PRONTO-3671): `{ admitted, status, limiting, reason, stop }`. A local call costs no
+ * dollars, so a dollar cap never binds it and the run's spend is counted instead: `calls` settled calls plus `inflight` ones, and
+ * this call is the next, admitted when it lands exactly on `caps.calls` (the same rule as `admitCall`) and refused 402 past it (the
+ * run is stopped: `stop`). A call that would be the `caps.inflight`+1st at once is refused 429 and is not a stop: the actor retries.
+ */
+export function localAdmit({ calls, inflight }, caps) {
+  const n = Number(calls);
+  const live = Number(inflight);
+  const cap = Number(caps?.calls);
+  const par = Number(caps?.inflight);
+  if (![n, live, cap, par].every((v) => Number.isFinite(v) && v >= 0)) return { admitted: false, status: 402, limiting: "calls", reason: "calls: missing or invalid figure", stop: true };
+  if (n + live + 1 > cap) return { admitted: false, status: 402, limiting: "calls", reason: `calls cap: ${n + live + 1} would pass ${cap}`, stop: true };
+  if (live + 1 > par) return { admitted: false, status: 429, limiting: "inflight", reason: `inflight cap: ${live} calls are running, at most ${par} at once`, stop: false };
+  return { admitted: true, status: 200, limiting: null, reason: "", stop: false };
+}
+
+/**
+ * The `max_tokens` a local call asks for (PRONTO-3671): `{ ok: true, maxTokens }`, or `{ ok: false, status: 400, error }` for a body
+ * without one (or one that is not a positive integer) and for one above `caps.maxTokens`. The call reserves it against the run's output
+ * tokens, so a call that names no bound is not admitted.
+ * @returns {{ ok: boolean, status?: number, error?: any, maxTokens?: number }}
+ */
+export function localMaxTokens(bodyText, caps) {
+  const b = parse(bodyText);
+  const m = b && typeof b === "object" ? b.max_tokens : undefined;
+  const no = (why) => ({ ok: false, status: 400, error: errorBody("invalid_request_error", why) });
+  if (!Number.isInteger(m) || m <= 0) return no("max_tokens is required on a local run: a positive whole number");
+  if (m > caps.maxTokens) return no(`max_tokens ${m} is above what a local run may ask for (${caps.maxTokens})`);
+  return { ok: true, maxTokens: m };
+}
+
+/**
+ * Whether a local call's `maxTokens` still fits the run's output-token cap (PRONTO-3671): the tokens `settled`, the `reserved` ones of the
+ * calls in flight and this call's `maxTokens` must not pass `caps.outputTokens`. `{ admitted, status: 402, limiting, reason, room }`; `room`
+ * is what is left for this call before it (the most it may stream before it is cut).
+ */
+export function localTokenAdmit({ settled, reserved, maxTokens }, caps) {
+  const used = Number(settled);
+  const held = Number(reserved);
+  const ask = Number(maxTokens);
+  const cap = Number(caps?.outputTokens);
+  if (![used, held, ask, cap].every((v) => Number.isFinite(v) && v >= 0)) return { admitted: false, status: 402, limiting: "outputTokens", reason: "outputTokens: missing or invalid figure", room: 0 };
+  const room = cap - used - held;
+  if (ask > room) return { admitted: false, status: 402, limiting: "outputTokens", reason: `outputTokens cap: ${used + held + ask} would pass ${cap}`, room: Math.max(room, 0) };
+  return { admitted: true, status: 200, limiting: null, reason: "", room };
+}
+
+/** Whether a local stream must be cut: the output tokens it has streamed (`outputTokens`) have passed the `room` it was admitted with. */
+export function localStreamCut({ outputTokens, room }) {
+  return typeof outputTokens === "number" && typeof room === "number" && Number.isFinite(outputTokens) && Number.isFinite(room) && outputTokens > room;
+}
+
+/** The usage a local call settles at: what it reported, or (no usage from the server) all of its `maxTokens` as output spent. */
+export function localSettleUsage(usage, maxTokens) {
+  if (usage) return usage;
+  return { input: 0, output: maxTokens, cacheRead: 0, cache5m: 0, cache1h: 0 };
+}
+
+/** What a stream has produced so far in output tokens: the larger of the reported count and the text streamed / `relay.charsPerToken`. */
+export function streamOutputTokens(st, rules = meter) {
+  if (!st.start) return 0;
+  const reported = st.delta?.usage?.output_tokens ?? st.start.message?.usage?.output_tokens ?? 0;
+  return Math.max(reported, Math.floor(st.chars / rules.relay.charsPerToken));
+}
+
+/** Whether a free path (count_tokens, the model list) may be forwarded for a local run: only a body-less GET. A POST is refused 404, as mlx-serve would. */
+export function localFreeAllowed(method) {
+  return method === "GET" || method === "HEAD";
+}
+
+/** The cap a local run has just spent (`caps.calls` settled calls, or `caps.outputTokens` summed output tokens), or null: the
+ * meter's own bound on a run whose calls cost no dollars. */
+export function localSpent({ calls, outputTokens }, caps) {
+  if (Number.isFinite(Number(calls)) && Number.isFinite(Number(caps?.calls)) && calls >= caps.calls) return "calls";
+  if (Number.isFinite(Number(outputTokens)) && Number.isFinite(Number(caps?.outputTokens)) && outputTokens >= caps.outputTokens) return "outputTokens";
+  return null;
+}
+
 /** The first scope whose settled spend has reached its cap (`settled >= cap`), or null: a run that has spent its cap is stopped. `settled` and `caps` are `{ attempt, issue, week }`. */
 export function exhausted({ settled, caps }) {
   for (const scope of meter.scopes) {
@@ -369,9 +472,10 @@ export function cutDecision({ running, settled, inflight, caps }) {
 }
 
 /**
- * A run registration, validated: `{ ok: true, run: { runId, issue, key, caps } }` or `{ ok: false, status: 400, error }`. The id, the issue and the key must match
- * `state.registration`, each cap (`attempt`, `issue`, `week`) is a positive number no more than `maxCapUsd`.
- * @returns {{ ok: boolean, status?: number, error?: any, run?: { runId: string, issue: string, key: string, caps: { attempt: number, issue: number, week: number } } }}
+ * A run registration, validated: `{ ok: true, run: { runId, issue, key, upstream, caps } }` or `{ ok: false, status: 400, error }`. The id, the issue and the key must match
+ * `state.registration`, each cap (`attempt`, `issue`, `week`) is a positive number no more than `maxCapUsd`, and `upstream` (PRONTO-3671) is one of the
+ * ones the meter knows, `state.upstreamDefault` when it is left out.
+ * @returns {{ ok: boolean, status?: number, error?: any, run?: { runId: string, issue: string, key: string, upstream: string, caps: { attempt: number, issue: number, week: number } } }}
  */
 export function validateRegistration(body, rules = meter) {
   const r = rules.state.registration;
@@ -380,13 +484,15 @@ export function validateRegistration(body, rules = meter) {
   if (typeof body.runId !== "string" || !new RegExp(r.runId).test(body.runId)) return no("runId is not valid");
   if (typeof body.issue !== "string" || !new RegExp(r.issue).test(body.issue)) return no("issue is not valid");
   if (typeof body.key !== "string" || !new RegExp(r.key).test(body.key)) return no("key is not valid");
+  const upstream = body.upstream === undefined ? rules.state.upstreamDefault : body.upstream;
+  if (typeof upstream !== "string" || !rules.state.upstreams.includes(upstream)) return no("upstream is not valid");
   const caps = {};
   for (const scope of rules.scopes) {
     const c = body.caps?.[scope];
     if (typeof c !== "number" || !Number.isFinite(c) || c <= 0 || c > r.maxCapUsd) return no(`caps.${scope} must be a number above 0 and at most ${r.maxCapUsd}`);
     caps[scope] = c;
   }
-  return { ok: true, run: { runId: body.runId, issue: body.issue, key: body.key, caps } };
+  return { ok: true, run: { runId: body.runId, issue: body.issue, key: body.key, upstream, caps } };
 }
 
 /**

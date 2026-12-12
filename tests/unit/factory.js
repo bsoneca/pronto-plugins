@@ -38,6 +38,14 @@ import {
   capTranscriptEntries,
   classifyUdpResult,
   evaluateWorkflowRun,
+  implementClaudeCommand,
+  implementLocalOf,
+  localLeaseVerdict,
+  localFailuresBefore,
+  defaultTimeoutMin,
+  qwen4BinDir,
+  leaseDirOk,
+  withLease,
   shapeStepOutput,
   shapeKeptWork,
   stripAnsi,
@@ -136,6 +144,14 @@ export {
   capTranscriptEntries,
   classifyUdpResult,
   evaluateWorkflowRun,
+  implementClaudeCommand,
+  implementLocalOf,
+  localLeaseVerdict,
+  localFailuresBefore,
+  defaultTimeoutMin,
+  qwen4BinDir,
+  leaseDirOk,
+  withLease,
   shapeStepOutput,
   shapeKeptWork,
   stripAnsi,
@@ -701,4 +717,23 @@ export function actorInitView() {
     argv: entry === null ? null : JSON.parse(entry),
     installsTini: /^\s+tini \\$/m.test(text),
   };
+}
+
+/** `withLease` over a run that takes a lease and leaves by `how`: "return" (0), "refuse" (an early `return 3`), "throw", or "never-taken" (refused before it took one).
+ * What comes back is the result and how many times the lease was released. */
+export async function leaseHeldThrough(how) {
+  const held = { release: null };
+  let released = 0;
+  const run = (h) => {
+    if (how !== 'never-taken') h.release = () => { released++; };
+    if (how === 'throw') return Promise.reject(new Error('boom'));
+    return Promise.resolve(how === 'return' ? 0 : 3);
+  };
+  let result;
+  try {
+    result = await withLease(held, run);
+  } catch {
+    result = 'threw';
+  }
+  return { result, released };
 }

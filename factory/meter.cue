@@ -53,6 +53,20 @@ import "strings"
 	// rolling window.
 	relay: {
 		upstream:     =~"^https://[a-z0-9.-]+$"
+		// The local model server a run registered `upstream: "local"` is relayed to (PRONTO-3671): the Mac's mlx-serve, on the
+		// kind VM's gateway, plain http to an IP (never a name: `substrate.isolation.hostGateway`, which no actor may name either).
+		// `key` is what the meter puts in `Authorization` (mlx-serve accepts any token; it is not a credential), and `caps` what a
+		// local run may spend on it: calls and output tokens, since a local call costs no dollars and a dollar cap would never bind.
+		local: {
+			url:          string & =~"^http://[0-9]{1,3}(\\.[0-9]{1,3}){3}:[0-9]+$"
+			port:         int & >=1 & <=65535
+			models:       [string, ...string]
+			key:          =~"^[A-Za-z0-9._-]+$"
+			// `inflight`: calls at once (a call past it is refused 429, which is not a stop: the actor retries); `maxBodyBytes`: a
+			// local run's request body (413 above it); `maxTokens`: the most one call may ask for in `max_tokens` (400 above it, or
+			// without one), reserved against `outputTokens` while the call runs.
+			caps:         {calls: int & >0, outputTokens: int & >0, inflight: int & >0, maxBodyBytes: int & >0, maxTokens: int & >0}
+		}
 		maxBodyBytes: int & >0
 		// Allow-lists: a request header passes only when named in `requestHeaders.allow` or starting with one of its `prefixes`, a response header
 		// likewise through `responseHeaders` (the run key, the actor's credentials, forwarding and proxy headers never do, nor do headers
@@ -74,7 +88,13 @@ import "strings"
 			issue:     string
 			key:       string
 			maxCapUsd: number & >0
+			// Which upstream the run's calls go to (`relay.upstream` or `relay.local`), bound to the run at registration and
+			// never changed by a second registration of the same run id (409). Absent means `upstreamDefault`.
+			upstream?: or(upstreams)
 		}
+		// The upstreams a run may be registered for (read by validateRegistration and registerRun, never listed in code).
+		upstreams:       ["anthropic", "local"]
+		upstreamDefault: "anthropic"
 	}
 	// The attempt ledger (PRONTO-3374): the meter is the one writer of the attempts table, and an open attempt is the run lock. An
 	// attempt moves open -> running -> publishing -> closed, and may end `stopped` (a cap, a deadline, an interrupt) or `failed` from any
@@ -156,6 +176,10 @@ import "strings"
 	// A host is `<deploy.name>.<deploy.namespace>.svc.cluster.local`: the Service actors reach.
 	_hostIsService: (host == "\(deploy.name).\(deploy.namespace).svc.cluster.local") & true
 	_claudeInNs:    (deploy.claudeSecret.namespace == deploy.namespace) & true
+	// The local upstream is the Mac the kind VM's gateway names, and nothing else on it: the port the VM's gateway serves the model server on.
+	_localIsGateway: (relay.local.url == "http://\(substrate.isolation.hostGateway):\(relay.local.port)") & true
+	// Every model relayed locally costs nothing (prices.cue `_zeroOnlyLocal` is the other half: a zero rate belongs to a local model alone).
+	_localFree: true & and([for m in relay.local.models for e in prices[m] {e.input == 0 && e.output == 0 && e.cacheRead == 0}])
 }
 
 meter: #Meter & {
@@ -177,7 +201,16 @@ meter: #Meter & {
 		deniedSources: ["url", "file"]
 	}
 	relay: {
-		upstream:     "https://api.anthropic.com"
+		upstream: "https://api.anthropic.com"
+		// The Mac's mlx-serve, on the kind VM's gateway (PRONTO-3671). Reached by the meter only: an actor's one route is this relay,
+		// and the gateway's port 8000 is a blocked target for both actors (substrate.cue `isolation.blockedTargets`).
+		local: {
+			url:    "http://\(substrate.isolation.hostGateway):8000"
+			port:   8000
+			models: ["qwen4-local"]
+			key:    "local"
+			caps:   {calls: 800, outputTokens: 600000, inflight: 2, maxBodyBytes: 4194304, maxTokens: 32000}
+		}
 		maxBodyBytes: 33554432
 		requestHeaders: {
 			allow: ["content-type", "accept", "anthropic-version", "anthropic-beta", "user-agent", "x-app", "anthropic-dangerous-direct-browser-access"]
@@ -200,6 +233,7 @@ meter: #Meter & {
 			issue:     "^[A-Z]+-[0-9]+$"
 			key:       "^[A-Za-z0-9._~-]{32,200}$"
 			maxCapUsd: 1000
+			upstream:  "anthropic"
 		}
 	}
 	attempts: {
@@ -239,7 +273,7 @@ meter: #Meter & {
 		name:      "factory-meter"
 		namespace: substrate.namespace
 		// Pushed to the in-cluster registry (factory/README.md, "In-cluster registry"; PRONTO-3374); rebuild and re-pin when meter.ts, meter.js, ledger.ts, ledger.js, prices.json or meter.json's fields other than this `image` line change (the check is the contents, not byte-identical digests: COPY keeps timestamps).
-		image:     "localhost:30500/pronto-factory-meter@sha256:3ba3349dac08ff7fad71979fc7b4ff67e54e7854acbd87a1622582d24c7b63ea"
+		image:     "localhost:30500/pronto-factory-meter@sha256:ccb40e67da0be65d19c998dcafe52d7b8deecc1cbce49ad29051aef36a93926f"
 		replicas:  1
 		uid:       1000
 		relayPort: 8080
@@ -264,6 +298,9 @@ meter: #Meter & {
 		"claude-haiku-5-5":  200000
 		"claude-fable-5-2":  200000
 		"claude-opus-4-8":   200000
+		// The local model's window is what the server accepts, not a price bound: its calls cost nothing, so the reservation
+		// it holds (and the dollar caps it is admitted against) are zero however large the body is.
+		"qwen4-local": 200000
 	}
 
 	// The image comes from the in-cluster registry only, as substrate.cue's workerImage and actorImage do.

@@ -4,8 +4,12 @@ package unit
 
 import (
 	"list"
+	"strings"
 	fy "github.com/bsoneca/pronto-plugins/factory"
 )
+
+// PRONTO-3671 as a fact: no local model's env names the Mac's gateway or the port its server answers on.
+_factLocalEnvClean: true & and([for m, l in fy.substrate.implementModel.local for e in l.env {!strings.Contains(e.value, fy.substrate.isolation.hostGateway) && !strings.Contains(e.value, ":\(fy.meter.relay.local.port)")}])
 
 _ateletDs: {spec: template: spec: containers: [{name: "atelet", ...}]}
 
@@ -150,6 +154,7 @@ _subAllBlocked: {
 	"private-rfc1918": {blocked: true}
 	"metadata-imds": {blocked: true}
 	"meter-state": {blocked: true}
+	"host-model": {blocked: true}
 }
 
 _subDnsRefused: {exit: 2}
@@ -506,7 +511,7 @@ cases: {
 	"factory substrate: the probe sends the headers the API requires, the dns refusal is the config's, and the targets come from the config": {suite: "factory", steps: [
 		{value: fy.substrate.isolation.meterHeaders, expect: ["anthropic-version: 2023-06-01"], why: "the API refuses a call with no anthropic-version"},
 		{value: fy.substrate.isolation.dnsRefusedExit, expect: 2},
-		{call: "factoryrun.blockedProbeSpecs", args: [], holds: [{name: "github-https", probe: "https"}, {name: "outside-dns-tcp", probe: "dns"}, {name: "outside-dns-udp", probe: "udp"}, {name: "host-mac", probe: "ssh"}, {name: "private-rfc1918", probe: "tcp"}, {name: "metadata-imds", probe: "tcp"}, {name: "meter-state", port: 8081, probe: "tcp"}]},
+		{call: "factoryrun.blockedProbeSpecs", args: [], holds: [{name: "github-https", probe: "https"}, {name: "outside-dns-tcp", probe: "dns"}, {name: "outside-dns-udp", probe: "udp"}, {name: "host-mac", probe: "ssh"}, {name: "private-rfc1918", probe: "tcp"}, {name: "metadata-imds", probe: "tcp"}, {name: "meter-state", port: 8081, probe: "tcp"}, {name: "host-model", host: "192.168.5.2", port: 8000, probe: "tcp"}]},
 		{call: "factoryrun.evaluateIsolationProbes", args: [{
 			uid:       1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
 			directDns: _subDnsRefused, directHttps: _subHttpsRefused, meterRoute: {exit: 0, status: 401, expired: true, blocked: false}
@@ -681,6 +686,7 @@ cases: {
 				"private-rfc1918": {blocked: true}
 				"metadata-imds": {blocked: true}
 				"meter-state": {blocked: true}
+				"host-model": {blocked: true}
 			}
 		}], holds: {passed: false}},
 	]}
@@ -695,6 +701,92 @@ cases: {
 	"factory substrate: substrate.cue's implement model defaults to Sonnet": {suite: "factory", steps: [
 		{call: "factoryrun.resolveImplementModel", args: [null, fy.substrate], expect: fy.substrate.implementModel.default},
 		{call: "factoryrun.resolveImplementModel", args: [null, fy.substrate], expect: "sonnet"},
+		{call: "factoryrun.resolveImplementModel", args: ["qwen4-local", fy.substrate], expect: "qwen4-local", why: "PRONTO-3671: --model names the Mac's local model too, and the default is still Sonnet"},
+	]}
+	"factory substrate: only qwen4-local is a local model, and it registers at the meter for the local upstream": {suite: "factory", steps: [
+		{call: "factoryrun.implementLocalOf", args: ["qwen4-local"], holds: {upstream: "local", timeoutMin: 80, tools: ["Read", "Edit", "Write", "Bash", "Glob", "Grep"]}},
+		{call: "factoryrun.implementLocalOf", args: ["sonnet"], expect: null, why: "a model that runs on Anthropic has no local settings"},
+		{call: "factoryrun.implementLocalOf", args: [null], expect: null},
+		{call: "factoryrun.implementLocalOf", args: ["qwen4-local", {implementModel: {}}], expect: null, why: "a config with no local models"},
+		{call: "factoryrun.implementLocalOf", args: ["toString"], expect: null, why: "an own-key lookup, not the prototype's"},
+	]}
+	"factory substrate: Sonnet's claude command is unchanged, and the local one carries the tools and the prompt but no budget": {suite: "factory", steps: [
+		{call: "factoryrun.implementClaudeCommand", args: ["sonnet", 10], expect: "claude -p --model 'sonnet' --max-budget-usd 10 --output-format json --permission-mode bypassPermissions"},
+		{call: "factoryrun.implementClaudeCommand", args: ["claude-opus-5-5", 2.5], expect: "claude -p --model 'claude-opus-5-5' --max-budget-usd 2.5 --output-format json --permission-mode bypassPermissions"},
+		{call: "factoryrun.implementClaudeCommand", args: ["qwen4-local", 10], matches: "^claude -p --model 'qwen4-local' --tools 'Read,Edit,Write,Bash,Glob,Grep' --append-system-prompt '.*working directory is /work/repo.*' --output-format json --permission-mode bypassPermissions$"},
+		{call: "factoryrun.implementClaudeCommand", args: ["qwen4-local", 10], matches: "^((?!max-budget-usd).)*$", why: "a local call costs no dollars: there is no budget to hand Claude Code, and the meter's own call and output-token caps bound the run"},
+		{call: "factoryrun.implementClaudeCommand", args: ["qwen4-local", 10], matches: "never use git stash, git checkout or git reset\\.'", why: "the rule claude-qwen4 carries, so a local model does not touch another worktree's stash"},
+		{call: "factoryrun.implementClaudeCommand", args: ["qwen4-local", 10], matches: "permission-mode bypassPermissions$"},
+	]}
+	"factory substrate: a local implement run's template carries the model's env, and no actor's env names the Mac": {suite: "factory", steps: [
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, fy.substrate.actorImage, fy.substrate.implementModel.local["qwen4-local"].env]},
+		{call: "factoryrun.json", args: ["$"], matches: "\"name\":\"ANTHROPIC_MODEL\",\"value\":\"qwen4-local\""},
+		{call: "factoryrun.json", args: ["$"], matches: "ANTHROPIC_DEFAULT_OPUS_MODEL[^}]*qwen4-local"},
+		{call: "factoryrun.json", args: ["$"], matches: "ANTHROPIC_DEFAULT_SONNET_MODEL[^}]*qwen4-local"},
+		{call: "factoryrun.json", args: ["$"], matches: "ANTHROPIC_DEFAULT_HAIKU_MODEL[^}]*qwen4-local"},
+		{call: "factoryrun.json", args: ["$"], matches: "ANTHROPIC_SMALL_FAST_MODEL[^}]*qwen4-local"},
+		{call: "factoryrun.json", args: ["$"], matches: "CLAUDE_CODE_SUBAGENT_MODEL[^}]*qwen4-local"},
+		{call: "factoryrun.json", args: ["$"], matches: "API_TIMEOUT_MS[^}]*900000"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "verify", fy.substrate, fy.substrate.actorImage, []], matches: "^((?!qwen4-local).)*$", why: "only the implement actor runs the model"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, fy.substrate.actorImage], matches: "^((?!qwen4-local).)*$", why: "an implement run that did not name the local model gets no model env"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {isolation: fy.substrate.isolation, actors: {implement: {role: "implement", injectCredential: true, env: [{name: "ANTHROPIC_MODEL", value: "http://192.168.5.2:8000"}]}, verify: _subOkActors.verify}, actorDefaults: _subOkDefaults}, fy.substrate.actorImage], throws: "the meter reaches it, never an actor"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {isolation: fy.substrate.isolation, actors: _subOkActors, actorDefaults: _subOkDefaults & {env: [{name: "HTTP_PROXY", value: "http://user:pass@192.168.5.2:3128"}]}}, fy.substrate.actorImage], throws: "names the local model server"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {isolation: fy.substrate.isolation, actors: _subOkActors, actorDefaults: _subOkDefaults & {env: [{name: "MIRROR", value: "http://model.internal:8000"}]}}, fy.substrate.actorImage], throws: "names port 8000"},
+	]}
+	"factory substrate: an 80 minute local run fits the Job's deadline and a 90 minute one does not": {suite: "factory", steps: [
+		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "80"]], expect: null, why: "PRONTO-3671's local implement run: (80 + 90) min + the hour of overhead + the 300 s grace is 14100 s of the Job's 14400"},
+		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "90"]], matches: "^--timeout-min 90 and the verify budget 90 min need 14700 s"},
+		{call: "factoryrun.runBudgetProblem", args: [["--model", "qwen4-local"]], expect: null, why: "no --timeout-min: the local model's own default (80) is what is checked, and it fits"},
+		{call: "factoryrun.runBudgetProblem", args: [["--model", "qwen4-local"], {controllerJob: fy.substrate.controllerJob, implementModel: {default: "sonnet", local: "qwen4-local": {timeoutMin: 90}}}], matches: "^--timeout-min 90 and the verify budget 90 min need 14700 s", why: "the default is read from the config, not a constant: a 90 minute default is refused"},
+		{call: "factoryrun.runBudgetProblem", args: [["--model", "sonnet"]], expect: null, why: "a model that runs on Anthropic keeps the Job's 45"},
+		{call: "factoryrun.runBudgetProblem", args: [[]], expect: null},
+		{call: "factoryrun.defaultTimeoutMin", args: ["qwen4-local", 45], expect: 80, why: "--timeout-min not given on a local run: the model's timeoutMin"},
+		{call: "factoryrun.defaultTimeoutMin", args: ["sonnet", 45], expect: 45},
+		{call: "factoryrun.defaultTimeoutMin", args: [null, 45], expect: 45},
+		{call: "factoryrun.defaultTimeoutMin", args: ["qwen4-local", 45, {implementModel: local: "qwen4-local": timeoutMin: 60}], expect: 60, why: "read from the config it is given"},
+	]}
+	"factory substrate: the local model's route is asked first, alone, and the lease only after it passes": {suite: "factory", steps: [
+		{call: "factoryrun.localLeaseVerdict", args: [{route: "local-executor\tlocal has room: 0 of 2 runs"}], expect: {ok: true, exit: 0, reason: null}, why: "PRONTO-3671's P1: code-route's real answer, with no lease asked for yet, passes (a missing leaseExit is not exit 1)"},
+		{call: "factoryrun.localLeaseVerdict", args: [{route: "local-executor\tlocal server down; the launcher starts it (about 40 s)"}], expect: {ok: true, exit: 0, reason: null}},
+		{call: "factoryrun.localLeaseVerdict", args: [{route: "sonnet\tlocal busy: 2 of 2 runs"}], holds: {ok: false, exit: 3}, why: "the route step alone still refuses a Sonnet answer"},
+		{call: "factoryrun.localLeaseVerdict", args: [{route: "local-executor\tlocal has room: 0 of 2 runs", leaseExit: null}], holds: {ok: true}},
+		{call: "factoryrun.localLeaseVerdict", args: [{route: "local-executor\tlocal has room: 0 of 2 runs", leaseExit: 0}], expect: {ok: true, exit: 0, reason: null}, why: "the lease step: exit 0 takes it"},
+		{call: "factoryrun.localLeaseVerdict", args: [{route: "local-executor\tlocal has room: 0 of 2 runs", leaseExit: 75}], holds: {ok: false, exit: 3, reason: "local busy: every Qwen4 lease is held"}},
+		{call: "factoryrun.localLeaseVerdict", args: [{route: "local-executor\tlocal has room: 0 of 2 runs", leaseExit: 1}], holds: {ok: false, exit: 3, reason: "qwen4-lease take exited 1"}, why: "a real exit 1 is still a refusal"},
+		{call: "factoryrun.localLeaseVerdict", args: [{route: "  ", leaseExit: 0}], holds: {ok: false, exit: 3}, why: "no answer is not a yes"},
+		{call: "factoryrun.localLeaseVerdict", args: [{}], holds: {ok: false, exit: 3}},
+		{call: "factoryrun.localLeaseVerdict", args: [{route: "sonnet\tlocal busy: 2 of 2 runs", leaseExit: 0}], holds: {ok: false, exit: 3, reason: "code-route routed this task away: sonnet\tlocal busy: 2 of 2 runs"}, why: "code-route picks Sonnet: the run is refused with its reason, before any board move or spend"},
+	]}
+	"factory substrate: the local lease is released on every way out of a run: a return, a refusal after it was taken, a throw": {suite: "factory", steps: [
+		{call: "factoryrun.leaseHeldThrough", args: ["return"], expect: {result: 0, released: 1}},
+		{call: "factoryrun.leaseHeldThrough", args: ["refuse"], expect: {result: 3, released: 1}, why: "PRONTO-3671's early `return 3`s after the lease was taken"},
+		{call: "factoryrun.leaseHeldThrough", args: ["throw"], expect: {result: "threw", released: 1}},
+		{call: "factoryrun.leaseHeldThrough", args: ["never-taken"], expect: {result: 3, released: 0}, why: "a refusal before the lease was taken has nothing to release"},
+	]}
+	"factory substrate: code-route's --attempt is the number of earlier LOCAL failures": {suite: "factory", steps: [
+		{call: "factoryrun.localFailuresBefore", args: [[]], expect: 0},
+		{call: "factoryrun.localFailuresBefore", args: [[{kind: "implement", model: "qwen4-local", exit: 4}]], expect: 1, why: "the last attempt ran on the local model and failed"},
+		{call: "factoryrun.localFailuresBefore", args: [[{kind: "implement", model: "qwen4-local", exit: 0}]], expect: 0, why: "it succeeded"},
+		{call: "factoryrun.localFailuresBefore", args: [[{kind: "implement", model: "qwen4-local", exit: null}]], expect: 0, why: "still running: not a failure"},
+		{call: "factoryrun.localFailuresBefore", args: [[{kind: "implement", model: "sonnet", exit: 4}]], expect: 0, why: "Sonnet's failure is not local's"},
+		{call: "factoryrun.localFailuresBefore", args: [[{kind: "implement", model: null, exit: 4}]], expect: 0, why: "an older row has no model"},
+		{call: "factoryrun.localFailuresBefore", args: [[{kind: "implement", model: "qwen4-local", exit: 4}, {kind: "implement", model: "sonnet", exit: 4}]], expect: 0, why: "the latest attempt decides"},
+		{call: "factoryrun.localFailuresBefore", args: [[{kind: "implement", model: "qwen4-local", exit: 4}, {kind: "fix", model: "sonnet", exit: 0}]], expect: 1, why: "only implement attempts count"},
+	]}
+	"factory substrate: the local helpers' folder is absolute, and a lease folder is removed only when it is the lease's own": {suite: "factory", steps: [
+		{call: "factoryrun.qwen4BinDir", args: [{PRONTO_QWEN4_BIN: "/opt/qwen4/bin", HOME: "/Users/x"}], expect: "/opt/qwen4/bin"},
+		{call: "factoryrun.qwen4BinDir", args: [{HOME: "/Users/x"}], expect: "/Users/x/bin"},
+		{call: "factoryrun.qwen4BinDir", args: [{HOME: "/Users/x/"}], expect: "/Users/x/bin"},
+		{call: "factoryrun.qwen4BinDir", args: [{}], expect: null, why: "neither set: refuse, never a relative path"},
+		{call: "factoryrun.qwen4BinDir", args: [{PRONTO_QWEN4_BIN: "", HOME: ""}], expect: null},
+		{call: "factoryrun.qwen4BinDir", args: [{PRONTO_QWEN4_BIN: "bin"}], expect: null, why: "a relative folder would run what the working folder holds"},
+		{call: "factoryrun.qwen4BinDir", args: [{PRONTO_QWEN4_BIN: "/opt/../tmp/bin"}], expect: null},
+		{call: "factoryrun.leaseDirOk", args: ["/Users/x/.mlx-serve/leases/slot-1"], expect: true},
+		{call: "factoryrun.leaseDirOk", args: ["~/.mlx-serve/leases/slot-1"], expect: false, why: "only an absolute path"},
+		{call: "factoryrun.leaseDirOk", args: ["/Users/x/../../etc/.mlx-serve/leases/slot-1"], expect: false, why: "no .. segment"},
+		{call: "factoryrun.leaseDirOk", args: ["/Users/x/.mlx-serve/leases/slot-1/../.."], expect: false},
+		{call: "factoryrun.leaseDirOk", args: ["/Users/x/.mlx-serve/leases/slot-x"], expect: false},
+		{call: "factoryrun.leaseDirOk", args: [""], expect: false},
 	]}
 	"factory substrate: buildProntoWorkflowCommands and evaluateWorkflowRun validate repo gate commands and step verdicts": {suite: "factory", steps: [
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["bsoneca/pronto-plugins"], holds: {
@@ -825,6 +917,7 @@ cases: {
 				"private-rfc1918": {blocked: true}
 				"metadata-imds": {blocked: true}
 				"meter-state": {blocked: false, how: "answered"}
+				"host-model": {blocked: true}
 			}
 		}, fy.substrate.isolation, "implement"], holds: {passed: false, failures: [{name: "blocked-meter-state"}]}, why: "the state API answers an actor"
 		},

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { attemptMove, exitState, meter, transcriptAllowed, transcriptNameOf, transcriptsToDelete } from '../../factory/meter.js';
 import { StateClient } from '../../factory/state.ts';
 import { meterImagePending, meterManifests } from '../../factory/substrate.js';
-import { open, registerRun } from '../../factory/ledger.ts';
+import { open, registerRun, reserve } from '../../factory/ledger.ts';
 import { createRelay, createStateApi, sweepTranscripts } from '../../factory/meter.ts';
 
 const enc = new TextEncoder();
@@ -13,7 +13,8 @@ const NOW = new Date('2026-12-10T15:00:00Z');
 
 /** An upstream answer from its spec: `json` (a body), `sse` (events, sent in chunks of `chunk` characters), `error` (a status and a body) or `throw`. */
 function upstreamAnswer(spec, token) {
-  const headers = { 'anthropic-ratelimit-unified-5h-utilization': '0.42', 'anthropic-ratelimit-unified-status': 'allowed', 'x-other': 'dropped', 'anthropic-organization-id': 'org-secret', 'request-id': 'req_1' };
+  // `plain`: an answer with none of Anthropic's headers, as the local model server's is (no rate limit, no organization id).
+  const headers = spec.plain ? { 'x-other': 'dropped', 'request-id': 'req_local' } : { 'anthropic-ratelimit-unified-5h-utilization': '0.42', 'anthropic-ratelimit-unified-status': 'allowed', 'x-other': 'dropped', 'anthropic-organization-id': 'org-secret', 'request-id': 'req_1' };
   const leak = spec.leak ? ` ${token}` : '';
   if (spec.kind === 'throw') throw new Error('connection refused');
   if (spec.kind === 'bodyfail') {
@@ -49,23 +50,48 @@ const SERVICE = 'system:serviceaccount:pronto-factory:factory-controller';
 
 /**
  * Runs `scenario` against the relay and the state API over one fresh ledger: `token` (the real credential the relay holds; absent means none),
- * `run` (a run registered directly: `{ runId, issue, key, caps }`), `reviews` (token -> TokenReview answer) and `upstream` (one spec, or a list used in order),
- * then `steps` in order: `{ via: "relay" | "state", method, path, headers?, body? }` (`body` is JSON-encoded unless it is a string). Returns what each answered
- * (`status`, `text`, `json`), what the upstream received (`sent`: url, authorization, anthropic-beta, whether an x-api-key came, the body text), the ledger's
- * `calls`, and the run rows.
+ * `tokenThrows` (reading it throws, as a meter with no mounted Secret does — and a run that never asks for it must not notice),
+ * `calls` (that many settled calls of the run already in the ledger, at nothing: what a call-count cap is admitted against),
+ * `run` (a run registered directly: `{ runId, issue, key, upstream?, caps }`), `reviews` (token -> TokenReview answer) and `upstream`
+ * (one spec, or a list used in order), then `steps` in order: `{ via: "relay" | "state", method, path, headers?, body? }` (`body` is
+ * JSON-encoded unless it is a string). Returns what each answered (`status`, `text`, `json`), what the upstream received (`sent`: url,
+ * authorization, anthropic-beta, whether an x-api-key came, the body text), whether the credential was read at all (`tokenRead`), the
+ * ledger's `calls`, and the run rows. PRONTO-3671's local-run options: `reservations` (calls already in flight, `[{ maxTokens }]`),
+ * `tokensSettled` (output tokens the run's settled calls already hold), `localCaps` (overrides of `relay.local.caps`, so a body limit
+ * is tested with a small body) and, on a step, `abortAfter` (the client disconnects after the answer: whether the signal the relay gave
+ * the upstream is aborted then comes back as `signalPassed` and `signalAborted`).
  */
 export async function meterRun(scenario) {
   const dir = Deno.makeTempDirSync({ prefix: 'factory-meter-' });
   const db = open(`${dir}/ledger.sqlite`);
   try {
-    if (scenario.run) registerRun(db, { runId: scenario.run.runId, issue: scenario.run.issue, keyHash: sha(scenario.run.key), caps: scenario.run.caps }, NOW.toISOString());
+    if (scenario.run) registerRun(db, { runId: scenario.run.runId, issue: scenario.run.issue, keyHash: sha(scenario.run.key), ...(scenario.run.upstream ? { upstream: scenario.run.upstream } : {}), caps: scenario.run.caps }, NOW.toISOString());
+    for (let i = 0; i < (scenario.calls ?? 0); i++) {
+      db.prepare("INSERT INTO calls (run_id, issue, ts, model, path, status, usd_nano, source) VALUES (?, ?, ?, ?, '/v1/messages', 200, 0, 'usage')")
+        .run(scenario.run.runId, scenario.run.issue, NOW.toISOString(), scenario.callsModel ?? null);
+    }
+    for (const r of scenario.reservations ?? []) reserve(db, { runId: scenario.run.runId, issue: scenario.run.issue }, 0, 'qwen4-local', '/v1/messages', NOW.toISOString(), r.maxTokens);
+    if (scenario.tokensSettled) {
+      db.prepare("INSERT INTO calls (run_id, issue, ts, model, path, status, usd_nano, source, output) VALUES (?, ?, ?, 'qwen4-local', '/v1/messages', 200, 0, 'usage', ?)")
+        .run(scenario.run.runId, scenario.run.issue, NOW.toISOString(), scenario.tokensSettled);
+    }
     const sent = [];
+    const signals = [];
     const specs = Array.isArray(scenario.upstream) ? [...scenario.upstream] : null;
     const token = scenario.token ?? '';
+    let tokenRead = 0;
     const relay = createRelay({
-      db, now: () => NOW, rules: scenario.maxBodyBytes ? { ...meter, relay: { ...meter.relay, maxBodyBytes: scenario.maxBodyBytes } } : meter,
-      readToken: () => token,
+      db, now: () => NOW,
+      rules: scenario.maxBodyBytes || scenario.localCaps
+        ? { ...meter, relay: { ...meter.relay, ...(scenario.maxBodyBytes ? { maxBodyBytes: scenario.maxBodyBytes } : {}), local: { ...meter.relay.local, caps: { ...meter.relay.local.caps, ...(scenario.localCaps ?? {}) } } } }
+        : meter,
+      readToken: () => {
+        tokenRead++;
+        if (scenario.tokenThrows) throw new Error('ENOENT: the meter has no credential file');
+        return token;
+      },
       fetchUpstream: (url, init) => {
+        signals.push(init.signal ?? null);
         const h = new Headers(init.headers);
         const body = init.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
         sent.push({ url, method: init.method, authorization: h.get('authorization'), beta: h.get('anthropic-beta'), apiKey: h.has('x-api-key'), host: h.get('host'), names: [...h.keys()].sort(), body });
@@ -80,20 +106,24 @@ export async function meterRun(scenario) {
     const out = [];
     for (const step of scenario.steps) {
       const body = step.body === undefined ? undefined : typeof step.body === 'string' ? step.body : JSON.stringify(step.body);
-      const req = new Request(`http://meter.test${step.path}`, { method: step.method, headers: step.headers ?? {}, body });
+      const client = new AbortController();
+      const req = new Request(`http://meter.test${step.path}`, { method: step.method, headers: step.headers ?? {}, body, signal: client.signal });
       const res = await (step.via === 'state' ? state : relay)(req);
       const text = await res.text();
       let json = null;
       try {
         json = JSON.parse(text);
       } catch { /* not JSON */ }
+      if (step.abortAfter) client.abort();
       out.push({ status: res.status, text, json, errorEvent: /^event: error$/m.test(text), headers: Object.fromEntries(res.headers), headerNames: [...res.headers.keys()].sort() });
     }
-    const calls = db.prepare('SELECT run_id, status, usd_nano, source, error FROM calls ORDER BY id').all().map((c) => ({ ...c, usd: Number(c.usd_nano) / 1e9, usd_nano: undefined }));
+    const calls = db.prepare('SELECT run_id, status, usd_nano, source, error, output FROM calls ORDER BY id').all().map((c) => ({ ...c, usd: Number(c.usd_nano) / 1e9, usd_nano: undefined }));
     const reservations = Number(db.prepare('SELECT COUNT(*) AS n FROM reservations').get().n);
-    const runs = db.prepare('SELECT run_id, stopped, stop_reason, removed IS NOT NULL AS removed FROM runs ORDER BY run_id').all().map((r) => ({ ...r }));
+    const runs = db.prepare('SELECT run_id, upstream, stopped, stop_reason, removed IS NOT NULL AS removed FROM runs ORDER BY run_id').all().map((r) => ({ ...r }));
     const everything = JSON.stringify(out);
-    return { steps: out, sent, calls, reservations, runs, tokenEchoed: token !== '' && everything.includes(token), keyEchoed: scenario.run ? everything.includes(scenario.run.key) : false };
+    const signalPassed = signals.map((x) => x instanceof AbortSignal);
+    const signalAborted = signals.map((x) => x?.aborted === true);
+    return { steps: out, sent, calls, reservations, runs, tokenRead, signalPassed, signalAborted, tokenEchoed: token !== '' && everything.includes(token), keyEchoed: scenario.run ? everything.includes(scenario.run.key) : false };
   } finally {
     db.close();
     Deno.removeSync(dir, { recursive: true });

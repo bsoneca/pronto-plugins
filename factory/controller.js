@@ -290,7 +290,12 @@ export function runBudgetProblem(args, cfg = substrate) {
     const i = args.indexOf(name);
     return i >= 0 ? Number(args[i + 1]) : dflt;
   };
-  const implement = num("--timeout-min", c.runBudget.implementMin);
+  // `--timeout-min` not given: the model's own default (a local model's `implementModel.local.<model>.timeoutMin`, PRONTO-3671), else the Job's.
+  const mi = args.indexOf("--model");
+  const model = mi >= 0 ? args[mi + 1] : cfg.implementModel?.default;
+  const local = cfg.implementModel?.local;
+  const own = typeof model === "string" && local && Object.hasOwn(local, model) ? local[model].timeoutMin : undefined;
+  const implement = num("--timeout-min", own ?? c.runBudget.implementMin);
   const verify = Math.max(num("--verify-timeout-min", 0), c.runBudget.verifyMin);
   if (!(implement > 0) || !(verify > 0)) return "the timeouts are not positive numbers";
   const need = (implement + verify) * 60 + c.runBudget.overheadS + c.terminationGracePeriodSeconds;

@@ -3,11 +3,28 @@
 package unit
 
 import (
+	"list"
 	fy "github.com/bsoneca/pronto-plugins/factory"
 )
 
+// PRONTO-3671's two invariants as facts: they fail this package's evaluation (and so `cue vet ./tests/unit`) when broken, beside factory/'s own.
+// A zero rate belongs to a model the meter relays locally alone, and every model it relays locally is free.
+_factZeroOnlyLocal: true & and([for m, es in fy.prices for e in es for r in [e.input, e.output, e.cacheRead, e.cacheWrite5m, e.cacheWrite1h] {(r != 0) || list.Contains(fy.meter.relay.local.models, m)}])
+_factLocalFree:     true & and([for m in fy.meter.relay.local.models for e in fy.prices[m] for r in [e.input, e.output, e.cacheRead, e.cacheWrite5m, e.cacheWrite1h] {r == 0}])
+_localCaps: {calls: 800, outputTokens: 600000, inflight: 2, maxBodyBytes: 4194304, maxTokens: 32000}
+
 _meterStart: {type: "message_start", message: {id: "msg_1", usage: {input_tokens: 1000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1}}}
 _meterDelta: {type: "message_delta", delta: {stop_reason: "end_turn"}, usage: {output_tokens: 500}}
+
+// PRONTO-3671: the local model's own figures, as mlx-serve reports them (a delta that raises input and cache_read over the start's).
+_localStart: {type: "message_start", message: {id: "chatcmpl-1", model: "qwen4-local", usage: {input_tokens: 9, cache_read_input_tokens: 0, output_tokens: 1}}}
+_localDelta: {type: "message_delta", usage: {input_tokens: 1, cache_read_input_tokens: 22, output_tokens: 2}}
+
+_mRegKey:  "fk-0123456789abcdef0123456789abcdef"
+_mRegCaps: {attempt: 1, issue: 2, week: 5}
+_mRegLocal: {runId: "run-aaaaaaaa-1111", issue: "PRONTO-1", key: _mRegKey, upstream: "local", caps: _mRegCaps}
+_mRegNoUp:  {runId: "run-aaaaaaaa-1111", issue: "PRONTO-1", key: _mRegKey, caps: _mRegCaps}
+_mRegOther: {runId: "run-aaaaaaaa-1111", issue: "PRONTO-1", key: _mRegKey, upstream: "other", caps: _mRegCaps}
 
 _fbBlock: {type: "fallback", from: {model: "claude-opus-5-5"}, trigger: {category: "bio"}}
 _fbUsage: {input_tokens: 1000, output_tokens: 100, iterations: [
@@ -207,6 +224,81 @@ cases: {
 		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: [{type: 5, name: "w"}]}], holds: {allowed: false, status: 403}},
 		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: ["web_search"]}], holds: {allowed: false, status: 403}},
 		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: [{type: "bash_20250124"}, {type: "custom", name: "x"}, {name: "y"}]}], holds: {allowed: true}},
+	]}
+	"factory meter: upstreamFor sends a run's call to the upstream its model belongs to, and refuses the other": {suite: "factory", steps: [
+		{call: "factorymeter.upstreamFor", args: [{upstream: "local"}, "qwen4-local"], expect: {ok: true, url: "http://192.168.5.2:8000", key: "local"}, why: "the Mac's model server, with the token mlx-serve accepts"},
+		{call: "factorymeter.upstreamFor", args: [{upstream: "anthropic"}, "claude-sonnet-5-5"], expect: {ok: true, url: "https://api.anthropic.com", key: null}, why: "the real credential is the caller's to swap in"},
+		{call: "factorymeter.upstreamFor", args: [{upstream: "local"}, "claude-sonnet-5-5"], holds: {ok: false, status: 403}, why: "a Claude model on the Mac's server answers nothing, and falling back would spend the owner's credits with no one asking for it"},
+		{call: "factorymeter.upstreamFor", args: [{upstream: "anthropic"}, "qwen4-local"], holds: {ok: false, status: 403}},
+		{call: "factorymeter.upstreamFor", args: [{upstream: "local"}, null], expect: {ok: true, url: "http://192.168.5.2:8000", key: "local"}, why: "a free path has no model: it follows the run's upstream, and a server that does not serve it answers 404"},
+		{call: "factorymeter.upstreamFor", args: [{upstream: "anthropic"}, null], expect: {ok: true, url: "https://api.anthropic.com", key: null}},
+		{call: "factorymeter.upstreamFor", args: [null, "claude-sonnet-5-5"], expect: {ok: true, url: "https://api.anthropic.com", key: null}, why: "a run with no upstream named is an Anthropic one"},
+		{call: "factorymeter.upstreamFor", args: [null, "qwen4-local"], holds: {ok: false, status: 403}, why: "and a local model is still refused for it: nothing falls back by accident"},
+	]}
+	"factory meter: forwardHeaders carries the local key as the token, over the same allow-list": {suite: "factory", steps: [
+		{call: "factorymeter.forwardHeaders", args: [[["content-type", "application/json"], ["x-api-key", "an-actor-supplied-key"], ["x-forwarded-for", "10.0.0.9"]], "local"], holds: {"content-type": "application/json", authorization: "Bearer local"}, why: "mlx-serve accepts any token: it is not a credential, and the real one never leaves the meter"},
+	]}
+	"factory meter: localAdmit admits the call that lands on the cap and refuses the one past it": {suite: "factory", steps: [
+		{call: "factorymeter.localAdmit", args: [{calls: 799, inflight: 0}, _localCaps], expect: {admitted: true, status: 200, limiting: null, reason: "", stop: false}, why: "the 800th call lands exactly on the cap"},
+		{call: "factorymeter.localAdmit", args: [{calls: 800, inflight: 0}, _localCaps], holds: {admitted: false, status: 402, limiting: "calls", stop: true}, why: "the 801st is refused, and the run is stopped for it"},
+		{call: "factorymeter.localAdmit", args: [{calls: 798, inflight: 2}, _localCaps], holds: {admitted: false, limiting: "calls"}, why: "calls in flight count, so parallel calls cannot jointly pass the cap"},
+		{call: "factorymeter.localAdmit", args: [{calls: 10}, _localCaps], holds: {admitted: false, status: 402, limiting: "calls"}, why: "a missing figure refuses (fail closed)"},
+		{call: "factorymeter.localAdmit", args: [{calls: 10, inflight: 1}, _localCaps], holds: {admitted: true}, why: "one call running leaves room for a second"},
+		{call: "factorymeter.localAdmit", args: [{calls: 10, inflight: 2}, _localCaps], holds: {admitted: false, status: 429, limiting: "inflight", stop: false}, why: "PRONTO-3671: the third call at once is 429, which is not a stop: the actor retries"},
+		{call: "factorymeter.localAdmit", args: [{calls: 10, inflight: 1}, {calls: 800, outputTokens: 600000}], holds: {admitted: false, status: 402}, why: "caps with no inflight bound refuse (fail closed)"},
+	]}
+	"factory meter: a local call must name a max_tokens within the cap": {suite: "factory", steps: [
+		{call: "factorymeter.localMaxTokens", args: ["{\"model\":\"qwen4-local\",\"max_tokens\":32000}", _localCaps], expect: {ok: true, maxTokens: 32000}, why: "exactly the cap is allowed"},
+		{call: "factorymeter.localMaxTokens", args: ["{\"max_tokens\":32001}", _localCaps], holds: {ok: false, status: 400}, why: "above it is 400"},
+		{call: "factorymeter.localMaxTokens", args: ["{\"model\":\"qwen4-local\"}", _localCaps], holds: {ok: false, status: 400}, why: "none is 400: a call that names no bound reserves nothing"},
+		{call: "factorymeter.localMaxTokens", args: ["{\"max_tokens\":\"100\"}", _localCaps], holds: {ok: false, status: 400}},
+		{call: "factorymeter.localMaxTokens", args: ["{\"max_tokens\":0}", _localCaps], holds: {ok: false, status: 400}},
+		{call: "factorymeter.localMaxTokens", args: ["not json", _localCaps], holds: {ok: false, status: 400}},
+	]}
+	"factory meter: a local call's max_tokens is reserved against the run's output tokens": {suite: "factory", steps: [
+		{call: "factorymeter.localTokenAdmit", args: [{settled: 599000, reserved: 0, maxTokens: 1000}, _localCaps], holds: {admitted: true, room: 1000}, why: "lands exactly on the cap"},
+		{call: "factorymeter.localTokenAdmit", args: [{settled: 599000, reserved: 0, maxTokens: 1001}, _localCaps], holds: {admitted: false, status: 402, limiting: "outputTokens", room: 1000}},
+		{call: "factorymeter.localTokenAdmit", args: [{settled: 500000, reserved: 99500, maxTokens: 501}, _localCaps], holds: {admitted: false, limiting: "outputTokens", room: 500}, why: "the calls in flight hold their max_tokens, so two parallel calls cannot jointly pass the cap"},
+		{call: "factorymeter.localTokenAdmit", args: [{settled: 500000, reserved: 99500, maxTokens: 500}, _localCaps], holds: {admitted: true, room: 500}},
+		{call: "factorymeter.localTokenAdmit", args: [{settled: 700000, reserved: 0, maxTokens: 1}, _localCaps], holds: {admitted: false, room: 0}, why: "an overspent run has no room, never a negative one"},
+		{call: "factorymeter.localTokenAdmit", args: [{settled: 1, maxTokens: 1}, _localCaps], holds: {admitted: false}, why: "a missing figure refuses"},
+	]}
+	"factory meter: a local stream is cut once its output passes the room it was admitted with, and settles as max_tokens spent when the server reports none": {suite: "factory", steps: [
+		{call: "factorymeter.localStreamCut", args: [{outputTokens: 100, room: 100}], expect: false, why: "at the room is not past it"},
+		{call: "factorymeter.localStreamCut", args: [{outputTokens: 101, room: 100}], expect: true},
+		{call: "factorymeter.localStreamCut", args: [{outputTokens: 5, room: null}], expect: false, why: "no room figure never cuts by itself: admission already held the call to the cap"},
+		{call: "factorymeter.streamOutputTokens", args: [{start: {type: "message_start"}, delta: {usage: {output_tokens: 7}}, chars: 400}], expect: 100, why: "the larger of the reported count and the text streamed / charsPerToken (4)"},
+		{call: "factorymeter.streamOutputTokens", args: [{start: null, delta: null, chars: 400}], expect: 0},
+		{call: "factorymeter.localSettleUsage", args: [null, 4096], expect: {input: 0, output: 4096, cacheRead: 0, cache5m: 0, cache1h: 0}, why: "no usage reported: all of max_tokens counts as spent"},
+		{call: "factorymeter.localSettleUsage", args: [{input: 1, output: 2, cacheRead: 22, cache5m: 0, cache1h: 0}, 4096], expect: {input: 1, output: 2, cacheRead: 22, cache5m: 0, cache1h: 0}},
+	]}
+	"factory meter: only a body-less read is a free path on a local run": {suite: "factory", steps: [
+		{call: "factorymeter.localFreeAllowed", args: ["GET"], expect: true, why: "/v1/models"},
+		{call: "factorymeter.localFreeAllowed", args: ["POST"], expect: false, why: "count_tokens carries a body mlx-serve does not serve: 404, like the server"},
+	]}
+	"factory meter: the upstreams a run may register for are read from the rules, not listed in code": {suite: "factory", steps: [
+		{call: "factorymeter.validateRegistration", args: [{runId: "run-aaaaaaaa-1111", issue: "PRONTO-1", key: _mRegKey, upstream: "elsewhere", caps: _mRegCaps}, {state: {registration: fy.meter.state.registration, upstreams: ["anthropic", "local", "elsewhere"], upstreamDefault: "anthropic"}, scopes: fy.meter.scopes}], holds: {ok: true, run: {upstream: "elsewhere"}}, why: "a rules list that names it admits it"},
+		{call: "factorymeter.validateRegistration", args: [_mRegLocal, {state: {registration: fy.meter.state.registration, upstreams: ["anthropic"], upstreamDefault: "anthropic"}, scopes: fy.meter.scopes}], holds: {ok: false, status: 400}, why: "and one that leaves it out refuses it"},
+		{call: "factorymeter.validateRegistration", args: [_mRegNoUp, {state: {registration: fy.meter.state.registration, upstreams: ["a", "b"], upstreamDefault: "b"}, scopes: fy.meter.scopes}], holds: {ok: true, run: {upstream: "b"}}, why: "the default is the rules' too"},
+		{value: fy.meter.state.upstreams, expect: ["anthropic", "local"]},
+	]}
+	"factory meter: localSpent names the cap a local run has just spent, or none": {suite: "factory", steps: [
+		{call: "factorymeter.localSpent", args: [{calls: 799, outputTokens: 599999}, {calls: 800, outputTokens: 600000}], expect: null},
+		{call: "factorymeter.localSpent", args: [{calls: 800, outputTokens: 1}, {calls: 800, outputTokens: 600000}], expect: "calls"},
+		{call: "factorymeter.localSpent", args: [{calls: 1, outputTokens: 600000}, {calls: 800, outputTokens: 600000}], expect: "outputTokens", why: "a local run's dollar spend never reaches a cap: its tokens are what bound it"},
+	]}
+	"factory meter: usageFromSse reads mlx-serve's stream, whose delta raises input and cache_read over the start's": {suite: "factory", steps: [
+		{call: "factorymeter.usageFromSse", args: [[_localStart, {type: "content_block_delta", delta: {text: "hi"}}, _localDelta, {type: "message_stop"}]], expect: {input: 1, output: 2, cacheRead: 22, cache5m: 0, cache1h: 0}, why: "the delta's figures are cumulative: they override the start's field by field, they are not added to it"},
+	]}
+	"factory meter: a local model's call reserves nothing and settles at nothing, however large the body": {suite: "factory", steps: [
+		{call: "factorymeter.worstCaseUsd", args: [{bodyBytes: 5000000, maxTokens: 64000}, "qwen4-local"], expect: 0, why: "zero rates: the run's spend is the meter's call and output-token caps, not dollars"},
+		{call: "factorymeter.settleCall", args: [{usage: {input: 1000000, output: 1000000, cacheRead: 1000000, cache5m: 1000000, cache1h: 1000000}, model: "qwen4-local", worst: 9}], expect: {usd: 0, source: "usage"}},
+		{call: "factorymeter.admitCall", args: [{settled: {attempt: 0, issue: 0, week: 0}, inflight: {attempt: 0, issue: 0, week: 0}, worst: 0, caps: {attempt: 0.01, issue: 0.02, week: 0.05}}], holds: {admitted: true}, why: "a dollar cap never binds a free call"},
+	]}
+	"factory meter: validateRegistration binds the run's upstream and defaults it to Anthropic": {suite: "factory", steps: [
+		{call: "factorymeter.validateRegistration", args: [_mRegLocal], holds: {ok: true, run: {upstream: "local", runId: "run-aaaaaaaa-1111"}}},
+		{call: "factorymeter.validateRegistration", args: [_mRegNoUp], holds: {ok: true, run: {upstream: "anthropic"}}, why: "left out: the meter's default, so an older controller still registers"},
+		{call: "factorymeter.validateRegistration", args: [_mRegOther], holds: {ok: false, status: 400, error: {error: {message: "upstream is not valid"}}}},
 	]}
 	"factory meter: a declined fallback attempt is billed as the ledger bills it, from a body or a stream": {suite: "factory", steps: [
 		// opus declined 100k input with no output (bio), sonnet served: the declined row is billed by its fallback block
