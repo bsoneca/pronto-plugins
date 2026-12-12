@@ -132,7 +132,7 @@
     "deploy": {
         "name": "factory-meter",
         "namespace": "pronto-factory",
-        "image": "localhost:30500/pronto-factory-meter@sha256:ccb40e67da0be65d19c998dcafe52d7b8deecc1cbce49ad29051aef36a93926f",
+        "image": "localhost:30500/pronto-factory-meter@sha256:08fd55c1a7b8cf4a27ac98a01023b48ff9c3028672bf75fa931917b97d272b0f",
         "replicas": 1,
         "uid": 1000,
         "relayPort": 8080,

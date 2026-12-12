@@ -109,8 +109,8 @@
         }
     },
     "controllerJob": {
-        "image": "localhost:30500/pronto-factory-controller@sha256:5cf01a4ed37c65c76294671253a465b20f91747867aba6aaff38922aaadccbf0",
-        "sourceHash": "4d89e6b4a08ec3f9461c816d9ace4d0711cfb1168686c5471bd50c0bfde39fa2",
+        "image": "localhost:30500/pronto-factory-controller@sha256:0104cc54c32bca0c96ec3705953c07bd01e607564a37e5b13342826d89a77cad",
+        "sourceHash": "d973d42a955b3f123f309d4c431ef0e0541829dd4063a26778e00c510d789096",
         "namePrefix": "factory",
         "serviceAccount": "factory-controller",
         "role": "controller",
@@ -247,7 +247,7 @@
         }
     },
     "workerImage": "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
-    "actorImage": "localhost:30500/pronto-factory-actor@sha256:f2d1ffb5bc0f230aa898dd58ab99c5f0ed9ef340393b256ebf9df35451b0eb7e",
+    "actorImage": "localhost:30500/pronto-factory-actor@sha256:d7fba0e2b5ba323487ba79bf6b14ddac830d7fda19245fcf74794145ad3c3c89",
     "actorSayt": "v0.51.1",
     "workerPools": {
         "implement": {

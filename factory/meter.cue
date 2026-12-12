@@ -273,7 +273,7 @@ meter: #Meter & {
 		name:      "factory-meter"
 		namespace: substrate.namespace
 		// Pushed to the in-cluster registry (factory/README.md, "In-cluster registry"; PRONTO-3374); rebuild and re-pin when meter.ts, meter.js, ledger.ts, ledger.js, prices.json or meter.json's fields other than this `image` line change (the check is the contents, not byte-identical digests: COPY keeps timestamps).
-		image:     "localhost:30500/pronto-factory-meter@sha256:ccb40e67da0be65d19c998dcafe52d7b8deecc1cbce49ad29051aef36a93926f"
+		image:     "localhost:30500/pronto-factory-meter@sha256:08fd55c1a7b8cf4a27ac98a01023b48ff9c3028672bf75fa931917b97d272b0f"
 		replicas:  1
 		uid:       1000
 		relayPort: 8080
