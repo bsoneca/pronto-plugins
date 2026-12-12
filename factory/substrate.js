@@ -1431,6 +1431,13 @@ export function meterManifests(rules = meterRules, imageOverride = null) {
   ];
 }
 
+/** What seeds Actor 1's checkout with the unit suites' green-run records the actor image kept from its offline proof (PRONTO-3630, Dockerfile): the command for an app
+ * name that is `[a-z0-9-]+` (seed-unit.sh does the rest and refuses a symlinked or escaping path), else `{refuse}` and nothing runs. */
+export function seedUnitPlan(app) {
+  if (typeof app !== "string" || !/^[a-z0-9-]+$/.test(app)) return { refuse: `app name ${JSON.stringify(app)} is not [a-z0-9-]+` };
+  return { command: `/usr/local/lib/factory-actor/seed-unit.sh /work/repo ${app}` };
+}
+
 /** Why the actor image cannot gate a checkout, or null when it can (PRONTO-3562): the sayt version the image baked (`/usr/local/lib/factory-actor/sayt-version`, null when the
  * file is absent) against the one the checkout's `saytw` pins (`SAYT_VERSION="${SAYT_VERSION:-vX.Y.Z}"`, null when the target has no saytw). A mismatch would make the offline
  * verify actor's `./saytw generate` download sayt after Claude had spent; the controller refuses it first, with exit 3 and this one line. */
