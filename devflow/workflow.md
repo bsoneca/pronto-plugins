@@ -16,7 +16,7 @@ Where each event takes an issue, by state and how it ends:
 - `ready_for_review`: backlog/refine/ready/implementing -> review
 - `merged`: backlog/refine/ready/implementing/review -> flip: merged, release: merged, merge: done; merged/live -> merge: done
 - `closed`: review -> implementing
-- `released`: merged -> flip: live, release: done, merge: live; live -> release: done
+- `released`: live -> release: done; merged -> flip: live, release: done, merge: live
 - `flipped`: merged/live -> done
 - `rolledback`: done -> live
 
@@ -57,7 +57,7 @@ Rules:
 - **implementing**: one key being built in a branch named for it, its slot taken. Next: prWaiting | blocked | stuck. (pronto-plugins:devflow/dev-flow.md: "**WIP is 1 in Implementing per person**")
   1. **branch** (agent): a worktree of its own and a branch for the key, the lane's Implementing slot taken. When: the first step once the session has pulled the key. Next: design | build. (AGENTS.md: "Commit from a git worktree of your own, never in the shared checkout")
   2. **design** (architect, opus): an Opus architect gives the approach, the files and interfaces, the risks and the checks. When: before the change is written. Next: build. (AGENTS.md: "Opus designs before a change and runs the local review passes.")
-  3. **build** (engineer, sonnet): Sonnet writes the change, after reading the app's AGENTS.md and the docs its 'Read before' table names for this change: app facts in CUE emitted by `generate`, tests as cases or scenarios, behaviour behind a flag with its cases. When: after the design, and again whenever a gate or a reviewer confirms a problem. Next: local-gate. (AGENTS.md: "Sonnet writes every code change, a release's bug included; never a local model, never DeepSeek.")
+  3. **build** (engineer, code-route): local-executor or Sonnet, as code-route picks, writes the change, after reading the app's AGENTS.md and the docs its 'Read before' table names for this change: app facts in CUE emitted by `generate`, tests as cases or scenarios, behaviour behind a flag with its cases. When: after the design, and again whenever a gate or a reviewer confirms a problem. Next: local-gate. (AGENTS.md: "`local-executor` writes every code change, a release's bug included")
      - read the app's own AGENTS.md before changing it (AGENTS.md: "Before changing an app, read its own `AGENTS.md`.")
      - app facts are written once in CUE and emitted by `generate` (AGENTS.md: "Design is CUE. What an app *is*")
      - a test is a case or a scenario, never code (AGENTS.md: "Tests are data. A unit test is a case in `tests/unit/*.cue`")
