@@ -12,11 +12,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
-  attemptActive, betaDenied, cutDecision, errorBody, exhausted, feedStream, forwardHeaders, meter, newStream, pathAllowed, ratelimitOf, reservationFor, responseHeaders, reviewAllowed, runFromAuth,
-  runningUsd, settleCall, stateRoute, streamUsage, transcriptAllowed, transcriptsToDelete, usageFromJson, validateAttemptMove, validateAttemptOpen, validateRegistration, admitCall,
+  attemptActive, betaDenied, cutDecision, errorBody, exhausted, feedStream, forwardHeaders, localAdmit, localFreeAllowed, localMaxTokens, localSettleUsage, localSpent, localStreamCut, localTokenAdmit, meter, newStream, pathAllowed, ratelimitOf, reservationFor, responseHeaders, reviewAllowed, runFromAuth, streamOutputTokens,
+  runningUsd, settleCall, stateRoute, streamUsage, transcriptAllowed, transcriptsToDelete, upstreamFor, usageFromJson, validateAttemptMove, validateAttemptOpen, validateRegistration, admitCall,
 } from "./meter.js";
 import {
-  callCount, figures, finishedRuns, getAttempt, getRatelimit, getRun, listActiveAttempts, listAttempts, markStopped, moveAttempt, open, openAttempt, registerRun, removeRunKey, reserve, runByKeyHash, settleOrphans, settleReservation,
+  callCount, figures, finishedRuns, getAttempt, getRatelimit, getRun, listActiveAttempts, listAttempts, markStopped, moveAttempt, open, openAttempt, registerRun, removeRunKey, reserve, runByKeyHash, runCallCounts, runTokenFigures, runTokens, settleOrphans, settleReservation,
   setRatelimit, touchAttempt, touchRunAttempt,
 } from "./ledger.ts";
 import type { CallRecord } from "./ledger.ts";
@@ -93,38 +93,109 @@ export function createRelay(deps: RelayDeps): (req: Request) => Promise<Response
     const denied = betaDenied(req.headers.get("anthropic-beta"), rules);
     if (denied.length) return json(403, errorBody("permission_error", `anthropic-beta feature not allowed: ${denied.join(", ")}`));
 
-    let token = "";
-    try {
-      token = readToken().trim();
-    } catch { /* none */ }
-    if (token === "") return json(503, errorBody("api_error", "the meter has no credential"));
-    const target = `${rules.relay.upstream}${url.pathname}${url.search}`;
-    const redact = (t: string) => t.split(token).join("[redacted]");
+    // Where this run's call goes (PRONTO-3671), chosen before the credential is read: a run registered `upstream: "local"` never
+    // asks for the Claude token, so a meter with no credential still serves one, and the real token never leaves the cluster.
+    // `model` is null on a free path (no body to price), which follows the run's upstream whatever it is.
+    const pick = (model: string | null): { ok: true; target: string; token: string; local: boolean } | { ok: false; status: number; error: unknown } => {
+      const u = upstreamFor(run, model, rules) as { ok: boolean; status?: number; error?: unknown; url?: string; key?: string | null };
+      if (!u.ok) return { ok: false, status: u.status ?? 403, error: u.error };
+      if (u.key !== null) return { ok: true, target: `${u.url}${url.pathname}${url.search}`, token: u.key as string, local: true };
+      let token = "";
+      try {
+        token = readToken().trim();
+      } catch { /* none */ }
+      if (token === "") return { ok: false, status: 503, error: errorBody("api_error", "the meter has no credential") };
+      return { ok: true, target: `${u.url}${url.pathname}${url.search}`, token, local: false };
+    };
 
-    // A free path (count_tokens, the model list): forwarded as it is, nothing reserved.
+    // What a refused local admission answers: 402 stops the run (a cap), 429 does not (too many calls at once: the actor retries).
+    const refuseLocal = (v: { status: number; limiting: string | null; reason: string; stop: boolean }) => {
+      if (v.stop) {
+        markStopped(db, run.runId, `cap: ${v.limiting}`, iso());
+        log(`meter: run=${run.runId} refused ${v.status} ${v.limiting}`);
+        return json(v.status, errorBody("cap_exceeded", v.reason, { limiting: v.limiting }));
+      }
+      log(`meter: run=${run.runId} refused ${v.status} ${v.limiting}`);
+      return new Response(JSON.stringify(errorBody("rate_limit_error", v.reason, { limiting: v.limiting })), { status: v.status, headers: { "content-type": "application/json", "retry-after": "5" } });
+    };
+    const isLocal = run.upstream === "local";
+    const localCaps = rules.relay.local.caps;
+
+    // A free path (count_tokens, the model list): forwarded as it is, nothing priced. On a local run it is a call like any other to the
+    // Mac's server: the body-less GET is counted (calls, in flight) and held to the same limits; a POST (count_tokens carries a body
+    // mlx-serve does not serve) is refused 404 as the server would, so no unmetered body is relayed to the Mac.
     if (!route.metered) {
+      const up0 = pick(null);
+      if (!up0.ok) return json(up0.status, up0.error);
+      const { target, token, local } = up0;
       const hasBody = req.method !== "GET" && req.method !== "HEAD";
+      let freeId: number | null = null;
+      if (local) {
+        if (!localFreeAllowed(req.method)) return json(404, errorBody("not_found_error", "not found"));
+        const counts = runCallCounts(db, run.runId);
+        const v = localAdmit({ calls: counts.settled, inflight: counts.inflight }, localCaps);
+        if (!v.admitted) return refuseLocal(v);
+        freeId = reserve(db, run, 0, null, url.pathname, iso());
+      }
+      const settleFree = (status: number | null, error: string | null) => {
+        if (freeId === null) return;
+        settleReservation(db, freeId, { usd: 0, source: "none", status, error, usage: null }, iso());
+        freeId = null;
+        const spent = localSpent(runTokens(db, run.runId), localCaps);
+        if (spent) markStopped(db, run.runId, `cap: ${spent}`, iso());
+      };
       let up: Response;
       try {
-        up = await fetchUpstream(target, { method: req.method, headers: forwardHeaders([...req.headers], token, rules), body: hasBody ? req.body : undefined, ...(hasBody ? { duplex: "half" } : {}) } as unknown as RequestInit);
+        up = await fetchUpstream(target, { method: req.method, headers: forwardHeaders([...req.headers], token, rules), body: hasBody ? req.body : undefined, signal: req.signal, ...(hasBody ? { duplex: "half" } : {}) } as unknown as RequestInit);
       } catch {
+        settleFree(null, "upstream unreachable");
         return json(502, errorBody("api_error", "the model API is unreachable"));
       }
       setRatelimit(db, ratelimitOf([...up.headers], rules));
+      // A local run's answer is passed through as it is: there is no credential to redact, and redacting the run's own key or the
+      // word "local" out of it would corrupt the answer.
+      const redact = local ? (t: string) => t : (t: string) => t.split(token).join("[redacted]");
       try {
-        return new Response(redact(await up.text()), { status: up.status, headers: responseHeaders([...up.headers], rules) });
+        const text = redact(await up.text());
+        settleFree(up.status, up.ok ? null : `upstream status ${up.status}`);
+        return new Response(text, { status: up.status, headers: responseHeaders([...up.headers], rules) });
       } catch {
+        settleFree(up.status, "answer body failed");
         return json(502, errorBody("api_error", "the model API's answer could not be read"));
       }
     }
 
-    const buf = await readLimited(req, rules.relay.maxBodyBytes);
+    // A local run's body is held to its own, smaller limit (read whatever `content-length` said or did not).
+    const buf = await readLimited(req, isLocal ? Math.min(localCaps.maxBodyBytes, rules.relay.maxBodyBytes) : rules.relay.maxBodyBytes);
     if (!buf) return json(413, errorBody("request_too_large", "the request body is too large"));
     const text = dec.decode(buf);
     const res = reservationFor(text, buf.length, undefined, null, rules);
     if (!res.ok) return json(res.status ?? 400, res.error);
     const model = res.model as string;
     const worst = res.worst as number;
+
+    const up0 = pick(model);
+    if (!up0.ok) return json(up0.status, up0.error);
+    const { target, token, local } = up0;
+    const redact = local ? (t: string) => t : (t: string) => t.split(token).join("[redacted]");
+
+    // A local call costs no dollars, so its dollar reservation is zero and the dollar caps never bind it: the run's own limits bound it
+    // instead (PRONTO-3671): `max_tokens` (asked for, and within `caps.maxTokens`), calls and calls in flight, and the output tokens the
+    // call may produce, reserved against `caps.outputTokens` with those of the calls in flight.
+    let maxTokens: number | null = null;
+    let room = 0;
+    if (local) {
+      const mt = localMaxTokens(text, localCaps);
+      if (!mt.ok) return json(mt.status as number, mt.error);
+      maxTokens = mt.maxTokens as number;
+      const counts = runCallCounts(db, run.runId);
+      const v = localAdmit({ calls: counts.settled, inflight: counts.inflight }, localCaps);
+      if (!v.admitted) return refuseLocal(v);
+      const tk = runTokenFigures(db, run.runId);
+      const ta = localTokenAdmit({ settled: tk.settled, reserved: tk.reserved, maxTokens }, localCaps);
+      if (!ta.admitted) return refuseLocal({ status: ta.status, limiting: ta.limiting, reason: ta.reason, stop: true });
+      room = ta.room;
+    }
 
     // Admission and reservation in one synchronous stretch: calls on one event loop cannot interleave between the sums and the insert.
     const wf = weekFrom();
@@ -136,7 +207,7 @@ export function createRelay(deps: RelayDeps): (req: Request) => Promise<Response
       log(`meter: run=${run.runId} refused 402 ${verdict.limiting}`);
       return json(402, errorBody("cap_exceeded", verdict.reason, { limiting: verdict.limiting }));
     }
-    const id = reserve(db, run, worst, model, url.pathname, iso());
+    const id = reserve(db, run, worst, model, url.pathname, iso(), maxTokens);
 
     let done = false;
     // `free`: a failed request (the API answered non-2xx, or never answered) is not billed, so it settles at nothing; every other call with no usage settles at worst case.
@@ -144,16 +215,18 @@ export function createRelay(deps: RelayDeps): (req: Request) => Promise<Response
       if (done) return;
       done = true;
       const s = free && !usage ? { usd: 0, source: "none" } : settleCall({ usage, model, worst });
-      const call: CallRecord = { usd: s.usd, source: s.source as "usage" | "worst" | "none", status, error, usage: usage ? { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cache5m: usage.cache5m, cache1h: usage.cache1h } : null };
+      // A local call whose server reported no usage settles as all of its `max_tokens` spent (a failed request, which produced nothing, as none).
+      const u = local && !free ? localSettleUsage(usage, maxTokens as number) : usage;
+      const call: CallRecord = { usd: s.usd, source: s.source as "usage" | "worst" | "none", status, error, usage: u ? { input: u.input, output: u.output, cacheRead: u.cacheRead, cache5m: u.cache5m, cache1h: u.cache1h } : null };
       settleReservation(db, id, call, iso());
-      const spent = exhausted({ settled: figures(db, run, weekFrom()).settled, caps: run.caps });
+      const spent = local ? localSpent(runTokens(db, run.runId), rules.relay.local.caps) : exhausted({ settled: figures(db, run, weekFrom()).settled, caps: run.caps });
       if (spent) markStopped(db, run.runId, `cap: ${spent}`, iso());
       log(`meter: run=${run.runId} status=${status ?? "none"} usd=${s.usd} source=${s.source}`);
     };
 
     let up: Response;
     try {
-      up = await fetchUpstream(target, { method: req.method, headers: forwardHeaders([...req.headers], token, rules), body: buf as unknown as BodyInit } as RequestInit);
+      up = await fetchUpstream(target, { method: req.method, headers: forwardHeaders([...req.headers], token, rules), body: buf as unknown as BodyInit, signal: req.signal } as RequestInit);
     } catch {
       settle(null, null, "upstream unreachable");
       return json(502, errorBody("api_error", "the model API is unreachable"));
@@ -218,7 +291,11 @@ export function createRelay(deps: RelayDeps): (req: Request) => Promise<Response
               base = figures(db, run, weekFrom(), id);
               baseAt = Date.now();
             }
-            const c = cutDecision({ running: runningUsd(st, model, undefined, null, rules), settled: base.settled, inflight: base.inflight, caps: run.caps });
+            // A local stream is cut once its output passes the room it was admitted with (its tokens against the run's cap), a Claude one when
+            // its running cost passes a dollar cap.
+            const c = local
+              ? (localStreamCut({ outputTokens: streamOutputTokens(st, rules), room }) ? { cut: true, scope: "outputTokens" } : { cut: false, scope: null })
+              : cutDecision({ running: runningUsd(st, model, undefined, null, rules), settled: base.settled, inflight: base.inflight, caps: run.caps });
             if (c.cut) {
               markStopped(db, run.runId, `cap: ${c.scope}`, iso());
               ctrl.enqueue(enc.encode(`event: error\ndata: ${JSON.stringify(errorBody("permission_error", "the meter stopped this run: a spend cap was reached"))}\n\n`));
@@ -424,8 +501,11 @@ export function createStateApi(deps: StateDeps): (req: Request) => Promise<Respo
       const v = validateRegistration(body, rules);
       if (!v.ok || !v.run) return json(v.status ?? 400, v.error);
       const run = v.run;
-      const r = registerRun(db, { runId: run.runId, issue: run.issue, keyHash: sha256(run.key), caps: run.caps }, now().toISOString());
+      const r = registerRun(db, { runId: run.runId, issue: run.issue, keyHash: sha256(run.key), upstream: run.upstream, caps: run.caps }, now().toISOString());
       if (r === "conflict") return json(409, errorBody("invalid_request_error", "the run or its key is already registered"));
+      // A run's upstream is bound when it registers: a second registration of the same run for the other upstream is refused, so
+      // a controller that changed its mind mid-flight cannot move a run's calls to the other API (PRONTO-3671).
+      if (r === "upstream") return json(409, errorBody("invalid_request_error", "the run is already registered for another upstream"));
       return json(r === "created" ? 201 : 200, { runId: run.runId });
     }
     if (route.name.startsWith("attempt") || route.name.startsWith("transcript")) return await attemptRoutes(route, req);

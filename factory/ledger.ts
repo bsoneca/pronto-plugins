@@ -237,6 +237,15 @@ export function open(path: string): DatabaseSync {
   for (const [col, type] of [["state", "TEXT"], ["run_id", "TEXT"], ["seen", "TEXT"]]) {
     if (!attCols.includes(col)) db.exec(`ALTER TABLE attempts ADD COLUMN ${col} ${type}`);
   }
+  // The run's upstream (PRONTO-3671): which model API the meter relays its calls to. Every run a database held before it was
+  // kept went to Anthropic, so the default is that and no row is rewritten.
+  const runCols = (db.prepare("PRAGMA table_info(runs)").all() as { name: string }[]).map((c) => c.name);
+  if (!runCols.includes("upstream")) db.exec(`ALTER TABLE runs ADD COLUMN upstream TEXT NOT NULL DEFAULT '${meterRules.state.upstreamDefault}'`);
+  // The output tokens a local call reserved against the run's `outputTokens` cap while it is in flight (null for a call that reserves dollars only).
+  const resCols = (db.prepare("PRAGMA table_info(reservations)").all() as { name: string }[]).map((c) => c.name);
+  if (!resCols.includes("max_tokens")) db.exec("ALTER TABLE reservations ADD COLUMN max_tokens INTEGER");
+  // The model an implement attempt ran on (PRONTO-3671): code-route counts a local model's failures, so the next run asks which.
+  if (!attCols.includes("model")) db.exec("ALTER TABLE attempts ADD COLUMN model TEXT");
   db.exec("DROP INDEX IF EXISTS attempts_one_active");
   db.exec(`CREATE UNIQUE INDEX attempts_one_active ON attempts (key) WHERE state IN (${meterRules.attempts.active.map((s: string) => `'${s}'`).join(", ")})`);
   lock(path);
@@ -261,30 +270,32 @@ export interface AttemptRecord {
   gib_sec?: number | null;
   /** 1 once the job's `claude` was about to start, 0 when the attempt failed before that; null when not known (older rows, reviews), which counts as started. */
   claude_started?: number | null;
+  /** The model the attempt's `claude` ran on (null when not known: older rows, reviews). */
+  model?: string | null;
 }
 
 /** Inserts or updates one factory job attempt in the ledger database. */
 export function recordAttempt(db: DatabaseSync, a: AttemptRecord) {
   db.prepare(
-    `INSERT INTO attempts (key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec, claude_started)
-     VALUES (:key, :n, :kind, :started, :ended, :cap_usd, :claude_cost_usd, :session, :exit, :reason, :pr, :head, :pushed_head, :cpu_sec, :gib_sec, :claude_started)
+    `INSERT INTO attempts (key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec, claude_started, model)
+     VALUES (:key, :n, :kind, :started, :ended, :cap_usd, :claude_cost_usd, :session, :exit, :reason, :pr, :head, :pushed_head, :cpu_sec, :gib_sec, :claude_started, :model)
      ON CONFLICT(key, n, kind) DO UPDATE SET
        started = excluded.started, ended = excluded.ended, cap_usd = excluded.cap_usd,
        claude_cost_usd = excluded.claude_cost_usd, session = excluded.session, exit = excluded.exit,
        reason = excluded.reason, pr = excluded.pr, head = excluded.head, pushed_head = excluded.pushed_head,
-       cpu_sec = excluded.cpu_sec, gib_sec = excluded.gib_sec, claude_started = excluded.claude_started`,
+       cpu_sec = excluded.cpu_sec, gib_sec = excluded.gib_sec, claude_started = excluded.claude_started, model = excluded.model`,
   ).run({
     key: a.key, n: a.n, kind: a.kind, started: a.started, ended: a.ended,
     cap_usd: a.cap_usd, claude_cost_usd: a.claude_cost_usd, session: a.session,
     exit: a.exit, reason: a.reason, pr: a.pr, head: a.head, pushed_head: a.pushed_head ?? null,
-    cpu_sec: a.cpu_sec ?? null, gib_sec: a.gib_sec ?? null, claude_started: a.claude_started ?? null,
+    cpu_sec: a.cpu_sec ?? null, gib_sec: a.gib_sec ?? null, claude_started: a.claude_started ?? null, model: a.model ?? null,
   });
 }
 
 /** Returns all recorded attempts for `key`, ordered by start time then attempt number. */
 export function attemptsForKey(db: DatabaseSync, key: string): AttemptRecord[] {
   return db.prepare(
-    `SELECT key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec, claude_started
+    `SELECT key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec, claude_started, model
      FROM attempts WHERE key = ? ORDER BY started, n`,
   ).all(key) as unknown as AttemptRecord[];
 }
@@ -337,6 +348,8 @@ const nano = (usd: number) => Math.round(usd * NANO);
 export interface MeterRun {
   runId: string;
   issue: string;
+  /** Which model API the meter relays this run's calls to (PRONTO-3671), bound at registration and never changed after. */
+  upstream: string;
   caps: { attempt: number; issue: number; week: number };
   stopped: boolean;
   stopReason: string | null;
@@ -345,27 +358,32 @@ export interface MeterRun {
 }
 
 interface RunRow {
-  run_id: string; issue: string; cap_attempt: number; cap_issue: number; cap_week: number;
+  run_id: string; issue: string; cap_attempt: number; cap_issue: number; cap_week: number; upstream: string;
   removed: string | null; stopped: number; stop_reason: string | null; stopped_at: string | null;
 }
 
 const runOf = (r: RunRow): MeterRun => ({
-  runId: r.run_id, issue: r.issue, caps: { attempt: r.cap_attempt, issue: r.cap_issue, week: r.cap_week },
+  runId: r.run_id, issue: r.issue, upstream: r.upstream, caps: { attempt: r.cap_attempt, issue: r.cap_issue, week: r.cap_week },
   stopped: r.stopped === 1, stopReason: r.stop_reason, stoppedAt: r.stopped_at, removed: r.removed,
 });
 
-const RUN_COLS = "run_id, issue, cap_attempt, cap_issue, cap_week, removed, stopped, stop_reason, stopped_at";
+const RUN_COLS = "run_id, issue, cap_attempt, cap_issue, cap_week, upstream, removed, stopped, stop_reason, stopped_at";
 
-/** Registers a run and the hash of its key. `created` for a new run, `same` when the run exists with the same key hash, `conflict` when it exists with another
- * (the key is never replaced) or the key already belongs to another run. */
+/** Registers a run and the hash of its key, bound to the upstream its calls go to. `created` for a new run, `same` when the run exists with the same key hash and
+ * upstream, `upstream` when it exists with the same key but another upstream (a run does not change its mind mid-flight), `conflict` when it exists with another
+ * key (the key is never replaced) or the key already belongs to another run. */
 export function registerRun(
-  db: DatabaseSync, run: { runId: string; issue: string; keyHash: string; caps: { attempt: number; issue: number; week: number } }, now: string,
-): "created" | "same" | "conflict" {
-  const have = db.prepare("SELECT key_hash, removed FROM runs WHERE run_id = ?").get(run.runId) as { key_hash: string; removed: string | null } | undefined;
-  if (have) return have.key_hash === run.keyHash && have.removed === null ? "same" : "conflict";
+  db: DatabaseSync, run: { runId: string; issue: string; keyHash: string; upstream?: string; caps: { attempt: number; issue: number; week: number } }, now: string,
+): "created" | "same" | "upstream" | "conflict" {
+  const upstream = run.upstream ?? meterRules.state.upstreamDefault;
+  const have = db.prepare("SELECT key_hash, removed, upstream FROM runs WHERE run_id = ?").get(run.runId) as { key_hash: string; removed: string | null; upstream: string } | undefined;
+  if (have) {
+    if (have.key_hash !== run.keyHash || have.removed !== null) return "conflict";
+    return have.upstream === upstream ? "same" : "upstream";
+  }
   if (db.prepare("SELECT 1 AS x FROM runs WHERE key_hash = ?").get(run.keyHash)) return "conflict";
-  db.prepare("INSERT INTO runs (run_id, issue, key_hash, cap_attempt, cap_issue, cap_week, created) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run(run.runId, run.issue, run.keyHash, run.caps.attempt, run.caps.issue, run.caps.week, now);
+  db.prepare("INSERT INTO runs (run_id, issue, key_hash, cap_attempt, cap_issue, cap_week, upstream, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(run.runId, run.issue, run.keyHash, run.caps.attempt, run.caps.issue, run.caps.week, upstream, now);
   return "created";
 }
 
@@ -411,8 +429,8 @@ export function figures(db: DatabaseSync, run: { runId: string; issue: string },
 }
 
 /** Holds `worst` dollars for a call in flight; its id. */
-export function reserve(db: DatabaseSync, run: { runId: string; issue: string }, worst: number, model: string | null, path: string, now: string): number {
-  const r = db.prepare("INSERT INTO reservations (run_id, issue, ts, model, path, worst_nano) VALUES (?, ?, ?, ?, ?, ?)").run(run.runId, run.issue, now, model, path, nano(worst));
+export function reserve(db: DatabaseSync, run: { runId: string; issue: string }, worst: number, model: string | null, path: string, now: string, maxTokens: number | null = null): number {
+  const r = db.prepare("INSERT INTO reservations (run_id, issue, ts, model, path, worst_nano, max_tokens) VALUES (?, ?, ?, ?, ?, ?, ?)").run(run.runId, run.issue, now, model, path, nano(worst), maxTokens);
   return Number(r.lastInsertRowid);
 }
 
@@ -446,14 +464,41 @@ export function settleReservation(db: DatabaseSync, id: number, call: CallRecord
 
 /** Settles every reservation left over from a process that died with calls in flight, at its worst case (it never reported); how many. */
 export function settleOrphans(db: DatabaseSync, now: string): number {
-  const ids = db.prepare("SELECT id, worst_nano FROM reservations").all() as { id: number; worst_nano: number }[];
-  for (const o of ids) settleReservation(db, o.id, { usd: Number(o.worst_nano) / NANO, source: "worst", status: null, error: "meter restarted before the call settled" }, now);
+  const ids = db.prepare("SELECT id, worst_nano, max_tokens FROM reservations").all() as { id: number; worst_nano: number; max_tokens: number | null }[];
+  for (const o of ids) {
+    // A local call that reserved output tokens settles them as spent: the run's token cap never gets them back.
+    const usage = o.max_tokens === null ? null : { input: 0, output: Number(o.max_tokens), cacheRead: 0, cache5m: 0, cache1h: 0 };
+    settleReservation(db, o.id, { usd: Number(o.worst_nano) / NANO, source: "worst", status: null, error: "meter restarted before the call settled", usage }, now);
+  }
   return ids.length;
 }
 
 /** How many calls a run has settled. */
 export function callCount(db: DatabaseSync, runId: string): number {
   return Number((db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_id = ?").get(runId) as { n: number }).n);
+}
+
+/** What a run's settled calls add up to: its call count and its summed output tokens (PRONTO-3671's bound on a run whose
+ * calls cost no dollars; a call that reported no usage counts nothing). */
+export function runTokens(db: DatabaseSync, runId: string): { calls: number; outputTokens: number } {
+  const r = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(output), 0) AS out FROM calls WHERE run_id = ?").get(runId) as { n: number; out: number };
+  return { calls: Number(r.n), outputTokens: Number(r.out) };
+}
+
+/** A run's output tokens: `settled` (summed over its calls) and `reserved` (the `max_tokens` of its calls in flight): what PRONTO-3671's
+ * `outputTokens` cap is admitted against, so calls in flight together cannot jointly pass it. `exceptReservation` leaves one call out (the caller's own). */
+export function runTokenFigures(db: DatabaseSync, runId: string, exceptReservation = -1): { settled: number; reserved: number } {
+  const settled = Number((db.prepare("SELECT COALESCE(SUM(output), 0) AS n FROM calls WHERE run_id = ?").get(runId) as { n: number }).n);
+  const reserved = Number((db.prepare("SELECT COALESCE(SUM(max_tokens), 0) AS n FROM reservations WHERE run_id = ? AND id != ?").get(runId, exceptReservation) as { n: number }).n);
+  return { settled, reserved };
+}
+
+/** How many of a run's calls are settled and how many are still in flight (reserved, unsettled): what PRONTO-3671's call cap is
+ * admitted against, so parallel calls cannot jointly pass it. */
+export function runCallCounts(db: DatabaseSync, runId: string): { settled: number; inflight: number } {
+  const settled = Number((db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_id = ?").get(runId) as { n: number }).n);
+  const inflight = Number((db.prepare("SELECT COUNT(*) AS n FROM reservations WHERE run_id = ?").get(runId) as { n: number }).n);
+  return { settled, inflight };
 }
 
 /** The account's last recorded rate-limit headers (kept in `meta`), or `{}`. */

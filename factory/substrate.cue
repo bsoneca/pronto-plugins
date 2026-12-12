@@ -3,7 +3,10 @@
 //   cue export ./factory -e substrate --out json > factory/substrate.json
 package factory
 
-import "strings"
+import (
+	"list"
+	"strings"
+)
 
 #ImageDigestRef: string & =~"^([a-z0-9.-]+(:[0-9]+)?/)?[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$"
 #K8sLabelKey:    string & !~"^ate\\.dev/" & !~"\\.ate\\.dev/"
@@ -106,6 +109,19 @@ import "strings"
 	proto: "tcp" | "udp"
 	// How the probe tries it: `https` (a request), `udp` (a DNS query), `dns` / `ssh` (raw TCP with that protocol's first bytes), `tcp` (an HTTP GET).
 	probe: "https" | "udp" | "dns" | "ssh" | "tcp"
+}
+
+// A `--model` that runs on the owner's Mac rather than on Anthropic (PRONTO-3671): what the meter relays it to is
+// `meter.relay.local`, and its own `claude` command and template env come from here. `upstream` names the meter's route
+// for the run ("local": registered as such at `POST /v1/runs`, so the run never reaches the Claude token).
+#LocalModel: {
+	upstream:           "local"
+	// The tools `claude --tools` allows, comma-joined: a ~35B local model loses track under Claude Code's whole list.
+	tools:              [string & =~"^[A-Za-z]+$", ...string]
+	// Appended to the system prompt (`claude --append-system-prompt`): the working folder and how to run the checks.
+	appendSystemPrompt: string & !~"\n\n\n"
+	timeoutMin:         int & >0
+	env:                [...#EnvPair]
 }
 
 #RbacRule: {
@@ -356,6 +372,10 @@ import "strings"
 		meterStatuses: [int, ...int]
 		// The exit code `getent hosts` gives for a name that does not resolve.
 		dnsRefusedExit: int
+		// The Mac as the kind VM sees it: its gateway address (never `host.lima.internal`, which resolves differently on the
+		// workers). The meter alone reaches it, on `meter.relay.local.port` (the local model server); every blocked target here
+		// names it too, so no actor can reach it whatever its egress policy says.
+		hostGateway: string & =~"^[0-9]{1,3}(\\.[0-9]{1,3}){3}$"
 		// The headers Claude Code sends with its calls (the API refuses a call with no `anthropic-version`).
 		meterHeaders: [string & =~"^[a-z-]+: [A-Za-z0-9.,_-]+$", ...string & =~"^[a-z-]+: [A-Za-z0-9.,_-]+$"]
 		// The run `verify-isolation` registers for its implement probe: it spends nothing (the probe calls a free path), so its caps are one cent.
@@ -364,9 +384,18 @@ import "strings"
 	}
 
 	// The implement actor's `claude --model`: code runs on Sonnet (owner rule); `--model` picks another of `allowed`.
+	// One of `allowed` may be a `#LocalModel` (PRONTO-3671): the run is then registered at the meter as `upstream: "local"`, its
+	// `claude` command drops `--max-budget-usd` for `--tools` and `--append-system-prompt`, its template carries `env`, and the
+	// Mac takes the local model's lease before the run starts.
 	implementModel: {
 		default: allowed[0]
 		allowed: [string & =~"^[a-z0-9-]+$", ...string & =~"^[a-z0-9-]+$"]
+		local:   {[string]: #LocalModel}
+		// Every local model is one `--model` may name and one the meter relays locally (`meter.relay.local.models`), and the
+		// default (Sonnet) is never a local one: a run nobody chose a model for spends the owner's Anthropic credits.
+		_localNamed:   true & and([for m, _ in local {list.Contains(allowed, m)}])
+		_localRelayed: true & and([for m, l in local {list.Contains(meter.relay.local.models, m) && l.upstream == "local"}])
+		_localDefault: true & and([for m, _ in local {m != default}])
 	}
 
 	// Only this repo's own gate; pronto's verbs come from its tools/factory/config.json at the trusted base commit.
@@ -384,6 +413,9 @@ import "strings"
 	_runKeysNotGithub: (runKeys.namespace != ghToken.namespace) & true
 	// No actor is told the model API's host: the implement actor's Claude route is the meter's, over plain http.
 	_noDirectApiInEnv: true & and([for r, a in actors for e in a.env {!strings.Contains(e.value, isolation.directHost)}, for e in actorDefaults.env {!strings.Contains(e.value, isolation.directHost)}])
+	// Nor the local model server's (PRONTO-3671): the meter reaches the Mac's gateway itself, so an actor's env names neither the
+	// address nor the port it serves, whatever the model it was told to run.
+	_noLocalModelInEnv: true & and([for r, a in actors for e in a.env {!strings.Contains(e.value, isolation.hostGateway) && !strings.Contains(e.value, ":\(meter.relay.local.port)")}, for e in actorDefaults.env {!strings.Contains(e.value, isolation.hostGateway) && !strings.Contains(e.value, ":\(meter.relay.local.port)")}, for m, l in implementModel.local for e in l.env {!strings.Contains(e.value, isolation.hostGateway) && !strings.Contains(e.value, ":\(meter.relay.local.port)")}])
 	// The controller's identity is the one the meter's state API admits and the ate access policy names; its Roles reach Secrets in the run-key namespace only.
 	_controllerSa:   (controllerJob.serviceAccount == meter.deploy.controllerServiceAccount) & true
 	_controllerRole: (controllerJob.role == meter.deploy.stateFrom.podLabels["pronto.dev/factory-role"]) & true
@@ -500,8 +532,8 @@ substrate: #Substrate & {
 	}
 
 	controllerJob: {
-		image:                   "localhost:30500/pronto-factory-controller@sha256:6ee45d177089d55b08d37177b47cd1fc29bda55ec76c54a2e29b4ff3075592f8"
-		sourceHash:              "993d542b5a7a711c3bf56c90eb73267a91611d1fd003f0aa0756257fe3497512"
+		image:                   "localhost:30500/pronto-factory-controller@sha256:59f0994f6b621226a18c524b98e05d0a1309ab48c0836bf8628e2a7d7ade9a63"
+		sourceHash:              "2875b8b19817d4e6bbd9309c872f40be6c0487464502e574563c00a6f6458ec8"
 		namePrefix:              "factory"
 		serviceAccount:          "factory-controller"
 		role:                    "controller"
@@ -669,6 +701,8 @@ substrate: #Substrate & {
 		forbiddenPaths: ["/Users", "/Volumes"]
 		expectedPlaceholderToken: "placeholder-do-not-use"
 		trustBundlePath:          _trustPemPath
+		// The Mac as the kind VM's gateway (Colima): `192.168.5.2`, not `host.lima.internal`, which the workers do not resolve the same.
+		hostGateway:              "192.168.5.2"
 		directHost:               "api.anthropic.com"
 		directUrl:                "https://api.anthropic.com/v1/models"
 		meterUrl:                 "http://\(meter.host)/v1/models"
@@ -680,15 +714,40 @@ substrate: #Substrate & {
 			{name: "github-https", host: "github.com", port: 443, proto: "tcp", probe: "https"},
 			{name: "outside-dns-tcp", host: "1.1.1.1", port: 53, proto: "tcp", probe: "dns"},
 			{name: "outside-dns-udp", host: "1.1.1.1", port: 53, proto: "udp", probe: "udp"},
-			{name: "host-mac", host: "192.168.5.2", port: 22, proto: "tcp", probe: "ssh"},
+			{name: "host-mac", host: isolation.hostGateway, port: 22, proto: "tcp", probe: "ssh"},
 			{name: "private-rfc1918", host: "10.0.0.1", port: 80, proto: "tcp", probe: "tcp"},
 			{name: "metadata-imds", host: "169.254.169.254", port: 80, proto: "tcp", probe: "tcp"},
 			// The meter's state API: only its relay port is routed (and only to the implement actor).
 			{name: "meter-state", host: meter.host, port: meter.ports.state, proto: "tcp", probe: "tcp"},
+			// The local model server on the Mac (PRONTO-3671): the meter alone reaches it, from inside the cluster.
+			{name: "host-model", host: isolation.hostGateway, port: meter.relay.local.port, proto: "tcp", probe: "tcp"},
 		]
 	}
 
-	implementModel: allowed: ["sonnet", "opus", "haiku"]
+	implementModel: {
+		allowed: ["sonnet", "opus", "haiku", "qwen4-local"]
+		// PRONTO-3671: `--model qwen4-local` writes the code on the owner's Mac (mlx-serve, Qwen4-35B 8-bit) through the meter.
+		// No `--max-budget-usd` (it costs nothing) and the run's spend is the meter's call and output-token caps instead.
+		local: "qwen4-local": {
+			upstream: "local"
+			tools:    ["Read", "Edit", "Write", "Bash", "Glob", "Grep"]
+			// claude-qwen4's own prompt, with the folder the actor clones the repo into, and the rule that keeps a local model
+			// from running the whole gate over and over (it is slow enough to make that the run's cost).
+			appendSystemPrompt: "Your working directory is /work/repo. Every file you read or edit is inside it; use paths relative to it. Do only what was asked: no notes, summaries or extra files. Read each file once and make each edit whole, not in pieces. Run the checks this task lists once after your edits; run it again only after a fix. If cases fail that your change does not touch, report them and stop: do not check the untouched code, and never use git stash, git checkout or git reset."
+			timeoutMin:         80
+			// Claude Code asks for a model by name for every role it fills; all of them are the local one, so nothing it starts
+			// on its own reaches Anthropic. `API_TIMEOUT_MS` is the local server's cold-start and slow-generation margin.
+			env: [
+				{name: "ANTHROPIC_MODEL", value: "qwen4-local"},
+				{name: "ANTHROPIC_DEFAULT_OPUS_MODEL", value: "qwen4-local"},
+				{name: "ANTHROPIC_DEFAULT_SONNET_MODEL", value: "qwen4-local"},
+				{name: "ANTHROPIC_DEFAULT_HAIKU_MODEL", value: "qwen4-local"},
+				{name: "ANTHROPIC_SMALL_FAST_MODEL", value: "qwen4-local"},
+				{name: "CLAUDE_CODE_SUBAGENT_MODEL", value: "qwen4-local"},
+				{name: "API_TIMEOUT_MS", value: "900000"},
+			]
+		}
+	}
 
 	workflows: {
 		"pronto-plugins": [

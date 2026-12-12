@@ -66,5 +66,15 @@
             "cacheWrite5m": 6.25,
             "cacheWrite1h": 10
         }
+    ],
+    "qwen4-local": [
+        {
+            "from": "2026-12-12",
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite5m": 0,
+            "cacheWrite1h": 0
+        }
     ]
 }

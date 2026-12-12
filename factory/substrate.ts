@@ -70,6 +70,14 @@ import {
   childEnvFrom,
   classifyTcpReply,
   classifyUdpResult,
+  implementClaudeCommand,
+  implementLocalOf,
+  localLeaseVerdict,
+  localFailuresBefore,
+  defaultTimeoutMin,
+  qwen4BinDir,
+  leaseDirOk,
+  withLease,
   secretDeleteSucceeded,
   evaluateWorkflowRun,
   shapeStepOutput,
@@ -848,7 +856,7 @@ async function startMeterRun(
   transport: Transport,
   profile: string,
   mr: MeterRun,
-  reg: { issue: string; caps: { attempt: number; issue: number; week: number } },
+  reg: { issue: string; upstream?: string; caps: { attempt: number; issue: number; week: number } },
   tunnels: Set<ProxyHandle>,
 ) {
   mr.secretCreated = true;
@@ -856,7 +864,7 @@ async function startMeterRun(
   const created = await runKubectl(transport, profile, runKeySecretCreateArgs(mr.runId), { stdinText: mr.runKey, timeoutMs: 20_000 });
   if (!created.ok) throw new Error(`could not create the run key Secret: ${redactSecrets(created.stderr.trim(), [mr.runKey])}`);
   mr.tunnel ??= await startMeterTunnel(transport, profile, tunnels);
-  const body = meterRegistration({ runId: mr.runId, issue: reg.issue, key: mr.runKey, caps: reg.caps });
+  const body = meterRegistration({ runId: mr.runId, issue: reg.issue, key: mr.runKey, ...(reg.upstream ? { upstream: reg.upstream } : {}), caps: reg.caps });
   mr.registered = true;
   const res = await meterCall(transport, profile, mr, "POST", "/v1/runs", body);
   if (res.status !== 201) {
@@ -970,9 +978,9 @@ async function meterReady(transport: Transport, profile: string): Promise<string
 
 /** Creates a run's ActorTemplates, one per role (`fa-<runId>-implement`, `fa-<runId>-verify`). Each name is added to `created` before its create, so a create that
  * landed but reported an error is still deleted at teardown. A name is never reused (run ids are UUIDs): nothing is recreated, nothing is left for a live actor to block. */
-async function createRunTemplates(transport: Transport, profile: string, runId: string, created: Set<string>) {
+async function createRunTemplates(transport: Transport, profile: string, runId: string, created: Set<string>, implementEnv: { name: string; value: string }[] = []) {
   for (const role of ["implement", "verify"] as const) {
-    const manifest = actorTemplateManifest(runId, role, substrateCfg);
+    const manifest = actorTemplateManifest(runId, role, substrateCfg, null, role === "implement" ? implementEnv : []);
     created.add(manifest.metadata.name);
     const res = await runKubectl(transport, profile, ["ate", "create", "actor-template", "-f", "-"], { stdinText: JSON.stringify(manifest) });
     if (!res.ok) throw new Error(`failed to create actor-template ${manifest.metadata.name}: ${res.stderr.trim()}`);
@@ -1587,10 +1595,59 @@ async function cmdUp(): Promise<number> {
   return 0;
 }
 
+/** Where the local model's helpers live (PRONTO-3671): `PRONTO_QWEN4_BIN`, else `$HOME/bin` (`qwen4BinDir`, substrate.js); null when neither gives an absolute folder. Mac only. */
+const qwen4Bin = (): string | null => qwen4BinDir({ PRONTO_QWEN4_BIN: Deno.env.get("PRONTO_QWEN4_BIN"), HOME: Deno.env.get("HOME") });
+
+/** What a run holds while it follows a local model's lease: `release` is set once the lease is taken, and the caller's `finally` calls it on every exit. */
+type LeaseHolder = { release: (() => void) | null };
+
+/**
+ * Takes one of the Mac's local model leases for as long as this process lives (PRONTO-3671): `code-route --kind code --attempt <n>`
+ * first (a task it routes to Sonnet is refused here, with its reason), then `qwen4-server` (which starts a cold model, ~40 s), then
+ * `qwen4-lease take <pid>`. The verdict is pure (`localLeaseVerdict`, substrate.js); what is not a clean take is a refusal, and the
+ * caller exits 3 before it moves a board or spends anything. There is no silent fallback to Sonnet: the owner asked for the local
+ * model or for nothing.
+ * The returned `release` removes the lease folder; a holder that dies with the folder still there frees the slot too (the lease's own
+ * rule, so a killed run does not wedge the Mac).
+ */
+export async function takeLocalLease(holderPid: number, localFailures: number): Promise<{ ok: true; release: () => void } | { ok: false; reason: string }> {
+  const bin = qwen4Bin();
+  if (bin === null) return { ok: false, reason: "PRONTO_QWEN4_BIN and HOME are both unset (or not absolute): the local model's helpers cannot be found" };
+  // One helper that never throws: a script that is missing, not executable or hung is a refusal with its words, not a crash.
+  const sh = async (script: string, args: string[], timeoutMs: number) => {
+    try {
+      return await runCmd(join(bin, script), args, { timeoutMs });
+    } catch (e) {
+      return { ok: false, code: 127, timedOut: false, stdout: "", stderr: e instanceof Error ? e.message : String(e) };
+    }
+  };
+  // code-route's --attempt is how many times LOCAL has failed this task (not this attempt's number): 2 or more routes it to Sonnet.
+  const route = await sh("code-route", ["--kind", "code", "--attempt", String(localFailures)], 60_000);
+  const asked = localLeaseVerdict({ route: route.stdout });
+  if (!route.ok) return { ok: false, reason: `code-route could not answer: ${route.stderr.trim() || `exit ${route.code}`}` };
+  if (!asked.ok) return { ok: false, reason: asked.reason ?? "code-route routed this task away" };
+  const server = await sh("qwen4-server", [], 1_200_000);
+  if (!server.ok) return { ok: false, reason: `the local model server did not come up: ${server.stderr.trim() || `exit ${server.code}`}` };
+  const lease = await sh("qwen4-lease", ["take", String(holderPid)], 30_000);
+  const taken = localLeaseVerdict({ route: "local-executor", leaseExit: lease.code });
+  if (!taken.ok) return { ok: false, reason: taken.reason ?? "the local model's lease could not be taken" };
+  const dir = lease.stdout.trim();
+  return {
+    ok: true,
+    release: () => {
+      // Only a folder that looks like the lease's own: the script's output is never trusted as a path.
+      if (!leaseDirOk(dir)) return;
+      try {
+        Deno.removeSync(dir, { recursive: true });
+      } catch { /* already gone (a dead holder frees it too) */ }
+    },
+  };
+}
+
 /** Command: `check-token`: refuses an expired or soon-expiring Claude credential in seconds; bin/pronto-factory runs it before the slot wait. */
 async function cmdCheckToken(args: string[]): Promise<number> {
   const str = flag(args, "--timeout-min");
-  const timeoutMin = str !== null ? Number(str) : 45;
+  const timeoutMin = str !== null ? Number(str) : defaultTimeoutMin(flag(args, "--model"), 45, substrateCfg);
   if (!Number.isFinite(timeoutMin) || timeoutMin <= 0) {
     console.error(`invalid --timeout-min value: ${str}`);
     return 2;
@@ -1875,14 +1932,16 @@ type RunFinal = { code?: number; reason?: string | null; stdout?: string };
 /** Command: `run <KEY>` */
 async function cmdRun(key: string, args: string[]): Promise<number> {
   const fin: RunFinal = {};
-  const early = await runAttempt(key, args, fin);
+  // The Mac's local model lease (PRONTO-3671) is released on every way out of the run, the early `return 3`s included.
+  const held: LeaseHolder = { release: null };
+  const early = await withLease(held, (h) => runAttempt(key, args, fin, h));
   if (fin.code === undefined) return early;
   if (fin.code === 0 && fin.stdout) console.log(fin.stdout);
   else if (fin.code !== early) console.error(JSON.stringify({ key, exit: fin.code, reason: fin.reason ?? null }));
   return fin.code;
 }
 
-async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<number> {
+async function runAttempt(key: string, args: string[], fin: RunFinal, held: LeaseHolder): Promise<number> {
   const started = new Date().toISOString();
   const inCluster = IN_CLUSTER;
   // In the cluster there is no host ledger and no host repo: the meter keeps the attempts and transcripts (transcripts are staged under the work dir only to be uploaded),
@@ -1916,6 +1975,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     console.error((err as Error).message);
     return 2;
   }
+  // PRONTO-3671: a model that runs on the Mac's local server is registered at the meter as `upstream: "local"` (so its run never
+  // reaches the Claude token), its ActorTemplate carries the model's env, and its `claude` command drops `--max-budget-usd`.
+  const localModel = implementLocalOf(model, substrateCfg);
   const dryAdmit = args.includes("--dry-admit");
   if (args.includes("--dry-lock") && !dryAdmit) {
     console.error("--dry-lock needs --dry-admit: alone it would start a real, paid run");
@@ -1924,7 +1986,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   const fromHead = args.includes("--from-head");
   const requestedTargets = flags(args, "--target");
   const timeoutStr = flag(args, "--timeout-min");
-  const timeoutMin = timeoutStr !== null ? Number(timeoutStr) : 45;
+  // Not given: the model's own default (a local model's `implementModel.local.<model>.timeoutMin`), else 45; `runBudgetProblem` reads the same.
+  const timeoutMin = timeoutStr !== null ? Number(timeoutStr) : defaultTimeoutMin(model, 45, substrateCfg);
   if (!Number.isFinite(timeoutMin) || timeoutMin <= 0) {
     console.error(`invalid --timeout-min value: ${timeoutStr}`);
     return 2;
@@ -1962,7 +2025,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     cfg = loaded.config;
   }
 
-  let prior: { kind?: string; pushed_head?: string | null }[];
+  let prior: { kind?: string; pushed_head?: string | null; model?: string | null; exit?: number | null }[];
   let issueSpent = 0;
   let weekSpent = 0;
   if (inCluster) {
@@ -2149,6 +2212,19 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       console.error(`admit refused: ${(err as Error).message}`);
       return 3;
     }
+  }
+  // The Mac's local model lease (PRONTO-3671), taken after admission and capacity (a lease must not be held while a cluster worker
+  // is waited for) and before the attempt is opened: a refusal moves no board, opens no attempt and spends nothing. `--dry-admit`
+  // takes none: it creates neither the attempt nor the actors, and its own narrow permissions cannot run the helpers.
+  if (localModel !== null && !inCluster && !dryAdmit) {
+    console.error(`[run ${key}] taking the local model lease (--model ${model})`);
+    const lease = await takeLocalLease(Deno.pid, localFailuresBefore(prior, substrateCfg));
+    if (!lease.ok) {
+      console.error(`admit refused: ${lease.reason}`);
+      return 3;
+    }
+    held.release = lease.release;
+    console.error(`[run ${key}] local model lease taken: the run writes its code on the Mac`);
   }
   // In the cluster the Job's own run id (`submit` made it) is the run's: the meter, the actor templates and the Job's annotation then name the same run.
   const mr = newMeterRun(inCluster ? Deno.env.get(CONTROLLER_ENV.runId) || undefined : undefined);
@@ -2373,12 +2449,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
             key, n: attemptN, kind: "implement", started, ended: new Date().toISOString(),
             cap_usd: capDecision.cap, claude_cost_usd: costUsd, session, exit: sigExit,
             reason: redactSecrets(sigReason, [mr.runKey]), pr: prNumber, head: headSha, pushed_head: pushedHead,
-            claude_started: claudeStarted ? 1 : 0,
+            claude_started: claudeStarted ? 1 : 0, model,
           });
           rdb.close();
         } catch { /* best effort */ }
       }
       try { Deno.removeSync(tmpDir, { recursive: true }); } catch { /* best effort */ }
+      // This path ends the process, so the run's own finally never runs: the Mac's local model lease is freed here too (PRONTO-3671).
+      held.release?.();
       Deno.exit(sigExit === LEAK_EXIT ? LEAK_EXIT : 130);
     });
   };
@@ -2396,12 +2474,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     progress("admitted; preparing the namespace and atespace");
     await ensureNamespaceAndAtespace(transport, profile);
     await sweepLeftovers(transport, profile, progress);
-    // This run's own ActorTemplates, named by its run id: created here, deleted in the teardown, never recreated or shared.
-    await track(() => createRunTemplates(transport, profile, mr.runId, createdTemplates));
+    // This run's own ActorTemplates, named by its run id: created here, deleted in the teardown, never recreated or shared. A local
+    // implement run's template carries the model's env (PRONTO-3671), so nothing Claude Code starts on its own reaches Anthropic.
+    await track(() => createRunTemplates(transport, profile, mr.runId, createdTemplates, localModel?.env ?? []));
     progress("actor templates ready; creating Actor 1");
     // The run key's Secret and the registration come first: the actor's route reads the key from the Secret. (Marked before the create
-    // inside, so a half-applied create is still deleted at teardown.)
-    await track(() => startMeterRun(transport, profile, mr, { issue: key, caps: meterCaps(capDecision.cap, cfg.caps) }, meterTunnels));
+    // inside, so a half-applied create is still deleted at teardown.) A local run is registered for the meter's local upstream, so its
+    // calls go to the Mac's model server and the meter never reads its Claude credential for them.
+    await track(() => startMeterRun(transport, profile, mr, { issue: key, ...(localModel ? { upstream: localModel.upstream } : {}), caps: meterCaps(capDecision.cap, cfg.caps) }, meterTunnels));
     // The meter's word is the run's stop: when a cap is crossed the run's state turns `stopped` and the live phase is aborted from here, outside the sandbox.
     let pollFailures = 0;
     let polling = false;
@@ -2483,7 +2563,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }
 
     const brief = buildBrief({ key, title: issueInfo.title, description: issueInfo.description }, "", wf.steps);
-    const claudeCmd = `claude -p --model ${shellQuote(model)} --max-budget-usd ${capDecision.cap} --output-format json --permission-mode bypassPermissions`;
+    // PRONTO-3671: `implementClaudeCommand` (substrate.js) is the whole line: `--max-budget-usd` for a model that runs on Anthropic,
+    // `--tools` and `--append-system-prompt` for one that runs on the Mac and costs no dollars.
+    const claudeCmd = implementClaudeCommand(model, capDecision.cap, substrateCfg);
     // --timeout-min starts here. The watcher's deadline is a minute later, so the process's own timeout fires first and the run still
     // reads the transcript (a watcher abort skips it).
     deadlineMs = Date.now() + (timeoutMin + 1) * 60_000;
@@ -2516,7 +2598,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     const parsed = parseClaudeResult(claudeProc.stdout, claudeProc.code ?? 1);
     exitCode = parsed.exit;
     reason = parsed.reason;
-    costUsd = parsed.costUsd;
+    // A local run's calls cost nothing (prices.json's zero rates), so its figure is 0 whatever the transcript's own report says:
+    // the attempt's spend is the meter's call and output-token caps, and the ledger's list price of a free model is 0 too.
+    costUsd = localModel !== null ? 0 : parsed.costUsd;
     session = parsed.session;
     if (claudeProc.timedOut) {
       exitCode = 7;
@@ -2538,7 +2622,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         const ldb = open(dbPath);
         try { ledgerCostUsd = sessionListUsd(ldb, session); } finally { ldb.close(); }
         // No figure from Claude (it timed out): the row carries the ledger's list price rather than nothing.
-        if (costUsd === null) costUsd = ledgerCostUsd;
+        if (localModel === null && costUsd === null) costUsd = ledgerCostUsd;
       }
     } catch (e) {
       console.error(`ledger import after the run failed: ${(e as Error).message}`);
@@ -2939,7 +3023,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
             pr: prNumber,
             head: headSha,
             pushed_head: pushedHead,
-            claude_started: claudeStarted ? 1 : 0,
+            claude_started: claudeStarted ? 1 : 0, model,
           });
           rdb.close();
         } catch (e) {
@@ -2951,6 +3035,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       await closeStateTunnels();
       Deno.removeSignalListener("SIGINT", sigHandler);
       Deno.removeSignalListener("SIGTERM", sigHandler);
+      // The Mac's local model lease goes back whichever way the run ended (PRONTO-3671); a signal path frees it too, and a holder
+      // that dies without doing so frees the slot on its own (the lease's own rule).
+      held.release?.();
     }
   }
 }
@@ -3012,6 +3099,12 @@ async function readJob(transport: Transport, profile: string, name: string): Pro
  * with the Job's exit code. A second submit for an issue whose controller still runs is refused (the Job's name is the issue's; the meter's run lock is the second line);
  * a finished Job of the same name is replaced. Ctrl-C detaches (the Job keeps running: `cancel <KEY>` ends it). */
 async function cmdSubmit(key: string, args: string[]): Promise<number> {
+  // The Mac's local model lease (PRONTO-3671) is released on every way out of submit, the early `return`s after it is taken included.
+  const held: LeaseHolder = { release: null };
+  return await withLease(held, (h) => submitFollow(key, args, h));
+}
+
+async function submitFollow(key: string, args: string[], held: LeaseHolder): Promise<number> {
   if (IN_CLUSTER) {
     console.error("submit runs on the Mac: the controller is what it submits");
     return 2;
@@ -3035,6 +3128,33 @@ async function cmdSubmit(key: string, args: string[]): Promise<number> {
   if (budget !== null) {
     console.error(`admit refused: ${budget}`);
     return 3;
+  }
+  // The Mac's local model lease (PRONTO-3671), taken here — after the flags parse and before the Job is created, so a refusal moves no
+  // board and spends nothing — and held by this process for as long as it follows the Job. `--dry-admit` creates no Job, so it takes
+  // none (and its own narrow permissions could not run the helpers).
+  let submitModel: string;
+  try {
+    submitModel = resolveImplementModel(flag(f.pass, "--model"));
+  } catch (err) {
+    console.error((err as Error).message);
+    return 2;
+  }
+  const localSubmit = implementLocalOf(submitModel, substrateCfg);
+  if (localSubmit !== null && !f.dryAdmit) {
+    console.error(`submit: taking the local model lease (--model ${submitModel})`);
+    // The Mac's own ledger knows the attempts a Mac run recorded (a cluster run's are the meter's, which this cannot read): best effort.
+    let earlier: { kind?: string; model?: string | null; exit?: number | null }[] = [];
+    try {
+      const ldb = open(DEFAULT_DB);
+      earlier = attemptsForKey(ldb, key);
+      ldb.close();
+    } catch { /* no ledger yet: no earlier local failure is known */ }
+    const lease = await takeLocalLease(Deno.pid, localFailuresBefore(earlier, substrateCfg));
+    if (!lease.ok) {
+      console.error(`admit refused: ${lease.reason}`);
+      return 3;
+    }
+    held.release = lease.release;
   }
   const repoDir = f.repo ?? Deno.cwd();
   let slug = f.repoSlug;
@@ -3228,6 +3348,11 @@ async function cmdSubmit(key: string, args: string[]): Promise<number> {
         return 6;
       }
       await new Promise((r) => setTimeout(r, 2000));
+    }
+    // The lease is this process's, and it is leaving: the Job's controller goes on writing code on the Mac with no slot held, so a
+    // second local run could start beside it. Known gap, not fixed here: the lease would have to outlive the follower.
+    if (localSubmit !== null) {
+      console.error(`submit: detached, so the local model lease (${submitModel}) is released while the Job still runs: another local run may start beside it`);
     }
     console.error(`submit: detached; Job ${name} keeps running (substrate cancel ${key} ends it)`);
     return 130;
