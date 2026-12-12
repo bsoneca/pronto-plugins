@@ -483,6 +483,13 @@ def pushed-cue [fx: record]: nothing -> string {
 	$"package ($fx.package? | default $fx.name)\nApp: image: pushed: {\n" + ($fx.build | append ($fx.tuned?.images? | default []) | each {|s| $"\t\"($s)\": {tag: \"latest\", digest: \"sha256:($digest)\"}\n" } | str join "") + "}\n"
 }
 
+# PRONTO-3695 (dapr#10371, #Tune): the engine renders every Dapr Resiliency with an empty spec, whatever the app tunes; the policies and targets are taken out of both sides, the rest of the object still compares.
+def without-resiliency-policy []: list -> list {
+	$in | each {|o|
+		if ($o.kind? == "Resiliency" and $o.apiVersion? == "dapr.io/v1alpha1") { $o | upsert spec {policies: {}, targets: {}} } else { $o }
+	}
+}
+
 def test_objects_change_only_as_declared [fx: record] {
 	print $"test ($fx.name): the engine's objects are upstream's, but for its declared patches and additions..."
 	for variant in [
@@ -509,6 +516,8 @@ def test_objects_change_only_as_declared [fx: record] {
 		# a preview yields to production (declared patch): its PriorityClass and CPU are the engine's
 		let mine = (if ($rehomed | is-empty) { $mine } else { $mine | without-preview-yield })
 		let theirs = (if ($rehomed | is-empty) { $theirs } else { $theirs | without-preview-yield })
+		let mine = ($mine | without-resiliency-policy)
+		let theirs = ($theirs | without-resiliency-policy)
 		assert equal ($mine | canon | to json) ($theirs | canon | to json) $"variant ($variant | str trim): (differences $mine $theirs)"
 		if $tuned != false and ($tuned.scaled? | default false) {
 			# the tunings themselves: the numbers the fixture's release.cue names, in production and in the preview
