@@ -2402,6 +2402,11 @@ import (
 	release: #Release
 	roles:   [...string] | *[]
 	let tuned = [
+		// PRONTO-3695 (dapr/dapr#10371): daprd panics with a nil pointer in pkg/api/http directmessaging when a
+		// service invocation runs under a Resiliency timeout policy and the caller hangs up mid-copy. A Resiliency
+		// leaves Dapr empty, so every hop stays bounded outside Dapr: caddy's per-upstream timeouts, the gateway,
+		// Postgres statement limits, Electric's hold.
+		if in.kind == "Resiliency" if in.apiVersion == "dapr.io/v1alpha1" {apiVersion: in.apiVersion, kind: in.kind, metadata: in.metadata, spec: {policies: {}, targets: {}}},
 		if in.kind == "Deployment" {(#TuneDeployment & {"in": in, "release": release}).out},
 		if in.kind == "Cluster" if release.database != _|_ {(#TuneCluster & {"in": (#TuneClusterOwner & {"in": in, "release": release}).out, "release": release}).out},
 		if in.kind == "Cluster" {(#TuneClusterOwner & {"in": in, "release": release}).out},
