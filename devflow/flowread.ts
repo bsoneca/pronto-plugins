@@ -52,7 +52,7 @@ export async function flowReadsOf(c: FlowReadCtx, o: FlowReadOpts): Promise<Flow
           // The whole queue, only for a what-if that moves it: every issue updated in the two windows, its events not cut, from the same moves cache and inside the same cap (a rate limit or the cap leaves some out, said in `notes`, and the what-if is partial).
           if (o.queue) {
             const ev = await issueEvents(board, ctx, all, now, 2 * days, cache, 250, o.pace ?? pace, { full: true });
-            queue = { facts: queueFactsOf(ctx, all), events: ev.events, unread: ev.unread, today: { slots: ctx.slots, reserved: ctx.reserved, order: flow.queue.order ?? "ready", jump: flow.queue.jump ?? ["P0", "P1"] } };
+            queue = { facts: queueFactsOf(ctx, all), events: ev.events, unread: ev.unread, today: { slots: { ...ctx.slots, factory: ctx.slots.factory ?? 0 }, reserved: ctx.reserved, order: flow.queue.order ?? "ready", jump: flow.queue.jump ?? ["P0", "P1"] } };
             notes.push(...ev.unavailable);
           }
         } finally {

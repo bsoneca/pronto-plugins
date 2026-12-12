@@ -14,11 +14,25 @@ import { type prStateOf, safe, stuckCause } from "./now.ts";
 import { move as hookMove } from "./hook.ts";
 import { cmp, issueReplay } from "./replay.js";
 import { FIX_FIRST_PREFIX } from "./fixfirst.js";
+import { routeOf } from "./route.js";
 import { inboxStatus, suggestionLines } from "./suggestions.ts";
 
 const DAY = 86400000;
 /** How many open issues of each wait state `flowStatus` reads the moves of. */
 const WAITING = 30;
+
+/** The flow's factory block (schema.cue `factory?`), typed here and not in spec.ts: spec.ts is baked into
+ * the factory's controller image (factory/sandbox/controller/Dockerfile) and a change to it re-pins the
+ * image. A block read short of a field takes route.js's defaults, the schema's. */
+export interface FactoryCfg {
+  /** The factory lane's slots; 0 (or no block): routing off. */
+  lanes: number;
+  modules?: string[];
+  label?: string;
+  optOut?: string;
+  bugs?: string[];
+  titles?: string[];
+}
 
 /** `fn` over `items`, at most `n` at a time: Plane limits a token to 300 calls a minute, and an activity
  * is one call an issue. */
@@ -50,6 +64,8 @@ export interface Ctx {
   waitLabel: string | null;
   /** The weekly usage reading kept on this machine, null when there is none or it cannot be used (flow.js usageCap). */
   reading: Reading | null;
+  /** The flow's factory block (schema.cue `factory?`), undefined when it writes none; `lanes: 0` is routing off. */
+  factory?: FactoryCfg;
   /** Whether the modules and labels were read (a lane and a bug label need them). */
   lanes: boolean;
   stateId(name: string): string;
@@ -70,25 +86,45 @@ export async function contextOf(board: Board, flow: DevFlow, project: string, la
   const stateName = (id: string) => states.find((s) => s.id === id)?.name ?? "?";
   const stateId = (n: string) => states.find((s) => s.name === n)?.id ?? (() => { throw new Error(`no state ${n}: run bin/pronto connect plane`); })();
   const featureLabel = labels.find((l) => l.name === flow.featureLabel)?.id ?? null;
+  // The factory lane (route.js routeOf): an engineer-lane issue the flow's factory block routes goes to
+  // the factory, and `slots.factory` counts what the factory builds at once. `lanes: 0` or no block: off.
+  const factory = (flow as DevFlow & { factory?: FactoryCfg }).factory;
+  const routed = !!factory && factory.lanes > 0;
+  const labelName = new Map(labels.map((l) => [l.id, l.name]));
+  const wordPriority = Object.fromEntries(Object.entries(flow.priorities).map(([p, v]) => [v.plane, p]));
+  const bugLabel = labels.find((l) => l.name.toLowerCase() === "bug")?.id ?? null;
   return {
     flow,
     project,
     states,
-    slots: { engineer: flow.team.engineers, SRE: flow.team.sre, architect: flow.team.architect },
+    slots: { engineer: flow.team.engineers, SRE: flow.team.sre, architect: flow.team.architect, ...(routed ? { factory: factory!.lanes } : {}) },
     priorities: Object.fromEntries(Object.entries(flow.priorities).map(([p, v]) => [p, v.plane])),
-    bugLabel: labels.find((l) => l.name.toLowerCase() === "bug")?.id ?? null,
+    bugLabel,
     featureLabel,
     // At least one slot always takes any issue: a small team never reserves all of them for features.
     reserved: featureLabel ? Math.max(0, Math.min(flow.team.featureEngineers, flow.team.engineers - 1)) : 0,
     waitLabel: labels.find((l) => l.name === flow.waitLabel)?.id ?? null,
     holdLabel: labels.find((l) => l.name === flow.holdLabel)?.id ?? null,
     reading,
+    ...(factory ? { factory } : {}),
     lanes,
     stateId,
     roleId: (r) => stateId(nameOf(flow.roles, r)),
     stateName,
     roleAt: (id) => roleOf(flow.roles, stateName(id)) as Role | null,
-    laneOf: (i) => laneOf(modulesOf.get(i.id) ?? [], flow.infra, flow.design),
+    laneOf: (i) => {
+      const mods = modulesOf.get(i.id) ?? [];
+      const base = laneOf(mods, flow.infra, flow.design);
+      if (base !== "engineer" || !routed) return base;
+      return routeOf({
+        modules: mods,
+        priority: wordPriority[i.priority] ?? "none",
+        labels: (i.labels ?? []).map((id) => labelName.get(id) ?? id),
+        title: i.name ?? "",
+        bug: !!bugLabel && (i.labels ?? []).includes(bugLabel),
+        feature: featureOf(i.labels, featureLabel),
+      }, factory).lane === "factory" ? "factory" : base;
+    },
     key: (i) => `${flow.board.project.identifier}-${i.sequence_id}`,
   };
 }
@@ -125,11 +161,11 @@ export const inLane = (ctx: Ctx, i: Issue, lane: string) => (lane === "feature" 
  * `dates: false` (a pull, which only needs the order) reads no activity when the order is "filed": that order comes from the
  * list read's own fields (created_at, parent, priority, labels, state), so a queue of any size costs no call, and `readyAt` is
  * only what `cache` already holds (else null). In the "ready" order the date is the order, and is always read. */
-export async function readyQueue(board: Board, ctx: Ctx, all: Issue[], now: Date, lane?: string, cache?: ReadCache, opts: { dates?: boolean } = {}): Promise<Queued[]> {
+export async function readyQueue(board: Board, ctx: Ctx, all: Issue[], now: Date, lane?: string, cache?: ReadCache, opts: { dates?: boolean; lanes?: string[] } = {}): Promise<Queued[]> {
   if (!ctx.lanes) throw new Error("readyQueue needs a context read with its lanes (contextOf(..., true))");
   // The lane "feature" is the engineer lane's feature issues alone (the session of a slot reserved for them).
   // An on-hold issue is skipped (the owner, 2026-12-04); it keeps its place for when the label is lifted.
-  const ready = all.filter((i) => ctx.roleAt(i.state) === "ready" && !heldOf(i.labels, ctx.holdLabel) && (!lane || inLane(ctx, i, lane)));
+  const ready = all.filter((i) => ctx.roleAt(i.state) === "ready" && !heldOf(i.labels, ctx.holdLabel) && (!lane || inLane(ctx, i, lane)) && (!opts.lanes || opts.lanes.includes(ctx.laneOf(i))));
   const readyId = ctx.roleId("ready");
   const q = ctx.flow.queue;
   const urgent = (q.jump ?? ["P0", "P1"]).map((p) => ctx.priorities[p]);
@@ -231,15 +267,44 @@ export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: b
   return { outcome: "started", message: `${k} ${from} → ${implementing} (${may.why})` };
 }
 
+/** `pull --lane factory`: the factory's own submit starts a routed issue (`bin/pronto-factory substrate
+ * submit <KEY>` calls `start` once the board admits it), so this never moves one. It names the head of the
+ * factory lane's Ready queue with the command to run, when the lane has a free slot (fewer Implementing
+ * factory issues than `factory.lanes`), and says the lane is busy, has nothing Ready or is off. It exits 0
+ * whatever it says: the lead reads the line, and the board is untouched. */
+export async function factoryPull(board: Board, ctx: Ctx, now: Date): Promise<{ outcome: "started" | "empty"; lines: string[] }> {
+  const cfg = ctx.factory;
+  if (!cfg || !(cfg.lanes > 0)) return { outcome: "empty", lines: ["factory: off"] };
+  const all = await board.issues(ctx.project, true);
+  const busy = all.filter((i) => ctx.roleAt(i.state) === "implementing" && !waits(ctx, i) && ctx.laneOf(i) === "factory").length;
+  if (busy >= cfg.lanes) return { outcome: "empty", lines: [`factory: all ${cfg.lanes} slots busy`] };
+  const queue = await readyQueue(board, ctx, all, now, "factory");
+  const head = queue[0];
+  if (!head) return { outcome: "empty", lines: ["factory: nothing Ready"] };
+  return { outcome: "started", lines: [`factory: ${head.key} ${head.name} (Ready ${head.age}): run bin/pronto-factory substrate submit ${head.key} from pronto-plugins`] };
+}
+
 /** The lane's first Ready issue in the queue, started; one another session took meanwhile is passed
- * over for the next. A lane with no free slot stops there: its next issue would wait the same. */
+ * over for the next. A lane with no free slot stops there: its next issue would wait the same. The lane
+ * "factory" names the factory's head and its submit command instead, moving nothing (factoryPull). While
+ * the factory routes, the engineer pull also takes a routed Ready issue once it starves (Ready past
+ * `queue.starvingDays`, as `status` says it): its waits are then the factory's slots', not the lane's, and
+ * the engineer goes on to its own. */
 export async function pull(board: Board, ctx: Ctx, lane: string, opts: { now: () => Date; nonce?: string; session?: string }): Promise<{ outcome: "started" | "waits" | "empty"; lines: string[] }> {
-  if (!(lane in ctx.slots) && lane !== "feature") throw new Error(`a lane is engineer, SRE, architect or feature, not ${lane}`);
+  if (!(lane in ctx.slots) && lane !== "feature" && lane !== "factory") throw new Error(`a lane is engineer, SRE, architect, feature or factory, not ${lane}`);
+  if (lane === "factory") return factoryPull(board, ctx, opts.now());
+  const all = await board.issues(ctx.project, true);
   // A pull needs the order alone: in "filed" order no activity is read, whatever the queue's size (readyQueue `dates: false`).
-  const queue = await readyQueue(board, ctx, await board.issues(ctx.project, true), opts.now(), lane, undefined, { dates: false });
+  // With the factory routing, the engineer pull dates the engineer and factory lanes' Ready issues alone (the
+  // starving fallback needs each routed issue's Ready age) and keeps its own lane's plus the routed ones that starve.
+  const routed = lane === "engineer" && !!ctx.factory && ctx.factory.lanes > 0;
+  const queue = routed
+    ? (await readyQueue(board, ctx, all, opts.now(), undefined, undefined, { dates: true, lanes: [lane, "factory"] })).filter((q) => q.lane === lane || (q.lane === "factory" && q.starving))
+    : await readyQueue(board, ctx, all, opts.now(), lane, undefined, { dates: false });
   const lines: string[] = [];
   let full = false;
   let kept = false;
+  let routedWait = false;
   for (const q of queue) {
     // Once the lane is full only a P0 may go on: it starts past the slots (flow.js mayStart).
     if ((full || (kept && !q.feature)) && !q.urgent) continue;
@@ -248,9 +313,11 @@ export async function pull(board: Board, ctx: Ctx, lane: string, opts: { now: ()
     if (r.outcome === "started") return { outcome: "started", lines };
     // A full lane stops it; one that only kept its reserved slots for features goes on to the next issue, a feature may fit.
     if (r.outcome === "waits" && r.reserved) { kept = true; continue; }
+    // A routed issue the engineer takes while it starves waits on the factory's slots, not the lane's: passed over, the lane goes on.
+    if (r.outcome === "waits" && q.lane === "factory") { routedWait = true; continue; }
     if (r.outcome === "waits") full = true;
   }
-  if (full || kept) return { outcome: "waits", lines };
+  if (full || kept || routedWait) return { outcome: "waits", lines };
   lines.push(`nothing Ready for ${lane}`);
   return { outcome: "empty", lines };
 }
@@ -320,6 +387,8 @@ export type ReadyStatus = {
   starving: { key: string; age: string }[];
   /** The Ready issues the queue skips: they carry the hold label. */
   held: string[];
+  /** While the factory routes: the keys the engineer pull would take, in its order (the engineer lane's Ready issues and the routed ones that starve); absent otherwise. */
+  engineerPull?: string[];
 };
 export type OpenStatus = { slots: Record<string, { of: number; on: string[] }>; featureLanes: { of: number; on: string[] }; waiting: { key: string; age: string }[]; issues: Record<string, string[]>; backlog: number };
 export type Merged = {
@@ -383,8 +452,15 @@ export async function readyStatus(board: Board, ctx: Ctx, all: Issue[], now: Dat
     queue: Object.fromEntries([...Object.keys(ctx.slots), ...(ctx.reserved ? ["feature"] : [])].map((l) => [l, queued.filter((q) => (l === "feature" ? q.lane === "engineer" && q.feature : q.lane === l)).map((q) => ({ key: q.key, title: q.name, age: q.age, readyAt: q.readyAt, jump: q.jump, priority: q.priority, starving: q.starving }))])),
     starving: queued.filter((q) => q.starving).map((q) => ({ key: q.key, age: q.age })),
     held: all.filter((i) => ctx.roleAt(i.state) === "ready" && heldOf(i.labels, ctx.holdLabel)).map(ctx.key),
+    ...(ctx.factory && ctx.factory.lanes > 0 ? { engineerPull: queued.filter((q) => q.lane === "engineer" || (q.lane === "factory" && q.starving)).map((q) => q.key) } : {}),
   };
 }
+
+/** The keys each lane's idle sessions are paired with, in pull order: the lane's queue, and for the engineer lane while the factory routes, what the engineer pull would take (readyStatus `engineerPull`). */
+const idleQueues = (ready: ReadyStatus) => ({
+  ...Object.fromEntries(Object.entries(ready.queue).map(([l, q]) => [l, q.map((x) => x.key)])),
+  ...(ready.engineerPull ? { engineer: ready.engineerPull } : {}),
+});
 
 /** The slots, the open issues by state and the Backlog's size: no board call. */
 export function openStatus(ctx: Ctx, all: Issue[], now: Date = new Date()): OpenStatus {
@@ -455,7 +531,9 @@ async function claimsOf(board: Board, ctx: Ctx, all: Issue[], now: Date, cache?:
       }
       since = kept;
     }
-    return { key: ctx.key(i), role, lane: ctx.laneOf(i), session, at, since };
+    // An engineer session may hold a starving routed issue (pull gives it one): it is still an engineer's, and its idle line offers what the engineer pull would. Only a `factory-*` session stays in the factory lane.
+    const l = ctx.laneOf(i);
+    return { key: ctx.key(i), role, lane: l === "factory" && !session.startsWith("factory-") ? "engineer" : l, session, at, since };
   });
   return read.filter((c) => c !== null);
 }
@@ -466,7 +544,7 @@ export async function idleNow(board: Board, flow: DevFlow, project: string, now:
   const [all, ctx] = await Promise.all([board.issues(project, true), contextOf(board, flow, project, true, reading)]);
   const [claims, ready] = await Promise.all([claimsOf(board, ctx, all, now, cache), readyStatus(board, ctx, all, now, cache)]);
   cache?.save(new Set(all.map((i) => i.id)));
-  const queues = Object.fromEntries(Object.entries(ready.queue).map(([l, q]) => [l, q.map((x) => x.key)]));
+  const queues = idleQueues(ready);
   return heldByCap(ctx, all, pairIdle(idleSessions(claims, now), queues) as { session: string; key: string; role: Role; lane: string; next: string | null }[], now);
 }
 
@@ -564,7 +642,7 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
   for (const l of waitingLine(open)) io.print(l);
   for (const l of ready.ok ? readyLines(ready.value, flow) : [ready.error]) io.print(l);
   // A session whose last key is in review or done and that holds no key is idle: it is paired with the head of its lane's queue.
-  const queues = Object.fromEntries(Object.entries(ready.ok ? ready.value.queue : {}).map(([l, q]) => [l, q.map((x) => x.key)]));
+  const queues = ready.ok ? idleQueues(ready.value) : {};
   const idle = claims.ok ? heldByCap(ctx, all, pairIdle(idleSessions(claims.value, now), queues) as { session: string; key: string; role: Role; lane: string; next: string | null }[], now) : [];
   for (const l of idleLines(idle, flow, ready.ok)) io.print(l);
   // Issues holding a slot (Implementing, or in Review) that no work is moving (now.ts stuckCause, the rule `why` says too). A

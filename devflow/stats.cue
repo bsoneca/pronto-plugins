@@ -50,7 +50,7 @@ package devflow
 	restore?: {#Pct, open: int & >=0}
 }
 
-#Lane: "engineer" | "SRE" | "architect" | "none"
+#Lane: "engineer" | "SRE" | "architect" | "factory" | "none"
 
 // `wip` is the issues in work now, for the current window only: null for a window past.
 #IssueStats: {lanes: {[#Lane]: {done: int & >=0, perDay: number & >=0, wip: int & >=0 | null}}}
@@ -160,14 +160,14 @@ package devflow
 // The ranges `--whatif` accepts, and the lanes: the one place the CLI and the MCP tool read them from (whatif.js whatIfParams is held equal to this).
 whatifParams: {
 	params: ["fixFirst", "gap", "slots", "rounds"]
-	lanes: ["engineer", "SRE", "architect"]
+	lanes: ["engineer", "SRE", "architect", "factory"]
 	ranges: {gap: {min: 10, max: 1440}, slots: {min: 0, max: 50}, rounds: {min: 0, max: 20}}
 }
 
 #WhatIf: {
 	param: #WhatIfParam
 	// `slots` only.
-	lane?: "engineer" | "SRE" | "architect"
+	lane?: "engineer" | "SRE" | "architect" | "factory"
 	// Today's value: the release gap (minutes), the lane's slots, null (no cap on Codex rounds), true (the fix goes first).
 	today: int | bool | null
 	// The lines of runs.jsonl do not all carry the gap in `today`.
