@@ -1463,7 +1463,65 @@ export function initRefusal(comm) {
 /** `submit`'s exit when the board move failed and it ended the Job: not one of the controller's own (3 refused, 5 cap, 6 failed, 7 timed out, 8 publish refused, 9 leak). */
 export const BOARD_MOVE_EXIT = 10;
 
-export const BOARD_MOVE = { maxTries: 4, maxWaitMs: 180_000, slackMs: 1_000, fallbackWaitMs: 30_000 };
+export const BOARD_MOVE = (() => {
+  const b = substrate.controllerJob.boardMove;
+  return { maxTries: b.maxTries, maxWaitMs: b.maxWaitS * 1000, slackMs: b.slackS * 1000, fallbackWaitMs: b.fallbackWaitS * 1000 };
+})();
+
+/** How `devflow start --claim` ended, from its result: `moved` (exit 0), `lost` (another session holds the issue: its message says the issue is no longer Ready, another pull took it, or it was pulled by another session), else `other`.
+ * @param {{ ok: boolean, stdout?: string, stderr?: string }} r
+ * @returns {"moved" | "lost" | "other"} */
+export function boardMoveOutcome(r) {
+  if (r.ok) return "moved";
+  return /no longer Ready|another pull took it|pulled by another session/.test(`${r.stdout ?? ""}\n${r.stderr ?? ""}`) ? "lost" : "other";
+}
+
+/** The line the controller prints where it refuses admission for the attempt limit or the issue cap, which `submit` reads to label the issue (and nothing else: the prose of `admit refused:` is not parsed). */
+export const REFUSED_MARKER = "PRONTO_FACTORY_REFUSED";
+
+/** The marker line for a refusal: `PRONTO_FACTORY_REFUSED {"reason":"attempt-limit"|"issue-cap"|"other","text":"..."}`.
+ * @param {"attempt-limit" | "issue-cap" | "other"} reason @param {string} text */
+export function refusalLine(reason, text) {
+  return `${REFUSED_MARKER} ${JSON.stringify({ reason, text: String(text) })}`;
+}
+
+/** What a log line says about a refusal: `{ reason, text }` when it is a marker line whose JSON parses and names one of the three reasons, else null (a line that does not parse is ignored).
+ * @param {string} line
+ * @returns {{ reason: "attempt-limit" | "issue-cap" | "other", text: string } | null} */
+export function parseRefusal(line) {
+  const at = String(line).indexOf(`${REFUSED_MARKER} `);
+  if (at < 0) return null;
+  let v;
+  try { v = JSON.parse(String(line).slice(at + REFUSED_MARKER.length + 1)); } catch { return null; }
+  if (v === null || typeof v !== "object" || !["attempt-limit", "issue-cap", "other"].includes(v.reason) || typeof v.text !== "string") return null;
+  return { reason: v.reason, text: v.text };
+}
+
+/** Whether a controller log line says the run published a PR: its final JSON (pretty on success, one line on failure) carries `"pr": <number>` or `"published": true`.
+ * @param {string} line */
+export function publishedLine(line) {
+  return /"pr":\s*\d+/.test(line) || /"published":\s*true/.test(line);
+}
+
+/** Whether the Backlog move may run after a run that ended non-zero: the board was moved by this submit (`boardState` "moved"), and the run published no PR (`prSeen` false: no log line said so).
+ * @param {{ boardState: string | null, prSeen: boolean }} f */
+export function backlogMoveAllowed(f) {
+  return f.boardState === "moved" && !f.prSeen;
+}
+
+/** The controller's board gate (PRONTO-3642): what to do while `submit` has not yet said whether the issue's board move succeeded. `value` is the issue ConfigMap's `data.board`
+ * (`moved`, `lost`, `failed`, or absent: null/""), `waitedS` the seconds already waited, `limitS` `controllerJob.boardWaitS`. `go` starts the actors; `end` closes the attempt with no Claude run
+ * (the issue is not ours, or the move failed, or `submit` never answered); `wait` asks again.
+ * @param {string | null | undefined} value @param {number} waitedS @param {number} limitS
+ * @returns {{ action: "go" } | { action: "wait" } | { action: "end", reason: string }} */
+export function boardGate(value, waitedS, limitS) {
+  const v = String(value ?? "").trim();
+  if (v === "moved") return { action: "go" };
+  if (v === "lost") return { action: "end", reason: "the board move lost: another session holds the issue" };
+  if (v === "failed") return { action: "end", reason: "the board move failed: the issue never reached Implementing" };
+  if (waitedS >= limitS) return { action: "end", reason: `submit did not report the board move within ${limitS} s` };
+  return { action: "wait" };
+}
 
 /**
  * What `submit` does when `devflow start` failed: `retry` after `waitMs` when Plane (not the issue) refused it, otherwise `end` the Job at once. Transient is what devflow's own

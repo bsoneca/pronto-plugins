@@ -83,6 +83,12 @@ import {
   upOrder,
   upVmVerdict,
   boardMoveVerdict,
+  boardGate,
+  boardMoveOutcome,
+  backlogMoveAllowed,
+  parseRefusal,
+  publishedLine,
+  refusalLine,
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
@@ -184,6 +190,12 @@ export {
   resolveImplementModel,
   tokenMarginMs,
   boardMoveVerdict,
+  boardGate,
+  boardMoveOutcome,
+  backlogMoveAllowed,
+  parseRefusal,
+  publishedLine,
+  refusalLine,
   upOrder,
   workerPoolManifest,
 };

@@ -91,15 +91,52 @@ cases: {
 			kinds: ["Role", "RoleBinding", "ServiceAccount"], clusterWide: 0
 			secretsOutsideRunKeys: 0, wildcards: false
 			runKeysSecretVerbs: ["create", "delete", "get", "list"]
-			bindings: [{namespace: "pronto-factory-runkeys", role: "factory-controller-run-keys", subjects: ["pronto-factory/factory-controller"]}, {namespace: "pronto-factory", role: "factory-controller-meter-and-pools", subjects: ["pronto-factory/factory-controller"]}]
+			bindings: [{namespace: "pronto-factory-runkeys", role: "factory-controller-run-keys", subjects: ["pronto-factory/factory-controller"]}, {namespace: "pronto-factory", role: "factory-controller-issue-board", subjects: ["pronto-factory/factory-controller"]}, {namespace: "pronto-factory", role: "factory-controller-meter-and-pools", subjects: ["pronto-factory/factory-controller"]}]
 		}, why: "TokenReview stays the meter's; nothing in ate-system; no nodes"},
 		{call: "factoryrun.rbacView", args: [], holds: {roles: [
 			{namespace: "pronto-factory-runkeys", rules: [{apiGroups: [""], resources: ["secrets"], verbs: ["get", "list", "create", "delete"]}]},
+			{namespace: "pronto-factory", rules: [{apiGroups: [""], resources: ["configmaps"], verbs: ["get"]}]},
 			{namespace: "pronto-factory", rules: [
 				{apiGroups: ["apps"], resources: ["deployments"], verbs: ["get"], resourceNames: ["factory-meter"]},
 				{apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list"]},
 			]},
 		]}},
+	]}
+	"factory controller: the board gate reads one ConfigMap verb, get, in the controller's namespace, and no wildcard (PRONTO-3642)": {suite: "factory", steps: [
+		{call: "factoryrun.rbacView", args: [], holds: {wildcards: false, secretsOutsideRunKeys: 0, clusterWide: 0}},
+		{call: "factoryrun.rbacView", args: [], holds: {roles: [{namespace: "pronto-factory-runkeys", rules: [{apiGroups: [""], resources: ["secrets"], verbs: ["get", "list", "create", "delete"]}]}, {namespace: "pronto-factory", rules: [{apiGroups: [""], resources: ["configmaps"], verbs: ["get"]}]}, {namespace: "pronto-factory", rules: [{apiGroups: ["apps"], resources: ["deployments"], resourceNames: ["factory-meter"], verbs: ["get"]}, {apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list"]}]}]}, why: "the whole of what the gate may read; a `*` anywhere would show as wildcards"},
+	]}
+	"factory controller: the board gate starts no actor until submit says moved, ends on lost, failed, or silence past the limit (PRONTO-3642)": {suite: "factory", steps: [
+		{call: "factoryrun.boardGate", args: ["moved", 0, 600], expect: {action: "go"}},
+		{call: "factoryrun.boardGate", args: ["lost", 10, 600], holds: {action: "end"}, why: "another session holds the issue"},
+		{call: "factoryrun.boardGate", args: ["failed", 10, 600], holds: {action: "end"}},
+		{call: "factoryrun.boardGate", args: [null, 5, 600], expect: {action: "wait"}, why: "submit has not said yet"},
+		{call: "factoryrun.boardGate", args: ["", 599, 600], expect: {action: "wait"}},
+		{call: "factoryrun.boardGate", args: [null, 600, 600], holds: {action: "end"}, why: "past the limit: submit never answered"},
+		{call: "factoryrun.boardMoveOutcome", args: [{ok: true, stdout: "ACME-1 Ready → Implementing"}], expect: "moved"},
+		{call: "factoryrun.boardMoveOutcome", args: [{ok: false, stdout: "ACME-1 is no longer Ready (Implementing): another pull took it", stderr: ""}], expect: "lost"},
+		{call: "factoryrun.boardMoveOutcome", args: [{ok: false, stdout: "ACME-1 waits: lane full", stderr: ""}], expect: "other"},
+	]}
+	"factory controller: a refusal is read only from its marker line, and a Backlog move needs a moved board and no PR (PRONTO-3642)": {suite: "factory", steps: [
+		{call: "factoryrun.refusalLine", args: ["attempt-limit", "implement attempt limit reached (3/3)"], expect: "PRONTO_FACTORY_REFUSED {\"reason\":\"attempt-limit\",\"text\":\"implement attempt limit reached (3/3)\"}"},
+		{call: "factoryrun.parseRefusal", args: ["PRONTO_FACTORY_REFUSED {\"reason\":\"issue-cap\",\"text\":\"issue cap exhausted\"}"], expect: {reason: "issue-cap", text: "issue cap exhausted"}},
+		{call: "factoryrun.parseRefusal", args: ["[pod] PRONTO_FACTORY_REFUSED {\"reason\":\"other\",\"text\":\"x\"}"], expect: {reason: "other", text: "x"}},
+		{call: "factoryrun.parseRefusal", args: ["PRONTO_FACTORY_REFUSED {not json"], expect: null, why: "a line whose JSON does not parse is ignored"},
+		{call: "factoryrun.parseRefusal", args: ["PRONTO_FACTORY_REFUSED {\"reason\":\"weird\",\"text\":\"x\"}"], expect: null},
+		{call: "factoryrun.parseRefusal", args: ["admit refused: implement attempt limit reached (3/3)"], expect: null, why: "the prose is no longer matched"},
+		{call: "factoryrun.publishedLine", args: ["  \"pr\": 123,"], expect: true},
+		{call: "factoryrun.publishedLine", args: ["  \"pr\": null,"], expect: false},
+		{call: "factoryrun.publishedLine", args: ["{\"key\":\"A-1\",\"pr\":7,\"published\":true}"], expect: true},
+		{call: "factoryrun.publishedLine", args: ["  \"published\": false,"], expect: false},
+		{call: "factoryrun.backlogMoveAllowed", args: [{boardState: "moved", prSeen: false}], expect: true},
+		{call: "factoryrun.backlogMoveAllowed", args: [{boardState: "moved", prSeen: true}], expect: false, why: "a run that published a PR is not put back"},
+		{call: "factoryrun.backlogMoveAllowed", args: [{boardState: null, prSeen: false}], expect: false, why: "the board was never moved by this submit"},
+		{call: "factoryrun.backlogMoveAllowed", args: [{boardState: "lost", prSeen: false}], expect: false},
+	]}
+	"factory controller: a caps file without the unstarted ceiling gets the default of 10 (PRONTO-3642)": {suite: "factory", steps: [
+		{call: "factoryrun.parseCapsConfig", args: ["{\"caps\":{\"attempt\":1,\"issue\":2,\"week\":5},\"job\":{\"maxImplementAttempts\":2,\"maxFixAttempts\":2}}"], holds: {job: {maxUnstartedAttempts: 10}}},
+		{call: "factoryrun.parseCapsConfig", args: ["{\"caps\":{\"attempt\":1,\"issue\":2,\"week\":5},\"job\":{\"maxImplementAttempts\":2,\"maxFixAttempts\":2,\"maxUnstartedAttempts\":4}}"], holds: {job: {maxUnstartedAttempts: 4}}},
+		{call: "factoryrun.parseCapsConfig", args: ["{\"caps\":{\"attempt\":1,\"issue\":2,\"week\":5},\"job\":{\"maxImplementAttempts\":2,\"maxFixAttempts\":2,\"maxUnstartedAttempts\":0}}"], throws: "maxUnstartedAttempts"},
 	]}
 	"factory controller: the caps ConfigMap holds the owner's config and nothing is accepted without caps and limits": {suite: "factory", steps: [
 		{call: "factoryrun.capsConfigMap", args: [{caps: {attempt: 1, issue: 2, week: 5}, job: {maxImplementAttempts: 2, maxFixAttempts: 2}}], holds: {kind: "ConfigMap", metadata: {name: "factory-caps", namespace: "pronto-factory"}}},
@@ -177,7 +214,7 @@ cases: {
 		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "0"]], expect: "the timeouts are not positive numbers"},
 	]}
 	"factory controller: the issue's words are files of a ConfigMap the Job owns, mounted read-only": {suite: "factory", steps: [
-		{call: "factoryrun.issueView", args: ["PRONTO-1", "Fix the thing", "Longer words"], holds: {name: "factory-pronto-1-issue", data: {title: "Fix the thing", description: "Longer words"}, owner: {kind: "Job", name: "factory-pronto-1", uid: "uid-1"}, argsHaveWords: false}},
+		{call: "factoryrun.issueView", args: ["PRONTO-1", "Fix the thing", "Longer words"], holds: {name: "factory-pronto-1-issue", data: {title: "Fix the thing", description: "Longer words", board: ""}, owner: {kind: "Job", name: "factory-pronto-1", uid: "uid-1"}, argsHaveWords: false}},
 		{call: "factoryrun.jobWithIssue", args: ["PRONTO-1"], holds: {volume: {name: "issue", configMap: {name: "factory-pronto-1-issue"}}, mount: {mountPath: "/run/factory/issue", readOnly: true}, env: {value: "/run/factory/issue"}}},
 	]}
 	"factory controller: the pinned image is the checkout's code (guard like generate's: re-pin when it fails)": {suite: "factory", steps: [
