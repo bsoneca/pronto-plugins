@@ -8,15 +8,36 @@
 import "npm:@hpke/common@1.13.0";
 import { Aes256Gcm, CipherSuite, HkdfSha256 } from "npm:@hpke/core@1.10.1";
 import { DhkemX25519HkdfSha256 } from "npm:@hpke/dhkem-x25519@1.8.1";
+// pv2 (EXPERIMENTAL, README.md): X-Wing, the X25519 + ML-KEM-768 hybrid KEM (HPKE codepoint 0x647a in
+// draft-ietf-hpke-pq), from the same author as hpke-js; 0.x. mlkem is the one it resolves to, pinned too.
+import { XWing } from "npm:@hpke/hybridkem-x-wing@0.7.1";
+import "npm:mlkem@2.7.2";
 
+// The context tag in the data's associated data, `pv1|app|...`, in both formats: it is a tag, not a
+// version, so a rewrap to pv2 keeps the iv and the ciphertext as they are. The formats are told apart
+// by the wrap's info (`pv1|kid`, `pv2|kid`) and by the KEM itself.
 export const FORMAT = "pv1";
 const MAX_RECIPIENTS = 64;
 export const MAX_PLAINTEXT = 1 << 20;
-// A sealed string is at most 64 entries of a kid (64 chars) and two keys, plus the data in base64url.
-const MAX_SEALED = 64 * 200 + 100 + Math.ceil((MAX_PLAINTEXT + 16) * 4 / 3);
 const KID = /^[a-z0-9_-]{1,56}@\d{1,6}$/;
 const B64URL = /^[A-Za-z0-9_-]*$/;
-const SIZES = { enc: 32, wrapped: 48, iv: 12, minCt: 16 };
+const SIZES = { wrapped: 48, iv: 12, minCt: 16 };
+
+export type Format = "pv1" | "pv2";
+interface Fmt { pk: string; sk: string; enc: number; suite: CipherSuite }
+// Per format: the key prefixes, the size of the encapsulated key, and the HPKE suite that wraps the DEK.
+const FORMATS: Record<Format, Fmt> = {
+  pv1: { pk: "pk1.", sk: "sk1.", enc: 32, suite: new CipherSuite({ kem: new DhkemX25519HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() }) },
+  pv2: { pk: "pk2.", sk: "sk2.", enc: 1120, suite: new CipherSuite({ kem: new XWing(), kdf: new HkdfSha256(), aead: new Aes256Gcm() }) },
+};
+/** The HPKE ids a format wraps with (RFC 9180 / draft-ietf-hpke-pq): pv2 is KEM 0x647a, KDF 1 (HKDF-SHA256), AEAD 2 (AES-256-GCM). */
+export const suiteIds = (format: Format) => {
+  const s = FORMATS[format].suite;
+  return { kem: s.kem.id, kdf: s.kdf.id, aead: s.aead.id };
+};
+const formatOf = (s: string): Format | undefined => (s === "pv1" || s === "pv2" ? s : undefined);
+// A sealed string is at most 64 entries of a kid (64 chars), an encapsulated key and a wrapped key, plus the data in base64url.
+const maxSealed = (f: Format) => 64 * (140 + Math.ceil(FORMATS[f].enc * 4 / 3)) + 100 + Math.ceil((MAX_PLAINTEXT + 16) * 4 / 3);
 
 export class VaultError extends Error {
   constructor(message: string) {
@@ -31,7 +52,6 @@ export interface KeyPair { kid: string; publicKey: string; privateKey: string }
 export interface PrivateKey { kid: string; privateKey: string }
 type Bytes = Uint8Array<ArrayBuffer>;
 
-const suite = new CipherSuite({ kem: new DhkemX25519HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() });
 const text = new TextEncoder();
 const refuse = (m: string): never => { throw new VaultError(m); };
 const cannotOpen = (): never => refuse("cannot open");
@@ -65,51 +85,55 @@ export function aad(c: Context): Bytes {
 
 // A key says which half it is: `pk1.` a public key, `sk1.` a private one. A private key handed
 // where a public one is expected (or the reverse) is refused, never used.
-const PK = "pk1.";
-const SK = "sk1.";
 function keyBytes(k: unknown, prefix: string): Bytes {
-  if (typeof k !== "string" || !k.startsWith(prefix)) refuse(prefix === PK ? "invalid public key" : "invalid private key");
+  if (typeof k !== "string" || !k.startsWith(prefix)) refuse(prefix.startsWith("pk") ? "invalid public key" : "invalid private key");
   return unb64((k as string).slice(prefix.length));
 }
 
-export async function generateKeyPair(kid: string): Promise<KeyPair> {
+export async function generateKeyPair(kid: string, format: Format = "pv1"): Promise<KeyPair> {
   checkKid(kid);
-  const pair = await suite.kem.generateKeyPair();
+  const f = FORMATS[format] ?? refuse("invalid format");
+  const pair = await f.suite.kem.generateKeyPair();
   return {
     kid,
-    publicKey: PK + b64(new Uint8Array(await suite.kem.serializePublicKey(pair.publicKey))),
-    privateKey: SK + b64(new Uint8Array(await suite.kem.serializePrivateKey(pair.privateKey))),
+    publicKey: f.pk + b64(new Uint8Array(await f.suite.kem.serializePublicKey(pair.publicKey))),
+    privateKey: f.sk + b64(new Uint8Array(await f.suite.kem.serializePrivateKey(pair.privateKey))),
   };
 }
 
 interface Target { kid: string; pk: CryptoKey }
 
-/** Recipients checked and their keys loaded: nothing is unwrapped or sealed before this passes. */
-async function prepare(recipients: Recipient[]): Promise<Target[]> {
+/** Recipients checked and their keys loaded: nothing is unwrapped or sealed before this passes. The format is theirs: all pk1 or all pk2. */
+async function prepare(recipients: Recipient[]): Promise<{ format: Format; targets: Target[] }> {
   if (!Array.isArray(recipients) || recipients.length < 1 || recipients.length > MAX_RECIPIENTS) refuse("invalid recipients");
+  const first = recipients[0]?.publicKey;
+  const format = (Object.keys(FORMATS) as Format[]).find((x) => typeof first === "string" && first.startsWith(FORMATS[x].pk));
+  if (!format) return refuse("invalid public key");
+  const f = FORMATS[format];
   const seen = new Set<string>();
-  const out: Target[] = [];
+  const targets: Target[] = [];
   for (const r of recipients) {
     checkKid(r?.kid);
     if (seen.has(r.kid)) refuse("duplicate recipient");
     seen.add(r.kid);
+    if (typeof r.publicKey === "string" && !r.publicKey.startsWith(f.pk) && (Object.values(FORMATS) as Fmt[]).some((o) => r.publicKey.startsWith(o.pk))) refuse("mixed key formats");
     let pk;
-    try { pk = await suite.kem.deserializePublicKey(keyBytes(r.publicKey, PK)); } catch { refuse("invalid public key"); }
-    out.push({ kid: r.kid, pk: pk! });
+    try { pk = await f.suite.kem.deserializePublicKey(keyBytes(r.publicKey, f.pk)); } catch { refuse("invalid public key"); }
+    targets.push({ kid: r.kid, pk: pk! });
   }
-  return out;
+  return { format, targets };
 }
 
 // What each wrap is bound to besides the context: the whole ordered kid list and its own kid, so an
 // entry stripped, reordered or relabelled no longer opens.
 const wrapAad = (a: Bytes, kids: string[]): Bytes => text.encode(new TextDecoder().decode(a) + "|" + kids.join(","));
-const wrapInfo = (kid: string): Bytes => text.encode(`${FORMAT}|${kid}`);
+const wrapInfo = (format: Format, kid: string): Bytes => text.encode(`${format}|${kid}`);
 
-async function wrapTo(targets: Target[], dek: Bytes, a: Bytes): Promise<string[]> {
+async function wrapTo(format: Format, targets: Target[], dek: Bytes, a: Bytes): Promise<string[]> {
   const wa = wrapAad(a, targets.map((t) => t.kid));
   const out: string[] = [];
   for (const t of targets) {
-    const { enc, ct } = await suite.seal({ recipientPublicKey: t.pk, info: wrapInfo(t.kid) }, dek, wa);
+    const { enc, ct } = await FORMATS[format].suite.seal({ recipientPublicKey: t.pk, info: wrapInfo(format, t.kid) }, dek, wa);
     out.push(t.kid, b64(new Uint8Array(enc)), b64(new Uint8Array(ct)));
   }
   return out;
@@ -123,24 +147,26 @@ export async function seal(
   const a = aad(o.context);
   const pt = typeof o.plaintext === "string" ? text.encode(o.plaintext) : o.plaintext;
   if (!(pt instanceof Uint8Array) || pt.length > MAX_PLAINTEXT) refuse("invalid plaintext");
-  const targets = await prepare(o.recipients);
+  const { format, targets } = await prepare(o.recipients);
   const dek = crypto.getRandomValues(new Uint8Array(32));
   try {
-    const wraps = await wrapTo(targets, dek, a);
+    const wraps = await wrapTo(format, targets, dek, a);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: a }, await aesKey(dek, "encrypt"), pt as Bytes));
-    return [FORMAT, String(targets.length), ...wraps, b64(iv), b64(ct)].join(".");
+    return [format, String(targets.length), ...wraps, b64(iv), b64(ct)].join(".");
   } finally {
     dek.fill(0);
   }
 }
 
-interface Parsed { entries: { kid: string; enc: Bytes; wrapped: Bytes }[]; iv: Bytes; ct: Bytes }
+interface Parsed { format: Format; entries: { kid: string; enc: Bytes; wrapped: Bytes }[]; iv: Bytes; ct: Bytes }
 
 function parse(sealed: string): Parsed {
-  if (typeof sealed !== "string" || sealed.length > MAX_SEALED) refuse("malformed");
+  if (typeof sealed !== "string") refuse("malformed");
   const f = sealed.split(".");
-  if (f[0] !== FORMAT || !/^[1-9]\d*$/.test(f[1] ?? "")) refuse("malformed");
+  const format = formatOf(f[0]);
+  if (!format || sealed.length > maxSealed(format) || !/^[1-9]\d*$/.test(f[1] ?? "")) refuse("malformed");
+  const fmt = FORMATS[format!];
   const n = Number(f[1]);
   if (n > MAX_RECIPIENTS || f.length !== 2 + 3 * n + 2) refuse("malformed");
   const entries = [];
@@ -151,13 +177,13 @@ function parse(sealed: string): Parsed {
     if (seen.has(kid)) refuse("malformed");
     seen.add(kid);
     const e = { kid, enc: unb64(enc), wrapped: unb64(wrapped) };
-    if (e.enc.length !== SIZES.enc || e.wrapped.length !== SIZES.wrapped) refuse("malformed");
+    if (e.enc.length !== fmt.enc || e.wrapped.length !== SIZES.wrapped) refuse("malformed");
     entries.push(e);
   }
   const iv = unb64(f[2 + 3 * n]);
   const ct = unb64(f[3 + 3 * n]);
   if (iv.length !== SIZES.iv || ct.length < SIZES.minCt) refuse("malformed");
-  return { entries, iv, ct };
+  return { format: format!, entries, iv, ct };
 }
 
 /** The kids a sealed value is wrapped to, without decrypting. */
@@ -168,9 +194,10 @@ export function kidsOf(sealed: string): string[] {
 async function unwrap(key: PrivateKey, p: Parsed, a: Bytes): Promise<Bytes> {
   const e = p.entries.find((x) => x.kid === key.kid);
   if (!e) return cannotOpen();
-  const sk = await suite.kem.deserializePrivateKey(keyBytes(key.privateKey, SK));
+  const f = FORMATS[p.format];
+  const sk = await f.suite.kem.deserializePrivateKey(keyBytes(key.privateKey, f.sk));
   const wa = wrapAad(a, p.entries.map((x) => x.kid));
-  return new Uint8Array(await suite.open({ recipientKey: sk, enc: e.enc, info: wrapInfo(e.kid) }, e.wrapped, wa));
+  return new Uint8Array(await f.suite.open({ recipientKey: sk, enc: e.enc, info: wrapInfo(p.format, e.kid) }, e.wrapped, wa));
 }
 
 /** Every failure, whatever its cause, is the same error: it tells an attacker nothing. */
@@ -193,17 +220,19 @@ export async function rewrap(
   o: { key: PrivateKey; context: Context; sealed: string; recipients: Recipient[] },
 ): Promise<string> {
   // The new set is judged first: what it says does not depend on whether the key opens the value.
-  const targets = await prepare(o.recipients);
+  const { format, targets } = await prepare(o.recipients);
   let dek: Bytes | undefined;
   try {
     const a = aad(o.context);
     const p = parse(o.sealed);
+    // pv1 to pv1, pv1 to pv2 and pv2 to pv2: never back from pv2, which would undo what it was moved for.
+    if (p.format === "pv2" && format === "pv1") refuse("no downgrade");
     dek = await unwrap(o.key, p, a);
     // The data must open under this DEK and context before it is passed on.
     const check = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: p.iv, additionalData: a }, await aesKey(dek, "decrypt"), p.ct));
     check.fill(0);
-    const wraps = await wrapTo(targets, dek, a);
-    return [FORMAT, String(targets.length), ...wraps, b64(p.iv), b64(p.ct)].join(".");
+    const wraps = await wrapTo(format, targets, dek, a);
+    return [format, String(targets.length), ...wraps, b64(p.iv), b64(p.ct)].join(".");
   } catch {
     return cannotOpen();
   } finally {
