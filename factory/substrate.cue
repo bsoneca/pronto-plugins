@@ -52,6 +52,15 @@ import (
 		requests: {cpu: string, memory: string}
 		limits: {cpu: string, memory: string}
 	}
+	// Garbage collection (PRONTO-3631; factory/registry.js, `pronto-factory substrate registry-gc`). `keepRecentH`: a revision pushed within these hours
+	// is kept whatever names it. `minFreeGiB`: `substrate up` and an attempt's admission collect below this free space on the VM, and refuse if still short.
+	// `args` run in the registry pod; never `-m`/`--delete-untagged` (also as `-dm`, `--delete-untagged=true`): every child manifest of an OCI index is
+	// untagged, so it deletes the layers of every pinned index (2026-12-12).
+	gc: {
+		keepRecentH: int & >=1
+		minFreeGiB:  int & >=1
+		args: [...(string & !~"^(--delete-untagged(=.*)?|-[a-zA-Z]*m[a-zA-Z]*(=.*)?)$")]
+	}
 }
 
 #SubstrateKind: {
@@ -305,6 +314,8 @@ import (
 	// Images come from the in-cluster registry only: a ref on another host (the old localhost:5001) is refused.
 	workerImage: #ImageDigestRef & strings.HasPrefix(registry.pull+"/")
 	actorImage:  #ImageDigestRef & strings.HasPrefix(registry.pull+"/")
+	// What a collection never deletes (PRONTO-3631): every image this release runs from. A pull request's head and the live pods add theirs (registry.js).
+	registryPins: [actorImage, workerImage, controllerJob.image, meter.deploy.image]
 	// The sayt release the actor image carries (its Dockerfile's SAYT_VERSION, held equal by a unit case): a run whose checkout's saytw pins another is refused before Claude starts.
 	actorSayt: string & =~"^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 
@@ -541,11 +552,16 @@ substrate: #Substrate & {
 			requests: {cpu: "50m", memory: "128Mi"}
 			limits: {cpu: "500m", memory: "512Mi"}
 		}
+		gc: {
+			keepRecentH: 24
+			minFreeGiB:  15
+			args: ["garbage-collect", "/etc/docker/registry/config.yml"]
+		}
 	}
 
 	controllerJob: {
-		image:                   "localhost:30500/pronto-factory-controller@sha256:95e2736c1a6f7afddc15eb0c57ca1ca0a44058817dbb01eacb657987a0b0d570"
-		sourceHash:              "bbafc7a2fbb0e7575461be7c8e980d37624fbfde352c0b6cdccd65fa365fac0f"
+		image:                   "localhost:30500/pronto-factory-controller@sha256:97aa6510eeff6bebfeb3c91a1609faa3bf3833f80cf46e9b640fe39d176c135b"
+		sourceHash:              "c0119bf6183334e2c33ccc0ec196f458a7f4758a45b6556b1061b360e69ebd17"
 		namePrefix:              "factory"
 		serviceAccount:          "factory-controller"
 		role:                    "controller"

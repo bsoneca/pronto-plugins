@@ -6,6 +6,7 @@ import {
   adminProbePaths, buildPrBody, buildPrTitle, checkGhToken, checkPrHeld, credentialArgs, ghSecretManifest, parseGithubRemote, planPublish, prCreateArgs, prDisableAutoArgs, prEditArgs,
   annotationClearTolerated, gitEnvFrom, secretAnnotationClearArgs, planHoldSteps, prHoldLabelArgs, prUndoReadyArgs, prViewHeldArgs, publishEnvExtras, pushArgs, pushProbeArgs, secretApplyArgs, tokenSource, verifyDeadlineMin,
 } from '../../factory/publish.js';
+import { imageRefsIn, pinsOf } from '../../factory/registry.js';
 import { meter, settleCall, usageFromJson, usageFromSse } from '../../factory/meter.js';
 import { publishVerified } from '../../factory/publish.ts';
 import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
@@ -749,4 +750,24 @@ export async function leaseHeldThrough(how) {
     result = 'threw';
   }
   return { result, released };
+}
+
+/** The refs the committed substrate.json and meter.json pin (PRONTO-3631), against what a collection keeps: every `localhost:30500/…@sha256:` string in either file,
+ * and whether the pins read from the files' fields (pinsOf) and the CUE's `registryPins` cover them. */
+export function committedPinCoverage(registryPins) {
+  const dir = new URL('../../factory/', import.meta.url).pathname;
+  const texts = ['substrate.json', 'meter.json'].map((f) => Deno.readTextFileSync(dir + f));
+  const [substrate, meterDoc] = texts.map((t) => JSON.parse(t));
+  const pins = pinsOf(substrate, meterDoc);
+  const all = texts.flatMap((t) => imageRefsIn(t, substrate.registry.pull));
+  return {
+    refs: all.length,
+    unkept: all.filter((r) => !pins.includes(r)),
+    cuePinsMatch: JSON.stringify([...registryPins].sort()) === JSON.stringify([...pins].sort()),
+  };
+}
+
+/** The `registry.gc` block of the committed substrate.json. */
+export function committedGc() {
+  return JSON.parse(Deno.readTextFileSync(new URL('../../factory/substrate.json', import.meta.url).pathname)).registry.gc;
 }
