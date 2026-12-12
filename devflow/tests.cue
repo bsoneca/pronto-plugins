@@ -139,6 +139,22 @@ queueFlow: {
 	starvingRefused: ((#DevFlow & {queue: starvingDays: 0}).queue == _|_) & true
 }
 
+// The factory lane (`factory?`): absent, so routing off, in a repository that writes no block; a
+// repository that names one gets the schema's defaults for the fields it leaves.
+_factory: #DevFlow & {factory: {lanes: 1, modules: ["brawl-chess"]}}
+factoryLane: {
+	absent: (_existing.factory == _|_) & true
+	lanes:  _factory.factory.lanes & 1
+	modules: _factory.factory.modules & ["brawl-chess"]
+	label:   _factory.factory.label & "factory"
+	optOut:  _factory.factory.optOut & "no-factory"
+	bugs:    _factory.factory.bugs & ["P3"]
+	titles:  _factory.factory.titles & ["^Remove flag ", "^Retire flag ", "^Rename "]
+	// A block that names only its modules is off until `lanes` says otherwise.
+	offDefault: (#DevFlow & {factory: modules: ["brawl-chess"]}).factory.lanes & 0
+	negative: ((#DevFlow & {factory: {lanes: -1, modules: ["a"]}}).factory == _|_) & true
+}
+
 // A repository's devflow/devflow.cue, as written at the time of PRONTO-142: it still vets and every
 // value it had is what it was, under the new fields (board beside plane, a token of kind
 // secret-manager, the flow's roles).

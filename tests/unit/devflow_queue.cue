@@ -477,4 +477,37 @@ cases: {
 			[{seq: 600, name: "oldest", state: "Ready", module: "aprende", created: "2026-11-01T10:00:00Z", ready: "2026-11-12T10:00:00Z"}],
 		])}, "engineer", 1]}, {pick: ["started", "requests", "activity"], expect: [["ACME-600"], 9, 0], why: "without a bug the oldest filed is pulled, and the cost is the same"},
 	]}
+	"the factory lane: routed issues are the factory's, `pull --lane factory` names the submit and moves nothing, and a routed issue starves back to the engineer": {suite: "devflow", steps: [
+		{call: "queue.pulls", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 1, name: "Remove flag x from aprende", state: "Ready", module: "aprende", ready: "2026-11-15T10:00:00Z"},
+			{seq: 2, name: "plain work", state: "Ready", module: "aprende", ready: "2026-11-16T10:00:00Z"},
+		]}, "engineer", 2]}, {pick: ["started", "writes"], expect: [["ACME-2", "empty"], ["moveIssue ACME-2 Implementing", "comment i-acme-2"]], why: "the routed issue (2d in Ready, not starving) is the factory's: the engineer pull passes it over and takes the next; the second run finds nothing of the engineer's left"},
+		{call: "queue.pulls", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 1, name: "Remove flag x from aprende", state: "Ready", module: "aprende", ready: "2026-11-16T10:00:00Z"},
+			{seq: 2, name: "plain work", state: "Ready", module: "aprende", ready: "2026-11-15T10:00:00Z"},
+		]}, "factory", 1]}, {pick: ["lines.0.0", "writes", "said"], expect: ["factory: ACME-1 Remove flag x from aprende (Ready 1d): run bin/pronto-factory substrate submit ACME-1 from pronto-plugins", [], []], why: "the head of the factory lane's Ready queue with its submit command; the board is untouched — the factory's own submit calls start"},
+		{call: "queue.pulls", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 1, name: "Remove flag x", state: "Implementing", module: "aprende"},
+			{seq: 2, name: "Retire flag y", state: "Ready", module: "aprende", ready: "2026-11-16T10:00:00Z"},
+		]}, "factory", 1]}, {pick: ["lines.0.0", "writes"], expect: ["factory: all 1 slots busy", []], why: "the one factory slot holds ACME-1: the next routed issue waits, and nothing is moved"},
+		{call: "queue.pulls", args: [{factory: {lanes: 0, modules: ["aprende"]}, issues: [
+			{seq: 1, name: "Remove flag x", state: "Ready", module: "aprende", ready: "2026-11-16T10:00:00Z"},
+		]}, "factory", 1]}, {pick: ["lines.0.0", "writes"], expect: ["factory: off", []], why: "lanes 0, the schema's default: routing off, and the lane says so"},
+		{call: "queue.pulls", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 1, name: "Remove flag x", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"},
+			{seq: 2, name: "plain work", state: "Ready", module: "aprende", ready: "2026-11-11T10:00:00Z"},
+		]}, "engineer", 1]}, {pick: ["started", "writes"], expect: [["ACME-1"], ["moveIssue ACME-1 Implementing", "comment i-acme-1"]], why: "routed 7d ago, past queue.starvingDays (3): the engineer pull takes it, and it holds the factory's one slot while it runs"},
+		{call: "queue.pulls", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 1, name: "Remove flag x", state: "Implementing", module: "aprende"},
+			{seq: 2, name: "Retire flag y", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"},
+			{seq: 3, name: "plain work", state: "Ready", module: "aprende", ready: "2026-11-11T10:00:00Z"},
+		]}, "engineer", 1]}, {pick: ["started", "said"], expect: [["ACME-3"], ["<p>Ready → Implementing: engineer slot 1 of 6 (claim nonce-aaaa)</p>"]], why: "the starving routed issue's factory slot is busy: the engineer passes it over — its waits are the factory's, not the lane's — and takes its own"},
+		{call: "queue.statusRuns", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 1, name: "Remove flag x", state: "Ready", module: "aprende", ready: "2026-11-16T10:00:00Z"},
+		]}]}, {pick: ["0.lines.0", "0.lines.5", "0.json.slots.factory.of", "0.json.queue.factory.0.key"], expect: [
+			"0 of 6 engineer slots busy, 0 of 1 SRE slots busy, 0 of 1 architect slots busy, 0 of 1 factory slots busy",
+			"  ready to pull, factory: ACME-1 Remove flag x (1d)",
+			1, "ACME-1",
+		], why: "status shows the factory lane like the others: its slots in the slots line and its Ready queue on its own line"},
+	]}
 }

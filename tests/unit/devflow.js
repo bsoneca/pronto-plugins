@@ -59,6 +59,8 @@ function flowOf(seed) {
     featureLabel: 'feature',
     holdLabel: 'on-hold',
   };
+  // The factory lane (schema.cue `factory?`, route.js): the seed names the block, as a repository's devflow.cue would.
+  if (seed.factory !== undefined) flow.factory = seed.factory;
   if (seed.suggestions !== false) {
     flow.suggestions = {
       project: 'SUGEST', name: 'Suggestions', from: seed.from ?? ['aprende'], staleDays: 14, label: 'suggestion',
@@ -252,7 +254,8 @@ export async function connectRuns(seed, runs = 1) {
 const DEFAULT_NOW = '2026-11-17T15:00:00Z';
 
 /** `pull` run `n` times for a lane on the seed's board: the key each run started (or what it said when
- * it started none), and every write the board logged. */
+ * it started none), every line each run said (the factory's submit line among them), and every write the
+ * board logged. */
 export async function pulls(seed, lane, n, session = undefined) {
   seed = { now: DEFAULT_NOW, ...seed };
   const f = boardOf(seed);
@@ -260,17 +263,19 @@ export async function pulls(seed, lane, n, session = undefined) {
   const now = new Date(seed.now);
   const ctx = await contextOf(f.board, flow, 'p-acme', true, seed.reading ?? null);
   const started = [];
+  const lines = [];
   let error = null;
   try {
     for (let r = 0; r < n; r++) {
       const o = await pullIssue(f.board, ctx, lane, { now: () => now, nonce: 'nonce-aaaa', session });
+      lines.push(o.lines);
       started.push(o.outcome === 'started' ? o.lines[o.lines.length - 1].split(' ')[0] : o.outcome);
     }
   } catch (e) {
     error = e.message;
   }
   const said = Object.values(f.comments).flat().map((c) => c.html).filter((h) => h.includes('→'));
-  return { started, error, said, writes: f.take(), requests: Object.values(f.served).reduce((a, b) => a + b, 0), activity: f.served.stateMoves ?? 0 };
+  return { started, lines, error, said, writes: f.take(), requests: Object.values(f.served).reduce((a, b) => a + b, 0), activity: f.served.stateMoves ?? 0 };
 }
 
 /** `wait` of one issue on the seed's board (devflow/queue.ts wait) under a fake GitHub: `gh` `{repo, repoError, merged, open}` says the repository's name (acme/repo),
