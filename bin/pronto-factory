@@ -6,7 +6,7 @@
 #   bin/pronto-factory spike [--runtime runsc|runc|both] [--check <name>] [--runs <n>] [--report <results.json>]
 #   bin/pronto-factory run <KEY> [--on <docker-context>] [--cap <usd>] [--dry-admit]
 #   bin/pronto-factory fix <KEY> [--feedback <text>] [--on <docker-context>] [--cap <usd>]
-#   bin/pronto-factory substrate status|up|provision-secret|provision-gh-secret --repo <owner/name>|verify-isolation|run <KEY> [--repo <path>] [--cap <usd>] [--dry-admit]|submit <KEY> [--repo <path>] [--dry-admit] [--dry-lock]|cancel <KEY>|revoke-controller
+#   bin/pronto-factory substrate status|up|provision-secret|provision-gh-secret --repo <owner/name>|verify-isolation|registry-gc [--dry-run]|run <KEY> [--repo <path>] [--cap <usd>] [--dry-admit]|submit <KEY> [--repo <path>] [--dry-admit] [--dry-lock]|cancel <KEY>|revoke-controller
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
@@ -79,6 +79,10 @@ case "$cmd" in
         # submit renders and applies the controller Job, then runs the board's `devflow start` (a script that needs the PATH and the board's variables) and follows the Job's logs:
         # no slot (the work is in the cluster), and the permissions run's real path has.
         exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A factory/substrate.ts "$@"
+        ;;
+      registry-gc)
+        # The registry's own label: a push to it (factory/README.md, "In-cluster registry") runs under the same one, so a collection never overlaps a push.
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 1 --what "factory-registry" -- deno run --no-config -A factory/substrate.ts "$@"
         ;;
       up|verify-isolation)
         exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory substrate $sub" -- deno run --no-config -A factory/substrate.ts "$@"

@@ -1,6 +1,6 @@
 // The content hash of what the controller image bakes in (PRONTO-3374): the Dockerfile and every file it COPYs from the checkout, as `build.sh` tars them. It is the image's label
 // `pronto.factory.source-hash` and `controllerJob.sourceHash` in substrate.cue: a unit case and `submit` compare the checkout's hash with the pinned one, so a pinned image is never
-// older than the code that submits it. The baked substrate.json holds the pin itself, so its `image` and `sourceHash` are left out (a re-pin must not change the hash it records).
+// older than the code that submits it. The baked substrate.json holds the pin itself, so its `image`, `sourceHash` and `registryPins` (which lists them) are left out (a re-pin must not change the hash it records).
 // Usage: deno run --no-config --allow-read factory/imagehash.ts   (prints the hash)
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -27,6 +27,7 @@ function contentOf(rel: string, bytes: Uint8Array): Uint8Array {
   const j = JSON.parse(new TextDecoder().decode(bytes));
   delete j?.controllerJob?.image;
   delete j?.controllerJob?.sourceHash;
+  delete j?.registryPins; // lists the controller's own image (and the meter's), so it moves with a re-pin
   return new TextEncoder().encode(JSON.stringify(j));
 }
 

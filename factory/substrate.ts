@@ -1,5 +1,5 @@
 // Multi-node Agent Substrate (ate.dev) CLI & orchestrator for pronto-factory.
-// Subcommands: status | up | provision-secret | provision-gh-secret | run <KEY> | submit <KEY> | cancel <KEY> | verify-isolation
+// Subcommands: status | up | provision-secret | provision-gh-secret | run <KEY> | submit <KEY> | cancel <KEY> | verify-isolation | registry-gc [--dry-run]
 // Pure planning, manifest generation, and verdicts live in factory/substrate.js.
 import { dirname, join } from "node:path";
 import { boardOf, devflowOf } from "../devflow/spec.ts";
@@ -127,6 +127,8 @@ import { ghKeychainService, annotationClearTolerated, credentialArgs, ghSecretMa
 import { checkTokenCapabilities, readScopedToken } from "./ghtoken.ts";
 import { publishVerified } from "./publish.ts";
 import { listColimaVms, readMacMemory, vmUp } from "./vm.ts";
+import { createHash } from "node:crypto";
+import { diskAdmission, imageRefsIn, INVENTORY_SCRIPT, keepVerdict, lockVerdict, parseFreeGiB, parseInventory, pinsOf, registryPlan, revisionPaths, verifyPlan, verifyVerdict } from "./registry.js";
 
 /** How commands reach the cluster: from a Mac, a kubectl that sees it (`host`) or the factory VM's (`colima`); in the controller Job (PRONTO-3374), the API server, ate-api-server
  * and the meter directly (`incluster`: no colima ssh, no port-forward, no Keychain, no host path). Chosen once by `selectTransport`. */
@@ -1600,7 +1602,14 @@ async function cmdUp(): Promise<number> {
     "meter": async () => { meterApplied = await applyMeter(transport, profile); },
     "controller": async () => { controllerApplied = await applyController(transport, profile); },
   };
-  for (const step of upOrder(substrateCfg)) await steps[step]();
+  for (const step of upOrder(substrateCfg)) {
+    await steps[step]();
+    // The registry is up: below the VM's free-space floor collect it before anything is pushed or pulled, and refuse if still short.
+    if (step === "registry") {
+      const refused = await admitDisk(profile);
+      if (refused !== null) return refused;
+    }
+  }
   await sweepLeftovers(transport, profile, (l) => console.error(l));
   console.log(JSON.stringify({ ok: true, nodes, workerPools: poolStatus, meter: meterApplied, controller: controllerApplied }, null, 2));
   return 0;
@@ -1733,6 +1742,328 @@ async function cmdProvisionGhSecret(args: string[]): Promise<number> {
   }
   console.log(JSON.stringify({ ok: true, namespace: manifest.metadata.namespace, secret: manifest.metadata.name }));
   return 0;
+}
+
+/** The repository whose open pull requests' pins a collection keeps. */
+const PLUGINS_REPO = "bsoneca/pronto-plugins";
+const PIN_FILES = ["factory/substrate.json", "factory/meter.json"];
+
+/** A collection that must not go on (a pin it cannot see, a list it cannot trust): the verb exits 3. */
+class GcRefused extends Error {
+  override name = "GcRefused";
+}
+
+type KeepSource = "main" | "local" | "pr" | "live";
+type KeepRef = { ref: string; source: KeepSource };
+
+/** A kind the cluster does not have (its CRD is not installed) answers with one of these; any other failure to read it is a refusal. */
+const NO_SUCH_KIND = /NotFound|not found|doesn't have a resource type|no such resource|the server could not find the requested resource/i;
+
+/** Every image ref a collection must keep (PRONTO-3631), each with what named it: origin/main's pins, this checkout's own pins, the pins at the head of each open pull request that
+ * touches them, and what the cluster runs. Throws GcRefused when the pull requests or the live objects cannot be read in full. */
+async function registryKeepSet(transport: Transport, profile: string, say: (l: string) => void): Promise<KeepRef[]> {
+  const reg = substrateCfg.registry;
+  const keep: KeepRef[] = [];
+  const add = (refs: string[], source: KeepSource) => { for (const ref of refs) keep.push({ ref, source }); };
+  const fetched = await runCmd("git", ["-C", REPO_ROOT, "fetch", "origin", "main"], { timeoutMs: 120_000 });
+  if (!fetched.ok) throw new Error(`git fetch origin main failed: ${fetched.stderr.trim()}`);
+  const shown: unknown[] = [];
+  for (const f of PIN_FILES) {
+    const r = await runCmd("git", ["-C", REPO_ROOT, "show", `origin/main:${f}`]);
+    if (!r.ok) throw new Error(`git show origin/main:${f} failed: ${r.stderr.trim()}`);
+    shown.push(JSON.parse(r.stdout));
+  }
+  const fromMain = pinsOf(shown[0], shown[1]);
+  add(fromMain, "main");
+  say(`keep: ${fromMain.length} pin(s) at origin/main`);
+
+  // This checkout's own pins: the CUE's registryPins and the committed files as they are read today.
+  const local = [...substrateCfg.registryPins as string[]];
+  const onDisk = PIN_FILES.map((f) => JSON.parse(Deno.readTextFileSync(join(REPO_ROOT, f))));
+  local.push(...pinsOf(onDisk[0], onDisk[1]));
+  add([...new Set(local)], "local");
+  say(`keep: ${new Set(local).size} pin(s) of this checkout`);
+
+  const LIMIT = 1000;
+  const list = await runCmd("gh", ["pr", "list", "-R", PLUGINS_REPO, "--state", "open", "--limit", String(LIMIT), "--json", "number,headRefOid,files"], { inheritEnv: true, timeoutMs: 120_000 });
+  if (!list.ok) throw new Error(`gh pr list failed: ${list.stderr.trim()}`);
+  const prs: { number: number; headRefOid: string; files?: { path: string }[] }[] = JSON.parse(list.stdout || "[]");
+  if (prs.length >= LIMIT) throw new GcRefused(`${prs.length} open pull requests: too many to be sure every pin is seen`);
+  for (const pr of prs) {
+    // gh lists at most 100 files of a pull request: a longer list may hide the pin files, so it counts as touching them.
+    const files = pr.files ?? [];
+    if (files.length < 100 && !files.some((f) => PIN_FILES.includes(f.path))) continue;
+    const docs: unknown[] = [];
+    for (const f of PIN_FILES) {
+      const got = await runCmd("gh", ["api", `repos/${PLUGINS_REPO}/contents/${f}?ref=${pr.headRefOid}`, "--jq", ".content"], { inheritEnv: true, timeoutMs: 60_000 });
+      if (!got.ok) throw new Error(`gh api ${f}@${pr.headRefOid.slice(0, 7)} (PR #${pr.number}) failed: ${got.stderr.trim()}`);
+      docs.push(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(got.stdout.replace(/\s/g, "")), (c) => c.charCodeAt(0)))));
+    }
+    const pins = pinsOf(docs[0], docs[1]);
+    add(pins, "pr");
+    say(`keep: ${pins.length} pin(s) at the head of PR #${pr.number}`);
+  }
+
+  const dumps: [string, string[], boolean][] = [
+    ["pods", ["get", "pods", "-A", "-o", "json"], true],
+    ["WorkerPools", ["get", "workerpools", "-A", "-o", "json"], false],
+    ["ActorTemplates", ["ate", "get", "actor-templates", "-a", substrateCfg.atespace, "-o", "json"], false],
+  ];
+  for (const [what, args, required] of dumps) {
+    const res = await runKubectl(transport, profile, args, { timeoutMs: 60_000 }).catch((e) => ({ ok: false, stdout: "", stderr: String(e) }));
+    if (!res.ok) {
+      const why = res.stderr.trim().split("\n")[0] ?? "no answer";
+      if (required || !NO_SUCH_KIND.test(res.stderr)) throw new GcRefused(`live ${what} cannot be read (${why})`);
+      say(`keep: no ${what} kind in the cluster (${why})`);
+      continue;
+    }
+    const refs = imageRefsIn(res.stdout, reg.pull);
+    add(refs, "live");
+    say(`keep: ${refs.length} ref(s) of live ${what}`);
+  }
+  return keep;
+}
+
+/** A short-lived port-forward to the registry Service, with the Mac's loopback port it answers on. */
+function openRegistryTunnel(transport: Transport, profile: string, proxies: Set<ProxyHandle>): Promise<ProxyHandle> {
+  const r = substrateCfg.registry;
+  const port = allocateLoopbackPort();
+  return startTunnel(transport, profile, ["-n", r.namespace, "port-forward", `svc/${r.name}`, `${port}:${r.port}`, "--address", "127.0.0.1"], port, async (url) => {
+    const res = await fetch(`${url}/v2/`);
+    await res.body?.cancel();
+    return res.status === 200;
+  }, `registry ${r.name}`, proxies, 90_000);
+}
+
+const MANIFEST_ACCEPT = [
+  "application/vnd.oci.image.index.v1+json",
+  "application/vnd.oci.image.manifest.v1+json",
+  "application/vnd.docker.distribution.manifest.list.v2+json",
+  "application/vnd.docker.distribution.manifest.v2+json",
+].join(", ");
+
+/** GETs one manifest or blob in full and returns the `sha256:<hex>` of its body; null when the registry does not serve it. A cached HEAD can say 200 for a deleted blob: only a full GET shows it. */
+async function registryHashOf(url: string, item: { repo: string; kind: string; digest: string }): Promise<string | null> {
+  try {
+    const res = await fetch(`${url}/v2/${item.repo}/${item.kind === "manifest" ? "manifests" : "blobs"}/${item.digest}`, {
+      headers: item.kind === "manifest" ? { Accept: MANIFEST_ACCEPT } : {},
+      signal: AbortSignal.timeout(900_000),
+    });
+    if (res.status !== 200 || !res.body) {
+      await res.body?.cancel();
+      return null;
+    }
+    const h = createHash("sha256");
+    for await (const chunk of res.body) h.update(chunk);
+    return `sha256:${h.digest("hex")}`;
+  } catch {
+    return null;
+  }
+}
+
+const GC_LOCK_PATH = join(CACHE_ROOT, "registry.lock");
+const GC_LOCK_MAX_AGE_MS = 2 * 3_600_000;
+const GC_LOCK_WAIT_MS = 30 * 60_000;
+
+/** Takes the Mac's exclusive registry lock (a file made with createNew, holding pid and start time): a second taker waits up to 30 minutes, then throws. A lock whose process is dead
+ * or that is older than 2 h is taken over. Returns the release. */
+async function acquireRegistryLock(say: (l: string) => void): Promise<() => Promise<void>> {
+  await Deno.mkdir(CACHE_ROOT, { recursive: true });
+  const deadline = Date.now() + GC_LOCK_WAIT_MS;
+  const mine = JSON.stringify({ pid: Deno.pid, startedAt: Date.now() });
+  let told = false;
+  for (;;) {
+    try {
+      const f = await Deno.open(GC_LOCK_PATH, { createNew: true, write: true, mode: 0o600 });
+      try {
+        await f.write(new TextEncoder().encode(mine));
+      } finally {
+        f.close();
+      }
+      return async () => {
+        try {
+          if (await Deno.readTextFile(GC_LOCK_PATH) === mine) await Deno.remove(GC_LOCK_PATH);
+        } catch { /* already gone */ }
+      };
+    } catch (e) {
+      if (!(e instanceof Deno.errors.AlreadyExists)) throw e;
+    }
+    let text = "";
+    let holder: { pid: number; startedAt: number } | null = null;
+    let fileAgeMs = 0;
+    try {
+      text = await Deno.readTextFile(GC_LOCK_PATH);
+      fileAgeMs = Date.now() - ((await Deno.stat(GC_LOCK_PATH)).mtime?.getTime() ?? 0);
+      holder = JSON.parse(text);
+    } catch { /* unreadable or already gone */ }
+    const alive = holder !== null && typeof holder.pid === "number" && (await runCmd("kill", ["-0", String(holder.pid)])).ok;
+    if (lockVerdict(holder, Date.now(), alive, GC_LOCK_MAX_AGE_MS, fileAgeMs) === "stale") {
+      say("taking over a stale registry lock");
+      try {
+        // Only the lock this process judged stale: one a faster taker has made since is left alone.
+        if (await Deno.readTextFile(GC_LOCK_PATH) === text) await Deno.remove(GC_LOCK_PATH);
+      } catch { /* gone already */ }
+      continue;
+    }
+    if (Date.now() >= deadline) throw new Error(`the registry lock (${GC_LOCK_PATH}) is held by pid ${holder?.pid ?? "?"}: waited 30 min`);
+    if (!told) {
+      say(`waiting for the registry lock held by pid ${holder?.pid ?? "?"}`);
+      told = true;
+    }
+    await new Promise((r) => setTimeout(r, 5_000));
+  }
+}
+
+/** Command: `registry-gc [--dry-run]` (PRONTO-3631). Under the Mac's registry lock, puts the registry read-only (a push meanwhile fails cleanly instead of losing blobs), removes the
+ * revisions nothing keeps (registry.js) and the tags that name them from its volume, collects the blobs they leave, puts it back (the restart clears its in-memory descriptor cache,
+ * which answers 200 for blobs a collection deleted) and reads every kept manifest and blob back in full, comparing its sha256 with its digest.
+ * The registry's DELETE API stays off. Never `-m`/`--delete-untagged` (substrate.cue refuses it): that deleted the layers of every pinned image index.
+ * Exit 0 done; 3 refused (a pin of main or this checkout has no readable revision, the pins or live objects cannot be read in full; nothing deleted); 1 failed or a kept image no longer reads back. */
+async function registryGc(dryRun: boolean): Promise<number> {
+  const say = (l: string) => console.error(`[registry-gc] ${l}`);
+  const reg = substrateCfg.registry;
+  const profile = substrateCfg.vm.profile;
+  const transport = await resolveKubeTransport(profile);
+  const proxies = new Set<ProxyHandle>();
+  const exec = (args: string[], timeoutMs: number) => runKubectl(transport, profile, ["-n", reg.namespace, ...args], { timeoutMs });
+  const READONLY = "REGISTRY_STORAGE_MAINTENANCE_READONLY";
+  let release: (() => Promise<void>) | null = null;
+  try {
+    if (!dryRun) release = await acquireRegistryLock(say);
+    const keep = await registryKeepSet(transport, profile, say);
+    const keepRefs = [...new Set(keep.map((k) => k.ref))].sort();
+    /** The inventory read now, the plan on it, and the refusal (exit 3) it carries, if any. */
+    const planNow = async () => {
+      const inv = await exec(["exec", `deploy/${reg.name}`, "--", "sh", "-c", INVENTORY_SCRIPT], 300_000);
+      if (!inv.ok) throw new Error(`registry inventory failed: ${inv.stderr.trim()}`);
+      const revisions = parseInventory(inv.stdout);
+      const plan = registryPlan({ revisions, keep: keepRefs, keepRecentH: reg.gc.keepRecentH, now: Date.now() });
+      const verdict = keepVerdict(plan.missingPins, keep);
+      say(`${revisions.length} revision(s): keep ${plan.keep.length}, delete ${plan.delete.length}, ${keepRefs.length} pinned ref(s)`);
+      for (const m of verdict.warn) say(`warning: pinned by a pull request or a live object, not in the registry (ignored): ${m}`);
+      for (const m of verdict.refuse) console.error(`[registry-gc] pinned by origin/main or this checkout but not readable in the registry: ${m}`);
+      return { revisions, plan, refused: verdict.refuse.length > 0 };
+    };
+    let { revisions, plan, refused } = await planNow();
+    if (refused) {
+      console.error("[registry-gc] refused: nothing deleted while a pinned image is missing");
+      return 3;
+    }
+    for (const d of plan.delete) say(`delete ${d.repo}@${d.digest}`);
+    if (dryRun) {
+      say("dry run: nothing deleted");
+      return 0;
+    }
+
+    let readonlyStarted = false;
+    let restoreError: Error | null = null;
+    try {
+      // (b) read-only for the whole of the deletion and the collection; a push in this window fails.
+      readonlyStarted = true;
+      const ro = await exec(["set", "env", `deployment/${reg.name}`, `${READONLY}={"enabled":true}`], 60_000);
+      if (!ro.ok) throw new Error(`could not put the registry read-only: ${ro.stderr.trim()}`);
+      const rolledRo = await exec(["rollout", "status", `deployment/${reg.name}`, "--timeout=180s"], 200_000);
+      if (!rolledRo.ok) throw new Error(`registry did not become Ready read-only: ${rolledRo.stderr.trim()}`);
+      // Nothing can change from here: plan again on what the volume holds now.
+      ({ revisions, plan, refused } = await planNow());
+      if (refused) {
+        console.error("[registry-gc] refused: nothing deleted while a pinned image is missing");
+        return 3;
+      }
+      // (c) the deleted revisions' link dirs and the tags naming them, in one exec; paths built from validated values, passed as argv.
+      const byKey = new Map(revisions.map((r) => [`${r.repo}@${r.digest}`, r]));
+      const paths = plan.delete.flatMap((d: { repo: string; digest: string }) => revisionPaths(d.repo, d.digest, byKey.get(`${d.repo}@${d.digest}`)?.tags ?? []));
+      if (paths.length > 0) {
+        const rm = await exec(["exec", `deploy/${reg.name}`, "--", "rm", "-rf", "--", ...paths], 300_000);
+        if (!rm.ok) throw new Error(`removing ${paths.length} revision/tag dir(s) failed: ${rm.stderr.trim()}`);
+        say(`removed ${paths.length} revision/tag dir(s)`);
+      }
+      // (d) the blobs nothing links to any more.
+      const gc = await exec(["exec", `deploy/${reg.name}`, "--", "registry", ...reg.gc.args], 1_800_000);
+      if (!gc.ok) throw new Error(`registry ${reg.gc.args.join(" ")} failed: ${gc.stderr.trim()}`);
+      say(`collected: ${gc.stdout.trim().split("\n").length} line(s) of output`);
+    } finally {
+      // (e) back to the Deployment as substrate.js renders it; the new pod's cache is empty.
+      if (readonlyStarted) {
+        const back = await exec(["set", "env", `deployment/${reg.name}`, `${READONLY}-`], 60_000);
+        const rolledBack = back.ok ? await exec(["rollout", "status", `deployment/${reg.name}`, "--timeout=180s"], 200_000) : back;
+        if (!rolledBack.ok) restoreError = new Error(`the registry could not be put back writable (run substrate up): ${rolledBack.stderr.trim()}`);
+      }
+    }
+    if (restoreError !== null) throw restoreError;
+
+    const keptSet = new Set(plan.keep.map((k: { repo: string; digest: string }) => `${k.repo}@${k.digest}`));
+    const items = verifyPlan(revisions.filter((r: { repo: string; digest: string }) => keptSet.has(`${r.repo}@${r.digest}`)));
+    say(`verifying ${items.length} kept manifest(s) and blob(s) by full GET`);
+    const tunnel = await openRegistryTunnel(transport, profile, proxies);
+    try {
+      const results = new Array<(typeof items)[number] & { got: string | null }>(items.length);
+      let next = 0;
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        for (let i = next++; i < items.length; i = next++) results[i] = { ...items[i], got: await registryHashOf(tunnel.url, items[i]) };
+      }));
+      const bad = verifyVerdict(results);
+      if (bad !== null) {
+        console.error(`[registry-gc] VERIFY FAILED: ${bad}`);
+        return 1;
+      }
+    } finally {
+      await tunnel.close();
+    }
+    say("verified: every kept image reads back whole");
+    return 0;
+  } catch (e) {
+    if (e instanceof GcRefused) {
+      console.error(`[registry-gc] refused: ${e.message}`);
+      return 3;
+    }
+    console.error(`[registry-gc] failed: ${(e as Error).message}`);
+    return 1;
+  } finally {
+    for (const p of [...proxies]) await p.close().catch(() => {});
+    if (release !== null) await release();
+  }
+}
+
+/** The factory VM's free GiB on its docker data disk, or null when it cannot be read. */
+async function vmFreeGiB(profile: string): Promise<number | null> {
+  const r = await runCmd("colima", ["ssh", "--profile", profile, "--", "df", "-B1G", "--output=avail", `/mnt/lima-colima-${profile}`], { timeoutMs: 60_000 }).catch(() => null);
+  return r?.ok ? parseFreeGiB(r.stdout) : null;
+}
+
+/** Admits work only on a VM with `registry.gc.minFreeGiB` free (PRONTO-3631): below it, collects the registry once and looks again. Returns the exit code to refuse with (3, one line), or null to go on.
+ * In the cluster the controller has no VM to look at: it admits. */
+async function admitDisk(profile: string): Promise<number | null> {
+  const cfg = substrateCfg.registry;
+  if (IN_CLUSTER || !cfg?.gc) return null;
+  let gcRan = false;
+  let free = await vmFreeGiB(profile);
+  for (;;) {
+    const d = diskAdmission(free, cfg, gcRan);
+    if (d.action === "admit") return null;
+    if (d.action === "refuse") {
+      console.error(d.line);
+      return 3;
+    }
+    console.error(`[admit] ${free ?? "unknown"} GiB free on the factory VM, under ${cfg.gc.minFreeGiB}: collecting the registry`);
+    const code = await registryGc(false);
+    if (code === 1) {
+      console.error("admit refused: the registry collection failed or left an image unreadable; see above");
+      return 3;
+    }
+    gcRan = true;
+    free = await vmFreeGiB(profile);
+  }
+}
+
+/** Command: `registry-gc` */
+async function cmdRegistryGc(args: string[]): Promise<number> {
+  const unknown = args.filter((a) => a !== "--dry-run");
+  if (unknown.length > 0) {
+    console.error(`usage: pronto-factory substrate registry-gc [--dry-run] (unknown: ${unknown.join(" ")})`);
+    return 2;
+  }
+  return await registryGc(args.includes("--dry-run"));
 }
 
 /** Command: `verify-isolation` */
@@ -2125,6 +2456,10 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
     return 3;
   }
   const transport = earlyTransport ?? await resolveKubeTransport(profile);
+  if (!dryAdmit && !inCluster) {
+    const refused = await admitDisk(profile);
+    if (refused !== null) return refused;
+  }
   // The node check (two Ready workers, the roles on different nodes) needs nodes read cluster-wide, which the controller's Roles do not hold: in the cluster the
   // pools' readiness is checked below and each actor's placement after it resumes (`actorPlacementProblem`: the roles never share a node).
   let nodesStatus: ReturnType<typeof parseNodeStatuses> | null = null;
@@ -3217,6 +3552,10 @@ async function submitFollow(key: string, args: string[], held: LeaseHolder): Pro
     return 3;
   }
   const transport = await resolveKubeTransport(profile);
+  if (!f.dryAdmit) {
+    const refused = await admitDisk(profile);
+    if (refused !== null) return refused;
+  }
 
   // The board is read here (the controller cannot reach it): the issue's title and description reach the pod as the files of a ConfigMap, never as arguments.
   let issue: { title: string; description: string } | null = null;
@@ -3526,6 +3865,7 @@ export async function main(args: string[]): Promise<number> {
   if (verb === "provision-gh-secret") return await cmdProvisionGhSecret(rest);
   if (verb === "check-token") return await cmdCheckToken(rest);
   if (verb === "verify-isolation") return failOnLeaks(await cmdVerifyIsolation());
+  if (verb === "registry-gc") return await cmdRegistryGc(rest);
   if (verb === "submit" || verb === "cancel") {
     const [key, ...subRest] = rest;
     if (!key || !/^[A-Z]+-\d+$/i.test(key)) {
@@ -3542,7 +3882,7 @@ export async function main(args: string[]): Promise<number> {
     }
     return failOnLeaks(await cmdRun(key.toUpperCase(), runRest));
   }
-  console.error("usage: pronto-factory substrate status|up|revoke-controller|provision-secret|provision-gh-secret|check-token|verify-isolation|run <KEY> [options]|submit <KEY> [options]|cancel <KEY>");
+  console.error("usage: pronto-factory substrate status|up|revoke-controller|provision-secret|provision-gh-secret|check-token|verify-isolation|registry-gc [--dry-run]|run <KEY> [options]|submit <KEY> [options]|cancel <KEY>");
   return 2;
 }
 
