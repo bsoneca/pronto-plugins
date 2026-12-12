@@ -23,6 +23,7 @@ import {
   inclusterArgs,
   inclusterMeterUrl,
   issueConfigMap,
+  issueConfigMapName,
   jobOutcome,
   parseCapsConfig,
   parseSubmitFlags,
@@ -114,7 +115,13 @@ import {
   tokenMarginMs,
   workerPoolManifest,
   BOARD_MOVE_EXIT,
+  boardGate,
+  boardMoveOutcome,
   boardMoveVerdict,
+  backlogMoveAllowed,
+  parseRefusal,
+  publishedLine,
+  refusalLine,
 } from "./substrate.js";
 import { ghKeychainService, annotationClearTolerated, credentialArgs, ghSecretManifest, gitEnvFrom, parseGithubRemote, secretAnnotationClearArgs, secretApplyArgs, verifyDeadlineMin } from "./publish.js";
 import { checkTokenCapabilities, readScopedToken } from "./ghtoken.ts";
@@ -1931,7 +1938,7 @@ async function cloneScopedRepo(slug: string, dest: string) {
 }
 
 /** The one final outcome of a run, set after cleanup and the ledger record: the printed JSON, the process exit and the ledger agree. */
-type RunFinal = { code?: number; reason?: string | null; stdout?: string };
+type RunFinal = { code?: number; reason?: string | null; stdout?: string; pr?: number | null; published?: boolean };
 
 /** Command: `run <KEY>` */
 async function cmdRun(key: string, args: string[]): Promise<number> {
@@ -1941,7 +1948,9 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
   const early = await withLease(held, (h) => runAttempt(key, args, fin, h));
   if (fin.code === undefined) return early;
   if (fin.code === 0 && fin.stdout) console.log(fin.stdout);
-  else if (fin.code !== early) console.error(JSON.stringify({ key, exit: fin.code, reason: fin.reason ?? null }));
+  else if (fin.code !== early) console.error(JSON.stringify({ key, exit: fin.code, reason: fin.reason ?? null, pr: fin.pr ?? null, published: fin.published ?? false }));
+  // A run that published a PR and still ended non-zero says so on one line `submit` reads (publishedLine): the issue is not put back to Backlog under a PR.
+  if (fin.code !== 0 && (fin.pr || fin.published)) console.error(JSON.stringify({ key, pr: fin.pr ?? null, published: fin.published ?? false }));
   return fin.code;
 }
 
@@ -2053,6 +2062,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
   const limitCheck = checkAttemptLimit(prior, "implement", cfg.job);
   if (!limitCheck.allowed) {
     console.error(`admit refused: ${limitCheck.reason}`);
+    console.error(refusalLine("attempt-limit", String(limitCheck.reason)));
     return 3;
   }
 
@@ -2080,6 +2090,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
   }
   if (!admit.admitted) {
     console.error(`admit refused: ${admit.reasons.join("; ")}`);
+    if (!capDecision.allowed && capDecision.limiting === "issue cap") console.error(refusalLine("issue-cap", admit.reasons.join("; ")));
     return 3;
   }
 
@@ -2245,10 +2256,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
     onLost: (why) => lockLost?.(why),
   });
   let attemptEnded = false;
+  // Set right before Claude is started: a run that ends earlier (the board gate, a stale image, a setup error, an early signal) spent nothing, and the ledger says so:
+  // every close carries it unless the caller passes its own.
+  let claudeStarted = false;
   const closeAttempt = async (exit: number, why: string | null, fields: MoveFields = {}) => {
     if (attemptEnded) return;
     attemptEnded = true;
-    await state.close(exit, why === null ? null : capReason(redactSecrets(why, [mr.runKey]), meterRules.attempts.fields.reason), fields).catch((e) => console.error(`attempt not closed: ${(e as Error).message}`));
+    const withStarted: MoveFields = fields.claudeStarted === undefined ? { ...fields, claudeStarted: claudeStarted ? 1 : 0 } : fields;
+    await state.close(exit, why === null ? null : capReason(redactSecrets(why, [mr.runKey]), meterRules.attempts.fields.reason), withStarted).catch((e) => console.error(`attempt not closed: ${(e as Error).message}`));
   };
   const closeStateTunnels = async () => {
     if (mr.tunnel) await mr.tunnel.close().catch(() => {});
@@ -2278,6 +2293,28 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
     if (inCluster) console.error(`${ADMITTED_MARKER} ${key} attempt ${opened.n}`);
     Deno.addSignalListener("SIGINT", earlySig);
     Deno.addSignalListener("SIGTERM", earlySig);
+  }
+
+
+  // The board gate (PRONTO-3642): in the cluster the board move is `submit`'s, so no actor starts before `submit` says (`data.board` of the issue ConfigMap) that the issue is
+  // Implementing under this run's claim. Another session's pull that took it, a move that failed, or a `submit` that never answers ends the attempt with nothing spent.
+  if (inCluster) {
+    const limitS = substrateCfg.controllerJob.boardWaitS;
+    const began = Date.now();
+    for (;;) {
+      const got = await runKubectl(transport, profile, ["get", "configmap", issueConfigMapName(key), "-n", substrateCfg.namespace, "-o", "jsonpath={.data.board}"], { timeoutMs: substrateCfg.controllerJob.patchTimeoutS * 1000 }).catch(() => null);
+      const gate = boardGate(got?.ok ? got.stdout : null, Math.round((Date.now() - began) / 1000), limitS);
+      if (gate.action === "go") break;
+      if (gate.action === "end") {
+        console.error(`[run ${key}] ${gate.reason}; ending the run before any actor starts`);
+        Deno.removeSignalListener("SIGINT", earlySig);
+        Deno.removeSignalListener("SIGTERM", earlySig);
+        await closeAttempt(3, `board gate: ${gate.reason}`, { claudeStarted: 0 });
+        await closeStateTunnels();
+        return 3;
+      }
+      await new Promise((r) => setTimeout(r, 5000));
+    }
   }
 
   if (!args.includes("--skip-devflow") && !inCluster) {
@@ -2322,8 +2359,6 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
   let costUsd: number | null = null;
   let ledgerCostUsd: number | null = null;
   let session: string | null = null;
-  // Set right before Claude is started: a run that fails earlier (a stale image, a setup error) spent nothing, and the ledger says so.
-  let claudeStarted = false;
   let headSha: string | null = null;
   let prNumber: number | null = null;
   let pushedHead: string | null = null;
@@ -3010,6 +3045,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
         attemptRecorded = true;
         fin.code = exitCode;
         fin.reason = reason;
+        fin.pr = prNumber;
+        fin.published = published;
         await closeAttempt(exitCode, reason, attemptFields());
         if (!inCluster) try {
           const rdb = open(dbPath);
@@ -3249,10 +3286,18 @@ async function submitFollow(key: string, args: string[], held: LeaseHolder): Pro
   // admission (exit 3) never touched the board. When Plane's shared breaker is open the move waits it out and asks again (boardMoveVerdict, at most a few minutes); a refusal that is
   // not Plane's, or a Plane that stays down, ends the Job, and the follow loop below ends with it (`board.ended`).
   let boardMoved = f.dryAdmit;
+  // How the board move ended, as the controller's gate reads it: "moved", "lost" (another session holds the issue), "failed".
+  let boardState: "moved" | "lost" | "failed" | null = null;
   const board: { ended: { code: number } | null } = { ended: null };
   let logs: Deno.ChildProcess | null = null;
   let detached = false;
   const endedCode = (): number | null => board.ended?.code ?? null;
+  const tell = async (v: "moved" | "lost" | "failed") => {
+    boardState = v;
+    if (issue === null) return;
+    const patch = await runKubectl(transport, profile, ["patch", "configmap", issueConfigMapName(key), "-n", ns, "--type", "merge", "-p", JSON.stringify({ data: { board: v } })], { timeoutMs: substrateCfg.controllerJob.patchTimeoutS * 1000 }).catch((e) => ({ ok: false, stderr: String(e) }));
+    if (!patch.ok) console.error(`submit: could not tell the controller the board move ${v}: ${patch.stderr.trim()}`);
+  };
   // Runs beside the log feed (never awaited by it), so Ctrl-C works while it waits; real time counts against the wait, the command's own too.
   const moveBoard = async () => {
     if (boardMoved) return;
@@ -3265,22 +3310,50 @@ async function submitFollow(key: string, args: string[], held: LeaseHolder): Pro
     }
     const began = Date.now();
     let tries = 0;
-    for (;;) {
-      const st = await runCmd(join(REPO_ROOT, "bin", "pronto-devflow"), ["start", repoDir, key], { env: planeEnv, timeoutMs: 120_000 }).catch((e) => ({ ok: false, code: 3, stdout: "", stderr: String(e) }));
-      if (st.ok) return;
-      if (detached) return;
-      tries++;
-      const verdict = boardMoveVerdict({ stderr: st.stderr, downUntil: await downUntil(callsDir()), now: Date.now(), waitedMs: Date.now() - began, tries });
-      if (verdict.action === "retry") {
-        console.error(`submit: devflow start ${key} failed (${st.stderr.trim().split("\n")[0]}); ${verdict.reason}, asking again in ${Math.round(verdict.waitMs / 1000)} s`);
-        for (let left = verdict.waitMs; left > 0 && !detached; left -= 1000) await new Promise((r) => setTimeout(r, Math.min(left, 1000)));
-        if (detached) return;
-        continue;
-      }
-      console.error(`devflow start ${key} failed: ${[st.stderr.trim(), st.stdout.trim()].filter((t) => t !== "").join(" | ")}; ${verdict.reason}; ending the Job`);
+    const endWith = async (why: "lost" | "failed") => {
+      await tell(why);
       await endJob();
       board.ended = { code: BOARD_MOVE_EXIT };
       try { logs?.kill("SIGTERM"); } catch { /* already ended */ }
+    };
+    const claimingStart = () => runCmd(join(REPO_ROOT, "bin", "pronto-devflow"), ["start", repoDir, key, "--claim", "--session", `factory-${runId}`], { env: planeEnv, timeoutMs: substrateCfg.controllerJob.devflowTimeoutS * 1000 }).catch((e) => ({ ok: false, code: 3, stdout: "", stderr: String(e) }));
+    for (;;) {
+      // A claiming start: the issue is ours only while its latest claim names this run's session, so a retry after a cut is safe and another session's pull is "lost".
+      const st = await claimingStart();
+      if (st.ok) {
+        await tell("moved");
+        return;
+      }
+      if (detached) return;
+      if (boardMoveOutcome(st) === "lost") {
+        console.error(`devflow start ${key} lost: ${st.stdout.trim() || st.stderr.trim()}; ending the Job`);
+        await endWith("lost");
+        return;
+      }
+      tries++;
+      const verdict = boardMoveVerdict({ stderr: st.stderr, downUntil: await downUntil(callsDir()), now: Date.now(), waitedMs: Date.now() - began, tries });
+      if (verdict.action === "retry") {
+        console.error(`devflow start ${key}: ${verdict.reason}; asking again in ${Math.round(verdict.waitMs / 1000)} s`);
+        await new Promise((r) => setTimeout(r, verdict.waitMs));
+        if (detached) return;
+        continue;
+      }
+      console.error(`devflow start ${key} failed: ${[st.stderr.trim(), st.stdout.trim()].filter((t) => t !== "").join(" | ")}; ${verdict.reason}`);
+      // A call that timed out (or failed for a reason that is not Plane's) may still have moved the issue: ask once more with the same session. Its claim on an Implementing issue
+      // answers started, so a move that landed is "moved", another session's is "lost"; only then is it failed.
+      const again = await claimingStart();
+      if (again.ok) {
+        console.error(`devflow start ${key}: the move had landed; the issue is Implementing under this run`);
+        await tell("moved");
+        return;
+      }
+      if (boardMoveOutcome(again) === "lost") {
+        console.error(`devflow start ${key} lost: ${again.stdout.trim() || again.stderr.trim()}; ending the Job`);
+        await endWith("lost");
+        return;
+      }
+      console.error(`devflow start ${key} failed again: ${[again.stderr.trim(), again.stdout.trim()].filter((t) => t !== "").join(" | ")}; ending the Job`);
+      await endWith("failed");
       return;
     }
   };
@@ -3292,9 +3365,15 @@ async function submitFollow(key: string, args: string[], held: LeaseHolder): Pro
   };
   Deno.addSignalListener("SIGINT", onSig);
   Deno.addSignalListener("SIGTERM", onSig);
+  let exhausted = false;
+  let prSeen = false;
   const onLine = (line: string) => {
+    const refusal = parseRefusal(line);
+    if (refusal !== null && (refusal.reason === "attempt-limit" || refusal.reason === "issue-cap")) exhausted = true;
+    if (publishedLine(line)) prSeen = true;
     if (line.startsWith(ADMITTED_MARKER)) moveBoard().catch((e) => console.error(`submit: the board move failed: ${(e as Error).message}`));
   };
+  const followed = await (async (): Promise<number> => {
   try {
     const startBy = Date.now() + substrateCfg.controllerJob.podStartTimeoutS * 1000;
     let streamed = false;
@@ -3364,6 +3443,31 @@ async function submitFollow(key: string, args: string[], held: LeaseHolder): Pro
     Deno.removeSignalListener("SIGINT", onSig);
     Deno.removeSignalListener("SIGTERM", onSig);
   }
+  })();
+
+  // A run that ended non-zero after this submit moved the board leaves the issue Implementing with nothing working on it, so it goes back to Backlog, but only when the run published no PR
+  // and the issue is still Implementing under this session's claim (`--if-claimed-by`: another session's pull since is not undone). A refusal for the attempt limit or the issue cap never moved
+  // the board: the issue stays where it is and is only labelled `no-factory`, so a pull does not hand it back at once. Neither changes the exit code (a failed board call is logged).
+  const failedRun = followed !== 0 && followed !== 130 && boardState !== "lost" && !f.dryAdmit;
+  const backlog = failedRun && backlogMoveAllowed({ boardState, prSeen });
+  const label = failedRun && exhausted && boardState === null;
+  if (backlog || label) {
+    const devflow = join(REPO_ROOT, "bin", "pronto-devflow");
+    const planeEnv: Record<string, string> = {};
+    for (const n of ["PLANE_API_KEY", "PLANE_TOKEN", "PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG", "PLANE_CALLS_DIR", "PLANE_TIMEOUT_MS"]) {
+      const v = Deno.env.get(n);
+      if (v !== undefined) planeEnv[n] = v;
+    }
+    const calls: string[][] = [];
+    if (backlog) calls.push(["move", repoDir, key, "Backlog", "--why", `factory exit ${followed}: the run failed`, "--if-claimed-by", `factory-${runId}`]);
+    if (label) calls.push(["label", repoDir, key, "no-factory"]);
+    for (const a of calls) {
+      const r = await runCmd(devflow, a, { env: planeEnv, timeoutMs: substrateCfg.controllerJob.devflowTimeoutS * 1000 }).catch((e) => ({ ok: false, stdout: "", stderr: String(e) }));
+      if (!r.ok) console.error(`submit: devflow ${a[0]} ${key} failed: ${[r.stderr.trim(), r.stdout.trim()].filter((t) => t !== "").join(" | ")}`);
+      else if (r.stdout.trim() !== "") console.error(`submit: devflow ${a[0]} ${key}: ${r.stdout.trim()}`);
+    }
+  }
+  return followed;
 }
 
 /** Command: `revoke-controller`: takes the controller's SPIFFE ID out of atenet-router's allow-list again (what `up` added; idempotent). The Job's RBAC and the atespace's access

@@ -23,7 +23,7 @@
 import { cmd, flagsOf } from "../intents/shell.ts";
 import { readUsage, usageVerb } from "./usage.ts";
 import { type Board, esc } from "./board/board.ts";
-import { keyOf, nameOf, roleOf, usageLine } from "./flow.js";
+import { claimOf, keyOf, nameOf, roleOf, usageLine } from "./flow.js";
 import { contextOf, file as fileIssue, type Gh, idleNow, issueEvents, pull as pullIssue, type ReadCache, start as startIssue, status, wait as waitIssue } from "./queue.ts";
 import { boardOf, devflowOf, type Role } from "./spec.ts";
 import { callerDirOf, repoDirOf } from "./caller.ts";
@@ -132,7 +132,7 @@ if (verb === "flow" && flagsOf(flowArgs).from !== undefined) {
 const repo = verb === "why" ? await Deno.realPath(repoDirOf(rest.find((a) => !a.startsWith("--")), callerDir)) : repoArg ? await Deno.realPath(repoArg) : "";
 const flow = repo ? await devflowOf(repo) : null;
 if (!verb || !flow) {
-  console.error(flow === null && repo ? `${repo} has no devflow/devflow.cue` : "usage: board.ts status|flow|prs|prstate|now|events|why|flags|alerts|start|pull|move|file|wait|approve|suggestion <repo> ...");
+  console.error(flow === null && repo ? `${repo} has no devflow/devflow.cue` : "usage: board.ts status|flow|prs|prstate|now|events|why|flags|alerts|start|pull|move|label|file|wait|approve|suggestion <repo> ...");
   Deno.exit(2);
 }
 const id = flow.board.project.identifier;
@@ -440,9 +440,9 @@ function sessionOf(f: Record<string, string>): string | undefined {
 }
 
 async function start(k: string, f: Record<string, string>) {
-  const r = await startIssue(board, await contextOf(board, flow!, project, true, usageNow()), own(k), { now: () => new Date(), session: sessionOf(f) });
+  const r = await startIssue(board, await contextOf(board, flow!, project, true, usageNow()), own(k), { now: () => new Date(), session: sessionOf(f), claim: f.claim === "true" });
   console.log(r.message);
-  if (r.outcome === "waits") Deno.exit(1);
+  if (r.outcome !== "started") Deno.exit(1);
 }
 
 /** The lane's first Ready issue in the queue, started. What a session does when its pull request
@@ -510,7 +510,7 @@ async function flowVerb() {
   if (unavailable.length) Deno.exit(1);
 }
 
-async function move(k: string, want: string, why: string) {
+async function move(k: string, want: string, why: string, ifClaimedBy = "") {
   k = own(k);
   // A role (`ready`) or the repository's name for its state (`Ready`).
   const role = (want in flow!.roles ? want : roleOf(flow!.roles, want)) as Role | null;
@@ -522,9 +522,30 @@ async function move(k: string, want: string, why: string) {
   if (!stateId) throw new Error(`no state ${to}: run bin/pronto connect plane`);
   const issue = await board.issue(k);
   const from = stateName(issue.state);
+  // `--if-claimed-by <session>`: moves only an issue still Implementing whose latest claim names that session (the factory's submit, which must not take an issue another session now holds).
+  if (ifClaimedBy) {
+    const role = roleOf(flow!.roles, from);
+    const holder = claimOf(await board.comments(project, issue.id))?.session ?? null;
+    if (role !== "implementing" || holder !== ifClaimedBy) {
+      console.log(`${k} not moved: it is ${from}${role === "implementing" ? `, claimed by ${holder ?? "no session"}` : ""}, not Implementing under ${ifClaimedBy}`);
+      return;
+    }
+  }
   await board.moveIssue(project, issue.id, stateId);
   await board.comment(project, issue.id, `<p>${esc(from)} → ${esc(to)}${why ? `: ${esc(why)}` : ""}</p>`);
   console.log(`${k} ${from} → ${to}`);
+}
+
+/** Adds a label to an issue (created grey if the project has none of that name); the verb `label <repo> <KEY> <name>`. */
+async function label(k: string, name: string) {
+  k = own(k);
+  if (!name || name.startsWith("--")) throw new Error("label needs a name");
+  if (!board.setLabels) throw new Error("this board cannot set an issue's labels");
+  const issue = await board.issue(k);
+  const have = (await board.labels(project)).find((l) => l.name === name);
+  const made = have ?? await board.createLabel(project, name, "#6b7280");
+  await board.setLabels(project, issue.id, [...new Set([...(issue.labels ?? []), made.id])]);
+  console.log(`${k} labelled ${name}`);
 }
 
 async function file() {
@@ -569,7 +590,12 @@ switch (verb) {
   case "start": await start(rest[0], flagsOf(rest.slice(1))); break;
   case "pull": await pull(flagsOf(rest)); break;
   case "flow": await flowVerb(); break;
-  case "move": await move(rest[0], rest[1], flagsOf(rest.slice(2)).why ?? ""); break;
+  case "move": {
+    const mf = flagsOf(rest.slice(2));
+    await move(rest[0], rest[1], mf.why ?? "", mf["if-claimed-by"] ?? "");
+    break;
+  }
+  case "label": await label(rest[0], rest[1]); break;
   case "file": await file(); break;
   case "wait": await wait(rest[0], flagsOf(rest.slice(1)).pr ?? ""); break;
   case "approve": {

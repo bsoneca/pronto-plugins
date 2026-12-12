@@ -175,6 +175,17 @@ import (
 	resources:             #ResourceLimits
 	// How long `submit` waits for the Job's pod to start (an image that cannot be pulled is reported, not waited on forever).
 	podStartTimeoutS: int & >=30
+	// What `submit` allows the board move (`devflow start --claim`) when Plane's shared breaker is open (substrate.js boardMoveVerdict): at most `maxTries` runs and `maxWaitS` of waiting in all, `slackS`
+	// past the breaker's end, `fallbackWaitS` when a refusal names no end.
+	boardMove: {maxTries: int & >=1, maxWaitS: int & >=1, slackS: int & >=0, fallbackWaitS: int & >=1}
+	// How long the controller waits, after it holds the issue's lock, for `submit` to say the board move succeeded (`data.board` of the issue ConfigMap) before it starts an actor; past it the run ends
+	// with nothing spent. It outlasts the move's own longest wait.
+	boardWaitS: int & >=60
+	// The longest one `devflow start` call and one ConfigMap patch (submit's answer to the gate) may take: substrate.ts passes them as the commands' timeouts.
+	devflowTimeoutS: int & >=1
+	patchTimeoutS:   int & >=1
+	// The gate outlasts the whole move: its waiting, one more devflow call, the patch that reports it, and a minute of slack.
+	_boardWaitFits: (boardWaitS >= boardMove.maxWaitS+devflowTimeoutS+patchTimeoutS+60) & true
 	// ate-api-server's address and the audience of the projected ServiceAccount token it checks (the state API's audience is meter.state.audience).
 	ate: {
 		endpoint: string & =~"^[a-z0-9.-]+:[0-9]+$"
@@ -420,6 +431,7 @@ import (
 	_controllerSa:   (controllerJob.serviceAccount == meter.deploy.controllerServiceAccount) & true
 	_controllerRole: (controllerJob.role == meter.deploy.stateFrom.podLabels["pronto.dev/factory-role"]) & true
 	// The state API's token and the GitHub Secret live in this namespace, which is the controller's own (the Job mounts the GitHub Secret by name from it).
+	_issueBoardInNamespace: (controllerJob.rbac["issue-board"].namespace == namespace) & true
 	_ghTokenInNamespace: (ghToken.namespace == namespace) & true
 	// A Role never names "*" (every resource or verb) or a Secret verb it does not use.
 	_rbacNoWildcards: true & and([for _, r in controllerJob.rbac for rule in r.rules for f in [rule.resources, rule.verbs, rule.apiGroups] for v in f {v != "*"}])
@@ -544,6 +556,10 @@ substrate: #Substrate & {
 		runBudget: {implementMin: 45, verifyMin: 90, overheadS: 3600}
 		uid:                     1000
 		podStartTimeoutS:        300
+		boardMove:               {maxTries: 4, maxWaitS: 180, slackS: 1, fallbackWaitS: 30}
+		boardWaitS:              600
+		devflowTimeoutS:         120
+		patchTimeoutS:           30
 		resources: {requests: {cpu: "250m", memory: "512Mi"}, limits: {cpu: "2", memory: "2Gi"}}
 		ate: {endpoint: "api.ate-system.svc:443", audience: "api.ate-system.svc"}
 		router: {
@@ -582,6 +598,8 @@ substrate: #Substrate & {
 		exits: {oomKilled: 6, deadlineExceeded: 7, other: 6}
 		rbac: {
 			"run-keys": {namespace: runKeys.namespace, rules: [{apiGroups: [""], resources: ["secrets"], verbs: ["get", "list", "create", "delete"]}]}
+			// The board gate: the controller reads `data.board` of its own issue ConfigMap, and nothing else of the namespace.
+			"issue-board": {namespace: "pronto-factory", rules: [{apiGroups: [""], resources: ["configmaps"], verbs: ["get"]}]}
 			"meter-and-pools": {namespace: meter.deploy.namespace, rules: [
 				{apiGroups: ["apps"], resources: ["deployments"], resourceNames: [meter.deploy.name], verbs: ["get"]},
 				{apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list"]},

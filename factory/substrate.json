@@ -141,6 +141,15 @@
             }
         },
         "podStartTimeoutS": 300,
+        "boardMove": {
+            "maxTries": 4,
+            "maxWaitS": 180,
+            "slackS": 1,
+            "fallbackWaitS": 30
+        },
+        "boardWaitS": 600,
+        "devflowTimeoutS": 120,
+        "patchTimeoutS": 30,
         "ate": {
             "endpoint": "api.ate-system.svc:443",
             "audience": "api.ate-system.svc"
@@ -209,6 +218,22 @@
                             "list",
                             "create",
                             "delete"
+                        ]
+                    }
+                ]
+            },
+            "issue-board": {
+                "namespace": "pronto-factory",
+                "rules": [
+                    {
+                        "apiGroups": [
+                            ""
+                        ],
+                        "resources": [
+                            "configmaps"
+                        ],
+                        "verbs": [
+                            "get"
                         ]
                     }
                 ]

@@ -48,6 +48,8 @@ import "list"
 	timeoutMin:           #PositiveInt
 	maxImplementAttempts: *3 | #PositiveInt
 	maxFixAttempts:       *3 | #PositiveInt
+	// A ceiling on attempts that never started Claude (they do not count toward the two limits above): a factory fault that keeps failing before Claude runs stops here.
+	maxUnstartedAttempts: *10 | #PositiveInt
 	containerRuntime:     *"runsc" | "runc"
 	image:                *"factory-job:local" | string
 	gatewayImage:         *"factory-gateway:local" | string

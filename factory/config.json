@@ -27,6 +27,7 @@
         "timeoutMin": 120,
         "maxImplementAttempts": 3,
         "maxFixAttempts": 3,
+        "maxUnstartedAttempts": 10,
         "containerRuntime": "runsc",
         "image": "factory-job:local",
         "gatewayImage": "factory-gateway:local",

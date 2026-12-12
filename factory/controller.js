@@ -204,7 +204,8 @@ export function issueConfigMap(key, title, description, owner, cfg = substrate) 
       labels: { app: "factory-controller" },
       ownerReferences: [{ apiVersion: "batch/v1", kind: "Job", name: owner.name, uid: owner.uid }],
     },
-    data: { [f.titleKey]: String(title), [f.descriptionKey]: String(description) },
+    // `board` is always reset to "" (the controller's gate reads "" as not yet told), so a re-applied ConfigMap (the Job replace path) never keeps an earlier run's answer.
+    data: { [f.titleKey]: String(title), [f.descriptionKey]: String(description), board: "" },
   };
 }
 
@@ -228,6 +229,9 @@ export function parseCapsConfig(text) {
   for (const k of ["maxImplementAttempts", "maxFixAttempts"]) {
     if (!Number.isInteger(cfg?.job?.[k]) || cfg.job[k] < 1) throw new Error(`the caps file has no job.${k}`);
   }
+  // Absent in a caps file written before the ceiling existed: the default (config.cue's) applies.
+  if (cfg.job.maxUnstartedAttempts === undefined) cfg.job.maxUnstartedAttempts = 10;
+  else if (!Number.isInteger(cfg.job.maxUnstartedAttempts) || cfg.job.maxUnstartedAttempts < 1) throw new Error("the caps file has a bad job.maxUnstartedAttempts");
   return cfg;
 }
 

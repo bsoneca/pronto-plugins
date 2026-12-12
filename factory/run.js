@@ -207,19 +207,31 @@ export function checkPublish({ changedFiles = [], secretFindings = 0, existingPr
   };
 }
 
-/** Enforces at most 3 implement and 3 fix attempts per issue. */
-export function checkAttemptLimit(attempts, kind, jobCfg = { maxImplementAttempts: 3, maxFixAttempts: 3 }) {
+/** Enforces at most 3 implement and 3 fix attempts per issue. Only attempts in which Claude started count (`claudeStarted` truthy): one that failed for the factory's own reasons before
+ * Claude ran (a board move lost, a stale image, a setup error) spent nothing and says so with `claudeStarted: 0`, so factory bugs do not burn an issue's attempts. An attempt with
+ * `claudeStarted` (or the ledger row's `claude_started`) null or absent (a Mac row from before the field) still counts. `nextN` numbers the attempt one past all of the kind's, counted or not. */
+export function checkAttemptLimit(attempts, kind, jobCfg = { maxImplementAttempts: 3, maxFixAttempts: 3, maxUnstartedAttempts: 10 }) {
   if (kind !== "implement" && kind !== "fix") {
     throw new Error(`unknown attempt kind: ${kind}`);
   }
   const limit = kind === "implement" ? jobCfg.maxImplementAttempts : jobCfg.maxFixAttempts;
-  const count = (attempts ?? []).filter((a) => a.kind === kind).length;
+  const unstartedLimit = jobCfg.maxUnstartedAttempts ?? 10;
+  const ofKind = (attempts ?? []).filter((a) => a.kind === kind);
+  const never = (a) => {
+    const started = a.claudeStarted ?? a.claude_started;
+    return started === 0 || started === false;
+  };
+  const unstarted = ofKind.filter(never).length;
+  const count = ofKind.length - unstarted;
+  const allowed = count < limit && unstarted < unstartedLimit;
   return {
-    allowed: count < limit,
+    allowed,
     count,
     limit,
-    nextN: count + 1,
-    reason: count < limit ? null : `${kind} attempt limit reached (${count}/${limit})`,
+    unstarted,
+    unstartedLimit,
+    nextN: ofKind.length + 1,
+    reason: count >= limit ? `${kind} attempt limit reached (${count}/${limit})` : unstarted >= unstartedLimit ? `${kind} attempts that never started Claude reached ${unstartedLimit}` : null,
   };
 }
 

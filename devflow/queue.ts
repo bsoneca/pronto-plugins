@@ -206,6 +206,12 @@ export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: b
   if (heldOf(issue.labels, ctx.holdLabel)) return { outcome: "waits", message: `${k} is on hold: lift the on-hold label first` };
   // Already Implementing (a start that moved the issue and was cut before it ended, then asked again): done, and written once. Counting the issue in its own lane would read the lane as full.
   if (!claim && ctx.roleAt(issue.state) === "implementing") return { outcome: "started", message: `${k} is already ${ctx.stateName(issue.state)}` };
+  // A claiming start of an issue already Implementing is a retry when the claim that holds it is this session's (the factory's submit asks again after a cut), else another pull has it.
+  if (claim && session && ctx.roleAt(issue.state) === "implementing") {
+    const holder = claimOf(await board.comments(ctx.project, issue.id))?.session ?? null;
+    if (holder === session) return { outcome: "started", message: `${k} is already ${ctx.stateName(issue.state)}, claimed by ${session}` };
+    return { outcome: "lost", message: `${k} is already ${ctx.stateName(issue.state)}, claimed by ${holder ?? "another session"}: another pull took it` };
+  }
   if (claim && ctx.roleAt(issue.state) !== "ready") return { outcome: "lost", message: `${k} is no longer Ready (${ctx.stateName(issue.state)}): another pull took it` };
   const l = ctx.laneOf(issue);
   const busy = all.filter((i) => ctx.roleAt(i.state) === "implementing" && !waits(ctx, i) && ctx.laneOf(i) === l).length;
