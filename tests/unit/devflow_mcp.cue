@@ -221,7 +221,7 @@ cases: {
 		{map: {pick: ["isError", "text"]}, expect: [
 			[true, "whatif: --whatif gap=5: a whole number of minutes, 10 to 1440"],
 			[true, "whatif: --whatif gap=1441: a whole number of minutes, 10 to 1440"],
-			[true, "whatif: --whatif slots=x:3: the lane is engineer, SRE, architect"],
+			[true, "whatif: --whatif slots=x:3: the lane is engineer, SRE, architect, factory"],
 			[true, "whatif: --whatif slots=51: a whole number of slots, 0 to 50"],
 			[true, "whatif: --whatif budget: not a parameter (fixFirst, gap, slots, rounds)"],
 			[true, "whatif: --whatif gap is given twice: each parameter is moved on its own"],
