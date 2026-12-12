@@ -129,7 +129,7 @@ import { checkTokenCapabilities, readScopedToken } from "./ghtoken.ts";
 import { publishVerified } from "./publish.ts";
 import { listColimaVms, readMacMemory, vmUp } from "./vm.ts";
 import { createHash } from "node:crypto";
-import { diskAdmission, imageRefsIn, INVENTORY_SCRIPT, keepVerdict, lockVerdict, parseFreeGiB, parseInventory, pinsOf, registryPlan, revisionPaths, verifyPlan, verifyVerdict } from "./registry.js";
+import { brokenOf, diskAdmission, imageRefsIn, INVENTORY_SCRIPT, keepVerdict, lockVerdict, parseFreeGiB, parseInventory, pinsOf, registryPlan, revisionPaths, verifyPlan, verifyVerdict } from "./registry.js";
 
 /** How commands reach the cluster: from a Mac, a kubectl that sees it (`host`) or the factory VM's (`colima`); in the controller Job (PRONTO-3374), the API server, ate-api-server
  * and the meter directly (`incluster`: no colima ssh, no port-forward, no Keychain, no host path). Chosen once by `selectTransport`. */
@@ -1932,7 +1932,8 @@ async function acquireRegistryLock(say: (l: string) => void): Promise<() => Prom
  * revisions nothing keeps (registry.js) and the tags that name them from its volume, collects the blobs they leave, puts it back (the restart clears its in-memory descriptor cache,
  * which answers 200 for blobs a collection deleted) and reads every kept manifest and blob back in full, comparing its sha256 with its digest.
  * The registry's DELETE API stays off. Never `-m`/`--delete-untagged` (substrate.cue refuses it): that deleted the layers of every pinned image index.
- * Exit 0 done; 3 refused (a pin of main or this checkout has no readable revision, the pins or live objects cannot be read in full; nothing deleted); 1 failed or a kept image no longer reads back. */
+ * Before deleting anything it reads the kept set back (GET + sha256, as the verify after does): a kept revision that is broken and that no pin names (kept only by age) is deleted with the rest (`already broken, deleted`), a broken pin of main or this checkout refuses.
+ * Exit 0 done; 3 refused (a pin of main or this checkout has no readable revision or does not read back whole, the pins or live objects cannot be read in full; nothing deleted); 1 failed or a kept image no longer reads back. */
 async function registryGc(dryRun: boolean): Promise<number> {
   const say = (l: string) => console.error(`[registry-gc] ${l}`);
   const reg = substrateCfg.registry;
@@ -1946,21 +1947,41 @@ async function registryGc(dryRun: boolean): Promise<number> {
     if (!dryRun) release = await acquireRegistryLock(say);
     const keep = await registryKeepSet(transport, profile, say);
     const keepRefs = [...new Set(keep.map((k) => k.ref))].sort();
-    /** The inventory read now, the plan on it, and the refusal (exit 3) it carries, if any. */
+    /** Reads every item of `revisions` in full through the registry's tunnel and returns each with the sha256 it served (null: none). */
+    const readBack = async (items: ReturnType<typeof verifyPlan>) => {
+      const tunnel = await openRegistryTunnel(transport, profile, proxies);
+      try {
+        const results = new Array<(typeof items)[number] & { got: string | null }>(items.length);
+        let next = 0;
+        await Promise.all(Array.from({ length: 4 }, async () => {
+          for (let i = next++; i < items.length; i = next++) results[i] = { ...items[i], got: await registryHashOf(tunnel.url, items[i]) };
+        }));
+        return results;
+      } finally {
+        await tunnel.close();
+      }
+    };
+    /** The inventory read now, the plan on it, the kept set read back in full (a kept revision that does not read back whole and no pin names goes to the delete set), and the refusal (exit 3) it carries, if any. */
     const planNow = async () => {
       const inv = await exec(["exec", `deploy/${reg.name}`, "--", "sh", "-c", INVENTORY_SCRIPT], 300_000);
       if (!inv.ok) throw new Error(`registry inventory failed: ${inv.stderr.trim()}`);
       const revisions = parseInventory(inv.stdout);
-      const plan = registryPlan({ revisions, keep: keepRefs, keepRecentH: reg.gc.keepRecentH, now: Date.now() });
-      const verdict = keepVerdict(plan.missingPins, keep);
+      const first = registryPlan({ revisions, keep: keepRefs, keepRecentH: reg.gc.keepRecentH, now: Date.now() });
+      const firstKept = new Set(first.keep.map((k: { repo: string; digest: string }) => `${k.repo}@${k.digest}`));
+      const checkItems = verifyPlan(revisions.filter((r: { repo: string; digest: string }) => firstKept.has(`${r.repo}@${r.digest}`)));
+      say(`reading ${checkItems.length} kept manifest(s) and blob(s) back before deleting anything`);
+      const broken = brokenOf(await readBack(checkItems));
+      const plan = registryPlan({ revisions, keep: keepRefs, keepRecentH: reg.gc.keepRecentH, now: Date.now(), broken });
+      const verdict = keepVerdict(plan.missingPins, keep, plan.brokenPins);
       say(`${revisions.length} revision(s): keep ${plan.keep.length}, delete ${plan.delete.length}, ${keepRefs.length} pinned ref(s)`);
-      for (const m of verdict.warn) say(`warning: pinned by a pull request or a live object, not in the registry (ignored): ${m}`);
-      for (const m of verdict.refuse) console.error(`[registry-gc] pinned by origin/main or this checkout but not readable in the registry: ${m}`);
-      return { revisions, plan, refused: verdict.refuse.length > 0 };
+      for (const d of plan.brokenDropped) say(`already broken, deleted: ${d.repo}@${d.digest} (${d.reason})`);
+      for (const m of verdict.warn) say(`warning: pinned by a pull request or a live object, ${plan.brokenPins.includes(m) ? "kept but does not read back whole" : "not in the registry"} (ignored): ${m}`);
+      for (const m of verdict.refuse) console.error(`[registry-gc] pinned by origin/main or this checkout but ${plan.brokenPins.includes(m) ? "does not read back whole" : "not readable in the registry"}: ${m}`);
+      return { revisions, plan, broken, refused: verdict.refuse.length > 0 };
     };
-    let { revisions, plan, refused } = await planNow();
+    let { revisions, plan, broken, refused } = await planNow();
     if (refused) {
-      console.error("[registry-gc] refused: nothing deleted while a pinned image is missing");
+      console.error("[registry-gc] refused: nothing deleted while a pinned image is missing or broken");
       return 3;
     }
     for (const d of plan.delete) say(`delete ${d.repo}@${d.digest}`);
@@ -1979,9 +2000,9 @@ async function registryGc(dryRun: boolean): Promise<number> {
       const rolledRo = await exec(["rollout", "status", `deployment/${reg.name}`, "--timeout=180s"], 200_000);
       if (!rolledRo.ok) throw new Error(`registry did not become Ready read-only: ${rolledRo.stderr.trim()}`);
       // Nothing can change from here: plan again on what the volume holds now.
-      ({ revisions, plan, refused } = await planNow());
+      ({ revisions, plan, broken, refused } = await planNow());
       if (refused) {
-        console.error("[registry-gc] refused: nothing deleted while a pinned image is missing");
+        console.error("[registry-gc] refused: nothing deleted while a pinned image is missing or broken");
         return 3;
       }
       // (c) the deleted revisions' link dirs and the tags naming them, in one exec; paths built from validated values, passed as argv.
@@ -2007,22 +2028,14 @@ async function registryGc(dryRun: boolean): Promise<number> {
     if (restoreError !== null) throw restoreError;
 
     const keptSet = new Set(plan.keep.map((k: { repo: string; digest: string }) => `${k.repo}@${k.digest}`));
-    const items = verifyPlan(revisions.filter((r: { repo: string; digest: string }) => keptSet.has(`${r.repo}@${r.digest}`)));
+    // What the check before deleting already found broken (a pin of a pull request or a live object, kept with a warning) is not read again: only what the collection could have broken.
+    const items = verifyPlan(revisions.filter((r: { repo: string; digest: string }) => keptSet.has(`${r.repo}@${r.digest}`)))
+      .filter((i: { repo: string; owner: string }) => !Object.hasOwn(broken, `${i.repo}@${i.owner}`));
     say(`verifying ${items.length} kept manifest(s) and blob(s) by full GET`);
-    const tunnel = await openRegistryTunnel(transport, profile, proxies);
-    try {
-      const results = new Array<(typeof items)[number] & { got: string | null }>(items.length);
-      let next = 0;
-      await Promise.all(Array.from({ length: 4 }, async () => {
-        for (let i = next++; i < items.length; i = next++) results[i] = { ...items[i], got: await registryHashOf(tunnel.url, items[i]) };
-      }));
-      const bad = verifyVerdict(results);
-      if (bad !== null) {
-        console.error(`[registry-gc] VERIFY FAILED: ${bad}`);
-        return 1;
-      }
-    } finally {
-      await tunnel.close();
+    const bad = verifyVerdict(await readBack(items));
+    if (bad !== null) {
+      console.error(`[registry-gc] VERIFY FAILED: ${bad}`);
+      return 1;
     }
     say("verified: every kept image reads back whole");
     return 0;

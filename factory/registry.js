@@ -19,20 +19,47 @@ const key = (repo, digest) => `${repo}@${digest}`;
 const byKey = (a, b) => (key(a.repo, a.digest) < key(b.repo, b.digest) ? -1 : key(a.repo, a.digest) > key(b.repo, b.digest) ? 1 : 0);
 
 /** What to keep and what to delete.
- * @param {{ revisions: { repo: string, digest: string, mediaType?: string, children?: string[], blobs?: string[], pushedAt: number, unreadable?: boolean }[], keep: string[], keepRecentH: number, now: number }} input
- * @returns {{ keep: { repo: string, digest: string }[], delete: { repo: string, digest: string }[], missingPins: string[] }} */
-export function registryPlan({ revisions, keep, keepRecentH, now }) {
+ * `broken` names the revisions a read-back found unreadable (`<repo>@<digest>` to the reason, e.g. "blob 033fc6692fa6 missing"); a revision is also broken when a revision it lists is.
+ * A broken revision kept only by age (no ref of `keep` names it) is dropped to the delete set and listed in `brokenDropped`; a broken pinned one stays kept and is listed in `brokenPins`
+ * (the pin's ref as given), for keepVerdict to refuse or warn. A pin that is a child of a kept index counts as pinned only through the index that names it.
+ * @param {{ revisions: { repo: string, digest: string, mediaType?: string, children?: string[], blobs?: string[], pushedAt: number, unreadable?: boolean }[], keep: string[], keepRecentH: number, now: number, broken?: Record<string, string> }} input
+ * @returns {{ keep: { repo: string, digest: string }[], delete: { repo: string, digest: string }[], missingPins: string[], brokenPins: string[], brokenDropped: { repo: string, digest: string, reason: string }[] }} */
+export function registryPlan({ revisions, keep, keepRecentH, now, broken = {} }) {
   const index = new Map(revisions.map((r) => [key(r.repo, r.digest), r]));
+  // Why a revision is broken: its own reason, else that of the first child that is (cycles end the walk).
+  const reasonOf = (k, seen = new Set()) => {
+    if (Object.hasOwn(broken, k)) return broken[k];
+    if (seen.has(k)) return null;
+    seen.add(k);
+    const r = index.get(k);
+    for (const child of r?.children ?? []) {
+      const why = reasonOf(key(r.repo, child), seen);
+      if (why !== null) return why;
+    }
+    return null;
+  };
   const kept = new Set();
+  const pinned = new Set();
   const missingPins = [];
+  const brokenPins = [];
   for (const ref of keep) {
     const p = parseRef(ref);
     // A pinned revision whose manifest could not be read or parsed is as good as missing: what it keeps cannot be known.
-    if (p !== null && index.has(key(p.repo, p.digest)) && index.get(key(p.repo, p.digest)).unreadable !== true) kept.add(key(p.repo, p.digest));
-    else missingPins.push(ref);
+    if (p !== null && index.has(key(p.repo, p.digest)) && index.get(key(p.repo, p.digest)).unreadable !== true) {
+      kept.add(key(p.repo, p.digest));
+      pinned.add(key(p.repo, p.digest));
+      if (reasonOf(key(p.repo, p.digest)) !== null) brokenPins.push(ref);
+    } else missingPins.push(ref);
   }
   const recentMs = keepRecentH * 3_600_000;
-  for (const r of revisions) if (now - r.pushedAt < recentMs) kept.add(key(r.repo, r.digest));
+  const brokenDropped = [];
+  for (const r of revisions) {
+    const k = key(r.repo, r.digest);
+    if (now - r.pushedAt >= recentMs || kept.has(k)) continue;
+    const why = reasonOf(k);
+    if (why === null) kept.add(k);
+    else brokenDropped.push({ repo: r.repo, digest: r.digest, reason: why });
+  }
   // Every child of a kept index, recursively, in the same repository.
   const queue = [...kept];
   while (queue.length > 0) {
@@ -45,10 +72,25 @@ export function registryPlan({ revisions, keep, keepRecentH, now }) {
       }
     }
   }
-  const out = { keep: [], delete: [], missingPins: [...new Set(missingPins)].sort() };
+  const out = { keep: [], delete: [], missingPins: [...new Set(missingPins)].sort(), brokenPins: [...new Set(brokenPins)].sort(), brokenDropped: [] };
   for (const r of revisions) (kept.has(key(r.repo, r.digest)) ? out.keep : out.delete).push({ repo: r.repo, digest: r.digest });
+  // Only a dropped revision something kept does not still hold (a broken child of a pinned index makes the pin broken, not a deletion).
+  out.brokenDropped = brokenDropped.filter((d) => !kept.has(key(d.repo, d.digest))).sort(byKey);
   out.keep.sort(byKey);
   out.delete.sort(byKey);
+  return out;
+}
+
+/** The revisions a read-back found broken, from verifyPlan results (each with `got`, and `owner`: the kept revision the item is read for): `<repo>@<digest>` to the reason, one per revision (its first bad item).
+ * @param {{ repo: string, kind: string, digest: string, owner?: string, got: string | null }[]} results
+ * @returns {Record<string, string>} */
+export function brokenOf(results) {
+  const out = {};
+  for (const r of results) {
+    if (r.got === r.digest) continue;
+    const k = key(r.repo, r.owner ?? r.digest);
+    if (!Object.hasOwn(out, k)) out[k] = `${r.kind} ${short(r.digest)} ${r.got === null || r.got === undefined ? "missing" : `sha256 ${short(r.got)}`}`;
+  }
   return out;
 }
 
@@ -191,14 +233,15 @@ export function parseInventory(text) {
   return out;
 }
 
-/** Which missing pins refuse a collection and which are only a warning. A pin missing at origin/main or in the checkout running the verb refuses it (a release would pull a
- * missing image); one that only a pull request's head or a live object names is a warning, so one stale pull request cannot block collection for good.
+/** Which missing or broken pins refuse a collection and which are only a warning. A pin missing or broken at origin/main or in the checkout running the verb refuses it (a release would pull
+ * a missing image); one that only a pull request's head or a live object names is a warning, so one stale pull request cannot block collection for good.
  * @param {string[]} missingPins
  * @param {{ ref: string, source: "main" | "local" | "pr" | "live" }[]} sources every ref the keep set holds and what named it
+ * @param {string[]} [brokenPins] pins whose revision is there but does not read back whole
  * @returns {{ refuse: string[], warn: string[] }} */
-export function keepVerdict(missingPins, sources) {
+export function keepVerdict(missingPins, sources, brokenPins = []) {
   const out = { refuse: [], warn: [] };
-  for (const ref of missingPins) {
+  for (const ref of [...missingPins, ...brokenPins]) {
     const named = sources.filter((s) => s.ref === ref).map((s) => s.source);
     (named.some((n) => n === "main" || n === "local") ? out.refuse : out.warn).push(ref);
   }

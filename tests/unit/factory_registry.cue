@@ -43,7 +43,7 @@ cases: {
 				_rgMan & {digest: _rgD.c2, blobs: [_rgD.cf, _rgD.b2]},
 			]
 			keep: [_rgPin], keepRecentH: 24, now: _rgNow
-		}], expect: {keep: _rgKept, delete: [], missingPins: []}},
+		}], expect: {keep: _rgKept, delete: [], missingPins: [], brokenPins: [], brokenDropped: []}},
 	]}
 	"factory registry: an old unpinned index is deleted and the child it shares with a pinned index is kept": {suite: "factory", steps: [
 		{call: "factoryreg.registryPlan", args: [{
@@ -55,7 +55,7 @@ cases: {
 				_rgMan & {digest: _rgD.c3, blobs: [_rgD.b2]},
 			]
 			keep: [_rgPin], keepRecentH: 24, now: _rgNow
-		}], expect: {keep: _rgKept, delete: [{repo: _rgRepo, digest: _rgD.i0}, {repo: _rgRepo, digest: _rgD.c3}], missingPins: []}},
+		}], expect: {keep: _rgKept, delete: [{repo: _rgRepo, digest: _rgD.i0}, {repo: _rgRepo, digest: _rgD.c3}], missingPins: [], brokenPins: [], brokenDropped: []}},
 	]}
 	"factory registry: a revision pushed 2 h ago is kept, one pushed 30 h ago is not, and the host of a pin is ignored": {suite: "factory", steps: [
 		{call: "factoryreg.registryPlan", args: [{
@@ -65,7 +65,46 @@ cases: {
 				_rgMan & {digest: _rgD.c3, blobs: []},
 			]
 			keep: ["registry.example:5000/\(_rgRepo)@\(_rgD.c3)"], keepRecentH: 24, now: _rgNow
-		}], expect: {keep: [{repo: _rgRepo, digest: _rgD.c1}, {repo: _rgRepo, digest: _rgD.c3}], delete: [{repo: _rgRepo, digest: _rgD.c2}], missingPins: []}},
+		}], expect: {keep: [{repo: _rgRepo, digest: _rgD.c1}, {repo: _rgRepo, digest: _rgD.c3}], delete: [{repo: _rgRepo, digest: _rgD.c2}], missingPins: [], brokenPins: [], brokenDropped: []}},
+	]}
+	"factory registry: a broken unpinned young revision is deleted, not refused; a healthy unpinned young one is kept": {suite: "factory", steps: [
+		{call: "factoryreg.registryPlan", args: [{
+			revisions: [
+				_rgIdx & {digest: _rgD.i1, children: [_rgD.c1]},
+				_rgMan & {digest: _rgD.c1, blobs: [_rgD.b1]},
+				_rgMan & {digest: _rgD.c2, pushedAt: _rgNow - 2*_rgH, blobs: [_rgD.cf]},
+				_rgMan & {digest: _rgD.c3, pushedAt: _rgNow - 2*_rgH, blobs: [_rgD.b2]},
+			]
+			keep: [_rgPin], keepRecentH: 24, now: _rgNow
+			broken: {"\(_rgRepo)@\(_rgD.c2)": "blob 777777777777 missing"}
+		}], expect: {
+			keep: [{repo: _rgRepo, digest: _rgD.i1}, {repo: _rgRepo, digest: _rgD.c1}, {repo: _rgRepo, digest: _rgD.c3}]
+			delete: [{repo: _rgRepo, digest: _rgD.c2}]
+			missingPins: [], brokenPins: []
+			brokenDropped: [{repo: _rgRepo, digest: _rgD.c2, reason: "blob 777777777777 missing"}]
+		}},
+	]}
+	"factory registry: a broken pinned revision stays kept and is a broken pin, also when a child of the pinned index is the broken one": {suite: "factory", steps: [
+		{call: "factoryreg.registryPlan", args: [{
+			revisions: [
+				_rgIdx & {digest: _rgD.i1, children: [_rgD.c1]},
+				_rgMan & {digest: _rgD.c1, blobs: [_rgD.b1]},
+			]
+			keep: [_rgPin], keepRecentH: 24, now: _rgNow
+			broken: {"\(_rgRepo)@\(_rgD.c1)": "blob 555555555555 missing"}
+		}], expect: {keep: [{repo: _rgRepo, digest: _rgD.i1}, {repo: _rgRepo, digest: _rgD.c1}], delete: [], missingPins: [], brokenPins: [_rgPin], brokenDropped: []}},
+	]}
+	"factory registry: a broken pin of main or this checkout refuses, one only a pull request or a live object names is a warning": {suite: "factory", steps: [
+		{call: "factoryreg.keepVerdict", args: [[], [{ref: "a", source: "main"}, {ref: "b", source: "pr"}, {ref: "c", source: "live"}, {ref: "d", source: "local"}], ["a", "b", "c", "d"]], expect: {refuse: ["a", "d"], warn: ["b", "c"]}},
+		{call: "factoryreg.keepVerdict", args: [["m"], [{ref: "m", source: "pr"}, {ref: "a", source: "main"}], ["a"]], expect: {refuse: ["a"], warn: ["m"]}},
+	]}
+	"factory registry: the read-back names each broken revision once, by its first bad item": {suite: "factory", steps: [
+		{call: "factoryreg.brokenOf", args: [[
+			_rgItem1 & {got: _rgItem1.digest},
+			{repo: _rgRepo, kind: "blob", digest: _rgD.cf, owner: _rgD.c2, got: null},
+			{repo: _rgRepo, kind: "manifest", digest: _rgD.c2, owner: _rgD.c2, got: _rgD.b1},
+			{repo: _rgRepo, kind: "blob", digest: _rgD.b1, owner: _rgD.c3, got: _rgD.b1},
+		]], expect: {"\(_rgRepo)@\(_rgD.c2)": "blob 777777777777 missing"}},
 	]}
 	"factory registry: a pin with no revision is a missing pin": {suite: "factory", steps: [
 		{call: "factoryreg.registryPlan", args: [{
