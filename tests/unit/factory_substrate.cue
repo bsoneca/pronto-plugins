@@ -1063,6 +1063,11 @@ cases: {
 		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane unavailable until 16:44 BRT (GET /x)", downUntil: 1765000060000, now: 1765000000000, tries: 1, waitedMs: 150000}], holds: {action: "end"}, why: "61 s more would pass the 180 s submit waits"},
 		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane unavailable until 16:44 BRT (GET /x)", downUntil: 1765000060000, now: 1765000000000, tries: 1, waitedMs: 119000}], holds: {action: "retry", waitMs: 61000}, why: "exactly the 180 s fits"},
 	]}
+	"factory substrate: Actor 1's checkout is seeded with the image's unit-suite records by seed-unit.sh, only for a plain app name (PRONTO-3630)": {suite: "factory", steps: [
+		{call: "factoryrun.seedUnitPlan", args: ["brawl-chess"], expect: {command: "/usr/local/lib/factory-actor/seed-unit.sh /work/repo brawl-chess"}, why: "the script does the copy, never over a record the checkout has"},
+		{call: "factoryrun.seedUnitPlan", args: ["../x"], holds: {refuse: "app name \"../x\" is not [a-z0-9-]+"}, why: "a path in the name never reaches a shell"},
+		{call: "factoryrun.seedUnitPlan", args: ["a/b"], holds: {refuse: "app name \"a/b\" is not [a-z0-9-]+"}},
+	]}
 	"factory substrate: up's foreign VM check guards only the start of its own VM (PRONTO-3676)": {suite: "factory", steps: [
 		{call: "factoryrun.upVmVerdict", args: [{ownRunning: ["factory-spike"], foreignRunning: ["other-vm"]}, "factory-spike"], holds: {start: false}},
 		{call: "factoryrun.upVmVerdict", args: [{ownRunning: [], foreignRunning: ["other-vm", "third"]}, "factory-spike"], expect: {start: false, refuse: "foreign Colima VM running (other-vm, third)"}, why: "the one line cmdUp prints and exits 3 on"},

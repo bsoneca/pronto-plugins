@@ -83,6 +83,7 @@ import {
   tokenMarginMs,
   upOrder,
   upVmVerdict,
+  seedUnitPlan,
   boardMoveVerdict,
   boardGate,
   boardMoveOutcome,
@@ -93,7 +94,7 @@ import {
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
-export { saytVersionRefusal, initRefusal, upVmVerdict };
+export { saytVersionRefusal, initRefusal, upVmVerdict, seedUnitPlan };
 export { bundleShape, connectAnswer, dockerfileView, graceView, issueView, jobWithIssue, sourceHashMoves, sourceHashPinned, inClusterObject, controllerJobError, controllerJobView, rbacView, submitFlagsView } from './factory_controller.js';
 export {
   accessPolicyPlan, capsConfigMap, runBudgetProblem, controllerImagePending, controllerJobName, controllerRbacManifests, inclusterArgs, inclusterMeterUrl, jobOutcome, parseCapsConfig, routerAllowPatch, selectTransport, splitCredentialBundle, submitStep, connectRequest,

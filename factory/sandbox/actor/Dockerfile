@@ -105,7 +105,7 @@ RUN case "${CUE_018_VERSION}/${TARGETARCH}" in \
 # Non-root developer user, actor runner directory, and writable working directories
 RUN useradd -m -u 1000 -s /bin/bash dev \
   && mkdir -p /work/repo /work/claude /cache-base /home/dev/.cache/deno /home/dev/.cache/cue /home/dev/.cache/sayt /home/dev/.local/share/mise \
-    /usr/local/lib/factory-actor \
+    /usr/local/lib/factory-actor /cache-base/unit/brawl-chess \
   && chown -R dev:dev /work /cache-base /home/dev/.cache /home/dev/.local
 
 # mise v2026.12.0 where sayt's launcher expects it ($XDG_CACHE_HOME/sayt/mise-v2026.12.0/mise); /usr/local/bin/mise is a link to it
@@ -143,6 +143,7 @@ RUN printf '%s\n' "${SAYT_VERSION}" > /usr/local/lib/factory-actor/sayt-version 
 # Root-owned: an actor's own user cannot rewrite its runner or the staleness check.
 COPY --chmod=0644 factory/sandbox/actor/runner.ts /usr/local/lib/factory-actor/runner.ts
 COPY --chmod=0755 factory/sandbox/actor/hatch-deps.sh /usr/local/lib/factory-actor/hatch-deps.sh
+COPY --chmod=0755 factory/sandbox/actor/seed-unit.sh /usr/local/lib/factory-actor/seed-unit.sh
 
 # vector, for lint's journeys-collector check (`vector test`). The app's mise config lists it under the aqua backend, which its own
 # settings disable (MISE_DISABLE_TOOLS below), so it is installed here, at the app's version, with the checksums its mise.lock holds.
@@ -295,29 +296,46 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
        done \
     && cd / && rm -rf /tmp/sayt-full /tmp/sayt-full.tar.gz
 
-# Offline proof: the same gate again on a fresh copy, with no network and mise offline, so a download the warm step missed
-# fails this build rather than a paid run. The copy is deleted in the same RUN; only caches it touched stay.
-RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
-    set -eu; \
-    if [ "${OFFLINE_CHECK}" = "1" ]; then \
-      cp -r /ctx /tmp/pronto-offline \
-      && cd /tmp/pronto-offline \
-      && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
-      && cd apps/brawl-chess \
-      && export MISE_OFFLINE=1 MISE_AUTO_INSTALL=false MISE_EXEC_AUTO_INSTALL=false MISE_TRUSTED_CONFIG_PATHS=/tmp/pronto-offline \
-      && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
-      && test -z "$(git status --porcelain --untracked-files=all)" \
-      && rm -f hatch-src/.bundle-sha && ./saytw generate \
-      && test -f hatch-src/.bundle-sha \
-      && /usr/local/lib/factory-actor/hatch-deps.sh check /tmp/pronto-offline \
-      && cd / && rm -rf /tmp/pronto-offline; \
-    fi
-
 # What an actor runs with: nothing installs or downloads on its own, and the checkout the controller clones to /work/repo is trusted.
 ENV MISE_AUTO_INSTALL=false \
     MISE_EXEC_AUTO_INSTALL=false \
     MISE_OFFLINE=1 \
     MISE_TRUSTED_CONFIG_PATHS=/work/repo
+
+# Offline proof and unit-suite records (PRONTO-3630): the same gate again on a fresh copy at /work/repo, the path the actor's checkout has at run
+# time, with no network and the env an actor runs with (the ENV above), so a download the warm step missed fails this build rather than a paid
+# run. A unit suite's green-run record (`.task/unit/<suite>/<slot>.json`) is keyed by the suite's inputs, paths relative to the app included, and the env
+# it read, so these records are the ones an actor's own gate would write. They are kept in /cache-base/unit/brawl-chess (the build fails if there
+# are none) and seed-unit.sh seeds them into Actor 1's checkout. The build then proves the seed: on an emptied /work/repo, a fresh checkout of the
+# same context, seeded, must report every suite cached on a plain `./saytw test` (no UNIT_ALL); a suite that runs fails the build. /work/repo is
+# emptied at the end, so the image ships it empty. OFFLINE_CHECK=0 skips only the forced `hatch build` check (the record and the proof always run).
+RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
+    set -eu; \
+    cp -r /ctx/. /work/repo/ \
+    && cd /work/repo \
+    && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
+    && cd apps/brawl-chess \
+    && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
+    && test -z "$(git status --porcelain --untracked-files=all)" \
+    && if [ "${OFFLINE_CHECK}" = "1" ]; then \
+         rm -f hatch-src/.bundle-sha && ./saytw generate \
+         && test -f hatch-src/.bundle-sha \
+         && /usr/local/lib/factory-actor/hatch-deps.sh check /work/repo; \
+       fi \
+    && ls .task/unit/*/*.json >/dev/null \
+    && cp -R .task/unit/. /cache-base/unit/brawl-chess/ \
+    && cd / && find /work/repo -mindepth 1 -delete \
+    && cp -r /ctx/. /work/repo/ \
+    && cd /work/repo \
+    && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
+    && /usr/local/lib/factory-actor/seed-unit.sh /work/repo brawl-chess \
+    && cd apps/brawl-chess \
+    && ./saytw test > /tmp/seeded-test.log 2>&1 || { cat /tmp/seeded-test.log; exit 1; }; \
+    if grep -q 'runs, its inputs changed' /tmp/seeded-test.log; then \
+      echo "a plain test on a fresh seeded checkout ran suites (the unit records do not match):" >&2; \
+      grep 'runs, its inputs changed' /tmp/seeded-test.log >&2; exit 1; \
+    fi; \
+    rm -f /tmp/seeded-test.log; cd / && find /work/repo -mindepth 1 -delete
 
 # PID 1 is tini, not Deno (PRONTO-3627): Deno never reaps orphans, so a process the gate's suites kill (brawl-chess's slot suite kills a browser
 # tree) stays a zombie that a liveness probe (kill -0) still sees, and the verify's `UNIT_ALL=1 ./saytw test` can never pass. -s: reap as a

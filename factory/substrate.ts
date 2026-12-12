@@ -98,6 +98,7 @@ import {
   staleRunKeys,
   resolveImplementModel,
   saytVersionRefusal,
+  seedUnitPlan,
   initRefusal,
   namespacePolicyConfigMap,
   parseNodeStatuses,
@@ -562,6 +563,19 @@ async function hatchDepsFailure(proxyUrl: string, signal?: AbortSignal): Promise
   }, { abortSignal: signal });
   if (r.code === 0) return null;
   return r.stderr.trim() || `hatch-deps check failed (status ${r.status}, code ${r.code})`;
+}
+
+/** PRONTO-3630: seed Actor 1's checkout with the unit suites' green-run records the image kept (substrate.js seedUnitPlan, sandbox/actor/seed-unit.sh), so its first plain
+ * `./saytw test` reports unchanged suites cached. Never fails the run: a refusal or a failed seed is logged and the gate simply runs the suites. `.task/` is gitignored in the target. */
+async function seedUnitRecords(proxyUrl: string, app: string, signal?: AbortSignal): Promise<string> {
+  const plan = seedUnitPlan(app);
+  if ("refuse" in plan) return `not seeded: ${plan.refuse}`;
+  try {
+    const r = await actorRunProcess(proxyUrl, { command: plan.command, cwd: "/work", timeoutMs: 60_000 }, { abortSignal: signal });
+    return r.code === 0 ? (r.stdout.trim() || "nothing to seed") : `seed failed (code ${r.code}): ${r.stderr.trim()}`;
+  } catch (e) {
+    return `seed failed: ${e instanceof Error ? e.message : String(e)}`;
+  }
 }
 
 /** The actor image carries the sayt the checkout's saytw pins (substrate.js saytVersionRefusal): null when it does, else why not. A target with no saytw passes. */
@@ -2935,6 +2949,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
       exitCode = 3;
       throw new Error(depsA);
     }
+    // The target app is brawl-chess (the checks above name apps/brawl-chess too). Actor 1 only; Actor 2 and the PR gate keep UNIT_ALL=1.
+    progress(`Actor 1 unit-suite records: ${await seedUnitRecords(proxyA.url, "brawl-chess", phase.signal)}`);
 
     const brief = buildBrief({ key, title: issueInfo.title, description: issueInfo.description }, "", wf.steps);
     // PRONTO-3671: `implementClaudeCommand` (substrate.js) is the whole line: `--max-budget-usd` for a model that runs on Anthropic,
