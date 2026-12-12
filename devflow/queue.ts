@@ -204,6 +204,8 @@ export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: b
   const session = sessionOf(opts.session);
   const [issue, all] = await Promise.all([board.issue(k), board.issues(ctx.project, true)]);
   if (heldOf(issue.labels, ctx.holdLabel)) return { outcome: "waits", message: `${k} is on hold: lift the on-hold label first` };
+  // Already Implementing (a start that moved the issue and was cut before it ended, then asked again): done, and written once. Counting the issue in its own lane would read the lane as full.
+  if (!claim && ctx.roleAt(issue.state) === "implementing") return { outcome: "started", message: `${k} is already ${ctx.stateName(issue.state)}` };
   if (claim && ctx.roleAt(issue.state) !== "ready") return { outcome: "lost", message: `${k} is no longer Ready (${ctx.stateName(issue.state)}): another pull took it` };
   const l = ctx.laneOf(issue);
   const busy = all.filter((i) => ctx.roleAt(i.state) === "implementing" && !waits(ctx, i) && ctx.laneOf(i) === l).length;

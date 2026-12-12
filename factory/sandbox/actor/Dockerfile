@@ -38,6 +38,7 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     procps \
     ripgrep \
     sqlite3 \
+    tini \
     unzip \
     xz-utils \
   && rm -rf /var/lib/apt/lists/*
@@ -318,4 +319,7 @@ ENV MISE_AUTO_INSTALL=false \
     MISE_OFFLINE=1 \
     MISE_TRUSTED_CONFIG_PATHS=/work/repo
 
-ENTRYPOINT ["deno", "run", "--no-config", "--allow-all", "/usr/local/lib/factory-actor/runner.ts"]
+# PID 1 is tini, not Deno (PRONTO-3627): Deno never reaps orphans, so a process the gate's suites kill (brawl-chess's slot suite kills a browser
+# tree) stays a zombie that a liveness probe (kill -0) still sees, and the verify's `UNIT_ALL=1 ./saytw test` can never pass. -s: reap as a
+# subreaper even if tini is not PID 1. substrate.ts refuses a run whose actor's /proc/1/comm is not tini (stale image), before any spend.
+ENTRYPOINT ["/usr/bin/tini", "-s", "--", "deno", "run", "--no-config", "--allow-all", "/usr/local/lib/factory-actor/runner.ts"]

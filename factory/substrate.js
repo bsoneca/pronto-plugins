@@ -3,6 +3,7 @@
 import configJson from "./config.json" with { type: "json" };
 import substrateJson from "./substrate.json" with { type: "json" };
 import { meter as meterRules, validateRegistration } from "./meter.js";
+import { breakerOpen, tripsBreaker } from "../devflow/flow.js";
 
 export const config = configJson;
 export const substrate = substrateJson;
@@ -1327,4 +1328,46 @@ export function saytVersionRefusal({ image, saytw }) {
   if (have === "") return `the actor image has no sayt version record, but the target's saytw pins sayt ${want}; rebuild the actor image and pin its digest (factory/README.md, Actor image build)`;
   if (have !== want) return `the actor image carries sayt ${have} but the target's saytw pins sayt ${want}; rebuild the actor image and pin its digest (factory/README.md, Actor image build)`;
   return null;
+}
+
+/** Why the actor's PID 1 cannot reap, or null when it can (PRONTO-3627): the actor image's init is tini (its Dockerfile ENTRYPOINT); an image built before it runs Deno as PID 1, which
+ * never reaps orphans, so a killed process stays a zombie that a liveness probe still sees and brawl-chess's slot suite fails `left: 1`. `comm` is the actor's `/proc/1/comm`
+ * (null when unreadable). The controller refuses a run with it first, with exit 3 and this one line, before any spend. */
+export function initRefusal(comm) {
+  const have = String(comm ?? "").trim();
+  if (have === "tini") return null;
+  return `the actor's PID 1 is ${have === "" ? "unreadable" : `\`${have}\``}, not tini, so killed processes stay zombies and the target's slot suite fails; rebuild the actor image and pin its digest (factory/README.md, Actor image build)`;
+}
+
+// --- `submit`'s board move (PRONTO-3639) ---
+
+/** What `submit` allows the board move (`devflow start`) when Plane's shared breaker is open: at most `maxTries` runs and `maxWaitMs` of waiting in all, `slackMs` past the breaker's end. */
+/** `submit`'s exit when the board move failed and it ended the Job: not one of the controller's own (3 refused, 5 cap, 6 failed, 7 timed out, 8 publish refused, 9 leak). */
+export const BOARD_MOVE_EXIT = 10;
+
+export const BOARD_MOVE = { maxTries: 4, maxWaitMs: 180_000, slackMs: 1_000, fallbackWaitMs: 30_000 };
+
+/**
+ * What `submit` does when `devflow start` failed: `retry` after `waitMs` when Plane (not the issue) refused it, otherwise `end` the Job at once. Transient is what devflow's own
+ * Plane client says is Plane's: its breaker line (`plane unavailable until`), no free request slot, and a 429, 502, 503, 504, timeout or lost connection (flow.js `tripsBreaker`), or a `devflow start` that itself timed out. Anything else
+ * (an issue that cannot move, a missing key) is final. A retry waits the breaker's end (`downUntil`, the machine-wide file's value, null when absent), never past `maxWaitMs` in all
+ * nor `maxTries` runs.
+ * @param {{ stderr: string, downUntil?: number | null, now: number, waitedMs?: number, tries?: number }} f `tries` runs already made, `waitedMs` already waited
+ * @param {typeof BOARD_MOVE} [limits]
+ * @returns {{ action: "retry", waitMs: number, reason: string } | { action: "end", reason: string }}
+ */
+export function boardMoveVerdict(f, limits = BOARD_MOVE) {
+  const text = String(f.stderr ?? "");
+  const tries = f.tries ?? 0;
+  const waited = f.waitedMs ?? 0;
+  const m = /\bplane [A-Z]+ \S+: (\d{3}|timeout|network)\b/.exec(text);
+  const failure = m ? (/^\d/.test(m[1]) ? Number(m[1]) : m[1]) : null;
+  const breakerLine = /plane unavailable until/.test(text) || /no request slot free/.test(text) || /^command timed out$/.test(text.trim());
+  const limited = failure !== null && (failure === 429 || failure === "network" || tripsBreaker(failure));
+  if (!breakerLine && !limited) return { action: "end", reason: "the board refused the move" };
+  if (tries >= limits.maxTries) return { action: "end", reason: `Plane was still unavailable after ${tries} tries` };
+  const open = f.downUntil !== null && f.downUntil !== undefined && breakerOpen(f.downUntil, f.now);
+  const waitMs = open ? f.downUntil - f.now + limits.slackMs : breakerLine ? limits.slackMs : limits.fallbackWaitMs;
+  if (waited + waitMs > limits.maxWaitMs) return { action: "end", reason: `Plane's breaker stays open past the ${Math.round(limits.maxWaitMs / 1000)} s submit waits` };
+  return { action: "retry", waitMs, reason: open ? "Plane's breaker is open" : "Plane refused the call" };
 }

@@ -69,13 +69,15 @@ import {
   ateletRegistryPatch,
   resolveImplementModel,
   saytVersionRefusal,
+  initRefusal,
   substrate as substrateConfig,
   tokenMarginMs,
   upOrder,
+  boardMoveVerdict,
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
-export { saytVersionRefusal };
+export { saytVersionRefusal, initRefusal };
 export { bundleShape, connectAnswer, dockerfileView, graceView, issueView, jobWithIssue, sourceHashMoves, sourceHashPinned, inClusterObject, controllerJobError, controllerJobView, rbacView, submitFlagsView } from './factory_controller.js';
 export {
   accessPolicyPlan, capsConfigMap, runBudgetProblem, controllerImagePending, controllerJobName, controllerRbacManifests, inclusterArgs, inclusterMeterUrl, jobOutcome, parseCapsConfig, routerAllowPatch, selectTransport, splitCredentialBundle, submitStep, connectRequest,
@@ -164,6 +166,7 @@ export {
   ateletRegistryPatch,
   resolveImplementModel,
   tokenMarginMs,
+  boardMoveVerdict,
   upOrder,
   workerPoolManifest,
 };
@@ -688,4 +691,14 @@ export function tailRedacted(text, maxBytes) {
 /** shapeKeptWork with the default patch bound and a small diffstat bound. */
 export function keptWithStatBound(stat, patch, maxStatBytes) {
   return shapeKeptWork({ stat, patch }, 65536, (t) => t, maxStatBytes);
+}
+
+/** The actor Dockerfile's whole ENTRYPOINT argv (PRONTO-3627: tini as PID 1, then the unchanged Deno runner command) and whether the image installs tini. */
+export function actorInitView() {
+  const text = Deno.readTextFileSync(new URL('../../factory/sandbox/actor/Dockerfile', import.meta.url).pathname);
+  const entry = /^ENTRYPOINT (\[.*\])$/m.exec(text)?.[1] ?? null;
+  return {
+    argv: entry === null ? null : JSON.parse(entry),
+    installsTini: /^\s+tini \\$/m.test(text),
+  };
 }
