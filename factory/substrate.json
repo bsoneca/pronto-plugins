@@ -117,8 +117,8 @@
         }
     },
     "controllerJob": {
-        "image": "localhost:30500/pronto-factory-controller@sha256:95e2736c1a6f7afddc15eb0c57ca1ca0a44058817dbb01eacb657987a0b0d570",
-        "sourceHash": "bbafc7a2fbb0e7575461be7c8e980d37624fbfde352c0b6cdccd65fa365fac0f",
+        "image": "localhost:30500/pronto-factory-controller@sha256:97aa6510eeff6bebfeb3c91a1609faa3bf3833f80cf46e9b640fe39d176c135b",
+        "sourceHash": "c0119bf6183334e2c33ccc0ec196f458a7f4758a45b6556b1061b360e69ebd17",
         "namePrefix": "factory",
         "serviceAccount": "factory-controller",
         "role": "controller",
@@ -284,7 +284,7 @@
     "registryPins": [
         "localhost:30500/pronto-factory-actor@sha256:d7fba0e2b5ba323487ba79bf6b14ddac830d7fda19245fcf74794145ad3c3c89",
         "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
-        "localhost:30500/pronto-factory-controller@sha256:95e2736c1a6f7afddc15eb0c57ca1ca0a44058817dbb01eacb657987a0b0d570",
+        "localhost:30500/pronto-factory-controller@sha256:97aa6510eeff6bebfeb3c91a1609faa3bf3833f80cf46e9b640fe39d176c135b",
         "localhost:30500/pronto-factory-meter@sha256:08fd55c1a7b8cf4a27ac98a01023b48ff9c3028672bf75fa931917b97d272b0f"
     ],
     "actorSayt": "v0.51.1",
