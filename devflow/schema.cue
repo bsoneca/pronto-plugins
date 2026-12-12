@@ -187,6 +187,27 @@ devFlow: #DevFlow
 	// The board label of an issue the queue skips (the owner, 2026-12-04): a Ready issue carrying it is
 	// never pulled, `status` lists it apart, and lifting the label returns it to its place in the queue.
 	holdLabel: *"on-hold" | string
+	// The factory lane (route.js routeOf): small, mechanical issues of `modules` — flag removals and
+	// renames by `titles`, bugs at the `bugs` priorities, and whatever carries the `label` label — go to
+	// the factory (`bin/pronto-factory substrate submit <KEY>`) by default, and the engineer sessions
+	// skip them (`pull --lane factory` names the head and its submit command, moving nothing). `lanes` is
+	// the factory lane's slots; 0, the default, is routing off. An issue carrying `optOut` is the
+	// engineer's again, and one that starves in Ready (queue.starvingDays) is pullable by the engineer
+	// lane. Absent, or `lanes: 0`, the board is as it was.
+	factory?: {
+		// The factory lane's slots: how many of its issues the factory builds at once. 0: routing off.
+		lanes: *0 | int & >=0
+		// The modules whose issues the factory takes (an issue of no other module is an engineer's).
+		modules: [...string]
+		// The label that asks for the factory whatever the title or the priority.
+		label: *"factory" | string
+		// The label that sends an issue back to the engineer lane whatever else holds.
+		optOut: *"no-factory" | string
+		// The priorities at which a bug goes to the factory whatever its title (P0 and P1 never route).
+		bugs: *["P3"] | [...string]
+		// The title patterns (RegExps, on the trimmed title) whose issues go to the factory.
+		titles: *["^Remove flag ", "^Retire flag ", "^Rename "] | [...string]
+	}
 	// An inbox project beside the board's, where an app files what its players suggest (PRONTO-544).
 	// Nothing in the loop reads it: the owner approves a suggestion by moving it to Refine, or rejects
 	// it by moving it to Cancelled, and `pronto-devflow approve` files an approved one as an issue of

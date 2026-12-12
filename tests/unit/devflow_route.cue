@@ -1,0 +1,25 @@
+// The factory lane's routing (devflow/route.js routeOf), pure: each arm of the predicate on its own —
+// off (no block, or lanes 0), a module the factory does not take, a feature, the opt-out label, P0 and P1
+// (they start past the slots), the label that asks for the factory, a bug at a factory priority, a bug at
+// one that is not, the title patterns, and a block of the repository's own words. `queue`
+// (tests/unit/devflow.js) runs the same routing through the board's verbs in devflow_queue.cue.
+package unit
+
+cases: {
+	"routeOf: an issue goes to the factory only when every arm holds, else the first that fails says why": {suite: "devflow", steps: [
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P3", labels: [], title: "Remove flag x", bug: false, feature: false}], expect: {lane: null, why: "the flow names no factory lane"}, why: "no factory block: routing off, the board as it was"},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P3", labels: [], title: "Remove flag x", bug: false, feature: false}, {lanes: 0, modules: ["brawl-chess"]}], expect: {lane: null, why: "factory lanes are 0"}, why: "lanes 0, the schema's default, is off"},
+		{call: "route.routeOf", args: [{module: "aprende", priority: "P3", labels: [], title: "Remove flag x", bug: false, feature: false}, {lanes: 1, modules: ["brawl-chess"]}], expect: {lane: null, why: "aprende is no factory module"}},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P3", labels: [], title: "Remove flag x", bug: false, feature: true}, {lanes: 1, modules: ["brawl-chess"]}], expect: {lane: null, why: "a feature keeps the engineer's reserved slots"}},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P3", labels: ["no-factory"], title: "Remove flag x", bug: false, feature: false}, {lanes: 1, modules: ["brawl-chess"]}], expect: {lane: null, why: "it carries no-factory"}, why: "the opt-out label sends it back to the engineer lane"},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P1", labels: [], title: "Remove flag x", bug: true, feature: false}, {lanes: 1, modules: ["brawl-chess"]}], expect: {lane: null, why: "P1 starts past the slots"}, why: "P0 and P1 never route, whatever the title or the bug"},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P2", labels: ["factory"], title: "something big", bug: false, feature: false}, {lanes: 1, modules: ["brawl-chess"]}], expect: {lane: "factory", why: "it carries the factory label"}},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P3", labels: [], title: "the board hangs on move", bug: true, feature: false}, {lanes: 1, modules: ["brawl-chess"]}], expect: {lane: "factory", why: "a P3 bug"}, why: "a bug at a factory priority routes whatever its title"},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P2", labels: [], title: "the board hangs on move", bug: true, feature: false}, {lanes: 1, modules: ["brawl-chess"]}], expect: {lane: null, why: "no label, no bug at a factory priority, no matching title"}, why: "a P2 bug is none of the defaults'"},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P2", labels: [], title: "Remove flag capture_fights from brawl-chess", bug: false, feature: false}, {lanes: 1, modules: ["brawl-chess"]}], expect: {lane: "factory", why: "its title matches ^Remove flag "}, why: "the default patterns: Remove, Retire and Rename flags"},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P2", labels: [], title: "the board hangs on move", bug: false, feature: false}, {lanes: 1, modules: ["brawl-chess"]}], expect: {lane: null, why: "no label, no bug at a factory priority, no matching title"}},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P2", labels: [], title: "Rename the arena", bug: false, feature: false}, {lanes: 2, modules: ["brawl-chess"], label: "factory-please", optOut: "human-only", bugs: ["P2"], titles: ["^Rename "]}], expect: {lane: "factory", why: "its title matches ^Rename "}, why: "the block's own words, over the defaults"},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P2", labels: ["factory"], title: "whatever", bug: false, feature: false}, {lanes: 2, modules: ["brawl-chess"], label: "factory-please", optOut: "human-only", bugs: ["P2"], titles: ["^Rename "]}], expect: {lane: null, why: "no label, no bug at a factory priority, no matching title"}, why: "the default label is not this block's: `factory` routes nothing once `label` says otherwise"},
+		{call: "route.routeOf", args: [{module: "brawl-chess", priority: "P2", labels: [], title: "whatever", bug: true, feature: false}, {lanes: 2, modules: ["brawl-chess"], bugs: ["P2"], titles: []}], expect: {lane: "factory", why: "a P2 bug"}, why: "bugs and titles of the block's own: an empty titles list matches nothing"},
+	]}
+}
