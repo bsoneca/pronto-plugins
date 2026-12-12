@@ -117,7 +117,7 @@ export async function contextOf(board: Board, flow: DevFlow, project: string, la
       const base = laneOf(mods, flow.infra, flow.design);
       if (base !== "engineer" || !routed) return base;
       return routeOf({
-        module: mods[0],
+        modules: mods,
         priority: wordPriority[i.priority] ?? "none",
         labels: (i.labels ?? []).map((id) => labelName.get(id) ?? id),
         title: i.name ?? "",
@@ -161,11 +161,11 @@ export const inLane = (ctx: Ctx, i: Issue, lane: string) => (lane === "feature" 
  * `dates: false` (a pull, which only needs the order) reads no activity when the order is "filed": that order comes from the
  * list read's own fields (created_at, parent, priority, labels, state), so a queue of any size costs no call, and `readyAt` is
  * only what `cache` already holds (else null). In the "ready" order the date is the order, and is always read. */
-export async function readyQueue(board: Board, ctx: Ctx, all: Issue[], now: Date, lane?: string, cache?: ReadCache, opts: { dates?: boolean } = {}): Promise<Queued[]> {
+export async function readyQueue(board: Board, ctx: Ctx, all: Issue[], now: Date, lane?: string, cache?: ReadCache, opts: { dates?: boolean; lanes?: string[] } = {}): Promise<Queued[]> {
   if (!ctx.lanes) throw new Error("readyQueue needs a context read with its lanes (contextOf(..., true))");
   // The lane "feature" is the engineer lane's feature issues alone (the session of a slot reserved for them).
   // An on-hold issue is skipped (the owner, 2026-12-04); it keeps its place for when the label is lifted.
-  const ready = all.filter((i) => ctx.roleAt(i.state) === "ready" && !heldOf(i.labels, ctx.holdLabel) && (!lane || inLane(ctx, i, lane)));
+  const ready = all.filter((i) => ctx.roleAt(i.state) === "ready" && !heldOf(i.labels, ctx.holdLabel) && (!lane || inLane(ctx, i, lane)) && (!opts.lanes || opts.lanes.includes(ctx.laneOf(i))));
   const readyId = ctx.roleId("ready");
   const q = ctx.flow.queue;
   const urgent = (q.jump ?? ["P0", "P1"]).map((p) => ctx.priorities[p]);
@@ -276,7 +276,7 @@ export async function factoryPull(board: Board, ctx: Ctx, now: Date): Promise<{ 
   const cfg = ctx.factory;
   if (!cfg || !(cfg.lanes > 0)) return { outcome: "empty", lines: ["factory: off"] };
   const all = await board.issues(ctx.project, true);
-  const busy = all.filter((i) => ctx.roleAt(i.state) === "implementing" && ctx.laneOf(i) === "factory").length;
+  const busy = all.filter((i) => ctx.roleAt(i.state) === "implementing" && !waits(ctx, i) && ctx.laneOf(i) === "factory").length;
   if (busy >= cfg.lanes) return { outcome: "empty", lines: [`factory: all ${cfg.lanes} slots busy`] };
   const queue = await readyQueue(board, ctx, all, now, "factory");
   const head = queue[0];
@@ -295,11 +295,11 @@ export async function pull(board: Board, ctx: Ctx, lane: string, opts: { now: ()
   if (lane === "factory") return factoryPull(board, ctx, opts.now());
   const all = await board.issues(ctx.project, true);
   // A pull needs the order alone: in "filed" order no activity is read, whatever the queue's size (readyQueue `dates: false`).
-  // With the factory routing, the engineer pull reads the whole Ready queue dated (the starving fallback
-  // needs each routed issue's Ready age) and keeps its own lane's plus the routed ones that starve.
+  // With the factory routing, the engineer pull dates the engineer and factory lanes' Ready issues alone (the
+  // starving fallback needs each routed issue's Ready age) and keeps its own lane's plus the routed ones that starve.
   const routed = lane === "engineer" && !!ctx.factory && ctx.factory.lanes > 0;
   const queue = routed
-    ? (await readyQueue(board, ctx, all, opts.now(), undefined, undefined, { dates: true })).filter((q) => q.lane === lane || (q.lane === "factory" && q.starving))
+    ? (await readyQueue(board, ctx, all, opts.now(), undefined, undefined, { dates: true, lanes: [lane, "factory"] })).filter((q) => q.lane === lane || (q.lane === "factory" && q.starving))
     : await readyQueue(board, ctx, all, opts.now(), lane, undefined, { dates: false });
   const lines: string[] = [];
   let full = false;
@@ -387,6 +387,8 @@ export type ReadyStatus = {
   starving: { key: string; age: string }[];
   /** The Ready issues the queue skips: they carry the hold label. */
   held: string[];
+  /** While the factory routes: the keys the engineer pull would take, in its order (the engineer lane's Ready issues and the routed ones that starve); absent otherwise. */
+  engineerPull?: string[];
 };
 export type OpenStatus = { slots: Record<string, { of: number; on: string[] }>; featureLanes: { of: number; on: string[] }; waiting: { key: string; age: string }[]; issues: Record<string, string[]>; backlog: number };
 export type Merged = {
@@ -450,8 +452,15 @@ export async function readyStatus(board: Board, ctx: Ctx, all: Issue[], now: Dat
     queue: Object.fromEntries([...Object.keys(ctx.slots), ...(ctx.reserved ? ["feature"] : [])].map((l) => [l, queued.filter((q) => (l === "feature" ? q.lane === "engineer" && q.feature : q.lane === l)).map((q) => ({ key: q.key, title: q.name, age: q.age, readyAt: q.readyAt, jump: q.jump, priority: q.priority, starving: q.starving }))])),
     starving: queued.filter((q) => q.starving).map((q) => ({ key: q.key, age: q.age })),
     held: all.filter((i) => ctx.roleAt(i.state) === "ready" && heldOf(i.labels, ctx.holdLabel)).map(ctx.key),
+    ...(ctx.factory && ctx.factory.lanes > 0 ? { engineerPull: queued.filter((q) => q.lane === "engineer" || (q.lane === "factory" && q.starving)).map((q) => q.key) } : {}),
   };
 }
+
+/** The keys each lane's idle sessions are paired with, in pull order: the lane's queue, and for the engineer lane while the factory routes, what the engineer pull would take (readyStatus `engineerPull`). */
+const idleQueues = (ready: ReadyStatus) => ({
+  ...Object.fromEntries(Object.entries(ready.queue).map(([l, q]) => [l, q.map((x) => x.key)])),
+  ...(ready.engineerPull ? { engineer: ready.engineerPull } : {}),
+});
 
 /** The slots, the open issues by state and the Backlog's size: no board call. */
 export function openStatus(ctx: Ctx, all: Issue[], now: Date = new Date()): OpenStatus {
@@ -522,7 +531,9 @@ async function claimsOf(board: Board, ctx: Ctx, all: Issue[], now: Date, cache?:
       }
       since = kept;
     }
-    return { key: ctx.key(i), role, lane: ctx.laneOf(i), session, at, since };
+    // An engineer session may hold a starving routed issue (pull gives it one): it is still an engineer's, and its idle line offers what the engineer pull would. Only a `factory-*` session stays in the factory lane.
+    const l = ctx.laneOf(i);
+    return { key: ctx.key(i), role, lane: l === "factory" && !session.startsWith("factory-") ? "engineer" : l, session, at, since };
   });
   return read.filter((c) => c !== null);
 }
@@ -533,7 +544,7 @@ export async function idleNow(board: Board, flow: DevFlow, project: string, now:
   const [all, ctx] = await Promise.all([board.issues(project, true), contextOf(board, flow, project, true, reading)]);
   const [claims, ready] = await Promise.all([claimsOf(board, ctx, all, now, cache), readyStatus(board, ctx, all, now, cache)]);
   cache?.save(new Set(all.map((i) => i.id)));
-  const queues = Object.fromEntries(Object.entries(ready.queue).map(([l, q]) => [l, q.map((x) => x.key)]));
+  const queues = idleQueues(ready);
   return heldByCap(ctx, all, pairIdle(idleSessions(claims, now), queues) as { session: string; key: string; role: Role; lane: string; next: string | null }[], now);
 }
 
@@ -631,7 +642,7 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
   for (const l of waitingLine(open)) io.print(l);
   for (const l of ready.ok ? readyLines(ready.value, flow) : [ready.error]) io.print(l);
   // A session whose last key is in review or done and that holds no key is idle: it is paired with the head of its lane's queue.
-  const queues = Object.fromEntries(Object.entries(ready.ok ? ready.value.queue : {}).map(([l, q]) => [l, q.map((x) => x.key)]));
+  const queues = ready.ok ? idleQueues(ready.value) : {};
   const idle = claims.ok ? heldByCap(ctx, all, pairIdle(idleSessions(claims.value, now), queues) as { session: string; key: string; role: Role; lane: string; next: string | null }[], now) : [];
   for (const l of idleLines(idle, flow, ready.ok)) io.print(l);
   // Issues holding a slot (Implementing, or in Review) that no work is moving (now.ts stuckCause, the rule `why` says too). A

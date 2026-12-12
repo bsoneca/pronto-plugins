@@ -78,8 +78,8 @@ other.
    3. Nothing left to refine or start: tell the lead (SendMessage to the session that started you,
       or a comment on the issue) that your lane is empty. The lead refines more into the queue at
       once (the pronto-sprint-plan skill); help (5c) until it does, then pull again.
-   `pull` never gives you a factory-routed issue (`status` lists them under `factory`): do not `start`
-   one by hand unless it carries `no-factory`.
+   `pull` gives you a factory-routed issue (`status` lists them under `factory`) only once it starves
+   (Ready past `queue.starvingDays`); before that it is the factory's: do not `start` one by hand.
    Work each issue the same way, as its own session, and say which you started. **Never wait for
    the owner to begin it** (the owner, 2026-11-11: "I don't need to ask for next turns"): start the
    new session yourself (`start_session`, its title `Engineer N · PRONTO-<n> ...`). When the app

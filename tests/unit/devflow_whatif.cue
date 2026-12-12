@@ -583,7 +583,7 @@ cases: {
 			["gap=1441", "^--whatif gap=1441: "],
 			["gap=1.5", "^--whatif gap=1\\.5: "],
 			["gap=-1", "^--whatif gap=-1: "],
-			["slots=x:3", "^--whatif slots=x:3: the lane is engineer, SRE, architect$"],
+			["slots=x:3", "^--whatif slots=x:3: the lane is engineer, SRE, architect, factory$"],
 			["slots=engineer:51", "^--whatif slots=engineer:51: "],
 			["rounds=21", "^--whatif rounds=21: "],
 			["rounds=many", "^--whatif rounds=many: "],

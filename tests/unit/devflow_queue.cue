@@ -510,4 +510,48 @@ cases: {
 			1, "ACME-1",
 		], why: "status shows the factory lane like the others: its slots in the slots line and its Ready queue on its own line"},
 	]}
+	"the factory lane's edges: absent or 0 lanes change no engineer pull, starving is strictly past the days, idle engineers are offered what pull would give, and a waiting flip holds no factory slot": {suite: "devflow", steps: [
+		{call: "queue.pulls", args: [{issues: [
+			{seq: 1, name: "Remove flag x", state: "Ready", module: "aprende", ready: "2026-11-15T10:00:00Z"},
+			{seq: 2, name: "plain work", state: "Ready", module: "other", ready: "2026-11-16T10:00:00Z"},
+		]}, "engineer", 1]}, {pick: ["started", "requests", "activity"], expect: [["ACME-1"], 11, 2], why: "no factory block: the baseline of the same board"},
+		{call: "queue.pulls", args: [{factory: {lanes: 0, modules: ["aprende"]}, issues: [
+			{seq: 1, name: "Remove flag x", state: "Ready", module: "aprende", ready: "2026-11-15T10:00:00Z"},
+			{seq: 2, name: "plain work", state: "Ready", module: "other", ready: "2026-11-16T10:00:00Z"},
+		]}, "engineer", 1]}, {pick: ["started", "requests", "activity"], expect: [["ACME-1"], 11, 2], why: "lanes 0: the same issue, the same Plane requests and activity calls as without the block"},
+		{call: "queue.pulls", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 1, name: "Remove flag x", state: "Ready", module: "aprende", ready: "2026-11-14T15:00:00Z"},
+		]}, "engineer", 1]}, {pick: ["started", "writes"], expect: [["empty"], []], why: "routed Ready exactly queue.starvingDays (3) ago: not starving, the factory's"},
+		{call: "queue.pulls", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 1, name: "Remove flag x", state: "Ready", module: "aprende", ready: "2026-11-14T14:59:00Z"},
+		]}, "engineer", 1]}, {pick: ["started"], expect: [["ACME-1"]], why: "a minute past queue.starvingDays: starving, and the engineer takes it"},
+		{call: "queue.pulls", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 1, name: "Remove flag x", state: "Ready", module: "aprende", ready: "2026-11-16T10:00:00Z"},
+			{seq: 2, name: "plain work", state: "Ready", module: "other", ready: "2026-11-16T11:00:00Z"},
+			{seq: 3, name: "design work", state: "Ready", module: "design", ready: "2026-11-01T11:00:00Z"},
+		]}, "engineer", 1]}, {pick: ["started", "activity"], expect: [["ACME-2"], 2], why: "the engineer pull dates the engineer and factory lanes' Ready issues alone: the other lane's issue is never read"},
+		{call: "queue.statusRuns", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 2, name: "Remove flag x", state: "Review", module: "aprende", updated: "2026-11-17T10:00:00Z", moves: [{state: "Review", at: "2026-11-17T10:00:00Z"}], comments: [{html: "<p>Ready → Implementing (claim aaaaaaaa-0002 by local_y)</p>", at: "2026-11-17T10:00:00Z"}]},
+			{seq: 3, name: "Retire flag y", state: "Ready", module: "aprende", ready: "2026-11-16T10:00:00Z"},
+		]}, 1]}, {pick: ["0.json.idle.0.lane", "0.json.idle.0.next"], expect: ["engineer", null], why: "an engineer session that held a routed issue is an engineer's: a Ready routed issue that does not starve is not offered to it"},
+		{call: "queue.statusRuns", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 2, name: "Remove flag x", state: "Review", module: "aprende", updated: "2026-11-17T10:00:00Z", moves: [{state: "Review", at: "2026-11-17T10:00:00Z"}], comments: [{html: "<p>Ready → Implementing (claim aaaaaaaa-0002 by local_y)</p>", at: "2026-11-17T10:00:00Z"}]},
+			{seq: 3, name: "Retire flag y", state: "Ready", module: "aprende", ready: "2026-11-16T10:00:00Z"},
+			{seq: 4, name: "plain work", state: "Ready", module: "other", ready: "2026-11-16T11:00:00Z"},
+		]}, 1]}, {pick: ["0.json.idle.0.next"], expect: ["ACME-4"], why: "its own lane's head"},
+		{call: "queue.statusRuns", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 2, name: "Remove flag x", state: "Review", module: "aprende", updated: "2026-11-17T10:00:00Z", moves: [{state: "Review", at: "2026-11-17T10:00:00Z"}], comments: [{html: "<p>Ready → Implementing (claim aaaaaaaa-0002 by local_y)</p>", at: "2026-11-17T10:00:00Z"}]},
+			{seq: 3, name: "Retire flag y", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"},
+			{seq: 4, name: "plain work", state: "Ready", module: "other", ready: "2026-11-16T11:00:00Z"},
+		]}, 1]}, {pick: ["0.json.idle.0.next"], expect: ["ACME-3"], why: "a routed issue that starves is what the engineer pull would take first here, so it is what the idle line offers"},
+		{call: "queue.statusRuns", args: [{factory: {lanes: 1, modules: ["aprende"]}, issues: [
+			{seq: 2, name: "Remove flag x", state: "Review", module: "aprende", updated: "2026-11-17T10:00:00Z", moves: [{state: "Review", at: "2026-11-17T10:00:00Z"}], comments: [{html: "<p>Ready → Implementing (claim aaaaaaaa-0002 by factory-run1)</p>", at: "2026-11-17T10:00:00Z"}]},
+			{seq: 3, name: "Retire flag y", state: "Ready", module: "aprende", ready: "2026-11-16T10:00:00Z"},
+			{seq: 4, name: "plain work", state: "Ready", module: "other", ready: "2026-11-16T11:00:00Z"},
+		]}, 1]}, {pick: ["0.json.idle.0.lane", "0.json.idle.0.next"], expect: ["factory", "ACME-3"], why: "a factory-* session stays in the factory lane and is offered the factory queue's head"},
+		{call: "queue.pulls", args: [{factory: {lanes: 1, modules: ["aprende"], titles: ["^Flip ", "^Retire flag "]}, issues: [
+			{seq: 1, name: "Flip daily_notify on in brawl-chess", state: "Implementing", module: "aprende", wait: true},
+			{seq: 2, name: "Retire flag y", state: "Ready", module: "aprende", ready: "2026-11-16T10:00:00Z"},
+		]}, "factory", 1]}, {pick: ["lines.0.0"], expect: ["factory: ACME-2 Retire flag y (Ready 1d): run bin/pronto-factory substrate submit ACME-2 from pronto-plugins"], why: "a flip waiting for its release holds no slot (as start counts it): the factory lane is not busy"},
+	]}
 }
