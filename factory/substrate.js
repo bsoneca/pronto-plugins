@@ -1308,6 +1308,17 @@ export function meterImagePending(rules = meterRules) {
   return /@sha256:0{64}$/.test(rules.deploy.image);
 }
 
+/** What `substrate up` does about a running VM (PRONTO-3676). The foreign-VM check guards the start of our own VM (its memory), not the run: when the VM is already
+ * up, `up` only applies manifests, so a foreign VM must not block it. A foreign VM is refused only when `up` must start its own (`start`, with the one line `cmdUp` prints and exits 3 on).
+ * @param {{ ownRunning?: string[], foreignRunning?: string[] }} vms what `listColimaVms` read
+ * @param {string} profile our VM's profile (`substrateCfg.vm.profile`)
+ * @returns {{ start: boolean, refuse?: string }} */
+export function upVmVerdict({ ownRunning = [], foreignRunning = [] } = {}, profile) {
+  if (ownRunning.includes(profile)) return { start: false };
+  if (foreignRunning.length > 0) return { start: false, refuse: `foreign Colima VM running (${foreignRunning.join(", ")})` };
+  return { start: true };
+}
+
 /**
  * The meter service's manifests (PRONTO-3361), applied by `substrate up`: a ServiceAccount (with TokenReview rights, for the state API), the
  * PVC holding the ledger, the Deployment (one replica, Recreate: two never hold the database; non-root, read-only root, no hostPath; the Claude Secret
