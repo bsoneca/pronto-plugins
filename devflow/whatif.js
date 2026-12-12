@@ -22,7 +22,7 @@ const iso = (ms) => new Date(ms).toISOString();
 export function whatIfParams() {
   return {
     params: ["fixFirst", "gap", "slots", "rounds"],
-    lanes: ["engineer", "SRE", "architect"],
+    lanes: ["engineer", "SRE", "architect", "factory"],
     ranges: { gap: { min: 10, max: 1440 }, slots: { min: 0, max: 50 }, rounds: { min: 0, max: 20 } },
   };
 }

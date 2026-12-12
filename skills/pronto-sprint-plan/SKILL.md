@@ -116,6 +116,12 @@ only when the owner asks; a change there is a pull request.
   account, a decision) goes back to the Backlog with the question
   (`pronto-devflow move . PRONTO-<n> Backlog --why "<the question>"`), which takes it out of the
   queue; refine it again after his answer.
+- **The factory lane.** When the flow's `factory.lanes` is above 0, each pass run
+  `pronto-devflow pull . --lane factory`: it names the head of the factory's Ready queue and the
+  command to run it (`bin/pronto-factory substrate submit PRONTO-<n>` from pronto-plugins), and moves
+  nothing. Run one submit at a time; when the factory's draft PR opens, start one pronto-issue
+  session on the key to review, gate and ready it. A routed issue is small only if it is: one that
+  is not gets the `no-factory` label, and the engineer lane takes it.
 - Stop and ask the owner only before what cannot be undone: production data, deleting what is
   his, spending money, anything sent outside. Everything else goes on.
 - Without a board token, `pronto-devflow` says so: point the user at `pronto connect plane .`.
