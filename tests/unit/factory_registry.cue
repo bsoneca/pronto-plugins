@@ -98,13 +98,69 @@ cases: {
 		{call: "factoryreg.keepVerdict", args: [[], [{ref: "a", source: "main"}, {ref: "b", source: "pr"}, {ref: "c", source: "live"}, {ref: "d", source: "local"}], ["a", "b", "c", "d"]], expect: {refuse: ["a", "d"], warn: ["b", "c"]}},
 		{call: "factoryreg.keepVerdict", args: [["m"], [{ref: "m", source: "pr"}, {ref: "a", source: "main"}], ["a"]], expect: {refuse: ["a"], warn: ["m"]}},
 	]}
-	"factory registry: the read-back names each broken revision once, by its first bad item": {suite: "factory", steps: [
+	"factory registry: the read-back names every revision that lists a broken item, by its first bad item, and not an unreadable one": {suite: "factory", steps: [
 		{call: "factoryreg.brokenOf", args: [[
-			_rgItem1 & {got: _rgItem1.digest},
-			{repo: _rgRepo, kind: "blob", digest: _rgD.cf, owner: _rgD.c2, got: null},
-			{repo: _rgRepo, kind: "manifest", digest: _rgD.c2, owner: _rgD.c2, got: _rgD.b1},
-			{repo: _rgRepo, kind: "blob", digest: _rgD.b1, owner: _rgD.c3, got: _rgD.b1},
-		]], expect: {"\(_rgRepo)@\(_rgD.c2)": "blob 777777777777 missing"}},
+			{repo: _rgRepo, kind: "blob", digest: _rgD.b1, state: "ok", reason: ""},
+			{repo: _rgRepo, kind: "blob", digest: _rgD.cf, state: "broken", reason: "missing"},
+			{repo: _rgRepo, kind: "blob", digest: _rgD.b2, state: "unreadable", reason: "http 500"},
+		], [
+			_rgIdx & {digest: _rgD.i1, children: [_rgD.c1, _rgD.c2]},
+			_rgMan & {digest: _rgD.c1, blobs: [_rgD.cf, _rgD.b1]},
+			_rgMan & {digest: _rgD.c2, blobs: [_rgD.cf, _rgD.b2]},
+			_rgMan & {digest: _rgD.c3, blobs: [_rgD.b1]},
+		]], expect: {
+			"\(_rgRepo)@\(_rgD.c1)": "blob 777777777777 missing"
+			"\(_rgRepo)@\(_rgD.c2)": "blob 777777777777 missing"
+		}},
+	]}
+	"factory registry: only a 404 or a whole body with another hash is broken; a 5xx, a throw, a short body or no body hash is unreadable": {suite: "factory", steps: [
+		{call: "factoryreg.readOutcome", args: [{status: 404, digest: _rgD.b1}], expect: {state: "broken", reason: "missing"}},
+		{call: "factoryreg.readOutcome", args: [{status: 200, bodyHash: _rgD.b2, digest: _rgD.b1}], expect: {state: "broken", reason: "sha256 666666666666"}},
+		{call: "factoryreg.readOutcome", args: [{status: 200, bodyHash: _rgD.b1, digest: _rgD.b1, bytes: 10, length: 10}], expect: {state: "ok", reason: ""}},
+		{call: "factoryreg.readOutcome", args: [{status: 200, bodyHash: _rgD.b1, digest: _rgD.b1}], expect: {state: "ok", reason: ""}},
+		{call: "factoryreg.readOutcome", args: [{status: 500, digest: _rgD.b1}], expect: {state: "unreadable", reason: "http 500"}},
+		{call: "factoryreg.readOutcome", args: [{status: 503, digest: _rgD.b1}], expect: {state: "unreadable", reason: "http 503"}},
+		{call: "factoryreg.readOutcome", args: [{digest: _rgD.b1, error: "port-forward dropped"}], expect: {state: "unreadable", reason: "read failed (port-forward dropped)"}},
+		{call: "factoryreg.readOutcome", args: [{status: 200, bodyHash: _rgD.b2, digest: _rgD.b1, bytes: 10, length: 100}], expect: {state: "unreadable", reason: "short body (10 of 100 bytes)"}},
+		{call: "factoryreg.readOutcome", args: [{status: 200, digest: _rgD.b1}], expect: {state: "unreadable", reason: "no body hash"}},
+	]}
+	"factory registry: an unreadable item makes the run refuse, and names it; nothing unreadable gives null": {suite: "factory", steps: [
+		{call: "factoryreg.unreadableOf", args: [[_rgItem1 & {state: "ok", reason: ""}, _rgItem1 & {state: "broken", reason: "missing"}]], expect: null},
+		{call: "factoryreg.unreadableOf", args: [[_rgItem1 & {state: "ok", reason: ""}, _rgItem1 & {state: "unreadable", reason: "http 500"}]], expect: "r@bbbbbbbbbbbb: blob aaaaaaaaaaaa unreadable: http 500"},
+	]}
+	"factory registry: a missing blob shared by a pin of main and an unpinned young revision breaks both: the pin refuses and the young one is deleted": {suite: "factory", steps: [
+		{call: "factoryreg.brokenOf", args: [[
+			{repo: _rgRepo, kind: "blob", digest: _rgD.cf, state: "broken", reason: "missing"},
+			{repo: _rgRepo, kind: "manifest", digest: _rgD.c1, state: "ok", reason: ""},
+			{repo: _rgRepo, kind: "manifest", digest: _rgD.c2, state: "ok", reason: ""},
+		], [
+			_rgMan & {digest: _rgD.c1, blobs: [_rgD.cf]},
+			_rgMan & {digest: _rgD.c2, pushedAt: _rgNow - 2*_rgH, blobs: [_rgD.cf]},
+		]], expect: {
+			"\(_rgRepo)@\(_rgD.c1)": "blob 777777777777 missing"
+			"\(_rgRepo)@\(_rgD.c2)": "blob 777777777777 missing"
+		}},
+		{call: "factoryreg.registryPlan", args: [{
+			revisions: [
+				_rgMan & {digest: _rgD.c1, blobs: [_rgD.cf]},
+				_rgMan & {digest: _rgD.c2, pushedAt: _rgNow - 2*_rgH, blobs: [_rgD.cf]},
+			]
+			keep: ["localhost:30500/\(_rgRepo)@\(_rgD.c1)"], keepRecentH: 24, now: _rgNow
+			broken: {"\(_rgRepo)@\(_rgD.c1)": "blob 777777777777 missing", "\(_rgRepo)@\(_rgD.c2)": "blob 777777777777 missing"}
+		}], expect: {
+			keep: [{repo: _rgRepo, digest: _rgD.c1}]
+			delete: [{repo: _rgRepo, digest: _rgD.c2}]
+			missingPins: [], brokenPins: ["localhost:30500/\(_rgRepo)@\(_rgD.c1)"]
+			brokenDropped: [{repo: _rgRepo, digest: _rgD.c2, reason: "blob 777777777777 missing"}]
+		}},
+		{call: "factoryreg.keepVerdict", args: [[], [{ref: "localhost:30500/\(_rgRepo)@\(_rgD.c1)", source: "main"}], ["localhost:30500/\(_rgRepo)@\(_rgD.c1)"]], expect: {refuse: ["localhost:30500/\(_rgRepo)@\(_rgD.c1)"], warn: []}},
+	]}
+	"factory registry: the verify after skips only the exact items that read broken before, and fails on any other bad or unreadable one": {suite: "factory", steps: [
+		{call: "factoryreg.brokenItemsOf", args: [[_rgItem1 & {state: "ok", reason: ""}, {repo: "r", kind: "blob", digest: _rgD.cf, state: "broken", reason: "missing"}, {repo: "r", kind: "blob", digest: _rgD.b1, state: "unreadable", reason: "http 500"}]], expect: ["r\u0000blob\u0000\(_rgD.cf)"]},
+		{call: "factoryreg.verifyVerdict", args: [[{repo: "r", kind: "blob", digest: _rgD.cf, owner: _rgD.c1, state: "broken", reason: "missing"}], ["r\u0000blob\u0000\(_rgD.cf)"]], expect: null},
+		{call: "factoryreg.verifyVerdict", args: [[{repo: "r", kind: "blob", digest: _rgD.cf, owner: _rgD.c1, state: "broken", reason: "missing"}, {repo: "r", kind: "blob", digest: _rgD.b1, owner: _rgD.c1, state: "broken", reason: "missing"}], ["r\u0000blob\u0000\(_rgD.cf)"]], expect: "r@222222222222: blob 555555555555 missing", why: "a sibling item of the same revision that read fine before"},
+		{call: "factoryreg.verifyVerdict", args: [[{repo: "r", kind: "blob", digest: _rgD.b1, owner: _rgD.c1, state: "unreadable", reason: "http 500"}], []], expect: "r@222222222222: blob 555555555555 unreadable: http 500"},
+		{call: "factoryreg.verifyVerdict", args: [[{repo: "r", kind: "blob", digest: _rgD.b1, owner: _rgD.c1, state: "unreadable", reason: "http 500"}], ["r\u0000blob\u0000\(_rgD.b1)"]], expect: "r@222222222222: blob 555555555555 unreadable: http 500", why: "unreadable before was a refusal, never skipped"},
 	]}
 	"factory registry: a pin with no revision is a missing pin": {suite: "factory", steps: [
 		{call: "factoryreg.registryPlan", args: [{
@@ -124,11 +180,11 @@ cases: {
 		{use: "p"},
 		{pick: ["0.kind", "0.digest"], expect: ["blob", _rgD.b1], why: "sorted by repo, kind, digest: blobs before manifests"},
 	]}
-	"factory registry: the verdict names the first manifest or blob that is short, wrong or missing, and is null when all hash to their digest": {suite: "factory", steps: [
-		{call: "factoryreg.verifyVerdict", args: [[_rgItem1 & {got: _rgItem1.digest}]], expect: null},
+	"factory registry: the verdict names the first manifest or blob that is short, wrong or missing, and is null when all read ok": {suite: "factory", steps: [
+		{call: "factoryreg.verifyVerdict", args: [[_rgItem1 & {state: "ok", reason: ""}]], expect: null},
 		{call: "factoryreg.verifyVerdict", args: [[]], expect: null},
-		{call: "factoryreg.verifyVerdict", args: [[_rgItem1 & {got: _rgItem1.digest}, _rgItem1 & {got: "sha256:" + strings.Repeat("c", 64)}]], expect: "r@bbbbbbbbbbbb: blob aaaaaaaaaaaa sha256 cccccccccccc", why: "a short body hashes to another digest"},
-		{call: "factoryreg.verifyVerdict", args: [[_rgItem1 & {got: null}]], expect: "r@bbbbbbbbbbbb: blob aaaaaaaaaaaa missing"},
+		{call: "factoryreg.verifyVerdict", args: [[_rgItem1 & {state: "ok", reason: ""}, _rgItem1 & {state: "broken", reason: "sha256 cccccccccccc"}]], expect: "r@bbbbbbbbbbbb: blob aaaaaaaaaaaa sha256 cccccccccccc"},
+		{call: "factoryreg.verifyVerdict", args: [[_rgItem1 & {state: "broken", reason: "missing"}]], expect: "r@bbbbbbbbbbbb: blob aaaaaaaaaaaa missing"},
 	]}
 	"factory registry: every committed localhost:30500 ref in substrate.json and meter.json is kept, and the CUE's registryPins are the pins read from the fields": {suite: "factory", steps: [
 		{call: "factoryrun.committedPinCoverage", args: [fy.substrate.registryPins], holds: {unkept: [], cuePinsMatch: true}},
