@@ -81,11 +81,12 @@ import {
   substrate as substrateConfig,
   tokenMarginMs,
   upOrder,
+  upVmVerdict,
   boardMoveVerdict,
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
-export { saytVersionRefusal, initRefusal };
+export { saytVersionRefusal, initRefusal, upVmVerdict };
 export { bundleShape, connectAnswer, dockerfileView, graceView, issueView, jobWithIssue, sourceHashMoves, sourceHashPinned, inClusterObject, controllerJobError, controllerJobView, rbacView, submitFlagsView } from './factory_controller.js';
 export {
   accessPolicyPlan, capsConfigMap, runBudgetProblem, controllerImagePending, controllerJobName, controllerRbacManifests, inclusterArgs, inclusterMeterUrl, jobOutcome, parseCapsConfig, routerAllowPatch, selectTransport, splitCredentialBundle, submitStep, connectRequest,

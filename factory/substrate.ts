@@ -108,6 +108,7 @@ import {
   runKeySecretGetArgs,
   ateletRegistryPatch,
   upOrder,
+  upVmVerdict,
   SETUP_BUDGET_MIN,
   substrate as substrateCfg,
   tokenMarginMs,
@@ -1536,11 +1537,14 @@ async function applyController(transport: Transport, profile: string) {
 async function cmdUp(): Promise<number> {
   const profile = substrateCfg.vm.profile;
   const vms = await listColimaVms(["factory", profile]);
-  if (vms.foreignRunning.length > 0) {
-    console.error(`foreign Colima VM running (${vms.foreignRunning.join(", ")})`);
+  // The foreign-VM check guards the VM's memory, so it only refuses when `up` must start its own VM (PRONTO-3676):
+  // when ours is already running, up only applies manifests, and a foreign VM must not block that.
+  const vm = upVmVerdict(vms, profile);
+  if (vm.refuse) {
+    console.error(vm.refuse);
     return 3;
   }
-  if (!vms.ownRunning.includes(profile)) {
+  if (vm.start) {
     await vmUp({
       profile,
       vmType: substrateCfg.vm.vmType,
