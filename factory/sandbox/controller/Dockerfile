@@ -39,7 +39,7 @@ RUN apk add --no-cache git=2.49.1-r0 ca-certificates=20261020-r0
 COPY --from=fetch /dl/kubectl /dl/kubectl-ate /dl/gh /dl/gitleaks /usr/local/bin/
 
 WORKDIR /app
-COPY factory/substrate.ts factory/substrate.js factory/substrate.json factory/config.json factory/meter.js factory/meter.json factory/prices.json /app/factory/
+COPY factory/substrate.ts factory/substrate.js factory/registry.js factory/substrate.json factory/config.json factory/meter.js factory/meter.json factory/prices.json /app/factory/
 COPY factory/controller.js factory/actorproxy.ts factory/imagehash.ts factory/run.js factory/publish.ts factory/publish.js factory/ghtoken.ts factory/state.ts factory/ledger.ts factory/ledger.js factory/vm.ts factory/vm.js /app/factory/
 COPY devflow/spec.ts devflow/flow.js devflow/notify.js devflow/plane.ts devflow/github-projects.ts devflow/workflow.json devflow/workflow_pr.json /app/devflow/
 COPY devflow/board/board.ts devflow/board/github.js /app/devflow/board/
