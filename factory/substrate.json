@@ -106,6 +106,14 @@
                 "cpu": "500m",
                 "memory": "512Mi"
             }
+        },
+        "gc": {
+            "keepRecentH": 24,
+            "minFreeGiB": 15,
+            "args": [
+                "garbage-collect",
+                "/etc/docker/registry/config.yml"
+            ]
         }
     },
     "controllerJob": {
@@ -273,6 +281,12 @@
     },
     "workerImage": "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
     "actorImage": "localhost:30500/pronto-factory-actor@sha256:d7fba0e2b5ba323487ba79bf6b14ddac830d7fda19245fcf74794145ad3c3c89",
+    "registryPins": [
+        "localhost:30500/pronto-factory-actor@sha256:d7fba0e2b5ba323487ba79bf6b14ddac830d7fda19245fcf74794145ad3c3c89",
+        "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
+        "localhost:30500/pronto-factory-controller@sha256:95e2736c1a6f7afddc15eb0c57ca1ca0a44058817dbb01eacb657987a0b0d570",
+        "localhost:30500/pronto-factory-meter@sha256:08fd55c1a7b8cf4a27ac98a01023b48ff9c3028672bf75fa931917b97d272b0f"
+    ],
     "actorSayt": "v0.51.1",
     "workerPools": {
         "implement": {
