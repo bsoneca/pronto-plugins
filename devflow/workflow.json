@@ -378,13 +378,13 @@
                 }
             },
             "released": {
+                "live": {
+                    "release": "done"
+                },
                 "merged": {
                     "release": "done",
                     "flip": "live",
                     "merge": "live"
-                },
-                "live": {
-                    "release": "done"
                 }
             },
             "flipped": {
@@ -2575,16 +2575,16 @@
                         }
                     },
                     "build": {
-                        "says": "Sonnet writes the change, after reading the app's AGENTS.md and the docs its 'Read before' table names for this change: app facts in CUE emitted by `generate`, tests as cases or scenarios, behaviour behind a flag with its cases",
+                        "says": "local-executor or Sonnet, as code-route picks, writes the change, after reading the app's AGENTS.md and the docs its 'Read before' table names for this change: app facts in CUE emitted by `generate`, tests as cases or scenarios, behaviour behind a flag with its cases",
                         "next": [
                             "local-gate"
                         ],
                         "actor": "engineer",
-                        "model": "sonnet",
+                        "model": "code-route",
                         "when": "after the design, and again whenever a gate or a reviewer confirms a problem",
                         "src": {
                             "file": "pronto:AGENTS.md",
-                            "quote": "Sonnet writes every code change, a release's bug included; never a local model, never DeepSeek."
+                            "quote": "`local-executor` writes every code change, a release's bug included"
                         },
                         "rules": [
                             {

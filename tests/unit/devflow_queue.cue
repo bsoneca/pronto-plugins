@@ -310,6 +310,9 @@ cases: {
 			{seq: 1, state: "Implementing", module: "aprende"}, {seq: 2, state: "Implementing", module: "aprende"}, {seq: 3, state: "Review", module: "aprende"},
 		]}, 1]}, {pick: ["0.links", "0.requests"], expect: [3, 12], why: "the issue list, states, modules, labels, the inbox's states and issues, 3 links reads and 3 claim reads (the two Implementing issues and the Review one)"},
 	]}
+	"a direct start of an issue already Implementing answers started and writes nothing, however full its lane (a retried start after a partial move, PRONTO-3639)": {suite: "devflow", steps: [
+		{call: "queue.starts", args: [{issues: [for n in [2, 3, 4, 5, 6, 7] {seq: n, name: "work \(n)", state: "Implementing", module: "aprende"}]}, "ACME-2"]}, {pick: ["outcome", "message", "writes"], expect: ["started", "ACME-2 is already Implementing", []]},
+	]}
 	"a claim names the session, status shows who holds each key, and a start by hand names it too (PRONTO-2778)": {suite: "devflow", steps: [
 		{call: "queue.starts", args: [{issues: [{seq: 2, name: "head", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}]}, "ACME-2", true, "local_x"]}, {pick: ["outcome", "said"], expect: ["started", ["<p>Ready → Implementing: engineer slot 1 of 6 (claim nonce-aaaa by local_x)</p>"]]},
 		{call: "queue.starts", args: [{issues: [{seq: 2, name: "head", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}]}, "ACME-2", false, "local_x"]}, {pick: ["outcome", "said"], expect: ["started", ["<p>Ready → Implementing: engineer slot 1 of 6 (claim nonce-aaaa by local_x)</p>"]], why: "a start by hand names its session too, without racing"},

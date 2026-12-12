@@ -11,6 +11,8 @@ import (
 
 #Host: {
 	dockerGC: #DockerGC
+	// Files the node's image put in /etc/cron.{hourly,daily,weekly} that this node retires (host.nu moves them aside, never deletes). None by default.
+	imageCron: #ImageCron
 	// Opt-in: a host that is not a k3s node (no kubectl, no Dapr) holds no repair timer.
 	daprHeal?: #DaprHeal
 	kubelet?: #Kubelet
@@ -27,6 +29,15 @@ import (
 		diskWatch?: thresholdPercent: <(100 - kubelet.evictionHard.nodefs) & <(100 - kubelet.evictionHard.imagefs)
 	}
 }
+
+// Cron jobs a node's image ships that a node does not want: a job in /etc/cron.hourly (a drop_caches, an fstrim) runs on every node of that image at the
+// same minute, whatever the node is doing. `remove` lists the files; host.nu apply moves each to /var/lib/pronto/retired/<same path> (mode kept), so a
+// rollback (the path no longer listed) moves it back. A file directly under one of the three folders, named plainly: no `..`, no subfolder.
+#ImageCron: {
+	remove: *[] | [...#ImageCronFile]
+}
+
+#ImageCronFile: string & =~"^/etc/cron\\.(hourly|daily|weekly)/[A-Za-z0-9._-]+$" & !~"/\\.{1,2}$"
 
 // The node's kubelet, set by kubelet.nu (README.md, "The node host"): how full the disk may get before pods
 // are evicted, and how much a log may grow. k3s's defaults evict at 5% free (nodefs and imagefs only) and then reclaim 10% more, about 39G

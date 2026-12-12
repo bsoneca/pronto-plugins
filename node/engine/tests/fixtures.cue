@@ -45,7 +45,7 @@ _fixture: {
 				template: metadata: annotations: "dapr.io/enabled": "true"
 				template: spec: {
 					initContainers: [{name: "wait", image: "\(reg)/\(app)-crud:latest@sha256:\(_d)"}]
-					containers:     [{name: "crud", image: "\(reg)/\(app)-crud:latest@sha256:\(_d)", env: [{name: "CRUD_SECRET", valueFrom: configMapKeyRef: {name: "crud-config", key: "secret"}}], resources: {requests: {cpu: "50m", memory: "64Mi"}, limits: {cpu: "500m", memory: "256Mi"}}}]
+					containers:     [{name: "crud", image: "\(reg)/\(app)-crud:latest@sha256:\(_d)", readinessProbe: {httpGet: {path: "/health", port: 3000}, periodSeconds: 30, timeoutSeconds: 30}, env: [{name: "CRUD_SECRET", valueFrom: configMapKeyRef: {name: "crud-config", key: "secret"}}], resources: {requests: {cpu: "50m", memory: "64Mi"}, limits: {cpu: "500m", memory: "256Mi"}}}]
 				}
 			}
 		},
@@ -55,7 +55,7 @@ _fixture: {
 			metadata:   {name: "\(app)-caddy", namespace: ns}
 			spec: {
 				replicas: 1
-				template: spec: containers: [{name: "caddy", image: "\(reg)/\(app)-caddy:latest@sha256:\(_d)", resources: {requests: {cpu: "50m", memory: "64Mi"}, limits: {cpu: "500m", memory: "256Mi"}}}]
+				template: spec: containers: [{name: "caddy", image: "\(reg)/\(app)-caddy:latest@sha256:\(_d)", livenessProbe: {httpGet: {path: "/health", port: 8080}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 1, failureThreshold: 3}, resources: {requests: {cpu: "50m", memory: "64Mi"}, limits: {cpu: "500m", memory: "256Mi"}}}]
 			}
 		},
 		{
@@ -65,7 +65,7 @@ _fixture: {
 			metadata:   {name: "\(app)-electric", namespace: ns}
 			spec: {
 				replicas: 1
-				template: spec: containers: [{name: "electric", image: "\(reg)/\(app)-electric:latest@sha256:\(_d)", env: [{name: "ELECTRIC_PORT", value: "3000"}]}]
+				template: spec: containers: [{name: "electric", image: "\(reg)/\(app)-electric:latest@sha256:\(_d)", livenessProbe: {httpGet: {path: "/v1/health", port: 3000}}, startupProbe: {tcpSocket: {port: 3000}, failureThreshold: 7}, env: [{name: "ELECTRIC_PORT", value: "3000"}]}]
 			}
 		},
 		{
