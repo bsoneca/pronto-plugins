@@ -22,6 +22,24 @@ _tuned: {
 	cluster:    [for o in _m.objects if o.kind == "Cluster" {o}][0]
 	crud:       [for o in _m.objects if o.kind == "Deployment" && o.metadata.name == "app-crud" {o}][0]
 }
+// A Dapr Resiliency as upstream renders it, with the timeout policy and app targets PRONTO-3695 strips.
+_resiliency: {
+	apiVersion: "dapr.io/v1alpha1"
+	kind:       "Resiliency"
+	metadata:   {name: "app-resiliency", namespace: "app"}
+	spec: {
+		policies: timeouts: incoming: "60s", outgoing: "30s"
+		targets:  apps: [{name: "app-crud"}]
+	}
+}
+// A ConfigMap, which #Tune must leave alone.
+_configmap: {
+	apiVersion: "v1"
+	kind:       "ConfigMap"
+	metadata:   {name: "crud-config", namespace: "app"}
+	data:       {"secret": "s"}
+}
+
 // _tuned with a ticker whose environment is envFrom alone (a ConfigMap's keys, unknown at render time).
 _tunedEnvFrom: {
 	release: {...}
@@ -420,5 +438,31 @@ cases: {
 			airlock: [for c in _air.spec.template.spec.initContainers {c.name}]
 		}
 		_want: {names: ["wait-database"], waits: true, initdb: false, ordered: ["wait-database", "prior"], airlock: ["wait-database"]}
+	}
+	"PRONTO-3695: a Dapr Resiliency leaves Dapr empty (spec {policies: {}, targets: {}}) with its apiVersion, kind and metadata, and a ConfigMap passes through unchanged": {
+		_res:  (schema.#Tune & {release: schema.#Release & _base, in: _resiliency}).out
+		_want: {
+			apiVersion: "dapr.io/v1alpha1"
+			kind:       "Resiliency"
+			metadata: {name: "app-resiliency", namespace: "app"}
+			specKeys: ["policies", "targets"]
+			policies: []
+			targets: []
+			cmKind: "ConfigMap"
+			cmMeta: {name: "crud-config", namespace: "app"}
+			cmData: ["secret=s"]
+		}
+		_cm:     (schema.#Tune & {release: schema.#Release & _base, in: _configmap}).out
+		_got: {
+			apiVersion: _res.apiVersion
+			kind:       _res.kind
+			metadata:   _res.metadata
+			specKeys: [for k, _ in _res.spec {k}]
+			policies: [for k, _ in _res.spec.policies {k}]
+			targets: [for k, _ in _res.spec.targets {k}]
+			cmKind: _cm.kind
+			cmMeta: _cm.metadata
+			cmData: [for k, v in _cm.data {"\(k)=\(v)"}]
+		}
 	}
 }
