@@ -455,9 +455,13 @@ provider's way in (the `feat/auth-oidc` forks).
 | Path in the app | |
 | --- | --- |
 | `identity_signin.cue` | the providers, and the broker as each one's issuer: the auth service's defaults, which a deployment's `OIDC_<NAME>_*` overrides; no secret |
+| `pronto/identity.cue` | the crane tool the local targets run, declared so mise's locked mode resolves it |
 
 It also removes what earlier versions wrote (the wrapper, its image and hatch,
 `identity/broker.env`) while each still carries its generated header.
+
+After a refresh, run `mise lock github:google/go-containerregistry` in the app
+(needs network and a GitHub token), then `./saytw setup`.
 
 The operator runs the broker once:
 
