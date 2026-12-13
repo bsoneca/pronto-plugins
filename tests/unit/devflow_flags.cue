@@ -33,3 +33,10 @@ cases: "a failing modules build names nu's boxed message, not the box": {
 		{get: "error", matches: "^modules build in .*: module economy: boom$", why: "nu's error make ends its stderr with the box's border; the message is the line it marks with x"},
 	]
 }
+
+cases: "the app's modules build runs on the app's own sayt, not devflow's": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.appEnvUnder", args: [{sayt: "v0.44.1"}], expect: {saytVersion: null, home: true}, why: "devflow runs under pronto-plugins' saytw, which exports SAYT_VERSION=v0.44.1; the app's saytw would take it over its own pin and refuse it for want of its digest"},
+	]
+}
