@@ -49,12 +49,16 @@ const sys_unit = "system.slice"
 const retired_slice = "/etc/systemd/system/k3sguard.slice"
 const retired_dropin = "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"
 
-# Whether the weight systemd reports for system.slice is the one the host asks for: "" when it is, else what is said of it
-# (the value systemd gave, or that it gave none). Pure: the node's answer is read by apply.
-export def system-slice-weight-drift [got: string, want: int]: nothing -> string {
+# Whether the weight read for system.slice is the one the host asks for: "" when it is, else what is said of it (the value
+# that was read, that it was not set, or that nothing could be read of it). $source names what was read — systemd's CPUWeight
+# or the kernel's cpu.weight — so the drift says which of the two is out. Pure: the node's answer is read by apply.
+export def system-slice-weight-drift [got: string, want: int, --source: string = "CPUWeight"]: nothing -> string {
 	let g = ($got | str trim)
-	if $g == ($want | into string) { return "" }
-	if $g == "" { "system.slice's CPUWeight could not be read (systemctl showed none): the drop-in has not been read, needs a daemon-reload" } else { $"system.slice's CPUWeight is ($g), not ($want): the drop-in did not take, needs a daemon-reload" }
+	let w = ($want | into string)
+	if $g == $w { return "" }
+	if $g == "" { return $"system.slice's ($source) could not be read: nothing was answered, the drop-in has not been read, needs a daemon-reload" }
+	if $g == "[not set]" { return $"system.slice's ($source) is not set \(no weight of its own, not ($w)\): the drop-in did not take, needs a daemon-reload" }
+	$"system.slice's ($source) is ($g), not ($w): the drop-in did not take, needs a daemon-reload"
 }
 
 # The command each supported launcher runs as: fixed, absolute, root's (a value of the host JSON is never a path).
@@ -221,6 +225,19 @@ export def must [r: record, what: string]: nothing -> string {
 	$r.stdout
 }
 
+# The weight the node runs system.slice at, said from both places it can be read: what systemd reports for the slice, and the
+# kernel's own cgroup file (what systemd wrote at its last reload). One string per place that is not the weight the host asks
+# for, "" per place that is. A failed read is an error; a file that is not there reads as empty, which the drift says as such.
+def slice-weight-drift [node: string, root: string, want: int]: nothing -> list<string> {
+	let kfile = ($root + "/sys/fs/cgroup/system.slice/cpu.weight")
+	let said = (must (sh $node $"systemctl show -p CPUWeight --value ($sys_unit)") $"reading the CPUWeight of ($sys_unit)")
+	let kernel = (must (sh $node $"if [ -e '($kfile)' ]; then cat '($kfile)'; fi") $"reading ($kfile)")
+	[
+		(system-slice-weight-drift $said $want)
+		(system-slice-weight-drift $kernel $want --source "cpu.weight of the kernel's cgroup")
+	] | where {|x| $x != "" }
+}
+
 # Sets what drifted, or with $check only says; returns the drift said.
 export def apply [host: record, --check, --node: string = "", --root: string = ""]: nothing -> list<string> {
 	mut drift = []
@@ -366,9 +383,11 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 	}
 	# systemd runs the units it last loaded: files that match on disk are not the units running. A run that stopped between
 	# writing a unit and reloading leaves every file matching, so a pending reload is asked of systemd itself, for the
-	# service and the timer, and is drift (--check) or is done (apply) whatever this run wrote.
+	# service and the timer, and for system.slice always (a run that wrote its drop-in and died before the reload, or one that
+	# dropped systemSlice and removed it, must get the reload it never got), and is drift (--check) or is done (apply)
+	# whatever this run wrote.
 	mut reload_pending = false
-	let reload_units = (timers $host) | each {|t| [($t | str replace ".timer" ".service") $t] } | flatten
+	let reload_units = ((timers $host) | each {|t| [($t | str replace ".timer" ".service") $t] } | flatten) ++ [$sys_unit]
 	for unit in $reload_units {
 		let q = (sh $node $"systemctl show -p NeedDaemonReload --value ($unit)")
 		if $q.exit_code != 0 { error make {msg: $"node-host: asking whether ($unit) needs a daemon-reload: ($q.stderr | str trim)"} }
@@ -381,12 +400,19 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 		}
 	}
 	if not $check and ($changed or $reload_pending) { must (sh $node "systemctl daemon-reload") "systemctl daemon-reload" | ignore; print "systemctl daemon-reload" }
-	# systemd reads a slice's CPUWeight from its drop-in at a daemon-reload, live: what it reports now is the weight the node runs
-	# at. A mismatch is drift (--check exits 1 on it too), and nothing here restarts anything to fix it.
+	# systemd reads a slice's CPUWeight from its drop-in at a daemon-reload, live: what systemd reports now and what the kernel's
+	# cgroup file holds now are the weight the node runs at, and the two can part (a reload that failed half way). Either one not
+	# being the weight the host asks for is drift (--check exits 1 on it too). Under apply the reload is run once more before the
+	# drift is said, since the first may not have taken; nothing here restarts anything to fix it. A host that says no systemSlice
+	# has no weight of its own to compare, and neither value is read.
 	if ($host.systemSlice? != null) {
-		let got = (must (sh $node $"systemctl show -p CPUWeight --value ($sys_unit)") $"reading the CPUWeight of ($sys_unit)")
-		let d = (system-slice-weight-drift $got $host.systemSlice.cpuWeight)
-		if $d != "" {
+		mut wrong = (slice-weight-drift $node $root $host.systemSlice.cpuWeight)
+		if (not $check) and ($wrong | is-not-empty) {
+			must (sh $node "systemctl daemon-reload") "systemctl daemon-reload" | ignore
+			print "systemctl daemon-reload"
+			$wrong = (slice-weight-drift $node $root $host.systemSlice.cpuWeight)
+		}
+		for d in $wrong {
 			$drift = ($drift | append $d)
 			print $"drift: ($d)"
 		}

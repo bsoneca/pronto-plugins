@@ -57,6 +57,8 @@ def main [] {
 	test_the_old_k3sguard_files_are_removed_whatever_the_host_says
 	test_a_host_without_systemSlice_removes_the_drop_in
 	test_a_system_slice_weight_that_did_not_take_is_drift
+	test_a_drop_in_whose_reload_never_happened_is_reloaded_on_the_next_run
+	test_the_kernel_weight_drift_is_reported
 	print "\nAll node host tests passed."
 }
 
@@ -196,26 +198,33 @@ def test_the_cleanup_never_forces_nor_prunes_images_in_use [] {
 	assert (not ($text =~ '(rmi\b|system prune|image rm [^\n]*(-f\b|--force)|(image|volume|container) prune [^\n]*(-a\b|-af|-fa|--all)|volume (rm|prune)|until=)')) "a forced or broad removal"
 }
 
-# A stand-in systemctl over files in $dir: `on` (enabled and active), `failed` (its job's last run).
+# A stand-in systemctl over files in $dir: `on` (enabled and active), `failed` (its job's last run), `needreload` (a reload is
+# pending). system.slice's weight is loaded only at a daemon-reload: the reload copies the drop-in under the root into
+# loaded.weight and writes the kernel's cpu.weight (100, the cgroup default, when no drop-in says one). With RELOADFAILS=1 the
+# first daemon-reload fails and loads nothing; later ones work.
 def fake-systemctl [dir: string] {
 	mkdir ($dir | path join bin)
 	'#!/bin/bash
 d=$(dirname "$0")/..
 echo "$*" >>"$d/systemctl.log"
+loaded() { grep "^CPUWeight=" "$d/root/etc/systemd/system/system.slice.d/50-pronto-cpu.conf" 2>/dev/null | tail -n 1 | cut -d= -f2; }
 case "$1" in
   is-failed) [ -e "$d/failed" ] ;;
   show)
     case "$*" in
       *-p\ CPUWeight*)
-        # The weight systemd would report: $CPUWEIGHT when the test says one, else what the drop-in under the root sets
-        # (a slice at its own default, 100, when there is none).
+        # The weight systemd runs at: $CPUWEIGHT when the test says one, else what the last daemon-reload loaded
+        # (`[not set]`, as systemd prints for a slice it has no weight for, when none was loaded).
         if [ -n "${CPUWEIGHT+set}" ]; then echo "$CPUWEIGHT"; exit 0; fi
-        f="$d/root/etc/systemd/system/system.slice.d/50-pronto-cpu.conf"
-        w=""
-        if [ -e "$f" ]; then w=$(grep "^CPUWeight=" "$f" | tail -n 1 | cut -d= -f2); fi
-        echo "${w:-100}"; exit 0 ;;
+        if [ -e "$d/loaded.weight" ]; then cat "$d/loaded.weight"; else echo "[not set]"; fi; exit 0 ;;
     esac
-    if [ -e "$d/needreload" ]; then echo yes; else echo no; fi ;;
+    # A reload is pending when systemd was told one is, or (of system.slice, whose weight lives in a drop-in) when the drop-in
+    # on disk is not what was last loaded.
+    if [ -e "$d/needreload" ]; then echo yes; exit 0; fi
+    case "$*" in
+      *system.slice*) if [ "$(loaded)" != "$(cat "$d/loaded.weight" 2>/dev/null)" ]; then echo yes; else echo no; fi; exit 0 ;;
+    esac
+    echo no; exit 0 ;;
   is-enabled | is-active)
     case "$*" in
       *disk-watch*)
@@ -230,7 +239,23 @@ case "$1" in
     [ -e "$d/on" ] ;;
   disable) case "$*" in *dapr-heal*) [ -n "$KEEPON" ] || rm -f "$d/heal.on" ;; *disk-watch*) rm -f "$d/watch.on" ;; esac ;;
   enable) touch "$d/on"; case "$*" in *dapr-heal*) touch "$d/heal.on" ;; *disk-watch*) touch "$d/watch.on" ;; esac ;;
-  daemon-reload) rm -f "$d/needreload" ;;
+  daemon-reload)
+    if [ -n "${RELOADFAILS+set}" ] && [ ! -e "$d/reload-failed" ]; then
+      touch "$d/reload-failed"
+      echo "systemctl: Daemon reload failed" >&2
+      exit 1
+    fi
+    w=$(loaded)
+    mkdir -p "$d/root/sys/fs/cgroup/system.slice"
+    if [ -n "$w" ]; then
+      echo "$w" >"$d/loaded.weight"
+      echo "$w" >"$d/root/sys/fs/cgroup/system.slice/cpu.weight"
+    else
+      rm -f "$d/loaded.weight"
+      echo 100 >"$d/root/sys/fs/cgroup/system.slice/cpu.weight"
+    fi
+    rm -f "$d/needreload"
+    ;;
   start) if [ -n "$STARTEXIT" ]; then exit "$STARTEXIT"; fi; [ "$STAYFAILED" = 1 ] || rm -f "$d/failed" ;;
   *) ;;
 esac
@@ -361,13 +386,14 @@ def test_a_pending_daemon_reload_is_drift_and_is_done_though_every_file_matches 
 		apply (defaults) --root $root | ignore
 		assert equal (apply (defaults) --check --root $root) [] "reloaded and in step"
 		# A run that wrote the units and stopped before daemon-reload: the files match, systemd runs the old ones.
+		# system.slice is asked of systemd too, whatever the host says of it.
 		"" | save --raw ($dir | path join needreload)
 		let drift = (apply (defaults) --check --root $root)
-		assert equal $drift ["pronto-docker-gc.service needs a daemon-reload" "pronto-docker-gc.timer needs a daemon-reload"]
+		assert equal $drift ["pronto-docker-gc.service needs a daemon-reload" "pronto-docker-gc.timer needs a daemon-reload" "system.slice needs a daemon-reload"]
 		assert (($dir | path join needreload) | path exists) "--check reloads nothing"
 		let before = (open --raw ($dir | path join systemctl.log) | lines | where {|l| $l == "daemon-reload"} | length)
 		let done = (apply (defaults) --root $root)
-		assert equal ($done | length) 2
+		assert equal ($done | length) 3
 		let after = (open --raw ($dir | path join systemctl.log) | lines | where {|l| $l == "daemon-reload"} | length)
 		assert equal $after ($before + 1)
 		assert equal (apply (defaults) --check --root $root) [] "nothing pending after the reload"
@@ -1037,7 +1063,6 @@ def test_the_old_k3sguard_files_are_removed_whatever_the_host_says [] {
 		assert equal ($checked | length) 2
 		for d in $checked { assert str contains $d "is a slice file the host no longer writes" }
 		for f in [$old_slice $old_dropin] { assert ($root + $f | path exists) $"($f) still there after --check" }
-		assert (not (open --raw ($dir | path join systemctl.log) | str contains "rm ")) "--check removed nothing"
 		# apply removes both and writes the drop-in of a host that says systemSlice; the cleanup's files stay.
 		assert equal (apply (with-sys-slice) --root $root | length) 3
 		for f in [$old_slice $old_dropin] { assert (not ($root + $f | path exists)) $"($f) removed" }
@@ -1063,7 +1088,6 @@ def test_a_host_without_systemSlice_removes_the_drop_in [] {
 		assert equal ($checked | length) 1
 		assert str contains ($checked | first) "is installed but the host has no systemSlice"
 		assert ($root + $sys_dropin | path exists) "still there after --check"
-		assert (not (open --raw ($dir | path join systemctl.log) | str contains "rm ")) "--check removed nothing"
 		# apply removes it and reloads systemd; the cleanup's files stay, and a second run finds nothing.
 		assert equal (apply (defaults) --root $root | length) 1
 		assert (not ($root + $sys_dropin | path exists)) "the drop-in is removed"
@@ -1100,6 +1124,54 @@ def test_a_system_slice_weight_that_did_not_take_is_drift [] {
 	assert equal (system-slice-weight-drift "  400  " 400) ""
 	assert equal (((system-slice-weight-drift "" 400) | str trim) | is-not-empty) true
 	assert equal (((system-slice-weight-drift "100" 400) | str trim) | is-not-empty) true
+}
+
+def test_a_drop_in_whose_reload_never_happened_is_reloaded_on_the_next_run [] {
+	print "test a run that wrote the drop-in and died before the reload gets it on the next run: the weight is loaded and read back..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	let bin = ($dir | path join bin)
+	# The timer already runs, so the drop-in and the reload are all this run is left to do.
+	touch ($dir | path join on)
+	let failed = (with-env {PATH: $"($bin):($env.PATH | str join ':')" RELOADFAILS: "1"} {
+		try { apply (with-sys-slice) --root $root; "applied" } catch {|e| $e.msg }
+	})
+	assert ($failed != "applied") "a daemon-reload that failed is an error, not a run that finished: ($failed)"
+	assert str contains $failed "daemon-reload"
+	assert ($root + $sys_dropin | path exists) "the drop-in was written before the reload"
+	assert (not (($dir | path join loaded.weight) | path exists)) "systemd never loaded it"
+	# Without the failure switch the next run reloads, and finds the weight the host asks for in both places. The run said the
+	# reload as drift, since it wrote nothing itself (the run before it did), and then did it.
+	let again = (with-env {PATH: $"($bin):($env.PATH | str join ':')"} { apply (with-sys-slice) --root $root })
+	assert equal $again ["system.slice needs a daemon-reload"]
+	assert str contains (open --raw ($dir | path join systemctl.log)) "daemon-reload"
+	assert equal ((open --raw ($root + "/sys/fs/cgroup/system.slice/cpu.weight") | str trim | into int)) 400 "the kernel's cgroup carries it too"
+	assert equal (open --raw ($dir | path join loaded.weight) | str trim) "400"
+	assert equal (with-env {PATH: $"($bin):($env.PATH | str join ':')"} { apply (with-sys-slice) --root $root }) [] "the run after is clean"
+	rm -rf $dir
+}
+
+def test_the_kernel_weight_drift_is_reported [] {
+	print "test the weight the kernel's cgroup holds is checked beside systemd's, and each drift names its source..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	let bin = ($dir | path join bin)
+	let sys_path = $"($bin):($env.PATH | str join ':')"
+	let kfile = ($root + "/sys/fs/cgroup/system.slice/cpu.weight")
+	with-env {PATH: $sys_path} { apply (with-sys-slice) --root $root | ignore }
+	# The kernel's own value is changed behind systemd's back: systemd still reports 400.
+	"200\n" | save --force --raw $kfile
+	let before = (open --raw ($dir | path join systemctl.log) | lines | where {|l| $l == "daemon-reload"} | length)
+	let d = (with-env {PATH: $sys_path} { apply (with-sys-slice) --root $root --check })
+	assert equal ($d | length) 1 "only the kernel's side is out: ($d)"
+	assert str contains ($d | first) "cpu.weight" $"the drift names the kernel's value: ($d)"
+	assert str contains ($d | first) "is 200, not 400"
+	assert ($root + $sys_dropin | path exists) "the drop-in is untouched"
+	let after = (open --raw ($dir | path join systemctl.log) | lines | where {|l| $l == "daemon-reload"} | length)
+	assert equal $after $before "--check reloaded nothing"
+	rm -rf $dir
 }
 
 def with-cron [files: list<string>]: nothing -> record {

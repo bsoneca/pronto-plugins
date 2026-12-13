@@ -118,9 +118,10 @@ import (
 
 // k3s and the system's own slice (PRONTO-3783, PRONTO-3791): on 2026-12-11 kine's SQLite was CPU-starved. k3s.service runs in
 // system.slice, outside kubepods, so it competes for CPU only there. Its cgroup cannot be moved while the unit runs, and
-// restarting k3s to move it is unsafe, so k3s stays where it is and system.slice is raised instead: at this weight the whole of
-// system.slice competes with kubepods.slice (about the node's allocatable cores times 39) at the root of the cgroup tree, so k3s
-// and the OS services get their share when the node is contended. host.nu render writes the drop-in that raises it; systemd reads
+// restarting k3s to move it is unsafe, so k3s stays where it is and system.slice is raised instead: at the root of the cgroup
+// tree system.slice then competes with kubepods.slice, which measured on a 12-core node with no CPU reserved weighs 469 (about
+// the allocatable cores times 39), so at 400 — with user.slice at its own default 100 — system.slice keeps about 41% of the CPU
+// (about 5 cores of the 12) under full contention. host.nu render writes the drop-in that raises it; systemd reads
 // a slice's CPUWeight at a daemon-reload, live, so no unit is restarted.
 #SystemSlice: {
 	// systemd's CPUWeight, 1 to 10000 (its own scale, not a percent).
