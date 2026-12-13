@@ -32,12 +32,16 @@ ARG NODE_VERSION=22.23.5
 # further down, the app scripts' npm/jsr dependencies (exact versions, integrity from the registry, no committed lock), and
 # sayt's own tool stubs other than nu and task (nu.toml and task.toml carry checksums).
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    build-essential \
     ca-certificates \
     curl \
     git \
     jq \
     netcat-openbsd \
     openssh-client \
+    openssl \
+    patch \
+    pkg-config \
     procps \
     ripgrep \
     sqlite3 \
@@ -325,6 +329,10 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     && GATE_TOOLS="github:bonisoft3/sayt github:bonisoft3/pronto github:bonisoft3/omnishell github:bonisoft3/mecha github:bonisoft3/bayt github:cue-lang/cue github:denoland/deno github:go-task/task github:nushell/nushell github:caddyserver/caddy" \
     && mise install \
     && for t in $GATE_TOOLS; do mise where "$t" >/dev/null || { echo "gate tool $t is not installed" >&2; exit 1; }; done \
+    # Coach's unit cases start a real postgres from its host tool set (MISE_ENV=host): postgres, postgrest and redis build from source
+    # in postinstall scripts that call `nu`, which only mise puts on PATH.
+    && NU_DIR="$(dirname "$(mise which nu)")" \
+    && PATH="$NU_DIR:$PATH" MISE_ENV=host mise install \
     && export MISE_AUTO_INSTALL=false MISE_EXEC_AUTO_INSTALL=false \
     && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
     && test -z "$(git status --porcelain --untracked-files=all)" \
