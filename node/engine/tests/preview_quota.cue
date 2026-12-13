@@ -7,6 +7,9 @@ import (
 // PRONTO-3725: a preview is capped where it runs. Its namespace gets a ResourceQuota and a LimitRange
 // of the release's own previewYield, its containers a memory limit, and its Dapr sidecars a CPU and a
 // memory limit; production's render has none of the three.
+//
+// PRONTO-3784: previewYield.containers raises the CPU of one container of the preview alone (its sidecar's
+// too), every other one keeping the preview's defaults, and the guard sums the overrides.
 
 _pqRC: {
 	release: {...}
@@ -58,6 +61,27 @@ cases: {
 			db:        {cpu: "500m", memory: "1Gi"}
 		}
 	}
+	"PRONTO-3784: previewYield.containers gives one container the CPU the release names, another the preview's, and its sidecar the CPU it names": {
+		// every value is read through an interpolation, which resolves a default: a disjunction left open would unify with _want and hide a changed default
+		_o: _pqRaised.objects
+		_got: {
+			crud: {cpu: "\([for o in _o if o.kind == "Deployment" && o.metadata.name == "app-crud" {o.spec.template.spec.containers[0].resources.limits.cpu}][0])", sidecar: "\([for o in _o if o.kind == "Deployment" && o.metadata.name == "app-crud" {o.spec.template.metadata.annotations["dapr.io/sidecar-cpu-limit"]}][0])"}
+			caddy: "\([for o in _o if o.kind == "Deployment" && o.metadata.name == "app-caddy" {o.spec.template.spec.containers[0].resources.limits.cpu}][0])"
+			electric: "\([for o in _o if o.kind == "Deployment" && o.metadata.name == "app-electric" {o.spec.template.spec.containers[0].resources.requests.cpu}][0])"
+		}
+		_want: {crud: {cpu: "500m", sidecar: "150m"}, caddy: "150m", electric: "25m"}
+	}
+	"PRONTO-3784: the guard's CPU sum grows by the per-container overrides: the override's extra CPU per crud pod times crud's replicas": {
+		// crud 500m−150m and its sidecar 150m−50m, over the fixture's crud Deployment; every value is read through an interpolation, which resolves a default
+		_o: _pqRaised.objects
+		_crud: [for o in _o if o.kind == "Deployment" && o.metadata.name == "app-crud" {o}][0]
+		_got: _pqRaised._m.quotaSums.cpuMillis - _pqYield._m.quotaSums.cpuMillis
+		_want: _crud.spec.replicas*((500-150) + (150-50))
+	}
+	"PRONTO-3784: previewYield.containers naming no container of the render is refused": {
+		_got:  (_pqYield & {release: previewYield: containers: nope: {limits: cpu: "500m"}})._m.violations
+		_want: ["previewYield.containers names nope, which is no container of the render's Deployments"]
+	}
 	"PRONTO-3725: a production render has no ResourceQuota or LimitRange and no dapr sidecar limit annotation": {
 		_got: {
 			quotas:  [for o in _production.objects if o.kind == "ResourceQuota" {o.metadata.name}]
@@ -68,15 +92,21 @@ cases: {
 	}
 }
 
-// A container with a memory request and no limit: the limit is the larger of the request and the preview's, compared as quantities (1Gi is over 512Mi, 256Mi is not).
-_yield: {in: {...}, out: (schema.#YieldResources & {"in": in, y: schema.#Release.previewYield}).out}
 cases: {
 	"PRONTO-3725: an app memory request of 1Gi with no limit yields a 1Gi limit, a 256Mi one the preview's 512Mi, and an app's own limit stays": {
-		_a: (schema.#YieldResources & {in: {requests: memory: "1Gi"}, y: _yieldDefaults}).out
-		_b: (schema.#YieldResources & {in: {requests: memory: "256Mi"}, y: _yieldDefaults}).out
-		_c: (schema.#YieldResources & {in: {requests: memory: "1Gi", limits: memory: "2Gi"}, y: _yieldDefaults}).out
+		_y: _yieldDefaults
+		_a: (schema.#YieldResources & {in: {requests: memory: "1Gi"}, y: _y, name: "crud"}).out
+		_b: (schema.#YieldResources & {in: {requests: memory: "256Mi"}, y: _y, name: "crud"}).out
+		_c: (schema.#YieldResources & {in: {requests: memory: "1Gi", limits: memory: "2Gi"}, y: _y, name: "crud"}).out
 		_got: {a: "\(_a.limits.memory)", b: "\(_b.limits.memory)", c: "\(_c.limits.memory)"}
 		_want: {a: "1Gi", b: "512Mi", c: "2Gi"}
+	}
+	"PRONTO-3784: #YieldResources takes the CPU of previewYield.containers for the container it is told of, and the preview's for another": {
+		_y: _yieldDefaults & {containers: crud: {requests: cpu: "80m", limits: cpu: "600m"}}
+		_a: (schema.#YieldResources & {in: {}, y: _y, name: "crud"}).out
+		_b: (schema.#YieldResources & {in: {}, y: _y, name: "caddy"}).out
+		_got: {crud: "\(_a.requests.cpu)/\(_a.limits.cpu)", caddy: "\(_b.requests.cpu)/\(_b.limits.cpu)"}
+		_want: {crud: "80m/600m", caddy: "25m/150m"}
 	}
 	"PRONTO-3725: a tenant's release (a tenant is never a preview) renders its own quota and limits and none of the preview's": {
 		_got: {names: [for o in _tenant.objects if o.kind == "ResourceQuota" || o.kind == "LimitRange" {o.metadata.name}]}
@@ -87,6 +117,16 @@ cases: {
 		_want: {cpu: _pqBig.wantCPU, memoryMi: _pqBig.wantMem, pods: 33, ok: true}
 	}
 }
+_pqYield: {
+	release: {...}
+	_m: schema.#Manifests & {
+		"release": schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com"} & release
+		upstream:  (_fixture & {ns: "app-rc", host: "rc.example.com", reg: "127.0.0.1:5000"}).objects
+	}
+	objects: _m.objects
+}
+// the same preview render with crud's CPU and its sidecar's raised to the CPU the release names
+_pqRaised: _pqYield & {release: previewYield: containers: crud: {limits: cpu: "500m", sidecar: cpu: "150m"}}
 _yieldDefaults: (schema.#Release & _base).previewYield
 
 // What a preview of brawl-chess's size renders (PRONTO-3725): 16 meshed Deployments of 2 replicas, one container each of the app's limits (electric 2Gi, render 1Gi,

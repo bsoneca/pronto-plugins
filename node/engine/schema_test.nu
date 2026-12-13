@@ -21,6 +21,7 @@ def main [] {
 	test_an_app_named_otherwise_is_refused
 	test_retiring_what_holds_state_is_refused
 	test_a_preview_over_its_quota_is_refused
+	test_a_preview_container_cpu_can_be_raised_alone
 	test_ssh_must_be_user_at_host
 	test_a_preview_cannot_take_the_production_host
 	test_a_preview_is_never_named_for_a_tag_production_pushes
@@ -321,6 +322,21 @@ def test_a_preview_over_its_quota_is_refused [] {
 	assert ($e | str contains "memory limits sum to 1280Mi, over its quota's 256Mi") $e
 	let ok = (cue-in export ./node/engine/tests/refused -e previewUnderQuota --out json)
 	assert equal $ok.exit_code 0 $ok.stderr
+}
+
+# PRONTO-3784: previewYield.containers names the CPU one container of a preview takes, its sidecar's too, and the preview's for every other container: a name the render has not is refused.
+def test_a_preview_container_cpu_can_be_raised_alone [] {
+	print "test a preview raises one container's CPU alone (previewYield.containers, PRONTO-3784)..."
+	let r = (cue-in export ./node/engine/tests/refused -e previewContainerCPU --out json)
+	assert equal $r.exit_code 0 $r.stderr
+	let objects = ($r.stdout | from json)
+	let crud = ($objects | where kind == Deployment and metadata.name == "app-crud" | first)
+	let caddy = ($objects | where kind == Deployment and metadata.name == "app-caddy" | first)
+	assert equal ($crud.spec.template.spec.containers | where name == "crud" | first | get resources.limits.cpu) "500m" "the named container takes the release's CPU"
+	assert equal ($crud.spec.template.metadata.annotations."dapr.io/sidecar-cpu-limit") "150m" "and its sidecar the CPU named with it"
+	assert equal ($caddy.spec.template.spec.containers | where name == "caddy" | first | get resources.limits.cpu) "150m" "another container keeps the preview's default"
+	assert equal (($caddy.spec.template | get -o metadata | get -o annotations | is-empty)) true "and the Deployment off the mesh sets no sidecar annotations"
+	assert ((refused previewContainerCPUUnknown) | str contains "previewYield.containers names nope, which is no container of the render's Deployments") "an unknown name"
 }
 
 def test_retiring_what_holds_state_is_refused [] {

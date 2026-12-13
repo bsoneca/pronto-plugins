@@ -307,6 +307,26 @@ _quotaDeploy: {
 		template: spec: containers: [{name: "crud", image: "127.0.0.1:5000/app-crud:latest@sha256:0000000000000000000000000000000000000000000000000000000000000000"}]
 	}
 }
+// A preview of PRONTO-3784: crud's CPU is raised alone, its sidecar's too, the rest of the render keeping the preview's defaults.
+previewContainerCPU: (schema.#Manifests & {
+	release:  schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com", previewYield: containers: crud: {limits: cpu: "500m", sidecar: cpu: "150m"}}
+	upstream: [{apiVersion: "v1", kind: "Namespace", metadata: name: "app-rc"}, _quotaDeploy, _quotaCaddy]
+}).objects
+// the same, with a name no container of the render has
+previewContainerCPUUnknown: (schema.#Manifests & {
+	release:  schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com", previewYield: containers: nope: {limits: cpu: "500m"}}
+	upstream: [{apiVersion: "v1", kind: "Namespace", metadata: name: "app-rc"}, _quotaDeploy, _quotaCaddy]
+}).objects
+// a second Deployment of the preview's render, off the mesh (no sidecar annotations to set)
+_quotaCaddy: {
+	apiVersion: "apps/v1"
+	kind:       "Deployment"
+	metadata: {name: "app-caddy", namespace: "app-rc"}
+	spec: {
+		replicas: 2
+		template: spec: containers: [{name: "caddy", image: "127.0.0.1:5000/app-caddy:latest@sha256:0000000000000000000000000000000000000000000000000000000000000000"}]
+	}
+}
 previewOverQuota: (schema.#Manifests & {
 	release:  schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com", previewYield: quota: {cpu: "300m", memory: "256Mi"}}
 	upstream: [{apiVersion: "v1", kind: "Namespace", metadata: name: "app-rc"}, _quotaDeploy]
