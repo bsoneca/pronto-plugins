@@ -287,6 +287,23 @@
                         ]
                     }
                 ]
+            },
+            "worker-pods": {
+                "namespace": "pronto-factory",
+                "rules": [
+                    {
+                        "apiGroups": [
+                            ""
+                        ],
+                        "resources": [
+                            "pods"
+                        ],
+                        "verbs": [
+                            "get",
+                            "list"
+                        ]
+                    }
+                ]
             }
         }
     },

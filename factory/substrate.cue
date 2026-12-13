@@ -649,6 +649,9 @@ substrate: #Substrate & {
 				{apiGroups: ["apps"], resources: ["deployments"], resourceNames: [meter.deploy.name], verbs: ["get"]},
 				{apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list"]},
 			]}
+			// PRONTO-3764: what a worker pod says of an actor that is gone (`OOMKilled` in its container status), read by `get`/`list` only: no
+			// pods/log, no pods/exec, nothing written.
+			"worker-pods": {namespace: "pronto-factory", rules: [{apiGroups: [""], resources: ["pods"], verbs: ["get", "list"]}]}
 		}
 	}
 
@@ -732,7 +735,8 @@ substrate: #Substrate & {
 			{name: "CUE_CACHE_DIR", value: "/home/dev/.cache/cue"},
 			{name: "CUE_CACHE", value: "/home/dev/.cache/cue"},
 			// The actor's cgroup holds 2 CPUs (PRONTO-3764): a Go runtime that counts the node's cores opens a thread pool the cgroup then
-			// throttles, and GOMEMLIMIT leaves the actor's own heap under the 8 GiB limit so it collects instead of being killed.
+			// throttles. GOMEMLIMIT is a soft limit on each Go process's own heap (every Go process in the actor has its own 3 GiB, so
+			// several together can still pass the 8 GiB cgroup limit): it makes a process collect before it grows, it does not cap the actor.
 			{name: "GOMAXPROCS", value: "2"},
 			{name: "GOMEMLIMIT", value: "3GiB"},
 		]

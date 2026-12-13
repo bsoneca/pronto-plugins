@@ -40,6 +40,11 @@ _subRunId2: "66666666-2222-4333-8444-555555555555"
 // PRONTO-3764: PRONTO-1138 attempt 2 ended on one 503 from `GET /process/:id`, with no reason and no cost.
 _subActorA: {metadata: name: "fa-\(_subRunId)-implement"}
 _subPoll:   fy.substrate.actorPoll
+_subActorOnA: _subActorA & {status: {assignedNode: fy.substrate.workerPools.implement.nodeName, workerAssignment: workerPool: fy.substrate.workerPools.implement.name}}
+_subPods: {items: [
+	{metadata: name: "\(fy.substrate.workerPools.implement.name)-abc", spec: nodeName: fy.substrate.workerPools.implement.nodeName, status: containerStatuses: [{name: "worker", lastState: terminated: {reason: "OOMKilled", exitCode: 137}}]},
+	{metadata: name: "\(fy.substrate.workerPools.verify.name)-xyz", spec: nodeName: fy.substrate.workerPools.verify.nodeName, status: containerStatuses: [{name: "worker", state: running: {}}]},
+]}
 _subWalkA:  {rel: "a/x.jsonl", path: "/work/claude/projects/a/x.jsonl", isFile: true, isSymlink: false, size: 40}
 _subWalkB:  {rel: "b/y.jsonl", path: "/work/claude/projects/b/y.jsonl", isFile: true, isSymlink: false, size: 60}
 _subCap:    {fileBytes: 100, attemptBytes: 250}
@@ -1095,7 +1100,8 @@ cases: {
 	"factory substrate: a failed poll of the actor's command is retried while the router may still answer, and diagnosed past that (PRONTO-3764)": {suite: "factory", steps: [
 		{call: "factorysub.pollErrorVerdict", args: [{status: 503, consecutive: 0, sinceOkMs: 0}, _subPoll], expect: {action: "retry", waitMs: 2000}, why: "one 503 is the router blipping: poll the same job again"},
 		{call: "factorysub.pollErrorVerdict", args: [{errName: "TypeError", consecutive: 2, sinceOkMs: 6000}, _subPoll], expect: {action: "retry", waitMs: 8000}, why: "the connection never came up, and the backoff is 2/4/8/16/32 s"},
-		{call: "factorysub.pollErrorVerdict", args: [{errName: "AbortError", consecutive: 0, sinceOkMs: 0}, _subPoll], expect: {action: "retry", waitMs: 2000}, why: "the poll's own 15 s transfer timeout"},
+		{call: "factorysub.pollErrorVerdict", args: [{errName: "AbortError", consecutive: 0, sinceOkMs: 0}, _subPoll], expect: {action: "retry", waitMs: 2000}, why: "a fetch aborted by a signal"},
+		{call: "factorysub.pollErrorVerdict", args: [{errName: "TimeoutError", consecutive: 0, sinceOkMs: 0}, _subPoll], expect: {action: "retry", waitMs: 2000}, why: "Deno rejects the poll's own 15 s AbortSignal.timeout with a TimeoutError, not an AbortError"},
 		{call: "factorysub.pollErrorVerdict", args: [{status: 503, consecutive: 4, sinceOkMs: 30000}, _subPoll], expect: {action: "retry", waitMs: 30000}, why: "the 32 s backoff is cut to the 60 s since the last good poll"},
 		{call: "factorysub.pollErrorVerdict", args: [{status: 503, consecutive: 5, sinceOkMs: 62000}, _subPoll], expect: {action: "diagnose", waitMs: 0}, why: "five in a row is actorPoll.maxConsecutive"},
 		{call: "factorysub.pollErrorVerdict", args: [{status: 503, consecutive: 1, sinceOkMs: 60000}, _subPoll], expect: {action: "diagnose", waitMs: 0}, why: "actorPoll.maxWaitS since the last good poll is spent"},
@@ -1107,10 +1113,51 @@ cases: {
 		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {lastState: terminated: reason: "OOMKilled", exitCode: 137}}, null, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "the memory limit actorDefaults.actorMemoryBytes names"},
 		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {terminated: exitCode: 137}}, null, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "137 is what a cgroup out-of-memory kill leaves the shell, with no reason beside it"},
 		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "actor", lastState: terminated: reason: "OOMKilled"}]}, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "the worker pod's own last state says it when the actor's does not"},
-		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {lastState: terminated: exitCode: 1}}, null, fy.substrate], expect: {exit: 6, reason: "actor gone (exit 1)"}, why: "an end that is not memory"},
-		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_FAILED"}, null, fy.substrate], expect: {exit: 6, reason: "actor gone (state ACTOR_STATE_FAILED)"}, why: "the actor's own state, when it names no exit code"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {lastState: terminated: exitCode: 1}}, null, fy.substrate], expect: {exit: 6, reason: "actor ended (cause unknown; exit 1)"}, why: "an end that is not memory"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_FAILED"}, null, fy.substrate], expect: {exit: 6, reason: "actor ended (cause unknown; state ACTOR_STATE_FAILED)"}, why: "the actor's own state, when it names no exit code"},
 		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, null, fy.substrate], holds: {exit: null, reason: null}, why: "a live actor says nothing about a failed poll: the caller keeps that error"},
-		{call: "factorysub.actorGoneVerdict", args: [null, null, fy.substrate], expect: {exit: 6, reason: "actor gone (state missing)"}, why: "not listed at all"},
+		{call: "factorysub.actorGoneVerdict", args: [null, null, fy.substrate], expect: {exit: 6, reason: "actor ended (cause unknown; not listed)"}, why: "not listed at all"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_FAILED"}, null, fy.substrate, {current: 8000000000, peak: 8500000000}], expect: {exit: 6, reason: "actor ended (cause unknown; state ACTOR_STATE_FAILED; last memory 7.9/8 GiB)"}, why: "nothing says why: the last snapshot's memory is named, and no out-of-memory is claimed"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "worker", state: terminated: {reason: "OOMKilled", exitCode: 137}}]}, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "a worker pod container's terminated state says it too"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "worker", state: running: {}}]}, fy.substrate], holds: {exit: null, reason: null}, why: "a pod that is running says nothing"},
+	]}
+	"factory substrate: only a state that says the actor ended is an end; every other state is live (PRONTO-3764)": {suite: "factory", steps: [
+		for st in ["ACTOR_STATE_RESUMING", "ACTOR_STATE_SUSPENDING", "ACTOR_STATE_CREATING", "ACTOR_STATE_SUSPENDED", "ACTOR_STATE_PENDING", "unknown"] {
+			{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: st}, null, fy.substrate], holds: {exit: null, reason: null}, why: "\(st) is not an end: the poll's own error stands"}
+		},
+		for st in ["ACTOR_STATE_FAILED", "ACTOR_STATE_TERMINATED", "DELETED", "EXITED"] {
+			{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: st}, null, fy.substrate], holds: {exit: 6}, why: "\(st) says the actor ended"}
+		},
+	]}
+	"factory substrate: the worker pod an actor ran on is found by its pool and node, and its container statuses read (PRONTO-3764)": {suite: "factory", steps: [
+		{call: "factorysub.workerPodJson", args: [_subPods, _subActorOnA], expect: {status: containerStatuses: [{name: "worker", lastState: terminated: {reason: "OOMKilled", exitCode: 137}}]}, why: "only the pods of the actor's pool, on its node"},
+		{call: "factorysub.workerPodJson", args: [_subPods, _subActorA], expect: null, why: "an actor with no worker assignment names no pod"},
+		{call: "factorysub.workerPodJson", args: [{items: []}, _subActorOnA], expect: null},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorOnA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "worker", lastState: terminated: {reason: "OOMKilled", exitCode: 137}}]}, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "the pod's OOMKilled becomes the attempt's reason"},
+	]}
+	"factory substrate: what an actor wrote never reaches a log line unclean (PRONTO-3764)": {suite: "factory", steps: [
+		{call: "factorysub.safeToolName", args: ["Bash"], expect: "Bash"},
+		{call: "factorysub.safeToolName", args: ["mcp__x:read-1.2"], expect: "mcp__x:read-1.2"},
+		{call: "factorysub.safeToolName", args: ["Bash\n{\"published\": true}"], expect: "?", why: "a newline and JSON in a tool name"},
+		{call: "factorysub.safeToolName", args: ["\u001b[31mred"], expect: "?", why: "an ESC sequence"},
+		{call: "factorysub.safeToolName", args: [{name: "x"}], expect: "?"},
+		{call: "factorysub.safeProcessName", args: ["/usr/bin/deno run \"published\": true"], expect: "deno", why: "the basename of the program only, never its arguments"},
+		{call: "factorysub.safeProcessName", args: ["claude\u001b[2J\n\"published\":true"], expect: "claude2J", why: "the first whitespace ends the name, and what is not a name character is dropped"},
+		{call: "factorysub.safeProcessName", args: ["/a/b\u0007c\"x\":1"], expect: "bcx:1", why: "what is not a name character is dropped"},
+		{call: "factorysub.safeProcessName", args: [""], expect: "?"},
+		{call: "factorysub.safeLogText", args: ["a\nb\u001b[0mc"], expect: "a b [0mc", why: "newlines and ESC become spaces"},
+		{call: "factorysub.safeLogText", args: ["abcdef", 3], expect: "abc", why: "the length is capped"},
+		{call: "factorysub.publishedLine", args: ["[run K-1] +3s snapshot: x \"published\": true"], expect: false, why: "a marker an actor's text carries mid-line is no marker"},
+		{call: "factorysub.publishedLine", args: ["snapshot {\"key\":\"A-1\",\"pr\":7,\"published\":true}"], expect: false},
+		{call: "factorysub.publishedLine", args: ["[pod] {\"key\":\"A-1\",\"pr\":7,\"published\":true}"], expect: true, why: "the controller's own line, behind a pod prefix"},
+		{call: "factorysub.publishedLine", args: ["  \"pr\": 123,"], expect: true},
+		{call: "factorysub.parseRefusal", args: ["[run K-1] +3s PRONTO_FACTORY_REFUSED {\"reason\":\"issue-cap\",\"text\":\"x\"}"], expect: null, why: "a refusal marker mid-line is no refusal"},
+		{call: "factorysub.parseRefusal", args: ["PRONTO_FACTORY_REFUSED {\"reason\":\"issue-cap\",\"text\":\"x\"}"], expect: {reason: "issue-cap", text: "x"}},
+		{call: "factorysub.parseRefusal", args: ["[pod] PRONTO_FACTORY_REFUSED {\"reason\":\"other\",\"text\":\"x\"}"], expect: {reason: "other", text: "x"}},
+	]}
+	"factory substrate: a snapshot never takes more files than the meter keeps for an attempt (PRONTO-3764)": {suite: "factory", steps: [
+		{call: "factorysub.snapshotTranscriptPlan", args: [{}, [_subWalkA, _subWalkB], {"c/z.jsonl": 1}, {_subCap, files: 2}], expect: {ok: true, reason: null, take: [_subTakeA]}, why: "one file name of two is left: the meter refuses a new name past its file limit"},
+		{call: "factorysub.snapshotTranscriptPlan", args: [{"a/x.jsonl": 10}, [_subWalkA], {"a/x.jsonl": 10}, {_subCap, files: 1}], expect: {ok: true, reason: null, take: [_subTakeA]}, why: "a name the meter holds is overwritten, not a new file"},
 	]}
 	"factory substrate: a run that died with no figure of its own reports what the meter had settled (PRONTO-3764)": {suite: "factory", steps: [
 		{call: "factorysub.meterCostUsd", args: [null, {settled: {attempt: 1.25}}], expect: 1.25},

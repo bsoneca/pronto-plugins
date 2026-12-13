@@ -91,7 +91,7 @@ cases: {
 			kinds: ["Role", "RoleBinding", "ServiceAccount"], clusterWide: 0
 			secretsOutsideRunKeys: 0, wildcards: false
 			runKeysSecretVerbs: ["create", "delete", "get", "list"]
-			bindings: [{namespace: "pronto-factory-runkeys", role: "factory-controller-run-keys", subjects: ["pronto-factory/factory-controller"]}, {namespace: "pronto-factory", role: "factory-controller-issue-board", subjects: ["pronto-factory/factory-controller"]}, {namespace: "pronto-factory", role: "factory-controller-meter-and-pools", subjects: ["pronto-factory/factory-controller"]}]
+			bindings: [{namespace: "pronto-factory-runkeys", role: "factory-controller-run-keys", subjects: ["pronto-factory/factory-controller"]}, {namespace: "pronto-factory", role: "factory-controller-issue-board", subjects: ["pronto-factory/factory-controller"]}, {namespace: "pronto-factory", role: "factory-controller-meter-and-pools", subjects: ["pronto-factory/factory-controller"]}, {namespace: "pronto-factory", role: "factory-controller-worker-pods", subjects: ["pronto-factory/factory-controller"]}]
 		}, why: "TokenReview stays the meter's; nothing in ate-system; no nodes"},
 		{call: "factoryrun.rbacView", args: [], holds: {roles: [
 			{namespace: "pronto-factory-runkeys", rules: [{apiGroups: [""], resources: ["secrets"], verbs: ["get", "list", "create", "delete"]}]},
@@ -100,11 +100,13 @@ cases: {
 				{apiGroups: ["apps"], resources: ["deployments"], verbs: ["get"], resourceNames: ["factory-meter"]},
 				{apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list"]},
 			]},
+			{namespace: "pronto-factory", rules: [{apiGroups: [""], resources: ["pods"], verbs: ["get", "list"]}]},
 		]}},
+		{call: "factoryrun.rbacView", args: [], holds: {wildcards: false, secretsOutsideRunKeys: 0, clusterWide: 0}, why: "the worker-pods Role (PRONTO-3764) reads pods by get and list only: no pods/log, no exec, no wildcard"},
 	]}
 	"factory controller: the board gate reads one ConfigMap verb, get, in the controller's namespace, and no wildcard (PRONTO-3642)": {suite: "factory", steps: [
 		{call: "factoryrun.rbacView", args: [], holds: {wildcards: false, secretsOutsideRunKeys: 0, clusterWide: 0}},
-		{call: "factoryrun.rbacView", args: [], holds: {roles: [{namespace: "pronto-factory-runkeys", rules: [{apiGroups: [""], resources: ["secrets"], verbs: ["get", "list", "create", "delete"]}]}, {namespace: "pronto-factory", rules: [{apiGroups: [""], resources: ["configmaps"], verbs: ["get"]}]}, {namespace: "pronto-factory", rules: [{apiGroups: ["apps"], resources: ["deployments"], resourceNames: ["factory-meter"], verbs: ["get"]}, {apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list"]}]}]}, why: "the whole of what the gate may read; a `*` anywhere would show as wildcards"},
+		{call: "factoryrun.rbacView", args: [], holds: {roles: [{namespace: "pronto-factory-runkeys", rules: [{apiGroups: [""], resources: ["secrets"], verbs: ["get", "list", "create", "delete"]}]}, {namespace: "pronto-factory", rules: [{apiGroups: [""], resources: ["configmaps"], verbs: ["get"]}]}, {namespace: "pronto-factory", rules: [{apiGroups: ["apps"], resources: ["deployments"], resourceNames: ["factory-meter"], verbs: ["get"]}, {apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list"]}]}, {namespace: "pronto-factory", rules: [{apiGroups: [""], resources: ["pods"], verbs: ["get", "list"]}]}]}, why: "the whole of what the gate may read; a `*` anywhere would show as wildcards"},
 	]}
 	"factory controller: the board gate starts no actor until submit says moved, ends on lost, failed, or silence past the limit (PRONTO-3642)": {suite: "factory", steps: [
 		{call: "factoryrun.boardGate", args: ["moved", 0, 600], expect: {action: "go"}},
