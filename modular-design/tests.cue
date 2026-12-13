@@ -27,8 +27,8 @@ seeded: list.SortStrings([for p, f in _h.files if f.seed {p}]) & [
 // An app that has modules already keeps them: only the opt-in is seeded.
 keptOnlyOptIn: list.SortStrings([for p, f in _kept.files if f.seed {p}]) & ["modular_design_spec.cue"]
 
-// The generate rule runs before pronto's writer, so the exports exist when the program is evaluated.
-beforeWriter: _h._generate.priority & <1
+// The generate rule runs before pronto's writer and the other plugins' writers at -1, so the exports exist when anything evaluates what reads them.
+beforeWriter: (_h._generate.priority < -1) & true
 
 // The example module imports the app's own schema module, by the app's module path.
 exampleImports: strings.Contains(_h.files["modules/example/example.cue"].text, "import schema \"demo.example/app/modules/schema\"") & true

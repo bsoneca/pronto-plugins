@@ -32,7 +32,7 @@ def main [] {
 	}
 	let gitignore = (open --raw ($app | path join .gitignore))
 	check "the exports are ignored: each module's deps/ and the join's file" (($gitignore | str contains "/modules/*/deps/") and ($gitignore | str contains "/join/example.json"))
-	check "the generate rule runs before pronto's writer" ((open --raw ($app | path join pronto/modular_design.cue)) | str contains "\"priority\":-1")
+	check "the generate rule runs before pronto's writer" ((open --raw ($app | path join pronto/modular_design.cue)) | str contains "\"priority\":-2")
 
 	# Generate: the build step exports each module and writes the exports where they are read.
 	cd $app
