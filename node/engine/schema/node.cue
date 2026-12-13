@@ -1014,16 +1014,31 @@ import (
 	// A preview yields to production on the one node they share. Its pods run under a PriorityClass below every other pod's (the engine applies the class before the
 	// preview's objects), so the scheduler and the kubelet's eviction give way to production's; and each of its containers states its CPU: the request and the limit
 	// below replace the app's own (a preview's budget is what the node's other tenants leave, not what production is sized for), and a container with no memory
-	// request gets one. The database's instances take `database` (the Cluster's resources, where the app names none for `postgres`). Production's objects are untouched.
+	// request gets one. The database's instances take `database` (the Cluster's resources, where the app names none for `postgres`). A priority only orders a node's
+	// evictions: a preview whose containers run away still fills the memory the node has and takes production with it. So a preview's containers get a memory limit,
+	// its Dapr sidecars a CPU and a memory limit of their own (the injector adds none, and a sidecar per pod is what a preview multiplies), and its namespace a
+	// ResourceQuota and a LimitRange, so the whole preview is capped at what the node can spare and a container upstream sized for nothing is admitted with a bound.
+	// The numbers are sized so the brawl-chess preview (about 16 Deployments x 2 replicas, two database instances, electric at 2Gi) is admitted: a pod's CPU
+	// limit is 150m and its sidecar's 50m, so a pod bounds at 200m and the preview's 60 pods at about 12 CPU of limits only where every one runs flat out; the quota
+	// (8 CPU, 24Gi) is what the node can spare, and the sum of the limits the render emits is held to it (`violations`: a render over its quota is refused, not
+	// left for the API server to refuse at admission). The guard sums the Deployments' containers x replicas, one daprd sidecar limit per replica of a meshed
+	// one, and the database's instances; Jobs and init containers (short and sequential) are not counted. A tenant's preview has its own quota and limits, so gets no
+	// ResourceQuota or LimitRange of these. Production's objects are untouched. (PRONTO-3725)
 	previewYield: {
 		priorityClass: *"pronto-preview" | (string & =~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" & !~"^system-")
 		// Fixed: Kubernetes refuses to change a PriorityClass's value once it exists, and the class is the node's, shared by every app that names it.
 		priority: -1000
 		requests: {cpu: *"25m" | =~"^[0-9]+m$", memory: *"64Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
-		limits: {cpu: *"300m" | =~"^[0-9]+m$"}
+		limits: {cpu: *"150m" | =~"^[0-9]+m$", memory: *"512Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
+		sidecar: {
+			cpu: *"50m" | =~"^[0-9]+m$", memory: *"128Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"
+			// the sidecar's requests, which the injector would otherwise set at its limits
+			requests: {cpu: *"10m" | =~"^[0-9]+m$", memory: *"32Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
+		}
+		quota: {cpu: *"8" | =~"^[0-9]+m?$", memory: *"24Gi" | =~"^[1-9][0-9]*(Mi|Gi)$", pods: *60 | int & >=1}
 		database: {
 			requests: {cpu: *"100m" | =~"^[0-9]+m$", memory: *"256Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
-			limits: {cpu: *"1" | =~"^[0-9]+m?$"}
+			limits: {cpu: *"500m" | =~"^[0-9]+m?$", memory: *"1Gi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
 		}
 	}
 	// Requests and limits by container name (crud, caddy, ...), and `postgres` for the database's.
@@ -1369,6 +1384,26 @@ import (
 					]
 				}
 			}
+		}],
+		[if !production if release.tenant == _|_ {
+			apiVersion: "v1"
+			kind:       "ResourceQuota"
+			metadata:   {name: "\(release.name)-preview-quota", namespace: release.namespace}
+			spec: hard: {
+				"limits.cpu":    release.previewYield.quota.cpu
+				"limits.memory": release.previewYield.quota.memory
+				pods:            "\(release.previewYield.quota.pods)"
+			}
+		}],
+		[if !production if release.tenant == _|_ {
+			apiVersion: "v1"
+			kind:       "LimitRange"
+			metadata:   {name: "\(release.name)-preview-limits", namespace: release.namespace}
+			spec: limits: [{
+				type:           "Container"
+				default:        {cpu: release.previewYield.limits.cpu, memory: release.previewYield.limits.memory}
+				defaultRequest: {cpu: release.previewYield.requests.cpu, memory: release.previewYield.requests.memory}
+			}]
 		}],
 		[if release.tenant != _|_ if !publisher {
 			apiVersion: "v1"
@@ -1740,7 +1775,44 @@ import (
 			"image \(i) is not in \(release.environment.registry)"
 		}],
 		[for i in _images if !strings.Contains(i, "@sha256:") {"image \(i) is not pinned by digest"}],
+		_quotaViolations,
 	])
+
+	// A preview's ResourceQuota refuses a pod over it at admission, which a release finds out as a rollout that never finishes. So the render holds the same sum: the CPU and
+	// memory limits of every Deployment's containers x its replicas, one sidecar limit (the pod's dapr.io/sidecar-*-limit) per replica, and each database instance's limits (the
+	// Cluster's, else the LimitRange's default), against the quota, and the pod count. Not counted: Jobs and init containers, which run briefly and one after another.
+	let _quotaOn = release.preview != "" && release.tenant == _|_
+	let _q = release.previewYield
+	let _deployPods = [if _quotaOn for o in _all if o.kind == "Deployment" {
+		let r = [if o.spec.replicas != _|_ {o.spec.replicas}, 1][0]
+		let ann = [if o.spec.template.metadata != _|_ if o.spec.template.metadata.annotations != _|_ {o.spec.template.metadata.annotations}, {}][0]
+		let sc = [if ann["dapr.io/enabled"] != _|_ if ann["dapr.io/enabled"] == "true" {ann}]
+		let cs = [for c in o.spec.template.spec.containers {
+			cpu: (#Millis & {in: [if c.resources != _|_ if c.resources.limits != _|_ if c.resources.limits.cpu != _|_ {c.resources.limits.cpu}, _q.limits.cpu][0]}).out
+			mem: (#Bytes & {in: [if c.resources != _|_ if c.resources.limits != _|_ if c.resources.limits.memory != _|_ {c.resources.limits.memory}, _q.limits.memory][0]}).out
+		}]
+		pods: r
+		cpu:  r * (list.Sum([for c in cs {c.cpu}]) + list.Sum([for a in sc {(#Millis & {in: [if a["dapr.io/sidecar-cpu-limit"] != _|_ {a["dapr.io/sidecar-cpu-limit"]}, _q.sidecar.cpu][0]}).out}]))
+		mem:  r * (list.Sum([for c in cs {c.mem}]) + list.Sum([for a in sc {(#Bytes & {in: [if a["dapr.io/sidecar-memory-limit"] != _|_ {a["dapr.io/sidecar-memory-limit"]}, _q.sidecar.memory][0]}).out}]))
+	}]
+	let _dbPods = [if _quotaOn for o in _all if o.kind == "Cluster" {
+		let lm = [if o.spec.resources != _|_ if o.spec.resources.limits != _|_ {o.spec.resources.limits}, {}][0]
+		pods: o.spec.instances
+		cpu:  o.spec.instances * (#Millis & {in: [if lm.cpu != _|_ {lm.cpu}, _q.limits.cpu][0]}).out
+		mem:  o.spec.instances * (#Bytes & {in: [if lm.memory != _|_ {lm.memory}, _q.limits.memory][0]}).out
+	}]
+	let _sumCPU = list.Sum([for p in list.Concat([_deployPods, _dbPods]) {p.cpu}])
+	let _sumMem = list.Sum([for p in list.Concat([_deployPods, _dbPods]) {p.mem}])
+	let _sumPods = list.Sum([for p in list.Concat([_deployPods, _dbPods]) {p.pods}])
+	let _quotaCPU = (#Millis & {in: _q.quota.cpu}).out
+	let _quotaMem = (#Bytes & {in: _q.quota.memory}).out
+	_quotaViolations: [
+		if _quotaOn if _sumCPU > _quotaCPU {"the preview's pods' CPU limits sum to \(_sumCPU)m, over its quota's \(_quotaCPU)m (previewYield.quota.cpu \(_q.quota.cpu))"},
+		if _quotaOn if _sumMem > _quotaMem {"the preview's pods' memory limits sum to \(div(_sumMem, 1048576))Mi, over its quota's \(div(_quotaMem, 1048576))Mi (previewYield.quota.memory \(_q.quota.memory))"},
+		if _quotaOn if _sumPods > _q.quota.pods {"the preview runs \(_sumPods) pods, over its quota's \(_q.quota.pods) (previewYield.quota.pods)"},
+	]
+	// what the guard summed, for the tests and for a release's log
+	quotaSums: {cpuMillis: _sumCPU, memoryMi: div(_sumMem, 1048576), pods: _sumPods}
 
 	// The objects: refused whole while `violations` is not empty.
 	_gate:   "" & strings.Join(violations, "; ")
@@ -2655,10 +2727,25 @@ import (
 	}
 }
 
-// A preview container's resources (Release.previewYield): its CPU request and limit are the preview's, its memory request the app's or, with none, the preview's.
+// A quantity in bytes (integer, with or without a Ki Mi Gi k M G suffix), so Mi and Gi compare. A decimal or an exponent is not one the engine reads.
+#Bytes: {
+	in: string
+	let m = regexp.FindSubmatch("^([0-9]+)(Ki|Mi|Gi|k|M|G)?$", in)
+	let mult = {"": 1, Ki: 1024, Mi: 1048576, Gi: 1073741824, k: 1000, M: 1000000, G: 1000000000}
+	out: strconv.Atoi(m[1]) * mult[m[2]]
+}
+
+// A CPU quantity in millicores (`4` is 4000, `150m` 150).
+#Millis: {
+	in: string
+	let m = regexp.FindSubmatch("^([0-9]+)(m?)$", in)
+	out: [if m[2] == "m" {strconv.Atoi(m[1])}, strconv.Atoi(m[1]) * 1000][0]
+}
+
+// A preview container's resources (Release.previewYield): its CPU request and limit are the preview's, its memory the app's or, with none, the preview's.
 #YieldResources: {
 	in: {requests?: {[string]: string}, limits?: {[string]: string}, ...}
-	y: {requests: {cpu: string, memory: string}, limits: {cpu: string}, ...}
+	y: {requests: {cpu: string, memory: string}, limits: {cpu: string, memory: string}, ...}
 	let rq = [if in.requests != _|_ {in.requests}, {}][0]
 	let lm = [if in.limits != _|_ {in.limits}, {}][0]
 	out: {
@@ -2670,6 +2757,11 @@ import (
 		limits: {
 			for k, v in lm if k != "cpu" {(k): v}
 			cpu: y.limits.cpu
+			// Kubernetes refuses a limit under the request: with no limit of the app's, it is the larger of the container's request and the preview's.
+			if lm.memory == _|_ {
+				let reqMem = [if rq.memory != _|_ {rq.memory}, y.requests.memory][0]
+				memory: [if (#Bytes & {in: reqMem}).out > (#Bytes & {in: y.limits.memory}).out {reqMem}, y.limits.memory][0]
+			}
 		}
 	}
 }
@@ -2691,6 +2783,14 @@ import (
 		"dapr.io/sidecar-readiness-probe-period-seconds":  "\(dp.readiness.period)"
 		"dapr.io/sidecar-readiness-probe-timeout-seconds": "\(dp.readiness.timeout)"
 		"dapr.io/sidecar-readiness-probe-threshold":       "\(dp.readiness.threshold)"
+	}
+
+	// The sidecar's own budget (Release.previewYield.sidecar), which the injector sets at the app's own and so takes from it.
+	let sidecarLimitAnnotations = {
+		"dapr.io/sidecar-cpu-limit":      release.previewYield.sidecar.cpu
+		"dapr.io/sidecar-memory-limit":   release.previewYield.sidecar.memory
+		"dapr.io/sidecar-cpu-request":    release.previewYield.sidecar.requests.cpu
+		"dapr.io/sidecar-memory-request": release.previewYield.sidecar.requests.memory
 	}
 
 	// the first that applies: the Deployment's own number for the case, then the release's default for it
@@ -2722,6 +2822,7 @@ import (
 						if mesh || meta.annotations != _|_ {
 							annotations: {
 								if mesh for k, v in daprProbeAnnotations if ann[k] == _|_ {(k): v}
+								if mesh if !production for k, v in sidecarLimitAnnotations if ann[k] == _|_ {(k): v}
 								for k, v in ann {(k): v}
 							}
 						}

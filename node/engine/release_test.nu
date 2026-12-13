@@ -2030,7 +2030,9 @@ def named-release-checks [w: record, rt: string, module: string] {
 	assert equal ($prod.objects | where kind != Namespace | get metadata.namespace | uniq) ["aprende"]
 	assert equal ($rc.objects | where kind != Namespace | get metadata.namespace | uniq) ["aprende-rc"] "the preview's objects are in its namespace"
 	assert equal ($rc.objects | where kind == Namespace | get metadata.name) ["aprende-rc"] "and its Namespace is that"
-	assert equal ($rc.objects | where kind != Namespace | each {|o| $"($o.kind)/($o.metadata.name)" }) ($prod.objects | where kind != Namespace | each {|o| $"($o.kind)/($o.metadata.name)" }) "no object is renamed"
+	assert equal ($rc.objects | where kind not-in [Namespace ResourceQuota LimitRange] | each {|o| $"($o.kind)/($o.metadata.name)" }) ($prod.objects | where kind != Namespace | each {|o| $"($o.kind)/($o.metadata.name)" }) "no object is renamed"
+	assert equal ($rc.objects | where kind in [ResourceQuota LimitRange] | each {|o| $"($o.kind)/($o.metadata.name)" } | sort) ["LimitRange/aprende-preview-limits" "ResourceQuota/aprende-preview-quota"] "a preview adds its quota and limits (PRONTO-3725)"
+	assert equal ($prod.objects | where kind in [ResourceQuota LimitRange] | length) 0 "production has no preview quota or limits"
 }
 
 # The deployment a release runs as is the one PRONTO_DEPLOYMENT names, or the only one config.json has on k8s; none, two, or one on another target is refused, saying which.

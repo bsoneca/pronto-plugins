@@ -75,7 +75,11 @@ cases: {
 			violations: []
 			namespaces: [for o in _rehomePreview.objects if o.kind != "Namespace" {"app-rc"}]
 			namespace: ["app-rc"]
-			names: [for o in _rehomePreview.upstream if o.kind != "Namespace" && o.metadata.name != "app-initdb" {o.metadata.name}]
+			names: list.Concat([
+				[for o in _rehomePreview.upstream if o.kind != "Namespace" && o.metadata.name != "app-initdb" {o.metadata.name}],
+				// PRONTO-3725's quota and limits, asserted in preview_quota.cue
+				["app-preview-quota", "app-preview-limits"],
+			])
 		}
 	}
 	"a 1.29 preview: its Namespace keeps upstream's labels and gets the release's and the preview's": {
@@ -104,7 +108,11 @@ cases: {
 		}
 		_want: {
 			violations: []
-			namespaces: [for o in _pre.upstream if o.kind != "Namespace" {o.metadata.namespace}]
+			namespaces: list.Concat([
+				[for o in _pre.upstream if o.kind != "Namespace" {o.metadata.namespace}],
+				// PRONTO-3725's quota and limits, asserted in preview_quota.cue
+				["app-rc", "app-rc"],
+			])
 			names:      ["app-rc"]
 		}
 	}

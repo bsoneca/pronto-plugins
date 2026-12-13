@@ -295,3 +295,23 @@ clusterPartBindingUserSA: schema.#Release & _base & {clusterPart: objects: [_cpR
 clusterPartBindingGroupNodes: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "Group", name: "system:nodes", apiGroup: "rbac.authorization.k8s.io"}]}]}
 clusterPartKubeNamespace: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "v1", kind: "Namespace", metadata: name: "kube-system"}]}
 clusterPartKubeNamespacedObject: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "v1", kind: "ServiceAccount", metadata: {name: "x", namespace: "kube-system"}}]}
+
+// PRONTO-3725: a preview whose containers' limits (and Dapr sidecars', and databases') sum over its quota: two meshed pods, each 150m / 512Mi and a 50m / 128Mi sidecar, against a 300m / 256Mi quota.
+_quotaDeploy: {
+	apiVersion: "apps/v1"
+	kind:       "Deployment"
+	metadata: {name: "app-crud", namespace: "app-rc"}
+	spec: {
+		replicas: 2
+		template: metadata: annotations: "dapr.io/enabled": "true"
+		template: spec: containers: [{name: "crud", image: "127.0.0.1:5000/app-crud:latest@sha256:0000000000000000000000000000000000000000000000000000000000000000"}]
+	}
+}
+previewOverQuota: (schema.#Manifests & {
+	release:  schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com", previewYield: quota: {cpu: "300m", memory: "256Mi"}}
+	upstream: [{apiVersion: "v1", kind: "Namespace", metadata: name: "app-rc"}, _quotaDeploy]
+}).objects
+previewUnderQuota: (schema.#Manifests & {
+	release:  schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com"}
+	upstream: [{apiVersion: "v1", kind: "Namespace", metadata: name: "app-rc"}, _quotaDeploy]
+}).objects

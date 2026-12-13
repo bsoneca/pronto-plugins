@@ -1,0 +1,118 @@
+package tests
+
+import (
+	"github.com/bsoneca/pronto-plugins/node/engine/schema"
+)
+
+// PRONTO-3725: a preview is capped where it runs. Its namespace gets a ResourceQuota and a LimitRange
+// of the release's own previewYield, its containers a memory limit, and its Dapr sidecars a CPU and a
+// memory limit; production's render has none of the three.
+
+_pqRC: {
+	release: {...}
+	_m: schema.#Manifests & {
+		"release": schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com", database: instances: 1} & release
+		upstream:  (_fixture & {ns: "app-rc", host: "rc.example.com", reg: "127.0.0.1:5000"}).objects
+	}
+	quota: [for o in _m.objects if o.kind == "ResourceQuota" {o}][0]
+	limit: [for o in _m.objects if o.kind == "LimitRange" {o}][0]
+	crud:  [for o in _m.objects if o.kind == "Deployment" && o.metadata.name == "app-crud" {o}][0]
+	// a container upstream sizes for nothing takes the preview's memory limit
+	db:     [for o in _m.objects if o.kind == "Cluster" {o}][0]
+	ticker: [for o in _m.objects if o.kind == "Deployment" && o.metadata.name == "app-ticker" {o}][0]
+}
+
+cases: {
+	"PRONTO-3725: a preview's namespace carries the ResourceQuota and LimitRange of its release's previewYield, and a preview container has a memory limit and its Dapr sidecar the limit annotations": {
+		_crud: _pqRC.crud
+		// every value is read through an interpolation, which resolves a default: a disjunction left open would unify with _want and hide a changed default
+		_q: _pqRC.quota.spec.hard
+		_l: _pqRC.limit.spec.limits[0]
+		_a: _crud.spec.template.metadata.annotations
+		_got: {
+			quota:     {"limits.cpu": "\(_q["limits.cpu"])", "limits.memory": "\(_q["limits.memory"])", pods: "\(_q.pods)"}
+			quotaAt:   {name: "\(_pqRC.quota.metadata.name)", namespace: "\(_pqRC.quota.metadata.namespace)"}
+			limit:     {type: "\(_l.type)", default: {cpu: "\(_l.default.cpu)", memory: "\(_l.default.memory)"}, defaultRequest: {cpu: "\(_l.defaultRequest.cpu)", memory: "\(_l.defaultRequest.memory)"}}
+			limitAt:   "\(_pqRC.limit.metadata.name)"
+			memory:    "\(_crud.spec.template.spec.containers[0].resources.limits.memory)"
+			tickerMem: "\(_pqRC.ticker.spec.template.spec.containers[0].resources.limits.memory)"
+			cpu:       "\(_a["dapr.io/sidecar-cpu-limit"])"
+			sidecar:   "\(_a["dapr.io/sidecar-memory-limit"])"
+			cpuReq:    "\(_a["dapr.io/sidecar-cpu-request"])"
+			memReq:    "\(_a["dapr.io/sidecar-memory-request"])"
+			cpuLimit:  "\(_crud.spec.template.spec.containers[0].resources.limits.cpu)"
+			db:        {cpu: "\(_pqRC.db.spec.resources.limits.cpu)", memory: "\(_pqRC.db.spec.resources.limits.memory)"}
+		}
+		_want: {
+			quota:     {"limits.cpu": "8", "limits.memory": "24Gi", pods: "60"}
+			quotaAt:   {name: "app-preview-quota", namespace: "app-rc"}
+			limit:     {type: "Container", default: {cpu: "150m", memory: "512Mi"}, defaultRequest: {cpu: "25m", memory: "64Mi"}}
+			limitAt:   "app-preview-limits"
+			memory:    "256Mi"
+			tickerMem: "512Mi"
+			cpu:       "50m"
+			sidecar:   "128Mi"
+			cpuReq:    "10m"
+			memReq:    "32Mi"
+			cpuLimit:  "150m"
+			db:        {cpu: "500m", memory: "1Gi"}
+		}
+	}
+	"PRONTO-3725: a production render has no ResourceQuota or LimitRange and no dapr sidecar limit annotation": {
+		_got: {
+			quotas:  [for o in _production.objects if o.kind == "ResourceQuota" {o.metadata.name}]
+			limit:   [for o in _production.objects if o.kind == "LimitRange" {o.metadata.name}]
+			sidecar: [for o in _production.objects if o.kind == "Deployment" if o.spec.template.metadata != _|_ if o.spec.template.metadata.annotations != _|_ for k, _ in o.spec.template.metadata.annotations if k == "dapr.io/sidecar-cpu-limit" || k == "dapr.io/sidecar-memory-limit" {o.metadata.name}]
+		}
+		_want: {quotas: [], limit: [], sidecar: []}
+	}
+}
+
+// A container with a memory request and no limit: the limit is the larger of the request and the preview's, compared as quantities (1Gi is over 512Mi, 256Mi is not).
+_yield: {in: {...}, out: (schema.#YieldResources & {"in": in, y: schema.#Release.previewYield}).out}
+cases: {
+	"PRONTO-3725: an app memory request of 1Gi with no limit yields a 1Gi limit, a 256Mi one the preview's 512Mi, and an app's own limit stays": {
+		_a: (schema.#YieldResources & {in: {requests: memory: "1Gi"}, y: _yieldDefaults}).out
+		_b: (schema.#YieldResources & {in: {requests: memory: "256Mi"}, y: _yieldDefaults}).out
+		_c: (schema.#YieldResources & {in: {requests: memory: "1Gi", limits: memory: "2Gi"}, y: _yieldDefaults}).out
+		_got: {a: "\(_a.limits.memory)", b: "\(_b.limits.memory)", c: "\(_c.limits.memory)"}
+		_want: {a: "1Gi", b: "512Mi", c: "2Gi"}
+	}
+	"PRONTO-3725: a tenant's release (a tenant is never a preview) renders its own quota and limits and none of the preview's": {
+		_got: {names: [for o in _tenant.objects if o.kind == "ResourceQuota" || o.kind == "LimitRange" {o.metadata.name}]}
+		_want: {names: []}
+	}
+	"PRONTO-3725: a brawl-chess-sized preview (16 Deployments (electric at 1 replica, the rest 2), two database instances, electric at 2Gi) sums under its quota": {
+		_got: {cpu: _pqBig.m.quotaSums.cpuMillis, memoryMi: _pqBig.m.quotaSums.memoryMi, pods: _pqBig.m.quotaSums.pods, ok: len(_pqBig.m.violations) == 0}
+		_want: {cpu: _pqBig.wantCPU, memoryMi: _pqBig.wantMem, pods: 33, ok: true}
+	}
+}
+_yieldDefaults: (schema.#Release & _base).previewYield
+
+// What a preview of brawl-chess's size renders (PRONTO-3725): 16 meshed Deployments of 2 replicas, one container each of the app's limits (electric 2Gi, render 1Gi,
+// caddy, crud, auth and analyst 512Mi, the rest 256Mi, CPU the preview's 150m) and two database instances.
+_pqBig: {
+	_names: ["electric", "render", "caddy", "crud", "auth", "analyst", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10"]
+	_mem: {electric: "2Gi", render: "1Gi", caddy: "512Mi", crud: "512Mi", auth: "512Mi", analyst: "512Mi"}
+	m: schema.#Manifests & {
+		release: schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com", previewReplicas: 2, database: {instances: 2, previewInstances: 2}}
+		upstream: [
+			{apiVersion: "v1", kind: "Namespace", metadata: name: "app-rc"},
+			for n in _names {
+				apiVersion: "apps/v1"
+				kind:       "Deployment"
+				metadata: {name: "app-\(n)", namespace: "app-rc"}
+				spec: {
+					replicas: 1
+					template: metadata: annotations: "dapr.io/enabled": "true"
+					template: spec: containers: [{name: n, image: "127.0.0.1:5000/app-\(n):latest@sha256:\(_d)", resources: limits: memory: [if _mem[n] != _|_ {_mem[n]}, "256Mi"][0]}]
+				}
+			},
+			(_fixture & {ns: "app-rc", host: "rc.example.com", reg: "127.0.0.1:5000"}).objects[2],
+		]
+	}
+	// electric is one writer (Recreate) so stays at one replica: 31 pods at (150m + 50m sidecar) and the two database instances at 500m
+	wantCPU: 31*200 + 2*500
+	// the app's limits and a 128Mi sidecar each pod, the databases at 1Gi
+	wantMem: 2048 + 2*(1024+4*512+10*256) + 31*128 + 2*1024
+}
