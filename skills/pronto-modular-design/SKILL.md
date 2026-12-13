@@ -63,6 +63,14 @@ Rerunning it changes only what is missing or regenerated; the app's own files ar
 - **Join**: embeds the exports (`join` paths) and keeps only the checks that span modules (ids unique across everything, no repeats,
   derived walks). Its stubs keep the field order of the original files.
 
+## Tests in chunks
+
+A module names the unit suites that check its data (`tests`, the names `tests/unit/suites.cue`'s `#Suite` lists), and `app: #App &
+{tests: [...]}` at the top of `modules/modules.cue` names the suites no module owns (the harness's, the app's wiring). `app` is
+what turns the chunks on; with neither, the app is linted and built as before. Then `modules/build.nu` writes
+`modules/chunks.json` and `modules/lint.ts` fails when a suite is in no chunk, in two chunks, in a chunk that does not list it, or
+when no check of `test` runs `tests/unit.ts -- <suite>` (`.bayt/checks.yaml`). `app` names that chunk, never a module.
+
 ## Pitfalls
 
 - **Hidden fields are package-scoped.** A check another package must read (`_ids`, `_habilidades`) becomes a definition field

@@ -15,4 +15,10 @@ package modules
 	// The subtrees of the app's data it writes: dotted paths, a segment `*`, `a|b` or a range `1-9`; a path owns what is
 	// under it. modules/lint.ts refuses two modules whose paths overlap.
 	owns: [...string]
+	// The unit suites (tests/unit/suites.cue) that check this module's data: its chunk of the gate.
+	tests?: [...string]
 }
+
+// The suites no module owns (the harness's, the app's wiring): the chunk named app. Its presence turns the chunks on:
+// modules/lint.ts then holds every suite to exactly one chunk, and build.nu writes modules/chunks.json.
+#App: {tests: [...string]}

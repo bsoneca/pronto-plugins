@@ -3,10 +3,12 @@
 //   - a module imports another module's CUE (only the schema is imported; any other module is read through its export),
 //   - two modules own overlapping paths (`owns`: dotted paths of the app's data, where a segment may be `*`, `a|b` or
 //     a range `1-9`, and a path owns everything under it),
-//   - `needs` has a cycle, names a module that is not listed, or a folder under modules/ is not listed.
+//   - `needs` has a cycle, names a module that is not listed, or a folder under modules/ is not listed,
+//   - and, once modules.cue has an `app` (the suites no module owns) or a module names `tests`, the unit suites of
+//     tests/unit/suites.cue: each in exactly one chunk, and each run by a check of the app's `test`.
 // Written by pronto-modular-design (modular-design/lint.ts in pronto-plugins): regenerated, do not edit.
 
-type Module = { needs: string[]; owns: string[] };
+type Module = { needs: string[]; owns: string[]; tests?: string[] };
 
 const cue = Deno.env.get("CUE") ?? "cue";
 const out = await new Deno.Command(cue, { args: ["export", "./modules", "--out", "json"], stdout: "piped", stderr: "piped" }).output();
@@ -14,9 +16,16 @@ if (!out.success) {
   console.error(`modules/modules.cue: ${new TextDecoder().decode(out.stderr)}`);
   Deno.exit(1);
 }
-const modules: Record<string, Module> = JSON.parse(new TextDecoder().decode(out.stdout)).modules;
+const doc = JSON.parse(new TextDecoder().decode(out.stdout));
+const modules: Record<string, Module> = doc.modules;
+const app: { tests?: string[] } | null = doc.app ?? null;
 const names = Object.keys(modules);
 const problems: string[] = [];
+const cueRun = async (args: string[]) => {
+  const r = await new Deno.Command(cue, { args, stdout: "piped", stderr: "piped" }).output();
+  const text = new TextDecoder();
+  return { ok: r.success, out: text.decode(r.stdout), err: text.decode(r.stderr).trim() };
+};
 
 // The module path of the app (cue.mod/module.cue), without its major version.
 const mod = (await Deno.readTextFile("cue.mod/module.cue")).match(/^module:\s*"([^"@]+)/m)?.[1];
@@ -93,8 +102,60 @@ for (let i = 0; i < names.length; i++) {
   }
 }
 
+// Every suite in exactly one chunk (the tests of the module whose data it checks, or `app`), run by a check.
+const chunked = app !== null || names.some((n) => modules[n].tests !== undefined);
+if (chunked) {
+  const testing = names.filter((n) => modules[n].tests !== undefined);
+  if (names.includes("app")) {
+    problems.push("app is the chunk of the suites no module owns (app.tests), not a module's name");
+  } else if (!app) {
+    problems.push(`${testing.join(", ")} name tests, but modules.cue has no app.tests: the suites are chunked only when app.tests lists the rest`);
+  } else {
+    const suitesOut = await cueRun(["eval", "tests/unit/suites.cue", "-e", "#Suite"]);
+    const suites = [...suitesOut.out.matchAll(/"([^"\n]+)"/g)].map((m) => m[1]);
+    if (suites.length === 0) problems.push(`tests/unit/suites.cue: #Suite names no suite${suitesOut.err ? `: ${suitesOut.err}` : ""}`);
+    if (suites.length) {
+      const chunks: Record<string, string[]> = { app: app.tests ?? [] };
+      for (const n of names) if (modules[n].tests) chunks[n] = modules[n].tests!;
+      const owners: Record<string, string[]> = {};
+      for (const [chunk, list] of Object.entries(chunks)) for (const s of list) (owners[s] ??= []).push(chunk);
+      for (const [chunk, list] of Object.entries(chunks)) {
+        for (const s of list) if (!suites.includes(s)) problems.push(`${chunk} tests ${s}, which tests/unit/suites.cue does not list`);
+      }
+      for (const s of suites) {
+        const where = owners[s] ?? [];
+        if (!where.length) problems.push(`the suite ${s} is in no chunk: list it in the tests of the module whose data it checks, or in app.tests`);
+        if (where.length > 1) problems.push(`the suite ${s} is in ${where.length} chunks (${[...where].sort().join(", ")}): a suite runs in exactly one`);
+      }
+      const checks = await cueRun(["export", ".bayt/checks.yaml", "-e", "say.test.rulemap", "--out", "json"]);
+      const run = new Set<string>();
+      if (!checks.ok) problems.push(`.bayt/checks.yaml: ${checks.err} (run generate)`);
+      else {
+        const walk = (v: unknown): void => {
+          if (Array.isArray(v)) return v.forEach(walk);
+          if (v === null || typeof v !== "object") return;
+          for (const [k, x] of Object.entries(v)) {
+            if (k !== "cmds" || !Array.isArray(x)) {
+              walk(x);
+              continue;
+            }
+            for (const c of x as Record<string, unknown>[]) {
+              const d = c && typeof c === "object" ? (c as Record<string, unknown>).do : undefined;
+              if (typeof d === "string") for (const m of d.matchAll(/tests\/unit\.ts\s+--\s+([a-z][a-z0-9_]*)(?=[\s"'};]|$)/g)) run.add(m[1]);
+            }
+          }
+        };
+        walk(JSON.parse(checks.out));
+      }
+      for (const s of suites) {
+        if (!run.has(s)) problems.push(`the suite ${s} has no test check: no check runs tests/unit.ts -- ${s} (program.cue), so no chunk would run it`);
+      }
+    }
+  }
+}
+
 if (problems.length) {
   console.error(problems.map((p) => `modules: ${p}`).join("\n"));
   Deno.exit(1);
 }
-console.log(`modules: ${names.length} modules, no cross-module import, no overlap, no cycle`);
+console.log(`modules: ${names.length} modules, no cross-module import, no overlap, no cycle${chunked ? ", every suite in one chunk and run by a check" : ""}`);

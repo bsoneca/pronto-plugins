@@ -38,8 +38,8 @@ From a pronto app (a `program.cue`, a `cue.mod`):
 | `.gitignore` | each module's `deps/` and each place an export is written for the join, added when missing |
 
 `modules/modules.cue` lists the modules, held by `#Modules`: `needs` (the modules whose exports it reads), `expr` (what of the
-package is its export), `join` (where the export is also written, for the package that joins the modules) and `owns` (dotted
-paths of the data it writes, a segment `*`, `a|b` or `1-9`).
+package is its export), `join` (where the export is also written, for the package that joins the modules), `owns` (dotted
+paths of the data it writes, a segment `*`, `a|b` or `1-9`) and `tests` (the unit suites that check it).
 
 The **join** is a package of the app's that embeds the exports and merges their disjoint subtrees. It checks only what spans
 modules; each module has already checked its own data.
@@ -47,13 +47,32 @@ modules; each module has already checked its own data.
 ## The lint
 
 `modules/lint.ts` runs in `test` and fails when a module imports another module's CUE (the schema excepted), when two modules own
-overlapping paths, when `needs` has a cycle or names a module that is not listed, or when a folder under `modules/` is not listed.
+overlapping paths, when `needs` has a cycle or names a module that is not listed, when a folder under `modules/` is not listed, and
+over the unit suites (below) once an app chunks them.
+
+## Tests in chunks
+
+A module names the unit suites that check its data (`tests`: the names `tests/unit/suites.cue`'s `#Suite` lists), and `app` names
+the suites no module owns — the harness's, the app's wiring:
+
+```cue
+modules: #Modules & {
+	example: {needs: ["schema"], owns: ["items.example"], tests: ["lessons"]}
+}
+
+app: #App & {tests: ["harness"]}
+```
+
+`app` is what turns the chunks on: an app with no `app` and no module `tests` is linted and built as before. Then
+`modules/build.nu` writes `modules/chunks.json` (the suites, and each chunk's suites) and `modules/lint.ts` holds every suite to
+exactly one chunk, run by a check of the app's `test` (`tests/unit.ts -- <suite>` in `.bayt/checks.yaml`). `app` is the name of
+that chunk, never of a module.
 
 ## Tests
 
 - [`tests.cue`](tests.cue): what the host writes, checked with `cue vet`.
 - [`test.nu`](test.nu): the installer, the build step and the lint against a fresh example app, including an overlap, a
-  cross-module import and a cycle the lint refuses.
+  cross-module import, a cycle and a suite out of its chunk that the lint refuses.
 
 ```sh
 ./saytw --script tools.nu cue vet -c ./modular-design
