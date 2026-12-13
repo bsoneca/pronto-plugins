@@ -290,6 +290,24 @@ import (
 		heartbeatMs: int & >=1000
 		_beatsStale: (heartbeatMs*5 <= meter.attempts.staleAfterS*1000) & true
 	}
+	// A failed poll of the actor's own command (PRONTO-3764, substrate.js pollErrorVerdict): at most `maxConsecutive` in a row and at most
+	// `maxWaitS` since the last good poll are retried with a 2/4/8/16/32 s backoff; past either the controller reads the actor's state and
+	// closes the attempt with what it says (`actorGoneVerdict`) instead of throwing the poll's error.
+	actorPoll: {
+		maxConsecutive: int & >=1
+		maxWaitS:       int & >=1
+	}
+	// The exit code a run ends with when its actor is gone (PRONTO-3764, substrate.js actorGoneVerdict): an actor the cgroup killed for memory
+	// (`OOMKilled`, or the 137 it leaves) and an actor whose end says something else are both 6 (the run failed), and the reason names which.
+	actorExits: {
+		oomKilled: int
+		gone:      int
+	}
+	// The progress a run keeps while Actor 1 works (PRONTO-3764): every `everyMs` the controller copies the transcripts that grew out of the
+	// actor to the meter and logs what the actor is doing and holding, so a kill leaves a readable attempt instead of nothing.
+	actorSnapshot: {
+		everyMs: int & >=10000
+	}
 	// The scoped GitHub token (PRONTO-3369): Keychain item and Secret are named `<prefix>-<owner>-<repo>`; only a fine-grained token qualifies.
 	ghToken: {
 		keychainPrefix: string & =~"^[a-z0-9-]+$"
@@ -513,6 +531,17 @@ substrate: #Substrate & {
 		sweepGraceMs:   600000
 		heartbeatMs:    60000
 	}
+	actorPoll: {
+		maxConsecutive: 5
+		maxWaitS:       60
+	}
+	actorExits: {
+		oomKilled: 6
+		gone:      6
+	}
+	actorSnapshot: {
+		everyMs: 120000
+	}
 	ghToken: {
 		keychainPrefix: "pronto-factory-gh"
 		secretPrefix:   "github-token"
@@ -560,8 +589,8 @@ substrate: #Substrate & {
 	}
 
 	controllerJob: {
-		image:                   "localhost:30500/pronto-factory-controller@sha256:001b32fdd8c8ec4a2357846f04773599e3bbab5b1b27ea83277a8db9102c6db2"
-		sourceHash:              "019bc2006fa2a92c00885993b809ea90a0b31d56f957452f5039b5b65f2a53a7"
+		image:                   "localhost:30500/pronto-factory-controller@sha256:ca065d446504b38dd5b93d129103979d3b24eb5628c2391de99ddf8a6e5bbc68"
+		sourceHash:              "9a8e03382562061a98be964f0b66992b35134c19ede4f605c0cb1454dda66021"
 		namePrefix:              "factory"
 		serviceAccount:          "factory-controller"
 		role:                    "controller"
@@ -620,6 +649,9 @@ substrate: #Substrate & {
 				{apiGroups: ["apps"], resources: ["deployments"], resourceNames: [meter.deploy.name], verbs: ["get"]},
 				{apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list"]},
 			]}
+			// PRONTO-3764: what a worker pod says of an actor that is gone (`OOMKilled` in its container status), read by `get`/`list` only: no
+			// pods/log, no pods/exec, nothing written.
+			"worker-pods": {namespace: "pronto-factory", rules: [{apiGroups: [""], resources: ["pods"], verbs: ["get", "list"]}]}
 		}
 	}
 
@@ -702,6 +734,11 @@ substrate: #Substrate & {
 			{name: "DENO_NO_UPDATE_CHECK", value: "1"},
 			{name: "CUE_CACHE_DIR", value: "/home/dev/.cache/cue"},
 			{name: "CUE_CACHE", value: "/home/dev/.cache/cue"},
+			// The actor's cgroup holds 2 CPUs (PRONTO-3764): a Go runtime that counts the node's cores opens a thread pool the cgroup then
+			// throttles. GOMEMLIMIT is a soft limit on each Go process's own heap (every Go process in the actor has its own 3 GiB, so
+			// several together can still pass the 8 GiB cgroup limit): it makes a process collect before it grows, it does not cap the actor.
+			{name: "GOMAXPROCS", value: "2"},
+			{name: "GOMEMLIMIT", value: "3GiB"},
 		]
 	}
 

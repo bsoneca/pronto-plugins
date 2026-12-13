@@ -52,8 +52,20 @@ import {
 import {
   actorTemplateManifest,
   actorTemplateName,
+  actorGoneVerdict,
   admitByCapacity,
+  actorList,
+  actorName,
   actorPlacementProblem,
+  parseMemoryOutput,
+  pollErrorVerdict,
+  safeLogText,
+  safeProcessName,
+  safeToolName,
+  workerPodJson,
+  meterCostUsd,
+  SNAPSHOT_TRANSCRIPT_CAP,
+  snapshotTranscriptPlan,
   clusterConfigDrift,
   resumeStep,
   parseActorTemplateName,
@@ -689,7 +701,20 @@ interface ActorProcessResult {
   durationMs: number | null;
 }
 
-/** Dispatches async `POST /process` and polls `GET /process/:id` so long commands avoid `atenet-router`'s 5-min idle timeout. */
+/** Waits `ms`, or less when `signal` aborts: the caller's next look at the signal then ends the run, so a retry's backoff never holds an eviction. */
+function sleepOrAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => { clearTimeout(t); signal?.removeEventListener("abort", done); resolve(); };
+    const t = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** Dispatches async `POST /process` and polls `GET /process/:id` so long commands avoid `atenet-router`'s 5-min idle timeout.
+ * A poll that atenet-router or the actor's proxy answers badly, or that never lands, is retried while `actorPoll` allows it
+ * (substrate.js `pollErrorVerdict`): a router that blips for one poll must not end a five-hour run. Past the retries the failure is thrown
+ * with what the poll answered, and the caller reads the actor's own state (`actorGoneVerdict`) before it closes the attempt. */
 async function actorRunProcess(
   proxyUrl: string,
   req: { command: string | string[]; cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number },
@@ -707,19 +732,49 @@ async function actorRunProcess(
   }
   const { jobId } = JSON.parse(startText) as { jobId: string };
   const pollMs = opts.pollMs ?? 2000;
+  // How long the poll has failed in a row, and when the last good answer came: `pollErrorVerdict`'s two bounds.
+  let consecutive = 0;
+  let lastOkMs = Date.now();
   for (;;) {
     if (opts.abortSignal?.aborted) {
       const why = opts.abortSignal.reason;
       throw why instanceof Error ? why : new Error(String(why ?? "aborted"));
     }
-    const pollResp = await fetch(`${proxyUrl}/process/${encodeURIComponent(jobId)}`, {
-      signal: transferSignal(opts.abortSignal, 15_000),
-    });
-    const pollText = await pollResp.text();
-    if (!pollResp.ok) {
-      throw new Error(`GET /process/${jobId} failed (${pollResp.status}): ${pollText}`);
+    let answered: { ok: boolean; status: number; text: string } | null = null;
+    let failed: Error | null = null;
+    try {
+      const pollResp = await fetch(`${proxyUrl}/process/${encodeURIComponent(jobId)}`, {
+        signal: transferSignal(opts.abortSignal, 15_000),
+      });
+      answered = { ok: pollResp.ok, status: pollResp.status, text: await pollResp.text() };
+    } catch (e) {
+      // The run's own phase abort (an eviction, a deadline, a signal) ends the run here: it is never polled again, whatever the verdict says.
+      if (opts.abortSignal?.aborted) throw e;
+      failed = e as Error;
     }
-    const status = JSON.parse(pollText) as ActorProcessResult;
+    const sinceOkMs = Date.now() - lastOkMs;
+    if (failed !== null) {
+      const verdict = pollErrorVerdict({ errName: failed.name, consecutive, sinceOkMs }, substrateCfg.actorPoll);
+      if (verdict.action === "retry") {
+        consecutive += 1;
+        await sleepOrAbort(verdict.waitMs, opts.abortSignal);
+        continue;
+      }
+      throw failed;
+    }
+    if (!answered!.ok) {
+      const verdict = pollErrorVerdict({ status: answered!.status, consecutive, sinceOkMs }, substrateCfg.actorPoll);
+      if (verdict.action === "retry") {
+        consecutive += 1;
+        await sleepOrAbort(verdict.waitMs, opts.abortSignal);
+        continue;
+      }
+      // The body is the actor's proxy's (untrusted): one capped line, since the message reaches the run's log.
+      throw new Error(`GET /process/${jobId} failed (${answered!.status}): ${safeLogText(answered!.text, 200)}`);
+    }
+    consecutive = 0;
+    lastOkMs = Date.now();
+    const status = JSON.parse(answered!.text) as ActorProcessResult;
     if (status.status !== "running") return status;
     await new Promise((r) => setTimeout(r, pollMs));
   }
@@ -1159,6 +1214,44 @@ async function listActors(transport: Transport, profile: string): Promise<unknow
   throw new Error(`could not list actors: ${last}`);
 }
 
+/** What the actor's own state says about a poll of its command that failed (PRONTO-3764): `actorGoneVerdict` on the actor as
+ * `ate get actors` lists it and on the worker pod it ran on (its container statuses: an out-of-memory kill above all), or null when the list
+ * cannot be read or the actor is alive, in which case the poll's own error stands and nothing is invented for the attempt's reason.
+ * `lastMemory` is what the last snapshot read of the actor's memory: the reason names it when nothing says why the actor ended. */
+async function actorEndVerdict(
+  transport: Transport,
+  profile: string,
+  name: string,
+  lastMemory: { current: number | null; peak: number | null } | null,
+): Promise<{ exit: number; reason: string } | null> {
+  let actors: unknown;
+  try {
+    actors = await listActors(transport, profile);
+  } catch {
+    return null;
+  }
+  let actor: unknown = null;
+  try {
+    actor = actorList(actors).find((a) => actorName(a) === name) ?? null;
+  } catch {
+    return null;
+  }
+  // The worker pod it ran on, read-only (the controller's `worker-pods` Role): best effort, an unreadable pod list leaves the actor's own state.
+  let pod: unknown = null;
+  if (actor !== null) {
+    try {
+      const res = await runKubectl(transport, profile, ["get", "pods", "-n", substrateCfg.namespace, "-o", "json"], { timeoutMs: 30_000 });
+      if (res.ok) pod = workerPodJson(JSON.parse(res.stdout), actor);
+    } catch { /* the actor's own state stands */ }
+  }
+  try {
+    const verdict = actorGoneVerdict(actor, pod, substrateCfg, lastMemory);
+    return verdict.exit === null ? null : { exit: verdict.exit, reason: String(verdict.reason) };
+  } catch {
+    return null;
+  }
+}
+
 /** Admission by capacity for `roles`: waits (looking every `admission.pollMs`, `say` each time) while a role has no free worker, up to `maxWaitMin`. */
 async function waitForCapacity(transport: Transport, profile: string, roles: string[], maxWaitMin: number, say: (l: string) => void) {
   let d = admitByCapacity(substrateCfg.workerPools, await listActors(transport, profile), { maxWaitMin, roles });
@@ -1382,13 +1475,143 @@ async function loadIssueDetails(key: string, repoDir: string, cliTitle: string |
   throw new Error(`could not load issue ${key} from devflow board (pass --title and --description if running offline)`);
 }
 
-async function extractTranscriptsFromActor(proxyUrl: string, destName: string, projectsDir = DEFAULT_PROJECTS, signal?: AbortSignal) {
-  const listRes = await actorRunProcess(proxyUrl, {
-    command: [
-      "deno",
-      "eval",
-      "--no-config",
-      `const out = [];
+/** What one progress snapshot (PRONTO-3764) reads: the actor's proxy, the meter's attempt, the folder the pass mirrors what it takes in, the
+ * run's own logger and abort signal, and the meter's answer for the run's settled spend. */
+interface ActorSnapshotDeps {
+  proxyUrl: string;
+  state: StateClient;
+  dir: string;
+  mr: MeterRun;
+  transport: Transport;
+  profile: string;
+  say: (msg: string) => void;
+  signal: AbortSignal;
+  /** Called with each pass's memory reading, for the run's failure reason. */
+  onMemory?: (m: { current: number | null; peak: number | null }) => void;
+  /** True once `stop()` ran: a pass in flight then neither stores nor says anything. */
+  stopped?: () => boolean;
+}
+
+const GiB = (bytes: number | null): string => (bytes === null ? "?" : String(Math.round((bytes / 1073741824) * 100) / 100));
+
+/** Where the actor is, from a transcript it wrote (PRONTO-3764): its assistant turns and the last tool it called. The actor is untrusted, so a
+ * line that is not JSON is skipped rather than read. */
+/** The tool name is the actor's own text, so only a plain name (`safeToolName`) is kept: anything else is `?`. */
+function transcriptProgress(bytes: Uint8Array): { turns: number; lastTool: string | null } {
+  let turns = 0;
+  let lastTool: string | null = null;
+  for (const line of new TextDecoder().decode(bytes).split("\n")) {
+    const t = line.trim();
+    if (!t) continue;
+    let ev: unknown;
+    try {
+      ev = JSON.parse(t);
+    } catch {
+      continue;
+    }
+    const e = ev as { type?: unknown; message?: { content?: unknown } };
+    if (e?.type !== "assistant") continue;
+    turns += 1;
+    for (const b of Array.isArray(e.message?.content) ? (e.message!.content as unknown[]) : []) {
+      const block = b as { type?: unknown; name?: unknown };
+      if (block?.type === "tool_use" && typeof block.name === "string") lastTool = safeToolName(block.name);
+    }
+  }
+  return { turns, lastTool };
+}
+
+/** One progress snapshot while Actor 1 works (PRONTO-3764): the transcripts that grew since the last pass go to the meter, and one line says
+ * where the actor is and what it holds — its turns and last tool, what the meter has settled, its cgroup memory and its busiest process. This
+ * is what a kill leaves behind, so a pass that cannot be read is logged by its caller and never fails the run.
+ * @param seen the last pass's `{rel: size}`, grown in place: a file the meter took is not taken again at the same size
+ * @param sent the bytes this attempt has put at the meter, by rel: the attempt's budget (`snapshotTranscriptPlan`) counts against it
+ */
+async function actorSnapshotPass(d: ActorSnapshotDeps, seen: Record<string, number>, sent: Record<string, number>) {
+  const mem = await actorRunProcess(d.proxyUrl, {
+    command: "cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.peak 2>/dev/null; ps -eo rss,args --sort=-rss 2>/dev/null | head -8; grep -E '^Mem(Total|Available):' /proc/meminfo 2>/dev/null",
+    cwd: "/work",
+    timeoutMs: 30_000,
+  }, { abortSignal: d.signal });
+  const memOut = parseMemoryOutput(mem.stdout);
+  d.onMemory?.({ current: memOut.current, peak: memOut.peak });
+  // An actor within 10% of its memory limit is not asked to walk and copy its files: the memory reading is the pass's whole load then.
+  const limit = substrateCfg.actorDefaults.actorMemoryBytes;
+  const tight = Math.max(memOut.current ?? 0, memOut.peak ?? 0) > limit * 0.9;
+  const entries = tight || d.stopped?.() ? null : await listActorTranscripts(d.proxyUrl, d.signal);
+  Deno.mkdirSync(d.dir, { recursive: true, mode: 0o700 });
+  let stored = 0;
+  if (entries !== null) {
+    const plan = snapshotTranscriptPlan(seen, entries, sent, SNAPSHOT_TRANSCRIPT_CAP);
+    if (!plan.ok) d.say(`snapshot: transcripts not read (${plan.reason})`);
+    else {
+      for (const t of plan.take) {
+        if (d.stopped?.()) return;
+        // `rel` passed validateTranscriptEntry: no absolute path, no "..", no backslash — safe under the mirror folder.
+        const local = join(d.dir, t.rel);
+        await actorDownloadFile(d.proxyUrl, t.path, local, d.signal);
+        const bytes = await Deno.readFile(local);
+        if (d.stopped?.()) return;
+        if (await d.state.putTranscript(t.rel, bytes)) {
+          sent[t.rel] = bytes.byteLength;
+          seen[t.rel] = t.size;
+          stored += 1;
+        }
+      }
+    }
+  }
+  // Where the actor is: the biggest transcript the actor lists, from the mirror this run keeps (the pass took it, or an earlier one did).
+  let where = tight ? "transcripts skipped (memory near its limit)" : "no transcript yet";
+  const biggest = (entries ?? []).filter((e) => e.rel.endsWith(".jsonl")).sort((a, b) => b.size - a.size)[0];
+  if (biggest !== undefined && seen[biggest.rel] !== undefined) {
+    const { turns, lastTool } = transcriptProgress(await Deno.readFile(join(d.dir, biggest.rel)));
+    where = `${turns} turns, last tool ${lastTool ?? "none"}`;
+  }
+  const status = await meterStatus(d.transport, d.profile, d.mr);
+  const settled = meterFigures(status).settled?.attempt;
+  if (d.stopped?.()) return;
+  // Everything the actor wrote is cleaned before it reaches a log line `submit` parses: a program's name only, never its arguments.
+  d.say(`snapshot: ${where}, stored ${stored}, settled $${typeof settled === "number" ? settled : "?"}, memory ${GiB(memOut.current)}/${GiB(memOut.peak)} GiB, top: ${memOut.top ? safeProcessName(memOut.top.args) : "?"} ${memOut.top?.rss ?? 0} KiB`);
+}
+
+/** The progress snapshots of a live phase (PRONTO-3764): one pass every `actorSnapshot.everyMs` while the phase runs, never two at once, and
+ * stopping waits for the pass in flight so a kill mid-pass still leaves what that pass had stored. */
+function startActorSnapshots(d: ActorSnapshotDeps): { stop: () => Promise<void>; lastMemory: () => { current: number | null; peak: number | null } | null } {
+  const seen: Record<string, number> = {};
+  const sent: Record<string, number> = {};
+  let busy = false;
+  let stopped = false;
+  let last: { current: number | null; peak: number | null } | null = null;
+  // The pass's own abort, joined with the phase's: stopping aborts it, so a pass in flight never PUTs over what the end-of-run extraction stores.
+  const own = new AbortController();
+  const deps: ActorSnapshotDeps = {
+    ...d,
+    signal: AbortSignal.any([d.signal, own.signal]),
+    onMemory: (m) => { last = m; },
+    stopped: () => stopped,
+  };
+  const timer = setInterval(() => {
+    if (busy || stopped) return;
+    busy = true;
+    actorSnapshotPass(deps, seen, sent)
+      .catch((e) => { if (!stopped) d.say(`snapshot failed: ${safeLogText(redactSecrets((e as Error).message, [d.mr.runKey]))}`); })
+      .finally(() => { busy = false; });
+  }, substrateCfg.actorSnapshot.everyMs);
+  return {
+    lastMemory: () => last,
+    stop: async () => {
+      stopped = true;
+      own.abort(new Error("snapshots stopped"));
+      clearInterval(timer);
+      // The pass in flight is aborted and checks `stopped` before each PUT and before it says anything; it gets a moment to unwind.
+      const grace = Date.now() + 5_000;
+      while (busy && Date.now() < grace) await new Promise((r) => setTimeout(r, 100));
+    },
+  };
+}
+
+/** The actor's own listing of every regular file under its Claude project directory, run in the actor and never in the controller. The
+ * controller's side of it (`capTranscriptEntries`, `validateTranscriptEntry`) bounds what an untrusted actor can make it copy. */
+const TRANSCRIPT_WALK_SCRIPT = `const out = [];
 function walk(dir) {
   try {
     for (const e of Deno.readDirSync(dir)) {
@@ -1401,18 +1624,30 @@ function walk(dir) {
   } catch {}
 }
 walk("/work/claude/projects");
-console.log(JSON.stringify(out));`,
-    ],
+console.log(JSON.stringify(out));`;
+
+/** The actor's transcripts as its own listing says them, or null when the actor will not answer or its answer is not the listing. */
+async function listActorTranscripts(
+  proxyUrl: string,
+  signal?: AbortSignal,
+): Promise<{ path: string; rel: string; isFile: boolean; isSymlink: boolean; size: number }[] | null> {
+  const listRes = await actorRunProcess(proxyUrl, {
+    command: ["deno", "eval", "--no-config", TRANSCRIPT_WALK_SCRIPT],
     cwd: "/work",
     timeoutMs: 30_000,
   }, { abortSignal: signal });
-  if (listRes.code !== 0) return 0;
-  let entries: { path: string; rel: string; isFile: boolean; isSymlink: boolean; size: number }[] = [];
+  if (listRes.code !== 0) return null;
   try {
-    entries = JSON.parse(listRes.stdout.trim());
+    return JSON.parse(listRes.stdout.trim());
   } catch {
-    return 0;
+    return null;
   }
+}
+
+async function extractTranscriptsFromActor(proxyUrl: string, destName: string, projectsDir = DEFAULT_PROJECTS, signal?: AbortSignal) {
+  const listed = await listActorTranscripts(proxyUrl, signal);
+  if (listed === null) return 0;
+  const entries = listed;
   // Actor 1 is untrusted: bound what it can make the controller copy.
   const cap = capTranscriptEntries(entries);
   if (!cap.ok) throw new Error(`transcript extraction refused: ${cap.reason}`);
@@ -2732,6 +2967,11 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
   let exitCode = 6;
   let reason: string | null = null;
   let costUsd: number | null = null;
+  // The exit `actorGoneVerdict` (PRONTO-3764) read off the actor's own state when a poll of its command failed past its retries; null while the
+  // run's own verdict stands.
+  let actorGoneExit: number | null = null;
+  // The last good figure the meter watcher read: a run that dies before its own read falls back to it, and to the meter's settled spend.
+  let lastMeterSettled: number | null = null;
   let ledgerCostUsd: number | null = null;
   let session: string | null = null;
   let headSha: string | null = null;
@@ -2904,8 +3144,12 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
       polling = true;
       try {
         // No answer is not "all well": too many in a row stop the run (a run the controller cannot see is one it cannot cap).
-        const poll = meterPoll(pollFailures, await meterStatus(transport, profile, mr));
+        const watched = await meterStatus(transport, profile, mr);
+        const poll = meterPoll(pollFailures, watched);
         pollFailures = poll.failures;
+        // The last good figure (PRONTO-3764): a run that dies before its own read still reports what the meter had settled.
+        const watchedSettled = meterFigures(watched).settled?.attempt;
+        if (typeof watchedSettled === "number") lastMeterSettled = watchedSettled;
         if (poll.stop !== null) {
           meterStop = poll.stop;
           abortLive(poll.stop, false);
@@ -2991,12 +3235,38 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
     const toRunning = await state.move("running", { claudeStarted: 1 });
     if (!toRunning.ok) throw new Error(`the attempt ledger did not take running: ${toRunning.message ?? toRunning.state}`);
     claudeStarted = true;
-    const claudeProc = await actorRunProcess(proxyA.url, {
-      command: claudeCmd,
-      cwd: "/work/repo",
-      stdin: brief,
-      timeoutMs: timeoutMin * 60_000,
-    }, { abortSignal: phase.signal });
+    // Progress that survives a kill (PRONTO-3764): while Claude works, the transcripts that grew go to the meter and one line says what the
+    // actor is doing and holding. A pass that cannot be read is logged and never fails the run.
+    const snapshots = startActorSnapshots({
+      proxyUrl: proxyA.url,
+      state,
+      dir: join(tmpDir, "snapshots"),
+      mr,
+      transport,
+      profile,
+      say: progress,
+      signal: phase.signal,
+    });
+    let claudeProc: ActorProcessResult;
+    try {
+      claudeProc = await actorRunProcess(proxyA.url, {
+        command: claudeCmd,
+        cwd: "/work/repo",
+        stdin: brief,
+        timeoutMs: timeoutMin * 60_000,
+      }, { abortSignal: phase.signal });
+    } catch (err) {
+      // A poll that failed past its retries: the actor's own state says how it ended — an out-of-memory kill above all — before the run does.
+      // A run the phase aborted (an eviction, a deadline, a signal) keeps its own reason; nothing is read there.
+      const gone = phase.signal.aborted ? null : await actorEndVerdict(transport, profile, actorA, snapshots.lastMemory());
+      if (gone !== null) {
+        actorGoneExit = gone.exit;
+        throw new Error(`${(err as Error).message}; ${gone.reason}`);
+      }
+      throw err;
+    } finally {
+      await snapshots.stop();
+    }
     progress(`claude finished (code ${claudeProc.code}${claudeProc.timedOut ? ", timed out" : ""})`);
     // The meter's own figures for the run (every call through it, whoever made it), read before the key is revoked.
     const finalStatus = await meterStatus(transport, profile, mr);
@@ -3401,10 +3671,26 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
       exitCode = 7;
       reason = String((phase.signal.reason as Error | undefined)?.message ?? phase.signal.reason ?? "evicted or timed out");
     } else {
-      exitCode = exitCode === 0 ? 6 : exitCode;
+      exitCode = actorGoneExit ?? (exitCode === 0 ? 6 : exitCode);
       reason = (err as Error).message;
     }
     ({ exit: exitCode, reason } = exitWithMeter({ exit: exitCode, reason, meterStop, aborted: stopped }));
+    // A run that died after Claude started spent something, whatever ended it (PRONTO-3764): the meter's settled spend for the attempt is read
+    // once more here, before the key goes, and stands in for the figure Claude's own result never gave. The watcher's last good figure is the
+    // fallback when the meter cannot be asked now either.
+    if (claudeStarted) {
+      const failedStatus = await meterStatus(transport, profile, mr);
+      costUsd = meterCostUsd(costUsd, failedStatus);
+      if (costUsd === null && lastMeterSettled !== null) costUsd = lastMeterSettled;
+    }
+    // And the transcripts go out best effort: a kill leaves the snapshots, but a clean end still copies what the actor holds.
+    if (claudeStarted && proxyA !== null) {
+      await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir)
+        .catch((e) => console.error(`transcript extraction after the failure failed: ${redactSecrets((e as Error).message, [mr.runKey])}`));
+      // And to the meter's ledger volume, as a clean end does: what the actor held when it ended is what the snapshots had not yet taken.
+      await uploadTranscripts(state, join(projectsDir, `factory-${key}-${attemptN}`))
+        .catch((e) => console.error(`transcript upload after the failure failed: ${redactSecrets((e as Error).message, [mr.runKey])}`));
+    }
     console.error(redactSecrets(reason, [mr.runKey]));
     return exitCode;
   } finally {

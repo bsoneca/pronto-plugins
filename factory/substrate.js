@@ -4,6 +4,7 @@ import configJson from "./config.json" with { type: "json" };
 import substrateJson from "./substrate.json" with { type: "json" };
 import { meter as meterRules, validateRegistration } from "./meter.js";
 import { breakerOpen, tripsBreaker } from "../devflow/flow.js";
+import { validateTranscriptEntry } from "./run.js";
 
 export const config = configJson;
 export const substrate = substrateJson;
@@ -400,6 +401,192 @@ export function meterFigures(status) {
     inflight: status?.inflight ?? null,
     calls: typeof status?.calls === "number" ? status.calls : null,
   };
+}
+
+/** What a run reports of its cost when its own path gave it no figure (PRONTO-3764): the meter's settled spend for the attempt — every call
+ * through the run's key, whoever made it — or the figure the run already has. `null` only when neither says. A run that died mid-Claude would
+ * otherwise record no spend at all, however much it had spent.
+ * @param {number | null} costUsd
+ * @param {any} status the meter's `GET /v1/runs/<id>` answer, or null
+ */
+export function meterCostUsd(costUsd, status) {
+  if (typeof costUsd === "number" && Number.isFinite(costUsd)) return costUsd;
+  const attempt = meterFigures(status).settled?.attempt;
+  return typeof attempt === "number" && Number.isFinite(attempt) ? attempt : null;
+}
+
+/** What a failed poll of an actor's command means (PRONTO-3764): `retry` (wait `waitMs` and poll the same job again) or `diagnose` (the failure
+ * is not transient, or the retries are spent, so the caller reads the actor's own state — `actorGoneVerdict` — and closes the attempt with what
+ * it says). Transient: a 502, 503 or 504 from atenet-router or the actor's proxy, a fetch `TypeError` (the connection never came up) and the
+ * per-poll timeout of the transfer's own 15 s deadline (Deno rejects `AbortSignal.timeout` with a `TimeoutError`, a fetch aborted by a signal with an
+ * `AbortError`: both are the poll not landing, never the run's phase abort, which is checked first by the caller and is named `PhaseAbort`). Not transient: a 404 (the job is gone, so no poll will ever answer it) and the run's
+ * own phase abort, whose error is named `PhaseAbort` — an eviction, a deadline or a signal ends the run, it is never polled again.
+ * The backoff is 2/4/8/16/32 s over `actorPoll.maxConsecutive` failures, and never past `actorPoll.maxWaitS` since the last good poll.
+ * @param {{ status?: number | null, errName?: string | null, consecutive?: number, sinceOkMs?: number }} p
+ * @param {{ maxConsecutive: number, maxWaitS: number }} [cfg] substrate.actorPoll
+ * @returns {{ action: "retry" | "diagnose", waitMs: number }} */
+export function pollErrorVerdict({ status = null, errName = null, consecutive = 0, sinceOkMs = 0 }, cfg = substrate.actorPoll) {
+  const n = Math.max(0, Number(consecutive) || 0);
+  const leftMs = cfg.maxWaitS * 1000 - Math.max(0, Number(sinceOkMs) || 0);
+  const transient = status === 502 || status === 503 || status === 504 || errName === "TypeError" || errName === "AbortError" || errName === "TimeoutError";
+  if (!transient || n >= cfg.maxConsecutive || leftMs <= 0) return { action: "diagnose", waitMs: 0 };
+  return { action: "retry", waitMs: Math.min(2000 * 2 ** n, leftMs) };
+}
+
+/** What the actor's worker pod says (PRONTO-3764): the pods of the actor's worker pool in the controller's namespace (`kubectl get pods -n
+ * pronto-factory -o json`), narrowed to the ones the actor ran on — the pool the actor reports (`status.workerAssignment.workerPool`: a pod is
+ * `<pool>-...` or carries the pool's name in a label) and its node (`status.assignedNode`) when both are known — and their container
+ * statuses merged as one `podJson` for `actorGoneVerdict`. null when no pod matches.
+ * @param {any} podsJson `kubectl get pods -o json` (a `{items: [...]}` list)
+ * @param {any} actorJson
+ * @returns {{ status: { containerStatuses: any[] } } | null} */
+export function workerPodJson(podsJson, actorJson) {
+  const pool = actorJson?.status?.workerAssignment?.workerPool;
+  if (typeof pool !== "string" || pool === "") return null;
+  const node = actorJson?.status?.assignedNode ?? actorJson?.status?.workerAssignment?.nodeName;
+  const items = Array.isArray(podsJson?.items) ? podsJson.items : Array.isArray(podsJson) ? podsJson : [];
+  const mine = items.filter((p) => {
+    const name = String(p?.metadata?.name ?? "");
+    const inPool = name === pool || name.startsWith(`${pool}-`) || Object.values(p?.metadata?.labels ?? {}).includes(pool);
+    return inPool && (typeof node !== "string" || node === "" || p?.spec?.nodeName === undefined || p.spec.nodeName === node);
+  });
+  if (mine.length === 0) return null;
+  return { status: { containerStatuses: mine.flatMap((p) => (Array.isArray(p?.status?.containerStatuses) ? p.status.containerStatuses : [])) } };
+}
+
+/** The actor states `actorGoneVerdict` reads as an end: only the ones that explicitly say so. Any other state (running, suspended, pending,
+ * resuming, suspending, creating, ...) is a live actor, and says nothing about a failed poll. */
+const ACTOR_TERMINAL_STATE = /^(ACTOR_STATE_)?(FAILED|ERROR|TERMINATED|TERMINATING|DELETED|DELETING|EXITED|STOPPED|KILLED|COMPLETED|SUCCEEDED|GONE|OOM_?KILLED)$/i;
+
+/** A memory figure in GiB, one decimal. @param {number} bytes */
+const gibOne = (bytes) => String(Math.round((bytes / 1073741824) * 10) / 10);
+
+/** What an actor's end means to the run whose poll of its command failed (PRONTO-3764): `{exit, reason}` when the actor's own state or its
+ * worker pod's says how it ended, and `{exit: null, reason: null}` while it is alive or says nothing legible — then the caller closes the
+ * attempt with the poll's own error, not with a guess. Modelled on controller.js `jobOutcome`'s mapping of the controller Job's own pod:
+ * `OOMKilled`, or the 137 a cgroup out-of-memory kill leaves the shell, is `actorExits.oomKilled` with a reason naming the actor's memory
+ * limit; any other end is `actorExits.gone` and says the cause is unknown (never a guess of one), with the last memory the run read when it
+ * has one (`lastMemory`, the last snapshot's `{current, peak}` in bytes). `podJson` is the worker pod the actor ran on (`workerPodJson`), read
+ * only for its `containerStatuses[]`' `terminated` and `lastState.terminated`. Only a state that says the actor ended (`ACTOR_TERMINAL_STATE`)
+ * is an end: every other state is live.
+ * @param {any} actorJson the actor as `ate get actors -a <atespace> -o json` lists it, or null when it is not there
+ * @param {any} [podJson]
+ * @param {any} [cfg] substrate
+ * @param {{ current?: number | null, peak?: number | null } | null} [lastMemory]
+ * @returns {{ exit: number | null, reason: string | null }} */
+export function actorGoneVerdict(actorJson, podJson = null, cfg = substrate, lastMemory = null) {
+  const x = cfg.actorExits;
+  const limit = cfg.actorDefaults.actorMemoryBytes;
+  const giB = Math.round((limit / 1073741824) * 10) / 10;
+  const seen = [lastMemory?.peak, lastMemory?.current].filter((n) => typeof n === "number" && Number.isFinite(n) && n > 0);
+  const mem = seen.length > 0 ? `; last memory ${gibOne(Math.max(...seen))}/${giB} GiB` : "";
+  if (!actorJson) return { exit: x.gone, reason: `actor ended (cause unknown; not listed${mem})` };
+  const ends = [actorJson?.status?.terminated, actorJson?.status?.lastState?.terminated]
+    .concat((podJson?.status?.containerStatuses ?? []).flatMap((s) => [s?.state?.terminated, s?.lastState?.terminated]))
+    .filter((t) => t && typeof t === "object");
+  if (ends.some((t) => t.reason === "OOMKilled" || Number(t.exitCode) === 137)) {
+    return { exit: x.oomKilled, reason: `actor out of memory (${giB} GiB)` };
+  }
+  const code = ends.map((t) => Number(t.exitCode)).find((c) => Number.isInteger(c) && c > 0);
+  if (code !== undefined) return { exit: x.gone, reason: `actor ended (cause unknown; exit ${code}${mem})` };
+  const state = String(actorJson?.status?.state ?? actorJson?.status?.phase ?? actorJson?.status?.reason ?? "unknown");
+  if (!ACTOR_TERMINAL_STATE.test(state)) return { exit: null, reason: null };
+  return { exit: x.gone, reason: `actor ended (cause unknown; state ${state.replace(/[^A-Za-z0-9_.-]/g, "?").slice(0, 40)}${mem})` };
+}
+
+/** A tool name an actor's transcript carries, as the controller may log it (PRONTO-3764): the actor is untrusted, so only a plain name
+ * (letters, digits and `_ . : -`, 1 to 64 of them) passes, and anything else is `?`.
+ * @param {unknown} name */
+export function safeToolName(name) {
+  return typeof name === "string" && /^[A-Za-z0-9_.:-]{1,64}$/.test(name) ? name : "?";
+}
+
+/** The process an actor's `ps` row names, as the controller may log it (PRONTO-3764): the program's basename only (never its arguments, which
+ * the actor wrote), printable ASCII `[A-Za-z0-9_.+@:-]` only, 80 characters at most, `?` when nothing is left.
+ * @param {unknown} args the row's `args` column */
+export function safeProcessName(args) {
+  const first = String(args ?? "").trim().split(/\s+/)[0] ?? "";
+  const base = first.slice(first.lastIndexOf("/") + 1);
+  const clean = base.replace(/[^A-Za-z0-9_.+@:-]/g, "").slice(0, 80);
+  return clean === "" ? "?" : clean;
+}
+
+/** Text an actor, or a failure it caused, wrote, as the controller may log it on one line (PRONTO-3764): control characters (newlines and
+ * escape sequences among them) become spaces, and the length is capped.
+ * @param {unknown} text @param {number} [max] */
+export function safeLogText(text, max = 300) {
+  let out = "";
+  for (const ch of String(text ?? "")) {
+    const c = ch.charCodeAt(0);
+    out += c < 0x20 || (c >= 0x7f && c <= 0x9f) ? " " : ch;
+  }
+  return out.replace(/ {2,}/g, " ").trim().slice(0, max);
+}
+
+/** What one snapshot pass may put at the meter for an attempt (PRONTO-3764): the meter's own budgets, as factory/meter.cue's
+ * `attempts.transcripts.maxBytes` (one file), `maxTotalBytes` (the attempt) and `maxFiles` (its files) set them. */
+export const SNAPSHOT_TRANSCRIPT_CAP = { fileBytes: 16 * 1024 * 1024, attemptBytes: 64 * 1024 * 1024, files: 64 };
+
+/** Which of the actor's transcript files one snapshot pass takes (PRONTO-3764): the regular `*.jsonl` files the last pass did not see or whose
+ * size grew since it saw them, and no more than the attempt's budget has left. The actor is untrusted, so the listing goes through
+ * `capTranscriptEntries` (a listing past the caps refuses the whole pass) and every entry through `validateTranscriptEntry`; a file over the
+ * meter's per-file limit, or too big for what the attempt has left, is left to the end-of-run extraction. A transcript only grows, so a file
+ * whose size the last pass recorded is not taken again.
+ * @param {Record<string, number>} before the last pass's `{rel: size}` (`{}` on the first pass)
+ * @param {{ rel: string, path: string, isFile: boolean, isSymlink: boolean, size: number }[]} entries the walker's listing
+ * @param {Record<string, number>} sent the bytes this attempt already put at the meter, by rel
+ * @param {{ fileBytes: number, attemptBytes: number, files?: number }} [cap]
+ * @returns {{ ok: boolean, reason: string | null, take: { rel: string, path: string, size: number }[] }} */
+export function snapshotTranscriptPlan(before, entries, sent, cap = SNAPSHOT_TRANSCRIPT_CAP) {
+  const list = Array.isArray(entries) ? entries : [];
+  const capped = capTranscriptEntries(list);
+  if (!capped.ok) return { ok: false, reason: capped.reason, take: [] };
+  const seen = before ?? {};
+  const done = sent ?? {};
+  let left = cap.attemptBytes - Object.values(done).reduce((n, b) => n + (Number(b) || 0), 0);
+  let files = (cap.files ?? Infinity) - Object.keys(done).length;
+  const take = [];
+  for (const ent of list) {
+    const rel = String(ent?.rel ?? "");
+    if (!validateTranscriptEntry(rel, { isFile: ent?.isFile === true, isSymlink: ent?.isSymlink === true }).ok) continue;
+    const size = Math.max(0, Number(ent?.size) || 0);
+    if (seen[rel] === size || size > cap.fileBytes || size > left) continue;
+    // A name the meter already holds is overwritten; a new one counts against the attempt's file limit.
+    const fresh = !(rel in done);
+    if (fresh && files <= 0) continue;
+    if (fresh) files -= 1;
+    left -= size;
+    take.push({ rel, path: String(ent?.path ?? rel), size });
+  }
+  return { ok: true, reason: null, take };
+}
+
+/** What one snapshot pass reads of the actor's memory and its busiest process (PRONTO-3764), from
+ * `cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.peak; ps -eo rss,args --sort=-rss | head -8`: the cgroup pair in bytes, the `ps`
+ * rows in KiB (`ps`'s own unit), busiest first whatever order the actor answered them in. Where the cgroup files are unreadable the pass falls
+ * back to `/proc/meminfo`: `current` is then what is in use (`MemTotal` less `MemAvailable`) and there is no peak.
+ * @param {string} text
+ * @returns {{ current: number | null, peak: number | null, top: { rss: number, args: string } | null, procs: { rss: number, args: string }[], source: "cgroup" | "meminfo" | null }} */
+export function parseMemoryOutput(text) {
+  const lines = String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const numbers = [];
+  let i = 0;
+  for (; i < lines.length && numbers.length < 2; i++) {
+    if (!/^\d+$/.test(lines[i])) break;
+    numbers.push(Number(lines[i]));
+  }
+  const procs = [];
+  for (; i < lines.length; i++) {
+    const m = /^(\d+)\s+(\S.*)$/.exec(lines[i]);
+    if (m) procs.push({ rss: Number(m[1]), args: m[2] });
+  }
+  procs.sort((a, b) => b.rss - a.rss);
+  if (numbers.length === 2) return { current: numbers[0], peak: numbers[1], top: procs[0] ?? null, procs, source: "cgroup" };
+  const total = /MemTotal:\s+(\d+)\s*kB/.exec(text ?? "");
+  const avail = /MemAvailable:\s+(\d+)\s*kB/.exec(text ?? "");
+  if (!total) return { current: null, peak: null, top: procs[0] ?? null, procs, source: null };
+  const used = avail ? Number(total[1]) - Number(avail[1]) : null;
+  return { current: used === null ? null : used * 1024, peak: null, top: procs[0] ?? null, procs, source: "meminfo" };
 }
 
 /** Generates the implement actor's EgressPolicy (protojson): one cleartext `http` rule to the meter's relay port, with the run's key injected in
@@ -1496,18 +1683,27 @@ export function refusalLine(reason, text) {
  * @param {string} line
  * @returns {{ reason: "attempt-limit" | "issue-cap" | "other", text: string } | null} */
 export function parseRefusal(line) {
-  const at = String(line).indexOf(`${REFUSED_MARKER} `);
-  if (at < 0) return null;
+  // Only the line's own start: a controller log line begins with the marker (or a `[pod]` prefix), so a marker an actor's text carries mid-line is not one.
+  const m = /^(?:\[[^\]\s]*\]\s+)?PRONTO_FACTORY_REFUSED /.exec(String(line));
+  if (!m) return null;
   let v;
-  try { v = JSON.parse(String(line).slice(at + REFUSED_MARKER.length + 1)); } catch { return null; }
+  try { v = JSON.parse(String(line).slice(m[0].length)); } catch { return null; }
   if (v === null || typeof v !== "object" || !["attempt-limit", "issue-cap", "other"].includes(v.reason) || typeof v.text !== "string") return null;
   return { reason: v.reason, text: v.text };
 }
 
 /** Whether a controller log line says the run published a PR: its final JSON (pretty on success, one line on failure) carries `"pr": <number>` or `"published": true`.
+ * Anchored to the line's own start (after an optional `[pod]` prefix and indentation): a line of progress text an actor's words reached never starts with the key.
  * @param {string} line */
 export function publishedLine(line) {
-  return /"pr":\s*\d+/.test(line) || /"published":\s*true/.test(line);
+  const t = String(line).replace(/^\[[^\]\s]*\]\s+/, "").trim();
+  if (t.startsWith("{")) {
+    try {
+      const v = JSON.parse(t);
+      return v !== null && typeof v === "object" && (typeof v.pr === "number" || v.published === true);
+    } catch { return false; }
+  }
+  return /^"pr":\s*\d+/.test(t) || /^"published":\s*true/.test(t);
 }
 
 /** Whether the Backlog move may run after a run that ended non-zero: the board was moved by this submit (`boardState` "moved"), and the run published no PR (`prSeen` false: no log line said so).

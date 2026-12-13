@@ -58,6 +58,17 @@
         "sweepGraceMs": 600000,
         "heartbeatMs": 60000
     },
+    "actorPoll": {
+        "maxConsecutive": 5,
+        "maxWaitS": 60
+    },
+    "actorExits": {
+        "oomKilled": 6,
+        "gone": 6
+    },
+    "actorSnapshot": {
+        "everyMs": 120000
+    },
     "ghToken": {
         "keychainPrefix": "pronto-factory-gh",
         "secretPrefix": "github-token",
@@ -117,8 +128,8 @@
         }
     },
     "controllerJob": {
-        "image": "localhost:30500/pronto-factory-controller@sha256:001b32fdd8c8ec4a2357846f04773599e3bbab5b1b27ea83277a8db9102c6db2",
-        "sourceHash": "019bc2006fa2a92c00885993b809ea90a0b31d56f957452f5039b5b65f2a53a7",
+        "image": "localhost:30500/pronto-factory-controller@sha256:ca065d446504b38dd5b93d129103979d3b24eb5628c2391de99ddf8a6e5bbc68",
+        "sourceHash": "9a8e03382562061a98be964f0b66992b35134c19ede4f605c0cb1454dda66021",
         "namePrefix": "factory",
         "serviceAccount": "factory-controller",
         "role": "controller",
@@ -276,6 +287,23 @@
                         ]
                     }
                 ]
+            },
+            "worker-pods": {
+                "namespace": "pronto-factory",
+                "rules": [
+                    {
+                        "apiGroups": [
+                            ""
+                        ],
+                        "resources": [
+                            "pods"
+                        ],
+                        "verbs": [
+                            "get",
+                            "list"
+                        ]
+                    }
+                ]
             }
         }
     },
@@ -284,7 +312,7 @@
     "registryPins": [
         "localhost:30500/pronto-factory-actor@sha256:c1f877ee400866fd9bbf45ddec91c1f2e9d7901743bcbb6c7d84045115850a69",
         "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
-        "localhost:30500/pronto-factory-controller@sha256:001b32fdd8c8ec4a2357846f04773599e3bbab5b1b27ea83277a8db9102c6db2",
+        "localhost:30500/pronto-factory-controller@sha256:ca065d446504b38dd5b93d129103979d3b24eb5628c2391de99ddf8a6e5bbc68",
         "localhost:30500/pronto-factory-meter@sha256:08fd55c1a7b8cf4a27ac98a01023b48ff9c3028672bf75fa931917b97d272b0f"
     ],
     "actorSayt": "v0.51.1",
@@ -405,6 +433,14 @@
             {
                 "name": "CUE_CACHE",
                 "value": "/home/dev/.cache/cue"
+            },
+            {
+                "name": "GOMAXPROCS",
+                "value": "2"
+            },
+            {
+                "name": "GOMEMLIMIT",
+                "value": "3GiB"
             }
         ]
     },
