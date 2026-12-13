@@ -160,6 +160,18 @@ _subProntoTargets: {
 		{path: "tools/machine", admitted: true, verbs: ["(cd tools/machine && cue vet -c .)", "deno lint --no-config tools/machine/*.ts"]},
 	]
 }
+// A target with verify-only verbs beside its own (PRONTO-3814): brawl-chess's host integration suite, which the verify actor runs after the
+// normal verbs and the implementer never does.
+_subVerifyTargets: {
+	admittedTargets: [
+		{path: "apps/brawl-chess", admitted: true, timeoutSec: 1800, env: {SCENARIOS_ALL: "1"}, verbs: ["cue-0.18 export ./modules/analytics -e analytics --out json"], verifyVerbs: ["SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host"]},
+	]
+}
+_subNoVerifyTargets: {
+	admittedTargets: [
+		{path: "tools/machine", admitted: true, verbs: ["cue vet -c ."]},
+	]
+}
 _subAllBlocked: {
 	"github-https": {blocked: true}
 	"outside-dns-tcp": {blocked: true}
@@ -837,6 +849,32 @@ cases: {
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/factory"], targetConfig: {admittedTargets: [{path: "tools/factory", admitted: false, verbs: ["x"]}, {path: "tools/machine", admitted: true, verbs: ["y"]}]}}], throws: "unsupported or excluded pronto target", why: "an entry not admitted is refused"},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/factory"]}], throws: "missing trusted tools/factory/config.json", why: "without the trusted base config nothing is guessed"},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["unknown-repo"], throws: "unsupported repoKind"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/brawl-chess"], targetConfig: _subVerifyTargets}], holds: {
+			commands: [
+				"(cd apps/brawl-chess && cue-0.18 export ./modules/analytics -e analytics --out json)",
+				"(cd apps/brawl-chess && SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host)",
+			]
+		}, why: "PRONTO-3814: a target's verifyVerbs run after its own verbs, in the target's folder"},
+		{keep: "wf"},
+		{use: "wf"},
+		{get: "steps.1.timeoutMs", expect: 1800000, why: "the target's own timeoutSec, as its verbs get"},
+		{use: "wf"},
+		{get: "steps.1.env.SCENARIOS_ALL", expect: "1", why: "the target's own env, as its verbs get"},
+		{use: "wf"},
+		{get: "steps.1.verifyOnly", expect: true, why: "flagged for the brief: the bar, not the implementer's run list"},
+		{use: "wf"},
+		{get: "steps.0.verifyOnly", matches: "^undefined$", why: "a target with no verifyVerbs carries no flag at all, and its steps are exactly the ones they were"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/machine"], targetConfig: _subNoVerifyTargets}], holds: {
+			steps: [
+				{cmd: "(cd tools/machine && cue vet -c .)", timeoutMs: 600000, env: {}},
+			]
+		}, why: "no verifyVerbs: the steps are byte for byte the ones this target made before"},
+		{call: "factoryrun.actorHostTierView", args: [], expect: {
+			installDepsChromiumAsRoot: true
+			warmRunsIntegrateHost: true
+			offlineProofMemstepIntegrate: true
+			cleansScenarioRecords: true
+		}, why: "PRONTO-3814: the actor image bakes what the verify-only integrate@host needs (Chromium's libraries as root, the host tools and a warm run with network on, the whole suite again in the offline proof under the memory bound) and ships none of its run state"},
 		{call: "factoryrun.evaluateWorkflowRun", args: [[
 			{name: "cue vet", ok: true, code: 0},
 			{name: "deno lint", ok: true, code: 0},

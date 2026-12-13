@@ -804,6 +804,33 @@ export function actorInitView() {
   };
 }
 
+/** The actor image's host tier for `./saytw integrate@host` (PRONTO-3814), read from the image's Dockerfile and build script. The image has no
+ * separate build script (the build command is in factory/README.md; `pronto-context.sh` only exports the context), so the script is read when
+ * one appears and empty until then. Split at the `RUN --network=none` step: what is before it is the warm build (network on), what is after is
+ * the offline proof. */
+export function actorHostTierView() {
+  const read = (rel) => {
+    try { return Deno.readTextFileSync(new URL(`../../factory/sandbox/actor/${rel}`, import.meta.url).pathname); } catch { return ''; }
+  };
+  const text = [read('Dockerfile'), read('build.sh')].join('\n');
+  const [asRoot] = text.split(/\nUSER dev\n/);
+  const [warm, ...offline] = text.split(/RUN --network=none/);
+  const proof = offline.join('\n');
+  const hostTools = /HOST_TOOLS="([^"]+)"/.exec(warm)?.[1] ?? '';
+  return {
+    // As root, before the dev user exists: `install-deps` is an apt call and the dev user cannot run one.
+    installDepsChromiumAsRoot: /deno run -A ["']?npm:playwright@[^"'\s]*["']? install-deps chromium/.test(asRoot),
+    warmRunsIntegrateHost:
+      /MISE_ENV=host mise install/.test(warm) &&
+      /mise where/.test(warm) &&
+      ['process-compose', 'postgres', 'postgrest', 'hydra', 'flagd', 'caddy', 'redis'].every((t) => hostTools.split(/\s+/).includes(t)) &&
+      /SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 \.\/saytw integrate@host/.test(warm),
+    offlineProofMemstepIntegrate: /memstep integrate "\$ACTOR_MEM_LIMIT_GIB" env SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 \.\/saytw integrate@host/.test(proof),
+    // The proof's own run state never ships: the scenario and premium records under ~/.cache/pronto and the host's folders in /tmp.
+    cleansScenarioRecords: /\.cache\/pronto\/scenarios/.test(proof) && /\.cache\/pronto\/premium/.test(proof) && /\/tmp\/bayt-host-\*/.test(proof),
+  };
+}
+
 /** `withLease` over a run that takes a lease and leaves by `how`: "return" (0), "refuse" (an early `return 3`), "throw", or "never-taken" (refused before it took one).
  * What comes back is the result and how many times the lease was released. */
 export async function leaseHeldThrough(how) {

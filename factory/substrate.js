@@ -787,9 +787,11 @@ const STEP_ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
 const SECRET_IN_ENV = /sk-ant-|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_/;
 
 /** Builds deterministic Sayt/gate workflow commands for a target repository, as `commands` and as `steps` (`{cmd, timeoutMs, env}`:
- * a target's optional `timeoutSec`, default 600, and `env`, names `^[A-Z_][A-Z0-9_]*$` and values with no token in them).
+ * a target's optional `timeoutSec`, default 600, and `env`, names `^[A-Z_][A-Z0-9_]*$` and values with no token in them). A target's optional
+ * `verifyVerbs` (PRONTO-3814) are its verify-only verbs: appended after `verbs` as steps flagged `verifyOnly: true`, so `buildBrief` lists
+ * them for the bar and not for the implementer to run.
  * @param {string} repoKind
- * @param {{ includeBrawlChess?: boolean, targets?: string[], targetConfig?: { admittedTargets?: Array<{ path: string, admitted?: boolean, fromRoot?: boolean, verbs?: string[], timeoutSec?: number, env?: Record<string, string> }> } }} [opts]
+ * @param {{ includeBrawlChess?: boolean, targets?: string[], targetConfig?: { admittedTargets?: Array<{ path: string, admitted?: boolean, fromRoot?: boolean, verbs?: string[], verifyVerbs?: string[], timeoutSec?: number, env?: Record<string, string> }> } }} [opts]
  */
 export function buildProntoWorkflowCommands(repoKind, opts = {}) {
   const norm = String(repoKind ?? "").replace(/^bsoneca\//, "");
@@ -837,11 +839,17 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
         if (typeof value !== "string" || SECRET_IN_ENV.test(value)) throw new Error(`invalid env value for ${t.path}: ${name}`);
         env[name] = value;
       }
-      for (const v of Array.isArray(t.verbs) ? t.verbs : []) {
+      // `verifyVerbs` are the target's verify-only verbs (PRONTO-3814): appended after `verbs`, same placement, timeout and env, flagged
+      // `verifyOnly` so the brief keeps them out of what the implementer runs (they belong to the bar, the verify actor, which runs them offline).
+      const verbs = [
+        ...(Array.isArray(t.verbs) ? t.verbs : []).map((v) => ({ v, verifyOnly: false })),
+        ...(Array.isArray(t.verifyVerbs) ? t.verifyVerbs : []).map((v) => ({ v, verifyOnly: true })),
+      ];
+      for (const { v, verifyOnly } of verbs) {
         // The same placement rule as pronto's tools/factory/target.js buildTargetGateCommands.
         const cmd = t.fromRoot || v.startsWith("(") || v.includes(t.path) ? v : `(cd ${t.path} && ${v})`;
         cmds.push(cmd);
-        steps.push({ cmd, timeoutMs: timeoutSec * 1000, env: { ...env } });
+        steps.push(verifyOnly ? { cmd, timeoutMs: timeoutSec * 1000, env: { ...env }, verifyOnly: true } : { cmd, timeoutMs: timeoutSec * 1000, env: { ...env } });
       }
     }
     return {

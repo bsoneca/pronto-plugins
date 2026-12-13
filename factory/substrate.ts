@@ -2751,7 +2751,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
   let wf: ReturnType<typeof buildProntoWorkflowCommands>;
   try {
     // Actor 2's verbs for a pronto target come from the trusted base commit (the ref the base bundle is cut from), never Actor 1's tree.
-    let targetConfig: { admittedTargets?: { path: string; admitted?: boolean; fromRoot?: boolean; verbs?: string[] }[] } | undefined;
+    let targetConfig: { admittedTargets?: { path: string; admitted?: boolean; fromRoot?: boolean; verbs?: string[]; verifyVerbs?: string[]; timeoutSec?: number; env?: Record<string, string> }[] } | undefined;
     if (repoKind === "pronto") {
       const baseRef = fromHead ? "HEAD" : "refs/remotes/origin/main";
       const cfgRes = await runCmd("git", ["-C", repoDir, "show", `${baseRef}:tools/factory/config.json`]);

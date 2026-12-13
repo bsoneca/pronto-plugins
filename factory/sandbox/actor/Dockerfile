@@ -28,7 +28,8 @@ ARG NODE_VERSION=22.23.5
 # brawl-chess gate runs (sayt, pronto, omnishell, mecha, bayt, cue, deno, task, nushell, caddy) are installed by `mise install`
 # from the app's mise.lock, which checks each download against the lock's checksum, and the sayt tree is compared with the
 # lock's tarball below.
-# NOT pinned by digest: apt packages (Debian's signed repositories), the remote modules `deno cache` and `cue mod get` fetch
+# NOT pinned by digest: apt packages (Debian's signed repositories) — including the `npm:playwright` package below, whose system
+# libraries come from `playwright install-deps` and are apt too — the remote modules `deno cache` and `cue mod get` fetch
 # further down, the app scripts' npm/jsr dependencies (exact versions, integrity from the registry, no committed lock), and
 # sayt's own tool stubs other than nu and task (nu.toml and task.toml carry checksums).
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
@@ -38,6 +39,8 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     git \
     jq \
     netcat-openbsd \
+    openssl \
+    patch \
     openssh-client \
     openssl \
     patch \
@@ -84,6 +87,12 @@ RUN case "${DENO_VERSION}/${TARGETARCH}" in \
   && unzip -q /tmp/deno.zip -d /usr/local/bin \
   && rm -f /tmp/deno.zip \
   && chmod 0755 /usr/local/bin/deno
+
+# Chromium's system libraries, for the host integration suite the verify actor runs (`./saytw integrate@host`, PRONTO-3814): the browser
+# itself is downloaded by the warm step's own run, the libraries only here, as root, before the dev user exists. The playwright version is
+# pinned (a fixed npm version, no `@latest`); the apt packages it installs are not digest-pinned, the same policy as the apt step above.
+ARG PLAYWRIGHT_VERSION=1.65.1
+RUN deno run -A "npm:playwright@${PLAYWRIGHT_VERSION}" install-deps chromium
 
 # Pinned CUE (matches .mise.toml) + CUE 0.18.0 for apps/brawl-chess offline validation
 RUN case "${CUE_VERSION}/${TARGETARCH}" in \
@@ -308,6 +317,15 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     && test -f hatch-src/.bundle-sha \
     && test -d "${DENO_DIR}/npm/registry.npmjs.org/vite" \
     && /usr/local/lib/factory-actor/hatch-deps.sh write /tmp/pronto-warm \
+    && cd apps/brawl-chess \
+    # The host integration suite (`./saytw integrate@host`, PRONTO-3814), warm: the host tools under mise's `host` env, then the
+    # whole suite once with network, so the verify actor (deny-all egress) runs it offline. Everything it leaves behind (the
+    # downloaded browsers, the scenario records, the premium records) is either a cache the image ships or is removed after the
+    # offline proof below.
+    && HOST_TOOLS="process-compose postgres postgrest hydra flagd caddy redis" \
+    && MISE_ENV=host mise install \
+    && for t in $HOST_TOOLS; do mise where "$t" >/dev/null || { echo "host tool $t is not installed" >&2; exit 1; }; done \
+    && SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
     && cd / && rm -rf /tmp/pronto-warm
 
 # hatch build fetches hatch-src's npm packages (vite and the rest, from its deno.lock) and runs only when hatch-src's sources differ
@@ -418,6 +436,9 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     && memstep lint "$ACTOR_MEM_LIMIT_GIB" ./saytw lint \
     && memstep test "$ACTOR_MEM_LIMIT_GIB" env UNIT_ALL=1 ./saytw test \
     && test -z "$(git status --porcelain --untracked-files=all)" \
+    # The host integration suite the verify actor runs (PRONTO-3814), offline and under the same memory bound as the other steps:
+    # the tools and the browser are already installed, so a step that reaches the network fails here rather than in a paid run.
+    && memstep integrate "$ACTOR_MEM_LIMIT_GIB" env SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
     && if [ "${OFFLINE_CHECK}" = "1" ]; then \
          rm -f hatch-src/.bundle-sha && ./saytw generate \
          && test -f hatch-src/.bundle-sha \
@@ -446,8 +467,11 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     fi; \
     rm -f /tmp/seeded-test.log /tmp/seeded-suites.log; cd / && find /work/repo -mindepth 1 -delete; \
     # Keep only ~/.cache/pronto/cue-mem, the learned peaks the image ships: the rest of what the wrapper
-    # learned here (the slot ledger, the stack reservations, the cue-cache log) is this build's own state.
-    rm -rf "$HOME/.cache/pronto/stacks" "$HOME/.cache/pronto/cue-cache.log" "$HOME/.cache/pronto/slot-mem"
+    # learned here (the slot ledger, the stack reservations, the cue-cache log) is this build's own state,
+    # and so is everything the integration proof left behind — the scenario records and the premium
+    # records under ~/.cache/pronto, and the host's own folders in /tmp.
+    rm -rf "$HOME/.cache/pronto/stacks" "$HOME/.cache/pronto/cue-cache.log" "$HOME/.cache/pronto/slot-mem" \
+      "$HOME/.cache/pronto/scenarios" "$HOME/.cache/pronto/premium" /tmp/bayt-host-*
 
 # The same offline proof for apps/coach (PRONTO-3816), under the env an actor runs with (the ENV above) and no network: the gate the
 # warm step ran with network must run again with nothing to fetch, or a coach attempt on target would fail offline. Each step's peak is
