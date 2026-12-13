@@ -41,7 +41,6 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     procps \
     ripgrep \
     sqlite3 \
-    time \
     tini \
     unzip \
     xz-utils \
@@ -273,7 +272,8 @@ ENV MISE_DISABLE_TOOLS=aqua:docker/buildx,aqua:docker/cli,aqua:docker/compose,aq
 ENV CUE_MEM_GB=5 \
     CUE_CORES=2 \
     CUE_UNKNOWN_GB=4 \
-    CUE_MAX_CORES=2
+    CUE_MAX_CORES=2 \
+    GOMAXPROCS=2
 
 # Warm the toolchain by running the real brawl-chess gate once, with network, on a throwaway copy of the pronto context
 # (BuildKit `--build-context pronto=<dir>`, a git archive of origin/main made by pronto-context.sh): the copy lives in /tmp inside
@@ -283,11 +283,11 @@ ENV CUE_MEM_GB=5 \
 # import with --no-config are fetched by the gate itself.
 RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     set -eu; \
-    # Hide the container marker for this run: machine/cue lets a container's cue straight through
-    # (/.dockerenv, which BuildKit's build containers carry), and the actor (containerd + gVisor) has
-    # no such marker, so the build runs the gate the way the actor runs it — budget and learning and
-    # all — instead of raw. A busy mount would fail the rm and so the build, loudly.
-    rm -f /.dockerenv \
+    # /.dockerenv must be absent here: machine/cue lets a container's cue straight through, and the
+    # actor (containerd + gVisor) has no such marker. BuildKit's runc executor creates no /.dockerenv,
+    # and these RUNs run as dev, so the passthrough does not fire and the gate runs budgeted as in the
+    # actor — budget and learning and all. The test fails the build if a marker appears.
+    test ! -e /.dockerenv \
     && cp -r /ctx /tmp/pronto-warm \
     && cd /tmp/pronto-warm \
     && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
@@ -348,20 +348,35 @@ ENV MISE_AUTO_INSTALL=false \
 # emptied at the end, so the image ships it empty. OFFLINE_CHECK=0 skips only the forced `hatch build` check (the record and the proof always run).
 RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     set -eu; \
-    # Hide the container marker for this run, as the warm step does: the gate must run here under the
-    # cue-budget wrapper (the actor has no /.dockerenv), claiming from the CUE_* budget and learning
-    # its peaks into /home/dev/.cache/pronto/cue-mem, which the image ships for the actor's own runs.
-    rm -f /.dockerenv; \
-    # memstep <step> <limit GiB> <cmd...>: runs one gate step, prints `actor-proof memory <step> <GiB>`
-    # (the largest RSS any process of the step's tree reached, /usr/bin/time -v), and fails the build
-    # over the limit — the actor's 8 GiB (actorMemoryBytes) minus 1.5 GiB for Claude, ACTOR_MEM_LIMIT_GIB.
+    # /.dockerenv must be absent here, as in the warm step: the gate must run under the cue-budget
+    # wrapper (the actor has no such marker; BuildKit's runc executor creates none and these RUNs run
+    # as dev), claiming from the CUE_* budget and learning its peaks into /home/dev/.cache/pronto/cue-mem,
+    # which the image ships for the actor's own runs. The test fails the build if a marker appears.
+    test ! -e /.dockerenv; \
+    # memstep <step> <limit GiB> <cmd...>: runs one gate step in the background and samples every
+    # second the summed RSS of all its processes (`ps -eo rss=`), keeping the maximum — the step's
+    # total memory, not one process's; prints `actor-proof memory <step> <GiB> (summed RSS peak)`,
+    # and fails the build when the step fails, over the limit, or with no measurement — the actor's
+    # 8 GiB (actorMemoryBytes) minus 1.5 GiB for Claude, ACTOR_MEM_LIMIT_GIB.
     memstep() { \
       step=$1; lim=$2; shift 2; \
-      if ! /usr/bin/time -v -o /tmp/proof-time.txt "$@"; then echo "actor-proof: step $step failed" >&2; exit 1; fi; \
-      kb=$(sed -n 's/^Maximum resident set size (kbytes): //p' /tmp/proof-time.txt); rm -f /tmp/proof-time.txt; \
-      gib=$(awk -v k="${kb:-0}" 'BEGIN { printf "%.2f", k / 1048576 }'); \
-      echo "actor-proof memory $step $gib"; \
-      if awk -v k="${kb:-0}" -v g="$lim" 'BEGIN { exit !(k / 1048576 > g) }'; then \
+      "$@" & pid=$!; \
+      kb=; \
+      while :; do \
+        s=$(ps -eo rss= 2>/dev/null | awk '{ t += $1 } END { print t + 0 }') || s=; \
+        if [ -n "$s" ]; then \
+          if [ -z "$kb" ] || [ "$s" -gt "$kb" ]; then kb=$s; fi; \
+        fi; \
+        st=$(ps -o stat= -p "$pid" 2>/dev/null) || st=; \
+        [ -z "$st" ] && break; \
+        case "$st" in Z*) break ;; esac; \
+        sleep 1; \
+      done; \
+      if ! wait "$pid"; then echo "actor-proof: step $step failed" >&2; exit 1; fi; \
+      if [ -z "$kb" ]; then echo "actor-proof: step $step has no memory measurement" >&2; exit 1; fi; \
+      gib=$(awk -v k="$kb" 'BEGIN { printf "%.2f", k / 1048576 }'); \
+      echo "actor-proof memory $step $gib (summed RSS peak)"; \
+      if awk -v k="$kb" -v g="$lim" 'BEGIN { exit !(k / 1048576 > g) }'; then \
         echo "actor-proof: step $step peaked at ${gib} GiB, over the ${lim} GiB bound" >&2; exit 1; \
       fi; \
     }; \
@@ -399,7 +414,10 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     if ! grep -q ': cached,' /tmp/seeded-suites.log; then \
       echo "a plain test on a fresh seeded checkout reported no suite cached:" >&2; cat /tmp/seeded-suites.log >&2; exit 1; \
     fi; \
-    rm -f /tmp/seeded-test.log /tmp/seeded-suites.log; cd / && find /work/repo -mindepth 1 -delete
+    rm -f /tmp/seeded-test.log /tmp/seeded-suites.log; cd / && find /work/repo -mindepth 1 -delete; \
+    # Keep only ~/.cache/pronto/cue-mem, the learned peaks the image ships: the rest of what the wrapper
+    # learned here (the slot ledger, the stack reservations, the cue-cache log) is this build's own state.
+    rm -rf "$HOME/.cache/pronto/stacks" "$HOME/.cache/pronto/cue-cache.log" "$HOME/.cache/pronto/slot-mem"
 
 # The kept records are the trusted copy the seed starts from: root-owned and read-only (dirs 0755, files 0644), so the actor (dev) cannot rewrite them;
 # seed-unit.sh copies them into the dev-owned checkout. /cache-base itself is root's too, so dev cannot swap /cache-base/unit for another folder.

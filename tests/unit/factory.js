@@ -79,6 +79,7 @@ import {
   resolveImplementModel,
   saytVersionRefusal,
   initRefusal,
+  cueBudgetRefusal,
   substrate as substrateConfig,
   tokenMarginMs,
   upOrder,
@@ -94,7 +95,7 @@ import {
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
-export { saytVersionRefusal, initRefusal, upVmVerdict, seedUnitPlan };
+export { saytVersionRefusal, initRefusal, cueBudgetRefusal, upVmVerdict, seedUnitPlan };
 
 const seedScript = new URL('../../factory/sandbox/actor/seed-unit.sh', import.meta.url).pathname;
 /** PRONTO-3630: sandbox/actor/seed-unit.sh run by sh on a scratch folder. Options: `records` {"suite/slot.json": text} the image kept; `existing` {path under apps/brawl-chess: text}

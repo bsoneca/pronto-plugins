@@ -112,6 +112,7 @@ import {
   saytVersionRefusal,
   seedUnitPlan,
   initRefusal,
+  cueBudgetRefusal,
   namespacePolicyConfigMap,
   parseNodeStatuses,
   planMultiNodeActors,
@@ -611,6 +612,24 @@ async function initFailure(proxyUrl: string, signal?: AbortSignal): Promise<stri
   }, { abortSignal: signal });
   if (r.code !== 0) return `init check failed (status ${r.status}, code ${r.code}): ${r.stderr.trim()}`;
   return initRefusal(r.stdout);
+}
+
+/** PRONTO-3764: the actor's cue-budget wrapper would engage there (substrate.js cueBudgetRefusal): null when it will, else why not. One fixed-format report in the
+ * dev user's login shell (the environment the gate runs with): one `marker <name>` line per container marker machine/cue's passthrough reads, then `wrapper present`
+ * or `wrapper missing`, then the `cue` line (what `command -v cue` resolves to, reported only, never refused on). */
+async function cueBudgetFailure(proxyUrl: string, signal?: AbortSignal): Promise<string | null> {
+  const r = await actorRunProcess(proxyUrl, {
+    command: "if [ -e /.dockerenv ]; then echo 'marker /.dockerenv'; fi; "
+      + "if [ -e /run/.containerenv ]; then echo 'marker /run/.containerenv'; fi; "
+      + "if [ -n \"$KUBERNETES_SERVICE_HOST\" ]; then echo 'marker KUBERNETES_SERVICE_HOST'; fi; "
+      + "W=/home/dev/.local/share/pronto/cue-budget/cue; "
+      + "if [ -f \"$W\" ] && [ -x \"$W\" ]; then echo 'wrapper present'; else echo 'wrapper missing'; fi; "
+      + "echo \"cue $(command -v cue 2>/dev/null)\"; true",
+    cwd: "/work",
+    timeoutMs: 60_000,
+  }, { abortSignal: signal });
+  if (r.code !== 0) return `cue-budget check failed (status ${r.status}, code ${r.code}): ${r.stderr.trim()}`;
+  return cueBudgetRefusal(r.stdout);
 }
 
 async function actorUploadFile(proxyUrl: string, localPath: string, remotePath: string, signal?: AbortSignal) {
@@ -3199,14 +3218,20 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
       throw new Error(`Actor 1 git setup failed: ${initGit.stderr}`);
     }
 
-    progress("Actor 1 repo ready; checking the image's init, sayt version and toolchain pins");
+    progress("Actor 1 repo ready; checking the image's init, sayt version, cue-budget wrapper and toolchain pins");
     // Before any spend, the actor's PID 1 must be tini (PRONTO-3627): a Deno PID 1 never reaps, so the target's slot suite would fail on zombies; it is the image's own property, so it runs first of all.
     // Then the sayt the image carries must be the one the checkout's saytw pins, or Actor 2's offline `./saytw generate` would try to download it (PRONTO-3562).
+    // Then the cue-budget wrapper must engage there (PRONTO-3764): no container marker (machine/cue's passthrough would run cue raw) and the wrapper present.
     // The sayt check runs before the pins check: saytw is also a hashed pin file, so a stale image after a sayt bump would otherwise fail below with the generic message instead of naming both versions.
     const initA = await initFailure(proxyA.url, phase.signal);
     if (initA !== null) {
       exitCode = 3;
       throw new Error(initA);
+    }
+    const cueA = await cueBudgetFailure(proxyA.url, phase.signal);
+    if (cueA !== null) {
+      exitCode = 3;
+      throw new Error(cueA);
     }
     const saytA = await saytVersionFailure(proxyA.url, phase.signal);
     if (saytA !== null) {

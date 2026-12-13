@@ -1651,6 +1651,26 @@ export function initRefusal(comm) {
   return `the actor's PID 1 is ${have === "" ? "unreadable" : `\`${have}\``}, not tini, so killed processes stay zombies and the target's slot suite fails; rebuild the actor image and pin its digest (factory/README.md, Actor image build)`;
 }
 
+/** Why the actor's cue-budget check refuses the run, or null when the wrapper will engage (PRONTO-3764): `output` is the preflight's fixed-format text — one
+ * `marker <name>` line per container marker present (/.dockerenv, /run/.containerenv, KUBERNETES_SERVICE_HOST), then `wrapper present` or `wrapper missing`, then
+ * the `cue` line (what `command -v cue` resolves to, reported only). A marker there makes machine/cue's container passthrough exec the real cue raw, outside the
+ * memory pool; a missing wrapper at /home/dev/.local/share/pronto/cue-budget/cue leaves the budget nothing to wrap. The controller refuses with it first, exit 3,
+ * before any spend. Unreadable output fails closed. */
+export function cueBudgetRefusal(output) {
+  const text = String(output ?? "");
+  if (text.trim() === "") return "the actor's cue-budget check is unreadable, so the run's cue wrapper cannot be confirmed; rebuild the actor image and pin its digest (factory/README.md, Actor image build)";
+  for (const m of text.matchAll(/^marker (\S+)$/gm)) {
+    return `the actor carries the container marker \`${m[1]}\`, so machine/cue's container passthrough runs cue raw there and every evaluation escapes the memory budget; rebuild the actor image and pin its digest (factory/README.md, Actor image build)`;
+  }
+  if (/^wrapper missing$/m.test(text)) {
+    return "the actor has no cue-budget wrapper at /home/dev/.local/share/pronto/cue-budget/cue, so cue runs raw outside the memory budget; rebuild the actor image and pin its digest (factory/README.md, Actor image build)";
+  }
+  if (!/^wrapper present$/m.test(text)) {
+    return "the actor's cue-budget check is unreadable, so the run's cue wrapper cannot be confirmed; rebuild the actor image and pin its digest (factory/README.md, Actor image build)";
+  }
+  return null;
+}
+
 // --- `submit`'s board move (PRONTO-3639) ---
 
 /** What `submit` allows the board move (`devflow start`) when Plane's shared breaker is open: at most `maxTries` runs and `maxWaitMs` of waiting in all, `slackMs` past the breaker's end. */
