@@ -159,7 +159,7 @@ COPY --chown=1000:1000 --chmod=0755 machine/cue /home/dev/.local/share/pronto/cu
 COPY --chown=1000:1000 --chmod=0644 machine/slot.ts /home/dev/.local/share/pronto/cue-budget/slot.ts
 RUN mkdir -p /home/dev/.config/mise \
   && printf '[env]\n_.path = ["/home/dev/.local/share/pronto/cue-budget"]\n' > /home/dev/.config/mise/config.toml \
-  && chown 1000:1000 /home/dev/.config/mise/config.toml
+  && chown -R 1000:1000 /home/dev/.config /home/dev/.local
 
 # vector, for lint's journeys-collector check (`vector test`). The app's mise config lists it under the aqua backend, which its own
 # settings disable (MISE_DISABLE_TOOLS below), so it is installed here, at the app's version, with the checksums its mise.lock holds.
