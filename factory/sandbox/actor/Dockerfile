@@ -328,12 +328,15 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     && for b in $HOST_BINS; do MISE_ENV=host mise which "$b" >/dev/null || { echo "host tool $b is not installed" >&2; exit 1; }; done \
     # Auto-install back on for this networked run only: the stack fetches tools on demand (hydra's `mise x ...crane...` pulls the
     # identity bundle into ~/.cache/pronto-identity), and those installs and caches are what the offline proof then reuses.
-    # The identity service runs `mise x github:google/go-containerregistry[bin=crane]@v0.20.2` (pronto's generated process-compose), a
-    # version the app's lock has no linux-arm64 entry for, so locked mode refuses it: install that one tool unlocked here, with network,
-    # and later `mise x` calls find it installed. Not checksum-pinned, like the apt packages; it comes out when PRONTO-3818 locks it.
+    # The identity targets run two tools the app's lock does not hold, so locked mode refuses them: crane
+    # (`mise x github:google/go-containerregistry[bin=crane]@v0.20.2`, pronto's generated process-compose) and Hydra
+    # (`mise x github:ory/hydra[asset_pattern=...]@26.2.0`, the identity image's hydra/local.sh). Install both unlocked here, with
+    # network, and later `mise x` calls find them installed. Not checksum-pinned, like the apt packages; they come out when
+    # PRONTO-3818 locks them.
     # Installed from /, outside the app's config, with the lockfile off too: inside it, an unlocked install re-locks the whole config
     # (the private pronto-csharp included) and fails. A later locked `mise x` of the same spec finds it installed.
-    && (cd / && MISE_LOCKED=false MISE_LOCKFILE=false mise install "github:google/go-containerregistry[bin=crane]@v0.20.2") \
+    && (cd / && MISE_LOCKED=false MISE_LOCKFILE=false mise install "github:google/go-containerregistry[bin=crane]@v0.20.2" \
+         "github:ory/hydra[asset_pattern=hydra_*-linux_sqlite_arm64.tar.gz]@26.2.0") \
     && env MISE_AUTO_INSTALL=true MISE_EXEC_AUTO_INSTALL=true SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
     && cd / && rm -rf /tmp/pronto-warm
 
