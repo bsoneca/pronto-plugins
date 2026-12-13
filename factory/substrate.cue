@@ -589,8 +589,8 @@ substrate: #Substrate & {
 	}
 
 	controllerJob: {
-		image:                   "localhost:30500/pronto-factory-controller@sha256:ca065d446504b38dd5b93d129103979d3b24eb5628c2391de99ddf8a6e5bbc68"
-		sourceHash:              "9a8e03382562061a98be964f0b66992b35134c19ede4f605c0cb1454dda66021"
+		image:                   "localhost:30500/pronto-factory-controller@sha256:2ea59082c33030195d933e12be824cd3330a24ee8a75da3c054173809518fc3c"
+		sourceHash:              "c09cba88cc82ae3b0f1401e84216875029e40f43379534f9a866654706eccec4"
 		namePrefix:              "factory"
 		serviceAccount:          "factory-controller"
 		role:                    "controller"
@@ -656,7 +656,7 @@ substrate: #Substrate & {
 	}
 
 	workerImage: "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"
-	actorImage:  "localhost:30500/pronto-factory-actor@sha256:c1f877ee400866fd9bbf45ddec91c1f2e9d7901743bcbb6c7d84045115850a69"
+	actorImage:  "localhost:30500/pronto-factory-actor@sha256:f5e2ac0a19618f35a82e77b10134ea53e5ecb65e69eaffbe7896f3a93430416a"
 	actorSayt:   "v0.51.1"
 
 	workerPools: {
@@ -673,8 +673,8 @@ substrate: #Substrate & {
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
 			limitsCpu:           "2"
-			limitsMemory:        "8704Mi"
-			poolMemoryLimitsMiB: 8704
+			limitsMemory:        "10240Mi"
+			poolMemoryLimitsMiB: 10240
 		}
 		verify: {
 			name:         "factory-worker-b"
@@ -689,8 +689,8 @@ substrate: #Substrate & {
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
 			limitsCpu:           "2"
-			limitsMemory:        "8704Mi"
-			poolMemoryLimitsMiB: 8704
+			limitsMemory:        "10240Mi"
+			poolMemoryLimitsMiB: 10240
 		}
 	}
 
@@ -714,7 +714,7 @@ substrate: #Substrate & {
 		wakeupPath:           "/readyz"
 		wakeupTimeoutSeconds: 30
 		cpuMillicores:        2000
-		actorMemoryBytes:     8589934592 // 8192 MiB = 8704 MiB - 512 MiB (strictly <= (8704 - 64) MiB)
+		actorMemoryBytes:     10200547328 // 9728 MiB = 10240 MiB - 512 MiB (strictly <= (10240 - 64) MiB). PRONTO-3764: brawl-chess lint's one `cue vet -c ./...` holds ~7 GiB even under GOMEMLIMIT=3GiB (measured 7.58 GB cgroup peak in 8 GiB; OOM without the limit), so 8 GiB left Claude no room. Two 10240 MiB pools + systemReserveMiB fill the 24 GiB VM exactly.
 		preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
 		goldenSnapshotMode:   "GOLDEN_SNAPSHOT_MODE_DISABLED"
 		placeholderToken:     "placeholder-do-not-use"
@@ -736,7 +736,7 @@ substrate: #Substrate & {
 			{name: "CUE_CACHE", value: "/home/dev/.cache/cue"},
 			// The actor's cgroup holds 2 CPUs (PRONTO-3764): a Go runtime that counts the node's cores opens a thread pool the cgroup then
 			// throttles. GOMEMLIMIT is a soft limit on each Go process's own heap (every Go process in the actor has its own 3 GiB, so
-			// several together can still pass the 8 GiB cgroup limit): it makes a process collect before it grows, it does not cap the actor.
+			// several together can still pass the actor's cgroup limit): it makes a process collect before it grows, it does not cap the actor.
 			{name: "GOMAXPROCS", value: "2"},
 			{name: "GOMEMLIMIT", value: "3GiB"},
 		]

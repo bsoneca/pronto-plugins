@@ -235,7 +235,7 @@ cases: {
 					nodeSelector: {"kubernetes.io/hostname": "kind-worker"}
 					resources: {
 						requests: {cpu: "250m", memory: "2Gi"}
-						limits: {cpu: "2", memory: "8704Mi"}
+						limits: {cpu: "2", memory: "10240Mi"}
 					}
 				}
 			}
@@ -265,7 +265,7 @@ cases: {
 				preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY"
 				goldenSnapshotConfig: {mode: "GOLDEN_SNAPSHOT_MODE_DISABLED"}
 			}
-			resources: limits: {cpuMillicores: 2000, memoryBytes: 8589934592}
+			resources: limits: {cpuMillicores: 2000, memoryBytes: 10200547328}
 			volumes: [{
 				name: "system-info"
 				systemInfo: dataSources: [{
@@ -285,8 +285,8 @@ cases: {
 			metadata: {name: "fa-\(_subRunId)-verify"}
 			workerSelector: matchLabels: {"pronto.dev/factory-role": "verify"}
 		}},
-		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {actorMemoryBytes: 9059696640}}, fy.substrate.actorImage], holds: {
-			resources: limits: {cpuMillicores: 2000, memoryBytes: 9059696640}
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {actorMemoryBytes: 10670309376}}, fy.substrate.actorImage], holds: {
+			resources: limits: {cpuMillicores: 2000, memoryBytes: 10670309376}
 		}},
 		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, null], holds: {
 			metadata: {name: "fa-\(_subRunId)-implement"}
@@ -294,7 +294,7 @@ cases: {
 		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, "localhost:5001/pronto-factory-actor:local"], throws: "pinned by @sha256 digest"},
 		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_ENABLED"}}, fy.substrate.actorImage], throws: "GOLDEN_SNAPSHOT_MODE_DISABLED"},
 		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", {atespace: "pronto-factory", actorTemplates: fy.substrate.actorTemplates, workerPools: fy.substrate.workerPools, actors: _subOkActors, actorDefaults: fy.substrate.actorDefaults, trustBundle: {volumeName: "system-info", mountPath: "/run/ate", path: "tb.pem", names: ["system-roots.ate.dev"]}}, fy.substrate.actorImage], throws: "egress-mitm.ate.dev"},
-		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {actorMemoryBytes: 9059696641}}, fy.substrate.actorImage], throws: "exceeds headroom ceiling"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {actorMemoryBytes: 10670309377}}, fy.substrate.actorImage], throws: "exceeds headroom ceiling"},
 		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "sk-ant-oat01-fakeTestToken1234567890"}]}}, fy.substrate.actorImage], throws: "refused real Anthropic token"},
 		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "wrong-placeholder"}]}}, fy.substrate.actorImage], throws: "must be placeholder-do-not-use"},
 	]}
@@ -1053,6 +1053,17 @@ cases: {
 		{call: "factoryrun.initRefusal", args: [null], expect: "the actor's PID 1 is unreadable, not tini, so killed processes stay zombies and the target's slot suite fails; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an unreadable /proc/1/comm fails closed"},
 		{call: "factoryrun.actorInitView", args: [], expect: {argv: ["/usr/bin/tini", "-s", "--", "deno", "run", "--no-config", "--allow-all", "/usr/local/lib/factory-actor/runner.ts"], installsTini: true}, why: "the Dockerfile's whole ENTRYPOINT: tini as a subreaper, then the Deno runner's command unchanged; and the image installs tini"},
 	]}
+	"factory substrate: the actor's cue-budget wrapper engages or the run is refused before Claude starts (PRONTO-3764)": {suite: "factory", steps: [
+		{call: "factoryrun.cueBudgetRefusal", args: ["wrapper present\ncue /home/dev/.local/share/pronto/cue-budget/cue\n"], expect: null, why: "no container marker and the wrapper present: machine/cue's passthrough does not fire and cue runs budgeted"},
+		{call: "factoryrun.cueBudgetRefusal", args: ["marker /.dockerenv\nwrapper present\ncue /home/dev/.local/share/pronto/cue-budget/cue\n"], expect: "the actor carries the container marker `/.dockerenv`, so machine/cue's container passthrough runs cue raw there and every evaluation escapes the memory budget; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "a /.dockerenv in the actor makes machine/cue exec the real cue raw (line 93), outside the memory pool"},
+		{call: "factoryrun.cueBudgetRefusal", args: ["marker /run/.containerenv\nwrapper present\ncue /home/dev/.local/share/pronto/cue-budget/cue\n"], expect: "the actor carries the container marker `/run/.containerenv`, so machine/cue's container passthrough runs cue raw there and every evaluation escapes the memory budget; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "the same passthrough reads /run/.containerenv"},
+		{call: "factoryrun.cueBudgetRefusal", args: ["marker KUBERNETES_SERVICE_HOST\nwrapper present\ncue /home/dev/.local/share/pronto/cue-budget/cue\n"], expect: "the actor carries the container marker `KUBERNETES_SERVICE_HOST`, so machine/cue's container passthrough runs cue raw there and every evaluation escapes the memory budget; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "the same passthrough reads a non-empty KUBERNETES_SERVICE_HOST"},
+		{call: "factoryrun.cueBudgetRefusal", args: ["marker /.dockerenv\nmarker KUBERNETES_SERVICE_HOST\nwrapper present\ncue /home/dev/.local/share/pronto/cue-budget/cue\n"], expect: "the actor carries the container marker `/.dockerenv`, so machine/cue's container passthrough runs cue raw there and every evaluation escapes the memory budget; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "the first marker is named; one refusal names one marker"},
+		{call: "factoryrun.cueBudgetRefusal", args: ["wrapper missing\ncue \n"], expect: "the actor has no cue-budget wrapper at /home/dev/.local/share/pronto/cue-budget/cue, so cue runs raw outside the memory budget; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an image built before the wrapper: nothing to wrap cue with, and the refusal names the path"},
+		{call: "factoryrun.cueBudgetRefusal", args: [null], expect: "the actor's cue-budget check is unreadable, so the run's cue wrapper cannot be confirmed; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an unreadable check fails closed, not open"},
+		{call: "factoryrun.cueBudgetRefusal", args: [""], expect: "the actor's cue-budget check is unreadable, so the run's cue wrapper cannot be confirmed; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an empty check fails closed too"},
+		{call: "factoryrun.cueBudgetRefusal", args: ["wrapper present\ncue /home/dev/.local/share/mise/installs/github-cue-lang-cue/v0.14.1/bin/cue\n"], expect: null, why: "the cue line is reported only: a resolved real cue beside the wrapper is what `command -v cue` answers, and never a refusal"}
+	]}
 	"factory substrate: the credential margin covers setup, Claude's timeout plus the watcher's minute, the post budget and the slot wait": {suite: "factory", steps: [
 		{call: "factoryrun.tokenMarginMs", args: [25], expect: 3360000, why: "15 setup + 25 + 1 + 15 post, in ms"},
 		{call: "factoryrun.tokenMarginMs", args: [25, 180], expect: 14160000, why: "the slot wait is added once, before admission"},
@@ -1110,15 +1121,15 @@ cases: {
 		{call: "factorysub.pollErrorVerdict", args: [{errName: "PhaseAbort", consecutive: 0, sinceOkMs: 0}, _subPoll], expect: {action: "diagnose", waitMs: 0}, why: "the run's own abort (an eviction, a deadline, a signal) ends the run: never polled again"},
 	]}
 	"factory substrate: an actor whose poll failed is named for how it ended, and a live one is left to the poll's own error (PRONTO-3764)": {suite: "factory", steps: [
-		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {lastState: terminated: reason: "OOMKilled", exitCode: 137}}, null, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "the memory limit actorDefaults.actorMemoryBytes names"},
-		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {terminated: exitCode: 137}}, null, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "137 is what a cgroup out-of-memory kill leaves the shell, with no reason beside it"},
-		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "actor", lastState: terminated: reason: "OOMKilled"}]}, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "the worker pod's own last state says it when the actor's does not"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {lastState: terminated: reason: "OOMKilled", exitCode: 137}}, null, fy.substrate], expect: {exit: 6, reason: "actor out of memory (9.5 GiB)"}, why: "the memory limit actorDefaults.actorMemoryBytes names"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {terminated: exitCode: 137}}, null, fy.substrate], expect: {exit: 6, reason: "actor out of memory (9.5 GiB)"}, why: "137 is what a cgroup out-of-memory kill leaves the shell, with no reason beside it"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "actor", lastState: terminated: reason: "OOMKilled"}]}, fy.substrate], expect: {exit: 6, reason: "actor out of memory (9.5 GiB)"}, why: "the worker pod's own last state says it when the actor's does not"},
 		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {lastState: terminated: exitCode: 1}}, null, fy.substrate], expect: {exit: 6, reason: "actor ended (cause unknown; exit 1)"}, why: "an end that is not memory"},
 		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_FAILED"}, null, fy.substrate], expect: {exit: 6, reason: "actor ended (cause unknown; state ACTOR_STATE_FAILED)"}, why: "the actor's own state, when it names no exit code"},
 		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, null, fy.substrate], holds: {exit: null, reason: null}, why: "a live actor says nothing about a failed poll: the caller keeps that error"},
 		{call: "factorysub.actorGoneVerdict", args: [null, null, fy.substrate], expect: {exit: 6, reason: "actor ended (cause unknown; not listed)"}, why: "not listed at all"},
-		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_FAILED"}, null, fy.substrate, {current: 8000000000, peak: 8500000000}], expect: {exit: 6, reason: "actor ended (cause unknown; state ACTOR_STATE_FAILED; last memory 7.9/8 GiB)"}, why: "nothing says why: the last snapshot's memory is named, and no out-of-memory is claimed"},
-		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "worker", state: terminated: {reason: "OOMKilled", exitCode: 137}}]}, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "a worker pod container's terminated state says it too"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_FAILED"}, null, fy.substrate, {current: 8000000000, peak: 8500000000}], expect: {exit: 6, reason: "actor ended (cause unknown; state ACTOR_STATE_FAILED; last memory 7.9/9.5 GiB)"}, why: "nothing says why: the last snapshot's memory is named, and no out-of-memory is claimed"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "worker", state: terminated: {reason: "OOMKilled", exitCode: 137}}]}, fy.substrate], expect: {exit: 6, reason: "actor out of memory (9.5 GiB)"}, why: "a worker pod container's terminated state says it too"},
 		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "worker", state: running: {}}]}, fy.substrate], holds: {exit: null, reason: null}, why: "a pod that is running says nothing"},
 	]}
 	"factory substrate: only a state that says the actor ended is an end; every other state is live (PRONTO-3764)": {suite: "factory", steps: [
@@ -1133,7 +1144,7 @@ cases: {
 		{call: "factorysub.workerPodJson", args: [_subPods, _subActorOnA], expect: {status: containerStatuses: [{name: "worker", lastState: terminated: {reason: "OOMKilled", exitCode: 137}}]}, why: "only the pods of the actor's pool, on its node"},
 		{call: "factorysub.workerPodJson", args: [_subPods, _subActorA], expect: null, why: "an actor with no worker assignment names no pod"},
 		{call: "factorysub.workerPodJson", args: [{items: []}, _subActorOnA], expect: null},
-		{call: "factorysub.actorGoneVerdict", args: [_subActorOnA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "worker", lastState: terminated: {reason: "OOMKilled", exitCode: 137}}]}, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "the pod's OOMKilled becomes the attempt's reason"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorOnA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "worker", lastState: terminated: {reason: "OOMKilled", exitCode: 137}}]}, fy.substrate], expect: {exit: 6, reason: "actor out of memory (9.5 GiB)"}, why: "the pod's OOMKilled becomes the attempt's reason"},
 	]}
 	"factory substrate: what an actor wrote never reaches a log line unclean (PRONTO-3764)": {suite: "factory", steps: [
 		{call: "factorysub.safeToolName", args: ["Bash"], expect: "Bash"},

@@ -16,6 +16,9 @@ ARG MISE_VERSION=2026.12.0
 ARG SAYT_VERSION=v0.51.1
 # Set to 0 to skip the offline proof of the warm gate (never for an image a run uses).
 ARG OFFLINE_CHECK=1
+# The offline proof's per-step peak-memory bound (GiB): the actor's 9.5 GiB (actorMemoryBytes in
+# substrate.cue) minus the 1.5 GiB Claude's share; a proof step whose peak passes it fails the build.
+ARG ACTOR_MEM_LIMIT_GIB=8.0
 ARG CLAUDE_CODE_VERSION=2.1.332
 ARG NODE_VERSION=22.23.5
 
@@ -145,6 +148,18 @@ COPY --chmod=0644 factory/sandbox/actor/runner.ts /usr/local/lib/factory-actor/r
 COPY --chmod=0755 factory/sandbox/actor/hatch-deps.sh /usr/local/lib/factory-actor/hatch-deps.sh
 COPY --chmod=0755 factory/sandbox/actor/seed-unit.sh /usr/local/lib/factory-actor/seed-unit.sh
 
+# The cue-budget wrapper (PRONTO-3764), where tests/unit.ts looks for it ($HOME/.local/share/pronto/cue-budget/cue,
+# slot.ts beside it: the wrapper's $self/slot.ts fallback, the layout machine/install.sh gives on a Mac) and on the
+# dev user's PATH through mise's global config, as install.sh's env._.path does: every `cue` the gate runs (the unit
+# suites' through unit.ts, generate/lint/test tools' through mise) claims its memory and cores from the CUE_* budget
+# below instead of running raw beside the others. Dev-owned like every other tool here: the budget bounds concurrency,
+# it guards nothing.
+COPY --chown=1000:1000 --chmod=0755 machine/cue /home/dev/.local/share/pronto/cue-budget/cue
+COPY --chown=1000:1000 --chmod=0644 machine/slot.ts /home/dev/.local/share/pronto/cue-budget/slot.ts
+RUN mkdir -p /home/dev/.config/mise \
+  && printf '[env]\n_.path = ["/home/dev/.local/share/pronto/cue-budget"]\n' > /home/dev/.config/mise/config.toml \
+  && chown -R 1000:1000 /home/dev/.config /home/dev/.local
+
 # vector, for lint's journeys-collector check (`vector test`). The app's mise config lists it under the aqua backend, which its own
 # settings disable (MISE_DISABLE_TOOLS below), so it is installed here, at the app's version, with the checksums its mise.lock holds.
 ARG VECTOR_VERSION=0.59.0
@@ -247,6 +262,20 @@ RUN --mount=type=bind,source=.,target=/tmp/preload-repo deno cache --no-config \
 # fresh clone. Set for the whole image so the warm step, the offline proof and the actors agree.
 ENV MISE_DISABLE_TOOLS=aqua:docker/buildx,aqua:docker/cli,aqua:docker/compose,aqua:getsops/sops,aqua:google/go-containerregistry,aqua:kubernetes/kubernetes/kubectl,aqua:vectordotdev/vector,github:bsoneca/pronto-csharp
 
+# The cue budget every cue in the image claims from (PRONTO-3764), under the wrapper's own names (machine/cue,
+# machine/slot.ts): the actor is 9.5 GiB and 2 CPUs (actorMemoryBytes in substrate.cue), so the pool holds 5 of the
+# 9.5 GiB (the rest is Claude's and the gate's remainder; a learned claim over 5, lint's ~7 GiB vet, runs alone), 2 cue cores, a never-seen evaluation claims 4 until its
+# peak is learned, and one cue never runs over 2 cores (GOMAXPROCS). Set before the warm step so the warm run, the
+# offline proof and the actor's own runs claim from one budget: the peaks they learn land in
+# /home/dev/.cache/pronto/cue-mem, which the image ships, so an actor's first gate claims what the evaluations
+# really hold, not the 4 of a first sight.
+ENV CUE_MEM_GB=5 \
+    CUE_CORES=2 \
+    CUE_UNKNOWN_GB=4 \
+    CUE_MAX_CORES=2 \
+    GOMAXPROCS=2 \
+    GOMEMLIMIT=3GiB
+
 # Warm the toolchain by running the real brawl-chess gate once, with network, on a throwaway copy of the pronto context
 # (BuildKit `--build-context pronto=<dir>`, a git archive of origin/main made by pronto-context.sh): the copy lives in /tmp inside
 # this one RUN and is deleted at its end, so only the caches stay in the layer: the mise installs and downloads, the sayt cache
@@ -255,7 +284,12 @@ ENV MISE_DISABLE_TOOLS=aqua:docker/buildx,aqua:docker/cli,aqua:docker/compose,aq
 # import with --no-config are fetched by the gate itself.
 RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     set -eu; \
-    cp -r /ctx /tmp/pronto-warm \
+    # /.dockerenv must be absent here: machine/cue lets a container's cue straight through, and the
+    # actor (containerd + gVisor) has no such marker. BuildKit's runc executor creates no /.dockerenv,
+    # and these RUNs run as dev, so the passthrough does not fire and the gate runs budgeted as in the
+    # actor — budget and learning and all. The test fails the build if a marker appears.
+    test ! -e /.dockerenv \
+    && cp -r /ctx /tmp/pronto-warm \
     && cd /tmp/pronto-warm \
     && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
     && cd apps/brawl-chess \
@@ -315,11 +349,45 @@ ENV MISE_AUTO_INSTALL=false \
 # emptied at the end, so the image ships it empty. OFFLINE_CHECK=0 skips only the forced `hatch build` check (the record and the proof always run).
 RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     set -eu; \
+    # /.dockerenv must be absent here, as in the warm step: the gate must run under the cue-budget
+    # wrapper (the actor has no such marker; BuildKit's runc executor creates none and these RUNs run
+    # as dev), claiming from the CUE_* budget and learning its peaks into /home/dev/.cache/pronto/cue-mem,
+    # which the image ships for the actor's own runs. The test fails the build if a marker appears.
+    test ! -e /.dockerenv; \
+    # memstep <step> <limit GiB> <cmd...>: runs one gate step in the background and samples every
+    # second the summed RSS of all its processes (`ps -eo rss=`), keeping the maximum — the step's
+    # total memory, not one process's; prints `actor-proof memory <step> <GiB> (summed RSS peak)`,
+    # and fails the build when the step fails, over the limit, or with no measurement — the actor's
+    # 9.5 GiB (actorMemoryBytes) minus 1.5 GiB for Claude, ACTOR_MEM_LIMIT_GIB.
+    memstep() { \
+      step=$1; lim=$2; shift 2; \
+      "$@" & pid=$!; \
+      kb=; \
+      while :; do \
+        s=$(ps -eo rss= 2>/dev/null | awk '{ t += $1 } END { print t + 0 }') || s=; \
+        if [ -n "$s" ]; then \
+          if [ -z "$kb" ] || [ "$s" -gt "$kb" ]; then kb=$s; fi; \
+        fi; \
+        st=$(ps -o stat= -p "$pid" 2>/dev/null) || st=; \
+        [ -z "$st" ] && break; \
+        case "$st" in Z*) break ;; esac; \
+        sleep 1; \
+      done; \
+      if ! wait "$pid"; then echo "actor-proof: step $step failed" >&2; exit 1; fi; \
+      if [ -z "$kb" ]; then echo "actor-proof: step $step has no memory measurement" >&2; exit 1; fi; \
+      gib=$(awk -v k="$kb" 'BEGIN { printf "%.2f", k / 1048576 }'); \
+      echo "actor-proof memory $step $gib (summed RSS peak)"; \
+      if awk -v k="$kb" -v g="$lim" 'BEGIN { exit !(k / 1048576 > g) }'; then \
+        echo "actor-proof: step $step peaked at ${gib} GiB, over the ${lim} GiB bound" >&2; exit 1; \
+      fi; \
+    }; \
     cp -r /ctx/. /work/repo/ \
     && cd /work/repo \
     && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
     && cd apps/brawl-chess \
-    && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
+    && memstep generate "$ACTOR_MEM_LIMIT_GIB" ./saytw generate \
+    && memstep lint "$ACTOR_MEM_LIMIT_GIB" ./saytw lint \
+    && memstep test "$ACTOR_MEM_LIMIT_GIB" env UNIT_ALL=1 ./saytw test \
     && test -z "$(git status --porcelain --untracked-files=all)" \
     && if [ "${OFFLINE_CHECK}" = "1" ]; then \
          rm -f hatch-src/.bundle-sha && ./saytw generate \
@@ -347,7 +415,10 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     if ! grep -q ': cached,' /tmp/seeded-suites.log; then \
       echo "a plain test on a fresh seeded checkout reported no suite cached:" >&2; cat /tmp/seeded-suites.log >&2; exit 1; \
     fi; \
-    rm -f /tmp/seeded-test.log /tmp/seeded-suites.log; cd / && find /work/repo -mindepth 1 -delete
+    rm -f /tmp/seeded-test.log /tmp/seeded-suites.log; cd / && find /work/repo -mindepth 1 -delete; \
+    # Keep only ~/.cache/pronto/cue-mem, the learned peaks the image ships: the rest of what the wrapper
+    # learned here (the slot ledger, the stack reservations, the cue-cache log) is this build's own state.
+    rm -rf "$HOME/.cache/pronto/stacks" "$HOME/.cache/pronto/cue-cache.log" "$HOME/.cache/pronto/slot-mem"
 
 # The kept records are the trusted copy the seed starts from: root-owned and read-only (dirs 0755, files 0644), so the actor (dev) cannot rewrite them;
 # seed-unit.sh copies them into the dev-owned checkout. /cache-base itself is root's too, so dev cannot swap /cache-base/unit for another folder.
