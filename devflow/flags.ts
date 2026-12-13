@@ -79,13 +79,41 @@ function cueEnv(dir: string): Record<string, string> | undefined {
   }
 }
 
+// A modular app's modules already built, by directory: the build is a whole run of nu, and the next export in the same clone
+// reads what it wrote. A build that failed is taken out, so the next call tries it again.
+const built = new Map<string, Promise<void>>();
+
+/** A modular app's `modules/build.nu`, which copies each module's exports (gitignored, and read by every CUE the app
+ * evaluates) into the app: run once per `dir` in this process, before the first cue of it. An app with no such file has no
+ * modules, and nothing is run. */
+export async function buildModules(dir: string, run: Run): Promise<void> {
+  try {
+    Deno.statSync(`${dir}/modules/build.nu`);
+  } catch {
+    return;
+  }
+  let p = built.get(dir);
+  if (!p) {
+    p = (async () => {
+      const r = await run(`${dir}/saytw`, ["--script", "tools.nu", "nu", "modules/build.nu"], dir, cueEnv(dir));
+      if (!r.ok) {
+        built.delete(dir);
+        throw new Error(`modules build in ${dir}: ${r.err.trim().split("\n").pop()?.trim()}`);
+      }
+    })();
+    built.set(dir, p);
+  }
+  await p;
+}
+
 /** An expression of the CUE package in `dir`, or null when it has none there (no such folder, or no such field). */
-async function exportOf<T>(dir: string, pkg: string, expr: string, run: Run): Promise<T | null> {
+export async function exportOf<T>(dir: string, pkg: string, expr: string, run: Run): Promise<T | null> {
   try {
     Deno.statSync(pkg === "." ? dir : `${dir}/${pkg}`);
   } catch {
     return null;
   }
+  await buildModules(dir, run);
   for (let stubs = 0;; stubs++) {
     const r = await run(cueBin(), ["export", pkg === "." ? "." : `./${pkg}`, "-e", expr, "--out", "json"], dir, cueEnv(dir));
     if (r.ok) return JSON.parse(r.out) as T;

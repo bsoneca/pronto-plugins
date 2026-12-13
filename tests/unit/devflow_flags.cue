@@ -1,0 +1,28 @@
+// The flags watch's read of an app's exports (devflow/flags.ts exportOf): the expression is exported in a fresh clone of the
+// app, and a modular app builds its modules first — `modules/build.nu` writes each module's exports to gitignored paths the
+// app's own CUE reads, so without it the export fails on a file that is not there.
+// tests/unit/devflow_flags.js runs exportOf on a temporary app under a fake Run that logs every call (see its header).
+
+cases: "a modular dir builds once before its exports": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.buildRuns", args: [{modules: true, calls: 2}], holds: {error: null}, why: "the same app exported twice in one run: the build is not run again for the second export"},
+		{get: "calls", expect: ["saytw --script tools.nu nu modules/build.nu dir", "cue export . -e flags --out json dir", "cue export . -e flags --out json dir"], why: "one build, in the app, ahead of the first cue: the exports read what it wrote"},
+	]
+}
+
+cases: "a dir without modules build.nu builds nothing": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.buildRuns", args: [{calls: 1}], holds: {error: null, calls: ["cue export . -e flags --out json dir"]}, why: "an app with no modules has no build: only its own cue export runs"},
+		{get: "value", holds: {url: null}, why: "the export itself, as the watch reads it"},
+	]
+}
+
+cases: "a failing modules build throws its last stderr line": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.buildRuns", args: [{modules: true, fail: "error: econ.gold missing\n  spec/gold.cue: reads _econ.gold"}], holds: {calls: ["saytw --script tools.nu nu modules/build.nu dir"]}, why: "the app is not read with exports half written: no cue export runs after a build that failed"},
+		{get: "error", matches: "^modules build in .*: spec/gold.cue: reads _econ.gold$"},
+	]
+}
