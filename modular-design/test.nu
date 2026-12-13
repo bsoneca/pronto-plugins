@@ -1,7 +1,7 @@
 # The installer, the build step and the lint against a fresh example app: `./saytw --script tools.nu nu
 # modular-design/test.nu` from the repository's root (cue, nu and deno on the PATH). Installs into an app that has
 # nothing, runs its generate step (modules/build.nu) and its lint (modules/lint.ts), reruns the installer, then refuses
-# an overlap, a cross-module import and a cycle.
+# an overlap, a cross-module import and a cycle, and holds the unit suites to one chunk each that a check runs.
 def check [what: string, ok: bool] {
 	if not $ok { error make {msg: $"modular-design/test.nu: ($what)"} }
 	print $"ok  ($what)"
@@ -13,8 +13,32 @@ def lint [app: path] {
 	^deno run --allow-read --allow-run --allow-env modules/lint.ts | complete
 }
 
-def modules-cue [app: path, body: string] {
-	$"package modules\n\nmodules: #Modules & {\n\tschema: {}\n($body)\n}\n" | save --force --raw ($app | path join modules/modules.cue)
+def modules-cue [app: path, body: string, top: string = ""] {
+	$"package modules\n\nmodules: #Modules & {\n\tschema: {}\n($body)\n}\n($top)" | save --force --raw ($app | path join modules/modules.cue)
+}
+
+# The app's .bayt/checks.yaml: a check of `test` per suite, each running deno test and then tests/unit.ts for it.
+# The first is folded (`>-`) and breaks before its suite name; the rest are one line each.
+def checks-yaml [app: path, first: string, rest: list] {
+	let lines = [
+		"# generated from bayt.cue — do not edit"
+		"say:"
+		"  test:"
+		"    rulemap:"
+		$"      unit-($first):"
+		"        cmds:"
+		"        - do: deno test --allow-read tests/handlers.test.ts"
+		"        - do: >-"
+		"            deno test --allow-read"
+		$"            tests/unit.ts -- ($first)"
+	]
+	let others = ($rest | each {|s| [
+		$"      unit-($s):"
+		"        cmds:"
+		"        - do: deno test --allow-read tests/handlers.test.ts"
+		$"        - do: deno test --allow-read tests/unit.ts -- ($s)"
+	]})
+	($lines | append ($others | flatten) | str join "\n") ++ "\n" | save --force --raw ($app | path join .bayt/checks.yaml)
 }
 
 def main [] {
@@ -78,5 +102,46 @@ def main [] {
 	let cycle = (lint $app)
 	check "the lint refuses a needs cycle" (($cycle.exit_code != 0) and ($cycle.stderr | str contains "needs has a cycle"))
 	check "the build refuses a needs cycle too" ((do { cd $app; ^$nu.current-exe modules/build.nu } | complete).exit_code != 0)
+
+	# The unit suites in chunks: `app` in modules.cue turns the chunks on, every suite is in exactly one chunk, a check
+	# of `test` runs it, and the build writes modules/chunks.json.
+	mkdir ($app | path join tests/unit)
+	"package unit\n\n// The app's unit suites: a chunk lists every one of them.\n#Suite: \"a\" | \"b\" | \"c\"\n" | save --force --raw ($app | path join tests/unit/suites.cue)
+	mkdir ($app | path join .bayt)
+	checks-yaml $app a [b c]
+	let exampleLine = "\texample: {needs: [\"schema\"], expr: \"out\", join: \"join/example.json\", owns: [\"items.example\"], tests: [\"a\", \"b\"]}"
+	let otherLine = "\tother: {needs: [\"schema\"], owns: [\"items.other\"]}"
+	let appLine = "\napp: #App & {tests: [\"c\"]}\n"
+	modules-cue $app $"($exampleLine)\n($otherLine)" $appLine
+	let chunked = (lint $app)
+	check "the lint passes with every suite in one chunk a check runs" (($chunked.exit_code == 0) and ($chunked.stdout | str contains "no cycle, every suite in one chunk and run by a check"))
+	check "the build passes with the suites chunked" ((do { cd $app; ^$nu.current-exe modules/build.nu } | complete).exit_code == 0)
+	let written = (open --raw ($app | path join modules/chunks.json))
+	let chunks = ($written | from json)
+	check "the build writes the chunks: every suite once, in the sorted chunks, with its note" (($chunks | get "//" | str contains "do not edit") and ($chunks.suites == ["a" "b" "c"]) and ($chunks.chunks == {app: ["c"], example: ["a" "b"]}) and ($chunks.chunks | columns) == ["app" "example"] and ($written | str ends-with "}\n"))
+	modules-cue $app $"($exampleLine)\n($otherLine)" "\napp: #App & {tests: []}\n"
+	let orphan = (lint $app)
+	check "the lint refuses a suite in no chunk" (($orphan.exit_code != 0) and ($orphan.stderr | str contains "the suite c is in no chunk"))
+	modules-cue $app $"($exampleLine)\n\tother: {needs: [\"schema\"], owns: [\"items.other\"], tests: [\"a\"]}" $appLine
+	let twice = (lint $app)
+	check "the lint refuses a suite in two chunks" (($twice.exit_code != 0) and ($twice.stderr | str contains "the suite a is in 2 chunks (example, other)"))
+	modules-cue $app $"\texample: {needs: [\"schema\"], expr: \"out\", join: \"join/example.json\", owns: [\"items.example\"], tests: [\"a\", \"b\", \"z\"]}\n($otherLine)" $appLine
+	let unknown = (lint $app)
+	check "the lint refuses a suite tests/unit/suites.cue does not list" (($unknown.exit_code != 0) and ($unknown.stderr | str contains "example tests z, which tests/unit/suites.cue does not list"))
+	checks-yaml $app a [b]
+	let unrun = (lint $app)
+	check "the lint refuses a suite no check runs" (($unrun.exit_code != 0) and ($unrun.stderr | str contains "the suite c has no test check"))
+	checks-yaml $app a [b c]
+	modules-cue $app $"($exampleLine)\n($otherLine)\n\tapp: {needs: [\"schema\"], owns: [\"items.app\"]}"
+	let named = (lint $app)
+	check "the lint refuses a module named app" (($named.exit_code != 0) and ($named.stderr | str contains "app is the chunk of the suites no module owns (app.tests), not a module's name"))
+	modules-cue $app $"($exampleLine)\n($otherLine)"
+	let appless = (lint $app)
+	check "the lint refuses tests with no app.tests" (($appless.exit_code != 0) and ($appless.stderr | str contains "example name tests, but modules.cue has no app.tests"))
+	modules-cue $app $"\texample: {needs: [\"schema\"], expr: \"out\", join: \"join/example.json\", owns: [\"items.example\"]}\n($otherLine)"
+	check "with no app and no tests the lint passes as before" ((lint $app).exit_code == 0)
+	rm -f ($app | path join modules/chunks.json)
+	let plain = (do { cd $app; ^$nu.current-exe modules/build.nu } | complete)
+	check "with no app the build passes and writes no chunks.json" (($plain.exit_code == 0) and (not (($app | path join modules/chunks.json) | path exists)))
 	rm -rf $dir
 }
