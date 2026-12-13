@@ -16,6 +16,8 @@ const lock_path = "/etc/rancher/k3s/pronto-host.lock"
 def main [] {
 	print "Running node kubelet tests...\n"
 	test_the_args_and_config_hold_the_full_eviction_map_and_the_log_limits
+	test_the_reservations_are_rendered_only_when_a_node_says_them_and_four_cpu_is_refused
+	test_cue_refuses_a_reservation_past_four_cpu
 	test_the_hardening_args_are_opt_in_and_exact
 	test_a_change_to_either_hardening_value_restarts_k3s_whichever_way_it_goes
 	test_seccomp_default_needs_k3s_1_27
@@ -95,6 +97,36 @@ def test_the_args_and_config_hold_the_full_eviction_map_and_the_log_limits [] {
 	assert str contains $bad "not an arg this script sets"
 }
 
+# PRONTO-3783: the kubelet's --kube-reserved / --system-reserved, and the four-CPU bound on them.
+def test_the_reservations_are_rendered_only_when_a_node_says_them_and_four_cpu_is_refused [] {
+	print "test kube-reserved and system-reserved render as the kubelet reads them, and a reservation past 4 CPU is refused..."
+	# Absent: nothing renders, so an existing node's file is byte for byte what it was.
+	assert (not ((kubelet-args (valid)) | any {|a| ($a | str starts-with "kube-reserved") or ($a | str starts-with "system-reserved") }))
+	assert equal (kubelet-config (valid)) (kubelet-config ((valid) | merge {kubeReserved: null, systemReserved: null}))
+	# Each half on its own, and both in the order the kubelet reads them.
+	let cpu = (kubelet-args ((valid) | merge {kubeReserved: {cpu: "500m"}}))
+	assert ($cpu | any {|a| $a == "kube-reserved=cpu=500m"}) "cpu= alone"
+	let mem = (kubelet-args ((valid) | merge {systemReserved: {memory: "512Mi"}}))
+	assert ($mem | any {|a| $a == "system-reserved=memory=512Mi"}) "memory= alone"
+	let both = (kubelet-args ((valid) | merge {kubeReserved: {cpu: "1500m", memory: "1Gi"}, systemReserved: {cpu: "250m", memory: "256Mi"}}))
+	assert ($both | any {|a| $a == "kube-reserved=cpu=1500m,memory=1Gi"}) "cpu= then memory="
+	assert ($both | any {|a| $a == "system-reserved=cpu=250m,memory=256Mi"})
+	# The file holds them, and each is one of the shapes the script sets.
+	let text = (kubelet-config ((valid) | merge {kubeReserved: {cpu: "1500m", memory: "1Gi"}}))
+	assert str contains $text "  - \"kube-reserved=cpu=1500m,memory=1Gi\"\n"
+	# The four-CPU bound: over it in either one, or in the two together, is refused before anything is written.
+	let over_kube = (try { kubelet-args ((valid) | merge {kubeReserved: {cpu: "5000m"}}) ; "none" } catch {|e| $e.msg })
+	assert str contains $over_kube "over the 4000 a node may hold back"
+	let over_sys = (try { kubelet-args ((valid) | merge {systemReserved: {cpu: "5"}}) ; "none" } catch {|e| $e.msg })
+	assert str contains $over_sys "over the 4000 a node may hold back"
+	let over_sum = (try { kubelet-args ((valid) | merge {kubeReserved: {cpu: "3500m"}, systemReserved: {cpu: "1000m"}}) ; "none" } catch {|e| $e.msg })
+	assert str contains $over_sum "over the 4000 a node may hold back"
+	# At four, and a whole core read as 1000 millicores, it is allowed.
+	assert ((kubelet-args ((valid) | merge {kubeReserved: {cpu: "3500m"}, systemReserved: {cpu: "500m"}})) | any {|a| $a == "kube-reserved=cpu=3500m"})
+	assert ((kubelet-args ((valid) | merge {kubeReserved: {cpu: "4"}})) | any {|a| $a == "kube-reserved=cpu=4"})
+}
+
+
 # Whether #Host with these kubelet values is accepted by cue (the values unified with the valid ones).
 def cue-ok [values: string]: nothing -> bool {
 	let f = (mktemp --tmpdir node-kubelet-XXXXXX.cue)
@@ -105,6 +137,20 @@ def cue-ok [values: string]: nothing -> bool {
 }
 
 const ok_values = '{maxPods: 250, evictionHard: {memory: "100Mi", nodefs: 5, nodefsInodes: 5, imagefs: 5, imagefsInodes: 5}, evictionMinimumReclaim: {nodefs: "2Gi", imagefs: "4Gi"}, imageGC: {high: 80, low: 70}'
+
+def test_cue_refuses_a_reservation_past_four_cpu [] {
+	print "test #Kubelet refuses a reservation past 4 CPU, in either one or in the two together, and takes the shapes it allows..."
+	assert ((cue-ok $"($ok_values), kubeReserved: {cpu: \"3500m\", memory: \"512Mi\"}}")) "under, in both"
+	assert ((cue-ok $"($ok_values), kubeReserved: {cpu: \"4\"}}")) "four cores"
+	assert ((cue-ok $"($ok_values), kubeReserved: {memory: \"512Mi\"}}")) "memory only"
+	assert (not (cue-ok $"($ok_values), kubeReserved: {cpu: \"5000m\"}}")) "kube-reserved past four on its own"
+	assert (not (cue-ok $"($ok_values), systemReserved: {cpu: \"5\"}}")) "system-reserved past four on its own"
+	assert (not (cue-ok $"($ok_values), kubeReserved: {cpu: \"3500m\"}, systemReserved: {cpu: \"1000m\"}}")) "the two together past four"
+	assert ((cue-ok $"($ok_values), kubeReserved: {cpu: \"3500m\"}, systemReserved: {cpu: \"500m\"}}")) "the two together at four"
+	assert (not (cue-ok $"($ok_values), kubeReserved: {cpu: \"5_000m\"}}")) "a cpu that is not a count"
+	assert (not (cue-ok $"($ok_values), kubeReserved: {memory: \"512Mi \"}}")) "a memory with a space"
+	assert (not (cue-ok $"($ok_values), kubeReserved: {cpu: \"500m\", memory: \"512\"}}")) "a memory with no unit"
+}
 
 def test_cue_refuses_a_map_missing_a_threshold_and_a_gc_that_does_not_come_first [] {
 	print "test #Host refuses a map missing memory or inodes, and image GC or log limits that cannot work..."

@@ -5,6 +5,7 @@ package schema
 
 import (
 	"list"
+	"strconv"
 	"strings"
 	"struct"
 )
@@ -24,6 +25,9 @@ import (
 	registries?: #Registries
 	// Opt-in: the Dapr control plane's size (dapr.nu, a staged command of its own; host.nu apply never touches it).
 	dapr?: #Dapr
+	// Opt-in: k3s and the system are kept a share of the CPU (PRONTO-3783): a slice of their own at this weight, and a drop-in
+	// that puts k3s.service in it (host.nu render). Absent, host.nu renders nothing of the kind and a node's files stay as they are.
+	k3sSlice?: #K3sSlice
 	// The alarm rings before the kubelet evicts: the kubelet evicts at (100 - evictionHard) percent used.
 	if kubelet != _|_ {
 		diskWatch?: thresholdPercent: <(100 - kubelet.evictionHard.nodefs) & <(100 - kubelet.evictionHard.imagefs)
@@ -82,6 +86,42 @@ import (
 	// traffic). It is a kube-apiserver argument, not a kubelet one, and is set in the same k3s config file as the kubelet's, by the same
 	// apply and the same restart. It is added to NodeRestriction, which k3s enables, since the flag names the whole list.
 	denyServiceExternalIPs: *false | bool
+
+	// What the kubelet holds back for the OS and for itself, off the node's allocatable (PRONTO-3783), each opt-in and each of the
+	// kubelet's own --kube-reserved / --system-reserved: written by kubelet.nu as kube-reserved=cpu=...,memory=... and
+	// system-reserved=..., in the same file and the same apply as the args above. Neither has a default: a node says what its own
+	// hardware needs. kine's SQLite is the node's own I/O and is starved by pods' CPU, so a node that runs it reserves a floor for
+	// the processes it runs under.
+	kubeReserved?:   #Reservation
+	systemReserved?: #Reservation
+	// A reservation past four CPU, in either one or in the two together, is refused: the kubelet would size the node's allocatable
+	// below what the pods need, and every pod of the node would go Pending. The four is this schema's own bound, not the kubelet's.
+	// The millicores of an absent cpu are none, and a whole core is 1000 of them (gcp/engine/schema/gcp.cue reads a container's limit
+	// the same way). Each of the two is read through an alias of #Kubelet's own field, since a definition's attributes see no name from
+	// where it is unified, and the refusal is one constraint on a field of its own: writing either reservation from a constraint is
+	// reported as a cycle, whichever of the two it writes.
+	_kr: kubeReserved
+	_sr: systemReserved
+	_kc: [if _kr.cpu != _|_ { [if strings.HasSuffix(_kr.cpu, "m") {strconv.Atoi(strings.TrimSuffix(_kr.cpu, "m"))}, 1000 * strconv.Atoi(_kr.cpu)][0] }, 0][0]
+	_sc: [if _sr.cpu != _|_ { [if strings.HasSuffix(_sr.cpu, "m") {strconv.Atoi(strings.TrimSuffix(_sr.cpu, "m"))}, 1000 * strconv.Atoi(_sr.cpu)][0] }, 0][0]
+	if _kc + _sc > 4000 || _kc > 4000 || _sc > 4000 {
+		_reserved: error (strings.Join(["kube-reserved and system-reserved ask for ", strconv.FormatInt(_kc, 10), " and ", strconv.FormatInt(_sc, 10), " millicores of CPU, over the 4000 a node may hold back: the kubelet would leave its pods less than the node has"], ""))
+	}
+}
+
+// CPU the kubelet holds back, and memory with it. Each half is optional, since a node may hold back memory only.
+#Reservation: {
+	cpu?:    =~"^[0-9]+m?$"
+	memory?: =~"^[1-9][0-9]*(Mi|Gi)$"
+}
+
+// k3s and the system's own slice (PRONTO-3783): on 2026-12-11 kine's SQLite was CPU-starved. k3s.service runs outside
+// kubepods, so it competes for CPU only through the root of the cgroup tree, and a slice of its own at a weight guarantees
+// it a share when the node is contended: at 400 against kubepods' weight that is about 5.5 cores. host.nu render writes the
+// slice and a drop-in that puts k3s.service in it; system.slice is never touched.
+#K3sSlice: {
+	// systemd's CPUWeight, 1 to 10000 (its own scale, not a percent).
+	cpuWeight: int & >=1 & <=10000
 }
 
 // The addresses a node's pod range holds (k3s gives the node a /24 of the cluster CIDR): the most pods it can run.

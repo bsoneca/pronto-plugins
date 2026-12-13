@@ -63,6 +63,9 @@ const allowed = [
 	'^container-log-max-size=[1-9][0-9]{0,3}(Ki|Mi)$'
 	'^container-log-max-files=([2-9]|1[0-9]|20)$'
 	'^seccomp-default=true$'
+	# The kubelet's --kube-reserved / --system-reserved (PRONTO-3783): cpu= and/or memory=, in that order, as the kubelet reads them.
+	'^kube-reserved=cpu=[0-9]+m?(,memory=[1-9][0-9]*(Mi|Gi))?$'
+	'^system-reserved=cpu=[0-9]+m?(,memory=[1-9][0-9]*(Mi|Gi))?$'
 ]
 
 # The API server's args this script sets, whole: the admission plugins k3s enables (NodeRestriction) and DenyServiceExternalIPs.
@@ -70,10 +73,41 @@ const allowed_apiserver = [
 	'^enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs$'
 ]
 
+# One of the kubelet's --kube-reserved / --system-reserved values (PRONTO-3783), or nothing when the host says none: cpu= and/or
+# memory=, in the order the kubelet reads them, and never an empty arg. A reservation over four CPU in total, or in either one, is
+# refused here as well as by the schema, so a hand-edited host.json never reaches the node's only kubelet.
+def reservation-arg [name: string, r: any]: nothing -> string {
+	if $r == null { return "" }
+	let cpu = ($r | get -o cpu)
+	let mem = ($r | get -o memory)
+	# Each half is built apart and then joined: a $"..." written inside an `if` in a list literal is read as a closure.
+	let c = (if $cpu != null { "cpu=" + $cpu } else { "" })
+	let m = (if $mem != null { "memory=" + $mem } else { "" })
+	let parts = ([$c, $m] | where {|p| $p != ""})
+	if ($parts | is-empty) { return "" }
+	$name + "=" + ($parts | str join ",")
+}
+
+# The millicores a reservation's cpu names: a whole core is 1000 of them, and an `m` is dropped (the schema reads it the same way).
+def millicpu [cpu: string]: nothing -> int {
+	if ($cpu | str ends-with "m") { $cpu | str replace --regex "m$" "" | into int } else { 1000 * ($cpu | into int) }
+}
+
 # The kubelet's args, one key=value each, from the #Host kubelet values.
 export def kubelet-args [k: record]: nothing -> list<string> {
 	let h = $k.evictionHard
 	let r = $k.evictionMinimumReclaim
+	let reserved = [
+		(do { reservation-arg "kube-reserved" ($k | get -o kubeReserved) })
+		(do { reservation-arg "system-reserved" ($k | get -o systemReserved) })
+	] | where {|a| $a != "" }
+	# A reservation past four CPU, in either one or in the two together, would leave the node's pods less than the node has: the schema
+	# refuses it, and this refuses it too for a host that was never vetted (kubelet-config vets, but the args are also read on their own).
+	let kc = (if ($k | get -o kubeReserved | get -o cpu) == null { 0 } else { millicpu ($k.kubeReserved.cpu) })
+	let sc = (if ($k | get -o systemReserved | get -o cpu) == null { 0 } else { millicpu ($k.systemReserved.cpu) })
+	if ($kc + $sc) > 4000 or $kc > 4000 or $sc > 4000 {
+		error make {msg: $"k3s-kubelet: kube-reserved and system-reserved ask for ($kc) and ($sc) millicores of CPU, over the 4000 a node may hold back: nothing changed"}
+	}
 	(([
 		$"max-pods=($k.maxPods)"
 		$"eviction-hard=memory.available<($h.memory),nodefs.available<($h.nodefs)%,nodefs.inodesFree<($h.nodefsInodes)%,imagefs.available<($h.imagefs)%,imagefs.inodesFree<($h.imagefsInodes)%"
@@ -82,7 +116,7 @@ export def kubelet-args [k: record]: nothing -> list<string> {
 		$"image-gc-low-threshold=($k.imageGC.low)"
 		$"container-log-max-size=($k.containerLogMaxSize)"
 		$"container-log-max-files=($k.containerLogMaxFiles)"
-	]) ++ (if ($k.seccompDefault? | default false) { ["seccomp-default=true"] } else { [] }))
+	] ++ $reserved) ++ (if ($k.seccompDefault? | default false) { ["seccomp-default=true"] } else { [] }))
 }
 
 # The API server's args, from the same values: DenyServiceExternalIPs, with the plugin k3s enables.
