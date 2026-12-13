@@ -16,9 +16,9 @@ ARG MISE_VERSION=2026.12.0
 ARG SAYT_VERSION=v0.51.1
 # Set to 0 to skip the offline proof of the warm gate (never for an image a run uses).
 ARG OFFLINE_CHECK=1
-# The offline proof's per-step peak-memory bound (GiB): the actor's 8 GiB (actorMemoryBytes in
+# The offline proof's per-step peak-memory bound (GiB): the actor's 9.5 GiB (actorMemoryBytes in
 # substrate.cue) minus the 1.5 GiB Claude's share; a proof step whose peak passes it fails the build.
-ARG ACTOR_MEM_LIMIT_GIB=6.5
+ARG ACTOR_MEM_LIMIT_GIB=8.0
 ARG CLAUDE_CODE_VERSION=2.1.332
 ARG NODE_VERSION=22.23.5
 
@@ -263,8 +263,8 @@ RUN --mount=type=bind,source=.,target=/tmp/preload-repo deno cache --no-config \
 ENV MISE_DISABLE_TOOLS=aqua:docker/buildx,aqua:docker/cli,aqua:docker/compose,aqua:getsops/sops,aqua:google/go-containerregistry,aqua:kubernetes/kubernetes/kubectl,aqua:vectordotdev/vector,github:bsoneca/pronto-csharp
 
 # The cue budget every cue in the image claims from (PRONTO-3764), under the wrapper's own names (machine/cue,
-# machine/slot.ts): the actor is 8 GiB and 2 CPUs (actorMemoryBytes in substrate.cue), so the pool holds 5 of the
-# 8 GiB (the rest is Claude's and the gate's remainder), 2 cue cores, a never-seen evaluation claims 4 until its
+# machine/slot.ts): the actor is 9.5 GiB and 2 CPUs (actorMemoryBytes in substrate.cue), so the pool holds 5 of the
+# 9.5 GiB (the rest is Claude's and the gate's remainder; a learned claim over 5, lint's ~7 GiB vet, runs alone), 2 cue cores, a never-seen evaluation claims 4 until its
 # peak is learned, and one cue never runs over 2 cores (GOMAXPROCS). Set before the warm step so the warm run, the
 # offline proof and the actor's own runs claim from one budget: the peaks they learn land in
 # /home/dev/.cache/pronto/cue-mem, which the image ships, so an actor's first gate claims what the evaluations
@@ -273,7 +273,8 @@ ENV CUE_MEM_GB=5 \
     CUE_CORES=2 \
     CUE_UNKNOWN_GB=4 \
     CUE_MAX_CORES=2 \
-    GOMAXPROCS=2
+    GOMAXPROCS=2 \
+    GOMEMLIMIT=3GiB
 
 # Warm the toolchain by running the real brawl-chess gate once, with network, on a throwaway copy of the pronto context
 # (BuildKit `--build-context pronto=<dir>`, a git archive of origin/main made by pronto-context.sh): the copy lives in /tmp inside
@@ -357,7 +358,7 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     # second the summed RSS of all its processes (`ps -eo rss=`), keeping the maximum — the step's
     # total memory, not one process's; prints `actor-proof memory <step> <GiB> (summed RSS peak)`,
     # and fails the build when the step fails, over the limit, or with no measurement — the actor's
-    # 8 GiB (actorMemoryBytes) minus 1.5 GiB for Claude, ACTOR_MEM_LIMIT_GIB.
+    # 9.5 GiB (actorMemoryBytes) minus 1.5 GiB for Claude, ACTOR_MEM_LIMIT_GIB.
     memstep() { \
       step=$1; lim=$2; shift 2; \
       "$@" & pid=$!; \

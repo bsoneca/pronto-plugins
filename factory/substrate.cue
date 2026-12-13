@@ -673,8 +673,8 @@ substrate: #Substrate & {
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
 			limitsCpu:           "2"
-			limitsMemory:        "8704Mi"
-			poolMemoryLimitsMiB: 8704
+			limitsMemory:        "10240Mi"
+			poolMemoryLimitsMiB: 10240
 		}
 		verify: {
 			name:         "factory-worker-b"
@@ -689,8 +689,8 @@ substrate: #Substrate & {
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
 			limitsCpu:           "2"
-			limitsMemory:        "8704Mi"
-			poolMemoryLimitsMiB: 8704
+			limitsMemory:        "10240Mi"
+			poolMemoryLimitsMiB: 10240
 		}
 	}
 
@@ -714,7 +714,7 @@ substrate: #Substrate & {
 		wakeupPath:           "/readyz"
 		wakeupTimeoutSeconds: 30
 		cpuMillicores:        2000
-		actorMemoryBytes:     8589934592 // 8192 MiB = 8704 MiB - 512 MiB (strictly <= (8704 - 64) MiB)
+		actorMemoryBytes:     10200547328 // 9728 MiB = 10240 MiB - 512 MiB (strictly <= (10240 - 64) MiB). PRONTO-3764: brawl-chess lint's one `cue vet -c ./...` holds ~7 GiB even under GOMEMLIMIT=3GiB (measured 7.58 GB cgroup peak in 8 GiB; OOM without the limit), so 8 GiB left Claude no room. Two 10240 MiB pools + systemReserveMiB fill the 24 GiB VM exactly.
 		preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
 		goldenSnapshotMode:   "GOLDEN_SNAPSHOT_MODE_DISABLED"
 		placeholderToken:     "placeholder-do-not-use"
@@ -736,7 +736,7 @@ substrate: #Substrate & {
 			{name: "CUE_CACHE", value: "/home/dev/.cache/cue"},
 			// The actor's cgroup holds 2 CPUs (PRONTO-3764): a Go runtime that counts the node's cores opens a thread pool the cgroup then
 			// throttles. GOMEMLIMIT is a soft limit on each Go process's own heap (every Go process in the actor has its own 3 GiB, so
-			// several together can still pass the 8 GiB cgroup limit): it makes a process collect before it grows, it does not cap the actor.
+			// several together can still pass the actor's cgroup limit): it makes a process collect before it grows, it does not cap the actor.
 			{name: "GOMAXPROCS", value: "2"},
 			{name: "GOMEMLIMIT", value: "3GiB"},
 		]
