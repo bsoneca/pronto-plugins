@@ -26,3 +26,10 @@ cases: "a failing modules build throws its last stderr line": {
 		{get: "error", matches: "^modules build in .*: spec/gold.cue: reads _econ.gold$"},
 	]
 }
+cases: "a failing modules build names nu's boxed message, not the box": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.buildRuns", args: [{modules: true, fail: "Error: nu::shell::error\n\n  x module economy: boom\n   ,-[modules/build.nu:12:5]\n 12 |     error make {msg: $\"module ($m): boom\"}\n    `----\n"}], holds: {calls: ["saytw --script tools.nu nu modules/build.nu dir"]}},
+		{get: "error", matches: "^modules build in .*: module economy: boom$", why: "nu's error make ends its stderr with the box's border; the message is the line it marks with x"},
+	]
+}

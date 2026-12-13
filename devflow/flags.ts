@@ -98,12 +98,21 @@ export async function buildModules(dir: string, run: Run): Promise<void> {
       const r = await run(`${dir}/saytw`, ["--script", "tools.nu", "nu", "modules/build.nu"], dir, cueEnv(dir));
       if (!r.ok) {
         built.delete(dir);
-        throw new Error(`modules build in ${dir}: ${r.err.trim().split("\n").pop()?.trim()}`);
+        throw new Error(`modules build in ${dir}: ${buildError(r.err)}`);
       }
     })();
     built.set(dir, p);
   }
   await p;
+}
+
+/** What a failed modules build says: nu boxes an `error make` message (its line starts with `x ` or `× `, the box's border
+ * comes last), so that line when there is one, else the last line that is not a border. */
+export function buildError(err: string): string {
+  const lines = err.split("\n").map((l) => l.replace(/^[\s│|]+/, "").trim()).filter((l) => l !== "");
+  const boxed = lines.find((l) => /^[x×] /.test(l));
+  if (boxed) return boxed.slice(2).trim();
+  return lines.filter((l) => !/^[`'╰─╭┬┴\-]+$/.test(l)).pop() ?? "";
 }
 
 /** An expression of the CUE package in `dir`, or null when it has none there (no such folder, or no such field). */
