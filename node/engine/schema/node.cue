@@ -1035,13 +1035,17 @@ import (
 			// the sidecar's requests, which the injector would otherwise set at its limits
 			requests: {cpu: *"10m" | =~"^[0-9]+m$", memory: *"32Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
 		}
+		// CPU per container, by container name (PRONTO-3784), each of `requests`, `limits` and `sidecar.cpu` above the preview's for that one container, the rest of the
+		// preview's containers staying at their defaults: a release raises the path it needs (the sign-up one, caddy, crud, auth, electric) and leaves the render's rest
+		// at the 150m that holds the preview under its quota. A name no container of the render has is refused.
+		containers: {[=~"^[a-z][-a-z0-9]*$"]: {requests?: {cpu: =~"^[0-9]+m$"}, limits?: {cpu: =~"^[0-9]+m?$"}, sidecar?: {cpu: =~"^[0-9]+m$"}}}
 		quota: {cpu: *"8" | =~"^[0-9]+m?$", memory: *"24Gi" | =~"^[1-9][0-9]*(Mi|Gi)$", pods: *60 | int & >=1}
 		database: {
 			requests: {cpu: *"100m" | =~"^[0-9]+m$", memory: *"256Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
 			limits: {cpu: *"500m" | =~"^[0-9]+m?$", memory: *"1Gi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
 		}
 	}
-	// Requests and limits by container name (crud, caddy, ...), and `postgres` for the database's.
+	// Requests and limits by container name (crud, caddy, ...), and `postgres` for the database's. `previewYield.containers` takes the same names.
 	containerResources: {[string]: #ContainerResources}
 	// Variables added to a container of upstream's Deployments, by container name as containerResources
 	// (crud, auth, electric, caddy, render): literal values, appended after upstream's. A variable the
@@ -1607,6 +1611,13 @@ import (
 		[for n, _ in release.containerResources if n != "postgres" if len([for o in _with if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.name == n {c}]) == 0 {
 			"containerResources names \(n), which is no container of the render's Deployments (or postgres)"
 		}],
+		[for n, _ in release.previewYield.containers if len([for o in _with if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.name == n {c}]) == 0 {
+			"previewYield.containers names \(n), which is no container of the render's Deployments"
+		}],
+		// one daprd per pod, and the sidecar's CPU is taken from the Deployment's one container's name: a Deployment of several containers has none to name
+		[for n, o in release.previewYield.containers if o.sidecar != _|_ if o.sidecar.cpu != _|_ for d in _all if d.kind == "Deployment" for c in d.spec.template.spec.containers if c.name == n if len(d.spec.template.spec.containers) > 1 {
+			"previewYield.containers.\(n).sidecar.cpu: \(d.metadata.name) has more than one container, so its sidecar CPU cannot be set per container"
+		}],
 		[if publisher if len(release.componentEnv) > 0 {
 			"a tenant's release sets no componentEnv: it is for the app's own release"
 		}],
@@ -1796,6 +1807,8 @@ import (
 		}],
 		[for i in _images if !strings.Contains(i, "@sha256:") {"image \(i) is not pinned by digest"}],
 		_quotaViolations,
+		cpuAsk,
+		scAsk,
 	])
 
 	// A preview's ResourceQuota refuses a pod over it at admission, which a release finds out as a rollout that never finishes. So the render holds the same sum: the CPU and
@@ -1807,12 +1820,18 @@ import (
 		let r = [if o.spec.replicas != _|_ {o.spec.replicas}, 1][0]
 		let ann = [if o.spec.template.metadata != _|_ if o.spec.template.metadata.annotations != _|_ {o.spec.template.metadata.annotations}, {}][0]
 		let sc = [if ann["dapr.io/enabled"] != _|_ if ann["dapr.io/enabled"] == "true" {ann}]
+		// a meshed Deployment's daprd: the CPU the pod itself asks the injector for, the Deployment's dapr.io/sidecar-cpu-limit (#TuneDeployment fills it from the
+		// container's `sidecar.cpu` in previewYield.containers (PRONTO-3784), else the preview's), and the preview's where the pod names none
+		let sidecars = [for a in sc {cpu: (#Millis & {in: [if a["dapr.io/sidecar-cpu-limit"] != _|_ {a["dapr.io/sidecar-cpu-limit"]}, _q.sidecar.cpu][0]}).out}]
 		let cs = [for c in o.spec.template.spec.containers {
-			cpu: (#Millis & {in: [if c.resources != _|_ if c.resources.limits != _|_ if c.resources.limits.cpu != _|_ {c.resources.limits.cpu}, _q.limits.cpu][0]}).out
+			// the container's own CPU in previewYield.containers, where the render names one (PRONTO-3784), else the preview's for every container
+			cpu: (#Millis & {in: [if c.resources != _|_ if c.resources.limits != _|_ if c.resources.limits.cpu != _|_ {c.resources.limits.cpu},
+				if c.name != _|_ if _q.containers[c.name] != _|_ if _q.containers[c.name].limits != _|_ if _q.containers[c.name].limits.cpu != _|_ {_q.containers[c.name].limits.cpu},
+				_q.limits.cpu][0]}).out
 			mem: (#Bytes & {in: [if c.resources != _|_ if c.resources.limits != _|_ if c.resources.limits.memory != _|_ {c.resources.limits.memory}, _q.limits.memory][0]}).out
 		}]
 		pods: r
-		cpu:  r * (list.Sum([for c in cs {c.cpu}]) + list.Sum([for a in sc {(#Millis & {in: [if a["dapr.io/sidecar-cpu-limit"] != _|_ {a["dapr.io/sidecar-cpu-limit"]}, _q.sidecar.cpu][0]}).out}]))
+		cpu:  r * (list.Sum([for c in cs {c.cpu}]) + list.Sum([for a in sidecars {a.cpu}]))
 		mem:  r * (list.Sum([for c in cs {c.mem}]) + list.Sum([for a in sc {(#Bytes & {in: [if a["dapr.io/sidecar-memory-limit"] != _|_ {a["dapr.io/sidecar-memory-limit"]}, _q.sidecar.memory][0]}).out}]))
 	}]
 	let _dbPods = [if _quotaOn for o in _all if o.kind == "Cluster" {
@@ -1826,6 +1845,18 @@ import (
 	let _sumPods = list.Sum([for p in list.Concat([_deployPods, _dbPods]) {p.pods}])
 	let _quotaCPU = (#Millis & {in: _q.quota.cpu}).out
 	let _quotaMem = (#Bytes & {in: _q.quota.memory}).out
+	// What previewYield.containers asks for: Kubernetes refuses a pod whose CPU request is over its limit, so an override asking one is refused here, the request and the
+	// limit both as #YieldResources takes them (the override's, else the preview's). A daprd sidecar asks its `dapr.io/sidecar-cpu-request` and takes previewYield.containers'
+	// `sidecar.cpu` for its limit, so a sidecar under its own request is refused too. Each is one string per container that asks over its limit, and both are
+	// part of `violations`.
+	cpuAsk: [for n, o in _q.containers
+		let rq = (#Millis & {in: [if o.requests != _|_ if o.requests.cpu != _|_ {o.requests.cpu}, _q.requests.cpu][0]}).out
+		let lm = (#Millis & {in: [if o.limits != _|_ if o.limits.cpu != _|_ {o.limits.cpu}, _q.limits.cpu][0]}).out
+		if rq > lm {"previewYield.containers.\(n) requests \(rq)m of CPU, over its limit \(lm)m"}]
+	scAsk: [for n, o in _q.containers
+		let lm = (#Millis & {in: [if o.sidecar != _|_ if o.sidecar.cpu != _|_ {o.sidecar.cpu}, _q.sidecar.cpu][0]}).out
+		let rq = (#Millis & {in: _q.sidecar.requests.cpu}).out
+		if lm < rq {"previewYield.containers.\(n).sidecar.cpu: its sidecar limits at \(lm)m, under the \(rq)m it requests"}]
 	_quotaViolations: [
 		if _quotaOn if _sumCPU > _quotaCPU {"the preview's pods' CPU limits sum to \(_sumCPU)m, over its quota's \(_quotaCPU)m (previewYield.quota.cpu \(_q.quota.cpu))"},
 		if _quotaOn if _sumMem > _quotaMem {"the preview's pods' memory limits sum to \(div(_sumMem, 1048576))Mi, over its quota's \(div(_quotaMem, 1048576))Mi (previewYield.quota.memory \(_q.quota.memory))"},
@@ -2762,21 +2793,26 @@ import (
 	out: [if m[2] == "m" {strconv.Atoi(m[1])}, strconv.Atoi(m[1]) * 1000][0]
 }
 
-// A preview container's resources (Release.previewYield): its CPU request and limit are the preview's, its memory the app's or, with none, the preview's.
+// A preview container's resources (Release.previewYield): its CPU request and limit are the preview's, its memory the app's or, with none, the preview's. The container's
+// name picks the release's own CPU for that container out of previewYield.containers (PRONTO-3784), where it names one; memory stays the preview's for every container.
 #YieldResources: {
 	in: {requests?: {[string]: string}, limits?: {[string]: string}, ...}
-	y: {requests: {cpu: string, memory: string}, limits: {cpu: string, memory: string}, ...}
+	y: {requests: {cpu: string, memory: string}, limits: {cpu: string, memory: string}, containers?: {...}, ...}
+	name: =~"^[a-z][-a-z0-9]*$"
+	let over = [if y.containers != _|_ if y.containers[name] != _|_ {y.containers[name]}, {}][0]
 	let rq = [if in.requests != _|_ {in.requests}, {}][0]
 	let lm = [if in.limits != _|_ {in.limits}, {}][0]
+	let cpuReq = [if over.requests != _|_ if over.requests.cpu != _|_ {over.requests.cpu}, y.requests.cpu][0]
+	let cpuLim = [if over.limits != _|_ if over.limits.cpu != _|_ {over.limits.cpu}, y.limits.cpu][0]
 	out: {
 		requests: {
 			for k, v in rq if k != "cpu" {(k): v}
-			cpu: y.requests.cpu
+			cpu: cpuReq
 			if rq.memory == _|_ {memory: y.requests.memory}
 		}
 		limits: {
 			for k, v in lm if k != "cpu" {(k): v}
-			cpu: y.limits.cpu
+			cpu: cpuLim
 			// Kubernetes refuses a limit under the request: with no limit of the app's, it is the larger of the container's request and the preview's.
 			if lm.memory == _|_ {
 				let reqMem = [if rq.memory != _|_ {rq.memory}, y.requests.memory][0]
@@ -2805,9 +2841,13 @@ import (
 		"dapr.io/sidecar-readiness-probe-threshold":       "\(dp.readiness.threshold)"
 	}
 
-	// The sidecar's own budget (Release.previewYield.sidecar), which the injector sets at the app's own and so takes from it.
+	// The sidecar's own budget (Release.previewYield.sidecar), which the injector sets at the app's own and so takes from it. The annotations are per Deployment, so the
+	// CPU comes from the Deployment's own container's `sidecar.cpu` in previewYield.containers where it sets one (PRONTO-3784), the rest staying at the preview's.
+	let appContainers = [if in.spec.template.spec.containers != _|_ for c in in.spec.template.spec.containers {c}]
+	// (one flat chain of conditions: a block that holds the last one would be an empty struct, not nothing, for a container whose override sets no sidecar)
+	let sidecarCPU = [if len(appContainers) == 1 if appContainers[0].name != _|_ if release.previewYield.containers[appContainers[0].name] != _|_ if release.previewYield.containers[appContainers[0].name].sidecar != _|_ if release.previewYield.containers[appContainers[0].name].sidecar.cpu != _|_ {release.previewYield.containers[appContainers[0].name].sidecar.cpu}, release.previewYield.sidecar.cpu][0]
 	let sidecarLimitAnnotations = {
-		"dapr.io/sidecar-cpu-limit":      release.previewYield.sidecar.cpu
+		"dapr.io/sidecar-cpu-limit":      sidecarCPU
 		"dapr.io/sidecar-memory-limit":   release.previewYield.sidecar.memory
 		"dapr.io/sidecar-cpu-request":    release.previewYield.sidecar.requests.cpu
 		"dapr.io/sidecar-memory-request": release.previewYield.sidecar.requests.memory
@@ -2894,7 +2934,7 @@ import (
 							if given == _|_ {if c.resources != _|_ {resources: c.resources}}
 							if given != _|_ {resources: tuned}
 						}
-						if !production {resources: (#YieldResources & {in: tuned, y: release.previewYield}).out}
+						if !production {resources: (#YieldResources & {in: tuned, y: release.previewYield, name: [if c.name != _|_ {c.name}, ""][0]}).out}
 					}]
 				}
 			}
