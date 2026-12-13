@@ -330,7 +330,7 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     # identity bundle into ~/.cache/pronto-identity), and those installs and caches are what the offline proof then reuses.
     # The identity service runs `mise x github:google/go-containerregistry[bin=crane]@v0.20.2` (pronto's generated process-compose), a
     # version the app's lock has no linux-arm64 entry for, so locked mode refuses it: install that one tool unlocked here, with network,
-    # and later `mise x` calls find it installed. Not checksum-pinned, like the apt packages.
+    # and later `mise x` calls find it installed. Not checksum-pinned, like the apt packages; it comes out when PRONTO-3818 locks it.
     && MISE_LOCKED=false mise install "github:google/go-containerregistry[bin=crane]@v0.20.2" \
     && env MISE_AUTO_INSTALL=true MISE_EXEC_AUTO_INSTALL=true SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
     && cd / && rm -rf /tmp/pronto-warm
