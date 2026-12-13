@@ -326,7 +326,9 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     && NU_DIR="$(dirname "$(mise which nu)")" \
     && PATH="$NU_DIR:$PATH" MISE_ENV=host mise install \
     && for b in $HOST_BINS; do MISE_ENV=host mise which "$b" >/dev/null || { echo "host tool $b is not installed" >&2; exit 1; }; done \
-    && SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
+    # Auto-install back on for this networked run only: the stack fetches tools on demand (hydra's `mise x ...crane...` pulls the
+    # identity bundle into ~/.cache/pronto-identity), and those installs and caches are what the offline proof then reuses.
+    && env MISE_AUTO_INSTALL=true MISE_EXEC_AUTO_INSTALL=true SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
     && cd / && rm -rf /tmp/pronto-warm
 
 # hatch build fetches hatch-src's npm packages (vite and the rest, from its deno.lock) and runs only when hatch-src's sources differ
