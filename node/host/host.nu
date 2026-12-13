@@ -3,7 +3,7 @@
 # applied to the node or only checked against it:
 #
 #   nu node/host/host.nu render <host.json>                        # the files as JSON: path, mode, text
-#   nu node/host/host.nu apply <host.json> [--check] [--node user@host]
+#   nu node/host/host.nu apply <host.json> [--check] [--move-k3s] [--node user@host]
 #
 # <host.json> is the node's #Host exported (`cue export -e host --out json`). Without --node it works on this
 # machine (as the node itself would), with it over ssh and sudo: each read, write and systemctl call is an ssh login of
@@ -47,6 +47,10 @@ const k3s_dropin = "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"
 const k3s_unit = "k3s.service"
 # Where k3s.service lands when the drop-in took effect (systemctl show -p ControlGroup).
 const k3s_cgroup = "/k3sguard.slice/k3s.service"
+# What the move waits for, off the node itself: its own name as k3s names it, and the Ready condition of that node. Both are literal
+# (`$(...)`, a `{...}` jsonpath with quotes of its own), so they are pieces of the command, no interpolation of nushell's.
+const k3s_node_name = "$(hostname)"
+const k3s_ready_jsonpath = '{.status.conditions[?(@.type=="Ready")].status}'
 
 # Whether the drop-in took effect: the cgroup k3s.service runs in must be the slice's. "" when it is, else what is
 # said of it (the value systemd gave, or that it gave none). Pure: the node's answer is read by apply.
@@ -225,8 +229,114 @@ export def must [r: record, what: string]: nothing -> string {
 	$r.stdout
 }
 
+# What a cgroup systemd gave is said as in a message: its value, or "(none)" when it gave none.
+def cgroup-said [got: string]: nothing -> string {
+	let g = ($got | str trim)
+	if $g == "" { "(none)" } else { $g }
+}
+
+# What is said of a k3s.service the drop-in has not moved: where it runs, where it wants to, and the flag that moves it.
+def k3s-pending [got: string]: nothing -> string {
+	$"k3s restart pending: k3s is in (cgroup-said $got), wants ($k3s_cgroup); rerun with --move-k3s"
+}
+
+# One step of the move, said as it runs: `timeout 180 systemctl <args>`. 255 is ssh's own failure (a lost login) and stops the run;
+# any other non-zero is the command's own, and stops it too, so the node's k3s is never left in a step half done.
+def k3s-step [node: string, said: string, args: string]: nothing -> record {
+	print $said
+	let r = (sh $node $"timeout 180 systemctl ($args)")
+	if $r.exit_code == 255 { error make {msg: $"node-host: ($said): ssh failed, stopping: ($r.stderr | str trim)"} }
+	if $r.exit_code != 0 { error make {msg: $"node-host: ($said) failed \(exit ($r.exit_code)\): ($r.stderr | str trim)"} }
+	$r
+}
+
+# The rollback of a move that did not take: the drop-in goes, systemd reads the units again, and k3s starts in the slice it was in
+# before. Every step of it is a `must`, so a rollback that cannot start k3s errors as loudly as the move that failed.
+def roll-back-k3s-move [node: string, root: string] {
+	let dropin = $root + $k3s_dropin
+	must (sh $node $"rm -f '($dropin)'") $"removing ($dropin)" | ignore
+	print $"removed ($dropin)"
+	must (sh $node "timeout 180 systemctl daemon-reload") "systemctl daemon-reload" | ignore
+	print "systemctl daemon-reload"
+	must (sh $node $"timeout 180 systemctl start ($k3s_unit)") $"starting ($k3s_unit) again" | ignore
+	print $"started ($k3s_unit) again"
+}
+
+# A move that ended with k3s down: the old state is put back and the run stops there, the node's k3s running as it did before.
+def fail-k3s-move [node: string, root: string] {
+	print --stderr "node-host: rolling the move back: the drop-in goes, systemd reads the units again, and k3s starts in the slice it was in"
+	roll-back-k3s-move $node $root
+	error make {msg: "node-host: k3s did not come back after moving it into /k3sguard.slice: the drop-in is removed and k3s is started again in its old slice; read journalctl -u k3s"}
+}
+
+# Whether k3s is up now and its node Ready: the unit is asked first (no kubectl against a k3s that is not running), then the node's
+# own condition. Every call carries a timeout; an ssh that failed (255) is an error, never "not ready".
+def k3s-up [node: string, kubectl: string]: nothing -> record {
+	let a = (sh $node $"timeout 30 systemctl is-active --quiet ($k3s_unit)")
+	if $a.exit_code == 255 { error make {msg: $"node-host: asking whether ($k3s_unit) is active: ($a.stderr | str trim)"} }
+	if $a.exit_code != 0 { return {active: false, ready: false} }
+	let r = (sh $node $"timeout 60 ($kubectl) get node ($k3s_node_name) -o jsonpath='($k3s_ready_jsonpath)'")
+	if $r.exit_code == 255 { error make {msg: $"node-host: asking whether the node is Ready: ($r.stderr | str trim)"} }
+	if $r.exit_code != 0 { return {active: true, ready: false} }
+	{active: true, ready: (($r.stdout | str trim) == "True")}
+}
+
+# The start that puts k3s back after a failed reload between the stop and the start of a move. It is a `must` like the rollback's: a
+# k3s that will not start is said as loudly as the move that failed, and it is said before, so the operator reads both.
+def restart-k3s-after-failed-reload [node: string, code: int, stderr: string] {
+	let start = (sh $node $"timeout 180 systemctl start ($k3s_unit)")
+	must $start $"starting ($k3s_unit) again" | ignore
+	let back = if $start.exit_code == 0 { "" } else { $"; ($k3s_unit) did not start either \(exit ($start.exit_code)\)" }
+	let why = if $code == 255 { "ssh failed" } else { $"it failed \(exit ($code)\)" }
+	error make {msg: $"node-host: systemctl daemon-reload after stopping ($k3s_unit) $why: ($stderr | str trim)$back. k3s was restarted in its old cgroup, not in ($k3s_cgroup); the drop-in is still in place, so rerun with --move-k3s"}
+}
+
+# Moving k3s.service into its slice, which only a stop and a start do: systemd ignores a new Slice= for a unit that already has a
+# cgroup, so the drop-in, a daemon-reload and even a restart all leave it in the slice it started in. Asked for by --move-k3s, never
+# by --check. What the move must end in is read again off systemd: the unit active and the node Ready, then the cgroup it is in.
+def move-k3s [node: string, root: string] {
+	# KillMode=process means stopping k3s leaves the pods' containerd-shims running, so the pods are not killed; only k3s's own process restarts.
+	k3s-step $node "stopping k3s" $"stop ($k3s_unit)" | ignore
+	# The reload between the stop and the start is the one step that can fail with k3s already down, so a failure here starts k3s again
+	# rather than leave the node without its only kubernetes process: k3s comes back in the cgroup it stopped in, and the drop-in stays
+	# for the next --move-k3s.
+	let reloaded = (sh $node "timeout 180 systemctl daemon-reload")
+	if $reloaded.exit_code != 0 {
+		restart-k3s-after-failed-reload $node $reloaded.exit_code $reloaded.stderr
+	}
+	print "starting k3s"
+	let started = (sh $node $"timeout 180 systemctl start ($k3s_unit)")
+	if $started.exit_code == 255 { error make {msg: $"node-host: starting ($k3s_unit): ssh failed, stopping: ($started.stderr | str trim)"} }
+	if $started.exit_code != 0 {
+		print --stderr $"node-host: ($k3s_unit) did not start \(exit ($started.exit_code)\): ($started.stderr | str trim)"
+		fail-k3s-move $node $root
+	}
+	# Active and Ready within the bound; only then is the cgroup asked.
+	let kubectl = $root + (heal-kubectl "k3s kubectl")
+	mut active = false
+	mut ready = false
+	let until = (date now) + 120sec
+	while not $ready {
+		let st = (k3s-up $node $kubectl)
+		if $st.active { $active = true }
+		if $st.ready { $ready = true; break }
+		if (date now) >= $until { break }
+		sleep 5sec
+	}
+	if not $active {
+		print --stderr $"node-host: ($k3s_unit) never became active within 120 s of the move"
+		fail-k3s-move $node $root
+	}
+	if not $ready { error make {msg: $"node-host: ($k3s_unit) is up but the node is not Ready 120 s after being moved into ($k3s_cgroup): it is left running, nothing more done"} }
+	let again = (must (sh $node $"systemctl show -p ControlGroup --value ($k3s_unit)") $"reading the cgroup of ($k3s_unit) again")
+	if (k3s-cgroup-drift $again $k3s_cgroup) != "" {
+		error make {msg: $"node-host: ($k3s_unit) is still in (cgroup-said $again) after being moved into ($k3s_cgroup): it is left running, nothing more done"}
+	}
+	print $"k3s moved into ($k3s_cgroup)"
+}
+
 # Sets what drifted, or with $check only says; returns the drift said.
-export def apply [host: record, --check, --node: string = "", --root: string = ""]: nothing -> list<string> {
+export def apply [host: record, --check, --node: string = "", --root: string = "", --move-k3s]: nothing -> list<string> {
 	mut drift = []
 	mut changed = false
 	# Who the files belong to: root on the node (sudo), whoever runs it for --root, as the tests do.
@@ -357,16 +467,6 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 			}
 		}
 	}
-	# And one that does say it: the drop-in on disk is not the unit running. k3s.service moved to the slice only at the restart
-	# after the write, so until then the cgroup systemd reports is the drift (--check), and nothing here restarts it (apply says so).
-	if ($host.k3sSlice? != null) {
-		let got = (must (sh $node $"systemctl show -p ControlGroup --value ($k3s_unit)") $"reading the cgroup of ($k3s_unit)")
-		let d = (k3s-cgroup-drift $got $k3s_cgroup)
-		if $d != "" {
-			$drift = ($drift | append $d)
-			print $"drift: ($d)"
-		}
-	}
 	# systemd runs the units it last loaded: files that match on disk are not the units running. A run that stopped between
 	# writing a unit and reloading leaves every file matching, so a pending reload is asked of systemd itself, for the
 	# service and the timer, and is drift (--check) or is done (apply) whatever this run wrote.
@@ -387,6 +487,23 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 		}
 	}
 	if not $check and ($changed or $reload_pending) { must (sh $node "systemctl daemon-reload") "systemctl daemon-reload" | ignore; print "systemctl daemon-reload" }
+	# And one that does say it: the drop-in on disk is not the unit running. systemd ignores a new Slice= for a unit that already has a
+	# cgroup, so the drop-in, the reload above and even a restart leave k3s.service in the slice it started in: only a stop and a start
+	# moves it. Asked of systemd here, after the reload, so the cgroup read is the one it has now (--check runs no reload, and the unit
+	# running is what is asked). Without --move-k3s it is drift the operator is told of; with it, and never under --check, the move is
+	# done and the cgroup read again (below, in move-k3s) is what decides.
+	if ($host.k3sSlice? != null) {
+		let got = (must (sh $node $"systemctl show -p ControlGroup --value ($k3s_unit)") $"reading the cgroup of ($k3s_unit)")
+		if (k3s-cgroup-drift $got $k3s_cgroup) != "" {
+			if $move_k3s and not $check {
+				move-k3s $node $root
+			} else {
+				let pending = (k3s-pending $got)
+				$drift = ($drift | append $pending)
+				print $"drift: ($pending)"
+			}
+		}
+	}
 	# Each timer starts at boot and is running now, and its job's last run did not fail (setting the timer
 	# again does not clear that: the operator reads journalctl -u).
 	for timer in (timers $host) {
@@ -460,8 +577,8 @@ export def failed-service [drift: list<string>]: nothing -> bool {
 	$drift | any {|d| ($d | str ends-with "failed its last run") or ($d | str ends-with "its last run failed") }
 }
 
-def "main apply" [host: path, --check, --node: string = "", --root: string = ""] {
-	let drift = (apply (open $host) --check=$check --node $node --root $root)
+def "main apply" [host: path, --check, --node: string = "", --root: string = "", --move-k3s] {
+	let drift = (apply (open $host) --check=$check --node $node --root $root --move-k3s=$move_k3s)
 	if ($drift | is-empty) { print "node-host: as #Host says"; return }
 	if $check { exit 1 }
 	# A workload outside a system critical class is set by its own manifest, not by this: apply wrote what it could and says it is not clean.
@@ -476,10 +593,17 @@ def "main apply" [host: path, --check, --node: string = "", --root: string = ""]
 		print --stderr (if $wrote { "node-host: set, but the job's last run still fails: read journalctl -u on the failed job (pronto-docker-gc or pronto-dapr-heal)" } else { "node-host: nothing to write, but the job's last run failed: read journalctl -u on the failed job (pronto-docker-gc or pronto-dapr-heal)" })
 		exit 1
 	}
+	# A k3s.service the drop-in has not moved is not a failure of this run: everything else is set, and moving k3s is the operator's,
+	# since it stops the node's only kubernetes process (--move-k3s).
+	let pending = ($drift | where {|d| $d | str starts-with "k3s restart pending:" })
+	if ($pending | is-not-empty) {
+		print --stderr "node-host: set; k3s restart pending: rerun with --move-k3s"
+		exit 0
+	}
 	print "node-host: set as #Host says"
 }
 
 def main [] {
-	print "usage: host.nu render <host.json> | apply <host.json> [--check] [--node user@host]"
+	print "usage: host.nu render <host.json> | apply <host.json> [--check] [--move-k3s] [--node user@host]"
 	exit 2
 }

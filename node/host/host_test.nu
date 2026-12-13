@@ -57,6 +57,11 @@ def main [] {
 	test_the_k3s_slice_name_holds_no_dash_and_the_cgroup_drift_is_compared
 	test_a_host_without_k3sSlice_removes_the_slice_and_the_drop_in
 	test_a_k3s_service_outside_its_slice_is_drift
+	test_a_k3s_outside_its_slice_is_pending_without_the_flag
+	test_move_k3s_stops_reloads_starts_then_rechecks_the_cgroup
+	test_k3s_that_fails_to_start_is_rolled_back
+	test_k3s_when_daemon_reload_fails_is_started_again
+	test_k3s_already_in_its_slice_is_left_alone
 	print "\nAll node host tests passed."
 }
 
@@ -196,7 +201,9 @@ def test_the_cleanup_never_forces_nor_prunes_images_in_use [] {
 	assert (not ($text =~ '(rmi\b|system prune|image rm [^\n]*(-f\b|--force)|(image|volume|container) prune [^\n]*(-a\b|-af|-fa|--all)|volume (rm|prune)|until=)')) "a forced or broad removal"
 }
 
-# A stand-in systemctl over files in $dir: `on` (enabled and active), `failed` (its job's last run).
+# A stand-in systemctl over files in $dir: `on` (enabled and active), `failed` (its job's last run),
+# `k3s.moved` (written by a start of k3s.service, so k3s is active and in its slice), `failstart` (honoured once: the next start of
+# k3s.service fails and removes it), `failreload` (honoured once: the next daemon-reload exits 1 and removes it).
 def fake-systemctl [dir: string] {
 	mkdir ($dir | path join bin)
 	'#!/bin/bash
@@ -206,11 +213,12 @@ case "$1" in
   is-failed) [ -e "$d/failed" ] ;;
   show)
     case "$*" in
-      *-p\ ControlGroup*) echo "${CGROUP-/k3sguard.slice/k3s.service}"; exit 0 ;;
+      *-p\ ControlGroup*) if [ -e "$d/k3s.moved" ]; then echo /k3sguard.slice/k3s.service; else echo "${CGROUP-/k3sguard.slice/k3s.service}"; fi; exit 0 ;;
     esac
     if [ -e "$d/needreload" ]; then echo yes; else echo no; fi ;;
   is-enabled | is-active)
     case "$*" in
+      *k3s.service*) [ -e "$d/k3s.moved" ]; exit $? ;;
       *disk-watch*)
         if [ -e "$d/watch.on" ]; then if [ "$1" = is-active ]; then echo active; else echo enabled; fi; exit 0; fi
         if [ "$1" = is-active ]; then echo inactive; exit 3; else echo disabled; exit 1; fi ;;
@@ -223,8 +231,14 @@ case "$1" in
     [ -e "$d/on" ] ;;
   disable) case "$*" in *dapr-heal*) [ -n "$KEEPON" ] || rm -f "$d/heal.on" ;; *disk-watch*) rm -f "$d/watch.on" ;; esac ;;
   enable) touch "$d/on"; case "$*" in *dapr-heal*) touch "$d/heal.on" ;; *disk-watch*) touch "$d/watch.on" ;; esac ;;
-  daemon-reload) rm -f "$d/needreload" ;;
-  start) if [ -n "$STARTEXIT" ]; then exit "$STARTEXIT"; fi; [ "$STAYFAILED" = 1 ] || rm -f "$d/failed" ;;
+  daemon-reload) if [ -e "$d/failreload" ]; then rm -f "$d/failreload"; exit 1; fi; rm -f "$d/needreload" ;;
+  stop) case "$*" in *k3s.service*) rm -f "$d/k3s.moved" ;; esac ;;
+  start)
+    if [ -n "$STARTEXIT" ]; then exit "$STARTEXIT"; fi
+    [ "$STAYFAILED" = 1 ] || rm -f "$d/failed"
+    case "$*" in
+      *k3s.service*) if [ -e "$d/failstart" ]; then rm -f "$d/failstart"; exit 1; fi; touch "$d/k3s.moved" ;;
+    esac ;;
   *) ;;
 esac
 ' | save --raw ($dir | path join bin systemctl)
@@ -1075,11 +1089,122 @@ def test_a_k3s_service_outside_its_slice_is_drift [] {
 		with-env {CGROUP: "/system.slice/k3s.service"} {
 			let d = (apply (with-slice) --root $root --check)
 			assert equal ($d | length) 1
-			assert str contains ($d | first) "runs in /system.slice/k3s.service"
+			assert str contains ($d | first) "k3s restart pending: k3s is in /system.slice/k3s.service"
 			let a = (apply (with-slice) --root $root)
 			assert equal ($a | length) 1
-			assert str contains ($a | first) "runs in /system.slice/k3s.service"
+			assert str contains ($a | first) "k3s restart pending: k3s is in /system.slice/k3s.service"
 		}
+	}
+	rm -rf $dir
+}
+
+# A stand-in k3s under the root, answering what the move's wait reads off the node: this node is Ready.
+def stand-in-k3s [root: string] {
+	mkdir ($root + "/usr/local/bin")
+	r##'#!/bin/bash
+d=$(dirname "$0")/../../../..
+echo "$*" >>"$d/kubectl.log"
+case "$*" in *"get node"*) echo True; exit 0 ;; esac
+exit 0
+'## | save --force --raw ($root + "/usr/local/bin/k3s")
+	chmod 755 ($root + "/usr/local/bin/k3s")
+}
+
+def test_a_k3s_outside_its_slice_is_pending_without_the_flag [] {
+	print "test a k3s the drop-in did not move is said as a restart pending, and nothing of k3s is touched without --move-k3s..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	let pending = "k3s restart pending: k3s is in /system.slice/k3s.service, wants /k3sguard.slice/k3s.service; rerun with --move-k3s"
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')", CGROUP: "/system.slice/k3s.service"} {
+		apply (with-slice) --root $root | ignore
+		"" | save --force --raw ($dir | path join systemctl.log)
+		assert equal (apply (with-slice) --root $root --check) [$pending]
+		assert equal (apply (with-slice) --root $root) [$pending]
+		let log = (open --raw ($dir | path join systemctl.log))
+		assert (not ($log | str contains "stop k3s")) "nothing stopped without the flag"
+		assert (not ($log | str contains "start k3s.service")) "and nothing started"
+	}
+	rm -rf $dir
+}
+
+def test_move_k3s_stops_reloads_starts_then_rechecks_the_cgroup [] {
+	print "test --move-k3s stops k3s, reloads, starts it and reads its cgroup again, and a k3s moved into its slice is no drift..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	stand-in-k3s $root
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} { apply (with-slice) --root $root | ignore }
+	"" | save --force --raw ($dir | path join systemctl.log)
+	let said = (with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')", CGROUP: "/system.slice/k3s.service"} { apply (with-slice) --root $root --move-k3s })
+	assert equal $said [] "a k3s moved is not drift"
+	let all = (open --raw ($dir | path join systemctl.log) | lines)
+	let steps = ($all | where {|l| $l in ["stop k3s.service" "daemon-reload" "start k3s.service"] })
+	assert equal $steps ["stop k3s.service" "daemon-reload" "start k3s.service"]
+	let started = ($all | enumerate | where {|e| $e.item == "start k3s.service"} | first | get index)
+	let reread = ($all | enumerate | where {|e| $e.item == "show -p ControlGroup --value k3s.service"} | last | get index)
+	assert ($reread > $started) "the cgroup is read again after the start"
+	assert ($reread > ($all | enumerate | where {|e| $e.item == "show -p ControlGroup --value k3s.service"} | first | get index)) "two reads, the last of them the one that decides"
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		assert equal (apply (with-slice) --root $root --check) [] "and the next run finds nothing"
+	}
+	assert str contains (open --raw ($dir | path join kubectl.log)) "get node" "the node's readiness was asked of the node"
+	rm -rf $dir
+}
+
+def test_k3s_that_fails_to_start_is_rolled_back [] {
+	print "test a k3s that will not start after the move is rolled back: the drop-in goes, systemd reloads, and k3s starts again in its old slice..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	let dropin = "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} { apply (with-slice) --root $root | ignore }
+	assert ($root + $dropin | path exists) "the drop-in is installed"
+	"" | save --force --raw ($dir | path join systemctl.log)
+	# The stand-in fails the next start of k3s.service once: the move's, not the rollback's.
+	touch ($dir | path join failstart)
+	let e = (with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')", CGROUP: "/system.slice/k3s.service"} { try { apply (with-slice) --root $root --move-k3s; "moved" } catch {|err| $err.msg } })
+	assert str contains $e "did not come back"
+	assert (not ($root + $dropin | path exists)) "the drop-in is removed"
+	let steps = (open --raw ($dir | path join systemctl.log) | lines | where {|l| $l in ["stop k3s.service" "daemon-reload" "start k3s.service"] })
+	assert equal $steps ["stop k3s.service" "daemon-reload" "start k3s.service" "daemon-reload" "start k3s.service"] "the rollback reloads and starts again"
+	assert ($root + "/etc/systemd/system/k3sguard.slice" | path exists) "the slice stays: the host still says k3sSlice"
+	rm -rf $dir
+}
+
+def test_k3s_when_daemon_reload_fails_is_started_again [] {
+	print "test a daemon-reload that fails between the stop and the start leaves k3s running in its old cgroup, the drop-in still in place..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	let dropin = "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} { apply (with-slice) --root $root | ignore }
+	assert ($root + $dropin | path exists) "the drop-in is installed"
+	"" | save --force --raw ($dir | path join systemctl.log)
+	touch ($dir | path join failreload)
+	let e = (with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')", CGROUP: "/system.slice/k3s.service"} { try { apply (with-slice) --root $root --move-k3s; "moved" } catch {|err| $err.msg } })
+	assert str contains $e "restarted in its old cgroup"
+	assert str contains $e "the drop-in is still in place"
+	assert ($root + $dropin | path exists) "the drop-in is not removed on this path"
+	let steps = (open --raw ($dir | path join systemctl.log) | lines | where {|l| $l in ["stop k3s.service" "daemon-reload" "start k3s.service"] })
+	assert equal $steps ["stop k3s.service" "daemon-reload" "start k3s.service"] "the start is the restart after the failed reload"
+	let all = (open --raw ($dir | path join systemctl.log) | lines)
+	let other = ($all | where {|l| ($l | str contains "rm ") or ($l | str contains "enable") or ($l | str contains "disable") or ($l | str contains "start k3sguard") })
+	assert equal $other [] "no other step ran: the drop-in was not removed, nothing enabled, and the move did not go on"
+	rm -rf $dir
+}
+
+def test_k3s_already_in_its_slice_is_left_alone [] {
+	print "test --move-k3s on a k3s.service already in its slice stops and starts nothing, and says no drift..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		apply (with-slice) --root $root | ignore
+		assert equal (apply (with-slice) --root $root --move-k3s) []
+		let log = (open --raw ($dir | path join systemctl.log))
+		assert (not ($log | str contains "stop k3s")) "nothing stopped"
+		assert (not ($log | str contains "start k3s.service")) "and nothing started"
 	}
 	rm -rf $dir
 }
