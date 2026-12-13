@@ -25,10 +25,10 @@ import (
 	registries?: #Registries
 	// Opt-in: the Dapr control plane's size (dapr.nu, a staged command of its own; host.nu apply never touches it).
 	dapr?: #Dapr
-	// Opt-in: k3s and the system are kept a share of the CPU (PRONTO-3783): a slice of their own at this weight, and a drop-in
-	// that puts k3s.service in it (host.nu render). Absent, host.nu renders nothing of the kind and apply removes the two files
-	// where a node still has them.
-	k3sSlice?: #K3sSlice
+	// Opt-in: k3s and the system are kept a share of the CPU (PRONTO-3783): system.slice is raised to this weight, so the whole of
+	// it (k3s.service and the OS services) competes with kubepods.slice at that weight (host.nu render). Absent, host.nu renders
+	// nothing of the kind and apply removes the drop-in where a node still has it.
+	systemSlice?: #SystemSlice
 	// The alarm rings before the kubelet evicts: the kubelet evicts at (100 - evictionHard) percent used.
 	if kubelet != _|_ {
 		diskWatch?: thresholdPercent: <(100 - kubelet.evictionHard.nodefs) & <(100 - kubelet.evictionHard.imagefs)
@@ -116,12 +116,13 @@ import (
 	memory?: =~"^[1-9][0-9]*(Mi|Gi)$"
 }
 
-// k3s and the system's own slice (PRONTO-3783): on 2026-12-11 kine's SQLite was CPU-starved. k3s.service runs outside
-// kubepods, so it competes for CPU only through the root of the cgroup tree, and a slice of its own at a weight guarantees
-// it a share when the node is contended: at the root that weight competes with system.slice, user.slice and kubepods alike,
-// and never under another slice (a `-` in the name nests it, and then the weight means nothing against kubepods).
-// host.nu render writes the slice and a drop-in that puts k3s.service in it; system.slice is never touched.
-#K3sSlice: {
+// k3s and the system's own slice (PRONTO-3783, PRONTO-3791): on 2026-12-11 kine's SQLite was CPU-starved. k3s.service runs in
+// system.slice, outside kubepods, so it competes for CPU only there. Its cgroup cannot be moved while the unit runs, and
+// restarting k3s to move it is unsafe, so k3s stays where it is and system.slice is raised instead: at this weight the whole of
+// system.slice competes with kubepods.slice (about the node's allocatable cores times 39) at the root of the cgroup tree, so k3s
+// and the OS services get their share when the node is contended. host.nu render writes the drop-in that raises it; systemd reads
+// a slice's CPUWeight at a daemon-reload, live, so no unit is restarted.
+#SystemSlice: {
 	// systemd's CPUWeight, 1 to 10000 (its own scale, not a percent).
 	cpuWeight: int & >=1 & <=10000
 }
