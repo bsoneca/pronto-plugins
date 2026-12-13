@@ -3,11 +3,15 @@
 //   deno test --allow-read --allow-env --allow-run tests/unit.ts -- <suite>
 // A suite whose inputs are as at its last green run is reported cached and not run (select.js,
 // docs/test-selection.md); `-- <suite> --all` or UNIT_ALL=1 runs it anyway.
+// UNIT_SUITES picks the suites a run covers: unset or empty, every suite runs as before; a list of
+// space or comma separated suite names runs only those, and any other suite prints a
+// `<suite>: not this chunk (UNIT_SUITES)` line and exits 0; a name tests/unit/suites.cue does not
+// list fails the run.
 // A suite the app gives jobs (suites.cue) runs its cases over that many processes at once, each
 // every n-th case ("-- <suite> <k>/<n>" runs the k-th share alone).
 // Every app's copy of this file, tests/unit/select.js and tests/unit/schema.cue is the same; what
 // an app's cases call is its own tests/unit/registry.js, and its suites its tests/unit/suites.cue.
-import { called, holds, imports, key, lockArgs, needed, reach, sha, slotOf } from "./unit/select.js";
+import { called, chunk, holds, imports, key, lockArgs, needed, reach, sha, slotOf } from "./unit/select.js";
 import { dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -43,6 +47,14 @@ if (!Deno.env.get("CUE")) {
 const all = Deno.args.includes("--all") || !!Deno.env.get("UNIT_ALL");
 const [suite, share] = Deno.args.filter((a) => a !== "--all");
 if (!suite) throw new Error("name the suite (tests/unit/suites.cue)");
+// UNIT_SUITES: a suite outside the named chunk says so and exits green, before anything runs.
+if (!Deno.env.get("UNIT_OBSERVED_TO")) {
+  const verdict = chunk(Deno.env.get("UNIT_SUITES"), suite, Deno.readTextFileSync(new URL("./unit/suites.cue", import.meta.url)));
+  if (verdict === "other") {
+    await Deno.stdout.write(new TextEncoder().encode(`${suite}: not this chunk (UNIT_SUITES)\n`));
+    Deno.exit(0);
+  }
+}
 const dir = new URL("./unit/", import.meta.url).pathname;
 // A unit test is a case here, never code: a *.test.* file beside them fails every suite.
 const coded = [...Deno.readDirSync(new URL(".", import.meta.url))].filter((f) => /\.test\.[jt]s$/.test(f.name)).map((f) => f.name);
@@ -217,6 +229,7 @@ if (!observedTo) {
   const shares = jobs[suite] ?? 1;
   const pendings = Array.from({ length: shares }, (_, i) => shares > 1 ? `${pending}.${i}` : pending);
   if (shares > 1) await Promise.all(pendings.map((to) => persist(to, null)));
+  const start = Date.now();
   const children = pendings.map((to, i) => new Deno.Command(Deno.execPath(), {
     args: ["test", "--no-config", ...locked, ...granted.map((p) => `--allow-${p}`), new URL(import.meta.url).pathname, "--", suite, ...(shares > 1 ? [`${i}/${shares}`] : [])],
     env: { UNIT_OBSERVED_TO: to, UNIT_CASES_FROM: casesFile },
@@ -242,7 +255,7 @@ if (!observedTo) {
     if (got?.open) console.log(`${suite}: green, not kept: ${got.open}`);
     else if (got) {
       const lines = [...base, ...linesOf(got)];
-      await persist(record!, JSON.stringify({ key: key(lines), at: new Date().toISOString(), observed: got, lines }, null, 1), true);
+      await persist(record!, JSON.stringify({ key: key(lines), at: new Date().toISOString(), ms: Date.now() - start, observed: got, lines }, null, 1), true);
     }
   }
   await Promise.all([...pendings, casesFile].map((to) => persist(to, null)));
