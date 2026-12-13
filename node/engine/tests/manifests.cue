@@ -24,12 +24,40 @@ _production: schema.#Manifests & {
 	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
 }
 
+// o, but for its containers' PGRST_DB_POOL (crudPool, which upstream's render does not set): the one thing the engine adds to crud.
+_withoutPool: {
+	in: {...}
+	out: {
+		for k, v in in if k != "spec" {(k): v}
+		spec: {
+			for k, v in in.spec if k != "template" {(k): v}
+			template: {
+				for k, v in in.spec.template if k != "spec" {(k): v}
+				spec: {
+					for k, v in in.spec.template.spec if k != "containers" {(k): v}
+					containers: [for c in in.spec.template.spec.containers {
+						for k, v in c if k != "env" {(k): v}
+						if c.env != _|_ {env: [for e in c.env if e.name != "PGRST_DB_POOL" {e}]}
+					}]
+				}
+			}
+		}
+	}
+}
+
 cases: {
-	"production: the namespace is labelled, nothing else of upstream's changes but the initdb Job's wait (scale_database.cue)": {
+	"production: crud gets PGRST_DB_POOL from crudPool, last in its env": {
+		_got:  [for o in _production.objects if o.kind == "Deployment" && o.metadata.name == "app-crud" for c in o.spec.template.spec.containers if c.name == "crud" {c.env[len(c.env)-1]}]
+		_want: [{name: "PGRST_DB_POOL", value: "32"}]
+	}
+	"production: the namespace is labelled, nothing else of upstream's changes but the initdb Job's wait (scale_database.cue) and crud's PGRST_DB_POOL (crudPool)": {
 		_nsLabels:  [for o in _production.objects if o.kind == "Namespace" {o.metadata.labels}][0]
 		_got:       _nsLabels
 		_want:      {"pronto.dev/release": "app"}
-		_untouched: [for o in _production.objects if o.kind != "Namespace" && o.metadata.name != "app-initdb" {o}]
+		_untouched: [for o in _production.objects if o.kind != "Namespace" && o.metadata.name != "app-initdb" {
+			if o.metadata.name == "app-crud" && o.kind == "Deployment" {(_withoutPool & {in: o}).out}
+			if o.metadata.name != "app-crud" || o.kind != "Deployment" {o}
+		}]
 		_upstream:  [for o in _production.upstream if o.kind != "Namespace" && o.metadata.name != "app-initdb" {o}]
 		same:       list.MinItems(len(_upstream)) & _untouched
 		same:       _upstream

@@ -130,6 +130,7 @@ cases: {
 				{name: "PGPASSWORD", valueFrom: secretKeyRef: {name: "app-db-app", key: "password"}},
 				{name: "DATABASE_URL", value: "postgresql://$(PGUSER):$(PGPASSWORD)@database:5432/app?sslmode=disable"},
 				{name: "OTHER", value: "kept"},
+				{name: "PGRST_DB_POOL", value: "32"},
 			]
 			reads:       0
 			waitReads:   0
