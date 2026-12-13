@@ -816,14 +816,14 @@ export function actorHostTierView() {
   const [asRoot] = text.split(/\nUSER dev\n/);
   const [warm, ...offline] = text.split(/RUN --network=none/);
   const proof = offline.join('\n');
-  const hostTools = /HOST_TOOLS="([^"]+)"/.exec(warm)?.[1] ?? '';
+  const hostBins = /HOST_BINS="([^"]+)"/.exec(warm)?.[1] ?? '';
   return {
     // As root, before the dev user exists: `install-deps` is an apt call and the dev user cannot run one.
     installDepsChromiumAsRoot: /deno run -A ["']?npm:playwright@[^"'\s]*["']? install-deps chromium/.test(asRoot),
     warmRunsIntegrateHost:
       /MISE_ENV=host mise install/.test(warm) &&
-      /mise where/.test(warm) &&
-      ['process-compose', 'postgres', 'postgrest', 'hydra', 'flagd', 'caddy', 'redis'].every((t) => hostTools.split(/\s+/).includes(t)) &&
+      /MISE_ENV=host mise which/.test(warm) &&
+      ['process-compose', 'postgres', 'postgrest', 'hydra', 'flagd', 'caddy', 'redis-server'].every((t) => hostBins.split(/\s+/).includes(t)) &&
       /SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 \.\/saytw integrate@host/.test(warm),
     offlineProofMemstepIntegrate: /memstep integrate "\$ACTOR_MEM_LIMIT_GIB" env SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 \.\/saytw integrate@host/.test(proof),
     // The proof's own run state never ships: the scenario and premium records under ~/.cache/pronto and the host's folders in /tmp.

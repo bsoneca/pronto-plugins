@@ -317,14 +317,13 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     && test -f hatch-src/.bundle-sha \
     && test -d "${DENO_DIR}/npm/registry.npmjs.org/vite" \
     && /usr/local/lib/factory-actor/hatch-deps.sh write /tmp/pronto-warm \
-    && cd apps/brawl-chess \
     # The host integration suite (`./saytw integrate@host`, PRONTO-3814), warm: the host tools under mise's `host` env, then the
     # whole suite once with network, so the verify actor (deny-all egress) runs it offline. Everything it leaves behind (the
     # downloaded browsers, the scenario records, the premium records) is either a cache the image ships or is removed after the
     # offline proof below.
-    && HOST_TOOLS="process-compose postgres postgrest hydra flagd caddy redis" \
+    && HOST_BINS="process-compose postgres pg_ctl postgrest hydra flagd caddy redis-server" \
     && MISE_ENV=host mise install \
-    && for t in $HOST_TOOLS; do mise where "$t" >/dev/null || { echo "host tool $t is not installed" >&2; exit 1; }; done \
+    && for b in $HOST_BINS; do MISE_ENV=host mise which "$b" >/dev/null || { echo "host tool $b is not installed" >&2; exit 1; }; done \
     && SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
     && cd / && rm -rf /tmp/pronto-warm
 
