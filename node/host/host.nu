@@ -40,8 +40,21 @@ const watch_unit = "pronto-disk-watch.timer"
 const watch_service_unit = "pronto-disk-watch.service"
 
 # k3s's own slice and the drop-in that puts k3s.service in it (PRONTO-3783). system.slice is never touched.
-const k3s_slice = "/etc/systemd/system/pronto-k3s.slice"
+# The name holds no dash: systemd nests a slice on every `-` of its name, so a `pronto-k3s.slice` would land under
+# pronto.slice at its own weight and the weight here would never compete with kubepods at the root.
+const k3s_slice = "/etc/systemd/system/k3sguard.slice"
 const k3s_dropin = "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"
+const k3s_unit = "k3s.service"
+# Where k3s.service lands when the drop-in took effect (systemctl show -p ControlGroup).
+const k3s_cgroup = "/k3sguard.slice/k3s.service"
+
+# Whether the drop-in took effect: the cgroup k3s.service runs in must be the slice's. "" when it is, else what is
+# said of it (the value systemd gave, or that it gave none). Pure: the node's answer is read by apply.
+export def k3s-cgroup-drift [got: string, want: string]: nothing -> string {
+	let g = ($got | str trim)
+	if $g == $want { return "" }
+	if $g == "" { "k3s.service runs outside its slice (systemctl showed no ControlGroup), needs a restart and a daemon-reload" } else { $"k3s.service runs in ($g), not ($want): the slice or the drop-in did not take, needs a restart and a daemon-reload" }
+}
 
 # The command each supported launcher runs as: fixed, absolute, root's (a value of the host JSON is never a path).
 def heal-kubectl [launcher: string]: nothing -> string {
@@ -129,18 +142,19 @@ export def render [host: record]: nothing -> list<record> {
 	]
 	# k3s and the system's own slice (PRONTO-3783): on 2026-12-11 kine's SQLite was CPU-starved. k3s.service runs outside kubepods, so
 	# it competes for CPU only through the root of the cgroup tree; a slice of its own at a weight guarantees it a share when the node is
-	# contended, and at 400 against kubepods' weight that is about 5.5 cores. The drop-in puts k3s.service in that slice; system.slice is
-	# left alone, since k3s's own unit is what the node's k3s package owns. A host that says no k3sSlice renders neither file, so an
-	# existing node's render is byte for byte what it was.
+	# contended, and at the root its weight competes with system.slice, user.slice and kubepods' alike. The drop-in puts k3s.service in
+	# that slice; system.slice is left alone, since k3s's own unit is what the node's k3s package owns. A host that says no k3sSlice
+	# renders neither file, so an existing node's render is byte for byte what it was, and apply removes the two where it finds them.
 	let k3s_files = if ($host.k3sSlice? == null) { [] } else {
-# PRONTO-3783/3727: on 12-11 kine/SQLite was CPU-starved; k3s.service runs outside kubepods, and its own slice at weight 400 guarantees it about 5.5 cores against kubepods when contended.
+		# PRONTO-3783/3727: on 12-11 kine/SQLite was CPU-starved; k3s.service runs outside kubepods, and its own slice at weight 400
+		# competes at the root with system.slice, user.slice and kubepods when the node is contended.
 		let k3s_head = "# pronto-plugins node/host (k3s slice): k3s keeps a share of the CPU when the node is contended."
 		[
 			{path: $k3s_slice, mode: "644", text: (lines ([
 				$k3s_head "[Slice]" $"CPUWeight=($host.k3sSlice.cpuWeight)"
 			] | str join "\n"))}
 			{path: $k3s_dropin, mode: "644", text: (lines ([
-				$k3s_head "[Service]" "Slice=pronto-k3s.slice"
+				$k3s_head "[Service]" $"Slice=($k3s_slice | path basename)"
 			] | str join "\n"))}
 		]
 	}
@@ -324,11 +338,44 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 		}
 	}
 	}
+	# A host that no longer says k3sSlice (or never did) holds no slice and no drop-in: k3s.service left in one would go on holding
+	# the weight the host no longer asks for. Both are drift; apply removes them and (below) reloads systemd. Neither is a unit of its
+	# own, so there is nothing to disable or stop: the files are only removed.
+	if ($host.k3sSlice? == null) {
+		let left = ([$k3s_slice $k3s_dropin] | where {|f|
+			let path = $root + $f
+			(must (sh $node $"if [ -e '($path)' ]; then echo yes; fi") $"looking for ($path)" | str trim) == "yes"
+		})
+		if ($left | is-not-empty) {
+			for f in $left {
+				$drift = ($drift | append $"($root + $f) is installed but the host has no k3sSlice")
+				print $"drift: ($root + $f) is installed but the host has no k3sSlice"
+			}
+			if not $check {
+				for f in $left { must (sh $node $"rm -f '($root + $f)'") $"removing ($root + $f)" | ignore; print $"removed ($root + $f)" }
+				$changed = true
+			}
+		}
+	}
+	# And one that does say it: the drop-in on disk is not the unit running. k3s.service moved to the slice only at the restart
+	# after the write, so until then the cgroup systemd reports is the drift (--check), and nothing here restarts it (apply says so).
+	if ($host.k3sSlice? != null) {
+		let got = (must (sh $node $"systemctl show -p ControlGroup --value ($k3s_unit)") $"reading the cgroup of ($k3s_unit)")
+		let d = (k3s-cgroup-drift $got $k3s_cgroup)
+		if $d != "" {
+			$drift = ($drift | append $d)
+			print $"drift: ($d)"
+		}
+	}
 	# systemd runs the units it last loaded: files that match on disk are not the units running. A run that stopped between
 	# writing a unit and reloading leaves every file matching, so a pending reload is asked of systemd itself, for the
 	# service and the timer, and is drift (--check) or is done (apply) whatever this run wrote.
 	mut reload_pending = false
-	for unit in ((timers $host) | each {|t| [($t | str replace ".timer" ".service") $t] } | flatten) {
+	# k3s.service is one of ours once the host says k3sSlice: its drop-in is a unit file too, and a pending reload is what says
+	# systemd has not read it yet.
+	let reload_units = ((timers $host) | each {|t| [($t | str replace ".timer" ".service") $t] } | flatten)
+		| append (if ($host.k3sSlice? != null) { [$k3s_unit] } else { [] })
+	for unit in $reload_units {
 		let q = (sh $node $"systemctl show -p NeedDaemonReload --value ($unit)")
 		if $q.exit_code != 0 { error make {msg: $"node-host: asking whether ($unit) needs a daemon-reload: ($q.stderr | str trim)"} }
 		if ($q.stdout | str trim) == "yes" {

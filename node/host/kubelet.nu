@@ -64,8 +64,8 @@ const allowed = [
 	'^container-log-max-files=([2-9]|1[0-9]|20)$'
 	'^seccomp-default=true$'
 	# The kubelet's --kube-reserved / --system-reserved (PRONTO-3783): cpu= and/or memory=, in that order, as the kubelet reads them.
-	'^kube-reserved=cpu=[0-9]+m?(,memory=[1-9][0-9]*(Mi|Gi))?$'
-	'^system-reserved=cpu=[0-9]+m?(,memory=[1-9][0-9]*(Mi|Gi))?$'
+	'^kube-reserved=(cpu=[0-9]+m?(,memory=[1-9][0-9]*(Mi|Gi))?|memory=[1-9][0-9]*(Mi|Gi))$'
+	'^system-reserved=(cpu=[0-9]+m?(,memory=[1-9][0-9]*(Mi|Gi))?|memory=[1-9][0-9]*(Mi|Gi))$'
 ]
 
 # The API server's args this script sets, whole: the admission plugins k3s enables (NodeRestriction) and DenyServiceExternalIPs.
@@ -90,7 +90,73 @@ def reservation-arg [name: string, r: any]: nothing -> string {
 
 # The millicores a reservation's cpu names: a whole core is 1000 of them, and an `m` is dropped (the schema reads it the same way).
 def millicpu [cpu: string]: nothing -> int {
-	if ($cpu | str ends-with "m") { $cpu | str replace --regex "m$" "" | into int } else { 1000 * ($cpu | into int) }
+	let t = ($cpu | str trim)
+	if ($t | str ends-with "m") { $t | str replace --regex "m$" "" | into int } else { ($t | into float) * 1000 | math round | into int }
+}
+
+# A reservation record with its quantities in one unit each (cpu as millicores, memory as bytes), whatever spelling they came in:
+# the kubelet prints 1000m as 1 and may print a Gi as bytes, so the two sides are compared by value, never by text. A key that is
+# absent stays absent. A quantity this script cannot read is an error the caller turns into an unreadable answer.
+export def normalize-reservation [r: any]: nothing -> any {
+	if $r == null { return null }
+	let cpu = ($r | get -o cpu)
+	let mem = ($r | get -o memory)
+	mut out = {}
+	if $cpu != null { $out = ($out | insert cpu_m (millicpu ($cpu | into string))) }
+	if $mem != null { $out = ($out | insert mem_bytes (mem-bytes ($mem | into string))) }
+	$out
+}
+
+# The comparison's two sides, each with its reservations normalised (see normalize-reservation).
+def normalize-reservations [r: record]: nothing -> record {
+	["kubeReserved" "systemReserved"] | reduce --fold $r {|c, acc|
+		if ($acc | get -o $c) == null { $acc } else { $acc | update $c (normalize-reservation ($acc | get $c)) }
+	}
+}
+
+# The bytes a quantity names: a plain integer is bytes, and Ki, Mi and Gi are the binary multiples the API server writes
+# (the API's own decimal ones, k, M, G, are not a node's memory size and are refused rather than guessed at).
+export def mem-bytes [q: string]: nothing -> int {
+	let t = ($q | str trim)
+	let m = (try { $t | parse --regex '^(?<n>[0-9]+)(?<u>Ki|Mi|Gi)?$' | first } catch { null })
+	if $m == null { error make {msg: $"k3s-kubelet: ($q) is not a memory quantity this script reads"} }
+	let n = ($m.n | into int)
+	match ($m.u) {
+		"Ki" => { $n * 1024 }
+		"Mi" => { $n * 1024 * 1024 }
+		"Gi" => { $n * 1024 * 1024 * 1024 }
+		_ => { $n }
+	}
+}
+
+# The millicores and bytes of quantities the way the API server writes them: cpu as "500m" or "1" (a plain number is whole cores),
+# memory as a mem-bytes quantity. A quantity that is not one of those shapes is an error, never a zero.
+export def parse-quantity [cpu: string, mem: string]: nothing -> record {
+	let c = (if ($cpu | str trim) == "" { 0 } else { millicpu ($cpu | str trim) })
+	{cpu_m: $c, mem_bytes: (if ($mem | str trim) == "" { 0 } else { mem-bytes ($mem | str trim) })}
+}
+
+# The sum of pod records' container requests ([{requests: {cpu, memory}}]). An empty list is none.
+export def sum-requests [pods: list]: nothing -> record {
+	let parsed = ($pods | each {|p| (parse-quantity (($p | get -o requests | get -o cpu) | default "") (($p | get -o requests | get -o memory) | default "")) })
+	if ($parsed | is-empty) { return {cpu_m: 0, mem_bytes: 0} }
+	{cpu_m: ($parsed | get cpu_m | math sum), mem_bytes: ($parsed | get mem_bytes | math sum)}
+}
+
+# Whether the reservations the run would set leave the node's pods what the pods on it already ask for (PRONTO-3783). "" when
+# they fit, else what is refused. capacity and requests are {cpu_m, mem_bytes}; reserved is what the kube and the system hold
+# back together. A restart that shrinks allocatable under the pods' requests leaves every pod of the node Pending, so this is
+# refused before k3s is restarted, whatever the kubelet's own eviction lines say.
+export def reservations-fit [capacity: record, reserved: record, requests: record]: nothing -> string {
+	let ac = (($capacity.cpu_m | default 0) - ($reserved.cpu_m | default 0))
+	let am = (($capacity.mem_bytes | default 0) - ($reserved.mem_bytes | default 0))
+	if $ac < ($requests.cpu_m | default 0) {
+		return $"the node has ($capacity.cpu_m) millicores, of which the new kube-reserved and system-reserved hold back ($reserved.cpu_m): allocatable ($ac) is under the ($requests.cpu_m) the pods on it ask for"
+	}
+	if $am < ($requests.mem_bytes | default 0) {
+		return $"the node has ($capacity.mem_bytes) bytes of memory, of which the new kube-reserved and system-reserved hold back ($reserved.mem_bytes): allocatable ($am) is under the ($requests.mem_bytes) the pods on it ask for"
+	}
+	""
 }
 
 # The kubelet's args, one key=value each, from the #Host kubelet values.
@@ -146,7 +212,7 @@ export def kubelet-config [k: record]: nothing -> string {
 # What the running kubelet reports when it was started with these (configz' kubeletconfig).
 export def want-configz [k: record]: nothing -> record {
 	let h = $k.evictionHard
-	{
+	let want = {
 		maxPods: $k.maxPods
 		evictionHard: {
 			"memory.available": $h.memory
@@ -163,6 +229,43 @@ export def want-configz [k: record]: nothing -> record {
 		seccompDefault: ($k.seccompDefault? | default false)
 		denyServiceExternalIPs: ($k.denyServiceExternalIPs? | default false)
 	}
+	# The reservations (PRONTO-3783) are compared too, each only when the host sets it: a kubelet that was started without
+	# them reports none, and without them here a change to them would read as "match" and never restart k3s. A field the host
+	# does not set stays out of the comparison, so a node that holds back nothing is compared exactly as before.
+	($want | merge (configz-reservations $k))
+}
+
+# The kubelet's configz fields for --kube-reserved and --system-reserved, present only for the halves the host says: each is a
+# map of the resource to the quantity it holds back, as the kubelet prints it ({"cpu": "1", "memory": "1Gi"}).
+def configz-reservations [k: record]: nothing -> record {
+	let kr = ($k | get -o kubeReserved)
+	let sr = ($k | get -o systemReserved)
+	let res = {|r|
+		if $r == null { {} } else {
+			let cpu = ($r | get -o cpu)
+			let mem = ($r | get -o memory)
+			let parts = ([
+				(if $cpu != null { {cpu: $cpu} } else { {} })
+				(if $mem != null { {memory: $mem} } else { {} })
+			] | flatten)
+			if ($parts | is-empty) { {} } else { $parts | into record }
+		}
+	}
+	({} | merge (if ($kr == null) { {} } else { {kubeReserved: (do $res $kr)} }) | merge (if ($sr == null) { {} } else { {systemReserved: (do $res $sr)} }))
+}
+
+# The millicores and bytes a record of #Reservation values holds back in all (cpu as the schema reads it, memory as bytes).
+def reserved-total [res: record]: nothing -> record {
+	let cpu = (if (($res | get -o cpu) == null) { 0 } else { millicpu ($res.cpu) })
+	let mem = (if (($res | get -o memory) == null) { 0 } else { mem-bytes ($res.memory) })
+	{cpu_m: $cpu, mem_bytes: $mem}
+}
+
+# The two together: what the kubelet holds back before a pod is admitted.
+def reserved-sum [k: record]: nothing -> record {
+	let a = (if (($k | get -o kubeReserved) == null) { {cpu_m: 0, mem_bytes: 0} } else { reserved-total $k.kubeReserved })
+	let b = (if (($k | get -o systemReserved) == null) { {cpu_m: 0, mem_bytes: 0} } else { reserved-total $k.systemReserved })
+	{cpu_m: ($a.cpu_m + $b.cpu_m), mem_bytes: ($a.mem_bytes + $b.mem_bytes)}
 }
 
 # The kubelet's config as it reports it: {state: "match" | "differs" | "unreadable", said}. Unreadable is a failed
@@ -184,7 +287,9 @@ def read-configz [node: string, want: record]: nothing -> record {
 	# back for it), and the API server's args are not in the kubelet's configz at all. Both are read from the args k3s says it started with,
 	# the node's k3s.io/node-args annotation (a JSON list of "--kubelet-arg", "k=v", ... pairs), which k3s writes from its config files
 	# before it starts the kubelet. An arg counts as set only as the pair: its flag followed by the whole value, never a substring.
-	let missing = ($want | columns | where {|c| $c not-in ["seccompDefault" "denyServiceExternalIPs"] and ($cfg | get -o $c) == null })
+	# A reservation the host says (PRONTO-3783) is not one of those: a kubelet that reports no kubeReserved holds back nothing of
+	# the CPU, which is the difference it is compared on, so it is a difference and never an unreadable answer.
+	let missing = ($want | columns | where {|c| $c not-in ["seccompDefault" "denyServiceExternalIPs" "kubeReserved" "systemReserved"] and ($cfg | get -o $c) == null })
 	if not ($missing | is-empty) { return {state: "unreadable", said: $"the answer lacks ($missing | str join ', ')"} }
 	let na = (sh $node $"($kubectl) get node/$\(hostname\) --request-timeout=10s -o jsonpath='{.metadata.annotations.k3s\\.io/node-args}'" --plain)
 	if $na.exit_code == 255 { error make {msg: $"k3s-kubelet: ssh failed, stopping: ($na.stderr | str trim)"} }
@@ -198,7 +303,10 @@ def read-configz [node: string, want: record]: nothing -> record {
 		denyServiceExternalIPs: (do $paired "--kube-apiserver-arg" "enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs")
 	}
 	let got = ($want | columns | each {|c| {($c): (if $c in ($ann | columns) { $ann | get $c } else { $cfg | get -o $c })}} | into record)
-	{state: (if $got == $want { "match" } else { "differs" }), said: ($got | to json --raw)}
+	# The reservations are compared by value: "1" and "1000m" are one CPU, 1Gi and 1073741824 one amount of memory.
+	let norm = (try { {got: (normalize-reservations $got), want: (normalize-reservations $want)} } catch {|e| {err: $e.msg} })
+	if ($norm | get -o err) != null { return {state: "unreadable", said: $"a reservation is not a quantity this script reads: ($norm.err)"} }
+	{state: (if $norm.got == $norm.want { "match" } else { "differs" }), said: ($got | to json --raw)}
 }
 
 def beat [node: string, lock: string] { k3s-apply beat "k3s-kubelet" $node $lock }
@@ -264,7 +372,42 @@ def preflight [node: string, k: record, root: string]: nothing -> bool {
 	if $n > $k.imageGC.high or $i > $k.imageGC.high {
 		print --stderr $"k3s-kubelet: warning: the disks are past the image GC line \(($k.imageGC.high)%\) [nodefs ($n)%, imagefs ($i)%]: the kubelet collects images at once"
 	}
+	# And the reservations (PRONTO-3783): a restart that holds CPU or memory back out of the node's allocatable would leave the
+	# pods already running there asking for more than the kubelet would give them, and every one of them Pending.
+	if (reserved-refusal $node $k) != "" { return false }
 	true
+}
+
+# Why the reservations do not fit the node, or "" when they do (the pods on it read from the API server, which is refused
+# as an error rather than read as none: a run that cannot see the pods must not restart the only kubelet blind).
+def reserved-refusal [node: string, k: record]: nothing -> string {
+	let kubectl = $env.KUBECTL
+	let read = {|what, cmd|
+		let r = (sh $node $cmd --plain)
+		if $r.exit_code == 255 { error make {msg: $"k3s-kubelet: ssh failed, stopping: ($r.stderr | str trim)"} }
+		if $r.exit_code != 0 { error make {msg: $"k3s-kubelet: ($what) could not be read: ($r.stderr | str trim)"} }
+		$r.stdout
+	}
+	# The node's capacity is what the kubelet gives its pods before anything is held back.
+	let cap_out = (do $read "the node's capacity" $"($kubectl) get node/$\(hostname\) --request-timeout=20s -o jsonpath='{.status.capacity.cpu}|{.status.capacity.memory}'")
+	let cap = ($cap_out | str trim | split row "|")
+	if ($cap | length) != 2 or (($cap | get 0) | str trim) == "" or (($cap | get 1) | str trim) == "" {
+		error make {msg: $"k3s-kubelet: the node's capacity is not what this script reads \(($cap_out | str trim)\)"}
+	}
+	# cpu is a plain number of cores or an `m` quantity; memory is a plain number of bytes (kubectl prints the node's capacity
+	# as it holds it), so both are read from the one answer.
+	let capacity = (parse-quantity ($cap | get 0 | str trim) ($cap | get 1 | str trim))
+	# What the pods on this node ask for, every container of every pod the scheduler put there.
+	let req_out = (do $read "the pods' requests" $"($kubectl) get pods --all-namespaces --field-selector spec.nodeName=$\(hostname\) --request-timeout=30s -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.resources.requests.cpu}{\"\t\"}{.resources.requests.memory}{\"\n\"}{end}{end}'")
+	let rows = ($req_out | lines | where {|l| ($l | str trim) != ""} | each {|l|
+		let parts = ($l | split row "\t")
+		{requests: {cpu: ($parts | get -o 0 | default ""), memory: ($parts | get -o 1 | default "")}}
+	})
+	let requests = (sum-requests $rows)
+	let bad = (reservations-fit $capacity (reserved-sum $k) $requests)
+	if $bad == "" { return "" }
+	print --stderr $"k3s-kubelet: the new kube-reserved and system-reserved leave the node's pods less than they ask for \($bad\): lower them, nothing restarted"
+	$bad
 }
 
 # The values must be what #Kubelet allows, before anything runs: they become the kubelet's args on the only node.
