@@ -560,8 +560,8 @@ substrate: #Substrate & {
 	}
 
 	controllerJob: {
-		image:                   "localhost:30500/pronto-factory-controller@sha256:97aa6510eeff6bebfeb3c91a1609faa3bf3833f80cf46e9b640fe39d176c135b"
-		sourceHash:              "c0119bf6183334e2c33ccc0ec196f458a7f4758a45b6556b1061b360e69ebd17"
+		image:                   "localhost:30500/pronto-factory-controller@sha256:6458800359295c2fa64e8e7058f1865e860d90ec737dade18790b80f8c121722"
+		sourceHash:              "63e0e68d826dcef76502b791ed275795a88c39c53dc0cc2d98ff8f51308173c7"
 		namePrefix:              "factory"
 		serviceAccount:          "factory-controller"
 		role:                    "controller"
@@ -624,7 +624,7 @@ substrate: #Substrate & {
 	}
 
 	workerImage: "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"
-	actorImage:  "localhost:30500/pronto-factory-actor@sha256:d7fba0e2b5ba323487ba79bf6b14ddac830d7fda19245fcf74794145ad3c3c89"
+	actorImage:  "localhost:30500/pronto-factory-actor@sha256:c1f877ee400866fd9bbf45ddec91c1f2e9d7901743bcbb6c7d84045115850a69"
 	actorSayt:   "v0.51.1"
 
 	workerPools: {
