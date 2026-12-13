@@ -79,3 +79,12 @@ export const slotOf = (base) => key(base);
 // A record holds for these inputs only when its key is theirs, observed part included: a record
 // another tree wrote for other inputs, or a half-written one, never does.
 export const holds = (last, now) => !!last && typeof last.key === "string" && key(now) === last.key;
+
+// The rule for UNIT_SUITES (the env naming which suites run): the chunk this suite is in.
+export function chunk(env, suite, listed) {
+  const names = (env ?? "").split(/[\s,]+/).filter(Boolean);
+  if (!names.length) return "all";
+  const unknown = names.filter((name) => !/^[a-z][a-z0-9_]*$/.test(name) || !listed.includes(`"${name}"`));
+  if (unknown.length) throw new Error(`UNIT_SUITES names what tests/unit/suites.cue does not list: ${unknown.join(", ")}`);
+  return names.includes(suite) ? "this" : "other";
+}
