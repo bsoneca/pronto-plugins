@@ -318,10 +318,13 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
 
 # The same warm run for apps/coach (PRONTO-3816): an actor has no egress but the Anthropic API, and coach pins newer pronto, mecha and
 # omnishell than brawl-chess does (1.38.0 against 1.37.0, 0.54.0 against 0.53.0), so its gate fetches tools and modules brawl-chess's
-# never asks for. No hatch-deps record here: hatch-src is brawl-chess only.
+# never asks for. No hatch-deps record here: hatch-src is brawl-chess only, and the pins record of apps/coach is written by the brawl-chess
+# warm's `hatch-deps.sh write` (it records every app in that copy). The host-profile install below runs coach's secret.sh, which makes the
+# stack's five secrets under ~/.cache/pronto/coach: they are removed at the end, so each actor mints its own.
 RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     set -eu; \
-    cp -r /ctx /tmp/pronto-warm-coach \
+    test ! -e /.dockerenv \
+    && cp -r /ctx /tmp/pronto-warm-coach \
     && cd /tmp/pronto-warm-coach \
     && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
     && cd apps/coach \
@@ -336,7 +339,7 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     && export MISE_AUTO_INSTALL=false MISE_EXEC_AUTO_INSTALL=false \
     && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
     && test -z "$(git status --porcelain --untracked-files=all)" \
-    && cd / && rm -rf /tmp/pronto-warm-coach
+    && cd / && rm -rf /tmp/pronto-warm-coach "${XDG_CACHE_HOME:-$HOME/.cache}/pronto/coach"
 
 # The sayt tree's tool stub (sayt-full) carries no checksum; the same tarball is in the app's mise.lock. Compare what the stub
 # installed with the lock's tarball (sha256 from mise.lock, never from the download itself) and fail on any file that differs.
@@ -475,7 +478,8 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
         echo "actor-proof: step $step peaked at ${gib} GiB, over the ${lim} GiB bound" >&2; exit 1; \
       fi; \
     }; \
-    cp -r /ctx/. /work/repo/ \
+    test ! -e /.dockerenv \
+    && cp -r /ctx/. /work/repo/ \
     && cd /work/repo \
     && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
     && cd apps/coach \
@@ -484,7 +488,7 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     && memstep coach-test "$ACTOR_MEM_LIMIT_GIB" env UNIT_ALL=1 ./saytw test \
     && test -z "$(git status --porcelain --untracked-files=all)" \
     && cd / && find /work/repo -mindepth 1 -delete \
-    && rm -rf "$HOME/.cache/pronto/stacks" "$HOME/.cache/pronto/cue-cache.log" "$HOME/.cache/pronto/slot-mem"
+    && rm -rf "$HOME/.cache/pronto/stacks" "$HOME/.cache/pronto/cue-cache.log" "$HOME/.cache/pronto/slot-mem" "${XDG_CACHE_HOME:-$HOME/.cache}/pronto/coach"
 
 # The kept records are the trusted copy the seed starts from: root-owned and read-only (dirs 0755, files 0644), so the actor (dev) cannot rewrite them;
 # seed-unit.sh copies them into the dev-owned checkout. /cache-base itself is root's too, so dev cannot swap /cache-base/unit for another folder.

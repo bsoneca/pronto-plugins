@@ -616,7 +616,7 @@ export function publishArgsAudit(branch, lease) {
 /** Runs factory/sandbox/actor/hatch-deps.sh `check` on a temporary checkout and reports its exit and which message it gave.
  * `spec`: `main` and `files` (each `null` or `{ lock, pkg, pkgLock }`: main's committed copy, the working tree's), and `baked`
  * (`'main'`: the image was warmed with main's files, `'other'`: with something else, `'none'`: no record). `pinsBaked` (optional, after the image record is written: `'other'`: the pins record holds another hash, `'none'`: no pins record). `pins` (optional) is the same for the toolchain pins:
- * `{ main, files }`, each `{ lock, mod, saytw }` (`apps/brawl-chess/{mise.lock,cue.mod/module.cue,saytw}`). */
+ * `{ main, files }`, each `{ lock, host, mod, saytw }` (`apps/brawl-chess/{mise.lock,mise.host.lock,cue.mod/module.cue,saytw}`); `coach` (optional) is the same for `apps/coach`. `pinsBaked` names brawl-chess's record; `coachPinsBaked` (`'none'`) removes coach's. */
 export function hatchDepsCheck(spec) {
   const dir = Deno.makeTempDirSync({ prefix: 'factory-hatchdeps-' });
   const script = new URL('../../factory/sandbox/actor/hatch-deps.sh', import.meta.url).pathname;
@@ -634,10 +634,10 @@ export function hatchDepsCheck(spec) {
         if (files[key] === undefined) { try { Deno.removeSync(`${hs}/${name}`); } catch { /* absent */ } } else Deno.writeTextFileSync(`${hs}/${name}`, files[key]);
       }
     };
-    const putPins = (pins) => {
-      const app = `${repo}/apps/brawl-chess`;
+    const putPins = (pins, name0 = 'brawl-chess') => {
+      const app = `${repo}/apps/${name0}`;
       Deno.mkdirSync(`${app}/cue.mod`, { recursive: true });
-      for (const [name, key] of [['mise.lock', 'lock'], ['cue.mod/module.cue', 'mod'], ['saytw', 'saytw']]) {
+      for (const [name, key] of [['mise.lock', 'lock'], ['mise.host.lock', 'host'], ['cue.mod/module.cue', 'mod'], ['saytw', 'saytw']]) {
         if (pins[key] === undefined) { try { Deno.removeSync(`${app}/${name}`); } catch { /* absent */ } } else Deno.writeTextFileSync(`${app}/${name}`, pins[key]);
       }
     };
@@ -646,6 +646,7 @@ export function hatchDepsCheck(spec) {
     if (spec.main) {
       put(spec.main);
       if (spec.pins?.main) putPins(spec.pins.main);
+      if (spec.coach?.main) putPins(spec.coach.main, 'coach');
       run('git', ['add', '-A'], repo);
       run('git', ['-c', 'user.email=a@b.invalid', '-c', 'user.name=x', 'commit', '-qm', 'main'], repo);
       if (spec.baked === 'main') run('sh', [script, 'write', repo], repo);
@@ -654,14 +655,16 @@ export function hatchDepsCheck(spec) {
       Deno.mkdirSync(`${dir}/cache/factory-actor`, { recursive: true });
       Deno.writeTextFileSync(`${dir}/cache/factory-actor/hatch-deps.sha256`, 'not-the-hash\n');
     }
-    if (spec.pinsBaked === 'other') Deno.writeTextFileSync(`${dir}/cache/factory-actor/pins.sha256`, 'not-the-pins-hash\n');
-    else if (spec.pinsBaked === 'none') { try { Deno.removeSync(`${dir}/cache/factory-actor/pins.sha256`); } catch { /* absent */ } }
+    if (spec.pinsBaked === 'other') Deno.writeTextFileSync(`${dir}/cache/factory-actor/pins-brawl-chess.sha256`, 'not-the-pins-hash\n');
+    else if (spec.pinsBaked === 'none') { try { Deno.removeSync(`${dir}/cache/factory-actor/pins-brawl-chess.sha256`); } catch { /* absent */ } }
+    if (spec.coachPinsBaked === 'none') { try { Deno.removeSync(`${dir}/cache/factory-actor/pins-coach.sha256`); } catch { /* absent */ } }
     if (spec.files) put(spec.files);
     else if (spec.main) Deno.removeSync(hs, { recursive: true });
     if (spec.pins?.files) putPins(spec.pins.files);
+    if (spec.coach?.files) putPins(spec.coach.files, 'coach');
     const r = run('sh', [script, 'check', repo], repo);
     const kind = r.code === 0 ? 'pass'
-      : /edits the app's toolchain pins/.test(r.stderr) ? 'pinsedit'
+      : /edits \S+'s toolchain pins/.test(r.stderr) ? 'pinsedit'
       : /no toolchain-pins record/.test(r.stderr) ? 'nopins'
       : /toolchain pins|\{mise\.lock/.test(r.stderr) ? 'pinsstale'
       : /edits hatch-src's dependencies/.test(r.stderr) ? 'edits'
@@ -669,7 +672,7 @@ export function hatchDepsCheck(spec) {
       : /is missing/.test(r.stderr) ? 'missing'
       : /has a hatch-deps record but/.test(r.stderr) ? 'nosrc'
       : /image is stale/.test(r.stderr) ? 'stale' : 'other';
-    return { code: r.code, kind };
+    return { code: r.code, kind, names: /apps\/coach/.test(r.stderr) ? 'coach' : /apps\/brawl-chess/.test(r.stderr) ? 'brawl-chess' : null };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
@@ -768,11 +771,14 @@ function dockerfileRuns(text) {
  * same gate, both of which the image needs because an actor has no egress but the Anthropic API. */
 export function actorCoachWarmView() {
   const runs = dockerfileRuns(Deno.readTextFileSync(new URL('../../factory/sandbox/actor/Dockerfile', import.meta.url).pathname));
-  const warm = runs.find((r) => r.text.includes('apps/coach') && !/--network=none/.test(r.header)) ?? null;
+  const warm = runs.find((r) => r.text.includes('pronto-warm-coach')) ?? null;
   const proof = runs.find((r) => r.text.includes('apps/coach') && /--network=none/.test(r.header)) ?? null;
   const has = (step, parts) => step !== null && parts.every((p) => step.text.includes(p));
   return {
-    warmInstallsCoach: has(warm, ['mise install', './saytw generate', './saytw lint', 'UNIT_ALL=1 ./saytw test']),
+    warmInstallsCoach: has(warm, ['mise install', 'MISE_ENV=host mise install', './saytw generate', './saytw lint', 'UNIT_ALL=1 ./saytw test']),
+    warmRemovesSecrets: has(warm, ['rm -rf /tmp/pronto-warm-coach', '/pronto/coach"']),
+    proofRemovesSecrets: has(proof, ['/pronto/coach"']),
+    coachRunsGuardDockerenv: has(warm, ['test ! -e /.dockerenv']) && has(proof, ['test ! -e /.dockerenv']),
     offlineProvesCoach: has(proof, ['memstep coach-generate', 'memstep coach-lint', 'memstep coach-test']),
     coachProofCleansRepo: has(proof, ['test -z "$(git status --porcelain --untracked-files=all)"', 'find /work/repo -mindepth 1 -delete']),
   };
