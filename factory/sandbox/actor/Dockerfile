@@ -323,7 +323,8 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     # offline proof below.
     && HOST_BINS="process-compose postgres pg_ctl postgrest hydra flagd caddy redis-server" \
     # The host tools' postinstall scripts (postgres, postgrest, redis) call `nu`, which only mise puts on PATH.
-    && mise exec github:nushell/nushell -- env MISE_ENV=host mise install \
+    && NU_DIR="$(dirname "$(mise which nu)")" \
+    && PATH="$NU_DIR:$PATH" MISE_ENV=host mise install \
     && for b in $HOST_BINS; do MISE_ENV=host mise which "$b" >/dev/null || { echo "host tool $b is not installed" >&2; exit 1; }; done \
     && SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
     && cd / && rm -rf /tmp/pronto-warm
