@@ -92,11 +92,11 @@ export function planHoldSteps(view, repo, pr) {
   return steps;
 }
 
-/** Actor 2's deadline in minutes: at least the sum of the gate steps' timeouts plus 10 min; `--verify-timeout-min` (`flagMin`, 0 when absent) can only raise it.
- * @param {{ timeoutMs: number }[]} steps @param {number} flagMin */
-export function verifyDeadlineMin(steps, flagMin) {
+/** Actor 2's deadline in minutes: at least the sum of the gate steps' timeouts plus 10 min, capped at `capMin` (`runBudget.verifyMin`); `--verify-timeout-min` (`flagMin`, 0 when absent) can only raise it.
+ * @param {{ timeoutMs: number }[]} steps @param {number} flagMin @param {number} [capMin] */
+export function verifyDeadlineMin(steps, flagMin, capMin = substrate.controllerJob.runBudget.verifyMin) {
   const stepsMin = (steps ?? []).reduce((sum, st) => sum + Number(st?.timeoutMs ?? 0), 0) / 60_000 + 10;
-  return Math.max(Number(flagMin) || 0, stepsMin);
+  return Math.max(Number(flagMin) || 0, Math.min(stepsMin, capMin));
 }
 
 /** Reads the hold state back.

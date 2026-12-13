@@ -103,7 +103,8 @@ config: #Config & {
 		cpu:        2
 		memoryGiB:  8
 		pids:       2048
-		timeoutMin: 120
+		// Owner's decision of 2026-12-13: 24 h (86400 s), kept until real runs are measured; the $10 per-attempt cap stays and a hung step holds a worker (PRONTO-3787).
+		timeoutMin: 1440
 	}
 	admit: {
 		freeMemMin: 0.35

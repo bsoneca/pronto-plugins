@@ -797,3 +797,10 @@ export function committedPinCoverage(registryPins) {
 export function committedGc() {
   return JSON.parse(Deno.readTextFileSync(new URL('../../factory/substrate.json', import.meta.url).pathname)).registry.gc;
 }
+
+/** The longest process the actor's runner accepts, in minutes: `MAX_TIMEOUT_MS` read from the runner's own text (factory/sandbox/actor/runner.ts), which the actor image runs and no import reaches. */
+export function runnerMaxProcessMin() {
+  const text = Deno.readTextFileSync(new URL('../../factory/sandbox/actor/runner.ts', import.meta.url));
+  const m = /^const MAX_TIMEOUT_MS = (\d+(?: \* \d+)*);/m.exec(text);
+  return m ? m[1].split(' * ').reduce((a, b) => a * Number(b), 1) / 60000 : null;
+}

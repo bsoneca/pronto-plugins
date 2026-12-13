@@ -302,8 +302,11 @@ export function runBudgetProblem(args, cfg = substrate) {
   const implement = num("--timeout-min", own ?? c.runBudget.implementMin);
   const verify = Math.max(num("--verify-timeout-min", 0), c.runBudget.verifyMin);
   if (!(implement > 0) || !(verify > 0)) return "the timeouts are not positive numbers";
-  const need = (implement + verify) * 60 + c.runBudget.overheadS + c.terminationGracePeriodSeconds;
-  return need <= c.activeDeadlineSeconds ? null : `--timeout-min ${implement} and the verify budget ${verify} min need ${need} s with setup and teardown, past the Job's ${c.activeDeadlineSeconds} s deadline`;
+  const cap = cfg.actorDefaults?.maxProcessMin;
+  if (cap !== undefined && (implement > cap || verify > cap)) return `--timeout-min ${implement} and --verify-timeout-min ${verify} may not pass ${cap} min (actorDefaults.maxProcessMin), the longest one process the actor runs`;
+  const b = c.runBudget;
+  const need = (b.setupMin + implement + 1 + b.postMin + verify + b.publishMin) * 60 + b.overheadS + c.terminationGracePeriodSeconds;
+  return need <= c.activeDeadlineSeconds ? null : `--timeout-min ${implement} and the verify budget ${verify} min need ${need} s with setup, post, publish and teardown, past the Job's ${c.activeDeadlineSeconds} s deadline`;
 }
 
 const VALUE_FLAGS = ["--cap", "--title", "--description", "--model", "--timeout-min", "--verify-timeout-min", "--max-wait-min"];

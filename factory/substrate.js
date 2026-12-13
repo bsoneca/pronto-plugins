@@ -1365,8 +1365,8 @@ export function actorPlacementProblem(actorsJson, name, role, cfg = substrate) {
 
 
 /** Minutes a run's setup (actor create, repo copy, image check) may take before Claude starts, and the post-processing budget after it. */
-export const SETUP_BUDGET_MIN = 15;
-export const POST_BUDGET_MIN = 15;
+export const SETUP_BUDGET_MIN = substrate.controllerJob.runBudget.setupMin;
+export const POST_BUDGET_MIN = substrate.controllerJob.runBudget.postMin;
 
 /** How long a run's credential must hold, in ms: the slot wait (`maxWaitMin`, 0 once admitted), the setup budget, Claude's `timeoutMin`
  * plus the minute the watcher waits after the process's own timeout, and the post budget.

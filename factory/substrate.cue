@@ -161,6 +161,7 @@ import (
 	ttlSecondsAfterFinished: int & >=60
 	backoffLimit:            0
 	// A hung controller is ended by the Job controller (its pod gets SIGTERM, then SIGKILL): longer than the run's own deadlines (setup + implement + post + verify + publish).
+	// Owner's decision of 2026-12-13: 24 h (86400 s), kept until real runs are measured; the $10 per-attempt cap stays and a hung step holds a worker (PRONTO-3787). It is the sum of the 24 h phases and the waits, so the cluster never ends a run inside its own limits.
 	activeDeadlineSeconds: int & >=3600
 	// What the pod's end takes: SIGTERM starts the controller's teardown (actors first, which stops the spend; then the template, key and meter registration), and the kubelet's SIGKILL
 	// comes `terminationGracePeriodSeconds` later, so it is sized from the teardown's own timeouts: the in-flight create's wait, then `kubectlCalls` calls of `kubectlS` each (two per actor,
@@ -174,12 +175,17 @@ import (
 	terminationGracePeriodSeconds: teardown.pendingS + teardown.kubectlS*teardown.kubectlCalls + teardown.marginS
 	// What `submit` checks the run's own timeouts against: the flags' defaults (minutes) and the time setup, publish and teardown take beside them. The Job's deadline must
 	// outlast (implement + verify) + overhead + the grace period, or the cluster would end a run that is within its own limits.
+	// setup, implement, post, verify and publish are the five phases; `overheadS` is the waits beside them (admission, resume, the board gate) and 10 minutes of publish and teardown. The one minute
+	// between implement and post is the hand-over (substrate.js `tokenMarginMs`).
 	runBudget: {
+		setupMin:     int & >=1
 		implementMin: int & >=1
+		postMin:      int & >=1
 		verifyMin:    int & >=1
+		publishMin:   int & >=1
 		overheadS:    int & >=0
 	}
-	_budgetFits: ((runBudget.implementMin+runBudget.verifyMin)*60+runBudget.overheadS+terminationGracePeriodSeconds <= activeDeadlineSeconds) & true
+	_budgetFits: ((runBudget.setupMin+runBudget.implementMin+1+runBudget.postMin+runBudget.verifyMin+runBudget.publishMin)*60+runBudget.overheadS+terminationGracePeriodSeconds <= activeDeadlineSeconds) & true
 	uid:                   int & >=1000
 	resources:             #ResourceLimits
 	// How long `submit` waits for the Job's pod to start (an image that cannot be pulled is reported, not waited on forever).
@@ -369,6 +375,8 @@ import (
 		port:                 int & >=1 & <=65535
 		wakeupPath:           string & =~"^/"
 		wakeupTimeoutSeconds: int & >=1 & <=3600
+		// The longest `--timeout-min` or `--verify-timeout-min` a run may ask for (and the longest one process the actor runs: runner.ts MAX_TIMEOUT_MS).
+		maxProcessMin: int & >=1
 		cpuMillicores:        #PositiveInt
 		actorMemoryBytes:     #PositiveInt
 		preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
@@ -457,6 +465,9 @@ import (
 	// address nor the port it serves, whatever the model it was told to run.
 	_noLocalModelInEnv: true & and([for r, a in actors for e in a.env {!strings.Contains(e.value, isolation.hostGateway) && !strings.Contains(e.value, ":\(meter.relay.local.port)")}, for e in actorDefaults.env {!strings.Contains(e.value, isolation.hostGateway) && !strings.Contains(e.value, ":\(meter.relay.local.port)")}, for m, l in implementModel.local for e in l.env {!strings.Contains(e.value, isolation.hostGateway) && !strings.Contains(e.value, ":\(meter.relay.local.port)")}])
 	// The controller's identity is the one the meter's state API admits and the ate access policy names; its Roles reach Secrets in the run-key namespace only.
+	// The longest one process the actor runs covers the implement and verify budgets.
+	_processCapImplement: (controllerJob.runBudget.implementMin <= actorDefaults.maxProcessMin) & true
+	_processCapVerify:    (controllerJob.runBudget.verifyMin <= actorDefaults.maxProcessMin) & true
 	_controllerSa:   (controllerJob.serviceAccount == meter.deploy.controllerServiceAccount) & true
 	_controllerRole: (controllerJob.role == meter.deploy.stateFrom.podLabels["pronto.dev/factory-role"]) & true
 	// The state API's token and the GitHub Secret live in this namespace, which is the controller's own (the Job mounts the GitHub Secret by name from it).
@@ -589,16 +600,19 @@ substrate: #Substrate & {
 	}
 
 	controllerJob: {
-		image:                   "localhost:30500/pronto-factory-controller@sha256:2ea59082c33030195d933e12be824cd3330a24ee8a75da3c054173809518fc3c"
-		sourceHash:              "c09cba88cc82ae3b0f1401e84216875029e40f43379534f9a866654706eccec4"
+		image:                   "localhost:30500/pronto-factory-controller@sha256:d141cdc577f5e34b80e6842c3267b924fb220ece7dd9031eca9537aa1291eae0"
+		sourceHash:              "90b5e1e1cfe33aa2f8b591b5c4f4ad2056412264e8d9f8c45f4589874b68ee0e"
 		namePrefix:              "factory"
 		serviceAccount:          "factory-controller"
 		role:                    "controller"
 		ttlSecondsAfterFinished: 3600
 		backoffLimit:            0
-		activeDeadlineSeconds:   14400
+		// Owner's decision of 2026-12-13: 24 h (86400 s), kept until real runs are measured; the $10 per-attempt cap stays and a hung step holds a worker (PRONTO-3787). It is the sum of the 24 h phases and the waits, so the cluster never ends a run inside its own limits.
+		activeDeadlineSeconds:   619200 // 172 h
 		teardown: {pendingS: 30, kubectlS: 20, kubectlCalls: 12, marginS: 30}
-		runBudget: {implementMin: 45, verifyMin: 90, overheadS: 3600}
+		// Owner's decision of 2026-12-13: 24 h (86400 s), kept until real runs are measured; the $10 per-attempt cap stays and a hung step holds a worker (PRONTO-3787).
+		// overheadS = the admission wait + the resume wait, counted twice (once for the verify worker wait before the actor, once for Actor 2's resume loop) + the board gate + 10 minutes (184800 s).
+		runBudget: {setupMin: 1440, implementMin: 1440, postMin: 1440, verifyMin: 1440, publishMin: 1440, overheadS: admission.maxWaitMin*60 + 2*admission.resumeWaitMin*60 + controllerJob.boardWaitS + 600}
 		uid:                     1000
 		podStartTimeoutS:        300
 		boardMove:               {maxTries: 4, maxWaitS: 180, slackS: 1, fallbackWaitS: 30}
@@ -656,7 +670,7 @@ substrate: #Substrate & {
 	}
 
 	workerImage: "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"
-	actorImage:  "localhost:30500/pronto-factory-actor@sha256:f5e2ac0a19618f35a82e77b10134ea53e5ecb65e69eaffbe7896f3a93430416a"
+	actorImage:  "localhost:30500/pronto-factory-actor@sha256:be79a9c8c45c45b308b23f291786ae7e7153eaa3f6e510fd72a575b67196c05b"
 	actorSayt:   "v0.51.1"
 
 	workerPools: {
@@ -702,7 +716,8 @@ substrate: #Substrate & {
 	admission: {
 		pollMs:        15000
 		maxWaitMin:    180
-		resumeWaitMin: 60
+		// Owner's decision of 2026-12-13: 24 h (86400 s), kept until real runs are measured; the $10 per-attempt cap stays and a hung step holds a worker (PRONTO-3787).
+		resumeWaitMin: 1440
 		resumePollMs:  5000
 		listRetries:   3
 		listRetryMs:   2000
@@ -713,6 +728,8 @@ substrate: #Substrate & {
 		port:                 8080
 		wakeupPath:           "/readyz"
 		wakeupTimeoutSeconds: 30
+		// Owner's decision of 2026-12-13: 24 h (86400 s), kept until real runs are measured; the $10 per-attempt cap stays and a hung step holds a worker (PRONTO-3787).
+		maxProcessMin:        1440
 		cpuMillicores:        2000
 		actorMemoryBytes:     10200547328 // 9728 MiB = 10240 MiB - 512 MiB (strictly <= (10240 - 64) MiB). PRONTO-3764: brawl-chess lint's one `cue vet -c ./...` holds ~7 GiB even under GOMEMLIMIT=3GiB (measured 7.58 GB cgroup peak in 8 GiB; OOM without the limit), so 8 GiB left Claude no room. Two 10240 MiB pools + systemReserveMiB fill the 24 GiB VM exactly.
 		preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
@@ -805,7 +822,8 @@ substrate: #Substrate & {
 			// claude-qwen4's own prompt, with the folder the actor clones the repo into, and the rule that keeps a local model
 			// from running the whole gate over and over (it is slow enough to make that the run's cost).
 			appendSystemPrompt: "Your working directory is /work/repo. Every file you read or edit is inside it; use paths relative to it. Do only what was asked: no notes, summaries or extra files. Read each file once and make each edit whole, not in pieces. Run the checks this task lists once after your edits; run it again only after a fix. If cases fail that your change does not touch, report them and stop: do not check the untouched code, and never use git stash, git checkout or git reset."
-			timeoutMin:         80
+			// Owner's decision of 2026-12-13: 24 h (86400 s), kept until real runs are measured; the $10 per-attempt cap stays and a hung step holds a worker (PRONTO-3787).
+			timeoutMin:         1440
 			// Claude Code asks for a model by name for every role it fills; all of them are the local one, so nothing it starts
 			// on its own reaches Anthropic. `API_TIMEOUT_MS` is the local server's cold-start and slow-generation margin.
 			env: [

@@ -434,8 +434,8 @@ cases: {
 		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {}], holds: {action: "admit"}, why: "run A looks: one free implement worker"},
 		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {}], holds: {action: "admit"}, why: "run B looks at the same moment: the count alone admits both (it is a look, not a reservation)"},
 		{call: "factoryrun.resumeStep", args: ["Error: failed to resume actor: rpc error: code = ResourceExhausted desc = no worker has room for the actor\n", 0], holds: {action: "wait"}, why: "run B's resume is refused by ate, which gave the worker to A: B waits"},
-		{call: "factoryrun.resumeStep", args: ["Error: failed to resume actor: rpc error: code = ResourceExhausted desc = no worker has room for the actor\n", 3599000], holds: {action: "wait"}},
-		{call: "factoryrun.resumeStep", args: ["Error: failed to resume actor: rpc error: code = ResourceExhausted desc = no worker has room for the actor\n", 3600000], holds: {action: "fail"}, why: "resumeWaitMin spent"},
+		{call: "factoryrun.resumeStep", args: ["Error: failed to resume actor: rpc error: code = ResourceExhausted desc = no worker has room for the actor\n", 86399000], holds: {action: "wait"}},
+		{call: "factoryrun.resumeStep", args: ["Error: failed to resume actor: rpc error: code = ResourceExhausted desc = no worker has room for the actor\n", 86400000], holds: {action: "fail"}, why: "resumeWaitMin (1440) spent"},
 		{call: "factoryrun.resumeStep", args: ["Error: failed to resume actor: rpc error: code = NotFound desc = Actor pronto-factory/x not found\n", 0], holds: {action: "fail"}, why: "any other refusal fails at once"},
 		{call: "factoryrun.resumeStep", args: ["", 0], holds: {action: "fail"}},
 		{call: "factoryrun.noWorkerRoom", args: ["code = ResourceExhausted desc = no worker has room for the actor"], expect: true},
@@ -718,7 +718,7 @@ cases: {
 		{call: "factoryrun.resolveImplementModel", args: ["qwen4-local", fy.substrate], expect: "qwen4-local", why: "PRONTO-3671: --model names the Mac's local model too, and the default is still Sonnet"},
 	]}
 	"factory substrate: only qwen4-local is a local model, and it registers at the meter for the local upstream": {suite: "factory", steps: [
-		{call: "factoryrun.implementLocalOf", args: ["qwen4-local"], holds: {upstream: "local", timeoutMin: 80, tools: ["Read", "Edit", "Write", "Bash", "Glob", "Grep"]}},
+		{call: "factoryrun.implementLocalOf", args: ["qwen4-local"], holds: {upstream: "local", timeoutMin: 1440, tools: ["Read", "Edit", "Write", "Bash", "Glob", "Grep"]}},
 		{call: "factoryrun.implementLocalOf", args: ["sonnet"], expect: null, why: "a model that runs on Anthropic has no local settings"},
 		{call: "factoryrun.implementLocalOf", args: [null], expect: null},
 		{call: "factoryrun.implementLocalOf", args: ["qwen4-local", {implementModel: {}}], expect: null, why: "a config with no local models"},
@@ -747,17 +747,19 @@ cases: {
 		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {isolation: fy.substrate.isolation, actors: _subOkActors, actorDefaults: _subOkDefaults & {env: [{name: "HTTP_PROXY", value: "http://user:pass@192.168.5.2:3128"}]}}, fy.substrate.actorImage], throws: "names the local model server"},
 		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {isolation: fy.substrate.isolation, actors: _subOkActors, actorDefaults: _subOkDefaults & {env: [{name: "MIRROR", value: "http://model.internal:8000"}]}}, fy.substrate.actorImage], throws: "names port 8000"},
 	]}
-	"factory substrate: an 80 minute local run fits the Job's deadline and a 90 minute one does not": {suite: "factory", steps: [
-		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "80"]], expect: null, why: "PRONTO-3671's local implement run: (80 + 90) min + the hour of overhead + the 300 s grace is 14100 s of the Job's 14400"},
-		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "90"]], matches: "^--timeout-min 90 and the verify budget 90 min need 14700 s"},
-		{call: "factoryrun.runBudgetProblem", args: [["--model", "qwen4-local"]], expect: null, why: "no --timeout-min: the local model's own default (80) is what is checked, and it fits"},
-		{call: "factoryrun.runBudgetProblem", args: [["--model", "qwen4-local"], {controllerJob: fy.substrate.controllerJob, implementModel: {default: "sonnet", local: "qwen4-local": {timeoutMin: 90}}}], matches: "^--timeout-min 90 and the verify budget 90 min need 14700 s", why: "the default is read from the config, not a constant: a 90 minute default is refused"},
-		{call: "factoryrun.runBudgetProblem", args: [["--model", "sonnet"]], expect: null, why: "a model that runs on Anthropic keeps the Job's 45"},
+	"factory substrate: the 24 h phases fit the Job's deadline and a longer flag is refused": {suite: "factory", steps: [
+		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "1440"]], expect: null, why: "Owner's decision of 2026-12-13: (1440 + 1 + 4 x 1440) min + 184800 s of waits + the 300 s grace is 617160 s of the Job's 619200"},
+		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "1441"]], matches: "^--timeout-min 1441 and --verify-timeout-min 1440 may not pass 1440 min", why: "a flag above actorDefaults.maxProcessMin is refused by name"},
+		{call: "factoryrun.runBudgetProblem", args: [["--verify-timeout-min", "1441"]], matches: "may not pass 1440 min"},
+		{call: "factoryrun.runBudgetProblem", args: [["--model", "qwen4-local"]], expect: null, why: "no --timeout-min: the local model's own default (1440) is what is checked, and it fits"},
+		{call: "factoryrun.runBudgetProblem", args: [["--model", "qwen4-local"], {controllerJob: fy.substrate.controllerJob, implementModel: {default: "sonnet", local: "qwen4-local": {timeoutMin: 1500}}}], matches: "^--timeout-min 1500 and the verify budget 1440 min need 620760 s", why: "the default is read from the config, not a constant: a default past the deadline is refused (a config without actorDefaults has no process cap)"},
+		{call: "factoryrun.runBudgetProblem", args: [["--model", "sonnet"]], expect: null, why: "a model that runs on Anthropic takes the Job's implement budget"},
 		{call: "factoryrun.runBudgetProblem", args: [[]], expect: null},
-		{call: "factoryrun.defaultTimeoutMin", args: ["qwen4-local", 45], expect: 80, why: "--timeout-min not given on a local run: the model's timeoutMin"},
-		{call: "factoryrun.defaultTimeoutMin", args: ["sonnet", 45], expect: 45},
-		{call: "factoryrun.defaultTimeoutMin", args: [null, 45], expect: 45},
-		{call: "factoryrun.defaultTimeoutMin", args: ["qwen4-local", 45, {implementModel: local: "qwen4-local": timeoutMin: 60}], expect: 60, why: "read from the config it is given"},
+		{call: "factoryrun.defaultTimeoutMin", args: ["qwen4-local", 1440], expect: 1440, why: "--timeout-min not given on a local run: the model's timeoutMin"},
+		{call: "factoryrun.defaultTimeoutMin", args: ["sonnet", 1440], expect: 1440},
+		{call: "factoryrun.defaultTimeoutMin", args: [null, 1440], expect: 1440},
+		{call: "factoryrun.defaultTimeoutMin", args: ["qwen4-local", 1440, {implementModel: local: "qwen4-local": timeoutMin: 60}], expect: 60, why: "read from the config it is given"},
+		{call: "factoryrun.runnerMaxProcessMin", args: [], expect: 1440, why: "the actor's runner accepts what the budgets ask: runner.ts MAX_TIMEOUT_MS is actorDefaults.maxProcessMin"},
 	]}
 	"factory substrate: the local model's route is asked first, alone, and the lease only after it passes": {suite: "factory", steps: [
 		{call: "factoryrun.localLeaseVerdict", args: [{route: "local-executor\tlocal has room: 0 of 2 runs"}], expect: {ok: true, exit: 0, reason: null}, why: "PRONTO-3671's P1: code-route's real answer, with no lease asked for yet, passes (a missing leaseExit is not exit 1)"},
@@ -1065,9 +1067,9 @@ cases: {
 		{call: "factoryrun.cueBudgetRefusal", args: ["wrapper present\ncue /home/dev/.local/share/mise/installs/github-cue-lang-cue/v0.14.1/bin/cue\n"], expect: null, why: "the cue line is reported only: a resolved real cue beside the wrapper is what `command -v cue` answers, and never a refusal"}
 	]}
 	"factory substrate: the credential margin covers setup, Claude's timeout plus the watcher's minute, the post budget and the slot wait": {suite: "factory", steps: [
-		{call: "factoryrun.tokenMarginMs", args: [25], expect: 3360000, why: "15 setup + 25 + 1 + 15 post, in ms"},
-		{call: "factoryrun.tokenMarginMs", args: [25, 180], expect: 14160000, why: "the slot wait is added once, before admission"},
-		{call: "factoryrun.tokenMarginMs", args: [45], expect: 4560000},
+		{call: "factoryrun.tokenMarginMs", args: [25], expect: 174360000, why: "1440 setup + 25 + 1 + 1440 post, in ms"},
+		{call: "factoryrun.tokenMarginMs", args: [25, 180], expect: 185160000, why: "the slot wait is added once, before admission"},
+		{call: "factoryrun.tokenMarginMs", args: [45], expect: 175560000},
 	]}
 	"factory substrate: submit's board move waits out Plane's breaker and asks again, a few times": {suite: "factory", steps: [
 		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane unavailable until 16:44 BRT (GET /x)", downUntil: 1765000060000, now: 1765000000000}], expect: {action: "retry", waitMs: 61000, reason: "Plane's breaker is open"}, why: "until the file's down-until, and a second past it"},
