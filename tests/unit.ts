@@ -49,7 +49,13 @@ const [suite, share] = Deno.args.filter((a) => a !== "--all");
 if (!suite) throw new Error("name the suite (tests/unit/suites.cue)");
 // UNIT_SUITES: a suite outside the named chunk says so and exits green, before anything runs.
 if (!Deno.env.get("UNIT_OBSERVED_TO")) {
-  const verdict = chunk(Deno.env.get("UNIT_SUITES"), suite, Deno.readTextFileSync(new URL("./unit/suites.cue", import.meta.url)));
+  const unitSuites = Deno.env.get("UNIT_SUITES") ?? "";
+  let listed = "";
+  if (unitSuites.split(/[\s,]+/).filter(Boolean).length) {
+    // The read is conditional: a project without suites.cue has no chunk to name.
+    listed = Deno.readTextFileSync(new URL("./unit/suites.cue", import.meta.url));
+  }
+  const verdict = chunk(unitSuites, suite, listed);
   if (verdict === "other") {
     await Deno.stdout.write(new TextEncoder().encode(`${suite}: not this chunk (UNIT_SUITES)\n`));
     Deno.exit(0);
