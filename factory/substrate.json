@@ -135,7 +135,7 @@
         "role": "controller",
         "ttlSecondsAfterFinished": 3600,
         "backoffLimit": 0,
-        "activeDeadlineSeconds": 532800,
+        "activeDeadlineSeconds": 619200,
         "teardown": {
             "pendingS": 30,
             "kubectlS": 20,
@@ -149,7 +149,7 @@
             "postMin": 1440,
             "verifyMin": 1440,
             "publishMin": 1440,
-            "overheadS": 98400
+            "overheadS": 184800
         },
         "uid": 1000,
         "resources": {

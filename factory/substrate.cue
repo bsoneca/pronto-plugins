@@ -608,11 +608,11 @@ substrate: #Substrate & {
 		ttlSecondsAfterFinished: 3600
 		backoffLimit:            0
 		// Owner's decision of 2026-12-13: 24 h (86400 s), kept until real runs are measured; the $10 per-attempt cap stays and a hung step holds a worker (PRONTO-3787). It is the sum of the 24 h phases and the waits, so the cluster never ends a run inside its own limits.
-		activeDeadlineSeconds:   532800 // 148 h
+		activeDeadlineSeconds:   619200 // 172 h
 		teardown: {pendingS: 30, kubectlS: 20, kubectlCalls: 12, marginS: 30}
 		// Owner's decision of 2026-12-13: 24 h (86400 s), kept until real runs are measured; the $10 per-attempt cap stays and a hung step holds a worker (PRONTO-3787).
-		// overheadS = the admission wait + the resume wait + the board gate + 10 minutes (98400 s).
-		runBudget: {setupMin: 1440, implementMin: 1440, postMin: 1440, verifyMin: 1440, publishMin: 1440, overheadS: admission.maxWaitMin*60 + admission.resumeWaitMin*60 + controllerJob.boardWaitS + 600}
+		// overheadS = the admission wait + the resume wait, counted twice (once for the verify worker wait before the actor, once for Actor 2's resume loop) + the board gate + 10 minutes (184800 s).
+		runBudget: {setupMin: 1440, implementMin: 1440, postMin: 1440, verifyMin: 1440, publishMin: 1440, overheadS: admission.maxWaitMin*60 + 2*admission.resumeWaitMin*60 + controllerJob.boardWaitS + 600}
 		uid:                     1000
 		podStartTimeoutS:        300
 		boardMove:               {maxTries: 4, maxWaitS: 180, slackS: 1, fallbackWaitS: 30}

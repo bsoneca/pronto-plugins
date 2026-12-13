@@ -748,11 +748,11 @@ cases: {
 		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {isolation: fy.substrate.isolation, actors: _subOkActors, actorDefaults: _subOkDefaults & {env: [{name: "MIRROR", value: "http://model.internal:8000"}]}}, fy.substrate.actorImage], throws: "names port 8000"},
 	]}
 	"factory substrate: the 24 h phases fit the Job's deadline and a longer flag is refused": {suite: "factory", steps: [
-		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "1440"]], expect: null, why: "Owner's decision of 2026-12-13: (1440 + 1 + 4 x 1440) min + 98400 s of waits + the 300 s grace is 530760 s of the Job's 532800"},
+		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "1440"]], expect: null, why: "Owner's decision of 2026-12-13: (1440 + 1 + 4 x 1440) min + 184800 s of waits + the 300 s grace is 617160 s of the Job's 619200"},
 		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "1441"]], matches: "^--timeout-min 1441 and --verify-timeout-min 1440 may not pass 1440 min", why: "a flag above actorDefaults.maxProcessMin is refused by name"},
 		{call: "factoryrun.runBudgetProblem", args: [["--verify-timeout-min", "1441"]], matches: "may not pass 1440 min"},
 		{call: "factoryrun.runBudgetProblem", args: [["--model", "qwen4-local"]], expect: null, why: "no --timeout-min: the local model's own default (1440) is what is checked, and it fits"},
-		{call: "factoryrun.runBudgetProblem", args: [["--model", "qwen4-local"], {controllerJob: fy.substrate.controllerJob, implementModel: {default: "sonnet", local: "qwen4-local": {timeoutMin: 1500}}}], matches: "^--timeout-min 1500 and the verify budget 1440 min need 534360 s", why: "the default is read from the config, not a constant: a default past the deadline is refused (a config without actorDefaults has no process cap)"},
+		{call: "factoryrun.runBudgetProblem", args: [["--model", "qwen4-local"], {controllerJob: fy.substrate.controllerJob, implementModel: {default: "sonnet", local: "qwen4-local": {timeoutMin: 1500}}}], matches: "^--timeout-min 1500 and the verify budget 1440 min need 620760 s", why: "the default is read from the config, not a constant: a default past the deadline is refused (a config without actorDefaults has no process cap)"},
 		{call: "factoryrun.runBudgetProblem", args: [["--model", "sonnet"]], expect: null, why: "a model that runs on Anthropic takes the Job's implement budget"},
 		{call: "factoryrun.runBudgetProblem", args: [[]], expect: null},
 		{call: "factoryrun.defaultTimeoutMin", args: ["qwen4-local", 1440], expect: 1440, why: "--timeout-min not given on a local run: the model's timeoutMin"},
