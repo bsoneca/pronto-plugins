@@ -61,6 +61,8 @@ same files, held to `files/` by ci.
 
 ## Tests
 
+Unit suites run by name (`deno test --allow-read --allow-env --allow-run tests/unit.ts -- <suite>`); `UNIT_SUITES="a b"`, space or comma separated, runs only those suites and any other prints a `not this chunk (UNIT_SUITES)` line and exits 0.
+
 `cue vet -c ./harness` holds the host to [`tests.cue`](tests.cue): the six files every app gets,
 the scenarios' files only with scenarios, none seeded, no header. ci writes the harness into a
 scratch app and compares each file with `cmp`.
