@@ -83,6 +83,15 @@ function cueEnv(dir: string): Record<string, string> | undefined {
 // reads what it wrote. A build that failed is taken out, so the next call tries it again.
 const built = new Map<string, Promise<void>>();
 
+/** The environment the app's own launcher runs in: cue's, without the SAYT_* variables of the launcher devflow itself runs
+ * under (pronto-plugins' saytw exports its own SAYT_VERSION, which the app's saytw would take over its own pin, and then
+ * refuse for want of that release's digest). */
+export function appEnv(dir: string): Record<string, string> {
+  const env = { ...(cueEnv(dir) ?? Deno.env.toObject()) };
+  for (const k of Object.keys(env)) if (k.startsWith("SAYT_")) delete env[k];
+  return env;
+}
+
 /** A modular app's `modules/build.nu`, which copies each module's exports (gitignored, and read by every CUE the app
  * evaluates) into the app: run once per `dir` in this process, before the first cue of it. An app with no such file has no
  * modules, and nothing is run. */
@@ -95,7 +104,7 @@ export async function buildModules(dir: string, run: Run): Promise<void> {
   let p = built.get(dir);
   if (!p) {
     p = (async () => {
-      const r = await run(`${dir}/saytw`, ["--script", "tools.nu", "nu", "modules/build.nu"], dir, cueEnv(dir));
+      const r = await run(`${dir}/saytw`, ["--script", "tools.nu", "nu", "modules/build.nu"], dir, appEnv(dir));
       if (!r.ok) {
         built.delete(dir);
         throw new Error(`modules build in ${dir}: ${buildError(r.err)}`);
