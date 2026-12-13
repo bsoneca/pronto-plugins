@@ -79,13 +79,50 @@ function cueEnv(dir: string): Record<string, string> | undefined {
   }
 }
 
+// A modular app's modules already built, by directory: the build is a whole run of nu, and the next export in the same clone
+// reads what it wrote. A build that failed is taken out, so the next call tries it again.
+const built = new Map<string, Promise<void>>();
+
+/** A modular app's `modules/build.nu`, which copies each module's exports (gitignored, and read by every CUE the app
+ * evaluates) into the app: run once per `dir` in this process, before the first cue of it. An app with no such file has no
+ * modules, and nothing is run. */
+export async function buildModules(dir: string, run: Run): Promise<void> {
+  try {
+    Deno.statSync(`${dir}/modules/build.nu`);
+  } catch {
+    return;
+  }
+  let p = built.get(dir);
+  if (!p) {
+    p = (async () => {
+      const r = await run(`${dir}/saytw`, ["--script", "tools.nu", "nu", "modules/build.nu"], dir, cueEnv(dir));
+      if (!r.ok) {
+        built.delete(dir);
+        throw new Error(`modules build in ${dir}: ${buildError(r.err)}`);
+      }
+    })();
+    built.set(dir, p);
+  }
+  await p;
+}
+
+/** What a failed modules build says: nu boxes an `error make` message (its line starts with `x ` or `× `, the box's border
+ * comes last), so that line when there is one, else the last line that is not a border. */
+export function buildError(err: string): string {
+  const lines = err.split("\n").map((l) => l.replace(/^[\s│|]+/, "").trim()).filter((l) => l !== "");
+  const boxed = lines.find((l) => /^[x×] /.test(l));
+  if (boxed) return boxed.slice(2).trim();
+  return lines.filter((l) => !/^[`'╰─╭┬┴\-]+$/.test(l)).pop() ?? "";
+}
+
 /** An expression of the CUE package in `dir`, or null when it has none there (no such folder, or no such field). */
-async function exportOf<T>(dir: string, pkg: string, expr: string, run: Run): Promise<T | null> {
+export async function exportOf<T>(dir: string, pkg: string, expr: string, run: Run): Promise<T | null> {
   try {
     Deno.statSync(pkg === "." ? dir : `${dir}/${pkg}`);
   } catch {
     return null;
   }
+  await buildModules(dir, run);
   for (let stubs = 0;; stubs++) {
     const r = await run(cueBin(), ["export", pkg === "." ? "." : `./${pkg}`, "-e", expr, "--out", "json"], dir, cueEnv(dir));
     if (r.ok) return JSON.parse(r.out) as T;
