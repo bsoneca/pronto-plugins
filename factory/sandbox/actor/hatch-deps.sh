@@ -3,9 +3,11 @@
 # api.anthropic.com. What was baked is named by the hash of hatch-src's dependency files (deno.lock, package.json,
 # package-lock.json; not the vite configs' own imports); a run whose checkout has other files fails here, naming the cause,
 # rather than at `hatch build`'s DNS error.
-# The same record and check cover the app's toolchain pins (PRONTO-3562): the hash of apps/brawl-chess's mise.lock, cue.mod/module.cue and saytw, which name
-# the gate's tools, the CUE modules the image's cue cache holds and the sayt it carries. A checkout whose pins differ would make the offline gate download
-# something after spend, so it fails here by name instead.
+# The same record and check cover each warmed app's toolchain pins (PRONTO-3562, PRONTO-3816): one record per app (pins-brawl-chess.sha256,
+# pins-coach.sha256), the hash of the app's mise.lock, mise.host.lock, cue.mod/module.cue and saytw, which name the gate's tools, the CUE modules the
+# image's cue cache holds and the sayt it carries. A checkout whose pins differ would make the offline gate download something after spend, so it
+# fails here by name instead. `write` records every app whose folder exists; `check` checks every app that has a record, and refuses an app whose
+# folder exists but has none.
 #   usage: hatch-deps.sh write <repo-root>   (image build: records the hash)
 #          hatch-deps.sh check <repo-root>   (run: compares; a checkout without hatch-src passes only if the image has no record)
 set -eu
@@ -15,9 +17,9 @@ rel=apps/brawl-chess/hatch-src
 files="deno.lock package.json package-lock.json"
 dir="$repo/$rel"
 baked="${XDG_CACHE_HOME:-/home/dev/.cache}/factory-actor/hatch-deps.sha256"
-bakedpins="${XDG_CACHE_HOME:-/home/dev/.cache}/factory-actor/pins.sha256"
-app=apps/brawl-chess
-pinfiles="mise.lock cue.mod/module.cue saytw"
+pinsdir="${XDG_CACHE_HOME:-/home/dev/.cache}/factory-actor"
+apps="apps/brawl-chess apps/coach"
+pinfiles="mise.lock mise.host.lock cue.mod/module.cue saytw"
 rebuild="Rebuild the actor image (factory/README.md, Actor image build) and pin its digest in factory/substrate.cue."
 
 # The hash of the working tree's files; a missing one fails by name.
@@ -39,41 +41,50 @@ main_sum() {
   printf '%s' "$out" | sha256sum | cut -d' ' -f1
 }
 
-# The pins' hash: each file's sha256 (a missing one counts as "missing"), so a deleted file differs from a present one.
+# The pins' hash of one app: each file's sha256 (a missing one counts as "missing"), so a deleted file differs from a present one.
+pin_record() { echo "$pinsdir/pins-$(basename "$1").sha256"; }
 pin_tree_sum() {
   for f in $pinfiles; do
-    if [ -f "$repo/$app/$f" ]; then (cd "$repo/$app" && sha256sum "$f"); else echo "missing  $f"; fi
+    if [ -f "$repo/$1/$f" ]; then (cd "$repo/$1" && sha256sum "$f"); else echo "missing  $f"; fi
   done | sha256sum | cut -d' ' -f1
 }
 pin_main_sum() {
   git -c safe.directory='*' -C "$repo" rev-parse --verify -q main >/dev/null 2>&1 || return 0
   for f in $pinfiles; do
-    if git -c safe.directory='*' -C "$repo" cat-file -e "main:$app/$f" 2>/dev/null; then
-      printf '%s  %s\n' "$(git -c safe.directory='*' -C "$repo" show "main:$app/$f" | sha256sum | cut -d' ' -f1)" "$f"
+    if git -c safe.directory='*' -C "$repo" cat-file -e "main:$1/$f" 2>/dev/null; then
+      printf '%s  %s\n' "$(git -c safe.directory='*' -C "$repo" show "main:$1/$f" | sha256sum | cut -d' ' -f1)" "$f"
     else echo "missing  $f"; fi
   done | sha256sum | cut -d' ' -f1
 }
-# The pins' check: 0 when the checkout's pins are what the image was built with, else 1 with the reason.
+# The pins' check of every app: 0 when each checkout's pins are what the image was built with, else 1 with the reason (naming the app).
 pin_check() {
-  if [ ! -f "$bakedpins" ]; then
-    [ ! -d "$repo/$app" ] && return 0
-    echo "actor image has no toolchain-pins record; rebuild. $rebuild" >&2; return 1
-  fi
-  psum=$(pin_tree_sum); pwant=$(cat "$bakedpins")
-  [ "$psum" = "$pwant" ] && return 0
-  if [ "$(pin_main_sum)" = "$pwant" ]; then
-    echo "the change edits the app's toolchain pins ($app/{mise.lock,cue.mod/module.cue,saytw}), which the sandbox cannot fetch: the image holds main's tools, CUE modules and sayt." >&2
-  else
-    echo "actor image is stale: $app/{mise.lock,cue.mod/module.cue,saytw} differ from what the image was built with (image $pwant, checkout $psum). $rebuild" >&2
-  fi
-  return 1
+  bad=0
+  for app in $apps; do
+    rec=$(pin_record "$app")
+    if [ ! -f "$rec" ]; then
+      [ ! -d "$repo/$app" ] && continue
+      echo "actor image has no toolchain-pins record for $app; rebuild. $rebuild" >&2; bad=1; continue
+    fi
+    psum=$(pin_tree_sum "$app"); pwant=$(cat "$rec")
+    [ "$psum" = "$pwant" ] && continue
+    if [ "$(pin_main_sum "$app")" = "$pwant" ]; then
+      echo "the change edits $app's toolchain pins ($app/{mise.lock,mise.host.lock,cue.mod/module.cue,saytw}), which the sandbox cannot fetch: the image holds main's tools, CUE modules and sayt." >&2
+    else
+      echo "actor image is stale: $app's toolchain pins ($app/{mise.lock,mise.host.lock,cue.mod/module.cue,saytw}) differ from what the image was built with (image $pwant, checkout $psum). $rebuild" >&2
+    fi
+    bad=1
+  done
+  return $bad
 }
 
 case "$mode" in
   write)
     sum=$(tree_sum)
     mkdir -p "$(dirname "$baked")" && printf '%s\n' "$sum" > "$baked"
-    printf '%s\n' "$(pin_tree_sum)" > "$bakedpins" ;;
+    for app in $apps; do
+      [ -d "$repo/$app" ] || continue
+      printf '%s\n' "$(pin_tree_sum "$app")" > "$(pin_record "$app")"
+    done ;;
   check)
     if [ ! -d "$dir" ]; then
       if [ ! -f "$baked" ]; then pin_check; exit $?; fi

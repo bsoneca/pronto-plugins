@@ -19,7 +19,7 @@ _saytw: {
 	text: "#!/bin/sh\nset -e\n\nSAYT_VERSION=\"${SAYT_VERSION:-\(v)}\"\n"
 }
 
-_pinsSame: {lock: *"M1" | string, mod: *"C1" | string, saytw: *"S1" | string}
+_pinsSame: {lock: *"M1" | string, host: *"H1" | string, mod: *"C1" | string, saytw: *"S1" | string}
 
 _hatchSame: {lock: "L1", pkg: "P1", pkgLock: "K1"}
 
@@ -1033,6 +1033,10 @@ cases: {
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pinsBaked: "other", pins: {main: _pinsSame, files: _pinsSame & {lock: "M2"}}}], holds: {code: 1, kind: "pinsstale"}, why: "the pins record is neither the checkout's nor main's: the image is stale, rebuild"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pinsBaked: "none", pins: {main: _pinsSame, files: _pinsSame}}], holds: {code: 1, kind: "nopins"}, why: "an image with a hatch-deps record but no pins.sha256"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: null, files: null, baked: "none", pins: {files: _pinsSame}}], holds: {code: 1, kind: "nopins"}, why: "no hatch-src and no record, but the app is there: the image has no toolchain-pins record"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame}, coach: {main: _pinsSame, files: _pinsSame}}], holds: {code: 0, kind: "pass"}, why: "apps/coach has its own pins record, and a checkout that matches it passes"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame}, coach: {main: _pinsSame, files: _pinsSame & {lock: "M2"}}}], holds: {code: 1, kind: "pinsedit", names: "coach"}, why: "the branch moved coach's mise.lock: refused, naming coach, not brawl-chess"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame}, coach: {main: _pinsSame, files: _pinsSame & {host: "H2"}}}], holds: {code: 1, kind: "pinsedit", names: "coach"}, why: "mise.host.lock is a pin too (coach's host tool set)"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", coachPinsBaked: "none", pins: {main: _pinsSame, files: _pinsSame}, coach: {main: _pinsSame, files: _pinsSame}}], holds: {code: 1, kind: "nopins", names: "coach"}, why: "coach's folder is there but the image has no record of it"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: null, files: null, baked: "none"}], holds: {code: 0, kind: "pass"}, why: "a checkout of another target passes only against an image with no record"},
 	]}
 	"factory substrate: the actor image carries the sayt the target's saytw pins, or the run is refused before Claude starts": {suite: "factory", steps: [
@@ -1048,6 +1052,9 @@ cases: {
 	]}
 	"factory substrate: the actor Dockerfile installs the sayt substrate.cue names, with a committed digest, and records it": {suite: "factory", steps: [
 		{call: "factoryrun.actorSaytView", args: [], expect: {arg: fy.substrate.actorSayt, pinned: fy.substrate.actorSayt, digestCases: ["\(fy.substrate.actorSayt)/amd64", "\(fy.substrate.actorSayt)/arm64"], writesRecord: true, labelled: true}, why: "the version is written once in CUE; the Dockerfile's ARG and its digest cases must be that version, so a bump in one place and not the other fails here"},
+	]}
+	"factory substrate: the actor image warms apps/coach and proves its gate offline, as it does brawl-chess's (PRONTO-3816)": {suite: "factory", steps: [
+		{call: "factoryrun.actorCoachWarmView", args: [], expect: {warmInstallsCoach: true, warmRemovesSecrets: true, proofRemovesSecrets: true, coachRunsGuardDockerenv: true, offlineProvesCoach: true, coachProofCleansRepo: true}, why: "a factory attempt on target apps/coach runs with no egress but the Anthropic API, and coach pins newer pronto, mecha and omnishell than brawl-chess: a RUN with network installs its ten gate tools and runs the gate, and a `--network=none` RUN runs it again at /work/repo with the env an actor has, on a tree it leaves clean; both runs remove the stack's secrets (~/.cache/pronto/coach) so each actor mints its own, and both fail the build if a /.dockerenv marker appears"},
 	]}
 	"factory substrate: the actor's PID 1 is tini, so killed processes are reaped (PRONTO-3627), or the run is refused before Claude starts": {suite: "factory", steps: [
 		{call: "factoryrun.initRefusal", args: ["tini\n"], expect: null, why: "the image's init is tini"},
