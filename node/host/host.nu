@@ -39,21 +39,26 @@ const watch_timer = "/etc/systemd/system/pronto-disk-watch.timer"
 const watch_unit = "pronto-disk-watch.timer"
 const watch_service_unit = "pronto-disk-watch.service"
 
-# k3s's own slice and the drop-in that puts k3s.service in it (PRONTO-3783). system.slice is never touched.
-# The name holds no dash: systemd nests a slice on every `-` of its name, so a `pronto-k3s.slice` would land under
-# pronto.slice at its own weight and the weight here would never compete with kubepods at the root.
-const k3s_slice = "/etc/systemd/system/k3sguard.slice"
-const k3s_dropin = "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"
-const k3s_unit = "k3s.service"
-# Where k3s.service lands when the drop-in took effect (systemctl show -p ControlGroup).
-const k3s_cgroup = "/k3sguard.slice/k3s.service"
+# system.slice's own weight (PRONTO-3783, PRONTO-3791). k3s.service runs in system.slice with the rest of the OS, and a unit's
+# cgroup cannot be moved while it runs, so k3s stays where it is: the weight goes on system.slice, which competes with
+# kubepods.slice at the root of the cgroup tree. systemd reads a slice's CPUWeight from a drop-in at a daemon-reload, live, with
+# no unit restarted. The two files PRONTO-3783 wrote before this (a k3s slice of its own and a drop-in that would have moved
+# k3s.service into it) are removed wherever a node still holds them.
+const sys_dropin = "/etc/systemd/system/system.slice.d/50-pronto-cpu.conf"
+const sys_unit = "system.slice"
+const retired_slice = "/etc/systemd/system/k3sguard.slice"
+const retired_dropin = "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"
 
-# Whether the drop-in took effect: the cgroup k3s.service runs in must be the slice's. "" when it is, else what is
-# said of it (the value systemd gave, or that it gave none). Pure: the node's answer is read by apply.
-export def k3s-cgroup-drift [got: string, want: string]: nothing -> string {
+# Whether the weight read for system.slice is the one the host asks for: "" when it is, else what is said of it (the value
+# that was read, that it was not set, or that nothing could be read of it). $source names what was read — systemd's CPUWeight
+# or the kernel's cpu.weight — so the drift says which of the two is out. Pure: the node's answer is read by apply.
+export def system-slice-weight-drift [got: string, want: int, --source: string = "CPUWeight"]: nothing -> string {
 	let g = ($got | str trim)
-	if $g == $want { return "" }
-	if $g == "" { "k3s.service runs outside its slice (systemctl showed no ControlGroup), needs a restart and a daemon-reload" } else { $"k3s.service runs in ($g), not ($want): the slice or the drop-in did not take, needs a restart and a daemon-reload" }
+	let w = ($want | into string)
+	if $g == $w { return "" }
+	if $g == "" { return $"system.slice's ($source) could not be read: nothing was answered, the drop-in has not been read, needs a daemon-reload" }
+	if $g == "[not set]" { return $"system.slice's ($source) is not set \(no weight of its own, not ($w)\): the drop-in did not take, needs a daemon-reload" }
+	$"system.slice's ($source) is ($g), not ($w): the drop-in did not take, needs a daemon-reload"
 }
 
 # The command each supported launcher runs as: fixed, absolute, root's (a value of the host JSON is never a path).
@@ -102,7 +107,7 @@ export def vet [host: record] {
 		let b = (vet-section {dockerGC: $host.dockerGC, kubelet: $host.kubelet, diskWatch: $host.diskWatch} '#Host')
 		if $b != "" { error make {msg: $"node-host: the host's kubelet and diskWatch are not what #Host allows together: ($b)"} }
 	}
-	for sec in [[key def]; ["diskWatch" "#DiskWatch"] ["critical" "#Critical"] ["k3sSlice" "#K3sSlice"]] {
+	for sec in [[key def]; ["diskWatch" "#DiskWatch"] ["critical" "#Critical"] ["systemSlice" "#SystemSlice"]] {
 		let v = ($host | get --optional $sec.key)
 		if $v == null { continue }
 		let e = (vet-section $v $sec.def)
@@ -140,21 +145,16 @@ export def render [host: record]: nothing -> list<record> {
 			"[Timer]" $"OnCalendar=($gc.onCalendar)" "Persistent=true" "" "[Install]" "WantedBy=timers.target"
 		] | str join "\n"))}
 	]
-	# k3s and the system's own slice (PRONTO-3783): on 2026-12-11 kine's SQLite was CPU-starved. k3s.service runs outside kubepods, so
-	# it competes for CPU only through the root of the cgroup tree; a slice of its own at a weight guarantees it a share when the node is
-	# contended, and at the root its weight competes with system.slice, user.slice and kubepods' alike. The drop-in puts k3s.service in
-	# that slice; system.slice is left alone, since k3s's own unit is what the node's k3s package owns. A host that says no k3sSlice
-	# renders neither file, so an existing node's render is byte for byte what it was, and apply removes the two where it finds them.
-	let k3s_files = if ($host.k3sSlice? == null) { [] } else {
-		# PRONTO-3783/3727: on 12-11 kine/SQLite was CPU-starved; k3s.service runs outside kubepods, and its own slice at weight 400
-		# competes at the root with system.slice, user.slice and kubepods when the node is contended.
-		let k3s_head = "# pronto-plugins node/host (k3s slice): k3s keeps a share of the CPU when the node is contended."
+	# system.slice's own weight (PRONTO-3783, PRONTO-3791): on 2026-12-11 kine's SQLite was CPU-starved. k3s.service runs in
+	# system.slice, outside kubepods, and its cgroup cannot be moved while the unit runs, so the weight goes on system.slice itself:
+	# at that weight the whole of it (k3s and the OS services) competes with kubepods.slice at the root when the node is contended.
+	# systemd reads the drop-in at a daemon-reload, live, so no unit is restarted. A host that says no systemSlice renders nothing of
+	# the kind, and apply removes the drop-in (and the two k3sguard files of PRONTO-3783) wherever a node still holds them.
+	let sys_files = if ($host.systemSlice? == null) { [] } else {
+		let sys_head = "# pronto-plugins node/host (system.slice): k3s and the OS keep a share of the CPU when the node is contended."
 		[
-			{path: $k3s_slice, mode: "644", text: (lines ([
-				$k3s_head "[Slice]" $"CPUWeight=($host.k3sSlice.cpuWeight)"
-			] | str join "\n"))}
-			{path: $k3s_dropin, mode: "644", text: (lines ([
-				$k3s_head "[Service]" $"Slice=($k3s_slice | path basename)"
+			{path: $sys_dropin, mode: "644", text: (lines ([
+				$sys_head "[Slice]" $"CPUWeight=($host.systemSlice.cpuWeight)"
 			] | str join "\n"))}
 		]
 	}
@@ -184,7 +184,7 @@ export def render [host: record]: nothing -> list<record> {
 			] | str join "\n"))}
 		]
 	}
-	if ($host.daprHeal? == null) { return ($gc_files ++ $watch_files ++ $k3s_files) }
+	if ($host.daprHeal? == null) { return ($gc_files ++ $watch_files ++ $sys_files) }
 	let heal = $host.daprHeal
 	let heal_head = "# pronto-plugins node/host (Dapr sidecar): a pod that asks for one and runs none is rolled."
 	$gc_files ++ [
@@ -204,7 +204,7 @@ export def render [host: record]: nothing -> list<record> {
 			$heal_head "[Unit]" "Description=Run pronto-dapr-heal.service" ""
 			"[Timer]" $"OnCalendar=($heal.onCalendar)" "Persistent=true" "" "[Install]" "WantedBy=timers.target"
 		] | str join "\n"))}
-	] ++ $watch_files ++ $k3s_files
+	] ++ $watch_files ++ $sys_files
 }
 
 # Runs a shell script on the node (ssh, as root through sudo unless --plain) or here. $stdin, when given, is its
@@ -223,6 +223,19 @@ export def sh [node: string, script: string, stdin?: string, --plain]: nothing -
 export def must [r: record, what: string]: nothing -> string {
 	if $r.exit_code != 0 { error make {msg: $"node-host: ($what) failed: ($r.stderr | str trim)"} }
 	$r.stdout
+}
+
+# The weight the node runs system.slice at, said from both places it can be read: what systemd reports for the slice, and the
+# kernel's own cgroup file (what systemd wrote at its last reload). One string per place that is not the weight the host asks
+# for, "" per place that is. A failed read is an error; a file that is not there reads as empty, which the drift says as such.
+def slice-weight-drift [node: string, root: string, want: int]: nothing -> list<string> {
+	let kfile = ($root + "/sys/fs/cgroup/system.slice/cpu.weight")
+	let said = (must (sh $node $"systemctl show -p CPUWeight --value ($sys_unit)") $"reading the CPUWeight of ($sys_unit)")
+	let kernel = (must (sh $node $"if [ -e '($kfile)' ]; then cat '($kfile)'; fi") $"reading ($kfile)")
+	[
+		(system-slice-weight-drift $said $want)
+		(system-slice-weight-drift $kernel $want --source "cpu.weight of the kernel's cgroup")
+	] | where {|x| $x != "" }
 }
 
 # Sets what drifted, or with $check only says; returns the drift said.
@@ -338,43 +351,43 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 		}
 	}
 	}
-	# A host that no longer says k3sSlice (or never did) holds no slice and no drop-in: k3s.service left in one would go on holding
-	# the weight the host no longer asks for. Both are drift; apply removes them and (below) reloads systemd. Neither is a unit of its
-	# own, so there is nothing to disable or stop: the files are only removed.
-	if ($host.k3sSlice? == null) {
-		let left = ([$k3s_slice $k3s_dropin] | where {|f|
-			let path = $root + $f
-			(must (sh $node $"if [ -e '($path)' ]; then echo yes; fi") $"looking for ($path)" | str trim) == "yes"
-		})
-		if ($left | is-not-empty) {
-			for f in $left {
-				$drift = ($drift | append $"($root + $f) is installed but the host has no k3sSlice")
-				print $"drift: ($root + $f) is installed but the host has no k3sSlice"
-			}
+	# The two files PRONTO-3783 wrote for a k3s slice of its own, and the drop-in that would have moved k3s.service into it: a unit's
+	# cgroup cannot be moved while it runs, so k3s never left system.slice and neither file holds anything the node runs at. Both are
+	# removed wherever a node still has them, whatever the host says now. Neither is a unit of its own, so there is nothing to disable
+	# or stop: the files are only removed, and systemd is reloaded below.
+	for f in [$retired_slice $retired_dropin] {
+		let path = $root + $f
+		if ((must (sh $node $"if [ -e '($path)' ]; then echo yes; fi") $"looking for ($path)" | str trim) == "yes") {
+			$drift = ($drift | append $"($path) is a slice file the host no longer writes")
+			print $"drift: ($path) is a slice file the host no longer writes"
 			if not $check {
-				for f in $left { must (sh $node $"rm -f '($root + $f)'") $"removing ($root + $f)" | ignore; print $"removed ($root + $f)" }
+				must (sh $node $"rm -f '($path)'") $"removing ($path)" | ignore
+				print $"removed ($path)"
 				$changed = true
 			}
 		}
 	}
-	# And one that does say it: the drop-in on disk is not the unit running. k3s.service moved to the slice only at the restart
-	# after the write, so until then the cgroup systemd reports is the drift (--check), and nothing here restarts it (apply says so).
-	if ($host.k3sSlice? != null) {
-		let got = (must (sh $node $"systemctl show -p ControlGroup --value ($k3s_unit)") $"reading the cgroup of ($k3s_unit)")
-		let d = (k3s-cgroup-drift $got $k3s_cgroup)
-		if $d != "" {
-			$drift = ($drift | append $d)
-			print $"drift: ($d)"
+	# A host that says no systemSlice holds no drop-in: system.slice would go on running at a weight nobody asks for. It is drift;
+	# apply removes it and (below) reloads systemd. It is a drop-in, not a unit of its own, so the files are only removed.
+	if ($host.systemSlice? == null) {
+		let path = $root + $sys_dropin
+		if ((must (sh $node $"if [ -e '($path)' ]; then echo yes; fi") $"looking for ($path)" | str trim) == "yes") {
+			$drift = ($drift | append $"($path) is installed but the host has no systemSlice")
+			print $"drift: ($path) is installed but the host has no systemSlice"
+			if not $check {
+				must (sh $node $"rm -f '($path)'") $"removing ($path)" | ignore
+				print $"removed ($path)"
+				$changed = true
+			}
 		}
 	}
 	# systemd runs the units it last loaded: files that match on disk are not the units running. A run that stopped between
 	# writing a unit and reloading leaves every file matching, so a pending reload is asked of systemd itself, for the
-	# service and the timer, and is drift (--check) or is done (apply) whatever this run wrote.
+	# service and the timer, and for system.slice always (a run that wrote its drop-in and died before the reload, or one that
+	# dropped systemSlice and removed it, must get the reload it never got), and is drift (--check) or is done (apply)
+	# whatever this run wrote.
 	mut reload_pending = false
-	# k3s.service is one of ours once the host says k3sSlice: its drop-in is a unit file too, and a pending reload is what says
-	# systemd has not read it yet.
-	let reload_units = ((timers $host) | each {|t| [($t | str replace ".timer" ".service") $t] } | flatten)
-		| append (if ($host.k3sSlice? != null) { [$k3s_unit] } else { [] })
+	let reload_units = ((timers $host) | each {|t| [($t | str replace ".timer" ".service") $t] } | flatten) ++ [$sys_unit]
 	for unit in $reload_units {
 		let q = (sh $node $"systemctl show -p NeedDaemonReload --value ($unit)")
 		if $q.exit_code != 0 { error make {msg: $"node-host: asking whether ($unit) needs a daemon-reload: ($q.stderr | str trim)"} }
@@ -387,6 +400,23 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 		}
 	}
 	if not $check and ($changed or $reload_pending) { must (sh $node "systemctl daemon-reload") "systemctl daemon-reload" | ignore; print "systemctl daemon-reload" }
+	# systemd reads a slice's CPUWeight from its drop-in at a daemon-reload, live: what systemd reports now and what the kernel's
+	# cgroup file holds now are the weight the node runs at, and the two can part (a reload that failed half way). Either one not
+	# being the weight the host asks for is drift (--check exits 1 on it too). Under apply the reload is run once more before the
+	# drift is said, since the first may not have taken; nothing here restarts anything to fix it. A host that says no systemSlice
+	# has no weight of its own to compare, and neither value is read.
+	if ($host.systemSlice? != null) {
+		mut wrong = (slice-weight-drift $node $root $host.systemSlice.cpuWeight)
+		if (not $check) and ($wrong | is-not-empty) {
+			must (sh $node "systemctl daemon-reload") "systemctl daemon-reload" | ignore
+			print "systemctl daemon-reload"
+			$wrong = (slice-weight-drift $node $root $host.systemSlice.cpuWeight)
+		}
+		for d in $wrong {
+			$drift = ($drift | append $d)
+			print $"drift: ($d)"
+		}
+	}
 	# Each timer starts at boot and is running now, and its job's last run did not fail (setting the timer
 	# again does not clear that: the operator reads journalctl -u).
 	for timer in (timers $host) {
