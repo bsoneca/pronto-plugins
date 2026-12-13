@@ -1014,13 +1014,19 @@ import (
 	// A preview yields to production on the one node they share. Its pods run under a PriorityClass below every other pod's (the engine applies the class before the
 	// preview's objects), so the scheduler and the kubelet's eviction give way to production's; and each of its containers states its CPU: the request and the limit
 	// below replace the app's own (a preview's budget is what the node's other tenants leave, not what production is sized for), and a container with no memory
-	// request gets one. The database's instances take `database` (the Cluster's resources, where the app names none for `postgres`). Production's objects are untouched.
+	// request gets one. The database's instances take `database` (the Cluster's resources, where the app names none for `postgres`). A priority only orders a node's
+	// evictions: a preview whose containers run away still fills the memory the node has and takes production with it. So a preview's containers get a memory limit,
+	// its Dapr sidecars a CPU and a memory limit of their own (the injector adds none, and a sidecar per pod is what a preview multiplies), and its namespace a
+	// ResourceQuota and a LimitRange, so the whole preview is capped at what the node can spare and a container upstream sized for nothing is admitted with a bound.
+	// Production's objects are untouched. (PRONTO-3725)
 	previewYield: {
 		priorityClass: *"pronto-preview" | (string & =~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" & !~"^system-")
 		// Fixed: Kubernetes refuses to change a PriorityClass's value once it exists, and the class is the node's, shared by every app that names it.
 		priority: -1000
 		requests: {cpu: *"25m" | =~"^[0-9]+m$", memory: *"64Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
-		limits: {cpu: *"300m" | =~"^[0-9]+m$"}
+		limits: {cpu: *"300m" | =~"^[0-9]+m$", memory: *"512Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
+		sidecar: {cpu: *"100m" | =~"^[0-9]+m$", memory: *"128Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
+		quota: {cpu: *"4" | =~"^[0-9]+m?$", memory: *"8Gi" | =~"^[1-9][0-9]*(Mi|Gi)$", pods: *60 | int & >=1}
 		database: {
 			requests: {cpu: *"100m" | =~"^[0-9]+m$", memory: *"256Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
 			limits: {cpu: *"1" | =~"^[0-9]+m?$"}
@@ -1369,6 +1375,26 @@ import (
 					]
 				}
 			}
+		}],
+		[if !production {
+			apiVersion: "v1"
+			kind:       "ResourceQuota"
+			metadata:   {name: "\(release.name)-preview-quota", namespace: release.namespace}
+			spec: hard: {
+				"limits.cpu":    release.previewYield.quota.cpu
+				"limits.memory": release.previewYield.quota.memory
+				pods:            "\(release.previewYield.quota.pods)"
+			}
+		}],
+		[if !production {
+			apiVersion: "v1"
+			kind:       "LimitRange"
+			metadata:   {name: "\(release.name)-preview-limits", namespace: release.namespace}
+			spec: limits: [{
+				type:           "Container"
+				default:        {cpu: release.previewYield.limits.cpu, memory: release.previewYield.limits.memory}
+				defaultRequest: {cpu: release.previewYield.requests.cpu, memory: release.previewYield.requests.memory}
+			}]
 		}],
 		[if release.tenant != _|_ if !publisher {
 			apiVersion: "v1"
@@ -2655,10 +2681,10 @@ import (
 	}
 }
 
-// A preview container's resources (Release.previewYield): its CPU request and limit are the preview's, its memory request the app's or, with none, the preview's.
+// A preview container's resources (Release.previewYield): its CPU request and limit are the preview's, its memory the app's or, with none, the preview's.
 #YieldResources: {
 	in: {requests?: {[string]: string}, limits?: {[string]: string}, ...}
-	y: {requests: {cpu: string, memory: string}, limits: {cpu: string}, ...}
+	y: {requests: {cpu: string, memory: string}, limits: {cpu: string, memory: string}, ...}
 	let rq = [if in.requests != _|_ {in.requests}, {}][0]
 	let lm = [if in.limits != _|_ {in.limits}, {}][0]
 	out: {
@@ -2670,6 +2696,7 @@ import (
 		limits: {
 			for k, v in lm if k != "cpu" {(k): v}
 			cpu: y.limits.cpu
+			if lm.memory == _|_ {memory: y.limits.memory}
 		}
 	}
 }
@@ -2691,6 +2718,12 @@ import (
 		"dapr.io/sidecar-readiness-probe-period-seconds":  "\(dp.readiness.period)"
 		"dapr.io/sidecar-readiness-probe-timeout-seconds": "\(dp.readiness.timeout)"
 		"dapr.io/sidecar-readiness-probe-threshold":       "\(dp.readiness.threshold)"
+	}
+
+	// The sidecar's own budget (Release.previewYield.sidecar), which the injector sets at the app's own and so takes from it.
+	let sidecarLimitAnnotations = {
+		"dapr.io/sidecar-cpu-limit":    release.previewYield.sidecar.cpu
+		"dapr.io/sidecar-memory-limit": release.previewYield.sidecar.memory
 	}
 
 	// the first that applies: the Deployment's own number for the case, then the release's default for it
@@ -2722,6 +2755,7 @@ import (
 						if mesh || meta.annotations != _|_ {
 							annotations: {
 								if mesh for k, v in daprProbeAnnotations if ann[k] == _|_ {(k): v}
+								if mesh if !production for k, v in sidecarLimitAnnotations if ann[k] == _|_ {(k): v}
 								for k, v in ann {(k): v}
 							}
 						}

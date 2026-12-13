@@ -344,25 +344,37 @@ def restore-startup [o: record]: nothing -> record {
 }
 
 # What a preview yields to production on the node they share (node.cue's Release.previewYield, at its defaults: the fixtures set none), as the declared patch: the same values, so a change to them is a change here.
-const preview_yield = {priorityClass: "pronto-preview", memory: "64Mi", database: {requests: {cpu: "100m", memory: "256Mi"}, limits: {cpu: "1"}}}
+const preview_yield = {priorityClass: "pronto-preview", memory: "64Mi", memoryLimit: "512Mi", sidecar: {"dapr.io/sidecar-cpu-limit": "100m", "dapr.io/sidecar-memory-limit": "128Mi"}, database: {requests: {cpu: "100m", memory: "256Mi"}, limits: {cpu: "1"}}}
 
 # A preview's objects without what the preview yields, taken out of both sides of a comparison: every Deployment's PriorityClass (the engine's replaces any of upstream's) and its
 # containers' CPU (the engine's replaces the app's), the memory request the engine gives a container with none (only where it is the engine's value), and the Cluster's class and
-# the resources the engine gives it (only where they are the engine's). Everything else of upstream's must come through as it is; production is compared whole.
+# the resources the engine gives it (only where they are the engine's), and (PRONTO-3725) the memory limit it gives a container, the two Dapr sidecar limit annotations on a pod template
+# and the namespace's ResourceQuota and LimitRange, which upstream has none of (each only where it is the engine's value or name). Everything else of upstream's must come through as it is; production is compared whole.
 def without-preview-yield []: list -> list {
 	$in | each {|o|
 		match $o.kind {
 			"Deployment" => {
 				let d = (if ($o | get -o spec.template.spec.priorityClassName) in [null $preview_yield.priorityClass] { $o | reject -o spec.template.spec.priorityClassName } else { $o })
+				let d = ($d | without-sidecar-limits)
 				$d | update spec.template.spec.containers {|x| $x.spec.template.spec.containers | each {|c| $c | without-yielded-cpu } }
 			}
 			"Cluster" => {
 				let c = (if ($o | get -o spec.priorityClassName) == $preview_yield.priorityClass { $o | reject spec.priorityClassName } else { $o })
 				if ($c | get -o spec.resources) == $preview_yield.database { $c | reject spec.resources } else { $c }
 			}
+			"ResourceQuota" | "LimitRange" => (if ($o.metadata.name | str ends-with $"-preview-(if $o.kind == 'ResourceQuota' { 'quota' } else { 'limits' })") { null } else { $o })
 			_ => $o
 		}
-	}
+	} | compact
+}
+
+# A pod template without the sidecar limit annotations the preview gives it, where they are the engine's values, and without `annotations` where that leaves it empty.
+def without-sidecar-limits []: record -> record {
+	let o = $in
+	let a = ($o | get -o spec.template.metadata.annotations)
+	if $a == null { return $o }
+	let kept = ($a | columns | where {|k| ($preview_yield.sidecar | get -o $k) != ($a | get $k) } | reduce -f {} {|k, acc| $acc | insert $k ($a | get $k) })
+	if ($kept | is-empty) { $o | reject spec.template.metadata.annotations } else { $o | update spec.template.metadata.annotations $kept }
 }
 
 # A container without its CPU request and limit and a memory request of the preview's value, and without `requests`, `limits` or `resources` where that leaves them empty.
@@ -371,7 +383,7 @@ def without-yielded-cpu []: record -> record {
 	let r = ($c | get -o resources)
 	if $r == null { return $c }
 	let rq = ($r | get -o requests | default {} | reject -o cpu | if ($in | get -o memory) == $preview_yield.memory { $in | reject memory } else { $in })
-	let lm = ($r | get -o limits | default {} | reject -o cpu)
+	let lm = ($r | get -o limits | default {} | reject -o cpu | if ($in | get -o memory) == $preview_yield.memoryLimit { $in | reject memory } else { $in })
 	let r2 = ($r | reject -o requests limits | if ($rq | is-empty) { $in } else { $in | insert requests $rq } | if ($lm | is-empty) { $in } else { $in | insert limits $lm })
 	if ($r2 | is-empty) { $c | reject resources } else { $c | update resources $r2 }
 }
