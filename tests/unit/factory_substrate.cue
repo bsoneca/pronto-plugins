@@ -37,6 +37,15 @@ _subEnv: {
 _subRunId:  "11111111-2222-4333-8444-555555555555"
 _subRunId2: "66666666-2222-4333-8444-555555555555"
 
+// PRONTO-3764: PRONTO-1138 attempt 2 ended on one 503 from `GET /process/:id`, with no reason and no cost.
+_subActorA: {metadata: name: "fa-\(_subRunId)-implement"}
+_subPoll:   fy.substrate.actorPoll
+_subWalkA:  {rel: "a/x.jsonl", path: "/work/claude/projects/a/x.jsonl", isFile: true, isSymlink: false, size: 40}
+_subWalkB:  {rel: "b/y.jsonl", path: "/work/claude/projects/b/y.jsonl", isFile: true, isSymlink: false, size: 60}
+_subCap:    {fileBytes: 100, attemptBytes: 250}
+_subTakeA:  {rel: "a/x.jsonl", path: "/work/claude/projects/a/x.jsonl", size: 40}
+_subTakeB:  {rel: "b/y.jsonl", path: "/work/claude/projects/b/y.jsonl", size: 60}
+
 // What actorTemplateManifest reads of the substrate besides the role's `actors` entry and `actorDefaults` (a case sets those itself).
 _subTplBase: {
 	atespace:       fy.substrate.atespace
@@ -1082,5 +1091,46 @@ cases: {
 		{call: "factoryrun.upVmVerdict", args: [{ownRunning: ["factory-spike"], foreignRunning: ["other-vm"]}, "factory-spike"], holds: {start: false}},
 		{call: "factoryrun.upVmVerdict", args: [{ownRunning: [], foreignRunning: ["other-vm", "third"]}, "factory-spike"], expect: {start: false, refuse: "foreign Colima VM running (other-vm, third)"}, why: "the one line cmdUp prints and exits 3 on"},
 		{call: "factoryrun.upVmVerdict", args: [{ownRunning: [], foreignRunning: []}, "factory-spike"], expect: {start: true}},
+	]}
+	"factory substrate: a failed poll of the actor's command is retried while the router may still answer, and diagnosed past that (PRONTO-3764)": {suite: "factory", steps: [
+		{call: "factorysub.pollErrorVerdict", args: [{status: 503, consecutive: 0, sinceOkMs: 0}, _subPoll], expect: {action: "retry", waitMs: 2000}, why: "one 503 is the router blipping: poll the same job again"},
+		{call: "factorysub.pollErrorVerdict", args: [{errName: "TypeError", consecutive: 2, sinceOkMs: 6000}, _subPoll], expect: {action: "retry", waitMs: 8000}, why: "the connection never came up, and the backoff is 2/4/8/16/32 s"},
+		{call: "factorysub.pollErrorVerdict", args: [{errName: "AbortError", consecutive: 0, sinceOkMs: 0}, _subPoll], expect: {action: "retry", waitMs: 2000}, why: "the poll's own 15 s transfer timeout"},
+		{call: "factorysub.pollErrorVerdict", args: [{status: 503, consecutive: 4, sinceOkMs: 30000}, _subPoll], expect: {action: "retry", waitMs: 30000}, why: "the 32 s backoff is cut to the 60 s since the last good poll"},
+		{call: "factorysub.pollErrorVerdict", args: [{status: 503, consecutive: 5, sinceOkMs: 62000}, _subPoll], expect: {action: "diagnose", waitMs: 0}, why: "five in a row is actorPoll.maxConsecutive"},
+		{call: "factorysub.pollErrorVerdict", args: [{status: 503, consecutive: 1, sinceOkMs: 60000}, _subPoll], expect: {action: "diagnose", waitMs: 0}, why: "actorPoll.maxWaitS since the last good poll is spent"},
+		{call: "factorysub.pollErrorVerdict", args: [{status: 404, consecutive: 0, sinceOkMs: 0}, _subPoll], expect: {action: "diagnose", waitMs: 0}, why: "the job is gone: no poll will ever answer it"},
+		{call: "factorysub.pollErrorVerdict", args: [{status: 500, consecutive: 0, sinceOkMs: 0}, _subPoll], expect: {action: "diagnose", waitMs: 0}, why: "an answer from the job, not a router that cannot be reached"},
+		{call: "factorysub.pollErrorVerdict", args: [{errName: "PhaseAbort", consecutive: 0, sinceOkMs: 0}, _subPoll], expect: {action: "diagnose", waitMs: 0}, why: "the run's own abort (an eviction, a deadline, a signal) ends the run: never polled again"},
+	]}
+	"factory substrate: an actor whose poll failed is named for how it ended, and a live one is left to the poll's own error (PRONTO-3764)": {suite: "factory", steps: [
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {lastState: terminated: reason: "OOMKilled", exitCode: 137}}, null, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "the memory limit actorDefaults.actorMemoryBytes names"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {terminated: exitCode: 137}}, null, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "137 is what a cgroup out-of-memory kill leaves the shell, with no reason beside it"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, {status: containerStatuses: [{name: "actor", lastState: terminated: reason: "OOMKilled"}]}, fy.substrate], expect: {exit: 6, reason: "actor out of memory (8 GiB)"}, why: "the worker pod's own last state says it when the actor's does not"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: {lastState: terminated: exitCode: 1}}, null, fy.substrate], expect: {exit: 6, reason: "actor gone (exit 1)"}, why: "an end that is not memory"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_FAILED"}, null, fy.substrate], expect: {exit: 6, reason: "actor gone (state ACTOR_STATE_FAILED)"}, why: "the actor's own state, when it names no exit code"},
+		{call: "factorysub.actorGoneVerdict", args: [_subActorA & {status: state: "ACTOR_STATE_RUNNING"}, null, fy.substrate], holds: {exit: null, reason: null}, why: "a live actor says nothing about a failed poll: the caller keeps that error"},
+		{call: "factorysub.actorGoneVerdict", args: [null, null, fy.substrate], expect: {exit: 6, reason: "actor gone (state missing)"}, why: "not listed at all"},
+	]}
+	"factory substrate: a run that died with no figure of its own reports what the meter had settled (PRONTO-3764)": {suite: "factory", steps: [
+		{call: "factorysub.meterCostUsd", args: [null, {settled: {attempt: 1.25}}], expect: 1.25},
+		{call: "factorysub.meterCostUsd", args: [0.5, {settled: {attempt: 1.25}}], expect: 0.5, why: "the run's own figure stands"},
+		{call: "factorysub.meterCostUsd", args: [null, {settled: null}], expect: null, why: "no settled figure: nothing is invented"},
+		{call: "factorysub.meterCostUsd", args: [null, null], expect: null, why: "the meter cannot be asked either"},
+	]}
+	"factory substrate: a snapshot takes the transcripts that grew and no more than the attempt's budget has left (PRONTO-3764)": {suite: "factory", steps: [
+		{call: "factorysub.snapshotTranscriptPlan", args: [{}, [_subWalkA, _subWalkB], {}, _subCap], expect: {ok: true, reason: null, take: [_subTakeA, _subTakeB]}, why: "the first pass takes what the actor has"},
+		{call: "factorysub.snapshotTranscriptPlan", args: [{"a/x.jsonl": 40}, [_subWalkA, _subWalkB], {"a/x.jsonl": 40}, _subCap], expect: {ok: true, reason: null, take: [_subTakeB]}, why: "a transcript only grows: the same size is not taken again"},
+		{call: "factorysub.snapshotTranscriptPlan", args: [{"a/x.jsonl": 10, "b/y.jsonl": 60}, [_subWalkA, _subWalkB], {}, _subCap], expect: {ok: true, reason: null, take: [_subTakeA]}, why: "a file that grew since the last pass is taken again, whole"},
+		{call: "factorysub.snapshotTranscriptPlan", args: [{}, [{rel: "a/l.jsonl", path: "/work/claude/projects/a/l.jsonl", isFile: true, isSymlink: true, size: 40}], {}, _subCap], expect: {ok: true, reason: null, take: []}, why: "a symlink is never followed (the actor is untrusted)"},
+		{call: "factorysub.snapshotTranscriptPlan", args: [{}, [{rel: "a/notes.txt", path: "/work/claude/projects/a/notes.txt", isFile: true, isSymlink: false, size: 40}], {}, _subCap], expect: {ok: true, reason: null, take: []}, why: "only a .jsonl is a transcript"},
+		{call: "factorysub.snapshotTranscriptPlan", args: [{}, [{rel: "a/big.jsonl", path: "/work/claude/projects/a/big.jsonl", isFile: true, isSymlink: false, size: 150}], {}, _subCap], expect: {ok: true, reason: null, take: []}, why: "over the meter's per-file limit, left to the end-of-run extraction"},
+		{call: "factorysub.snapshotTranscriptPlan", args: [{}, [_subWalkA, _subWalkB], {"c/z.jsonl": 200}, _subCap], expect: {ok: true, reason: null, take: [_subTakeA]}, why: "the attempt's budget has 50 bytes left: only the 40 fits"},
+		{call: "factorysub.snapshotTranscriptPlan", args: [{}, [{rel: "a/huge.jsonl", path: "/work/claude/projects/a/huge.jsonl", isFile: true, isSymlink: false, size: 268435457}], {}, _subCap], holds: {ok: false, take: []}, why: "a listing past TRANSCRIPT_CAP refuses the pass"},
+	]}
+	"factory substrate: the snapshot's memory reading takes the cgroup's numbers, the busiest process, and falls back to /proc/meminfo (PRONTO-3764)": {suite: "factory", steps: [
+		{call: "factorysub.parseMemoryOutput", args: ["8589934592\n9126805504\nRSS ARGS\n51200 node\n102400 claude"], holds: {current: 8589934592, peak: 9126805504, top: {rss: 102400, args: "claude"}, source: "cgroup"}, why: "the `ps` header is not a row, and the busiest comes first whatever order the actor answered"},
+		{call: "factorysub.parseMemoryOutput", args: ["MemTotal:       16384000 kB\nMemAvailable:    4096000 kB\n"], holds: {current: 12582912000, peak: null, top: null, source: "meminfo"}, why: "no cgroup files: what is in use, with no peak to read"},
+		{call: "factorysub.parseMemoryOutput", args: ["cat: /sys/fs/cgroup/memory.current: No such file or directory\n"], holds: {current: null, peak: null, top: null, source: null}, why: "nothing legible: the pass logs the line it has and moves on"},
 	]}
 }

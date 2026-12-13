@@ -58,6 +58,17 @@
         "sweepGraceMs": 600000,
         "heartbeatMs": 60000
     },
+    "actorPoll": {
+        "maxConsecutive": 5,
+        "maxWaitS": 60
+    },
+    "actorExits": {
+        "oomKilled": 6,
+        "gone": 6
+    },
+    "actorSnapshot": {
+        "everyMs": 120000
+    },
     "ghToken": {
         "keychainPrefix": "pronto-factory-gh",
         "secretPrefix": "github-token",
@@ -405,6 +416,14 @@
             {
                 "name": "CUE_CACHE",
                 "value": "/home/dev/.cache/cue"
+            },
+            {
+                "name": "GOMAXPROCS",
+                "value": "2"
+            },
+            {
+                "name": "GOMEMLIMIT",
+                "value": "3GiB"
             }
         ]
     },

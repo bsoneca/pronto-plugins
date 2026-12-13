@@ -4,6 +4,7 @@ import configJson from "./config.json" with { type: "json" };
 import substrateJson from "./substrate.json" with { type: "json" };
 import { meter as meterRules, validateRegistration } from "./meter.js";
 import { breakerOpen, tripsBreaker } from "../devflow/flow.js";
+import { validateTranscriptEntry } from "./run.js";
 
 export const config = configJson;
 export const substrate = substrateJson;
@@ -400,6 +401,124 @@ export function meterFigures(status) {
     inflight: status?.inflight ?? null,
     calls: typeof status?.calls === "number" ? status.calls : null,
   };
+}
+
+/** What a run reports of its cost when its own path gave it no figure (PRONTO-3764): the meter's settled spend for the attempt — every call
+ * through the run's key, whoever made it — or the figure the run already has. `null` only when neither says. A run that died mid-Claude would
+ * otherwise record no spend at all, however much it had spent.
+ * @param {number | null} costUsd
+ * @param {any} status the meter's `GET /v1/runs/<id>` answer, or null
+ */
+export function meterCostUsd(costUsd, status) {
+  if (typeof costUsd === "number" && Number.isFinite(costUsd)) return costUsd;
+  const attempt = meterFigures(status).settled?.attempt;
+  return typeof attempt === "number" && Number.isFinite(attempt) ? attempt : null;
+}
+
+/** What a failed poll of an actor's command means (PRONTO-3764): `retry` (wait `waitMs` and poll the same job again) or `diagnose` (the failure
+ * is not transient, or the retries are spent, so the caller reads the actor's own state — `actorGoneVerdict` — and closes the attempt with what
+ * it says). Transient: a 502, 503 or 504 from atenet-router or the actor's proxy, a fetch `TypeError` (the connection never came up) and the
+ * per-poll `AbortError` of the transfer's own 15 s timeout. Not transient: a 404 (the job is gone, so no poll will ever answer it) and the run's
+ * own phase abort, whose error is named `PhaseAbort` — an eviction, a deadline or a signal ends the run, it is never polled again.
+ * The backoff is 2/4/8/16/32 s over `actorPoll.maxConsecutive` failures, and never past `actorPoll.maxWaitS` since the last good poll.
+ * @param {{ status?: number | null, errName?: string | null, consecutive?: number, sinceOkMs?: number }} p
+ * @param {{ maxConsecutive: number, maxWaitS: number }} [cfg] substrate.actorPoll
+ * @returns {{ action: "retry" | "diagnose", waitMs: number }} */
+export function pollErrorVerdict({ status = null, errName = null, consecutive = 0, sinceOkMs = 0 }, cfg = substrate.actorPoll) {
+  const n = Math.max(0, Number(consecutive) || 0);
+  const leftMs = cfg.maxWaitS * 1000 - Math.max(0, Number(sinceOkMs) || 0);
+  const transient = status === 502 || status === 503 || status === 504 || errName === "TypeError" || errName === "AbortError";
+  if (!transient || n >= cfg.maxConsecutive || leftMs <= 0) return { action: "diagnose", waitMs: 0 };
+  return { action: "retry", waitMs: Math.min(2000 * 2 ** n, leftMs) };
+}
+
+/** What an actor's end means to the run whose poll of its command failed (PRONTO-3764): `{exit, reason}` when the actor's own state or its
+ * worker pod's says how it ended, and `{exit: null, reason: null}` while it is alive or says nothing legible — then the caller closes the
+ * attempt with the poll's own error, not with a guess. Modelled on controller.js `jobOutcome`'s mapping of the controller Job's own pod:
+ * `OOMKilled`, or the 137 a cgroup out-of-memory kill leaves the shell, is `actorExits.oomKilled` with a reason naming the actor's memory
+ * limit; any other end is `actorExits.gone`. `podJson` is the worker pod the actor ran on, read only for its
+ * `containerStatuses[].lastState.terminated`, and only when the actor's own document carries no end.
+ * @param {any} actorJson the actor as `ate get actors -a <atespace> -o json` lists it, or null when it is not there
+ * @param {any} [podJson]
+ * @param {any} [cfg] substrate
+ * @returns {{ exit: number | null, reason: string | null }} */
+export function actorGoneVerdict(actorJson, podJson = null, cfg = substrate) {
+  const x = cfg.actorExits;
+  if (!actorJson) return { exit: x.gone, reason: "actor gone (state missing)" };
+  const giB = Math.round((cfg.actorDefaults.actorMemoryBytes / 1073741824) * 10) / 10;
+  const ends = [actorJson?.status?.terminated, actorJson?.status?.lastState?.terminated]
+    .concat((podJson?.status?.containerStatuses ?? []).map((s) => s?.lastState?.terminated))
+    .filter((t) => t && typeof t === "object");
+  if (ends.some((t) => t.reason === "OOMKilled" || Number(t.exitCode) === 137)) {
+    return { exit: x.oomKilled, reason: `actor out of memory (${giB} GiB)` };
+  }
+  const code = ends.map((t) => Number(t.exitCode)).find((c) => Number.isInteger(c) && c > 0);
+  if (code !== undefined) return { exit: x.gone, reason: `actor gone (exit ${code})` };
+  const state = String(actorJson?.status?.state ?? actorJson?.status?.phase ?? actorJson?.status?.reason ?? "unknown");
+  // A live actor (resumed, running, or suspended between resumes) says nothing about a failed poll.
+  if (/^(ACTOR_STATE_)?(RUNNING|SUSPENDED|PENDING)$/i.test(state)) return { exit: null, reason: null };
+  return { exit: x.gone, reason: `actor gone (state ${state})` };
+}
+
+/** What one snapshot pass may put at the meter for an attempt (PRONTO-3764): the meter's own budgets, as factory/meter.cue's
+ * `attempts.transcripts.maxBytes` (one file) and `maxTotalBytes` (the attempt) set them. */
+export const SNAPSHOT_TRANSCRIPT_CAP = { fileBytes: 16 * 1024 * 1024, attemptBytes: 64 * 1024 * 1024 };
+
+/** Which of the actor's transcript files one snapshot pass takes (PRONTO-3764): the regular `*.jsonl` files the last pass did not see or whose
+ * size grew since it saw them, and no more than the attempt's budget has left. The actor is untrusted, so the listing goes through
+ * `capTranscriptEntries` (a listing past the caps refuses the whole pass) and every entry through `validateTranscriptEntry`; a file over the
+ * meter's per-file limit, or too big for what the attempt has left, is left to the end-of-run extraction. A transcript only grows, so a file
+ * whose size the last pass recorded is not taken again.
+ * @param {Record<string, number>} before the last pass's `{rel: size}` (`{}` on the first pass)
+ * @param {{ rel: string, path: string, isFile: boolean, isSymlink: boolean, size: number }[]} entries the walker's listing
+ * @param {Record<string, number>} sent the bytes this attempt already put at the meter, by rel
+ * @param {{ fileBytes: number, attemptBytes: number }} [cap]
+ * @returns {{ ok: boolean, reason: string | null, take: { rel: string, path: string, size: number }[] }} */
+export function snapshotTranscriptPlan(before, entries, sent, cap = SNAPSHOT_TRANSCRIPT_CAP) {
+  const list = Array.isArray(entries) ? entries : [];
+  const capped = capTranscriptEntries(list);
+  if (!capped.ok) return { ok: false, reason: capped.reason, take: [] };
+  const seen = before ?? {};
+  const done = sent ?? {};
+  let left = cap.attemptBytes - Object.values(done).reduce((n, b) => n + (Number(b) || 0), 0);
+  const take = [];
+  for (const ent of list) {
+    const rel = String(ent?.rel ?? "");
+    if (!validateTranscriptEntry(rel, { isFile: ent?.isFile === true, isSymlink: ent?.isSymlink === true }).ok) continue;
+    const size = Math.max(0, Number(ent?.size) || 0);
+    if (seen[rel] === size || size > cap.fileBytes || size > left) continue;
+    left -= size;
+    take.push({ rel, path: String(ent?.path ?? rel), size });
+  }
+  return { ok: true, reason: null, take };
+}
+
+/** What one snapshot pass reads of the actor's memory and its busiest process (PRONTO-3764), from
+ * `cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.peak; ps -eo rss,args --sort=-rss | head -8`: the cgroup pair in bytes, the `ps`
+ * rows in KiB (`ps`'s own unit), busiest first whatever order the actor answered them in. Where the cgroup files are unreadable the pass falls
+ * back to `/proc/meminfo`: `current` is then what is in use (`MemTotal` less `MemAvailable`) and there is no peak.
+ * @param {string} text
+ * @returns {{ current: number | null, peak: number | null, top: { rss: number, args: string } | null, procs: { rss: number, args: string }[], source: "cgroup" | "meminfo" | null }} */
+export function parseMemoryOutput(text) {
+  const lines = String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const numbers = [];
+  let i = 0;
+  for (; i < lines.length && numbers.length < 2; i++) {
+    if (!/^\d+$/.test(lines[i])) break;
+    numbers.push(Number(lines[i]));
+  }
+  const procs = [];
+  for (; i < lines.length; i++) {
+    const m = /^(\d+)\s+(\S.*)$/.exec(lines[i]);
+    if (m) procs.push({ rss: Number(m[1]), args: m[2] });
+  }
+  procs.sort((a, b) => b.rss - a.rss);
+  if (numbers.length === 2) return { current: numbers[0], peak: numbers[1], top: procs[0] ?? null, procs, source: "cgroup" };
+  const total = /MemTotal:\s+(\d+)\s*kB/.exec(text ?? "");
+  const avail = /MemAvailable:\s+(\d+)\s*kB/.exec(text ?? "");
+  if (!total) return { current: null, peak: null, top: procs[0] ?? null, procs, source: null };
+  const used = avail ? Number(total[1]) - Number(avail[1]) : null;
+  return { current: used === null ? null : used * 1024, peak: null, top: procs[0] ?? null, procs, source: "meminfo" };
 }
 
 /** Generates the implement actor's EgressPolicy (protojson): one cleartext `http` rule to the meter's relay port, with the run's key injected in

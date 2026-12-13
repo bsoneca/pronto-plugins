@@ -290,6 +290,24 @@ import (
 		heartbeatMs: int & >=1000
 		_beatsStale: (heartbeatMs*5 <= meter.attempts.staleAfterS*1000) & true
 	}
+	// A failed poll of the actor's own command (PRONTO-3764, substrate.js pollErrorVerdict): at most `maxConsecutive` in a row and at most
+	// `maxWaitS` since the last good poll are retried with a 2/4/8/16/32 s backoff; past either the controller reads the actor's state and
+	// closes the attempt with what it says (`actorGoneVerdict`) instead of throwing the poll's error.
+	actorPoll: {
+		maxConsecutive: int & >=1
+		maxWaitS:       int & >=1
+	}
+	// The exit code a run ends with when its actor is gone (PRONTO-3764, substrate.js actorGoneVerdict): an actor the cgroup killed for memory
+	// (`OOMKilled`, or the 137 it leaves) and an actor whose end says something else are both 6 (the run failed), and the reason names which.
+	actorExits: {
+		oomKilled: int
+		gone:      int
+	}
+	// The progress a run keeps while Actor 1 works (PRONTO-3764): every `everyMs` the controller copies the transcripts that grew out of the
+	// actor to the meter and logs what the actor is doing and holding, so a kill leaves a readable attempt instead of nothing.
+	actorSnapshot: {
+		everyMs: int & >=10000
+	}
 	// The scoped GitHub token (PRONTO-3369): Keychain item and Secret are named `<prefix>-<owner>-<repo>`; only a fine-grained token qualifies.
 	ghToken: {
 		keychainPrefix: string & =~"^[a-z0-9-]+$"
@@ -513,6 +531,17 @@ substrate: #Substrate & {
 		sweepGraceMs:   600000
 		heartbeatMs:    60000
 	}
+	actorPoll: {
+		maxConsecutive: 5
+		maxWaitS:       60
+	}
+	actorExits: {
+		oomKilled: 6
+		gone:      6
+	}
+	actorSnapshot: {
+		everyMs: 120000
+	}
 	ghToken: {
 		keychainPrefix: "pronto-factory-gh"
 		secretPrefix:   "github-token"
@@ -702,6 +731,10 @@ substrate: #Substrate & {
 			{name: "DENO_NO_UPDATE_CHECK", value: "1"},
 			{name: "CUE_CACHE_DIR", value: "/home/dev/.cache/cue"},
 			{name: "CUE_CACHE", value: "/home/dev/.cache/cue"},
+			// The actor's cgroup holds 2 CPUs (PRONTO-3764): a Go runtime that counts the node's cores opens a thread pool the cgroup then
+			// throttles, and GOMEMLIMIT leaves the actor's own heap under the 8 GiB limit so it collects instead of being killed.
+			{name: "GOMAXPROCS", value: "2"},
+			{name: "GOMEMLIMIT", value: "3GiB"},
 		]
 	}
 
