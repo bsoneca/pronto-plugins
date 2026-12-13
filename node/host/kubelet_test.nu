@@ -6,7 +6,7 @@
 # and the stand-in kubectl answers configz for what it runs. Nothing here touches a node.
 
 use std/assert
-use kubelet.nu [apply-kubelet apiserver-args kubelet-args kubelet-config want-configz]
+use kubelet.nu [apply-kubelet apiserver-args kubelet-args kubelet-config want-configz mem-bytes parse-quantity sum-requests reservations-fit normalize-reservation]
 
 const here = path self | path dirname
 const live_path = "/etc/rancher/k3s/config.yaml.d/max-pods.yaml"
@@ -17,6 +17,11 @@ def main [] {
 	print "Running node kubelet tests...\n"
 	test_the_args_and_config_hold_the_full_eviction_map_and_the_log_limits
 	test_the_reservations_are_rendered_only_when_a_node_says_them_and_four_cpu_is_refused
+	test_a_reservation_the_running_kubelet_does_not_report_restarts_k3s
+	test_a_reservation_the_kubelet_prints_canonically_is_no_drift
+	test_the_reservations_are_read_from_the_api_server_as_quantities
+	test_the_reservations_must_leave_the_pods_what_they_ask_for
+	test_a_reservation_past_the_pods_requests_refuses_the_restart
 	test_cue_refuses_a_reservation_past_four_cpu
 	test_the_hardening_args_are_opt_in_and_exact
 	test_a_change_to_either_hardening_value_restarts_k3s_whichever_way_it_goes
@@ -124,6 +129,100 @@ def test_the_reservations_are_rendered_only_when_a_node_says_them_and_four_cpu_i
 	# At four, and a whole core read as 1000 millicores, it is allowed.
 	assert ((kubelet-args ((valid) | merge {kubeReserved: {cpu: "3500m"}, systemReserved: {cpu: "500m"}})) | any {|a| $a == "kube-reserved=cpu=3500m"})
 	assert ((kubelet-args ((valid) | merge {kubeReserved: {cpu: "4"}})) | any {|a| $a == "kube-reserved=cpu=4"})
+	# The configz comparison holds them too, each only when the host says it: a kubelet started without them reports none.
+	assert equal ((want-configz (valid)) | columns | any {|c| $c in ["kubeReserved" "systemReserved"]}) false "a node that holds back nothing is compared as before"
+	let w = (want-configz ((valid) | merge {kubeReserved: {cpu: "1", memory: "1Gi"}}))
+	assert equal $w.kubeReserved {cpu: "1", memory: "1Gi"}
+	assert equal ((want-configz (valid)) | get -o kubeReserved) null
+	let half = (want-configz ((valid) | merge {systemReserved: {cpu: "500m"}}))
+	assert equal $half.systemReserved {cpu: "500m"}
+	assert equal ((want-configz (valid) | merge {systemReserved: {memory: "256Mi"}}) | get -o systemReserved) {memory: "256Mi"}
+}
+
+def test_a_reservation_the_running_kubelet_does_not_report_restarts_k3s [] {
+	print "test a host with a reservation whose kubelet reports none is drift that restarts k3s, and is clean once it reports it..."
+	# The kubelet runs the file (maxPods alone) and reports no kubeReserved: the run must see a difference, not a match.
+	let bare = (kubelet-config (valid))
+	let r = (scenario ok {live: $bare, running: $bare} --was (valid) --k ((valid) | merge {kubeReserved: {cpu: "1"}}) --envs {CAPACITY: "4|8589934592", REQS: "1"})
+	assert equal [$r.code $r.restarts $r.live] [0 1 (kubelet-config ((valid) | merge {kubeReserved: {cpu: "1"}}))]
+	# The same kubelet against a host with no reservation is a match: nothing is restarted.
+	let none = (scenario ok {live: $bare, running: $bare} --was (valid))
+	assert equal [$none.code $none.restarts] [0 0]
+	# And the kubelet that already holds one back is clean, whatever the live file says.
+	let held = (scenario ok {live: (kubelet-config ((valid) | merge {kubeReserved: {cpu: "1"}})), running: (kubelet-config ((valid) | merge {kubeReserved: {cpu: "1"}}))} --was ((valid) | merge {kubeReserved: {cpu: "1"}}) --k ((valid) | merge {kubeReserved: {cpu: "1"}}))
+	assert equal [$held.code $held.restarts] [0 0]
+}
+
+def test_a_reservation_the_kubelet_prints_canonically_is_no_drift [] {
+	print "test the kubelet printing 1000m as 1 or 1Gi as bytes is no drift, and a real difference still is..."
+	assert equal (normalize-reservation {cpu: "1000m", memory: "1Gi"}) {cpu_m: 1000, mem_bytes: 1073741824}
+	assert equal (normalize-reservation {cpu: "1", memory: "1073741824"}) (normalize-reservation {cpu: "1000m", memory: "1Gi"})
+	assert equal (normalize-reservation {cpu: "0.5"}) {cpu_m: 500}
+	assert equal (normalize-reservation null) null
+	# The host says 1000m, the kubelet's configz prints 1 (the running file is not the desired one, so the old answer is read).
+	let host = ((valid) | merge {kubeReserved: {cpu: "1000m"}})
+	let printed = ((valid) | merge {kubeReserved: {cpu: "1"}})
+	let same = (scenario ok {live: (kubelet-config $host), running: "stale"} --was $printed --k $host --check)
+	assert equal [$same.code $same.restarts] [0 0] "1 and 1000m are one CPU"
+	# And without --check: the file is as the host says and the kubelet runs it, so nothing is restarted either.
+	let settled = (scenario ok {live: (kubelet-config $host), running: "stale"} --was $printed --k $host)
+	assert equal [$settled.code $settled.restarts] [0 0] "the drift check settles"
+	# Memory spelled as bytes by the kubelet, as 1Gi by the host.
+	let mhost = ((valid) | merge {systemReserved: {memory: "1Gi"}})
+	let mbytes = ((valid) | merge {systemReserved: {memory: "1073741824"}})
+	let msame = (scenario ok {live: (kubelet-config $mhost), running: "stale"} --was $mbytes --k $mhost --check)
+	assert equal [$msame.code $msame.restarts] [0 0] "1Gi and its bytes are one amount"
+	# A real difference is still one.
+	let two = ((valid) | merge {kubeReserved: {cpu: "2"}})
+	let diff = (scenario ok {live: (kubelet-config $host), running: "stale"} --was $two --k $host --check)
+	assert equal $diff.code 1 "2 CPUs is not 1000m"
+}
+
+def test_the_reservations_are_read_from_the_api_server_as_quantities [] {
+	print "test the node's capacity and the pods' requests are parsed the way the API server writes them..."
+	assert equal (parse-quantity "500m" "256Mi") {cpu_m: 500, mem_bytes: 268435456}
+	assert equal (parse-quantity "4" "4294967296") {cpu_m: 4000, mem_bytes: 4294967296}
+	assert equal (parse-quantity "" "") {cpu_m: 0, mem_bytes: 0}
+	assert equal (mem-bytes "2Gi") 2147483648
+	assert equal (mem-bytes "512Ki") 524288
+	assert equal ((try { mem-bytes "1G" ; "none" } catch {|e| $e.msg }) | str contains "not a memory quantity") true
+	assert equal (sum-requests []) {cpu_m: 0, mem_bytes: 0}
+	let sum = (sum-requests [
+		{requests: {cpu: "500m", memory: "256Mi"}}
+		{requests: {cpu: "1", memory: "1Gi"}}
+	])
+	assert equal $sum {cpu_m: 1500, mem_bytes: 1342177280}
+}
+
+def test_the_reservations_must_leave_the_pods_what_they_ask_for [] {
+	print "test the reservations fit test: allocatable below the pods' requests is refused, in CPU or in memory..."
+	let cap = {cpu_m: 4000, mem_bytes: 8589934592}
+	let res = {cpu_m: 1000, mem_bytes: 1073741824}
+	assert equal (reservations-fit $cap $res {cpu_m: 2000, mem_bytes: 1073741824}) "" "allocatable is what is left of the node"
+	let short_cpu = (reservations-fit $cap $res {cpu_m: 3500, mem_bytes: 0})
+	assert str contains $short_cpu "under the 3500 the pods on it ask for"
+	let short_mem = (reservations-fit $cap $res {cpu_m: 0, mem_bytes: 8589934592})
+	assert str contains $short_mem "under the 8589934592 the pods on it ask for"
+}
+
+def test_a_reservation_past_the_pods_requests_refuses_the_restart [] {
+	print "test a reservation that leaves the node's pods less than they ask for refuses before k3s is restarted..."
+	# The node holds 4 cores and 4 GiB and its pods ask for 3.5 cores: a 1-core kube reservation leaves them 3.
+	let short = (scenario ok {live: "old: file\n"} --k ((valid) | merge {kubeReserved: {cpu: "1"}}) --envs {REQS: "3500m	0"})
+	assert equal [$short.code $short.live $short.restarts $short.pending] [1 "old: file\n" 0 null]
+	# The same node with no pods, or pods inside what is left, restarts.
+	let fits = (scenario ok {live: "old: file\n"} --k ((valid) | merge {kubeReserved: {cpu: "1"}}) --envs {REQS: "3000m	0"})
+	assert equal [$fits.code $fits.restarts] [0 1]
+	# The pods are read by the name the kubelet reads its own node under (the hostname k3s registers), so a node whose hostname
+	# is not its node name fails the capacity read first and is refused, never read as having no pods.
+	let name = (^hostname | str trim)
+	assert str contains $fits.kubectl $"get node/($name) --request-timeout=20s"
+	assert str contains $fits.kubectl $"spec.nodeName=($name)"
+	let none = (scenario ok {live: "old: file\n"} --k ((valid) | merge {kubeReserved: {cpu: "1"}}) --envs {REQS: ""})
+	assert equal [$none.code $none.restarts] [0 1]
+	# And a node that cannot be read at all refuses, rather than restarting the only kubelet blind.
+	let blind = (scenario ok {live: "old: file\n"} --k ((valid) | merge {kubeReserved: {cpu: "1"}}) --envs {CAPACITY: ""})
+	assert equal [$blind.code $blind.live $blind.restarts] [99 "old: file\n" 0]
 }
 
 
@@ -175,7 +274,7 @@ def test_cue_refuses_a_map_missing_a_threshold_and_a_gc_that_does_not_come_first
 # text or null). `mode`: ok (the kubelet runs the live file after a restart), stuck (it keeps running the old file),
 # noapi (kubectl fails), empty (kubectl answers nothing, exit 0), fulldisk (tee fails halfway), stuckfail (stuck, and the second
 # k3s restart fails). Returns what the run did.
-def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: int = -2, --dfi: int = 10, --other: string = "", --dropin: string = "", --unit: string = "", --stale: string = "", --mem: int = 4096, --unreadable, --rmlock, --locked, --regpending, --oldlock, --k: record = {}, --was: record = {}, --k3s: string = "v1.30.4+k3s1", --annotation: string = ""]: nothing -> record {
+def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: int = -2, --dfi: int = 10, --other: string = "", --dropin: string = "", --unit: string = "", --stale: string = "", --mem: int = 4096, --unreadable, --rmlock, --locked, --regpending, --oldlock, --k: record = {}, --was: record = {}, --k3s: string = "v1.30.4+k3s1", --annotation: string = "", --envs: record = {}]: nothing -> record {
 	let dir = (mktemp --directory --tmpdir node-kubelet-XXXXXX)
 	let root = ($dir | path join root)
 	let live = $root + $live_path
@@ -186,8 +285,20 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	(kubelet-config $k) | save --raw ($dir | path join desired.yaml)
 	# The real kubelet prints seccompDefault false in configz whatever --seccomp-default says (a KubeletFlags field), so the fake does too:
 	# the flag shows only in the node's k3s.io/node-args annotation (the kubectl shim below), which a fake that carried it in configz hid (PRONTO-1935).
-	{kubeletconfig: ((want-configz $k) | update seccompDefault false)} | to json | save --raw ($dir | path join configz.new)
-	{kubeletconfig: ((if ($was | is-empty) { (want-configz $k) | update maxPods 110 } else { want-configz $was }) | update seccompDefault false)} | to json | save --raw ($dir | path join configz.old)
+	# What the running kubelet reports is `was` (its own maxPods, 110, when the test does not say), and a field it holds nothing
+	# of is printed as null, as the real configz does: the run's own answer (configz.new) carries what it wants.
+	let want_cfg = (want-configz $k)
+	let was_cfg = (if ($was | is-empty) { (want-configz $k) | update maxPods 110 } else { want-configz $was })
+	let blank = {|v| if $v == null { null } else { $v }}
+	{kubeletconfig: ($want_cfg | update seccompDefault false)} | to json | save --raw ($dir | path join configz.new)
+	# The two flags are never read from the configz (read-configz reads them from the node's annotation), so the running
+	# kubelet's own value of them goes in whatever the run wants; every other field a reservation-less kubelet holds nothing of is
+	# printed as null, which is what makes the run see a difference instead of a match.
+	let reported = ($was_cfg | items {|key, v|
+		let theirs = (($key in ["seccompDefault" "denyServiceExternalIPs"]) or ($v != null))
+		if $theirs { {($key): $v} } else { {($key): (do $blank null)} }
+	} | into record)
+	{kubeletconfig: (($reported | into record) | update seccompDefault false)} | to json | save --raw ($dir | path join configz.old)
 	for f in [[live $live] [pending $"($live).pending"] [prev $"($live).prev"]] {
 		let text = ($start | get -o $f.0)
 		if $text != null { $text | save --raw $f.1 }
@@ -219,11 +330,14 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	do $nshim mkdir 'd=$(dirname "$0")/..; if [ "$MODE" = nomkdir ] && [ "$1" = -p ]; then echo "mkdir: Permission denied" >&2; exit 1; fi; exec /bin/mkdir "$@"'
 	do $nshim timeout 'd=$(dirname "$0")/..; echo "$*" >>"$d/timeout.log"; shift; exec "$@"'
 	do $nshim df '[ "$DF_PCT" = -1 ] && exit 0; case "$*" in *-Pi*) p=$DFI_PCT;; *containerd*) p=$DF_IMG_PCT;; *) p=$DF_PCT;; esac; echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/x 100 $p 100 ${p}% /"'
-	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; case "$MODE" in noapi) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac'
+	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; case "$MODE" in noapi) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *status.capacity*) echo "${CAPACITY-4|4294967296}";; *field-selector*) echo "${REQS-}";; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac; true'
+
 	"" | save --raw ($dir | path join systemctl.log)
 	let img = if $df_img == -2 { $df } else { $df_img }
-	# An error out of apply-kubelet (the lock is released first) is code 99 with its message.
-	let r = (with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')", KUBECTL: ($dir | path join nodebin kubectl), MODE: $mode, K3S_VERSION: $k3s, KUBELET_LIVE: $live, DF_PCT: $df, DF_IMG_PCT: $img, DFI_PCT: $dfi, RMFAIL_LOCK: (if $rmlock { "1" } else { "0" })} {
+	# An error out of apply-kubelet (the lock is released first) is code 99 with its message. What the stand-in kubectl reads off
+	# the API server (the node's capacity, the pods' requests) is passed as an environment of its own.
+	let base_env = {PATH: $"($dir | path join bin):($env.PATH | str join ':')", KUBECTL: ($dir | path join nodebin kubectl), MODE: $mode, K3S_VERSION: $k3s, KUBELET_LIVE: $live, DF_PCT: $df, DF_IMG_PCT: $img, DFI_PCT: $dfi, RMFAIL_LOCK: (if $rmlock { "1" } else { "0" })}
+	let r = (with-env ($base_env | merge $envs) {
 		try { apply-kubelet $k --check=$check --node fake --root $root --polls 2 --pause 0sec } catch {|e| {code: 99, msg: $e.msg} }
 	})
 	let read = {|f| if ($f | path exists) { open --raw $f } else { null } }
@@ -718,7 +832,7 @@ def test_every_call_has_a_deadline [] {
 	assert str contains $r.ssh_opts "ServerAliveInterval=5"
 	assert str contains $r.ssh_opts "ServerAliveCountMax=2"
 	assert str contains $r.ssh_opts "BatchMode=yes"
-	for line in ($r.kubectl | lines | where {|l| $l != ""}) { assert str contains $line "--request-timeout=10s" $line }
+	for line in ($r.kubectl | lines | where {|l| $l starts-with "get "}) { assert ($line =~ '--request-timeout=[0-9]+s') $line }
 	# The target node's own configz by hostname, never the first node listed.
 	assert (not ($r.kubectl | str contains "get --request-timeout=10s node")) "no node listing"
 	assert str contains $r.kubectl $"/api/v1/nodes/((^hostname | str trim))/proxy/configz"
