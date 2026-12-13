@@ -5,7 +5,7 @@
 # systemctl, and docker-gc.sh run by bash against a stand-in docker. Nothing here touches a node.
 
 use std/assert
-use host.nu [render apply]
+use host.nu [render apply k3s-cgroup-drift]
 
 const here = path self | path dirname
 
@@ -54,6 +54,9 @@ def main [] {
 	test_a_path_no_longer_listed_is_moved_back
 	test_a_link_is_never_retired_and_a_retired_copy_is_never_overwritten
 	test_a_host_with_k3sSlice_holds_the_slice_and_the_drop_in_and_nothing_otherwise
+	test_the_k3s_slice_name_holds_no_dash_and_the_cgroup_drift_is_compared
+	test_a_host_without_k3sSlice_removes_the_slice_and_the_drop_in
+	test_a_k3s_service_outside_its_slice_is_drift
 	print "\nAll node host tests passed."
 }
 
@@ -201,6 +204,11 @@ d=$(dirname "$0")/..
 echo "$*" >>"$d/systemctl.log"
 case "$1" in
   is-failed) [ -e "$d/failed" ] ;;
+  show)
+    case "$*" in
+      *-p\ ControlGroup*) echo "${CGROUP-/k3sguard.slice/k3s.service}"; exit 0 ;;
+    esac
+    if [ -e "$d/needreload" ]; then echo yes; else echo no; fi ;;
   is-enabled | is-active)
     case "$*" in
       *disk-watch*)
@@ -215,7 +223,6 @@ case "$1" in
     [ -e "$d/on" ] ;;
   disable) case "$*" in *dapr-heal*) [ -n "$KEEPON" ] || rm -f "$d/heal.on" ;; *disk-watch*) rm -f "$d/watch.on" ;; esac ;;
   enable) touch "$d/on"; case "$*" in *dapr-heal*) touch "$d/heal.on" ;; *disk-watch*) touch "$d/watch.on" ;; esac ;;
-  show) if [ -e "$d/needreload" ]; then echo yes; else echo no; fi ;;
   daemon-reload) rm -f "$d/needreload" ;;
   start) if [ -n "$STARTEXIT" ]; then exit "$STARTEXIT"; fi; [ "$STAYFAILED" = 1 ] || rm -f "$d/failed" ;;
   *) ;;
@@ -965,15 +972,15 @@ def with-slice [weight: int = 400]: nothing -> record {
 def test_a_host_with_k3sSlice_holds_the_slice_and_the_drop_in_and_nothing_otherwise [] {
 	print "test a host with k3sSlice also holds its slice and drop-in, and a host without one renders exactly what it rendered before..."
 	let files = (render (with-slice))
-	assert equal ($files | get path | last 2) ["/etc/systemd/system/pronto-k3s.slice" "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"]
-	let slice = ($files | where path == "/etc/systemd/system/pronto-k3s.slice" | first)
+	assert equal ($files | get path | last 2) ["/etc/systemd/system/k3sguard.slice" "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"]
+	let slice = ($files | where path == "/etc/systemd/system/k3sguard.slice" | first)
 	assert equal $slice.mode "644"
 	assert equal $slice.text "# pronto-plugins node/host (k3s slice): k3s keeps a share of the CPU when the node is contended.\n[Slice]\nCPUWeight=400\n"
 	let dropin = ($files | where path == "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf" | first)
 	assert equal $dropin.mode "644"
-	assert equal $dropin.text "# pronto-plugins node/host (k3s slice): k3s keeps a share of the CPU when the node is contended.\n[Service]\nSlice=pronto-k3s.slice\n"
+	assert equal $dropin.text "# pronto-plugins node/host (k3s slice): k3s keeps a share of the CPU when the node is contended.\n[Service]\nSlice=k3sguard.slice\n"
 	# The weight is the node's, not a default of the file's.
-	assert str contains (render (with-slice 9000) | where path == "/etc/systemd/system/pronto-k3s.slice" | first | get text) "CPUWeight=9000\n"
+	assert str contains (render (with-slice 9000) | where path == "/etc/systemd/system/k3sguard.slice" | first | get text) "CPUWeight=9000\n"
 	# system.slice is never written: no unit of its own, and nothing under the folder it would live in.
 	assert (not ($files | any {|f| $f.path == "/etc/systemd/system/system.slice"})) "no system.slice unit"
 	assert (not ($files | any {|f| $f.path | str contains "/system.slice/"})) "nothing is written under system.slice"
@@ -981,14 +988,14 @@ def test_a_host_with_k3sSlice_holds_the_slice_and_the_drop_in_and_nothing_otherw
 	assert equal (render (with-slice) | length) 6
 	assert equal (render (with-heal) | length) 8 "the cleanup's and the repair's"
 	assert equal (render ((with-heal) | merge {k3sSlice: {cpuWeight: 400}}) | length) 10 "and the slice and the drop-in"
-	# apply writes both, and a second run finds none.
+	# apply writes both, and a second run finds none (the stand-in k3s already runs in the slice).
 	let dir = (tmp)
 	fake-systemctl $dir
 	let root = ($dir | path join root)
 	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
 		# The four cleanup files, the two of the slice, and the cleanup's timer not yet enabled.
 		assert equal (apply (with-slice) --root $root | length) 7
-		for f in ["/etc/systemd/system/pronto-k3s.slice" "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"] {
+		for f in ["/etc/systemd/system/k3sguard.slice" "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"] {
 			assert ($root + $f | path exists) $"($f) installed"
 			assert equal (open --raw ($root + $f)) ($files | where path == $f | first | get text)
 		}
@@ -999,6 +1006,82 @@ def test_a_host_with_k3sSlice_holds_the_slice_and_the_drop_in_and_nothing_otherw
 	assert str contains $bad "k3sSlice is not what #Host allows"
 	let high = (try { render ((with-slice) | merge {k3sSlice: {cpuWeight: 10001}}); "rendered" } catch {|e| $e.msg })
 	assert str contains $high "k3sSlice is not what #Host allows"
+}
+
+# The slice's name is the rendered path's own, so a rename of the file is a rename of the check too.
+def slice-name []: nothing -> string {
+	let p = (render (with-slice) | where {|f| $f.path | str ends-with ".slice"} | first | get path)
+	($p | path parse | get stem)
+}
+
+def test_the_k3s_slice_name_holds_no_dash_and_the_cgroup_drift_is_compared [] {
+	print "test the slice name holds no dash (a dash would nest it under another slice), and the cgroup comparison is exact..."
+	let name = (slice-name)
+	assert ($name != "") "the rendered slice names itself"
+	assert (not ($name | str contains "-")) "a dash in a slice name nests it under the part before it, at its own weight"
+	# The drop-in puts k3s.service in that same slice.
+	let dropin = (render (with-slice) | where path =~ "k3s.service.d" | first | get text)
+	assert str contains $dropin $"Slice=($name).slice\n"
+	# The cgroup apply reads off the node is compared with the slice's own.
+	assert equal (k3s-cgroup-drift "  /k3sguard.slice/k3s.service  " "/k3sguard.slice/k3s.service") ""
+	assert equal (k3s-cgroup-drift "/system.slice/k3s.service" "/k3sguard.slice/k3s.service" | str starts-with "k3s.service runs in /system.slice/k3s.service") true
+	assert equal (((k3s-cgroup-drift "/pronto.slice/k3sguard.slice/k3s.service" "/k3sguard.slice/k3s.service") | str trim) | is-not-empty) true
+	assert equal (((k3s-cgroup-drift "" "/k3sguard.slice/k3s.service") | str trim) | is-not-empty) true
+}
+
+def test_a_host_without_k3sSlice_removes_the_slice_and_the_drop_in [] {
+	print "test a host with no k3sSlice reports the slice and the drop-in a node still holds and removes both on apply..."
+	let files = ["/etc/systemd/system/k3sguard.slice" "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"]
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		# The two files as an earlier apply (a host that said k3sSlice) left them.
+		apply (with-slice) --root $root | ignore
+		for f in $files { assert ($root + $f | path exists) $"($f) installed" }
+		# --check says both, per file, and removes nothing.
+		"" | save --force --raw ($dir | path join systemctl.log)
+		let checked = (apply (defaults) --check --root $root)
+		assert equal ($checked | length) 2
+		for d in $checked { assert str contains $d "is installed but the host has no k3sSlice" }
+		for f in $files { assert ($root + $f | path exists) $"($f) still there after --check" }
+		assert (not (open --raw ($dir | path join systemctl.log) | str contains "rm ")) "--check removed nothing"
+		# apply removes both and reloads systemd; the cleanup's files stay, and a second run finds nothing.
+		assert equal (apply (defaults) --root $root | length) 2
+		for f in $files { assert (not ($root + $f | path exists)) $"($f) removed" }
+		let log = (open --raw ($dir | path join systemctl.log))
+		assert str contains $log "daemon-reload"
+		assert ($root + "/etc/pronto/docker-gc.env" | path exists) "the cleanup's files stay"
+		assert equal (apply (defaults) --root $root) []
+	}
+	# A host that never had them: nothing to remove, no drift of the kind.
+	let dir2 = (tmp)
+	fake-systemctl $dir2
+	let root2 = ($dir2 | path join root)
+	with-env {PATH: $"($dir2 | path join bin):($env.PATH | str join ':')"} {
+		assert equal (apply (defaults) --root $root2 | where {|d| $d | str contains "k3sSlice"} | length) 0
+	}
+	rm -rf $dir $dir2
+}
+
+def test_a_k3s_service_outside_its_slice_is_drift [] {
+	print "test a host that says k3sSlice reports a k3s.service the drop-in did not move, whatever the drop-in on disk says..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		apply (with-slice) --root $root | ignore
+		# The kubelet's own restart is kubelet.nu's: with k3s.service still in system.slice the unit is drift, whatever run writes.
+		with-env {CGROUP: "/system.slice/k3s.service"} {
+			let d = (apply (with-slice) --root $root --check)
+			assert equal ($d | length) 1
+			assert str contains ($d | first) "runs in /system.slice/k3s.service"
+			let a = (apply (with-slice) --root $root)
+			assert equal ($a | length) 1
+			assert str contains ($a | first) "runs in /system.slice/k3s.service"
+		}
+	}
+	rm -rf $dir
 }
 
 def with-cron [files: list<string>]: nothing -> record {
