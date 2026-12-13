@@ -26,9 +26,9 @@ From a pronto app:
 
 `frontImage` is required for a local launch, which runs the broker from the front's image. It has no default: publish your own with [`publish.sh`](publish.sh), which prints it. A refresh keeps the one the app already runs. An app that signs in through a broker elsewhere needs none, and names it instead: `broker=https://… [brokerInternal=<url>]`.
 
-The plugin writes `pronto/identity.cue` (the crane tool the local targets run, declared so mise's locked mode resolves it).
+When the broker is local, the plugin writes `pronto/identity.cue` (the crane tool the local targets run, declared so mise's locked mode resolves it). An app that declares the same tool at another version or in struct form gets a CUE conflict at generate.
 
-After a refresh, run `mise lock github:google/go-containerregistry` in the app (needs network and a GitHub token), then `./saytw setup`.
+When the broker is local, after a refresh, run `mise lock github:google/go-containerregistry` in the app (needs network and a GitHub token), then `./saytw setup`.
 
 The operator runs the broker once:
 
