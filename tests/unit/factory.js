@@ -739,6 +739,45 @@ export function actorSaytView() {
   };
 }
 
+/** The actor Dockerfile's text as its own RUN steps (`{header, text}`: the RUN line with its flags, and the whole continued body with
+ * BuildKit's comment lines already stripped), so a case can ask what one step does. */
+function dockerfileRuns(text) {
+  const lines = text.split('\n');
+  const runs = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*#/.test(line) || !/^RUN(?:\s|$)/.test(line)) continue;
+    let open = line.trimEnd().endsWith('\\');
+    const header = line.replace(/\\\s*$/, '');
+    let body = header.replace(/^RUN\s+/, '');
+    let j = i + 1;
+    while (open && j < lines.length) {
+      const next = lines[j];
+      if (/^\s*#/.test(next)) { j++; continue; }
+      body += '\n' + next.replace(/\\\s*$/, '');
+      open = next.trimEnd().endsWith('\\');
+      j++;
+    }
+    runs.push({ header, text: body });
+    i = j - 1;
+  }
+  return runs;
+}
+
+/** The actor image's apps/coach half (PRONTO-3816), read off the Dockerfile: the warm run with network and the offline proof of the
+ * same gate, both of which the image needs because an actor has no egress but the Anthropic API. */
+export function actorCoachWarmView() {
+  const runs = dockerfileRuns(Deno.readTextFileSync(new URL('../../factory/sandbox/actor/Dockerfile', import.meta.url).pathname));
+  const warm = runs.find((r) => r.text.includes('apps/coach') && !/--network=none/.test(r.header)) ?? null;
+  const proof = runs.find((r) => r.text.includes('apps/coach') && /--network=none/.test(r.header)) ?? null;
+  const has = (step, parts) => step !== null && parts.every((p) => step.text.includes(p));
+  return {
+    warmInstallsCoach: has(warm, ['mise install', './saytw generate', './saytw lint', 'UNIT_ALL=1 ./saytw test']),
+    offlineProvesCoach: has(proof, ['memstep coach-generate', 'memstep coach-lint', 'memstep coach-test']),
+    coachProofCleansRepo: has(proof, ['test -z "$(git status --porcelain --untracked-files=all)"', 'find /work/repo -mindepth 1 -delete']),
+  };
+}
+
 /** tailBytes with a redact that hides the word SECRET: shows the redaction runs before the cut. */
 export function tailRedacted(text, maxBytes) {
   return tailBytesRaw(text, maxBytes, (t) => t.replaceAll("SECRET", "[REDACTED]"));

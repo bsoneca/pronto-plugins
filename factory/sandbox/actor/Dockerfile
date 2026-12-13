@@ -312,6 +312,24 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
 # proof below. hatch-deps.sh records the hash of hatch-src's deno.lock and package files at warm time; substrate.ts's Actor 2
 # preflight compares it with the checkout, so a moved lockfile fails with "rebuild the actor image", not a DNS error.
 
+# The same warm run for apps/coach (PRONTO-3816): an actor has no egress but the Anthropic API, and coach pins newer pronto, mecha and
+# omnishell than brawl-chess does (1.38.0 against 1.37.0, 0.54.0 against 0.53.0), so its gate fetches tools and modules brawl-chess's
+# never asks for. No hatch-deps record here: hatch-src is brawl-chess only.
+RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
+    set -eu; \
+    cp -r /ctx /tmp/pronto-warm-coach \
+    && cd /tmp/pronto-warm-coach \
+    && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
+    && cd apps/coach \
+    && export MISE_TRUSTED_CONFIG_PATHS=/tmp/pronto-warm-coach \
+    && GATE_TOOLS="github:bonisoft3/sayt github:bonisoft3/pronto github:bonisoft3/omnishell github:bonisoft3/mecha github:bonisoft3/bayt github:cue-lang/cue github:denoland/deno github:go-task/task github:nushell/nushell github:caddyserver/caddy" \
+    && mise install \
+    && for t in $GATE_TOOLS; do mise where "$t" >/dev/null || { echo "gate tool $t is not installed" >&2; exit 1; }; done \
+    && export MISE_AUTO_INSTALL=false MISE_EXEC_AUTO_INSTALL=false \
+    && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
+    && test -z "$(git status --porcelain --untracked-files=all)" \
+    && cd / && rm -rf /tmp/pronto-warm-coach
+
 # The sayt tree's tool stub (sayt-full) carries no checksum; the same tarball is in the app's mise.lock. Compare what the stub
 # installed with the lock's tarball (sha256 from mise.lock, never from the download itself) and fail on any file that differs.
 RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
@@ -419,6 +437,46 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     # Keep only ~/.cache/pronto/cue-mem, the learned peaks the image ships: the rest of what the wrapper
     # learned here (the slot ledger, the stack reservations, the cue-cache log) is this build's own state.
     rm -rf "$HOME/.cache/pronto/stacks" "$HOME/.cache/pronto/cue-cache.log" "$HOME/.cache/pronto/slot-mem"
+
+# The same offline proof for apps/coach (PRONTO-3816), under the env an actor runs with (the ENV above) and no network: the gate the
+# warm step ran with network must run again with nothing to fetch, or a coach attempt on target would fail offline. Each step's peak is
+# bounded like brawl-chess's. The unit-record seeding above is brawl-chess only: coach has no records to seed.
+RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
+    set -eu; \
+    # memstep <step> <limit GiB> <cmd...>: as in the brawl-chess proof above — the step's summed RSS peak, sampled each
+    # second, failing the build over ACTOR_MEM_LIMIT_GIB or with no measurement.
+    memstep() { \
+      step=$1; lim=$2; shift 2; \
+      "$@" & pid=$!; \
+      kb=; \
+      while :; do \
+        s=$(ps -eo rss= 2>/dev/null | awk '{ t += $1 } END { print t + 0 }') || s=; \
+        if [ -n "$s" ]; then \
+          if [ -z "$kb" ] || [ "$s" -gt "$kb" ]; then kb=$s; fi; \
+        fi; \
+        st=$(ps -o stat= -p "$pid" 2>/dev/null) || st=; \
+        [ -z "$st" ] && break; \
+        case "$st" in Z*) break ;; esac; \
+        sleep 1; \
+      done; \
+      if ! wait "$pid"; then echo "actor-proof: step $step failed" >&2; exit 1; fi; \
+      if [ -z "$kb" ]; then echo "actor-proof: step $step has no memory measurement" >&2; exit 1; fi; \
+      gib=$(awk -v k="$kb" 'BEGIN { printf "%.2f", k / 1048576 }'); \
+      echo "actor-proof memory $step $gib (summed RSS peak)"; \
+      if awk -v k="$kb" -v g="$lim" 'BEGIN { exit !(k / 1048576 > g) }'; then \
+        echo "actor-proof: step $step peaked at ${gib} GiB, over the ${lim} GiB bound" >&2; exit 1; \
+      fi; \
+    }; \
+    cp -r /ctx/. /work/repo/ \
+    && cd /work/repo \
+    && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
+    && cd apps/coach \
+    && memstep coach-generate "$ACTOR_MEM_LIMIT_GIB" ./saytw generate \
+    && memstep coach-lint "$ACTOR_MEM_LIMIT_GIB" ./saytw lint \
+    && memstep coach-test "$ACTOR_MEM_LIMIT_GIB" env UNIT_ALL=1 ./saytw test \
+    && test -z "$(git status --porcelain --untracked-files=all)" \
+    && cd / && find /work/repo -mindepth 1 -delete \
+    && rm -rf "$HOME/.cache/pronto/stacks" "$HOME/.cache/pronto/cue-cache.log" "$HOME/.cache/pronto/slot-mem"
 
 # The kept records are the trusted copy the seed starts from: root-owned and read-only (dirs 0755, files 0644), so the actor (dev) cannot rewrite them;
 # seed-unit.sh copies them into the dev-owned checkout. /cache-base itself is root's too, so dev cannot swap /cache-base/unit for another folder.

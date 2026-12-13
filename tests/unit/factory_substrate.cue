@@ -1049,6 +1049,9 @@ cases: {
 	"factory substrate: the actor Dockerfile installs the sayt substrate.cue names, with a committed digest, and records it": {suite: "factory", steps: [
 		{call: "factoryrun.actorSaytView", args: [], expect: {arg: fy.substrate.actorSayt, pinned: fy.substrate.actorSayt, digestCases: ["\(fy.substrate.actorSayt)/amd64", "\(fy.substrate.actorSayt)/arm64"], writesRecord: true, labelled: true}, why: "the version is written once in CUE; the Dockerfile's ARG and its digest cases must be that version, so a bump in one place and not the other fails here"},
 	]}
+	"factory substrate: the actor image warms apps/coach and proves its gate offline, as it does brawl-chess's (PRONTO-3816)": {suite: "factory", steps: [
+		{call: "factoryrun.actorCoachWarmView", args: [], expect: {warmInstallsCoach: true, offlineProvesCoach: true, coachProofCleansRepo: true}, why: "a factory attempt on target apps/coach runs with no egress but the Anthropic API, and coach pins newer pronto, mecha and omnishell than brawl-chess: a RUN with network installs its ten gate tools and runs the gate, and a `--network=none` RUN runs it again at /work/repo with the env an actor has, on a tree it leaves clean"},
+	]}
 	"factory substrate: the actor's PID 1 is tini, so killed processes are reaped (PRONTO-3627), or the run is refused before Claude starts": {suite: "factory", steps: [
 		{call: "factoryrun.initRefusal", args: ["tini\n"], expect: null, why: "the image's init is tini"},
 		{call: "factoryrun.initRefusal", args: ["deno\n"], expect: "the actor's PID 1 is `deno`, not tini, so killed processes stay zombies and the target's slot suite fails; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an image built before tini: Deno never reaps, brawl-chess's slot suite fails 6 of 46 with `left: 1`"},
