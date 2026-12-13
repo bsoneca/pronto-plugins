@@ -337,7 +337,10 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     # (the private pronto-csharp included) and fails. A later locked `mise x` of the same spec finds it installed.
     && (cd / && MISE_LOCKED=false MISE_LOCKFILE=false mise install "github:google/go-containerregistry[bin=crane]@v0.20.2" \
          "github:ory/hydra[asset_pattern=hydra_*-linux_sqlite_arm64.tar.gz]@26.2.0") \
-    && env MISE_AUTO_INSTALL=true MISE_EXEC_AUTO_INSTALL=true SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
+    # MENU_TIME=report: brawl-chess's menu budget (tests/menu-budget.ts) holds its time only on the phone profile's machine; this
+    # VM (4 vCPUs, gVisor) is slower than that profile (13.8/8.6/7.8 s against 6 s, build 9), as the rc preview's Cloud Build is,
+    # so the time is reported here while the bytes and the `after` list still hold. The Mac's release rehearsal holds the time.
+    && env MISE_AUTO_INSTALL=true MISE_EXEC_AUTO_INSTALL=true SCENARIOS_ALL=1 MENU_TIME=report STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
     && cd / && rm -rf /tmp/pronto-warm
 
 # hatch build fetches hatch-src's npm packages (vite and the rest, from its deno.lock) and runs only when hatch-src's sources differ
@@ -450,7 +453,7 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     && test -z "$(git status --porcelain --untracked-files=all)" \
     # The host integration suite the verify actor runs (PRONTO-3814), offline and under the same memory bound as the other steps:
     # the tools and the browser are already installed, so a step that reaches the network fails here rather than in a paid run.
-    && memstep integrate "$ACTOR_MEM_LIMIT_GIB" env SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
+    && memstep integrate "$ACTOR_MEM_LIMIT_GIB" env SCENARIOS_ALL=1 MENU_TIME=report STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
     && if [ "${OFFLINE_CHECK}" = "1" ]; then \
          rm -f hatch-src/.bundle-sha && ./saytw generate \
          && test -f hatch-src/.bundle-sha \
