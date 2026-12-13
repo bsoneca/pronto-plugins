@@ -39,6 +39,10 @@ const watch_timer = "/etc/systemd/system/pronto-disk-watch.timer"
 const watch_unit = "pronto-disk-watch.timer"
 const watch_service_unit = "pronto-disk-watch.service"
 
+# k3s's own slice and the drop-in that puts k3s.service in it (PRONTO-3783). system.slice is never touched.
+const k3s_slice = "/etc/systemd/system/pronto-k3s.slice"
+const k3s_dropin = "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"
+
 # The command each supported launcher runs as: fixed, absolute, root's (a value of the host JSON is never a path).
 def heal-kubectl [launcher: string]: nothing -> string {
 	match $launcher {
@@ -85,7 +89,7 @@ export def vet [host: record] {
 		let b = (vet-section {dockerGC: $host.dockerGC, kubelet: $host.kubelet, diskWatch: $host.diskWatch} '#Host')
 		if $b != "" { error make {msg: $"node-host: the host's kubelet and diskWatch are not what #Host allows together: ($b)"} }
 	}
-	for sec in [[key def]; ["diskWatch" "#DiskWatch"] ["critical" "#Critical"]] {
+	for sec in [[key def]; ["diskWatch" "#DiskWatch"] ["critical" "#Critical"] ["k3sSlice" "#K3sSlice"]] {
 		let v = ($host | get --optional $sec.key)
 		if $v == null { continue }
 		let e = (vet-section $v $sec.def)
@@ -123,6 +127,23 @@ export def render [host: record]: nothing -> list<record> {
 			"[Timer]" $"OnCalendar=($gc.onCalendar)" "Persistent=true" "" "[Install]" "WantedBy=timers.target"
 		] | str join "\n"))}
 	]
+	# k3s and the system's own slice (PRONTO-3783): on 2026-12-11 kine's SQLite was CPU-starved. k3s.service runs outside kubepods, so
+	# it competes for CPU only through the root of the cgroup tree; a slice of its own at a weight guarantees it a share when the node is
+	# contended, and at 400 against kubepods' weight that is about 5.5 cores. The drop-in puts k3s.service in that slice; system.slice is
+	# left alone, since k3s's own unit is what the node's k3s package owns. A host that says no k3sSlice renders neither file, so an
+	# existing node's render is byte for byte what it was.
+	let k3s_files = if ($host.k3sSlice? == null) { [] } else {
+# PRONTO-3783/3727: on 12-11 kine/SQLite was CPU-starved; k3s.service runs outside kubepods, and its own slice at weight 400 guarantees it about 5.5 cores against kubepods when contended.
+		let k3s_head = "# pronto-plugins node/host (k3s slice): k3s keeps a share of the CPU when the node is contended."
+		[
+			{path: $k3s_slice, mode: "644", text: (lines ([
+				$k3s_head "[Slice]" $"CPUWeight=($host.k3sSlice.cpuWeight)"
+			] | str join "\n"))}
+			{path: $k3s_dropin, mode: "644", text: (lines ([
+				$k3s_head "[Service]" "Slice=pronto-k3s.slice"
+			] | str join "\n"))}
+		]
+	}
 	let watch_files = if ($host.diskWatch? == null) { [] } else {
 		let w = $host.diskWatch
 		let watch_head = "# pronto-plugins node/host (disk watch): a filesystem filling is posted to the operator's channel."
@@ -149,7 +170,7 @@ export def render [host: record]: nothing -> list<record> {
 			] | str join "\n"))}
 		]
 	}
-	if ($host.daprHeal? == null) { return ($gc_files ++ $watch_files) }
+	if ($host.daprHeal? == null) { return ($gc_files ++ $watch_files ++ $k3s_files) }
 	let heal = $host.daprHeal
 	let heal_head = "# pronto-plugins node/host (Dapr sidecar): a pod that asks for one and runs none is rolled."
 	$gc_files ++ [
@@ -169,7 +190,7 @@ export def render [host: record]: nothing -> list<record> {
 			$heal_head "[Unit]" "Description=Run pronto-dapr-heal.service" ""
 			"[Timer]" $"OnCalendar=($heal.onCalendar)" "Persistent=true" "" "[Install]" "WantedBy=timers.target"
 		] | str join "\n"))}
-	] ++ $watch_files
+	] ++ $watch_files ++ $k3s_files
 }
 
 # Runs a shell script on the node (ssh, as root through sudo unless --plain) or here. $stdin, when given, is its

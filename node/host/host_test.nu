@@ -53,6 +53,7 @@ def main [] {
 	test_apply_retires_the_image_cron_files_and_a_second_run_finds_none
 	test_a_path_no_longer_listed_is_moved_back
 	test_a_link_is_never_retired_and_a_retired_copy_is_never_overwritten
+	test_a_host_with_k3sSlice_holds_the_slice_and_the_drop_in_and_nothing_otherwise
 	print "\nAll node host tests passed."
 }
 
@@ -954,6 +955,50 @@ def test_the_dapr_files_are_vendored_and_host_apply_leaves_dapr_alone [] {
 	assert $with.ok
 	assert equal $with.host.dapr {version: "1.16.21", ha: false, kubectl: "k3s kubectl", replicas: {operator: 1, sentry: 1, injector: 1, placement: 1}, scheduler: 3}
 	assert equal (render $with.host) (render (defaults)) "a staged command of its own: host.nu writes nothing for dapr"
+}
+
+# PRONTO-3783: k3s's own slice and the drop-in that puts k3s.service in it.
+def with-slice [weight: int = 400]: nothing -> record {
+	(defaults) | merge {k3sSlice: {cpuWeight: $weight}}
+}
+
+def test_a_host_with_k3sSlice_holds_the_slice_and_the_drop_in_and_nothing_otherwise [] {
+	print "test a host with k3sSlice also holds its slice and drop-in, and a host without one renders exactly what it rendered before..."
+	let files = (render (with-slice))
+	assert equal ($files | get path | last 2) ["/etc/systemd/system/pronto-k3s.slice" "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"]
+	let slice = ($files | where path == "/etc/systemd/system/pronto-k3s.slice" | first)
+	assert equal $slice.mode "644"
+	assert equal $slice.text "# pronto-plugins node/host (k3s slice): k3s keeps a share of the CPU when the node is contended.\n[Slice]\nCPUWeight=400\n"
+	let dropin = ($files | where path == "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf" | first)
+	assert equal $dropin.mode "644"
+	assert equal $dropin.text "# pronto-plugins node/host (k3s slice): k3s keeps a share of the CPU when the node is contended.\n[Service]\nSlice=pronto-k3s.slice\n"
+	# The weight is the node's, not a default of the file's.
+	assert str contains (render (with-slice 9000) | where path == "/etc/systemd/system/pronto-k3s.slice" | first | get text) "CPUWeight=9000\n"
+	# system.slice is never written: no unit of its own, and nothing under the folder it would live in.
+	assert (not ($files | any {|f| $f.path == "/etc/systemd/system/system.slice"})) "no system.slice unit"
+	assert (not ($files | any {|f| $f.path | str contains "/system.slice/"})) "nothing is written under system.slice"
+	assert equal (render (defaults) | length) 4 "a host with no k3sSlice holds the cleanup's files alone"
+	assert equal (render (with-slice) | length) 6
+	assert equal (render (with-heal) | length) 8 "the cleanup's and the repair's"
+	assert equal (render ((with-heal) | merge {k3sSlice: {cpuWeight: 400}}) | length) 10 "and the slice and the drop-in"
+	# apply writes both, and a second run finds none.
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		# The four cleanup files, the two of the slice, and the cleanup's timer not yet enabled.
+		assert equal (apply (with-slice) --root $root | length) 7
+		for f in ["/etc/systemd/system/pronto-k3s.slice" "/etc/systemd/system/k3s.service.d/50-pronto-slice.conf"] {
+			assert ($root + $f | path exists) $"($f) installed"
+			assert equal (open --raw ($root + $f)) ($files | where path == $f | first | get text)
+		}
+		assert equal (apply (with-slice) --root $root) []
+	}
+	rm -rf $dir
+	let bad = (try { render ((with-slice) | merge {k3sSlice: {cpuWeight: 0}}); "rendered" } catch {|e| $e.msg })
+	assert str contains $bad "k3sSlice is not what #Host allows"
+	let high = (try { render ((with-slice) | merge {k3sSlice: {cpuWeight: 10001}}); "rendered" } catch {|e| $e.msg })
+	assert str contains $high "k3sSlice is not what #Host allows"
 }
 
 def with-cron [files: list<string>]: nothing -> record {
