@@ -490,6 +490,13 @@ def without-resiliency-policy []: list -> list {
 	}
 }
 
+# Every Deployment without crud's PGRST_DB_POOL, which the engine adds of its own from crudPool (node.cue, PRONTO-3734): upstream's render sets none, so it comes out of both sides, for every fixture whether it is tuned or not.
+def without-crud-pool []: list -> list {
+	$in | each {|o|
+		if $o.kind == "Deployment" { $o | update spec.template.spec.containers {|x| $x.spec.template.spec.containers | each {|c| if $c.name == "crud" { $c | strip-env [PGRST_DB_POOL] } else { $c } } } } else { $o }
+	}
+}
+
 def test_objects_change_only_as_declared [fx: record] {
 	print $"test ($fx.name): the engine's objects are upstream's, but for its declared patches and additions..."
 	for variant in [
@@ -516,8 +523,8 @@ def test_objects_change_only_as_declared [fx: record] {
 		# a preview yields to production (declared patch): its PriorityClass and CPU are the engine's
 		let mine = (if ($rehomed | is-empty) { $mine } else { $mine | without-preview-yield })
 		let theirs = (if ($rehomed | is-empty) { $theirs } else { $theirs | without-preview-yield })
-		let mine = ($mine | without-resiliency-policy)
-		let theirs = ($theirs | without-resiliency-policy)
+		let mine = ($mine | without-crud-pool | without-resiliency-policy)
+		let theirs = ($theirs | without-crud-pool | without-resiliency-policy)
 		assert equal ($mine | canon | to json) ($theirs | canon | to json) $"variant ($variant | str trim): (differences $mine $theirs)"
 		if $tuned != false and ($tuned.scaled? | default false) {
 			# the tunings themselves: the numbers the fixture's release.cue names, in production and in the preview

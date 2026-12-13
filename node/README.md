@@ -101,6 +101,9 @@ that sets none gets upstream's render as it is, which the contract test holds):
   Production's objects are untouched.
 - `containerResources: <container>: {requests, limits}`: the fields named replace upstream's in that container, in
   every Deployment that has one; `postgres` is the database's own (and needs `database`, even `{}`).
+- `crudPool` (default 32) is crud's `PGRST_DB_POOL`, appended after the container's own variables (upstream's render sets none, so crud ran PostgREST's
+  default of 10): `componentEnv` may not name it, and a pool past three quarters of `database.parameters.max_connections` (upstream's 200), counting a
+  rollout's surge pod(s) with the crud replicas, in production and in previews, is refused (PRONTO-3734).
 - `database: {instances, storage, parameters, synchronous, smartShutdown, enablePDB, haSlots, logins, backup}`:
   the CloudNativePG Cluster's instances, volume (with a WAL cap per slot of a quarter of it), Postgres parameters,
   synchronous replication, PodDisruptionBudget and slots; with standbys a switchover, not a restart, moves the

@@ -201,7 +201,7 @@ cases: {
 		_want: {rc: {n: 2, class: "yield", cpu: "150m"}, prod: {n: 3, class: false, res: false}}
 	}
 	"scale beats the default": {
-		_got:  (_tuned & {release: {replicas: 3, scale: "app-crud": replicas: 5}}).replicas
+		_got:  (_tuned & {release: {replicas: 3, crudPool: 10, scale: "app-crud": replicas: 5}}).replicas
 		_want: {"app-crud": 5, "app-caddy": 3, "app-ticker": 1, "app-electric": 1}
 	}
 	"Electric is a single writer: the defaults leave it at one and scale refuses it": {
@@ -248,10 +248,50 @@ cases: {
 		_want: {
 			violations: []
 			electric:   ["ELECTRIC_PORT=3000", "CLEANUP_REPLICATION_SLOTS_ON_SHUTDOWN=true", "ELECTRIC_TEMPORARY_REPLICATION_SLOT_USE_RANDOM_NAME=true"]
-			crud:       ["CRUD_SECRET", "CRUD_X=1"]
+			crud:       ["CRUD_SECRET", "CRUD_X=1", "PGRST_DB_POOL=32"]
 			caddy:      ["PRONTO_DOOR_BIND=0.0.0.0"]
 			kept:       {name: "CRUD_SECRET", valueFrom: configMapKeyRef: {name: "crud-config", key: "secret"}}
 		}
+	}
+	"crudPool gives crud's PGRST_DB_POOL, after the container's own variables": {
+		_r:   _tuned
+		_env: [for c in _r.crud.spec.template.spec.containers if c.env != _|_ for e in c.env {[if e.value != _|_ {"\(e.name)=\(e.value)"}, e.name][0]}]
+		_got: {env: _env, violations: _r.violations}
+		_want: {
+			env:        ["CRUD_SECRET", "PGRST_DB_POOL=32"]
+			violations: []
+		}
+	}
+	"crudPool names the pool crud runs with": {
+		_got: [for e in (_tuned & {release: crudPool: 16}).crud.spec.template.spec.containers[0].env if e.name == "PGRST_DB_POOL" {e.value}][0]
+		_want: "16"
+	}
+	"crudPool is crud's own: componentEnv may not name the pool": {
+		_got:  (_tuned & {release: componentEnv: crud: PGRST_DB_POOL: "5"}).violations
+		_want: ["componentEnv.crud names PGRST_DB_POOL: the pool is crudPool's"]
+	}
+	"a pool past three quarters of max_connections, across crud's replicas and a rollout's surge pod, is refused": {
+		_got:  (_tuned & {release: {crudPool: 100, scale: "app-crud": replicas: 3, database: parameters: max_connections: "200"}}).violations
+		_want: ["crudPool 100 x 4 crud pods (3 and 1 in a rollout) exceeds three quarters of max_connections (200)"]
+	}
+	"three quarters of max_connections is 150: 75 with a crud replica and its surge fits, 76 is refused": {
+		_got: {
+			fits:    (_tuned & {release: {crudPool: 75, scale: "app-crud": replicas: 1, database: parameters: max_connections: "200"}}).violations
+			refused: (_tuned & {release: {crudPool: 76, scale: "app-crud": replicas: 1, database: parameters: max_connections: "200"}}).violations
+		}
+		_want: {fits: [], refused: ["crudPool 76 x 2 crud pods (1 and 1 in a rollout) exceeds three quarters of max_connections (200)"]}
+	}
+	"Bonk Chess's shape (3 crud, max_connections 200) fits": {
+		_got:  (_tuned & {release: {crudPool: 32, scale: "app-crud": replicas: 3, database: parameters: max_connections: "200"}}).violations
+		_want: []
+	}
+	"max_connections the engine cannot read as a whole number is refused, never fallen back from": {
+		_got:  (_tuned & {release: {scale: "app-crud": replicas: 1, database: parameters: max_connections: "1e2"}}).violations
+		_want: ["database.parameters.max_connections is 1e2: the engine reads a whole number"]
+	}
+	"the pool is crud's alone: no other container gets a PGRST_DB_POOL": {
+		_got: [for o in _tuned.objects if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.name != "crud" if c.env != _|_ for e in c.env if e.name == "PGRST_DB_POOL" {"\(o.metadata.name)/\(c.name)"}]
+		_want: []
 	}
 	"an empty componentEnv for a container with no env adds none": {
 		_r:    (_tuned & {release: componentEnv: ticker: {}})

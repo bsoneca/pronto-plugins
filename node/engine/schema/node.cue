@@ -1033,6 +1033,8 @@ import (
 	// container already sets is refused, never replaced; a service of the release's own states its
 	// environment in services.<n>.env.
 	componentEnv: {[=~"^[a-z][-a-z0-9]*$"]: {[=~"^[A-Z_][A-Z0-9_]*$" & !~"^(PORT|SERVICE_JWT|OTEL_DENO|OTEL_SERVICE_NAME|OTEL_EXPORTER_OTLP_ENDPOINT)$"]: string}}
+	// PostgREST's db-pool for upstream's crud container, emitted as PGRST_DB_POOL. Each pooled connection is a Postgres backend of the app's own Cluster (upstream sets max_connections 200), shared with electric, auth and the rest. PRONTO-3734 measured pool 10 at 32 clients costing 6-10x CPU per request.
+	crudPool: *32 | int & >=1 & <=100
 	// `backup` is complete as it stands: the Secret of its keys is named for the release
 	database?: #Database & {backup?: _name: name}
 	tenant?:   #Tenant
@@ -1502,6 +1504,15 @@ import (
 	// What of upstream's objects still names the App's namespace after the rewrite (`#Stray`). Over upstream's objects, as `rehome` left them, not the engine's
 	// own (which name the release's); and apart from `violations`, as cue 0.16 does not evaluate `#Stray` of the engine's finished objects there.
 	_strays: [if rehome for o in _up if o.kind != "Namespace" let st = (#Stray & {in: o, ns: app.namespace}) for why in st.out {"\(o.kind)/\(o.metadata.name) names the App's namespace \(app.namespace) in its spec (\(why)), not \(release.namespace)"}]
+	// crud's connections against the database's: crudPool in each crud pod a rollout runs, the rolling update's surge pod
+	// (maxSurge 25%, rounded up) counted with them, against three quarters of max_connections, the rest being electric's, auth's and
+	// everything else's. The replicas are the rendered crud Deployment's, so a preview counts as production; one where it renders
+	// none, and the app's own max_connections or upstream's 200 where it is unset.
+	_crudReplicas: [for o in _all if o.kind == "Deployment" && o.metadata.name == "\(release.name)-crud" if o.spec.replicas != _|_ {o.spec.replicas}, 1]
+	_hasCrud:      len([for o in _all if o.kind == "Deployment" && o.metadata.name == "\(release.name)-crud" for c in o.spec.template.spec.containers if c.name == "crud" {c}]) > 0
+	let _maxOf     = [if release.database != _|_ for k, v in release.database.parameters if k == "max_connections" {v}]
+	let _maxDigits = [for v in _maxOf if regexp.Match("^([0-9]+)$", v) {strconv.Atoi(v)}]
+	_crudMax:      [if len(_maxDigits) > 0 {_maxDigits[0]}, 200]
 	// Why a render is refused: every entry says which object and what.
 	violations: list.Concat([
 		[if app.name != _|_ if app.name != release.name {"the app is named \(app.name), the release \(release.name)"}],
@@ -1578,6 +1589,15 @@ import (
 		}],
 		[if release.componentEnv["auth"] != _|_ for v, _ in release.componentEnv["auth"] if strings.HasPrefix(v, "OIDC_") {
 			"componentEnv.auth names \(v): an OIDC_ setting is auth.oidc's, whose clients render.nu registers"
+		}],
+		[for n, vars in release.componentEnv if n == "crud" if vars["PGRST_DB_POOL"] != _|_ {
+			"componentEnv.crud names PGRST_DB_POOL: the pool is crudPool's"
+		}],
+		[if release.database != _|_ for k, v in release.database.parameters if k == "max_connections" if !regexp.Match("^([0-9]+)$", v) {
+			"database.parameters.max_connections is \(v): the engine reads a whole number"
+		}],
+		[if _hasCrud let r = _crudReplicas[0] let surge = div(r+3, 4) let total = r + surge if release.crudPool * total * 4 > _crudMax[0] * 3 {
+			"crudPool \(release.crudPool) x \(total) crud pods (\(r) and \(surge) in a rollout) exceeds three quarters of max_connections (\(_crudMax[0]))"
 		}],
 		[if release.database == _|_ if release.containerResources["postgres"] != _|_ {
 			"containerResources.postgres needs `database` to be set, even as {}"
@@ -2741,7 +2761,9 @@ import (
 								failureThreshold: release.startupProbe.threshold
 							}
 						}
-						let added = [if release.componentEnv[c.name] != _|_ for k, v in release.componentEnv[c.name] {name: k, value: v}]
+						let added = [if release.componentEnv[c.name] != _|_ for k, v in release.componentEnv[c.name] {name: k, value: v},
+							// crud's pool (crudPool), where the container states none of its own: upstream's k8s render sets no PGRST_DB_POOL, so crud ran PostgREST's default of 10.
+							if c.name != _|_ if c.name == "crud" if len([if c.env != _|_ for e in c.env if e.name == "PGRST_DB_POOL" {e}]) == 0 {name: "PGRST_DB_POOL", value: "\(release.crudPool)"}]
 						// The dev door (Node.auth.origin, PRONTO-2503): auth reads the origin from the request's Host, and Dapr's service invocation rewrites it to the app's own
 						// address (127.0.0.1:9999; measured on daprd 1.16.1), which the door refuses. So caddy dials the auth Service itself, without the sidecar, which leaves the
 						// Host the page sent (caddy's reverse_proxy keeps it). Upstream's caddy sets every PRONTO_UPSTREAM_* to the sidecar (localhost:3500), the Caddyfile's own
