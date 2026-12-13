@@ -8,7 +8,7 @@ const MAX_UPLOAD_CHUNK_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_FILE_BYTES = 512 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
-const MAX_TIMEOUT_MS = 120 * 60 * 1000;
+const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const MAX_RETAINED_JOBS = 64;
 const ALLOWED_ROOTS = ["/work", "/tmp"];
 

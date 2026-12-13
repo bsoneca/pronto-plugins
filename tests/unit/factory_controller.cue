@@ -212,7 +212,7 @@ cases: {
 		{call: "factoryrun.controllerJobView", args: ["PRONTO-1", _cRun], holds: {grace: 300}, why: "the pod's default 30 s would cut the teardown and leak actors"},
 		{call: "factoryrun.runBudgetProblem", args: [[]], expect: null},
 		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "45", "--verify-timeout-min", "100"]], expect: null},
-		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "200"]], expect: "--timeout-min 200 and the verify budget 90 min need 21300 s with setup and teardown, past the Job's 14400 s deadline", why: "a timeout past the Job's deadline is refused by name"},
+		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "1441"]], matches: "^--timeout-min 1441 and --verify-timeout-min 1440 may not pass 1440 min", why: "a timeout past the cap is refused by name"},
 		{call: "factoryrun.runBudgetProblem", args: [["--timeout-min", "0"]], expect: "the timeouts are not positive numbers"},
 	]}
 	"factory controller: the issue's words are files of a ConfigMap the Job owns, mounted read-only": {suite: "factory", steps: [

@@ -135,7 +135,7 @@
         "role": "controller",
         "ttlSecondsAfterFinished": 3600,
         "backoffLimit": 0,
-        "activeDeadlineSeconds": 14400,
+        "activeDeadlineSeconds": 532800,
         "teardown": {
             "pendingS": 30,
             "kubectlS": 20,
@@ -144,9 +144,12 @@
         },
         "terminationGracePeriodSeconds": 300,
         "runBudget": {
-            "implementMin": 45,
-            "verifyMin": 90,
-            "overheadS": 3600
+            "setupMin": 1440,
+            "implementMin": 1440,
+            "postMin": 1440,
+            "verifyMin": 1440,
+            "publishMin": 1440,
+            "overheadS": 98400
         },
         "uid": 1000,
         "resources": {
@@ -364,7 +367,7 @@
     "admission": {
         "pollMs": 15000,
         "maxWaitMin": 180,
-        "resumeWaitMin": 60,
+        "resumeWaitMin": 1440,
         "resumePollMs": 5000,
         "listRetries": 3,
         "listRetryMs": 2000
@@ -374,6 +377,7 @@
         "port": 8080,
         "wakeupPath": "/readyz",
         "wakeupTimeoutSeconds": 30,
+        "maxProcessMin": 1440,
         "cpuMillicores": 2000,
         "actorMemoryBytes": 10200547328,
         "preferredFidelity": "SNAPSHOT_FIDELITY_MEMORY",
@@ -571,7 +575,7 @@
                     "Grep"
                 ],
                 "appendSystemPrompt": "Your working directory is /work/repo. Every file you read or edit is inside it; use paths relative to it. Do only what was asked: no notes, summaries or extra files. Read each file once and make each edit whole, not in pieces. Run the checks this task lists once after your edits; run it again only after a fix. If cases fail that your change does not touch, report them and stop: do not check the untouched code, and never use git stash, git checkout or git reset.",
-                "timeoutMin": 80,
+                "timeoutMin": 1440,
                 "env": [
                     {
                         "name": "ANTHROPIC_MODEL",

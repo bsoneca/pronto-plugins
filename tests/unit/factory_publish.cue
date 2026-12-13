@@ -77,6 +77,7 @@ cases: {
 		{call: "factoryrun.verifyDeadlineMin", args: [[{timeoutMs: 600000}], 5], expect: 20, why: "a flag below the sum cannot lower it"},
 		{call: "factoryrun.verifyDeadlineMin", args: [[{timeoutMs: 600000}], 90], expect: 90},
 		{call: "factoryrun.verifyDeadlineMin", args: [[], 0], expect: 10},
+		{call: "factoryrun.verifyDeadlineMin", args: [[{timeoutMs: 86400000}, {timeoutMs: 86400000}, {timeoutMs: 86400000}, {timeoutMs: 86400000}], 0], expect: 1440, why: "the steps sum past a day: capped at runBudget.verifyMin"},
 	]}
 	"factory publish: checkPrHeld passes only a labelled draft with no auto-merge request": {suite: "factory", steps: [
 		{call: "factoryrun.checkPrHeld", args: ["{\"isDraft\":true,\"labels\":[{\"name\":\"no-automerge\"}],\"autoMergeRequest\":null}"], expect: {held: true, reason: null}},

@@ -24,7 +24,7 @@
         "cpu": 2,
         "memoryGiB": 8,
         "pids": 2048,
-        "timeoutMin": 120,
+        "timeoutMin": 1440,
         "maxImplementAttempts": 3,
         "maxFixAttempts": 3,
         "maxUnstartedAttempts": 10,

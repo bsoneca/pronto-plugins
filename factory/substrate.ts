@@ -1935,9 +1935,13 @@ export async function takeLocalLease(holderPid: number, localFailures: number): 
 /** Command: `check-token`: refuses an expired or soon-expiring Claude credential in seconds; bin/pronto-factory runs it before the slot wait. */
 async function cmdCheckToken(args: string[]): Promise<number> {
   const str = flag(args, "--timeout-min");
-  const timeoutMin = str !== null ? Number(str) : defaultTimeoutMin(flag(args, "--model"), 45, substrateCfg);
+  const timeoutMin = str !== null ? Number(str) : defaultTimeoutMin(flag(args, "--model"), substrateCfg.controllerJob.runBudget.implementMin, substrateCfg);
   if (!Number.isFinite(timeoutMin) || timeoutMin <= 0) {
     console.error(`invalid --timeout-min value: ${str}`);
+    return 2;
+  }
+  if (timeoutMin > substrateCfg.actorDefaults.maxProcessMin) {
+    console.error(`--timeout-min ${timeoutMin} may not pass ${substrateCfg.actorDefaults.maxProcessMin} min (actorDefaults.maxProcessMin)`);
     return 2;
   }
   const waitStr = flag(args, "--max-wait-min");
@@ -1959,7 +1963,14 @@ async function cmdCheckToken(args: string[]): Promise<number> {
 async function cmdProvisionSecret(): Promise<number> {
   const profile = substrateCfg.vm.profile;
   const transport = await resolveKubeTransport(profile);
-  const token = await readClaudeToken();
+  // The credential the meter's claude-oauth secret keeps must outlast a whole run (its longest implement, the wait for a slot and the setup and post budgets), or a run would start on a token that dies inside it.
+  let token: string;
+  try {
+    token = await readClaudeToken(tokenMarginMs(substrateCfg.controllerJob.runBudget.implementMin, substrateCfg.admission.maxWaitMin));
+  } catch (err) {
+    console.error(`provision-secret refused: ${(err as Error).message}`);
+    return 3;
+  }
   await provisionClaudeSecret(transport, profile, token);
   console.log(JSON.stringify({ ok: true, namespace: substrateCfg.secret.namespace, secret: substrateCfg.secret.name }));
   return 0;
@@ -2624,10 +2635,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
   const fromHead = args.includes("--from-head");
   const requestedTargets = flags(args, "--target");
   const timeoutStr = flag(args, "--timeout-min");
-  // Not given: the model's own default (a local model's `implementModel.local.<model>.timeoutMin`), else 45; `runBudgetProblem` reads the same.
-  const timeoutMin = timeoutStr !== null ? Number(timeoutStr) : defaultTimeoutMin(model, 45, substrateCfg);
+  // Not given: the model's own default (a local model's `implementModel.local.<model>.timeoutMin`), else `runBudget.implementMin`; `runBudgetProblem` reads the same.
+  const timeoutMin = timeoutStr !== null ? Number(timeoutStr) : defaultTimeoutMin(model, substrateCfg.controllerJob.runBudget.implementMin, substrateCfg);
   if (!Number.isFinite(timeoutMin) || timeoutMin <= 0) {
     console.error(`invalid --timeout-min value: ${timeoutStr}`);
+    return 2;
+  }
+  if (timeoutMin > substrateCfg.actorDefaults.maxProcessMin) {
+    console.error(`--timeout-min ${timeoutMin} may not pass ${substrateCfg.actorDefaults.maxProcessMin} min (actorDefaults.maxProcessMin)`);
     return 2;
   }
   // Its own deadline, starting when Actor 2 is created: a long Claude run must not cut the real gate short.
@@ -2636,6 +2651,10 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
   const verifyTimeoutFlagMin = verifyTimeoutStr !== null ? Number(verifyTimeoutStr) : 0;
   if (!Number.isFinite(verifyTimeoutFlagMin) || (verifyTimeoutStr !== null && verifyTimeoutFlagMin <= 0)) {
     console.error(`invalid --verify-timeout-min value: ${verifyTimeoutStr}`);
+    return 2;
+  }
+  if (verifyTimeoutFlagMin > substrateCfg.actorDefaults.maxProcessMin) {
+    console.error(`--verify-timeout-min ${verifyTimeoutFlagMin} may not pass ${substrateCfg.actorDefaults.maxProcessMin} min (actorDefaults.maxProcessMin)`);
     return 2;
   }
   // A run from the working tree's HEAD has no origin/main base to open a PR against: --from-head never publishes.
@@ -3017,7 +3036,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal, held: Leas
     phase = new AbortController();
     if (stickyAbort !== null) phase.abort(new PhaseAbort(stickyAbort));
   };
-  const PUBLISH_BUDGET_MIN = 10;
+  const PUBLISH_BUDGET_MIN = substrateCfg.controllerJob.runBudget.publishMin;
   const samples: { atMs: number; freeMemFrac: number; swapGB: number }[] = [];
   // Until Claude starts, the setup (actor create, repo copy, the image check) has its own budget: --timeout-min is Claude's alone
   // (attempt 5 of PRONTO-946 lost ~5 of its 25 minutes to the setup before Claude ran, and the watcher's abort pre-empted the transcript).
