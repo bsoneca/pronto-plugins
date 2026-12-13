@@ -344,11 +344,11 @@ def restore-startup [o: record]: nothing -> record {
 }
 
 # What a preview yields to production on the node they share (node.cue's Release.previewYield, at its defaults: the fixtures set none), as the declared patch: the same values, so a change to them is a change here.
-const preview_yield = {priorityClass: "pronto-preview", memory: "64Mi", memoryLimit: "512Mi", sidecar: {"dapr.io/sidecar-cpu-limit": "100m", "dapr.io/sidecar-memory-limit": "128Mi"}, database: {requests: {cpu: "100m", memory: "256Mi"}, limits: {cpu: "1"}}}
+const preview_yield = {priorityClass: "pronto-preview", memory: "64Mi", memoryLimit: "512Mi", sidecar: {"dapr.io/sidecar-cpu-limit": "50m", "dapr.io/sidecar-memory-limit": "128Mi", "dapr.io/sidecar-cpu-request": "10m", "dapr.io/sidecar-memory-request": "32Mi"}, database: {requests: {cpu: "100m", memory: "256Mi"}, limits: {cpu: "500m", memory: "1Gi"}}}
 
 # A preview's objects without what the preview yields, taken out of both sides of a comparison: every Deployment's PriorityClass (the engine's replaces any of upstream's) and its
 # containers' CPU (the engine's replaces the app's), the memory request the engine gives a container with none (only where it is the engine's value), and the Cluster's class and
-# the resources the engine gives it (only where they are the engine's), and (PRONTO-3725) the memory limit it gives a container, the two Dapr sidecar limit annotations on a pod template
+# the resources the engine gives it (only where they are the engine's), and (PRONTO-3725) the memory limit it gives a container, the four Dapr sidecar limit and request annotations on a pod template
 # and the namespace's ResourceQuota and LimitRange, which upstream has none of (each only where it is the engine's value or name). Everything else of upstream's must come through as it is; production is compared whole.
 def without-preview-yield []: list -> list {
 	$in | each {|o|

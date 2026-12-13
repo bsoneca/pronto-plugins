@@ -20,6 +20,7 @@ def main [] {
 	test_an_operator_nobody_looked_at_is_refused
 	test_an_app_named_otherwise_is_refused
 	test_retiring_what_holds_state_is_refused
+	test_a_preview_over_its_quota_is_refused
 	test_ssh_must_be_user_at_host
 	test_a_preview_cannot_take_the_production_host
 	test_a_preview_is_never_named_for_a_tag_production_pushes
@@ -311,6 +312,15 @@ def test_an_operator_nobody_looked_at_is_refused [] {
 def test_an_app_named_otherwise_is_refused [] {
 	print "test an App whose name is not the release's refuses the render..."
 	assert ((refused otherApp) | str contains "the app is named other, the release app")
+}
+
+def test_a_preview_over_its_quota_is_refused [] {
+	print "test a preview whose limits sum over its ResourceQuota is refused, naming both numbers (PRONTO-3725)..."
+	let e = (refused previewOverQuota)
+	assert ($e | str contains "CPU limits sum to 400m, over its quota's 300m") $e
+	assert ($e | str contains "memory limits sum to 1280Mi, over its quota's 256Mi") $e
+	let ok = (cue-in export ./node/engine/tests/refused -e previewUnderQuota --out json)
+	assert equal $ok.exit_code 0 $ok.stderr
 }
 
 def test_retiring_what_holds_state_is_refused [] {
