@@ -25,8 +25,12 @@ def export-one [name: string, all: record] {
 # The names of the SQL objects (tables, views, functions) a module's export creates: every string value of the export is
 # searched (its keys are not), the export's JSON text read for its string literals, which is linear in its size.
 def sql-names [text: string] {
+	# Triggers and types are not /crud targets, so they are left out.
+	let part = '(?:[a-z_][a-z0-9_]*|"[^"]+")'
+	let re = ('(?i)create\s+(?:or\s+replace\s+)?(?:table|(?:materialized\s+)?view|function)\s+(?:if\s+not\s+exists\s+)?(?<name>P(?:\.P)*)' | str replace --all 'P' $part)
 	$text | parse --regex '("(?:[^"\\]|\\.)*")(:?)' | where {|l| ($l.capture1 == "") and ($l.capture0 =~ "(?i)create") } | each {|l|
-		$l.capture0 | from json | parse --regex '(?i)create\s+(or\s+replace\s+)?(table|view|function)\s+(if\s+not\s+exists\s+)?(?<name>[a-z_][a-z0-9_.]*)' | get name | each {|n| $n | split row "." | last }
+		let sql = ($l.capture0 | from json | str replace --all --regex '(?s)/\*.*?\*/' ' ' | str replace --all --regex '--[^\n]*' ' ')
+		$sql | parse --regex $re | get name | each {|n| $n | split row "." | last | str trim --char '"' | str downcase }
 	} | flatten
 }
 

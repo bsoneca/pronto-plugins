@@ -148,10 +148,10 @@ def main [] {
 	check "chunks.json lists each module's needs and reads, the app's, and sql" (($again.modules.example.needs == ["schema"]) and ($again.modules.example.reads == []) and ($again.app == {reads: [], shared: []}) and ($again.sql == {}))
 	# The sql map names what each module's export creates, a multi-line statement and a schema prefix included; a name in two modules keeps the first.
 	let otherCue = (open --raw ($app | path join modules/other/other.cue))
-	$"($otherCue)\nddl: \"create or replace\\n  view Public.Foo_v as select 1;\\nCREATE TABLE IF NOT EXISTS bar \(a int\)\"\nnote: \"CREATE index foo_v\"\n" | save --force --raw ($app | path join modules/other/other.cue)
+	$"($otherCue)\nddl: \"create or replace\\n  view Public.Foo_v as select 1;\\nCREATE TABLE IF NOT EXISTS bar \(a int\)\"\nnote: \"CREATE index foo_v\"\nline: \"-- create table ghost\\ncreate table \\\"Quoted\\\" \(a int\)\"\nblock: \"/* create view ghost2 */ create materialized view mv as select 1\"\n" | save --force --raw ($app | path join modules/other/other.cue)
 	let sqlRun = (do { cd $app; ^$nu.current-exe modules/build.nu } | complete)
 	let sqlMap = (open ($app | path join modules/chunks.json)).sql
-	check "the sql map names the objects an export creates" (($sqlRun.exit_code == 0) and ($sqlMap == {bar: "other", Foo_v: "other"}))
+	check "the sql map names the objects an export creates, skips comments, reads quoted and materialized names, lowercases" (($sqlRun.exit_code == 0) and ($sqlMap == {bar: "other", foo_v: "other", mv: "other", quoted: "other"}))
 	$otherCue | save --force --raw ($app | path join modules/other/other.cue)
 	(do { cd $app; ^$nu.current-exe modules/build.nu } | complete) | ignore
 	modules-cue $app $"($exampleLine)\n($otherLine)" "\napp: #App & {tests: []}\n"
