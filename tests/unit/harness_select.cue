@@ -196,6 +196,30 @@ cases: "a tool pin above the app or a file under .github/ selects all, any other
 	{call: "harness.outsideVerdict", args: [["apps/y/mise.lock", "docs/a.md", "apps/x/a.js"], "apps/x/"]},
 	{holds: {all: null, ignored: 2}},
 ]}
+cases: "an app file no module owns and no record names selects every chunk": {suite: "harness", steps: [
+	{call: "harness.touched", args: [_args & {files: ["node/schema/node.cue"]}]},
+	{holds: {all: true, chunks: _all}},
+]}
+cases: "a README or a scenario file selects nothing by the no-owner rule": {suite: "harness", steps: [
+	{call: "harness.touched", args: [_args & {files: ["README.md"]}]},
+	{holds: {all: false, chunks: []}},
+	{call: "harness.touched", args: [_args & {files: ["tests/scenarios/x.cue"]}]},
+	{holds: {all: false, chunks: []}},
+]}
+cases: "an outside file a suite's read record names selects that suite's chunk": {suite: "harness", steps: [
+	{call: "harness.touched", args: [{
+		base: _base
+		head: _base
+		files: ["../studio/x.ts"]
+		outside: ["../studio/x.ts"]
+		records: {for k, v in _records if k != "bots" {(k): v}, bots: ["read ../studio/x.ts h"]}
+	}]},
+	{get: "chunks", expect: ["bots"]},
+]}
+cases: "an outside file no record names selects nothing": {suite: "harness", steps: [
+	{call: "harness.touched", args: [_args & {files: ["../studio/x.ts"], outside: ["../studio/x.ts"]}]},
+	{holds: {all: false, chunks: []}},
+]}
 
 // The image guard of tests/lint.ts on a stand-in app that ships tests/unit/select.js (PRONTO-3839): select.js is
 // the host tier's, the record paths it names are of a checkout, not files a driver opens in an image.

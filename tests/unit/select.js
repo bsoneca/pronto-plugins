@@ -6,6 +6,7 @@
 // Every app's copy of this file is the same, as unit.ts and schema.cue are (AGENTS.md); its
 // cases are brawl-chess's `selection` suite.
 import { createHash } from "node:crypto";
+import { posix } from "node:path";
 
 export const sha = (data) => createHash("sha256").update(data).digest("hex");
 
@@ -131,6 +132,10 @@ export function lineConcerns(line, f) {
   return dir === "" || dir === "." || f === dir || f.startsWith(`${dir}/`);
 }
 
+// Paths that are never test inputs: a suite's run reads none of them, so a change to one names no chunk.
+export const nonInputs = ["*.md", "tests/scenarios/**", "journal/**", "docs/**", ".gitignore"];
+const isNonInput = (f) => nonInputs.some((p) => p.endsWith("/**") ? f.startsWith(p.slice(0, -2)) : p === "*.md" ? f.endsWith(".md") : f === p);
+
 // What a changed file outside the app (`f` relative to the repository, `prefix` the app's own path in it, "" or "apps/x/") does:
 // the tool pins of the app or of a folder above it, and everything under .github/, change every chunk; anything else is ignored.
 export function outsideVerdict(files, prefix) {
@@ -161,7 +166,7 @@ export function pickOutput(now, reason) {
 // its exports, a file of app.shared, a case file naming no suite. Otherwise a chunk is selected for the first reason that
 // holds: its own files (a changed case file selects the chunks of every suite it holds), an export in its reach that changed,
 // a changed file a record of its suites read, or a suite with no record.
-export function touched({ base, head, files, records, caseSuites }) {
+export function touched({ base, head, files, records, caseSuites, outside = [] }) {
   if (!head) return { all: true, chunks: [], why: {} };
   const names = Object.keys(head.chunks ?? {}).sort();
   const everyChunk = (reason) => ({ all: true, chunks: names, why: Object.fromEntries(names.map((c) => [c, reason])) });
@@ -195,6 +200,10 @@ export function touched({ base, head, files, records, caseSuites }) {
     const bare = suites.find((s) => !(records?.[s] ?? []).length);
     if (bare) why[X] = `suite ${bare} has no record`;
   }
+  // An app file a child process imports, which no record names, must select every chunk, or the run stays green over an unrecorded input.
+  const ownerless = files.find((f) => !outside.includes(f) && moduleOf(f) === null && !/^tests\/unit\/[^/]+\.cue$/.test(f) && !f.startsWith("modules/") &&
+    !isNonInput(f) && !Object.values(head.chunks ?? {}).flat().some((s) => (records?.[s] ?? []).some((l) => lineConcerns(l, f))));
+  if (ownerless) return everyChunk(`${ownerless} changed: no module owns it and no green record names it`);
   // A case file whose suite no chunk holds cannot be judged: run everything.
   const lost = cases.flatMap((f) => named[f]).find((s) => !names.some((X) => head.chunks[X].includes(s)));
   if (lost) return everyChunk(`suite ${lost} is in no chunk`);
@@ -236,6 +245,8 @@ export function touchedNow(app, { base = "origin/main", worktree = false } = {})
   const out = outsideVerdict(all, prefix);
   if (out.all) return safe(out.all);
   const files = all.filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length)).sort();
+  // The changed files outside the app, by the path a record of the app would name them (../x from inside it).
+  const outside = all.filter((f) => !f.startsWith(prefix)).map((f) => posix.relative(prefix === "" ? "." : prefix, f)).sort();
   const caseSuites = {};
   for (const f of files.filter((f) => /^tests\/unit\/[^/]+\.cue$/.test(f))) {
     const now = read(`${dir}${f}`);
@@ -254,5 +265,5 @@ export function touchedNow(app, { base = "origin/main", worktree = false } = {})
       (records[suite] ??= []).push(...rec.lines);
     }
   }
-  return { head, ignored: out.ignored, ...touched({ base: before, head, files, records, caseSuites }) };
+  return { head, ignored: out.ignored, ...touched({ base: before, head, files: [...files, ...outside], records, caseSuites, outside }) };
 }
