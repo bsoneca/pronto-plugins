@@ -68,6 +68,16 @@ app: #App & {tests: ["harness"]}
 exactly one chunk, run by a check of the app's `test` (`tests/unit.ts -- <suite>` in `.bayt/checks.yaml`). `app` is the name of
 that chunk, never of a module.
 
+## Reads, shared files and what chunks.json holds
+
+A module's `reads` lists the modules whose exports it reads (beyond `needs`): a change to one of them re-selects it. `app` takes the
+same `reads` (the modules whose exports the suites and the app read) and `shared`, the app-relative files every chunk reads (the app's
+shared files). `reads` entries must name listed modules. `modules/build.nu` writes, after `suites` and `chunks`, `exports` (the
+sha256 of each exported module's bytes), `modules` (each module's sorted `needs` and `reads`), `app` (its sorted `reads` and
+`shared`) and `sql` (each table, view or function a module's export creates with `CREATE`, by name without its schema, to the first
+module that creates it), all sorted, so the same inputs give the same bytes. Once modules.cue has an `app`, every scenario
+(`tests/scenarios/*.cue` but `schema.cue`) declares `module: "<chunk>"`, a module's name or `app`, and `modules/lint.ts` refuses one that does not.
+
 ## Tests
 
 - [`tests.cue`](tests.cue): what the host writes, checked with `cue vet`.

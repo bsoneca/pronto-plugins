@@ -19,6 +19,15 @@ def export-one [name: string, all: record] {
 		mkdir ($d | path dirname)
 		$r.stdout | save --force $d
 	}
+	{digest: ($r.stdout | hash sha256), text: $r.stdout}
+}
+
+# The names of the SQL objects (tables, views, functions) a module's export creates: every string value of the export is
+# searched (its keys are not), the export's JSON text read for its string literals, which is linear in its size.
+def sql-names [text: string] {
+	$text | parse --regex '("(?:[^"\\]|\\.)*")(:?)' | where {|l| ($l.capture1 == "") and ($l.capture0 =~ "(?i)create") } | each {|l|
+		$l.capture0 | from json | parse --regex '(?i)create\s+(or\s+replace\s+)?(table|view|function)\s+(if\s+not\s+exists\s+)?(?<name>[a-z_][a-z0-9_.]*)' | get name | each {|n| $n | split row "." | last }
+	} | flatten
 }
 
 export def main [] {
@@ -27,11 +36,17 @@ export def main [] {
 	let doc = ($r.stdout | from json)
 	let all = ($doc | get modules)
 	mut done = ["schema"]
+	mut digests = {}
+	mut texts = {}
 	mut left = ($all | columns | where {|n| $n != "schema" })
 	while ($left | is-not-empty) {
 		let level = ($left | where {|n| ($all | get $n).needs | all {|d| $d in $done } })
 		if ($level | is-empty) { error make {msg: $"modules: a cycle among ($left | str join ', ')"} }
-		$level | par-each {|n| export-one $n $all } | ignore
+		let got = ($level | par-each {|n| {name: $n, ...(export-one $n $all)} })
+		for g in $got {
+			$digests = ($digests | insert $g.name $g.digest)
+			$texts = ($texts | insert $g.name $g.text)
+		}
 		$done = ($done | append $level)
 		$left = ($left | where {|n| $n not-in $level })
 	}
@@ -48,10 +63,31 @@ export def main [] {
 		}
 		mut chunks = {}
 		for p in $pairs { $chunks = ($chunks | insert ($p | get 0) (($p | get 1) | sort)) }
+		let exports = ($digests | transpose k v | sort-by k | reduce --fold {} {|it, acc| $acc | insert $it.k $it.v })
+		let mods = ($all | columns | sort | reduce --fold {} {|n, acc|
+			let m = ($all | get $n)
+			$acc | insert $n {needs: ($m.needs | sort), reads: (($m.reads? | default []) | sort)}
+		})
+		let app = {reads: (($doc.app.reads? | default []) | sort), shared: (($doc.app.shared? | default []) | sort)}
+		# The SQL names each module's export creates, in the order the modules are listed; a name in two modules stays with the first.
+		mut sql = {}
+		for n in ($all | columns) {
+			if $n == "schema" { continue }
+			for name in (sql-names ($texts | get $n) | uniq) {
+				if $name in ($sql | columns) {
+					print $"warning: sql name ($name) is in ($sql | get $name) and ($n); keeping ($sql | get $name)"
+				} else { $sql = ($sql | insert $name $n) }
+			}
+		}
+		let sql = ($sql | transpose k v | sort-by k | reduce --fold {} {|it, acc| $acc | insert $it.k $it.v })
 		{
 			"//": "written by modules/build.nu from modules/modules.cue and tests/unit/suites.cue: do not edit"
 			suites: $suites
 			chunks: $chunks
+			exports: $exports
+			modules: $mods
+			app: $app
+			sql: $sql
 		} | to json --indent 2 | $"($in)\n" | save --force --raw modules/chunks.json
 	}
 }
