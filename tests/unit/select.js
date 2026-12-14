@@ -91,11 +91,11 @@ export function chunk(env, suite, listed) {
   return names.includes(suite) ? "this" : "other";
 }
 
-// The modules chunk X's tests may depend on (modules/chunks.json, PRONTO-3760): X, what it needs and reads, what every
-// chunk reads (app.reads) and the schema, sorted. A chunk the file does not list still gets X, the schema and app.reads.
+// The modules chunk X's tests may depend on (modules/chunks.json, PRONTO-3760): X, what it needs and reads and the
+// schema, sorted. app.reads is read by the app chunk only; a chunk the file does not list still gets X and the schema.
 export function reachOf(chunks, X) {
   const m = chunks?.modules?.[X] ?? {};
-  return [...new Set([X, ...(m.needs ?? []), ...(m.reads ?? []), ...(chunks?.app?.reads ?? []), "schema"])].sort();
+  return [...new Set([X, ...(m.needs ?? []), ...(m.reads ?? []), ...(X === "app" ? (chunks?.app?.reads ?? []) : []), "schema"])].sort();
 }
 
 // What changes everything: a change to one of these app-relative paths ("dir/**": anything under dir) runs every chunk.
@@ -114,11 +114,18 @@ export const suitesIn = (text) => [...new Set([...(text ?? "").matchAll(/\bsuite
 // The module a generated or module file belongs to: modules/<m>/** (deps/ too), hatch-src/src/spec/<m>.js, spec/joined/<m>.json.
 export const moduleOf = (f) => /^modules\/([^/]+)\//.exec(f)?.[1] ?? /^hatch-src\/src\/spec\/([^/]+)\.js$/.exec(f)?.[1] ?? /^spec\/joined\/([^/]+)\.json$/.exec(f)?.[1] ?? null;
 
-// Whether a record line of a suite's green run names a changed file `f`: `read` lines exactly; `stat`, `dir` and `tree` lines
-// by prefix on a path boundary (a changed file under the directory, or the path itself). Env and cmd lines name no file.
+// Whether a record line of a suite's green run names a changed file `f`: `read` and `module` lines exactly; `stat`,
+// `dir` and `tree` lines by prefix on a path boundary (a changed file under the directory, or the path itself).
+// Env and cmd lines name no file.
 export function lineConcerns(line, f) {
-  const [kind, p] = line.split(" ");
-  if (kind === "read") return p === f;
+  // "<kind> <path> <hash>": the kind up to the first space, the path up to the last, so a path
+  // holding a space still matches; a line with no third field keeps its whole rest as the path.
+  const sp = line.indexOf(" ");
+  const kind = sp === -1 ? line : line.slice(0, sp);
+  const rest = sp === -1 ? "" : line.slice(sp + 1);
+  const last = rest.lastIndexOf(" ");
+  const p = last === -1 ? rest : rest.slice(0, last);
+  if (kind === "read" || kind === "module") return p === f;
   if (kind !== "stat" && kind !== "dir" && kind !== "tree") return false;
   const dir = (p ?? "").replace(/\/+$/, "");
   return dir === "" || dir === "." || f === dir || f.startsWith(`${dir}/`);
@@ -183,7 +190,7 @@ export function touched({ base, head, files, records, caseSuites }) {
     if (moved) { why[X] = `the export of ${moved} changed`; continue; }
     const other = files.find((f) => { const m = moduleOf(f); return m && !names.includes(m) && reachOf(head, X).includes(m); });
     if (other) { why[X] = `${other} is a file of ${moduleOf(other)}, in its reach`; continue; }
-    const read = files.filter((f) => !f.startsWith("modules/")).map((f) => [f, suites.find((s) => (records?.[s] ?? []).some((l) => lineConcerns(l, f)))]).find(([, s]) => s);
+    const read = files.map((f) => [f, suites.find((s) => (records?.[s] ?? []).some((l) => lineConcerns(l, f)))]).find(([, s]) => s);
     if (read) { why[X] = `${read[0]} is read by a green run of suite ${read[1]}`; continue; }
     const bare = suites.find((s) => !(records?.[s] ?? []).length);
     if (bare) why[X] = `suite ${bare} has no record`;
@@ -207,8 +214,10 @@ export function touchedNow(app, { base = "origin/main", worktree = false } = {})
   const names = Object.keys(head.chunks ?? {}).sort();
   const safe = (reason) => ({ head, all: true, chunks: names, why: Object.fromEntries(names.map((c) => [c, reason])) });
   const git = (...args) => {
-    const o = new Deno.Command("git", { args, cwd: dir, stdout: "piped", stderr: "null" }).outputSync();
-    return o.success ? new TextDecoder().decode(o.stdout) : null;
+    try {
+      const o = new Deno.Command("git", { args, cwd: dir, stdout: "piped", stderr: "null" }).outputSync();
+      return o.success ? new TextDecoder().decode(o.stdout) : null;
+    } catch { return null; }
   };
   const prefix = git("rev-parse", "--show-prefix")?.trim();
   const mb = git("merge-base", base, "HEAD")?.trim();

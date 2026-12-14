@@ -496,7 +496,9 @@ function untouchedModules<S extends Keyed>(appDir: string, scenarios: S[]): Map<
   if (!now || now.all) return left;
   for (const s of scenarios) {
     const module = (s as { module?: string }).module;
-    if (module && now.head.chunks[module] && !reachOf(now.head, module).some((m: string) => now.chunks.includes(m))) left.set(s.id, module);
+    // A scenario drives the whole running app: app.reads is in its reach too, though reachOf() joins it to the app chunk only.
+    const reach = module ? [...reachOf(now.head, module), ...(now.head?.app?.reads ?? [])] : [];
+    if (module && now.head.chunks[module] && !reach.some((m: string) => now.chunks.includes(m))) left.set(s.id, module);
   }
   return left;
 }
