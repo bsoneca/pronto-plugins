@@ -489,7 +489,8 @@ substrate: #Substrate & {
 		profile:   "factory-spike"
 		vmType:    "vz"
 		arch:      "aarch64"
-		cpu:       4
+		// 8, not 4: build 11's full Bonk Chess pass starved on 4 (load 33, kube-scheduler restarted, 7 non-drawn scenarios failed) (PRONTO-3814).
+		cpu:       8
 		memoryGiB: 24
 		disk:      60
 		runtime:   "docker"

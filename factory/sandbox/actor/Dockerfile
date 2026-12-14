@@ -456,7 +456,9 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     && test -z "$(git status --porcelain --untracked-files=all)" \
     # The host integration suite the verify actor runs (PRONTO-3814), offline and under the same memory bound as the other steps:
     # the tools and the browser are already installed, so a step that reaches the network fails here rather than in a paid run.
-    && memstep integrate "$ACTOR_MEM_LIMIT_GIB" env SCENARIOS_ALL=1 MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
+    # The warm step above already ran every scenario and seeded the green records; this proof only shows the stack starts and serves offline under the memory bound
+    # (a sign-in, a page, a fight, a purchase), so it runs four scenarios, not the whole suite (PRONTO-3883).
+    && memstep integrate "$ACTOR_MEM_LIMIT_GIB" env ONLY=passkey_signup,home_reading,fight-data,guest-subscribe MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
     && if [ "${OFFLINE_CHECK}" = "1" ]; then \
          rm -f hatch-src/.bundle-sha && ./saytw generate \
          && test -f hatch-src/.bundle-sha \
