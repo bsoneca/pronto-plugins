@@ -7,8 +7,8 @@
 //   - a module's `reads` (or app.reads) names a module that is not listed, or a module reads itself,
 //   - and, once modules.cue has an `app` (the suites no module owns) or a module names `tests`, the unit suites of
 //     tests/unit/suites.cue: each in exactly one chunk, and each run by a check of the app's `test`,
-//   - and, once modules.cue has an `app`, a scenario (tests/scenarios/*.cue but schema.cue) that does not declare
-//     `module: "<chunk>"`, a listed module's name or `app`.
+//   - and, once modules.cue has an `app`, each evaluated scenario (tests/scenarios/*.cue, schema.cue included) that
+//     names no `module: "<chunk>"`, a listed module's name or `app`; a file holding no scenario is no problem.
 // Written by pronto-modular-design (modular-design/lint.ts in pronto-plugins): regenerated, do not edit.
 
 type Module = { needs: string[]; reads?: string[]; owns: string[]; tests?: string[] };
@@ -72,17 +72,33 @@ for (const name of names) {
 }
 for (const d of app?.reads ?? []) if (!names.includes(d)) problems.push(`app reads ${d}, which is not listed`);
 
-// Once there is an `app`, every scenario names the chunk it belongs to: `module: "<chunk>"`.
+// Once there is an `app`, every scenario names the chunk it belongs to: `module: "<chunk>"`, a listed module's name
+// or `app`. The scenarios are read as they evaluate: a file that holds none is no problem, and one module's field is
+// not tied to the file it was written in (CUE unifies the folder).
 if (app !== null) {
-  let scenarios: string[] = [];
+  let files: string[] = [];
   try {
-    scenarios = [...Deno.readDirSync("tests/scenarios")].filter((f) => f.isFile && f.name.endsWith(".cue") && f.name !== "schema.cue").map((f) => f.name).sort();
+    files = [...Deno.readDirSync("tests/scenarios")].filter((f) => f.isFile && f.name.endsWith(".cue")).map((f) => `tests/scenarios/${f.name}`).sort();
   } catch { /* no tests/scenarios */ }
-  for (const f of scenarios) {
-    const text = await Deno.readTextFile(`tests/scenarios/${f}`);
-    const chunk = text.match(/^\s*module:\s*"([^"\n]+)"/m)?.[1];
-    if (chunk === undefined) problems.push(`tests/scenarios/${f} names no module: add module: "<chunk>" (a module's name, or app)`);
-    else if (chunk !== "app" && !names.includes(chunk)) problems.push(`tests/scenarios/${f} names module ${chunk}, which modules.cue does not list (a module's name, or app)`);
+  if (files.length) {
+    const evaluated = await cueRun(["export", ...files, "--out", "json", "-e", "scenarios"]);
+    if (evaluated.ok) {
+      const parsed: unknown = JSON.parse(evaluated.out);
+      if (parsed === null || typeof parsed !== "object") {
+        problems.push(`tests/scenarios: scenarios is ${parsed === null ? "null" : typeof parsed}, not an object of scenarios`);
+      } else {
+        for (const [id, s] of Object.entries(parsed as Record<string, { module?: string } | null>)) {
+          const chunk = s?.module;
+          if (chunk === undefined) problems.push(`scenario ${id} names no module: add module: "<chunk>" (a module's name, or app)`);
+          else if (chunk !== "app" && !names.includes(chunk)) problems.push(`scenario ${id} names module ${chunk}, which modules.cue does not list (a module's name, or app)`);
+        }
+      }
+    } else if (!/(^|\n)reference "scenarios" not found:\s*\n\s*--expression:/.test(evaluated.err)) {
+      // Only a folder with no `scenarios` field at all is nothing to check (cue's error on a line of its own: the cue
+      // budget wrapper may write lines before it); any other error (a reference inside a
+      // scenario that is not found included) is a problem.
+      problems.push(`tests/scenarios: ${evaluated.err}`);
+    }
   }
 }
 
