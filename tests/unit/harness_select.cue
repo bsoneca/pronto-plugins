@@ -234,3 +234,36 @@ _selectApp: {
 cases: "a check that ships tests/unit/select.js reports no image problem, though select.js names a file the image does not hold": {suite: "harness", steps: [
 	{call: "harness.lintIn", args: ["image", _selectApp], expect: {code: 0, out: "lint image: ok", err: ""}, why: "select.js is the host tier's: what it names is not read in an image"},
 ]}
+cases: "a file only a tree of the whole app or a dir line names is ownerless, so it selects every chunk": {suite: "harness", steps: [
+	{call: "harness.touched", args: [{
+		base: _base
+		head: _base
+		files: ["shell/x.js"]
+		records: {for k, v in _records if k != "bots" {(k): v}, bots: ["tree . h", "dir shell h"]}
+	}]},
+	{holds: {all: true, chunks: _all}},
+]}
+cases: "namesFile names a file only by a read line, a module line, or a tree line that holds it": {suite: "harness", steps: [
+	{call: "harness.namesFile", args: ["tree . h", "shell/x.js"], expect: false},
+	{call: "harness.namesFile", args: ["tree shell h", "shell/x.js"], expect: true},
+	{call: "harness.namesFile", args: ["dir shell h", "shell/x.js"], expect: false},
+	{call: "harness.namesFile", args: ["read a.js h", "a.js"], expect: true},
+]}
+cases: "a record of the app never matches a path outside it by prefix, while a record of the outside directory does": {suite: "harness", steps: [
+	{call: "harness.lineConcerns", args: ["tree . h", "../../docs/x.md"], expect: false},
+	{call: "harness.lineConcerns", args: ["tree ../studio h", "../studio/x.ts"], expect: true},
+]}
+cases: "a scenario .ts that no record names is an input; a scenario .cue is data": {suite: "harness", steps: [
+	{call: "harness.touched", args: [_args & {files: ["tests/scenarios/app.ts"]}]},
+	{holds: {all: true, chunks: _all}},
+	{call: "harness.touched", args: [_args & {files: ["tests/scenarios/x.cue"]}]},
+	{holds: {all: false, chunks: []}},
+]}
+cases: "outsidePaths lists the changed paths outside the app as the app's records name them": {suite: "harness", steps: [
+	{call: "harness.outsidePaths", args: [["apps/x/a", "studio/y.ts"], "apps/x/"], expect: ["../../studio/y.ts"]},
+	{call: "harness.outsidePaths", args: [["apps/x/a", "studio/y.ts"], ""], expect: []},
+]}
+cases: "a module-shaped file of a name that is no module, which no record names, selects every chunk": {suite: "harness", steps: [
+	{call: "harness.touched", args: [_args & {files: ["hatch-src/src/spec/ghost.js"]}]},
+	{holds: {all: true, chunks: _all}},
+]}
