@@ -11,7 +11,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
 cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios
 cp "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
-sed -e "s|^const latchDir = \"/Library/pronto-cd/pause\";|const latchDir = \"$T/latch/pause\";|" -e 's|^const STOP_GRACE = 60_000, TEARDOWN_GRACE = 300_000;|const STOP_GRACE = 6_000, TEARDOWN_GRACE = 2_000;|' "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
+sed -e "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" -e 's|^const STOP_GRACE = 60_000, TEARDOWN_GRACE = 300_000;|const STOP_GRACE = 6_000, TEARDOWN_GRACE = 2_000;|' "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
 grep -q '^const STOP_GRACE = 6_000, TEARDOWN_GRACE = 2_000;' apps/demo/release-cron/release-cron.ts || { echo "FAIL the graces are not rewritten: the constant moved" >&2; exit 1; }
 printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
 printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts

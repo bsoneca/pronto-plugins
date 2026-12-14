@@ -352,7 +352,7 @@ The launchd job carries `ExitTimeOut` 420 (PRONTO-3268): launchd KILLs a driver 
 
 Run these from the app's folder (`apps/brawl-chess`), where mise supplies deno and cue.
 Pausing is a file, `~/.cache/pronto/release-cron/<app>/paused`, so `touch` and `rm` work too.
-The owner can also pause with a latch: a folder only root writes, `/Library/pronto-cd/pause`, in which any entry named for the app pauses it. The path is a constant of `release-cron.ts` (the framework's, not an app's:
+The owner can also pause with a latch: a folder only root writes, `/Library/pronto-cd/pause` on a Mac and `/etc/pronto-cd/pause` on Linux, in which any entry named for the app pauses it. The path is a constant of `release-cron.ts` (the framework's, not an app's:
 no config value, no environment variable moves it), and where neither the folder nor its parent exists the latch holds nothing, so a machine without it sees no change. A run reads it at its start, beside the private
 `paused` file and before the lock, the fetch and any config, whatever ref it is asked for (`RELEASE_CRON_REF`, `RELEASE_CRON_NOW`). It stops the run as the private file does: a skipped run whose reason is exactly
 `paused` (the cd job, the session driver and the board match it), the detail on a line of its own, no `last` written (so no gap), no `failed` record, no bisect. The two pauses are independent, each enough alone, and

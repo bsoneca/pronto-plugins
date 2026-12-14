@@ -45,7 +45,8 @@ if (!app) throw new Error("name the app: release-cron.ts <app> [run|install|unin
 // pass `studio` to a Bonk Chess script, or the reverse), so a name that differs is refused before anything reads or writes state.
 // The owner's pause latch (PRONTO-2544): a folder only root writes, in which a root-made entry named for the app pauses it. The framework's own path, not an app's: nothing is there on a machine without it, and the
 // latch holds nothing then. A constant, never read from the environment or the config: the tests run a copy of this script with it replaced.
-const latchDir = "/Library/pronto-cd/pause";
+// Linux has no /Library: the framework keeps such folders under /etc there, so the latch is read at `/etc/pronto-cd/pause`, held to the same checks (cron.js `latched`: root's, mode 750, an entry at the app's name).
+const latchDir = Deno.build.os === "linux" ? "/etc/pronto-cd/pause" : "/Library/pronto-cd/pause";
 let hasCdCue = false;
 {
   let text: string | null = null;
@@ -148,8 +149,11 @@ const remote = (args: string[]) => Deno.env.get("GH_TOKEN")
   : args;
 
 // mise, as the shell finds it or sayt's own (which ./saytw installs): a shell or launchd without it on
-// the PATH still finds the app's tools through it.
-const mise = sh("sh", ["-c", "command -v mise"]).out || `${home}/Library/Caches/sayt/mise-v2026.8.11/mise`;
+// the PATH still finds the app's tools through it. Where sayt installs its own is the platform's cache folder
+// (~/Library/Caches/sayt on a Mac, ~/.cache/sayt on Linux); whichever of the two exists is used, and the
+// Mac's is the last resort, so a machine with neither behaves as before.
+const miseDir = (v: string) => [`${home}/Library/Caches/sayt/${v}/mise`, `${home}/.cache/sayt/${v}/mise`].find((p) => exists(p)) ?? `${home}/Library/Caches/sayt/${v}/mise`;
+const mise = sh("sh", ["-c", "command -v mise"]).out || miseDir("mise-v2026.8.11");
 
 // pause and resume tell the repository's other drivers of the app, when it has a publisher: RELEASE_CRON_PUBLISH (set and non-empty: it must exist, and is made absolute; empty is unset), else
 // .github/cd/publish-driver.sh at the repository's root, run with the app's name (pronto's: it publishes the driver, then `paused`, then `last`, to where the cd accounts read them, so a failure may leave part

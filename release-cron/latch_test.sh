@@ -11,8 +11,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios
 cp "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
-sed "s|^const latchDir = \"/Library/pronto-cd/pause\";|const latchDir = \"$T/latch/pause\";|" "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
+sed "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
 grep -q "^const latchDir = \"$T/latch/pause\";" apps/demo/release-cron/release-cron.ts || { echo "FAIL the scratch copy's latch folder was not replaced" >&2; exit 1; }
+# the shipped constant: the framework's folder on a Mac, /etc's on Linux (Deno.build.os picks, nothing else moves it)
+grep -q '^const latchDir = Deno.build.os === "linux" ? "/etc/pronto-cd/pause" : "/Library/pronto-cd/pause";' "$here/release-cron.ts" || { echo "FAIL release-cron.ts no longer picks the latch folder by OS" >&2; exit 1; }
 printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
 printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts
 printf '[env]\nX = "1"\n' > apps/demo/.mise.toml
@@ -121,4 +123,20 @@ git -C "$T/fixer" add -A; git -C "$T/fixer" -c user.email=t@t -c user.name=t com
 [ "$(cat apps/demo/release_cron.cue)" = BROKEN ] || fail "the script's own checkout is still the broken one"
 for i in 3 4; do verb demo run; [ "$code" -eq 0 ] && grep -q "would rehearse and release" "$T/out" || fail "fixed config, wake $i: the run goes on"; done
 [ "$(grep -c '"outcome":"dry"' "$state/runs.jsonl")" = 2 ] && [ "$(grep -c '"outcome":"failed"' "$state/runs.jsonl")" = 2 ] || fail "the two wakes after the fix run, the two before stay failed"; ok
+# sayt's own mise, where the shell has none: ~/Library/Caches/sayt on a Mac, ~/.cache/sayt on Linux, whichever exists (a machine with a mise on its PATH never reaches here)
+if command -v mise >/dev/null 2>&1; then echo "latch_test.sh: a mise is on this PATH: sayt's own is not exercised"
+else
+  cp "$T/bin/mise" "$T/bin/mise.stub"; mv "$T/bin/mise" "$T/bin/mise.gone"
+  # A scratch HOME: the block makes and removes sayt folders, never the real ones.
+  real_home=$HOME; export HOME="$T/sayt-home"; mkdir -p "$HOME"
+  sayt() { # <folder> -> a stub that says it was used and answers as the shell's did
+    mkdir -p "$HOME/$1/mise-v2026.8.11"; printf '#!/bin/sh\ntouch "%s/mise-%s"\nexec "%s/bin/mise.stub" "$@"\n' "$T" "$2" "$T" > "$HOME/$1/mise-v2026.8.11/mise"; chmod +x "$HOME/$1/mise-v2026.8.11/mise"
+  }
+  config; fresh; sayt ".cache/sayt" xdg; verb demo run
+  [ "$code" -eq 0 ] && grep -q "would rehearse and release" "$T/out" && [ -f "$T/mise-xdg" ] || fail "sayt's own mise in ~/.cache/sayt runs the app where the shell has none"; ok
+  rm -rf "$T/sayt-home/.cache" "$T/mise-xdg"
+  config; fresh; sayt "Library/Caches/sayt" mac; verb demo run
+  [ "$code" -eq 0 ] && grep -q "would rehearse and release" "$T/out" && [ -f "$T/mise-mac" ] || fail "sayt's own mise in ~/Library/Caches/sayt runs the app (the Mac's folder, unchanged)"; ok
+  export HOME="$real_home"; mv "$T/bin/mise.gone" "$T/bin/mise"
+fi
 echo "latch_test.sh: $pass passed"
