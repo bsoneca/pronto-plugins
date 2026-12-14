@@ -1150,18 +1150,36 @@ if (queue.length && hooks.stackReady) {
 // the browser's WebGL before the run loop. SCENARIOS_SOFTWARE_GL=skip leaves drawn scenarios out; without the env
 // the run goes on, one log line saying what the browser has.
 const gpuPolicySetting = gpuPolicy(Deno.env.get("SCENARIOS_SOFTWARE_GL"));
+// PRONTO-3814: a rehearsal and a release hold every scenario of the pass, so a policy that leaves drawn ones out would end one
+// green having shown none of them: skip is refused where SCENARIOS_QUEUE is set or the stack's priority says a release. The
+// browser is already launched above (so it is closed here first, as a stackReady throw closes it), and no scenario has run yet.
+if (gpuPolicySetting === "skip" && (Deno.env.get("SCENARIOS_QUEUE") !== undefined || Deno.env.get("STACK_PRIORITY") === "release")) {
+  await closing(browser.close(), 30_000);
+  throw new Error("SCENARIOS_SOFTWARE_GL=skip is refused in a rehearsal or a release run: those hold every scenario (PRONTO-3814)");
+}
 let gl: GL | null = null;
 if (hooks.needsGpu && queue.length) {
   const anyNeedsGpu = queue.some((s) => hooks.needsGpu!(s));
   if (anyNeedsGpu) {
+    // PRONTO-3814: the context is closed whatever the probe does, and a probe that throws or never answers fails open — the
+    // run goes on saying what happened, and what it cannot know of the browser is taken as no software known.
     const ctx = await browser.newContext();
-    const page = await ctx.newPage();
-    await page.goto("about:blank");
-    const probed: GL = await page.evaluate(PROBE);
-    gl = probed;
-    await ctx.close();
-    console.log(`scenarios: WebGL renderer ${probed.renderer} (${probed.software ? "software" : "hardware"})`);
-    if (probed.software && gpuPolicySetting === "run") console.log("scenarios: drawn scenarios run in software here; SCENARIOS_SOFTWARE_GL=skip leaves them out");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const page = await ctx.newPage();
+      await page.goto("about:blank");
+      const late = new Promise<GL>((_, reject) => { timer = setTimeout(() => reject(new Error("no WebGL answer in 30 s")), 30_000); });
+      const probed: GL = await Promise.race([page.evaluate(PROBE) as Promise<GL>, late]);
+      gl = probed;
+      console.log(`scenarios: WebGL renderer ${probed.renderer} (${probed.software ? "software" : "hardware"})`);
+      if (probed.software && gpuPolicySetting === "run") console.log("scenarios: drawn scenarios run in software here; SCENARIOS_SOFTWARE_GL=skip leaves them out");
+    } catch (e) {
+      gl = { software: false, renderer: "unknown" };
+      console.log(`scenarios: the GPU probe failed (${e instanceof Error ? e.message : String(e)}): drawn scenarios run here (fail open)`);
+    } finally {
+      clearTimeout(timer);
+      await ctx.close();
+    }
   }
 }
 // SCENARIOS_QUEUE (the rehearsal's, tests/rehearse.ts): a folder this run shares with other runs of the same pass,
@@ -1195,10 +1213,12 @@ const lanes = isDeployed ? spec.deployedParallel : lanesWithin(claimedWeight, 1,
 if (lanes < spec.parallel && !isDeployed) console.log(`scenarios: ${lanes} at once, not ${spec.parallel}: the claim weighs ${claimedWeight}`);
 // Never two scenarios that share a name (`shares`) at once: they contend for something of the one stack (a clock a seek pairs at).
 await runShared(queue, Math.min(lanes, queue.length), async (s) => {
-  if (!take(s.id)) return;
-  // GPU gate (PRONTO-3814): a scenario that needs a GPU on a software-only browser is left out when the policy says skip.
+  // GPU gate (PRONTO-3814): a scenario that needs a GPU on a software-only browser is left out when the policy says skip. It
+  // goes before the claim, so an id left out is never claimed in SCENARIOS_QUEUE: a pass would then hold a scenario no run
+  // was left to run, and the other lanes would pass it over (PRONTO-3814).
   const gpu = gpuOutcome(hooks.needsGpu?.(s) ?? false, gl, gpuPolicySetting);
   if (gpu.kind === "skip") { console.log(`- ${s.id}: not run here: ${gpu.why}`); noGpu.push(s.id); return; }
+  if (!take(s.id)) return;
   ran.push(s.id);
   let r = new Run(s), f = await r.run();
   // A throttled renderer's wedge is run again, twice at most, and said so. An unthrottled page that stopped
@@ -1217,6 +1237,11 @@ await runShared(queue, Math.min(lanes, queue.length), async (s) => {
     if (gap.kind === "known") gapped.add(s.id);
   }
 });
+// PRONTO-3814: as every scenario left out for want of a stack's stand-in (above), a run that ran none for want of a GPU has
+// shown nothing, and is no pass.
+// It fails at the end, after the browser is closed and the verdict (its skips counted) is written.
+const noneShown = ran.length === 0 && noGpu.length > 0;
+if (noneShown) console.log(`scenarios: every one asked for was left out (not run here, need a GPU: ${noGpu.join(", ")}), so nothing was shown`);
 // The flake report (schema.cue's `flakes`): each scenario that failed beside others, run again alone
 // once the pass is over. One that passes alone flaked under load: it stays failed, and is said and filed.
 const flaked: string[] = [];
@@ -1250,13 +1275,13 @@ const { blocking, knownGaps } = splitFailures(failedAll, gapped, pageErrorIds);
 // A verdict that cannot be written (a full disk) is said; a run that otherwise passed then exits 3, "no verdict",
 // never 1, so a bisect (rehearse.ts) cannot blame a healthy commit for it (PRONTO-683).
 let verdictUnwritten = false;
-if (verdictFile) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: sel.cached.length, byOtherLane: shared ? sel.run.length - ran.length - noGpu.length : 0, skipped: skipped.length, failed: blocking.length, failedIds: blocking.sort(), knownGaps }); }
+if (verdictFile) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: sel.cached.length, byOtherLane: shared ? sel.run.length - ran.length - noGpu.length : 0, skipped: skipped.length + noGpu.length, failed: blocking.length, failedIds: blocking.sort(), knownGaps }); }
 catch (e) { verdictUnwritten = true; console.error(`scenarios: the verdict could not be written to ${verdictFile}: ${e}`); }
 console.log(`scenarios: ${ran.length - failedAll.size} passed (${sel.cached.length} cached${shared ? `, ${sel.run.length - ran.length - noGpu.length} run by another lane` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}${noGpu.length ? `, ${noGpu.length} not run here (need a GPU: ${noGpu.join(", ")})` : ""}), ${blocking.length} failed${knownGaps.length ? `, ${knownGaps.length} known gap${knownGaps.length > 1 ? "s" : ""} (${knownGaps.join(", ")})` : ""}, in ${Math.round((Date.now() - t0) / 1000)}s`);
 if (pageErrors.length) console.log(`page errors:\n${pageErrors.join("\n")}`);
 if (flaked.length) console.log(`flakes under load: ${flaked.join(", ")}`);
 if (unmarked.length) throw new AggregateError(unmarked, `flake filing threw (the board refused, a marker not written, or git): ${unmarked.map(String).join("; ")}`);
-if (blocking.length || pageErrors.length || browserHung) Deno.exit(1);
+if (blocking.length || pageErrors.length || browserHung || noneShown) Deno.exit(1);
 if (verdictUnwritten) Deno.exit(3);
 
 // Files a flake once a week per scenario (a marker under ~/.cache/pronto/flakes/<app>); FLAKES_FILE=0 files none.
