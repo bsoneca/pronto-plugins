@@ -581,11 +581,16 @@ export class Run {
       if (!port) throw new Error("a database step needs DATABASE_PG_PORT, which a slot's commands have");
       const db = Deno.env.get("POSTGRES_DB") ?? spec.database;
       if (!db) throw new Error("a database step needs the app's `database` (tests/scenarios/*.cue) or POSTGRES_DB");
-      // The stack's own postgres binaries (.mise.host.toml) when none is named: a shim on PATH may have no version set here.
+      // The stack's own postgres binaries (.mise.host.toml) when none is named: a shim on PATH may have no version set here. The postgres tool is declared in the host profile only (apps/brawl-chess/.mise.host.toml), so mise must run with MISE_ENV=host.
       let psql = Deno.env.get("PSQL") ?? "psql";
       if (!Deno.env.get("PSQL")) {
-        const w = await new Deno.Command("mise", { args: ["where", "github:theseus-rs/postgresql-binaries"], stdout: "piped", stderr: "null" }).output().catch(() => null);
-        const found = w?.success ? new TextDecoder().decode(w.stdout).trim() : "";
+        let found = "";
+        // The tool is installed under its alias in the host profile (Linux), or under its github name (macOS): try both.
+        for (const name of ["postgres-3e889cd904bd", "github:theseus-rs/postgresql-binaries"]) {
+          const w = await new Deno.Command("mise", { args: ["where", name], env: { ...Deno.env.toObject(), MISE_ENV: "host" }, stdout: "piped", stderr: "null" }).output().catch(() => null);
+          found = w?.success ? new TextDecoder().decode(w.stdout).trim() : "";
+          if (found) break;
+        }
         if (found) psql = found + "/bin/psql";
       }
       const r = await new Deno.Command(psql, {
