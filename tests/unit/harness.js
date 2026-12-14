@@ -1,7 +1,7 @@
 // The harness's flake filing (harness/files/tests/scenarios/flakes.ts) on a fake board: one that
 // refuses, one that is missing, one that files. Each call is one filing into a fresh marks folder.
 import { fileFlake } from "../../harness/files/tests/scenarios/flakes.ts";
-import { lockArgs } from "../../harness/files/tests/unit/select.js";
+import { casesKey, lockArgs } from "../../harness/files/tests/unit/select.js";
 
 // The unit runner's lock flags (UNIT_LOCK, PRONTO-973), and what deno does with them: `deno info` on a module importing one
 // served here on 127.0.0.1 (no registry, a fresh DENO_DIR), against a lock that names nothing, with the flags lockArgs
@@ -615,3 +615,7 @@ export const sessionWaited = async (missing, seconds = 30) => {
 
 // The unit chunks a change touches (select.js `touched`, PRONTO-3760) and its helpers, called by harness_select.cue as harness.<name>.
 export { touched, reachOf, chunk, suitesIn, moduleOf, lineConcerns, treeSkips, namesFile, outsidePaths, outsideVerdict, baseVerdict, pickOutput } from "../../harness/files/tests/unit/select.js";
+
+// The cases' cache key (select.js casesKey, PRONTO-3884) and whether two of them differ.
+export const casesKeyOf = (entries, extra) => casesKey(entries, extra);
+export const differs = (a, b) => a !== b;

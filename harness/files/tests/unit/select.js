@@ -77,6 +77,15 @@ export const lockArgs = (lock) => lock ? [`--lock=${lock}`, "--frozen"] : [];
 // One key for a list of input lines, whatever their order.
 export const key = (lines) => sha([...new Set(lines)].sort().join("\n"));
 
+// The key of the cases' exported evaluation (PRONTO-3884): the app's files by content (`entries`, [path from the app, sha], whatever
+// their order) and `extra`: the case files, the cue in use (CUE, CUE_BUDGET_REAL) and the sha of unit.ts and select.js. Same inputs,
+// same key; one byte of any file, or another case list or cue, another.
+export const casesKey = (entries, extra) => key([
+  ...entries.map(([p, h]) => `file ${p} ${h}`),
+  ...(extra.files ?? []).map((f) => `case ${f}`),
+  `cue ${sha(extra.CUE ?? "")}`, `cuereal ${sha(extra.CUE_BUDGET_REAL ?? "")}`, `unit ${extra.unit ?? ""}`, `select ${extra.select ?? ""}`,
+]);
+
 // The name a suite's record goes by: its static inputs, so a record is only ever looked up by
 // the trees whose cases, runner, toolchain and modules are these.
 export const slotOf = (base) => key(base);
@@ -287,6 +296,8 @@ export function touchedNow(app, { base = "origin/main", worktree = false } = {})
   }
   const records = {};
   for (const suite of new Set(names.flatMap((c) => head.chunks[c]))) {
+    // `.task/unit/_cases` holds the cases' export, never a suite's records.
+    if (suite.startsWith("_")) continue;
     let entries = [];
     try { entries = [...Deno.readDirSync(`${dir}.task/unit/${suite}`)]; } catch (e) { if (e instanceof Deno.errors.NotFound) continue; return safe(`.task/unit/${suite} cannot be read`); }
     for (const e of entries) {
