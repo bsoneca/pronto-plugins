@@ -352,12 +352,13 @@ The launchd job carries `ExitTimeOut` 420 (PRONTO-3268): launchd KILLs a driver 
 
 Run these from the app's folder (`apps/brawl-chess`), where mise supplies deno and cue.
 Pausing is a file, `~/.cache/pronto/release-cron/<app>/paused`, so `touch` and `rm` work too.
-The owner can also pause with a latch: a folder only root writes, `/Library/pronto-cd/pause` on a Mac and `/etc/pronto-cd/pause` on Linux, in which any entry named for the app pauses it. The path is a constant of `release-cron.ts` (the framework's, not an app's:
+The owner can also pause with a latch: a folder only root writes, made the same way on both OSes (`/Library/pronto-cd/pause` on a Mac, `/etc/pronto-cd/pause` on Linux), owned by root, mode 750, with a group the runner
+account belongs to, in which any entry named for the app pauses it. The path is a constant of `release-cron.ts` (the framework's, not an app's:
 no config value, no environment variable moves it), and where neither the folder nor its parent exists the latch holds nothing, so a machine without it sees no change. A run reads it at its start, beside the private
 `paused` file and before the lock, the fetch and any config, whatever ref it is asked for (`RELEASE_CRON_REF`, `RELEASE_CRON_NOW`). It stops the run as the private file does: a skipped run whose reason is exactly
 `paused` (the cd job, the session driver and the board match it), the detail on a line of its own, no `last` written (so no gap), no `failed` record, no bisect. The two pauses are independent, each enough alone, and
-`pause`, `resume` and the run never write or remove the latch (its maker and remover are the owner's, outside this script). Every doubt is a pause (`cron.js` `latched`): a folder or its parent that cannot be looked at;
-a folder that is not a real directory (a link is not) of uid 0 with mode 750 (the group may read, nobody else anything); anything at the app's name, a link included; a name that is no app name. Where the app has a
+`pause`, `resume` and the run never write or remove the latch (its maker and remover are the owner's, outside this script). Every doubt is a pause (`cron.js` `latched`), and a doubt holds every app on the machine, not only the one the folder names: a folder or its parent the runner cannot look into (no read, no search, a parent of another
+owner's); a folder that is not a real directory (a link is not) of uid 0 with mode 750 (the group may read, nobody else anything); anything at the app's name, a link included; a name that is no app name. Where the app has a
 `cd.cue`, every verb refuses an app name other than the one its `releaseCron: "<name>"` names (a CLI name that is another's would take that app's state, lock and pause), before anything reads or writes state. Where it
 has none the name cannot be trusted to find the latch, so the folder or its parent existing is a pause (the detail says the app has no cd.cue); with neither, the run goes on. `release-cron/latch_test.sh` and the other
 shell tests run a scratch copy of the script whose constant names a folder of their own, so they never read the real one.

@@ -149,10 +149,12 @@ const remote = (args: string[]) => Deno.env.get("GH_TOKEN")
   : args;
 
 // mise, as the shell finds it or sayt's own (which ./saytw installs): a shell or launchd without it on
-// the PATH still finds the app's tools through it. Where sayt installs its own is the platform's cache folder
-// (~/Library/Caches/sayt on a Mac, ~/.cache/sayt on Linux); whichever of the two exists is used, and the
-// Mac's is the last resort, so a machine with neither behaves as before.
-const miseDir = (v: string) => [`${home}/Library/Caches/sayt/${v}/mise`, `${home}/.cache/sayt/${v}/mise`].find((p) => exists(p)) ?? `${home}/Library/Caches/sayt/${v}/mise`;
+// the PATH still finds the app's tools through it. Where sayt installs its own is the platform's cache folder:
+// ~/Library/Caches/sayt on a Mac, then sayt's cache root as ./saytw reads it, ${XDG_CACHE_HOME:-$HOME/.cache}/sayt
+// (on Linux, ~/.cache/sayt); whichever of the two exists is used, and the Mac's is the last resort, so a machine
+// with neither behaves as before.
+const saytCache = () => { const x = Deno.env.get("XDG_CACHE_HOME"); return x && x.length > 0 ? x : `${home}/.cache`; };
+const miseDir = (v: string) => [`${home}/Library/Caches/sayt/${v}/mise`, `${saytCache()}/sayt/${v}/mise`].find((p) => exists(p)) ?? `${home}/Library/Caches/sayt/${v}/mise`;
 const mise = sh("sh", ["-c", "command -v mise"]).out || miseDir("mise-v2026.8.11");
 
 // pause and resume tell the repository's other drivers of the app, when it has a publisher: RELEASE_CRON_PUBLISH (set and non-empty: it must exist, and is made absolute; empty is unset), else
