@@ -11,8 +11,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios
 cp "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
-sed "s|^const latchDir = \"/Library/pronto-cd/pause\";|const latchDir = \"$T/latch/pause\";|" "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
+sed "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
 grep -q "^const latchDir = \"$T/latch/pause\";" apps/demo/release-cron/release-cron.ts || { echo "FAIL the scratch copy's latch folder was not replaced" >&2; exit 1; }
+# the shipped constant: the framework's folder on a Mac, /etc's on Linux (Deno.build.os picks, nothing else moves it)
+grep -q '^const latchDir = Deno.build.os === "linux" ? "/etc/pronto-cd/pause" : "/Library/pronto-cd/pause";' "$here/release-cron.ts" || { echo "FAIL release-cron.ts no longer picks the latch folder by OS" >&2; exit 1; }
 printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
 printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts
 printf '[env]\nX = "1"\n' > apps/demo/.mise.toml
@@ -121,4 +123,28 @@ git -C "$T/fixer" add -A; git -C "$T/fixer" -c user.email=t@t -c user.name=t com
 [ "$(cat apps/demo/release_cron.cue)" = BROKEN ] || fail "the script's own checkout is still the broken one"
 for i in 3 4; do verb demo run; [ "$code" -eq 0 ] && grep -q "would rehearse and release" "$T/out" || fail "fixed config, wake $i: the run goes on"; done
 [ "$(grep -c '"outcome":"dry"' "$state/runs.jsonl")" = 2 ] && [ "$(grep -c '"outcome":"failed"' "$state/runs.jsonl")" = 2 ] || fail "the two wakes after the fix run, the two before stay failed"; ok
+# sayt's own mise, wherever the sayt cache root is, with no mise on the PATH whatever this host has: ~/Library/Caches/sayt
+# on a Mac, sayt's cache root (${XDG_CACHE_HOME:-$HOME/.cache}/sayt) elsewhere. The verbs run on a PATH of the block's own
+# (/usr/bin:/bin, the folder holding deno, and $T/bin whose mise is moved away), so a machine that has a mise still exercises
+# this, and a miseDir that stops finding sayt's folders fails here. HOME is a scratch folder under $T: every sayt folder the
+# block makes and removes is under it, never in the real home.
+cp "$T/bin/mise" "$T/bin/mise.stub"; mv "$T/bin/mise" "$T/bin/mise.gone"
+real_home=$HOME; deno_dir=$(dirname "$(command -v deno)"); real_path=$PATH
+export HOME="$T/sayt-home"; mkdir -p "$HOME"
+export PATH="/usr/bin:/bin:$deno_dir:$T/bin"
+sayt() { # <folder> -> a stub that says it was used and answers as the shell's did
+  mkdir -p "$1/mise-v2026.8.11"; printf '#!/bin/sh\ntouch "%s/mise-%s"\nexec "%s/bin/mise.stub" "$@"\n' "$T" "$2" "$T" > "$1/mise-v2026.8.11/mise"; chmod +x "$1/mise-v2026.8.11/mise"
+}
+config; fresh; sayt "$HOME/.cache/sayt" xdg; verb demo run
+[ "$code" -eq 0 ] && grep -q "would rehearse and release" "$T/out" && [ -f "$T/mise-xdg" ] || fail "sayt's own mise in ~/.cache/sayt runs the app where the shell has none"; ok
+rm -rf "$T/sayt-home/.cache" "$T/mise-xdg"
+config; fresh; sayt "$HOME/Library/Caches/sayt" mac; verb demo run
+[ "$code" -eq 0 ] && grep -q "would rehearse and release" "$T/out" && [ -f "$T/mise-mac" ] || fail "sayt's own mise in ~/Library/Caches/sayt runs the app (the Mac's folder, unchanged)"; ok
+rm -rf "$T/sayt-home/Library" "$T/mise-mac"
+# XDG_CACHE_HOME moves sayt's cache root, as ./saytw reads it: a mise there runs the app, with no ~/.cache/sayt and no Mac folder in the way
+xdg=$T/xdg-cache; mkdir -p "$xdg"; config; fresh; sayt "$xdg/sayt" env
+XDG_CACHE_HOME=$xdg verb demo run
+[ "$code" -eq 0 ] && grep -q "would rehearse and release" "$T/out" && [ -f "$T/mise-env" ] || fail "XDG_CACHE_HOME's sayt mise runs the app"; ok
+rm -rf "$xdg" "$T/mise-env"
+export PATH="$real_path"; export HOME="$real_home"; mv "$T/bin/mise.gone" "$T/bin/mise"
 echo "latch_test.sh: $pass passed"
