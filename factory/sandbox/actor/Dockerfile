@@ -454,11 +454,10 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
     && memstep lint "$ACTOR_MEM_LIMIT_GIB" ./saytw lint \
     && memstep test "$ACTOR_MEM_LIMIT_GIB" env UNIT_ALL=1 ./saytw test \
     && test -z "$(git status --porcelain --untracked-files=all)" \
-    # The host integration suite the verify actor runs (PRONTO-3814), offline and under the same memory bound as the other steps:
-    # the tools and the browser are already installed, so a step that reaches the network fails here rather than in a paid run.
-    # The warm step above already ran every scenario and seeded the green records; this proof only shows the stack starts and serves offline under the memory bound
-    # (a sign-in, a page, a fight, a purchase), so it runs four scenarios, not the whole suite (PRONTO-3883).
-    && memstep integrate "$ACTOR_MEM_LIMIT_GIB" env ONLY=passkey_signup,home_reading,fight-data,guest-subscribe MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
+    # No integrate@host here: under --network=none Chromium has only loopback, so navigator.onLine is false and omnishell's shell
+    # waits for an `online` event before adopting a served (ssg/ssr) document; the visual lint never sees a settled screen
+    # (PRONTO-3814, build 12). The verify actor's pod has an interface, so its lint is online. The warm step above runs the whole
+    # suite (with network) instead.
     && if [ "${OFFLINE_CHECK}" = "1" ]; then \
          rm -f hatch-src/.bundle-sha && ./saytw generate \
          && test -f hatch-src/.bundle-sha \
@@ -486,12 +485,14 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
       echo "a plain test on a fresh seeded checkout reported no suite cached:" >&2; cat /tmp/seeded-suites.log >&2; exit 1; \
     fi; \
     rm -f /tmp/seeded-test.log /tmp/seeded-suites.log; cd / && find /work/repo -mindepth 1 -delete; \
-    # Keep only ~/.cache/pronto/cue-mem, the learned peaks the image ships: the rest of what the wrapper
-    # learned here (the slot ledger, the stack reservations, the cue-cache log) is this build's own state,
-    # and so is everything the integration proof left behind — the scenario records and the premium
+    # Keep ~/.cache/pronto/cue-mem, the learned peaks the image ships, and also ~/.cache/pronto/scenarios,
+    # the green records the warm step's full pass wrote — a trial's integrate@host then runs only the
+    # scenarios its change touches (a record whose inputs no longer match is simply not used) (PRONTO-3883).
+    # The rest of what the wrapper learned here (the slot ledger, the stack reservations, the cue-cache log)
+    # is this build's own state, and so is everything the integration proof left behind — the premium
     # records under ~/.cache/pronto, and the host's own folders in /tmp.
     rm -rf "$HOME/.cache/pronto/stacks" "$HOME/.cache/pronto/cue-cache.log" "$HOME/.cache/pronto/slot-mem" \
-      "$HOME/.cache/pronto/scenarios" "$HOME/.cache/pronto/premium" /tmp/bayt-host-*
+      "$HOME/.cache/pronto/premium" /tmp/bayt-host-*
 
 # The same offline proof for apps/coach (PRONTO-3816), under the env an actor runs with (the ENV above) and no network: the gate the
 # warm step ran with network must run again with nothing to fetch, or a coach attempt on target would fail offline. Each step's peak is
