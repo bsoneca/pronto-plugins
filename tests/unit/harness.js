@@ -608,3 +608,6 @@ export const sessionWaited = async (missing, seconds = 30) => {
     return { value, reads, pauses };
   } catch (e) { return { error: e.message, reads, pauses }; }
 };
+
+// The unit chunks a change touches (select.js `touched`, PRONTO-3760) and its helpers, called by harness_select.cue as harness.<name>.
+export { touched, reachOf, chunk, suitesIn, moduleOf, lineConcerns, outsideVerdict, baseVerdict, pickOutput } from "../../harness/files/tests/unit/select.js";

@@ -3,7 +3,7 @@
 //   deno run -A tests/unit/pick.ts [--base <ref>]   prints {"chunks", "suites" (a list or "all"), "why"}; base is origin/main
 //   deno run -A tests/unit/pick.ts lint [--suggest] exits 1 with a line a violation on stderr; --suggest prints the `reads` that fix them
 // The rule is select.js's `touched`; this file only gathers its inputs and checks the declared reach (docs/test-selection.md).
-import { called, imports, needed, reach, reachOf, touchedNow } from "./select.js";
+import { baseVerdict, called, imports, moduleOf, needed, pickOutput, reach, reachOf, touchedNow } from "./select.js";
 import { loadScenarios } from "../scenarios/load.ts";
 import { relative } from "node:path";
 
@@ -14,14 +14,12 @@ type Chunks = { chunks: Record<string, string[]>; modules?: Record<string, { nee
 
 if (args[0] === "lint") Deno.exit(await lint(args.includes("--suggest")));
 
-const now = touchedNow(app, { base: arg("--base") ?? "origin/main" });
-if (!now) console.log(JSON.stringify({ suites: "all" }));
-else {
-  const { head, all, chunks, why } = now;
-  const forced = !!Deno.env.get("FORCE");
-  const suites = all || forced ? "all" : [...new Set(chunks.flatMap((c: string) => head.chunks[c]))].sort();
-  console.log(JSON.stringify({ chunks, suites, why }));
-}
+// A forced run (--all, FORCE=1) says all; a push to main (the merge base is HEAD) is said by touchedNow.
+const forced = baseVerdict({ force: args.includes("--all") || !!Deno.env.get("FORCE") });
+let now = null;
+if (forced) { try { now = { head: JSON.parse(Deno.readTextFileSync("modules/chunks.json")) }; } catch { /* not modular: all */ } }
+else now = touchedNow(app, { base: arg("--base") ?? "origin/main" });
+console.log(JSON.stringify(pickOutput(now, forced)));
 
 // Both checks of the module reach; returns the exit code.
 async function lint(suggest: boolean): Promise<number> {
@@ -68,7 +66,7 @@ async function lint(suggest: boolean): Promise<number> {
         if (!url.startsWith("file:")) continue;
         const file = rel(url);
         if (shared.has(file)) continue;
-        const m = /^hatch-src\/src\/spec\/([^/]+)\.js$/.exec(file)?.[1] ?? /^spec\/joined\/([^/]+)\.json$/.exec(file)?.[1] ?? /^modules\/([^/]+)\//.exec(file)?.[1];
+        const m = moduleOf(file) ?? /^deps\/([^/]+)\.json$/.exec(file)?.[1];
         if (m && known.has(m) && !allowed.has(m)) { problems.push(`suite ${suite} (chunk ${X}) reaches ${file}, module ${m} is not in its reach; add ${m} to modules.${X}.reads`); fix(X, m); }
       }
     }
@@ -80,7 +78,7 @@ async function lint(suggest: boolean): Promise<number> {
   const crud = (v: any, found: string[]) => {
     if (Array.isArray(v)) v.forEach((x) => crud(x, found));
     else if (v && typeof v === "object") {
-      if (typeof v.http?.path === "string") { const n = /\/crud\/(?:rpc\/)?([A-Za-z0-9_]+)/.exec(v.http.path)?.[1]; if (n) found.push(n); }
+      if (typeof v.http?.path === "string") { const n = /\/crud\/(?:rpc\/)?([A-Za-z0-9_]+)/.exec(v.http.path)?.[1]; if (n) found.push(n.toLowerCase()); }
       Object.values(v).forEach((x) => crud(x, found));
     }
     return found;

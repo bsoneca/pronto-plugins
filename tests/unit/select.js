@@ -102,19 +102,59 @@ export function reachOf(chunks, X) {
 const everything = [
   "mise.lock", ".mise.toml", "deno.json", "deno.jsonc", "deno.lock", "package.json", "hatch-src/package.json", "hatch-src/package-lock.json", "cue.mod/**", "saytw",
   "tests/unit.ts", "tests/unit/select.js", "tests/unit/pick.ts", "tests/unit/schema.cue", "tests/unit/suites.cue", "tests/unit/registry.js", "tests/scenarios/schema.cue", "tests/scenarios/select.ts",
-  "modules/modules.cue", "modules/modules_plugin.cue", "modules/build.nu", "modules/lint.ts", "modules/schema/**", "spec/schema.js", "program.cue", ".say.cue", ".bayt/**",
+  "modules/modules.cue", "modules/modules_plugin.cue", "modules/build.nu", "modules/lint.ts", "modules/schema/**", "spec/schema.js", "program.cue", ".say.cue", ".bayt/**", ".github/**",
 ];
 const isEverything = (f) => everything.some((p) => p.endsWith("/**") ? f.startsWith(p.slice(0, -2)) : f === p);
 // JSON with its keys in order, so two parses of one document compare as text.
 const plain = (v) => JSON.stringify(v, (_, x) => x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
 
+// The suites a unit case file names (`suite: "<name>"`), sorted: a file whose suite is not written as a literal says none.
+export const suitesIn = (text) => [...new Set([...(text ?? "").matchAll(/\bsuite:\s*"([a-z][a-z0-9_]*)"/g)].map((m) => m[1]))].sort();
+
+// The module a generated or module file belongs to: modules/<m>/** (deps/ too), hatch-src/src/spec/<m>.js, spec/joined/<m>.json.
+export const moduleOf = (f) => /^modules\/([^/]+)\//.exec(f)?.[1] ?? /^hatch-src\/src\/spec\/([^/]+)\.js$/.exec(f)?.[1] ?? /^spec\/joined\/([^/]+)\.json$/.exec(f)?.[1] ?? null;
+
+// Whether a record line of a suite's green run names a changed file `f`: `read` lines exactly; `stat`, `dir` and `tree` lines
+// by prefix on a path boundary (a changed file under the directory, or the path itself). Env and cmd lines name no file.
+export function lineConcerns(line, f) {
+  const [kind, p] = line.split(" ");
+  if (kind === "read") return p === f;
+  if (kind !== "stat" && kind !== "dir" && kind !== "tree") return false;
+  const dir = (p ?? "").replace(/\/+$/, "");
+  return dir === "" || dir === "." || f === dir || f.startsWith(`${dir}/`);
+}
+
+// What a changed file outside the app (`f` relative to the repository, `prefix` the app's own path in it, "" or "apps/x/") does:
+// the tool pins of the app or of a folder above it, and everything under .github/, change every chunk; anything else is ignored.
+export function outsideVerdict(files, prefix) {
+  const outside = files.filter((f) => !f.startsWith(prefix));
+  const pin = (f) => /(^|\/)(mise\.lock|\.mise\.toml|mise\.toml)$/.test(f) && prefix.startsWith(f.slice(0, Math.max(0, f.lastIndexOf("/") + 1)));
+  const trigger = outside.find((f) => f.startsWith(".github/") || pin(f));
+  return trigger ? { all: `${trigger} is outside the app and changes every chunk`, ignored: outside.length - 1 } : { all: null, ignored: outside.length };
+}
+
+// Why a run covers everything whatever the diff says: a push to main (the merge base is HEAD, an empty diff) or a forced run.
+export const baseVerdict = ({ mb = null, head = null, force = false }) => force ? "forced" : mb && head && mb === head ? "push to main" : null;
+
+// What pick.ts prints for a touched() answer: every chunk and suite under a reason that holds for all, else the touched ones.
+export function pickOutput(now, reason) {
+  if (!now) return { suites: "all", ...(reason ? { why: { all: reason } } : {}) };
+  const names = Object.keys(now.head.chunks ?? {}).sort();
+  if (reason) return { chunks: names, suites: "all", why: { all: reason } };
+  const { head, all, chunks, why } = now;
+  const out = now.ignored ? { outside: `${now.ignored} changed file(s) outside the app are ignored: none is a tool pin or under .github/` } : {};
+  return { chunks, suites: all ? "all" : [...new Set(chunks.flatMap((c) => head.chunks[c]))].sort(), why, ...out };
+}
+
 // Which unit chunks a change touches. `base` and `head` are modules/chunks.json as parsed at the merge base and now (null
 // where absent), `files` the changed paths relative to the app, `records` each suite's record lines of its green runs
-// ("file <path> <hash>", "read <path> <hash>"; a suite with none has no record). All is true, and every chunk selected,
+// ("file <path> <hash>", "read <path> <hash>", "dir|tree|stat <path> <hash>"; a suite with none has no record),
+// `caseSuites` the suites each changed tests/unit/*.cue names, at head and base. All is true, and every chunk selected,
 // whenever the change cannot be judged narrowly: no head or base, an everything-trigger, a change to chunks.json beyond
-// its exports, a file of app.shared. Otherwise a chunk is selected for the first reason that holds: its own files, an
-// export in its reach that changed, a changed file a record of its suites read, or a suite with no record.
-export function touched({ base, head, files, records }) {
+// its exports, a file of app.shared, a case file naming no suite. Otherwise a chunk is selected for the first reason that
+// holds: its own files (a changed case file selects the chunks of every suite it holds), an export in its reach that changed,
+// a changed file a record of its suites read, or a suite with no record.
+export function touched({ base, head, files, records, caseSuites }) {
   if (!head) return { all: true, chunks: [], why: {} };
   const names = Object.keys(head.chunks ?? {}).sort();
   const everyChunk = (reason) => ({ all: true, chunks: names, why: Object.fromEntries(names.map((c) => [c, reason])) });
@@ -126,18 +166,31 @@ export function touched({ base, head, files, records }) {
   if (plain(baseRest) !== plain(headRest)) return everyChunk("modules/chunks.json changed beyond its exports");
   const shared = files.find((f) => (head.app?.shared ?? []).includes(f));
   if (shared) return everyChunk(`${shared} is shared by every chunk`);
+  const cases = files.filter((f) => /^tests\/unit\/[^/]+\.cue$/.test(f));
+  const named = {};
+  for (const f of cases) {
+    const found = caseSuites?.[f] ?? [];
+    if (!found.length) return everyChunk(`${f} changed and names no suite`);
+    named[f] = found;
+  }
   const why = {};
   for (const X of names) {
     const suites = head.chunks[X];
-    const own = files.find((f) => f.startsWith(`modules/${X}/`) || suites.some((s) => f === `tests/unit/${s}.cue`));
+    const caseFile = cases.find((f) => named[f].some((s) => suites.includes(s)));
+    const own = files.find((f) => moduleOf(f) === X) ?? caseFile;
     if (own) { why[X] = `its own file ${own} changed`; continue; }
     const moved = reachOf(head, X).find((m) => (base.exports ?? {})[m] !== (head.exports ?? {})[m]);
     if (moved) { why[X] = `the export of ${moved} changed`; continue; }
-    const read = files.filter((f) => !f.startsWith("modules/")).map((f) => [f, suites.find((s) => (records?.[s] ?? []).some((l) => l.split(" ")[1] === f))]).find(([, s]) => s);
+    const other = files.find((f) => { const m = moduleOf(f); return m && !names.includes(m) && reachOf(head, X).includes(m); });
+    if (other) { why[X] = `${other} is a file of ${moduleOf(other)}, in its reach`; continue; }
+    const read = files.filter((f) => !f.startsWith("modules/")).map((f) => [f, suites.find((s) => (records?.[s] ?? []).some((l) => lineConcerns(l, f)))]).find(([, s]) => s);
     if (read) { why[X] = `${read[0]} is read by a green run of suite ${read[1]}`; continue; }
     const bare = suites.find((s) => !(records?.[s] ?? []).length);
     if (bare) why[X] = `suite ${bare} has no record`;
   }
+  // A case file whose suite no chunk holds cannot be judged: run everything.
+  const lost = cases.flatMap((f) => named[f]).find((s) => !names.some((X) => head.chunks[X].includes(s)));
+  if (lost) return everyChunk(`suite ${lost} is in no chunk`);
   return { all: false, chunks: Object.keys(why).sort(), why };
 }
 
@@ -160,6 +213,9 @@ export function touchedNow(app, { base = "origin/main", worktree = false } = {})
   const prefix = git("rev-parse", "--show-prefix")?.trim();
   const mb = git("merge-base", base, "HEAD")?.trim();
   if (prefix === undefined || prefix === null || !mb) return safe("git cannot say what changed since the base");
+  // The merge base is HEAD itself: a push to main (or a branch with no commits), whose diff is empty. Run everything.
+  const pushed = worktree ? null : baseVerdict({ mb, head: git("rev-parse", "HEAD")?.trim() });
+  if (pushed) return safe(pushed);
   const shown = git("show", `${mb}:${prefix}modules/chunks.json`);
   let before = null;
   try { before = shown === null ? null : JSON.parse(shown); } catch { before = null; }
@@ -167,7 +223,16 @@ export function touchedNow(app, { base = "origin/main", worktree = false } = {})
     ? [git("diff", "--name-only", "--no-renames", "-z", mb), git("ls-files", "-o", "--exclude-standard", "--full-name", "-z")]
     : [git("diff", "--name-only", "--no-renames", "-z", `${mb}...HEAD`)];
   if (listed.some((l) => l === null)) return safe("git cannot say what changed since the base");
-  const files = [...new Set(listed.flatMap((l) => l.split("\0")).filter((f) => f && f.startsWith(prefix)).map((f) => f.slice(prefix.length)))].sort();
+  const all = [...new Set(listed.flatMap((l) => l.split("\0")).filter(Boolean))];
+  const out = outsideVerdict(all, prefix);
+  if (out.all) return safe(out.all);
+  const files = all.filter((f) => f.startsWith(prefix)).map((f) => f.slice(prefix.length)).sort();
+  const caseSuites = {};
+  for (const f of files.filter((f) => /^tests\/unit\/[^/]+\.cue$/.test(f))) {
+    const now = read(`${dir}${f}`);
+    const was = git("show", `${mb}:${prefix}${f}`);
+    caseSuites[f] = [...new Set([...suitesIn(now), ...suitesIn(was)])].sort();
+  }
   const records = {};
   for (const suite of new Set(names.flatMap((c) => head.chunks[c]))) {
     let entries = [];
@@ -180,5 +245,5 @@ export function touchedNow(app, { base = "origin/main", worktree = false } = {})
       (records[suite] ??= []).push(...rec.lines);
     }
   }
-  return { head, ...touched({ base: before, head, files, records }) };
+  return { head, ignored: out.ignored, ...touched({ base: before, head, files, records, caseSuites }) };
 }

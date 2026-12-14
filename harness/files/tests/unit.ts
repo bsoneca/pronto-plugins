@@ -51,8 +51,8 @@ if (!suite) throw new Error("name the suite (tests/unit/suites.cue)");
 if (!Deno.env.get("UNIT_OBSERVED_TO")) {
   const unitSuites = Deno.env.get("UNIT_SUITES") ?? "";
   let listed = "";
-  if (unitSuites.split(/[\s,]+/).filter(Boolean).length) {
-    // The read is conditional: a project without suites.cue has no chunk to name.
+  if (unitSuites.trim() !== "-" && unitSuites.split(/[\s,]+/).filter(Boolean).length) {
+    // The read is conditional on a real name list: "-" (no suite) and an empty value (all) need no suites.cue.
     listed = Deno.readTextFileSync(new URL("./unit/suites.cue", import.meta.url));
   }
   const verdict = chunk(unitSuites, suite, listed);

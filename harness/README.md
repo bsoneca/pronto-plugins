@@ -90,7 +90,7 @@ Exits 0 when clean (and with no chunks.json), else 1 with a line a violation on 
 
 By hand (`INTEGRATE_LOCAL_DRIVERS=all`), `tests/scenarios/select.ts` keeps only the scenarios whose module's reach was touched (counting uncommitted changes) and logs each other as `skipped, module <m> untouched`; a scenario with no `module`, `SCENARIOS_ALL` and a rehearsal run every one. The scenario's `module?` field is in `tests/scenarios/schema.cue`.
 
-The cases for `touched()`, `reachOf()` and `UNIT_SUITES=-` are in `tests/unit/touched.cue` (suite `selection`).
+The cases for `touched()`, `reachOf()` and `UNIT_SUITES=-` are in `tests/unit/harness_select.cue` (suite `harness`).
 
 ## Tests
 
