@@ -73,7 +73,7 @@ when no check of `test` runs `tests/unit.ts -- <suite>` (`.bayt/checks.yaml`). `
 
 ## Reads, shared files and what chunks.json holds
 
-A module's `reads` lists the modules whose exports it reads (beyond `needs`): a change to one of them re-selects it. `app` takes the
+A module's `reads` lists the modules whose exports it reads (beyond `needs`): a change to one of them re-selects it. Each chunk selects on its own `reads` alone; `app.reads` joins the app chunk's reach only. `app` takes the
 same `reads` (the modules whose exports the suites and the app read) and `shared`, the app-relative files every chunk reads (the app's
 shared files). `reads` entries must name listed modules. `modules/build.nu` writes, after `suites` and `chunks`, `exports` (the
 sha256 of each exported module's bytes), `modules` (each module's sorted `needs` and `reads`), `app` (its sorted `reads` and

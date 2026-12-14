@@ -118,7 +118,13 @@ export const moduleOf = (f) => /^modules\/([^/]+)\//.exec(f)?.[1] ?? /^hatch-src
 // `dir` and `tree` lines by prefix on a path boundary (a changed file under the directory, or the path itself).
 // Env and cmd lines name no file.
 export function lineConcerns(line, f) {
-  const [kind, p] = line.split(" ");
+  // "<kind> <path> <hash>": the kind up to the first space, the path up to the last, so a path
+  // holding a space still matches; a line with no third field keeps its whole rest as the path.
+  const sp = line.indexOf(" ");
+  const kind = sp === -1 ? line : line.slice(0, sp);
+  const rest = sp === -1 ? "" : line.slice(sp + 1);
+  const last = rest.lastIndexOf(" ");
+  const p = last === -1 ? rest : rest.slice(0, last);
   if (kind === "read" || kind === "module") return p === f;
   if (kind !== "stat" && kind !== "dir" && kind !== "tree") return false;
   const dir = (p ?? "").replace(/\/+$/, "");
@@ -184,7 +190,7 @@ export function touched({ base, head, files, records, caseSuites }) {
     if (moved) { why[X] = `the export of ${moved} changed`; continue; }
     const other = files.find((f) => { const m = moduleOf(f); return m && !names.includes(m) && reachOf(head, X).includes(m); });
     if (other) { why[X] = `${other} is a file of ${moduleOf(other)}, in its reach`; continue; }
-    const read = files.filter((f) => !f.startsWith("modules/")).map((f) => [f, suites.find((s) => (records?.[s] ?? []).some((l) => lineConcerns(l, f)))]).find(([, s]) => s);
+    const read = files.map((f) => [f, suites.find((s) => (records?.[s] ?? []).some((l) => lineConcerns(l, f)))]).find(([, s]) => s);
     if (read) { why[X] = `${read[0]} is read by a green run of suite ${read[1]}`; continue; }
     const bare = suites.find((s) => !(records?.[s] ?? []).length);
     if (bare) why[X] = `suite ${bare} has no record`;
@@ -208,8 +214,10 @@ export function touchedNow(app, { base = "origin/main", worktree = false } = {})
   const names = Object.keys(head.chunks ?? {}).sort();
   const safe = (reason) => ({ head, all: true, chunks: names, why: Object.fromEntries(names.map((c) => [c, reason])) });
   const git = (...args) => {
-    const o = new Deno.Command("git", { args, cwd: dir, stdout: "piped", stderr: "null" }).outputSync();
-    return o.success ? new TextDecoder().decode(o.stdout) : null;
+    try {
+      const o = new Deno.Command("git", { args, cwd: dir, stdout: "piped", stderr: "null" }).outputSync();
+      return o.success ? new TextDecoder().decode(o.stdout) : null;
+    } catch { return null; }
   };
   const prefix = git("rev-parse", "--show-prefix")?.trim();
   const mb = git("merge-base", base, "HEAD")?.trim();
