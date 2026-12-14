@@ -9,12 +9,14 @@
 // memory (a cue's own resident size is read while it runs, to correct its claim; the machine's free
 // memory is read as a veto on starting another evaluation or a heavy claim).
 //
-//   Ports. Slot n's ports are STACK_PORT_BASE (33000) + 100·(n-1) onward, for STACK_SLOTS (160) slots: the door (CADDY_DOOR_PORT, and
+//   Ports. Slot n's ports are STACK_PORT_BASE + 100·(n-1) onward, for STACK_SLOTS slots, each default following
+//   the host's ephemeral range (portConfig): the door (CADDY_DOOR_PORT, and
 //   CADDY_TLS_HOST_PORT, which ORIGIN names) first, then each ${<VAR>_PORT:-<n>} variable of
 //   .bayt/process-compose.yaml by name, then each port a process reads as a literal (`PORT=N`, `--port N`), by number, wherever it appears; a port only a probe or a url names keeps its number. Above the
-//   10000-32767 bayt and pronto-identity hash an app's ports into, below macOS's ephemeral 49152: 160
-//   slots, none another's, whichever app holds it. Accounts on one machine split that window with
-//   STACK_PORT_BASE and STACK_SLOTS: 33000 x 80 and 41000 x 80. The stack runs from the slot's own copy of the app
+//   10000-32767 bayt and pronto-identity hash an app's ports into, below the host's ephemeral ports: 33000 x 160
+//   on a macOS machine (its ephemerals start at 49152), 61000 x 45 on a stock Ubuntu one (its /proc range is
+//   32768-60999, and 61000 is the first base clear of it). Accounts on one machine split that window with
+//   STACK_PORT_BASE and STACK_SLOTS: 33000 x 80 and 41000 x 80 on a Mac, 61000 x 22 and 63200 x 23 on Linux. The stack runs from the slot's own copy of the app
 //   (<pool>/slot-<n>/app): every entry a link to the checkout's, but .bayt/process-compose.yaml,
 //   written with the slot's ports. A slot is held as <pool>/slot-<n>/pid (STACK_POOL, else
 //   /tmp/pronto-stacks); STACK_SLOT=<n> asks for one by number (a command run under tests/slot.ts is
@@ -271,17 +273,44 @@ const stackHeadWaitMs = positive(Deno.env.get("STACK_HEAD_WAIT"), 600) * 1000;
 const cueGomax = () => positive(Deno.env.get("GOMAXPROCS"), Math.max(1, Math.min(positive(Deno.env.get("CUE_MAX_CORES"), 7), budget)));
 const say = (s: string) => console.error(`slot: ${s}`);
 
-// Slot ports start at STACK_PORT_BASE (default 33000) and there are STACK_SLOTS slots (default 160), so accounts
-// on one machine split the window: 33000 x 80 and 41000 x 80 (PRONTO-2270). The base is an integer from 32768
-// (above the 10000-32767 hash range) whose last port, base + 100 * slots - 1, is 65535 or below; a range that
-// crosses 49152 (macOS's ephemeral ports) warns. Read on first use, so a bad value breaks only what needs ports.
-export const portConfig = (baseV: string | undefined, slotsV: string | undefined, warn: (s: string) => void = () => {}) => {
+// The host's ephemeral (outgoing-connection) ports: macOS's 49152-65535, Linux's from procfs. A Linux host whose
+// range cannot be read says so, rather than guessing the stock Ubuntu range and handing out ports the host uses.
+export const ephemeralRange = (): { lo: number; hi: number } => {
+  if (Deno.build.os !== "linux") return { lo: 49152, hi: 65535 };
+  const file = "/proc/sys/net/ipv4/ip_local_port_range";
+  let text = "";
+  try { text = Deno.readTextFileSync(file); } catch (e) { throw new Error(`cannot read this host's ephemeral port range (${file}: ${(e as Error).message}): set STACK_PORT_BASE and STACK_SLOTS`); }
+  const [lo, hi] = text.trim().split(/\s+/).map(Number);
+  if (!(Number.isInteger(lo) && Number.isInteger(hi) && lo > 0 && hi > lo)) throw new Error(`this host's ephemeral port range is not "lo hi" (${file}: ${JSON.stringify(text.trim())}): set STACK_PORT_BASE and STACK_SLOTS`);
+  return { lo, hi };
+};
+
+// Slot ports start at STACK_PORT_BASE and there are STACK_SLOTS slots, so accounts
+// on one machine split the window: 33000 x 80 and 41000 x 80 on a Mac, 61000 x 22 and 63200 x 23 on Linux
+// (PRONTO-2270, PRONTO-3844). Both defaults follow the host's ephemeral range, not a number of one machine:
+// 33000 while its slots end clear of the range (macOS: 160 slots end at 48999), and past it otherwise
+// (eph.hi + 1, 61000 on a stock Ubuntu, whose range runs to 60999), with as many slots as fit under 65536
+// (45 from 61000). The base is an integer from 32768 (above the 10000-32767 hash range) whose last port,
+// base + 100 * slots - 1, is 65535 or below; a window that overlaps the host's ephemeral ports warns. Read on
+// first use, so a bad value breaks only what needs ports. `eph` is the host's range, a parameter so a case
+// can hold it; the host's own is read only when a default or the warning needs it.
+export const portConfig = (baseV: string | undefined, slotsV: string | undefined, warn: (s: string) => void = () => {}, eph?: { lo: number; hi: number }) => {
   const sl = slotsV?.trim(), b = baseV?.trim();
-  const slots = sl ? Number(sl) : 160, base = b ? Number(b) : 33000;
-  if (sl && (!/^[0-9]+$/.test(sl) || slots < 1 || slots > 160)) throw new Error(`STACK_SLOTS must be an integer from 1 to 160, got ${JSON.stringify(slotsV)}`);
+  if (sl && (!/^[0-9]+$/.test(sl) || Number(sl) < 1 || Number(sl) > 160)) throw new Error(`STACK_SLOTS must be an integer from 1 to 160, got ${JSON.stringify(slotsV)}`);
+  const want = sl ? Number(sl) : 160;
+  // Defaults: 33000 when `want` slots from there end clear of the host's ephemeral ports, else just above them.
+  const range = eph ?? (b ? undefined : ephemeralRange());
+  const base = b ? Number(b) : (33000 + 100 * want - 1 >= range!.lo && 33000 <= range!.hi ? range!.hi + 1 : 33000);
+  // A base given by hand keeps 160 slots unless STACK_SLOTS says otherwise (its range is then checked below);
+  // a default base takes as many as fit under 65536.
+  const slots = sl ? want : b ? 160 : Math.min(160, Math.floor((65536 - base) / 100));
   const top = 65535 - (100 * slots - 1);
+  if (!b && (slots < 1 || base > top)) throw new Error(`this host's ephemeral ports ${range!.lo}-${range!.hi} leave no room for ${want} slots above them: set STACK_PORT_BASE and STACK_SLOTS`);
   if (b && (!/^[0-9]+$/.test(b) || base < 32768 || base > top)) throw new Error(`STACK_PORT_BASE must be an integer from 32768 to ${top} (its ${slots} slots must end at or below 65535), got ${JSON.stringify(baseV)}`);
-  if (base <= 49152 && base + 100 * slots - 1 >= 49152) warn(`STACK_PORT_BASE ${base} with ${slots} slots reaches port ${base + 100 * slots - 1}, into macOS's ephemeral ports from 49152`);
+  // A base by hand is checked against the host's range when it can be read; an unreadable one only skips the warning.
+  let r = range;
+  if (!r) { try { r = ephemeralRange(); } catch { /* no warning without a range */ } }
+  if (r && base <= r.hi && base + 100 * slots - 1 >= r.lo) warn(`STACK_PORT_BASE ${base} with ${slots} slots reaches ${base}-${base + 100 * slots - 1}, into this host's ephemeral ports ${r.lo}-${r.hi}`);
   return { base, slots };
 };
 let config: { base: number; slots: number } | undefined;
@@ -293,8 +322,9 @@ export const doorOf = (n: number, base = stackPorts().base) => base + 100 * (n -
 export type Slot = { n: number; dir: string; door: number; env: Record<string, string>; release: () => void; queued: number; admitted: number; free: number };
 
 // The slot's ports, from the app's process-compose: the variables and the literals, each its own.
-export const layout = (compose: string, n: number) => {
-  const base = doorOf(n);
+// `door`: slot n's first port, the base's own unless a case holds it (the unit cases, on any host's range).
+export const layout = (compose: string, n: number, door = doorOf(n)) => {
+  const base = door;
   const doors = ["CADDY_DOOR_PORT", "CADDY_TLS_HOST_PORT"];
   const vars = [...new Set([...compose.matchAll(/\$\{([A-Z0-9_]+_PORT):-[0-9]+\}/g)].map((m) => m[1]))].filter((v) => !doors.includes(v)).sort();
   // A literal port moves only where a process reads it, and then everywhere it appears (its probe, its url): `PORT=N` (a whole word or a `_PORT` suffix), `ADDR=` and `LISTEN=` (with a
@@ -1733,7 +1763,8 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       say(`slot ${n}: ${url}, ports ${door}-${door + 99}, weight ${weight} of ${budget}${tail}, from ${copy}`);
       // mise reads the copy's .mise.toml, which it trusts as the checkout's.
       const trusted = [Deno.env.get("MISE_TRUSTED_CONFIG_PATHS"), copy].filter(Boolean).join(":");
-      const env = { ...Object.fromEntries(Object.entries(ports).map(([k, v]) => [k, String(v)])), ORIGIN: url, APP_URL: url, STACK_SLOT: String(n), ...claimEnv(weight), PRONTO_GATE_DIR: app, MISE_TRUSTED_CONFIG_PATHS: trusted };
+      // The base the slot's doors came from: the app's own checks read it to tell a stack's door from another's (aprende's tests/scenarios/stack.ts).
+      const env = { ...Object.fromEntries(Object.entries(ports).map(([k, v]) => [k, String(v)])), ORIGIN: url, APP_URL: url, STACK_SLOT: String(n), STACK_PORT_BASE: String(stackPorts().base), STACK_SLOTS: String(stackPorts().slots), ...claimEnv(weight), PRONTO_GATE_DIR: app, MISE_TRUSTED_CONFIG_PATHS: trusted };
       const release = () => {
         try { Deno.removeSync(`${dir}/pid`); } catch { /* gone */ }
         releaseBrowsers(pid);

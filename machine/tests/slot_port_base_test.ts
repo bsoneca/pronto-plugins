@@ -14,11 +14,13 @@ const run = async (env: Record<string, string>, code: string) => {
   Deno.removeSync(script);
   return { ok: o.success, out: new TextDecoder().decode(o.stdout).trim(), err: new TextDecoder().decode(o.stderr) };
 };
+// The host's ephemeral ports are a parameter, so these hold on any OS: macOS's, and stock Ubuntu's.
+const MAC = { lo: 49152, hi: 65535 }, LINUX = { lo: 32768, hi: 60999 };
 const compose = "a: ${DB_PORT:-5432}\nb: ${CADDY_DOOR_PORT:-8080}\n";
 
 Deno.test("unset, empty and blank keep 33000 and 160 slots, silently", () => {
   const warned: string[] = [];
-  for (const v of [undefined, "", " "]) assert.deepEqual(portConfig(v, v, (m) => warned.push(m)), { base: 33000, slots: 160 });
+  for (const v of [undefined, "", " "]) assert.deepEqual(portConfig(v, v, (m) => warned.push(m), MAC), { base: 33000, slots: 160 });
   assert.deepEqual(warned, []);
   assert.equal(doorOf(1, 33000), 33000);
   assert.equal(doorOf(3, 33000), 33200);
@@ -44,11 +46,32 @@ Deno.test("bad bases and slot counts are refused", () => {
 
 Deno.test("a range crossing 49152 warns", () => {
   const warned: string[] = [];
-  portConfig("49000", "80", (m) => warned.push(m));
+  portConfig("49000", "80", (m) => warned.push(m), MAC);
   assert.equal(warned.length, 1);
   assert.match(warned[0], /49152/);
-  portConfig("33000", "160", (m) => warned.push(m));
+  portConfig("33000", "160", (m) => warned.push(m), MAC);
   assert.equal(warned.length, 1);
+});
+
+Deno.test("on a Linux host the defaults move past the ephemeral ports (PRONTO-3844)", () => {
+  assert.deepEqual(portConfig(undefined, undefined, undefined, LINUX), { base: 61000, slots: 45 });
+  assert.deepEqual(portConfig(undefined, "20", undefined, LINUX), { base: 61000, slots: 20 });
+  assert.deepEqual(portConfig("63200", "23", undefined, LINUX), { base: 63200, slots: 23 });
+  // Slots asked for that do not fit above the range, or a range that leaves none, are refused rather than given doors past 65535.
+  assert.throws(() => portConfig(undefined, "80", undefined, LINUX), /leave no room for 80 slots/);
+  assert.throws(() => portConfig(undefined, undefined, undefined, { lo: 1024, hi: 65535 }), /leave no room for 160 slots/);
+  // A base set by hand keeps its 160 slots (and is refused as before when they do not fit); inside the range it warns.
+  assert.throws(() => portConfig("61000", undefined, undefined, LINUX), /STACK_PORT_BASE/);
+  const warned: string[] = [];
+  assert.deepEqual(portConfig("33000", undefined, (m) => warned.push(m), LINUX), { base: 33000, slots: 160 });
+  assert.match(warned[0], /into this host's ephemeral ports 32768-60999/);
+});
+
+Deno.test("the base and the slots a slot exports read back to the same window (PRONTO-3844)", () => {
+  const first = portConfig(undefined, undefined, undefined, LINUX);
+  assert.deepEqual(portConfig(String(first.base), String(first.slots), undefined, LINUX), first);
+  const mac = portConfig(undefined, undefined, undefined, MAC);
+  assert.deepEqual(portConfig(String(mac.base), String(mac.slots), undefined, MAC), mac);
 });
 
 Deno.test("a stale-scan case reads the recorded door, else the base's", () => {
