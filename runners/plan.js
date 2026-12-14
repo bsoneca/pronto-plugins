@@ -448,8 +448,6 @@ function linuxCommands(plan, name, step, ctx) {
     root('mv', '-f', `${dest}.new`, dest),
   ];
   if (step === 'hook') return [folder(dirOf(r.hook.path)), ...put(r.hook.sha256, `${ctx.stage}/job-started.sh`, r.hook.path, r.hook.mode)];
-  // An applier's own runner has only its hook here: its unit is runners.ts's.
-  if (!r.user) return [];
   const manifest = `${dirOf(r.dir)}/tree.list`;
   const keep = `${r.dir}/${r.work}`;
   const diag = `${r.dir}/_diag`;

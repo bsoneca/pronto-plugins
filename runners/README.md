@@ -94,10 +94,8 @@ back afterwards. Every kubectl and helm call names the plan's context and never 
 
 For a host setup, `apply` downloads the runner (checked against its sha256) into its folder,
 registers it, and writes and loads its launchd agent (`~/Library/LaunchAgents/actions.runner.<owner>-<repo>.<name>.plist`,
-logs in `~/Library/Logs/` under the same name), each only when missing or changed. On Linux it writes
-the systemd unit GitHub's `svc.sh` would (`/etc/systemd/system/actions.runner.<owner>-<repo>.<name>.service`,
-run as the person who applies, `Nice=` the runner's), with `sudo -n`, then reloads, enables and
-restarts it. Where sudo asks for a password, `apply` stops and says so. Registering
+logs in `~/Library/Logs/` under the same name), each only when missing or changed. On Linux every
+runner is an account's, with a systemd unit of its own ("On Linux" below). Registering
 takes a short-lived token that `apply` fetches with `gh api` (admin on the repository) and hands to
 `config.sh`, never to a file or the screen. When gh can't fetch it, `apply` prints the command for
 someone who can. `status` shows the agent's state and GitHub's view of the runner (online, busy);
@@ -229,14 +227,18 @@ the account `pronto-cd` (no sudo of its own), on two runners: `pronto-cd-linux-p
 deno run -A runners/runners.ts bsoneca-lenovo apply   # on the machine, as an account with sudo; gh with admin on the repo
 ```
 
-- **The schema** refuses a `pr` or `owner` account, a trusted runner without `admits`, and an admit
+- **The schema** refuses a `pr` or `owner` account, a runner without a `user` or `admits`, and an admit
   that is not at `refs/heads/main`, has no `jobs`, or names an event other than `workflow_run`,
-  `schedule` or `workflow_dispatch`.
+  `schedule` or `workflow_dispatch`. An `env` name must be a plain one, never `ACTIONS_*`, `RUNNER_*`,
+  `HOME`, `PATH`, `BASH_ENV` or `ENV`; a value has no space, newline or quote.
 - **The job-started hook** (`/opt/pronto-runners/<name>/job-started.sh`, `root:root` 755) refuses the job
   unless all hold: the account; `GITHUB_REPOSITORY`; `GITHUB_REF` `refs/heads/main`; a listed
   `GITHUB_WORKFLOW_REF`, `GITHUB_EVENT_NAME` and `GITHUB_JOB` together; a `$HOME` of mode 700; `gh`,
   `git` and `jq` resolving to files root owns. An unset variable refuses.
-- **The unit** (`root:root` 644) runs as the account with the hook in its environment,
+- **No re-runs**: `GITHUB_RUN_ATTEMPT` must be 1. To run a failed release again, start a new run.
+- **A `workflow_run` job** also needs its event file (`jq` on `$GITHUB_EVENT_PATH`) to say the earlier
+  run was a `push` whose head repository is this one.
+- **The unit** (`root:root` 644) runs as the account with the hook in its environment (its last line),
   `NoNewPrivileges=yes`, and the runner's folder read-only but `_work` and `_diag`.
 - **The folder** is `root:<group>`, folders 750 and files 640 or 750, but `_work` and `_diag` (the
   account's, 700). The lock refuses a mount point, a hard link, a link into `_work` or `_diag`, and any

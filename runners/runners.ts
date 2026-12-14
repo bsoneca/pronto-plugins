@@ -1,6 +1,6 @@
 // runners: GitHub Actions runners on a cluster, an ARC runner scale set per repository (or
 // organization) whose runners build through one shared BuildKit; or, for a host setup, GitHub's
-// runner on this machine as a launchd agent (macOS) or a systemd unit (Linux, installed with sudo), or, with an account of its own, a LaunchDaemon or a locked-down unit. README.md says more. From this repository's root:
+// runner on this machine as a launchd agent (macOS) or with an account of its own, a LaunchDaemon; on Linux always a locked-down systemd unit of an account's. README.md says more. From this repository's root:
 //   deno run -A runners/runners.ts <setup> apply    the VM (a Colima setup's), the controller, BuildKit, then the scale sets;
 //                                                   a host setup's runners downloaded, registered and their services started
 //   deno run -A runners/runners.ts <setup> status   the releases and the pods; a host runner's agent and GitHub's view of it
@@ -105,8 +105,7 @@ type HostRunner = {
 };
 
 // A host runner's service: a launchd agent in the person's session, or a systemd unit of the
-// system's, written and started with `sudo -n` (a sudo that asks for a password stops the apply
-// with the commands to run).
+// system's, stopped and removed with `sudo -n` (it is written by plan.js's steps).
 type Service = { loaded(label: string): Promise<boolean>; same(svc: HostRunner["service"]): Promise<boolean>; install(svc: HostRunner["service"]): Promise<void>; stop(svc: HostRunner["service"]): Promise<void>; remove(svc: HostRunner["service"]): Promise<void>; state(label: string): Promise<string> };
 
 const launchd = async (): Promise<Service> => {
@@ -149,8 +148,8 @@ const launchd = async (): Promise<Service> => {
 };
 
 const systemd = (): Service => {
-  const sudo = async (args: string[], input?: string) => {
-    const o = await run("sudo", ["-n", ...args], input);
+  const sudo = async (args: string[]) => {
+    const o = await run("sudo", ["-n", ...args]);
     if (!o.ok) {
       say(`sudo -n ${args.join(" ")} failed: ${o.err || o.out}`);
       say("a systemd unit is the system's: run apply where sudo needs no password, or run that as root and apply again");
@@ -163,12 +162,7 @@ const systemd = (): Service => {
     same: async (svc) => {
       try { return (await Deno.readTextFile(svc.path)) === svc.unit; } catch { return false; }
     },
-    install: async (svc) => {
-      await sudo(["tee", svc.path], svc.unit);
-      await sudo(["systemctl", "daemon-reload"]);
-      await sudo(["systemctl", "enable", svc.label]);
-      await sudo(["systemctl", "restart", svc.label]);
-    },
+    install: () => Promise.reject(new Error("a unit is installed by its hook and daemon steps")),
     stop: async (svc) => {
       if (await loaded(svc.label)) await sudo(["systemctl", "stop", svc.label]);
     },

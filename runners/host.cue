@@ -262,6 +262,8 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					// A Linux runner holds production credentials: this repository's main, whatever the workflow's ref says.
 					if P._os == "linux" {"[ \"${GITHUB_REPOSITORY:-}\" = \"\(_repo)\" ] || fail \"repository ${GITHUB_REPOSITORY:-unset}\""},
 					if P._os == "linux" {"[ \"${GITHUB_REF:-}\" = \"refs/heads/main\" ] || fail \"ref ${GITHUB_REF:-unset}\""},
+					// A re-run repeats an older commit's job with today's credentials.
+					if P._os == "linux" {"[ \"${GITHUB_RUN_ATTEMPT:-}\" = \"1\" ] || fail \"run attempt ${GITHUB_RUN_ATTEMPT:-unset}\""},
 					"case \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}\(_jobVar)\" in",
 					for a in r.admits for e in a.events for end in [
 						if a.jobs != _|_ for j in a.jobs {"|\(j)\""},
@@ -270,6 +272,13 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					] {"  \"\(_repo)/\(a.workflow)@\(a.ref)|\(e)\(end)) ;;"},
 					"  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-})\(_jobSaid)\";;",
 					"esac",
+					// workflow_run runs main's workflow after any run, a fork's pull request's too: only after a push to this repository.
+					if P._os == "linux" {strings.Join([
+						"if [ \"$GITHUB_EVENT_NAME\" = \"workflow_run\" ]; then",
+						"  push=$(/usr/bin/jq -r --arg repo \"\(_repo)\" '.workflow_run.event == \"push\" and .workflow_run.head_repository.full_name == $repo' \"${GITHUB_EVENT_PATH:-}\" 2>/dev/null) || fail \"cannot read the event\"",
+						"  [ \"$push\" = \"true\" ] || fail \"the workflow run is not of a push to \(_repo)\"",
+						"fi",
+					], "\n")},
 					"[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"",
 					if r.user != "" {
 						strings.Join([
@@ -339,13 +348,14 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 							"TimeoutStopSec=5min",
 							"Nice=\(r.nice)",
 							"Environment=ACTIONS_RUNNER_SVC=1",
-							"Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=\(_hookPath)",
 							"Environment=HOME=\(_home)",
 							for k, v in P.env {"Environment=\(k)=\(v)"},
 							for k, v in r.env {"Environment=\(k)=\(v)"},
 							"ReadOnlyPaths=\(dir)",
 							"ReadWritePaths=\(dir)/\(work) \(dir)/_diag",
 							"NoNewPrivileges=yes",
+							// Last: of two Environment= lines for one name, systemd keeps the later.
+							"Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=\(_hookPath)",
 							"",
 							"[Install]",
 							"WantedBy=multi-user.target",
@@ -443,33 +453,6 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					]
 				}
 
-				// svc.sh's unit (its actions.runner.service.template): the system's, run as the person,
-				// stopped gently so a job may finish.
-				if P.service == "systemd" && r.user == "" {service: {
-					label: string
-					path:  "/etc/systemd/system/\(label).service"
-					unit: strings.Join([
-						"[Unit]",
-						"Description=GitHub Actions Runner (\(_repo).\(name))",
-						"After=network.target",
-						"",
-						"[Service]",
-						"ExecStart=/bin/bash \(dir)/bin/runsvc.sh",
-						"User=\(P.user)",
-						"WorkingDirectory=\(dir)",
-						"KillMode=process",
-						"KillSignal=SIGTERM",
-						"TimeoutStopSec=5min",
-						"Nice=\(r.nice)",
-						"Environment=ACTIONS_RUNNER_SVC=1",
-						for k, v in P.env {"Environment=\(k)=\(v)"},
-						if len(r.admits) > 0 {"Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=\(_hookPath)"},
-						"",
-						"[Install]",
-						"WantedBy=multi-user.target",
-						"",
-					], "\n")
-				}}
 			}
 		}}
 	}

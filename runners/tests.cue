@@ -19,17 +19,25 @@ setups: {
 		}
 		buildkit: emulate: ["linux/amd64", "linux/riscv64"]
 	}
-	// A Linux machine's runners, a systemd unit each, that send nothing amd64 anywhere.
+	// A Linux machine's runners, an account's systemd unit each, that send nothing amd64 anywhere.
 	"check-linux": {
 		cluster: host: {os: "linux", arch: "x64"}
 		github: owner: "acme"
 		amd64: "none"
-		hostRunners: "shop-linux": repo: "shop"
+		accounts: ci: role: "trusted"
+		hostRunners: "shop-linux": {
+			repo: "shop", user: "ci"
+			admits: [{workflow: ".github/workflows/cd.yml", events: ["schedule"], jobs: ["release"]}]
+		}
 	}
 	"check-linux-arm": {
 		cluster: host: os: "linux"
 		github: owner: "acme"
-		hostRunners: "shop-arm": repo: "shop"
+		accounts: ci: role: "trusted"
+		hostRunners: "shop-arm": {
+			repo: "shop", user: "ci"
+			admits: [{workflow: ".github/workflows/cd.yml", events: ["schedule"], jobs: ["release"]}]
+		}
 	}
 	// A cluster whose BuildKit emulates nothing: it builds its own platform only.
 	"check-plain": {
@@ -165,8 +173,8 @@ amd64Env: {
 	agent: _shop.service.plist.EnvironmentVariables.PRONTO_AMD64
 } & {pod: {name: "PRONTO_AMD64", value: "emulate"}, agent: "cloud-build"}
 
-// A Linux host: GitHub's linux runner for its arch, pinned, run by the systemd unit svc.sh writes,
-// as the person, with no Homebrew on its PATH.
+// A Linux host: GitHub's linux runner for its arch, pinned, run by a locked-down systemd unit
+// as its account, with the system's PATH.
 _linux: plans["check-linux"]
 _lx:    _linux.host["shop-linux"]
 linux: {
@@ -186,7 +194,7 @@ linux: {
 	arm:     true
 	unit:    "/etc/systemd/system/actions.runner.acme-shop.shop-linux.service"
 	plist:   true
-	path:    "/Users/check/.deno/bin:/Users/check/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+	path:    "/usr/bin:/bin"
 }
 linuxUnit: _lx.service.unit & """
 	[Unit]
@@ -194,15 +202,21 @@ linuxUnit: _lx.service.unit & """
 	After=network.target
 
 	[Service]
-	ExecStart=/bin/bash /Users/check/actions-runners/shop-linux/bin/runsvc.sh
-	User=check
-	WorkingDirectory=/Users/check/actions-runners/shop-linux
+	ExecStart=/bin/bash /opt/pronto-runners/shop-linux/runner/bin/runsvc.sh
+	User=ci
+	Group=ci
+	WorkingDirectory=/opt/pronto-runners/shop-linux/runner
 	KillMode=process
 	KillSignal=SIGTERM
 	TimeoutStopSec=5min
 	Nice=10
 	Environment=ACTIONS_RUNNER_SVC=1
+	Environment=HOME=/home/ci
 	Environment=PRONTO_AMD64=none
+	ReadOnlyPaths=/opt/pronto-runners/shop-linux/runner
+	ReadWritePaths=/opt/pronto-runners/shop-linux/runner/_work /opt/pronto-runners/shop-linux/runner/_diag
+	NoNewPrivileges=yes
+	Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/shop-linux/job-started.sh
 
 	[Install]
 	WantedBy=multi-user.target

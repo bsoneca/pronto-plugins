@@ -1001,7 +1001,7 @@ cases: {
 	]}
 	for n, h in _rnLxAdmitted {
 		"the Linux hook admits \(n)": {suite: "runners", steps: [
-			{call: "probe.runHook", args: [h.hook, _rnOk & {env: h.env}]},
+			{call: "probe.runHook", args: [h.hook, _rnOk & {env: h.env, files: "event.json": _rnLxPush}]},
 			{keep: "ran"},
 			{get: "code", expect: 0},
 		]}
@@ -1015,6 +1015,43 @@ cases: {
 			{get: "said", matches: "^runner pronto-cd-linux-release refuses: "},
 		]}
 	}
+	"the Linux hook reads no event file for a schedule or a dispatch": {suite: "runners", steps: [
+		for e in ["schedule", "workflow_dispatch"] for s in [{call: "probe.runHook", args: [_rnLxRelease, _rnOk & {env: _rnLxEnv & {GITHUB_EVENT_NAME: e}}]}, {keep: "ran"}, {get: "code", expect: 0}] {s},
+	]}
+	for n, f in _rnLxEvents {
+		"the Linux hook refuses a workflow_run whose event \(n)": {suite: "runners", steps: [
+			{call: "probe.runHook", args: [_rnLxRelease, _rnOk & {env: _rnLxEnv, files: f.files}]},
+			{keep: "ran"},
+			{get: "code", expect: 1},
+			{use: "ran"},
+			{get: "said", matches: f.said},
+		]}
+	}
+	"the Linux unit's last Environment line, after every other, is the hook's": {suite: "runners", steps: [
+		for n, h in _rnLx {call: "probe.includes", args: [h.service.unit, "NoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/\(n)/job-started.sh\n\n[Install]"], expect: true},
+	]}
+	"the schema refuses a Linux env that takes over the hook, the runner, the home, the PATH or bash, or carries a newline": {suite: "runners", steps: [
+		{call: "probe.setupRefused", args: [(_rnLxEnvSetup & {_env: "STACK_POOL: \"/var/tmp/x\""}).body], expect: false, why: "the valid env the others each break"},
+		for e in [
+			"ACTIONS_RUNNER_HOOK_JOB_STARTED: \"/tmp/x\"",
+			"ACTIONS_X: \"1\"",
+			"RUNNER_TEMP: \"/tmp\"",
+			"HOME: \"/tmp\"",
+			"PATH: \"/tmp\"",
+			"BASH_ENV: \"/tmp/x\"",
+			"ENV: \"/tmp/x\"",
+			"\"A\\nExecStartPre\": \"x\"",
+			"\"A=B\": \"x\"",
+			"A: \"x\\nExecStartPre=/bin/true\"",
+		] {call: "probe.setupRefused", args: [(_rnLxEnvSetup & {_env: e}).body], expect: true},
+	]}
+	"the schema refuses a Linux runner without a user or without admits": {suite: "runners", steps: [
+		for b in [
+			_rnLxHost + "hostRunners: h: repo: \"r\"",
+			_rnLxHost + "hostRunners: h: {repo: \"r\", admits: [\(_rnLxAdmit)]}",
+			_rnLxHost + "accounts: tr: role: \"trusted\"\nhostRunners: h: {repo: \"r\", user: \"tr\", admits: []}",
+		] {call: "probe.setupRefused", args: [b], expect: true},
+	]}
 	"the schema refuses a Linux pr or owner account, a trusted runner without admits, empty jobs, and an admit wider than a job at main": {suite: "runners", steps: [
 		{call: "probe.setupRefused", args: [(_rnLxSetup & {_admit: _rnLxAdmit}).body], expect: false, why: "the valid setup the others each break"},
 		for b in [
@@ -1064,7 +1101,18 @@ cases: {
 
 _rnLx:        rn.plans["bsoneca-lenovo"].host
 _rnLxRelease: _rnLx["pronto-cd-linux-release"].hook.text
-_rnLxEnv: {GITHUB_REPOSITORY: *"bsoneca/pronto" | string, GITHUB_REF: *"refs/heads/main" | string, GITHUB_WORKFLOW_REF: *"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main" | string, GITHUB_EVENT_NAME: *"workflow_run" | string, GITHUB_JOB: *"release" | string}
+_rnLxEnv: {GITHUB_REPOSITORY: *"bsoneca/pronto" | string, GITHUB_REF: *"refs/heads/main" | string, GITHUB_WORKFLOW_REF: *"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main" | string, GITHUB_EVENT_NAME: *"workflow_run" | string, GITHUB_JOB: *"release" | string, GITHUB_RUN_ATTEMPT: *"1" | string, GITHUB_EVENT_PATH: *"@tmp/event.json" | string}
+_rnLxPush: "{\"workflow_run\":{\"event\":\"push\",\"head_repository\":{\"full_name\":\"bsoneca/pronto\"}}}"
+_rnLxNotPush: "the workflow run is not of a push to bsoneca/pronto$"
+_rnLxEvents: {
+	"is a pull request's": {files: "event.json": "{\"workflow_run\":{\"event\":\"pull_request\",\"head_repository\":{\"full_name\":\"bsoneca/pronto\"}}}", said: _rnLxNotPush}
+	"is of a fork": {files: "event.json": "{\"workflow_run\":{\"event\":\"push\",\"head_repository\":{\"full_name\":\"evil/pronto\"}}}", said: _rnLxNotPush}
+	"says nothing of a run": {files: "event.json": "{}", said: _rnLxNotPush}
+	"is empty": {files: "event.json": "", said: "refuses: "}
+	"is not JSON": {files: "event.json": "{", said: "cannot read the event$"}
+	"is JSON and then not": {files: "event.json": _rnLxPush + " x", said: "cannot read the event$"}
+	"is missing": {files: {}, said: "cannot read the event$"}
+}
 _rnLxAdmitted: {
 	for e in ["workflow_run", "schedule", "workflow_dispatch"] {
 		"release on \(e)": {hook: _rnLxRelease, env: _rnLxEnv & {GITHUB_EVENT_NAME: e}}
@@ -1082,16 +1130,21 @@ _rnLxRefused: {
 		"another repository": {GITHUB_REPOSITORY: "bsoneca/other"}
 		"job mirror": {GITHUB_JOB: "mirror"}
 		"the plan's job on the release runner": {GITHUB_JOB: "release-plan"}
-	} {(n): _rnOk & {env: _rnLxEnv & v}}
-	for k in ["GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_WORKFLOW_REF", "GITHUB_EVENT_NAME", "GITHUB_JOB"] {
-		"\(k) unset": _rnOk & {env: {for x, v in _rnLxEnv if x != k {(x): v}}}
+		"a re-run": {GITHUB_RUN_ATTEMPT: "2"}
+	} {(n): _rnOk & {env: _rnLxEnv & v, files: "event.json": _rnLxPush}}
+	for k in ["GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_WORKFLOW_REF", "GITHUB_EVENT_NAME", "GITHUB_JOB", "GITHUB_RUN_ATTEMPT", "GITHUB_EVENT_PATH"] {
+		"\(k) unset": _rnOk & {env: {for x, v in _rnLxEnv if x != k {(x): v}}, files: "event.json": _rnLxPush}
 	}
-	"the wrong account": _rnOk & {user: "someone-else", env: _rnLxEnv}
-	"a home that is not mode 700": _rnOk & {homeMode: 0o750, env: _rnLxEnv}
-	"tools that are not root's": _rnOk & {sub: {"rootuid=0": "rootuid=999999"}, env: _rnLxEnv}
+	"the wrong account": _rnOk & {user: "someone-else", env: _rnLxEnv, files: "event.json": _rnLxPush}
+	"a home that is not mode 700": _rnOk & {homeMode: 0o750, env: _rnLxEnv, files: "event.json": _rnLxPush}
+	"tools that are not root's": _rnOk & {sub: {"rootuid=0": "rootuid=999999"}, env: _rnLxEnv, files: "event.json": _rnLxPush}
 }
 _rnLxHost: "cluster: host: os: \"linux\"\n"
 _rnLxAdmit: "{workflow: \".github/workflows/cd.yml\", events: [\"schedule\"], jobs: [\"release\"]}"
+_rnLxEnvSetup: {
+	_env: string
+	body: _rnLxHost + "accounts: tr: role: \"trusted\"\nhostRunners: h: {repo: \"r\", user: \"tr\", admits: [\(_rnLxAdmit)], env: {\(_env)}}"
+}
 _rnLxSetup: {
 	_admit: string
 	body:   _rnLxHost + "accounts: tr: role: \"trusted\"\nhostRunners: h: {repo: \"r\", user: \"tr\", admits: [\(_admit)]}"

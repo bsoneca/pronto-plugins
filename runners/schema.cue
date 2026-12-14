@@ -85,16 +85,22 @@ setups: [Name=string]: #Setup & {name: Name}
 	// PATH of a root-owned folder, /usr/bin and /bin, to a file root owns. Root puts the one pinned tool, gh
 	// (versions.gh), in that folder; the rest are the system's own (/usr/bin).
 	trustedTools: *["gh", "git", "jq"] | [...=~"^[A-Za-z0-9._-]+$"]
-	// Linux fails closed: accounts are `trusted` only (no probe for pull requests' code there), and every
-	// admit is a job of a workflow at main, on an event that starts a release. Paths and environment values
-	// go into a systemd unit unquoted, so they carry no space, quote, `%` or backslash.
+	// Linux fails closed: accounts are `trusted` only (no probe for pull requests' code there), every runner
+	// has one and admits something (none runs as the applier or without a hook), and every admit is a job of
+	// a workflow at main, on an event that starts a release. Paths and environment go into a systemd unit
+	// unquoted: a value carries no space, newline, quote, `%` or backslash, and a name is a plain one that
+	// cannot take over the hook, the runner, the home, the PATH or what bash reads at start.
 	if cluster.host != _|_ {
 		if cluster.host.os == "linux" {
 			hookRoot: =~"^/[A-Za-z0-9._/-]*$"
 			accounts: [string]: role: "trusted"
 			hostRunners: [string]: {
+				user!:   !=""
+				admits!: [_, ...]
 				admits: [...{ref: "refs/heads/main", events: [..."workflow_run" | "schedule" | "workflow_dispatch"], jobs!: _}]
 				env: [string]: =~"^[A-Za-z0-9_./:,=@+-]*$"
+				env: [!~"^[A-Za-z_][A-Za-z0-9_]*$"]: _|_
+				env: [=~"^(ACTIONS_|RUNNER_)|^(HOME|PATH|BASH_ENV|ENV)$"]: _|_
 			}
 		}
 	}
