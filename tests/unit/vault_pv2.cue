@@ -1,6 +1,6 @@
 package unit
 
-// pv2 (vault/vault.ts, EXPERIMENTAL): the same cases as pv1 on X-Wing keys, TEST-ONLY d, e and f (tests/unit/vault_pv2.js).
+// pv2 (vault/vault.ts, the default format): the same cases as pv1 on X-Wing keys, TEST-ONLY d, e and f (tests/unit/vault_pv2.js).
 // Keys a, b and c are pv1. The data's context tag stays `pv1|...` in both formats, so a rewrap keeps the iv and the ciphertext.
 _v2ok: "^pv2\\.1\\.test-d@1\\.[A-Za-z0-9_-]{1494}\\.[A-Za-z0-9_-]{64}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
 
@@ -109,7 +109,7 @@ cases: "vault pv2: rewrap pv2 to pv2 keeps the data; pv1 to pv2 keeps it too; pv
 		{call: "vaultpv2.rewrapTo", args: ["a", _vctx, "$s1", ["b"]], matches: "^pv1\\.", why: "pv1 to pv1 as before"},
 	]
 }
-// pv2 in the spec: held back by `experimental: pv2`, and one field's recipients share a format.
+// pv2 in the spec: the default (pk1 is open-only unless `minFormat: "pv1"`), and one field's recipients share a format.
 _v2pkD: "pk2.T1W4nSjMF9cwFdRB3bK4zQMMSEOXFXqTT9tHVWcD53QTN7NncCs6VUEg7CPJz2WdsXEn5CdSpTeyI6e0utGWK9kbA-wX0BIbLaka3aezq5k4dKgDUkTJfXZkLfh6kuuV5mUQebxu3goKpPpj78R-Nxk9a4BxnoM6IHU1tUeL4eIwqBJnXcUUfOam1UPB3eK__5kJRRc6qJlqanhSRScfLcBWIsFwNIjDjJrJ8ASWAyUf82h8weghZKeHp_VfMLC_wPyAlJFl1DMgCQaufHe0IpR2XZrMgSXExZl3RFshtqwMALmDFBeODycNJ0dFi3gQHhZeVFM4rsGlXiXKnlgO9_I3SqqxUYZs_QyFL-SCe9ioJbFEjenKcoXLfYlfr7ZvnHBMhAOfQOiJ3Yiwb_BeA1WPYQwWR4WlXHYLwEQ8K1GeAQDDw0Br-8BI_mBvrrZMssYNMbpnb_lU45jBVUl_i2KtlugzsBce-HULvAOk0IJf1MpfMQsf8dl-KtZvLeG8s7GfRfxYZHYQiBECtikPjdORCRJ4nJgH7ZsaD3xLW5evWssoF0B8FSlDsPdGuRKqkPpU3Ken-rimkAett-ltCURwybaIRttQcrWHzdoYOOY0TbRFw5YoPxaaNYWHTGCHCuoGW5SqXMq-s_Yp9iNwk4kkniLOuOtGYKp0ZwicJBcqY1CZYdkMR5YTYQWdNyNr1EAu2pioLeykz8qPD1ZcinF1ulGRijw8ViNX5pC4y9p5IXuiEhIcU8GMIqM0KnuQ8fd3GGBZQclFNUuf0_Kd_aRI0PVadnrK04nJA2SrWPhtmLPBPepjrzc370M_O7U4j9x6TaWk0ZxVQuvBQyY2m7icb8nI_ZKfIawAz5PMHcoPSNw-MmShdBW_fURKc-RYh7hQ_vdKbJo4TKIOcTTNhjRXvkBpqcjD85Roc7aff7dV0wCzWEAmqiHEaxm2c_EtjQZYLEKYwZddp-y0koiVejHFz-oXgiaAh7lbnvYThVQ7P2AwkRxX1WVN4gu2r9GV40UrfzvEHZeo0shTCmOF5IGrB9tVkKxnttktGcAw0JpOTdCgdDiorjhoy7FlLqcYXjtrSxm6-Vof6ZSwiNiLMoI_-Tw-quxsxRu06pRjOoOBUDhMVAefSgVJf9UJJEcqLkhlIqSPyNGVQOQPALpQq1gen6KZKoeXzGyDkeG96PTPhoKhqrDPXpge_eaT5ooZnqAL6MlFg6ACM7yicTx4CLsMZ4DP-ElTkgcDlSXISXhk16x4OhIzdqC1gGgmm2GvEFkd8zucqnBqs6jHAiwFW-cvUoCA0KQIQIsipRJjLurC3lCJMWKH58qf0jwRA1ccF6ItEJMXMZKgOPOT9qdDnckBU-zK2ZqofNXK-KhisJSp3Nt1n3uYOPwNeYo-GQVXeWcNC2oz5JmkPvwvqpiWjHSDOWF2H5JgoMGJCyelxqNdESfFv8uH8ZZF4zUiiHlGLJwbhIVjc6m6_KNH38TPNPuc5HsBxvdzWdw2DhS_V-U4QeM--GklwrCt2aNA-0SBcRo35EQLhwkXiWnoQo0FIWaAxTIVGHQTEoa7n7UMMChpV1n-depNSNzhD7RowxwxBT_7q6bvgJfEGA-Z9cfhPw"
 _v2pkE: "pk2.8sCB07oNewA4m3QhbKCKPfQVUvQ0UgwLLgBR2duEPJS8yOh1mOGpDjLC9BcRgpIGlBlnQWlQtSJBt_aiO3mTO-SL4Blx6oRkMVuz0elyTvapkOUt8mkngVlSdbIU9sxkgLMHUud8U9NadgtZy0lA2cSZfggOfdeW_ohGvUPBG5Mr75G_U1y1tad9zkjAU5ozNgdLW6g35rUg3uAC-1l7BImw3yzHQ_tSVOii7sCUBMcQtcxAjEqbMDeGu9PCfhG4vIlI_-xf5yAXhZps7LkViYChinq94nmpnqMEpPCn1BVZMkMlqqDAchGrwAlNhkE9imhJqKSzD1p6oyt0QnR5TQyY0yi9bceQtgCG3tS2Dqqv8qFG7xwR1uk_QGWUosfPv8duXLKytXQM3tMsPBQOp_UTxskJIVYMLcfE6BkrdfqaDBCo-hNJzowh6As-WmxjHgqDOTmG2Spny3GXyflgPOSRS7c7zClGdYRiVELJuoWTxImh9rhewBsW8jhFQfNvovSyWzYY5glyYWx4wosG8PZEw8WawHFUntIJ0tyx0Qo9psdLLfgDF4Jzm2mb17xgOQkbS0dVvCYHtIOykIe0PiW2_HeI0OeQXgGTl7JfCEGSeDcaeBS6bEJWtBDKYiEDSeVEOJQtBucvcgNZjiwj-5jMyvtrasbO6TQ_xVhWYJA0XOMFWIWgilJdskds-2qTMiGahQEFiSSdIXkSRROpUcYrsHA9RwoWgyVfoUFrYXUpCrRr8UtNTtVuDNyXOkoyHjA7WYgky2OVRFC2yJV1vhgWWXmdHFzGg1N8V-fBtXpCVvQPeNs0pKCUAjh_c1SqF5GOdFYTRVCgHEpL8hatmVI1dEh2DxUjoPa2CiFgzmFBiwl61tJWELJgrWJrHyxjBTCLgSnDDWNtKoO-srpyPDViu2OkX2CKuaBB1pSTDSENuweE1cSNp4UdvUFTNkLGUeOaifrMkwAzQQhCAAucjHDMtTTECAiA2wBF_sW54JIzDEeztouHAeBG96Y6q4Me41t0smHJTvdXQqSqGsm9-xBaH1EOaFFSRyZuqQBktPMdN4ALpKlWRxtLNwS-ngOgEZWc-5gWDHA8H_jMGlWjyAOKX8eTVHBF1xUSdTklocmoUJceeuNK6gehKDmP_zAU3-tU3oxEAdBNJ7BmWmqWmkurAaNAtbgFarHIQXLC0Yc4KUiMqrsNqwfC4-x3xGZh0xGx6FuS3yjINgge_AZI4Gc_NGQUbyVHbOMOlix_kMQvfNKCK8VtfzSrBdUkCMKdglWxG0GX24BmZpEpYvUl4UkThGmBWPi6okRAnUxd3mLHopg4FHIyNvJKbkpsAYLAXRvP_lMMNDKA0tkJgQKwoMpuMPdKiqJmkAaHGqsErVQKurRktpg7u_yIIrihMFe0yyRrqktl0-SZ1SJjkstvfTV7V-ECeBYW0TmDRHlioQJVxsaHMxaLiqOL0Ws0XsIDlAO-ggCYu8aFb0rH6dQIJ2UpQqSpGCQdRHqmwWZAg_UFc4p-QMkQ0AMPYOC-ZjApDR9t53rp-cWrC0vMi6HpsCAdxb2zwYPh7WlXcVJlBBu9Q5gygMcFeWPFHmqvVF_3LkxtOqgYCNmMy6IkLXNhEg"
 _v2base: {
@@ -121,17 +121,103 @@ _v2base: {
 	sealed: email: {table: "profiles", column: "email", owner: "user_id", recipients: ["test-d@1", "test-e@1"], writers: [], readers: []}
 }
 
-_v2mixed: {experimental: pv2: true, keys: _v2base.keys, sealed: email: {table: "profiles", column: "email", owner: "user_id", recipients: ["test-d@1", "test-a@1"], writers: [], readers: []}}
+_vf: {table: "profiles", column: "email", owner: "user_id", writers: [], readers: []}
+_v2spec: {keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-d@1", "test-e@1"]}}
+_v2pk1: {keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-a@1"]}}
+_v2next: {keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-d@1"], next: ["test-e@1"], opens: ["test-a@1"]}}
 
-cases: "vault pv2: a pk2 key is an error until the app turns pv2 on; recipients share a format": {
+cases: "vault pv2: pv2 is the spec's default; a pk1 recipient is an error unless minFormat is pv1; pk1 keys stay open-only": {
 	suite: "vault"
 	steps: [
-		{call: "vaultpv2.emitRefusesChecked", args: [_v2base], expect: true, why: "experimental.pv2 is off by default"},
-		{call: "vaultpv2.emitRefusesChecked", args: [_v2base & {experimental: pv2: false}], expect: true},
-		{call: "vaultpv2.emitRefusesChecked", args: [_v2base & {experimental: pv2: true}], expect: false},
-		{call: "vaultpv2.emitRefusesChecked", args: [_v2mixed], expect: true, why: "a pk1 and a pk2 recipient of one field"},
-		{call: "vaultpv2.emitRefusesChecked", args: [_v2base & {experimental: pv2: true, keys: "test-x@1": publicKey: "pk2.AAAA"}], expect: true, why: "a pk2 key of the wrong length"},
-		{call: "vaultpv2.emitRefusesChecked", args: [{keys: "test-a@1": publicKey: "pk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw", sealed: {}}], expect: false, why: "a pv1 spec needs no flag"},
+		{call: "vaultpv2.emitRefusesChecked", args: [_v2spec], expect: false, why: "pk2 recipients, a pk1 key only listed in keys"},
+		{call: "vaultpv2.emitRefusesChecked", args: [_v2spec & {minFormat: "pv2"}], expect: false},
+		{call: "vaultpv2.emitRefusesChecked", args: [_v2pk1], expect: true, why: "a pk1 recipient, by default"},
+		{call: "vaultpv2.emitRefusesChecked", args: [_v2pk1 & {minFormat: "pv2"}], expect: true},
+		{call: "vaultpv2.emitRefusesChecked", args: [_v2pk1 & {minFormat: "pv1"}], expect: false, why: "the explicit legacy escape"},
+		{call: "vaultpv2.emitRefusesChecked", args: [_v2pk1 & {minFormat: "pv3"}], expect: true, why: "a format that does not exist"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-d@1"], opens: ["test-a@1"]}}], expect: false, why: "a pk1 key only in opens"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{minFormat: "pv1", keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-d@1", "test-a@1"]}}], expect: true, why: "mixed formats in one field, even with the legacy escape"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{minFormat: "pv1", keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-a@1", "test-d@1"]}}], expect: true},
+		{call: "vaultpv2.emitRefusesChecked", args: [_v2spec & {experimental: pv2: true}], expect: true, why: "the experimental switch is gone: the definition is closed"},
+		{call: "vaultpv2.emitRefusesChecked", args: [_v2spec & {experimental: pv2: false}], expect: true},
+		{call: "vaultpv2.emitRefusesChecked", args: [_v2spec & {keys: "test-x@1": publicKey: "pk2.AAAA"}], expect: true, why: "a pk2 key of the wrong length"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{keys: "test-a@1": publicKey: "pk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw", sealed: {}}], expect: false, why: "keys alone need no format"},
+	]
+}
+
+cases: "vault pv2: next and opens are held to the app's keys, to the newest format and apart from the recipients": {
+	suite: "vault"
+	steps: [
+		{call: "vaultpv2.emitRefusesChecked", args: [_v2next], expect: false, why: "recipients d, next e, opens a"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{minFormat: "pv1", keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-a@1"], next: ["test-d@1"]}}], expect: false, why: "a pv1 field moving to pv2"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-d@1"], next: ["test-a@1"]}}], expect: true, why: "next is a pk1 key"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-d@1"], next: ["test-z@1"]}}], expect: true, why: "next is not a key of the app"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-d@1"], next: ["test-d@1"]}}], expect: true, why: "next overlaps the recipients"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-d@1"], next: ["test-e@1", "test-e@1"]}}], expect: true, why: "next repeats a kid"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-d@1"], opens: ["test-z@1"]}}], expect: true, why: "opens is not a key of the app"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-d@1"], opens: ["test-d@1"]}}], expect: true, why: "opens overlaps the recipients"},
+		{call: "vaultpv2.emitRefusesChecked", args: [{keys: _v2base.keys, sealed: email: _vf & {recipients: ["test-d@1"], next: "test-e@1"}}], expect: true, why: "next is a list"},
+	]
+}
+
+cases: "vault pv2: the emitted spec carries minFormat, next and opens, and says pv2 when the spec left it out": {
+	suite: "vault"
+	steps: [
+		{call: "vaultpv2.emitText", args: [_v2next]},
+		{keep: "js"},
+		{use: "js", matches: "\"minFormat\": \"pv2\""},
+		{use: "js", matches: "\"next\": \\[\\s*\"test-e@1\"\\s*\\]"},
+		{use: "js", matches: "\"opens\": \\[\\s*\"test-a@1\"\\s*\\]"},
+		{call: "vaultpv2.emitText", args: [_v2pk1 & {minFormat: "pv1"}], matches: "\"minFormat\": \"pv1\""},
+	]
+}
+
+// pv1 is open-only (PRONTO-3869): sealing to a pk1 key needs the legacy escape; opening never does.
+cases: "vault pv2: seal to a pk1 key is refused without legacy pv1, and works with it": {
+	suite: "vault"
+	steps: [
+		{call: "vaultpv2.sealOpt", args: [["a"], _vctx, _vmsg, "none"], throws: "pv1 is open-only"},
+		{call: "vaultpv2.sealOpt", args: [["a", "b"], _vctx, _vmsg, "none"], throws: "pv1 is open-only"},
+		{call: "vaultpv2.sealOpt", args: [["a"], _vctx, _vmsg, "pv2"], throws: "invalid legacy", why: "the option names the format it allows"},
+		{call: "vaultpv2.sealOpt", args: [["d"], _vctx, _vmsg, "none"], matches: "^pv2\\.", why: "pk2 needs no option"},
+		{call: "vaultpv2.sealOpt", args: [["d"], _vctx, _vmsg, "pv1"], matches: "^pv2\\.", why: "and the option changes nothing for it"},
+		{call: "vaultpv2.sealOpt", args: [["a"], _vctx, _vmsg, "pv1"], matches: "^pv1\\."},
+		{keep: "s"},
+		{call: "vaultpv2.openText", args: ["a", _vctx, "$s"], expect: _vmsg, why: "open takes no option"},
+	]
+}
+
+cases: "vault pv2: rewrap pv1 to pv2 needs no legacy; to pv1 it does; pv2 to pv1 is refused either way": {
+	suite: "vault"
+	steps: [
+		{call: "vaultpv2.sealOpt", args: [["a"], _vctx, _vmsg, "pv1"]},
+		{keep: "s1"},
+		{call: "vaultpv2.rewrapOpt", args: ["a", _vctx, "$s1", ["d"], "none"], matches: "^pv2\\."},
+		{keep: "up"},
+		{call: "vaultpv2.openText", args: ["d", _vctx, "$up"], expect: _vmsg, why: "the plaintext is unchanged"},
+		{call: "vaultpv2.sameData", args: ["$s1", "$up"], expect: true},
+		{call: "vaultpv2.rewrapOpt", args: ["a", _vctx, "$s1", ["b"], "none"], throws: "pv1 is open-only", why: "pv1 to pv1 without legacy"},
+		{call: "vaultpv2.rewrapOpt", args: ["a", _vctx, "$s1", ["b"], "pv1"], matches: "^pv1\\.", why: "with legacy"},
+		{call: "vaultpv2.rewrapOpt", args: ["d", _vctx, "$up", ["a"], "none"], throws: "pv1 is open-only"},
+		{call: "vaultpv2.rewrapOpt", args: ["d", _vctx, "$up", ["a"], "pv1"], throws: _vopenFail, why: "never back to pv1, not even with legacy"},
+	]
+}
+
+cases: "vault pv2: generateKeyPair makes a pv2 pair unless asked for pv1": {
+	suite: "vault"
+	steps: [
+		{call: "vaultpv2.newPair", args: ["test-n@1", "default"], expect: {pk: "pk2.", sk: "sk2.", pkLen: 1626, skLen: 47}},
+		{call: "vaultpv2.newPair", args: ["test-n@1", "pv2"], expect: {pk: "pk2.", sk: "sk2.", pkLen: 1626, skLen: 47}},
+		{call: "vaultpv2.newPair", args: ["test-n@1", "pv1"], expect: {pk: "pk1.", sk: "sk1.", pkLen: 47, skLen: 47}},
+	]
+}
+
+// A pv1 value sealed once on a TEST-ONLY key and committed: pv1 keeps opening (a format regression check).
+cases: "vault pv2: a fixed pv1 value still opens": {
+	suite: "vault"
+	steps: [
+		{call: "vaultpv2.openWith", args: ["test-g@1", "sk1.frNa2iQvQGnd7g7jgpw5DcakMULDqC-4lMGAsDadTmg", {app: "bonk", table: "profiles", column: "email", row: "r1", owner: "u1"}, "pv1.1.test-g@1.gHORK_M27z4WhuTgb6sbKTUqZ1p1C_dICW_QEwpqCno.F7iEfg3zZMwWKyhaGjEH5oFQkZNoZv_ic40kmona0H0agLocUkK6ONuxiHgHqYhj.KTLvKvrvkbAxmvV1.3Ql3z5QIKszbbCEFLtUJ6_WHiTLY2Uv4Odc3XgjwhA"], expect: "ana@example.com"},
+		{call: "vaultpv2.openWith", args: ["test-g@1", "sk1.frNa2iQvQGnd7g7jgpw5DcakMULDqC-4lMGAsDadTmg", {app: "bonk", table: "profiles", column: "email", row: "r2", owner: "u1"}, "pv1.1.test-g@1.gHORK_M27z4WhuTgb6sbKTUqZ1p1C_dICW_QEwpqCno.F7iEfg3zZMwWKyhaGjEH5oFQkZNoZv_ic40kmona0H0agLocUkK6ONuxiHgHqYhj.KTLvKvrvkbAxmvV1.3Ql3z5QIKszbbCEFLtUJ6_WHiTLY2Uv4Odc3XgjwhA"], throws: _vopenFail, why: "bound to its row"},
 	]
 }
 

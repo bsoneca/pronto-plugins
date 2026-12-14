@@ -1,6 +1,6 @@
-// What the pv2 cases call (vault/vault.ts, EXPERIMENTAL X-Wing format): pv2 on three fixed TEST-ONLY X-Wing keys d, e and f,
+// What the pv2 cases call (vault/vault.ts, the X-Wing format, the default): pv2 on three fixed TEST-ONLY X-Wing keys d, e and f,
 // generated once for these cases: they protect nothing and appear nowhere else. Keys a, b and c (vault.js) are pv1.
-import { b64, kidsOf, open, rewrap, seal, suiteIds } from "../../vault/vault.ts";
+import { b64, generateKeyPair, kidsOf, open, rewrap, seal, suiteIds } from "../../vault/vault.ts";
 import { emitChecked } from "../../vault/emit.ts";
 import { XWing } from "npm:@hpke/hybridkem-x-wing@0.7.1";
 import { Aes256Gcm, CipherSuite, HkdfSha256 } from "npm:@hpke/core@1.10.1";
@@ -18,11 +18,12 @@ const pub = (n) => ({ kid: ALL[n].kid, publicKey: ALL[n].publicKey });
 const priv = (n) => ({ kid: ALL[n].kid, privateKey: ALL[n].privateKey });
 const dec = (u8) => new TextDecoder().decode(u8);
 
-export const sealTo = (names, context, plaintext) => seal({ recipients: names.map(pub), context, plaintext });
-export const sealBytes = (names, context, ints) => seal({ recipients: names.map(pub), context, plaintext: Uint8Array.from(ints) });
+// The pv1 keys (a, b, c) are open-only: where a case seals or rewraps to one it passes the legacy escape, which pk2 keys ignore.
+export const sealTo = (names, context, plaintext) => seal({ recipients: names.map(pub), context, plaintext, legacy: "pv1" });
+export const sealBytes = (names, context, ints) => seal({ recipients: names.map(pub), context, plaintext: Uint8Array.from(ints), legacy: "pv1" });
 export const openText = async (n, context, sealed) => dec(await open({ key: priv(n), context, sealed }));
 export const openBytes = async (n, context, sealed) => Array.from(await open({ key: priv(n), context, sealed }));
-export const rewrapTo = (n, context, sealed, names) => rewrap({ key: priv(n), context, sealed, recipients: names.map(pub) });
+export const rewrapTo = (n, context, sealed, names) => rewrap({ key: priv(n), context, sealed, recipients: names.map(pub), legacy: "pv1" });
 export const kids = (sealed) => kidsOf(sealed);
 export const sameData = (a, b) => a.split(".").slice(-2).join(".") === b.split(".").slice(-2).join(".");
 export const format = (sealed) => sealed.split(".")[0];
@@ -43,7 +44,7 @@ export const reorder = (sealed) => { const { f, e, tail } = entries(sealed); ret
 export const reprefix = (sealed, from, to) => to + sealed.slice(from.length);
 // A pv2 value opened as if it were pv1, and the reverse: refused, whichever way the prefix is changed.
 export const openWithOtherKey = (keyName, context, sealed) => open({ key: priv(keyName), context, sealed });
-export const sealMixed = (names, context) => seal({ recipients: names.map(pub), context, plaintext: "x" });
+export const sealMixed = (names, context) => seal({ recipients: names.map(pub), context, plaintext: "x", legacy: "pv1" });
 export const sealWithPrivate = (n, context) => seal({ recipients: [{ kid: ALL[n].kid, publicKey: ALL[n].privateKey }], context, plaintext: "x" });
 export const emitRefusesChecked = async (spec) => { try { await emitChecked(spec); return false; } catch { return true; } };
 export const publicKeyOf = (n) => ALL[n].publicKey;
@@ -86,4 +87,31 @@ export const xwingVector = async (v) => {
   const x = v.exports[0];
   const exported = toHex(await ctx.export(hexBytes(x.exporter_context).buffer, x.L));
   return { ids: [suite.kem.id, suite.kdf.id, suite.aead.id], opens: pt === e.pt, exports: exported === x.exported_value };
+};
+
+// The legacy option as a case sets it: "none" passes no option at all.
+const lg = (l) => (l === "none" ? undefined : l);
+export const sealOpt = (names, context, plaintext, legacy) => seal({ recipients: names.map(pub), context, plaintext, legacy: lg(legacy) });
+export const rewrapOpt = (n, context, sealed, names, legacy) => rewrap({ key: priv(n), context, sealed, recipients: names.map(pub), legacy: lg(legacy) });
+// A key pair as generateKeyPair makes it: its prefixes and lengths, never the key.
+export const newPair = async (kid, format) => {
+  const p = format === "default" ? await generateKeyPair(kid) : await generateKeyPair(kid, format);
+  return { pk: p.publicKey.slice(0, 4), sk: p.privateKey.slice(0, 4), pkLen: p.publicKey.length, skLen: p.privateKey.length };
+};
+// A value opened with a key given in the case (a committed TEST-ONLY pair).
+export const openWith = async (kid, sk, context, sealed) => dec(await open({ key: { kid, privateKey: sk }, context, sealed }));
+export const emitText = (spec) => emitChecked(spec);
+
+// One vector of draft-connolly-cfrg-xwing-kem: the public key from the seed, the ciphertext and shared secret of an encapsulation
+// run with the vector's eseed (the library's deterministic entry point is the `ekm` of encap), and the shared secret of decapsulating the ciphertext.
+export const xwingDraft = async (v) => {
+  const kem = new XWing();
+  const kp = await kem.generateKeyPairDerand(hexBytes(v.seed));
+  const e = await kem.encap({ recipientPublicKey: kp.publicKey, ekm: hexBytes(v.eseed) });
+  return {
+    pk: toHex(await kem.serializePublicKey(kp.publicKey)) === v.pk,
+    encapCt: toHex(e.enc) === v.ct,
+    encapSs: toHex(e.sharedSecret) === v.ss,
+    decapSs: toHex(await kem.decap({ recipientKey: kp.privateKey, enc: hexBytes(v.ct).buffer })) === v.ss,
+  };
 };

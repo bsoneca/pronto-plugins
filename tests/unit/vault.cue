@@ -163,6 +163,8 @@ cases: "vault: two seals of the same plaintext differ": {
 
 // The emitted spec: the app's public part, never a private key.
 _vraw: {
+	// These cases run on pv1 keys: the explicit legacy escape (pv2 is the default).
+	minFormat: "pv1"
 	keys: {
 		"test-a@1": publicKey: "pk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw"
 		"test-b@1": publicKey: "pk1.JgWoZLT93wTOcAL8k2AxxEhSRb65aIVQljq_NQml8F4"
@@ -171,8 +173,8 @@ _vraw: {
 }
 _vspec: vault.#Vault & _vraw
 // Specs the emitter must refuse: a field #Vault does not have, and a recipient with no key.
-_vextra: {keys: {"test-a@1": {publicKey: _vraw.keys["test-a@1"].publicKey, extra: "x"}}, sealed: _vraw.sealed}
-_vnokey: {keys: _vraw.keys, sealed: email: {table: "profiles", column: "email", owner: "user_id", recipients: ["test-a@1", "test-z@1"], writers: [], readers: []}}
+_vextra: {minFormat: "pv1", keys: {"test-a@1": {publicKey: _vraw.keys["test-a@1"].publicKey, extra: "x"}}, sealed: _vraw.sealed}
+_vnokey: {minFormat: "pv1", keys: _vraw.keys, sealed: email: {table: "profiles", column: "email", owner: "user_id", recipients: ["test-a@1", "test-z@1"], writers: [], readers: []}}
 
 cases: "vault: the emitted public spec holds the keys and the fields, and no private key": {
 	suite: "vault"
@@ -268,10 +270,10 @@ cases: "vault: a private key hidden in a longer string, a key name or a label is
 cases: "vault: a spec with repeated recipients, too many, or an odd field name is refused": {
 	suite: "vault"
 	steps: [
-		{call: "vault.emitRefusesChecked", args: [{keys: _vraw.keys, sealed: email: _vfield & {recipients: ["test-a@1", "test-a@1"]}}], expect: true, why: "the same recipient twice"},
-		{call: "vault.emitRefusesChecked", args: [{keys: _vk65, sealed: email: _vfield & {recipients: [for k, _ in _vk65 {k}]}}], expect: true, why: "65 recipients"},
-		{call: "vault.emitRefusesChecked", args: [{keys: _vk65, sealed: email: _vfield & {recipients: list.Slice([for k, _ in _vk65 {k}], 0, 64)}}], expect: false, why: "64 recipients are fine"},
-		{call: "vault.emitRefusesChecked", args: [{keys: _vraw.keys, sealed: Email: _vfield & {recipients: ["test-a@1"]}}], expect: true, why: "a label that is not lowercase"},
+		{call: "vault.emitRefusesChecked", args: [{minFormat: "pv1", keys: _vraw.keys, sealed: email: _vfield & {recipients: ["test-a@1", "test-a@1"]}}], expect: true, why: "the same recipient twice"},
+		{call: "vault.emitRefusesChecked", args: [{minFormat: "pv1", keys: _vk65, sealed: email: _vfield & {recipients: [for k, _ in _vk65 {k}]}}], expect: true, why: "65 recipients"},
+		{call: "vault.emitRefusesChecked", args: [{minFormat: "pv1", keys: _vk65, sealed: email: _vfield & {recipients: list.Slice([for k, _ in _vk65 {k}], 0, 64)}}], expect: false, why: "64 recipients are fine"},
+		{call: "vault.emitRefusesChecked", args: [{minFormat: "pv1", keys: _vraw.keys, sealed: Email: _vfield & {recipients: ["test-a@1"]}}], expect: true, why: "a label that is not lowercase"},
 	]
 }
 
@@ -305,7 +307,7 @@ _vsrc: {
 	"ref+sops://vault.enc.yaml#/test-b@1": {key: "b"}
 	"ref+sops://vault.enc.yaml#/test-c@1": {key: "c"}
 }
-_vsrcBase: {keys: _vraw.keys, sealed: _vraw.sealed}
+_vsrcBase: {minFormat: "pv1", keys: _vraw.keys, sealed: _vraw.sealed}
 _vsrcSpec: _vsrcBase & {keySource: "test-a@1": "ref+vault://secret/a#k"}
 
 cases: "vault: keys.ts resolves only the kids a reader's fields are wrapped to": {
@@ -315,6 +317,14 @@ cases: "vault: keys.ts resolves only the kids a reader's fields are wrapped to":
 		{call: "vault.resolve", args: ["other", _vsrc], expect: ["test-c@1 ok"]},
 		{call: "vault.resolve", args: ["nobody", _vsrc], expect: [], why: "a reader of no field gets no key"},
 		{call: "vault.resolve", args: ["other", {"ref+sops://vault.enc.yaml#/test-c@1": {key: "c"}}], expect: ["test-c@1 ok"], why: "the other kids' refs are never read"},
+	]
+}
+
+cases: "vault: keys.ts also resolves the kids a reader's field moves to (next) and still opens (opens)": {
+	suite: "vault"
+	steps: [
+		{call: "vault.resolveMove", args: ["mailer", _vsrc], expect: ["test-a@1", "test-b@1", "test-c@1"], why: "recipients a, next b, opens c"},
+		{call: "vault.resolveMove", args: ["nobody", _vsrc], expect: []},
 	]
 }
 
