@@ -19,6 +19,12 @@ _exports: {academy: "a1", economy: "e1", bots: "b1"}
 _economyMoved: {academy: "a1", economy: "e2", bots: "b1"}
 _botsMoved: {academy: "a1", economy: "e1", bots: "b2"}
 _records: {for s in ["academy", "economy", "gold", "premium", "bots"] {(s): ["read tests/fixtures/\(s).json h"]}}
+// Two chunks, one of them the app, whose app.reads names a module only the app chunk reads.
+_appReads: {
+	chunks: {app: ["app"], gold: ["gold"]}
+	modules: {app: {needs: [], reads: []}, gold: {needs: [], reads: []}}
+	app: {reads: ["online"], shared: []}
+}
 
 cases: {
 	"a change to the academy alone selects the academy and not the economy": {suite: "harness", steps: [
@@ -88,6 +94,37 @@ cases: {
 	"a dash in UNIT_SUITES runs no suite, where an empty value runs every one": {suite: "harness", steps: [
 		{call: "harness.chunk", args: [" - ", "gold", ""], expect: "other", why: "no suites.cue read: the listing is empty"},
 		{call: "harness.chunk", args: ["", "gold", "\"gold\""], expect: "all"},
+	]}
+	"a record's module line names a changed file like a read line does": {suite: "harness", steps: [
+		{call: "harness.touched", args: [{
+			base: _chunks & {exports: _exports}
+			head: _chunks & {exports: _exports}
+			files: ["hatch-src/src/chess.js"]
+			records: {for k, v in _records if k != "academy" {(k): v}, academy: ["module hatch-src/src/chess.js h"]}
+		}]},
+		{get: "chunks", expect: ["academy"]},
+	]}
+	"a module whose reads name another module is selected by a change to that module's export": {suite: "harness", steps: [
+		{call: "harness.touched", args: [{
+			base: _chunks & {exports: _exports}
+			head: _chunks & {exports: _economyMoved}
+			files: ["modules/economy/gold.cue"]
+			records: _records
+		}]},
+		{get: "chunks", expect: ["economy", "gold", "premium"]},
+	]}
+	"the app's reads join the reach of the app chunk only": {suite: "harness", steps: [
+		{call: "harness.reachOf", args: [_appReads, "gold"], expect: ["gold", "schema"], why: "gold reaches neither the app nor what the app reads"},
+		{call: "harness.reachOf", args: [_appReads, "app"], expect: ["app", "online", "schema"]},
+	]}
+	"a record read line for a file outside every module selects the chunk of that run's suite": {suite: "harness", steps: [
+		{call: "harness.touched", args: [{
+			base: _base
+			head: _base
+			files: ["config/rules.json"]
+			records: {for k, v in _records if k != "gold" {(k): v}, gold: ["read config/rules.json h"]}
+		}]},
+		{get: "chunks", expect: ["gold"]},
 	]}
 }
 

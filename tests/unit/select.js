@@ -91,11 +91,11 @@ export function chunk(env, suite, listed) {
   return names.includes(suite) ? "this" : "other";
 }
 
-// The modules chunk X's tests may depend on (modules/chunks.json, PRONTO-3760): X, what it needs and reads, what every
-// chunk reads (app.reads) and the schema, sorted. A chunk the file does not list still gets X, the schema and app.reads.
+// The modules chunk X's tests may depend on (modules/chunks.json, PRONTO-3760): X, what it needs and reads and the
+// schema, sorted. app.reads is read by the app chunk only; a chunk the file does not list still gets X and the schema.
 export function reachOf(chunks, X) {
   const m = chunks?.modules?.[X] ?? {};
-  return [...new Set([X, ...(m.needs ?? []), ...(m.reads ?? []), ...(chunks?.app?.reads ?? []), "schema"])].sort();
+  return [...new Set([X, ...(m.needs ?? []), ...(m.reads ?? []), ...(X === "app" ? (chunks?.app?.reads ?? []) : []), "schema"])].sort();
 }
 
 // What changes everything: a change to one of these app-relative paths ("dir/**": anything under dir) runs every chunk.
@@ -114,11 +114,12 @@ export const suitesIn = (text) => [...new Set([...(text ?? "").matchAll(/\bsuite
 // The module a generated or module file belongs to: modules/<m>/** (deps/ too), hatch-src/src/spec/<m>.js, spec/joined/<m>.json.
 export const moduleOf = (f) => /^modules\/([^/]+)\//.exec(f)?.[1] ?? /^hatch-src\/src\/spec\/([^/]+)\.js$/.exec(f)?.[1] ?? /^spec\/joined\/([^/]+)\.json$/.exec(f)?.[1] ?? null;
 
-// Whether a record line of a suite's green run names a changed file `f`: `read` lines exactly; `stat`, `dir` and `tree` lines
-// by prefix on a path boundary (a changed file under the directory, or the path itself). Env and cmd lines name no file.
+// Whether a record line of a suite's green run names a changed file `f`: `read` and `module` lines exactly; `stat`,
+// `dir` and `tree` lines by prefix on a path boundary (a changed file under the directory, or the path itself).
+// Env and cmd lines name no file.
 export function lineConcerns(line, f) {
   const [kind, p] = line.split(" ");
-  if (kind === "read") return p === f;
+  if (kind === "read" || kind === "module") return p === f;
   if (kind !== "stat" && kind !== "dir" && kind !== "tree") return false;
   const dir = (p ?? "").replace(/\/+$/, "");
   return dir === "" || dir === "." || f === dir || f.startsWith(`${dir}/`);
