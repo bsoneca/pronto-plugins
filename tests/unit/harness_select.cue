@@ -277,7 +277,7 @@ cases: "a tree's hash skips pronto's development output by its path from the app
 
 // The key of the cases' cached export (select.js casesKey, PRONTO-3884).
 _entries: [["spec/a.cue", "h1"], ["tests/unit/x.cue", "h2"], ["hatch-src/y.json", "h3"]]
-_extra: {files: ["tests/unit/x.cue"], CUE: "/bin/cue", CUE_BUDGET_REAL: "", unit: "u1", select: "s1"}
+_extra: {files: ["tests/unit/x.cue"], cue: "c1", env: [], unit: "u1", select: "s1"}
 cases: "the cases' key changes when one file's sha changes": {suite: "harness", steps: [
 	{call: "harness.casesKeyOf", args: [_entries, _extra]},
 	{keep: "k"},
@@ -287,14 +287,25 @@ cases: "the cases' key changes when one file's sha changes": {suite: "harness", 
 cases: "the cases' key changes with the case list, the cue, the runner and a file added": {suite: "harness", steps: [
 	{call: "harness.casesKeyOf", args: [_entries, _extra]},
 	{keep: "k"},
-	{call: "harness.casesKeyOf", args: [_entries, {files: ["tests/unit/x.cue", "tests/unit/z.cue"], CUE: "/bin/cue", CUE_BUDGET_REAL: "", unit: "u1", select: "s1"}]},
+	{call: "harness.casesKeyOf", args: [_entries, {files: ["tests/unit/x.cue", "tests/unit/z.cue"], cue: "c1", env: [], unit: "u1", select: "s1"}]},
 	{call: "harness.differs", args: ["$k", "$"], expect: true, why: "another case list"},
-	{call: "harness.casesKeyOf", args: [_entries, {files: ["tests/unit/x.cue"], CUE: "/other/cue", CUE_BUDGET_REAL: "", unit: "u1", select: "s1"}]},
-	{call: "harness.differs", args: ["$k", "$"], expect: true, why: "another cue"},
-	{call: "harness.casesKeyOf", args: [_entries, {files: ["tests/unit/x.cue"], CUE: "/bin/cue", CUE_BUDGET_REAL: "", unit: "u1", select: "s2"}]},
+	{call: "harness.casesKeyOf", args: [_entries, {files: ["tests/unit/x.cue"], cue: "c2", env: [], unit: "u1", select: "s1"}]},
+	{call: "harness.differs", args: ["$k", "$"], expect: true, why: "another cue binary (its contents, not its name)"},
+	{call: "harness.casesKeyOf", args: [_entries, {files: ["tests/unit/x.cue"], cue: "c1", env: [], unit: "u1", select: "s2"}]},
 	{call: "harness.differs", args: ["$k", "$"], expect: true, why: "another runner"},
 	{call: "harness.casesKeyOf", args: [[for e in _entries {e}, ["new.json", "h4"]], _extra]},
 	{call: "harness.differs", args: ["$k", "$"], expect: true, why: "a file added"},
+]}
+cases: "the cases' key changes with a CUE_* variable, and is none without a cue binary": {suite: "harness", steps: [
+	{call: "harness.casesKeyOf", args: [_entries, _extra]},
+	{keep: "k"},
+	{call: "harness.casesKeyOf", args: [_entries, {files: ["tests/unit/x.cue"], cue: "c1", env: ["CUE_EXPERIMENT=embed"], unit: "u1", select: "s1"}]},
+	{call: "harness.differs", args: ["$k", "$"], expect: true, why: "CUE_EXPERIMENT added"},
+	{call: "harness.casesKeyOf", args: [_entries, {files: ["tests/unit/x.cue"], cue: null, env: [], unit: "u1", select: "s1"}], expect: null, why: "an unresolvable cue: never a key"},
+]}
+cases: "the CUE_* pairs come sorted, without CUE and CUE_BUDGET_REAL": {suite: "harness", steps: [
+	{call: "harness.cueEnvOf", args: [{CUE: "/bin/cue", CUE_BUDGET_REAL: "/real/cue", CUE_Z: "1", CUE_EXPERIMENT: "embed", CUEX: "no", PATH: "/bin", HOME: "/h"}], expect: ["CUE_EXPERIMENT=embed", "CUE_Z=1"]},
+	{call: "harness.cueEnvOf", args: [{PATH: "/bin"}], expect: []},
 ]}
 cases: "the cases' key is the same for the same inputs in another order": {suite: "harness", steps: [
 	{call: "harness.casesKeyOf", args: [_entries, _extra]},

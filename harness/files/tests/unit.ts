@@ -11,7 +11,7 @@
 // every n-th case ("-- <suite> <k>/<n>" runs the k-th share alone).
 // Every app's copy of this file, tests/unit/select.js and tests/unit/schema.cue is the same; what
 // an app's cases call is its own tests/unit/registry.js, and its suites its tests/unit/suites.cue.
-import { called, casesKey, chunk, holds, imports, key, lockArgs, needed, reach, sha, slotOf, treeSkips } from "./unit/select.js";
+import { called, casesKey, chunk, cueEnv, holds, imports, key, lockArgs, needed, reach, sha, slotOf, treeSkips } from "./unit/select.js";
 import { dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -73,7 +73,8 @@ const fs = { readFileSync: Deno.readFileSync.bind(Deno), statSync: Deno.statSync
 const hashOf = (p: string) => { try { return sha(fs.readFileSync(p)); } catch { return "absent"; } };
 // Every file under `p` but dependencies, history, scratch and pronto's development output
 // (.pronto/development, by its path from the app: rewritten on every test run), unsorted; past 20000 files it stops
-// at 20001. The `tree` record line and the cases' cache key walk the same way. `links` also takes a symlink to a file.
+// at 20001. The `tree` record line and the cases' cache key walk the same way. `links` (the cache key's walk) also takes a
+// symlink to a file, and throws at a symlink to a directory (no key, no cache).
 function filesUnder(p: string, links = false): string[] {
   const found: string[] = [];
   const walk = (d: string) => {
@@ -81,6 +82,7 @@ function filesUnder(p: string, links = false): string[] {
       if (treeSkips(e.name, rel(`${d}/${e.name}`))) continue;
       if (found.length > 20000) return;
       if (e.isDirectory) walk(`${d}/${e.name}`);
+      else if (links && e.isSymlink && kindOfDir(`${d}/${e.name}`)) throw new Error(`symlinked directory ${d}/${e.name}`);
       else if (e.isFile || (links && e.isSymlink && kindOfFile(`${d}/${e.name}`))) found.push(`${d}/${e.name}`);
     }
   };
@@ -88,6 +90,19 @@ function filesUnder(p: string, links = false): string[] {
   return found;
 }
 const kindOfFile = (p: string) => { try { return fs.statSync(p).isFile; } catch { return false; } };
+const kindOfDir = (p: string) => { try { return fs.statSync(p).isDirectory; } catch { return false; } };
+// The cue binary the run uses, by its contents: CUE_BUDGET_REAL if set, else CUE, a bare name found through PATH, symlinks resolved.
+// null when it cannot be found: the cases' cache is then off.
+function cueHash(): string | null {
+  try {
+    const name = Deno.env.get("CUE_BUDGET_REAL") || Deno.env.get("CUE") || "cue";
+    const at = name.includes("/") ? [name] : (Deno.env.get("PATH") ?? "").split(":").filter(Boolean).map((d) => `${d}/${name}`);
+    for (const c of at) {
+      try { if (!fs.statSync(c).isFile) continue; return sha(fs.readFileSync(Deno.realPathSync(c))); } catch { /* next */ }
+    }
+  } catch { /* none */ }
+  return null;
+}
 // The parent evaluates the cases once, vet and export side by side, and hands them to its child
 // (and to each share's child) in a scratch file: the child runs this file's top level again and
 // must not evaluate the CUE a second time (UNIT_CASES_FROM).
@@ -105,7 +120,7 @@ else {
       const found = filesUnder(app, true);
       if (found.length > 20000) return null;
       return casesKey(found.map((f): [string, string] => [relative(app, f), hashOf(f)]).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0), {
-        files: files.map(rel), CUE: Deno.env.get("CUE") ?? "", CUE_BUDGET_REAL: Deno.env.get("CUE_BUDGET_REAL") ?? "",
+        files: files.map(rel), cue: cueHash(), env: cueEnv(Deno.env.toObject()),
         unit: hashOf(app + "tests/unit.ts"), select: hashOf(app + "tests/unit/select.js"),
       });
     } catch { return null; }
@@ -113,7 +128,11 @@ else {
   const caseKey = keyNow();
   const cached = caseKey ? `${app}.task/unit/_cases/${caseKey}.json` : null;
   let hit: string | null = null;
-  if (cached) { try { hit = Deno.readTextFileSync(cached); JSON.parse(hit); } catch { hit = null; } }
+  if (cached) {
+    try { hit = Deno.readTextFileSync(cached); JSON.parse(hit); } catch { hit = null; }
+    // A hit refreshes the file's time, so pruning keeps the most recently used.
+    if (hit !== null) { try { const now = new Date(); Deno.utimeSync(cached, now, now); } catch { /* ignore */ } }
+  }
   if (hit !== null) exportedText = hit;
   else {
     const cue = (args: string[]) => new Deno.Command(Deno.env.get("CUE") ?? "cue", { args, stdout: "piped", stderr: "piped" }).output();
@@ -124,7 +143,7 @@ else {
     if (!out.success) throw new Error("the cases do not meet their schema:\n" + new TextDecoder().decode(out.stderr));
     if (!exported.success) throw new Error(new TextDecoder().decode(exported.stderr));
     exportedText = new TextDecoder().decode(exported.stdout);
-    if (cached && keyNow() === caseKey) await persist(cached, exportedText, false, 3);
+    if (cached && keyNow() === caseKey) await persist(cached, exportedText, false, 16);
   }
 }
 const { c: cases, j: jobs }: { c: Record<string, { suite: string; steps: Step[] }>; j: Record<string, number> } = JSON.parse(exportedText);

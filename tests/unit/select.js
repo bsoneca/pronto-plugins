@@ -77,13 +77,18 @@ export const lockArgs = (lock) => lock ? [`--lock=${lock}`, "--frozen"] : [];
 // One key for a list of input lines, whatever their order.
 export const key = (lines) => sha([...new Set(lines)].sort().join("\n"));
 
+// The CUE_* variables of an environment (CUE_EXPERIMENT and the like) as sorted `name=value` pairs, but CUE and CUE_BUDGET_REAL,
+// which name the binary and are keyed by its contents.
+export const cueEnv = (env) => Object.keys(env ?? {}).filter((n) => n.startsWith("CUE_") && n !== "CUE_BUDGET_REAL").sort().map((n) => `${n}=${env[n]}`);
+
 // The key of the cases' exported evaluation (PRONTO-3884): the app's files by content (`entries`, [path from the app, sha], whatever
-// their order) and `extra`: the case files, the cue in use (CUE, CUE_BUDGET_REAL) and the sha of unit.ts and select.js. Same inputs,
-// same key; one byte of any file, or another case list or cue, another.
-export const casesKey = (entries, extra) => key([
+// their order) and `extra`: the case files, the sha of the cue binary in use (`cue`; null when it cannot be found: no key, no cache),
+// the CUE_* variables (`env`, from cueEnv) and the sha of unit.ts and select.js. Same inputs, same key; one byte of any file, or
+// another case list, cue binary or CUE_* value, another.
+export const casesKey = (entries, extra) => extra.cue == null ? null : key([
   ...entries.map(([p, h]) => `file ${p} ${h}`),
   ...(extra.files ?? []).map((f) => `case ${f}`),
-  `cue ${sha(extra.CUE ?? "")}`, `cuereal ${sha(extra.CUE_BUDGET_REAL ?? "")}`, `unit ${extra.unit ?? ""}`, `select ${extra.select ?? ""}`,
+  `cue ${extra.cue}`, ...(extra.env ?? []).map((e) => `env ${e}`), `unit ${extra.unit ?? ""}`, `select ${extra.select ?? ""}`,
 ]);
 
 // The name a suite's record goes by: its static inputs, so a record is only ever looked up by
