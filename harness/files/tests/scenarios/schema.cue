@@ -118,6 +118,8 @@ scenarios: [string]~(Id,_): #Scenario & {id: Id}
 			missing: {for F, _ in _shapes[ks[0]] if s[F] == _|_ {(F): "a \(ks[0]) step needs \(F)" & "present"}}
 		}
 	}]
+	// The chunk of unit modules this scenario belongs to (modules/chunks.json): a by-hand run keeps it only when that chunk's reach is touched.
+	module?: string
 	// A race a slow page loses (a lobby's pairing, a sign-in's boot): a pull request's gate throttles the
 	// pages of the scenarios marked so, as the release rehearsal throttles every scenario (tests/slow.ts).
 	// Those that measure nothing about time run as fast as the machine allows.

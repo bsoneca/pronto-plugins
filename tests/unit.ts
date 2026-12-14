@@ -51,8 +51,8 @@ if (!suite) throw new Error("name the suite (tests/unit/suites.cue)");
 if (!Deno.env.get("UNIT_OBSERVED_TO")) {
   const unitSuites = Deno.env.get("UNIT_SUITES") ?? "";
   let listed = "";
-  if (unitSuites.split(/[\s,]+/).filter(Boolean).length) {
-    // The read is conditional: a project without suites.cue has no chunk to name.
+  if (unitSuites.trim() !== "-" && unitSuites.split(/[\s,]+/).filter(Boolean).length) {
+    // The read is conditional on a real name list: "-" (no suite) and an empty value (all) need no suites.cue.
     listed = Deno.readTextFileSync(new URL("./unit/suites.cue", import.meta.url));
   }
   const verdict = chunk(unitSuites, suite, listed);
@@ -92,7 +92,7 @@ const mine = Object.entries(cases).filter(([, c]) => c.suite === suite).filter((
 if (!Object.values(cases).some((c) => c.suite === suite)) throw new Error(`no cases ran: the suite "${suite}" has none in tests/unit/*.cue`);
 
 // --- Selection: the suite's inputs, and its last green run's (.task/unit/<suite>/<slot>.json). ---
-const app = new URL("../", import.meta.url).pathname;
+const app = decodeURIComponent(new URL("../", import.meta.url).pathname);
 // A record is named by the hash of the suite's static inputs (cases, runner, toolchain, modules),
 // so trees that differ there never meet in one file, and it is written whole (temp file, rename):
 // jobs on other trees may share the folder (ci keeps one per project on the runner machine).

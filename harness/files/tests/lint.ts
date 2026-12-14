@@ -273,8 +273,10 @@ const code = /\.(ts|js|mjs|mts|tsx|jsx)$/;
 const fileLike = /^[\w@./-]+$/;
 // tests/slot.ts is the host tier's (a stack of host processes on a slot): the files it names (".bayt", "cue.mod",
 // .bayt/process-compose.yaml) are read there, never in an image. A driver that imports it (load.ts, for `processes`
-// and `treeOf`) needs slot.ts itself in the image, not what slot.ts opens.
-const hostTier = (f: string) => f === "tests/slot.ts" || f.endsWith("/tests/slot.ts");
+// and `treeOf`) needs slot.ts itself in the image, not what slot.ts opens. tests/unit/select.js's literals are
+// record-line kinds and paths of a checkout, not files a driver opens, so a check that ships select.js needs
+// select.js itself in the image, not what it names.
+const hostTier = (f: string) => f === "tests/slot.ts" || f.endsWith("/tests/slot.ts") || f === "tests/unit/select.js" || f.endsWith("/tests/unit/select.js");
 
 // Every file the script reaches, each with the file that read it.
 async function reads(entry: string): Promise<Map<string, string>> {

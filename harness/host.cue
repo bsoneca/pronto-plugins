@@ -9,6 +9,7 @@ package harness
 _slot:       _ @embed(file="files/tests/slot.ts", type=text)
 _unit:       _ @embed(file="files/tests/unit.ts", type=text)
 _select:     _ @embed(file="files/tests/unit/select.js", type=text)
+_pick:       _ @embed(file="files/tests/unit/pick.ts", type=text)
 _schema:     _ @embed(file="files/tests/unit/schema.cue", type=text)
 _browser:    _ @embed(file="files/tests/browser.ts", type=text)
 _lint:       _ @embed(file="files/tests/lint.ts", type=text)
@@ -42,6 +43,7 @@ _upgrade:    _ @embed(file="files/tests/gate/upgrade-from-released.ts", type=tex
 		"tests/lint.ts": {seed: false, text: _lint}
 		"tests/gate/upgrade-from-released.ts": {seed: false, text: _upgrade}
 		if H.scenarios {
+			"tests/unit/pick.ts": {seed: false, text: _pick}
 			"tests/scenarios.ts": {seed: false, text: _runner}
 			"tests/scenarios/schema.cue": {seed: false, text: _scenSchema}
 			"tests/scenarios/select.ts": {seed: false, text: _scenarios}

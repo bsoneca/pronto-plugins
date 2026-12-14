@@ -71,6 +71,16 @@ what turns the chunks on; with neither, the app is linted and built as before. T
 `modules/chunks.json` and `modules/lint.ts` fails when a suite is in no chunk, in two chunks, in a chunk that does not list it, or
 when no check of `test` runs `tests/unit.ts -- <suite>` (`.bayt/checks.yaml`). `app` names that chunk, never a module.
 
+## Reads, shared files and what chunks.json holds
+
+A module's `reads` lists the modules whose exports it reads (beyond `needs`): a change to one of them re-selects it. Each chunk selects on its own `reads` alone; `app.reads` joins the app chunk's reach only. `app` takes the
+same `reads` (the modules whose exports the suites and the app read) and `shared`, the app-relative files every chunk reads (the app's
+shared files). `reads` entries must name listed modules. `modules/build.nu` writes, after `suites` and `chunks`, `exports` (the
+sha256 of each exported module's bytes), `modules` (each module's sorted `needs` and `reads`), `app` (its sorted `reads` and
+`shared`) and `sql` (each table, view or function a module's export creates with `CREATE`, by name without its schema, to the first
+module that creates it), all sorted, so the same inputs give the same bytes. Once modules.cue has an `app`, every scenario
+(`tests/scenarios/*.cue` but `schema.cue`) declares `module: "<chunk>"`, a module's name or `app`, and `modules/lint.ts` refuses one that does not.
+
 ## Pitfalls
 
 - **Hidden fields are package-scoped.** A check another package must read (`_ids`, `_habilidades`) becomes a definition field
