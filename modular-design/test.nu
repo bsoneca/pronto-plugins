@@ -89,6 +89,14 @@ def main [] {
 	modules-cue $app $"($example)\n\tother: {needs: [\"schema\"], owns: [\"items.*\"]}"
 	check "a wildcard overlaps the path it covers" ((lint $app).exit_code != 0)
 
+	# The lint refuses a `reads` that names no listed module, and a module that reads itself.
+	modules-cue $app "\texample: {needs: [\"schema\"], reads: [\"ghost\"], expr: \"out\", join: \"join/example.json\", owns: [\"items.example\"]}"
+	let ghost = (lint $app)
+	check "the lint refuses a read of a module not listed" (($ghost.exit_code != 0) and ($ghost.stderr | str contains "example reads ghost, which is not listed"))
+	modules-cue $app "\texample: {needs: [\"schema\"], reads: [\"example\"], expr: \"out\", join: \"join/example.json\", owns: [\"items.example\"]}"
+	let selfread = (lint $app)
+	check "the lint refuses a module that reads itself" (($selfread.exit_code != 0) and ($selfread.stderr | str contains "example reads itself"))
+
 	# The lint refuses a module that imports another module's CUE, and lets the schema be imported.
 	modules-cue $app $"($example)\n\tother: {needs: [\"schema\"], owns: [\"items.other\"]}"
 	"package other\n\nimport e \"demo.example/app/modules/example\"\n\nx: e.items\n" | save --force --raw ($app | path join modules/other/other.cue)
@@ -116,9 +124,36 @@ def main [] {
 	let chunked = (lint $app)
 	check "the lint passes with every suite in one chunk a check runs" (($chunked.exit_code == 0) and ($chunked.stdout | str contains "no cycle, every suite in one chunk and run by a check"))
 	check "the build passes with the suites chunked" ((do { cd $app; ^$nu.current-exe modules/build.nu } | complete).exit_code == 0)
+	# Once there is an `app`, every scenario names its module.
+	mkdir ($app | path join tests/scenarios)
+	"package scenarios\n\nname: \"one\"\n" | save --force --raw ($app | path join tests/scenarios/one.cue)
+	let nomod = (lint $app)
+	check "the lint refuses a scenario that names no module" (($nomod.exit_code != 0) and ($nomod.stderr | str contains "one.cue names no module"))
+	"package scenarios\n\nmodule: \"example\"\nname: \"one\"\n" | save --force --raw ($app | path join tests/scenarios/one.cue)
+	let withmod = (lint $app)
+	check "the lint passes a scenario that names a listed module" (($withmod.exit_code == 0) and ($withmod.stdout | str contains "reads name listed modules, scenarios name their module"))
+	"package scenarios\n\nmodule: \"ghost\"\nname: \"one\"\n" | save --force --raw ($app | path join tests/scenarios/one.cue)
+	let badmod = (lint $app)
+	check "the lint refuses a scenario that names a module not listed" (($badmod.exit_code != 0) and ($badmod.stderr | str contains "one.cue names module ghost, which modules.cue does not list"))
+	rm -rf ($app | path join tests/scenarios)
 	let written = (open --raw ($app | path join modules/chunks.json))
 	let chunks = ($written | from json)
 	check "the build writes the chunks: every suite once, in the sorted chunks, with its note" (($chunks | get "//" | str contains "do not edit") and ($chunks.suites == ["a" "b" "c"]) and ($chunks.chunks == {app: ["c"], example: ["a" "b"]}) and ($chunks.chunks | columns) == ["app" "example"] and ($written | str ends-with "}\n"))
+	# A second build gives the same exports, and an export's digest is the sha256 of the bytes written for the join.
+	let first = $chunks.exports
+	(do { cd $app; ^$nu.current-exe modules/build.nu } | complete) | ignore
+	let again = (open ($app | path join modules/chunks.json))
+	check "two builds give the same exports" (($again.exports == $first) and ((open --raw ($app | path join modules/chunks.json)) == $written))
+	check "an export's digest is the sha256 of its bytes" ($again.exports.example == (open --raw ($app | path join join/example.json) | hash sha256))
+	check "chunks.json lists each module's needs and reads, the app's, and sql" (($again.modules.example.needs == ["schema"]) and ($again.modules.example.reads == []) and ($again.app == {reads: [], shared: []}) and ($again.sql == {}))
+	# The sql map names what each module's export creates, a multi-line statement and a schema prefix included; a name in two modules keeps the first.
+	let otherCue = (open --raw ($app | path join modules/other/other.cue))
+	$"($otherCue)\nddl: \"create or replace\\n  view Public.Foo_v as select 1;\\nCREATE TABLE IF NOT EXISTS bar \(a int\)\"\nnote: \"CREATE index foo_v\"\nline: \"-- create table ghost\\ncreate table \\\"Quoted\\\" \(a int\)\"\nblock: \"/* create view ghost2 */ create materialized view mv as select 1\"\n" | save --force --raw ($app | path join modules/other/other.cue)
+	let sqlRun = (do { cd $app; ^$nu.current-exe modules/build.nu } | complete)
+	let sqlMap = (open ($app | path join modules/chunks.json)).sql
+	check "the sql map names the objects an export creates, skips comments, reads quoted and materialized names, lowercases" (($sqlRun.exit_code == 0) and ($sqlMap == {bar: "other", foo_v: "other", mv: "other", quoted: "other"}))
+	$otherCue | save --force --raw ($app | path join modules/other/other.cue)
+	(do { cd $app; ^$nu.current-exe modules/build.nu } | complete) | ignore
 	modules-cue $app $"($exampleLine)\n($otherLine)" "\napp: #App & {tests: []}\n"
 	let orphan = (lint $app)
 	check "the lint refuses a suite in no chunk" (($orphan.exit_code != 0) and ($orphan.stderr | str contains "the suite c is in no chunk"))

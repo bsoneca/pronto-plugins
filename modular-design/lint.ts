@@ -4,11 +4,14 @@
 //   - two modules own overlapping paths (`owns`: dotted paths of the app's data, where a segment may be `*`, `a|b` or
 //     a range `1-9`, and a path owns everything under it),
 //   - `needs` has a cycle, names a module that is not listed, or a folder under modules/ is not listed,
+//   - a module's `reads` (or app.reads) names a module that is not listed, or a module reads itself,
 //   - and, once modules.cue has an `app` (the suites no module owns) or a module names `tests`, the unit suites of
-//     tests/unit/suites.cue: each in exactly one chunk, and each run by a check of the app's `test`.
+//     tests/unit/suites.cue: each in exactly one chunk, and each run by a check of the app's `test`,
+//   - and, once modules.cue has an `app`, a scenario (tests/scenarios/*.cue but schema.cue) that does not declare
+//     `module: "<chunk>"`, a listed module's name or `app`.
 // Written by pronto-modular-design (modular-design/lint.ts in pronto-plugins): regenerated, do not edit.
 
-type Module = { needs: string[]; owns: string[]; tests?: string[] };
+type Module = { needs: string[]; reads?: string[]; owns: string[]; tests?: string[] };
 
 const cue = Deno.env.get("CUE") ?? "cue";
 const out = await new Deno.Command(cue, { args: ["export", "./modules", "--out", "json"], stdout: "piped", stderr: "piped" }).output();
@@ -18,7 +21,7 @@ if (!out.success) {
 }
 const doc = JSON.parse(new TextDecoder().decode(out.stdout));
 const modules: Record<string, Module> = doc.modules;
-const app: { tests?: string[] } | null = doc.app ?? null;
+const app: { tests?: string[]; reads?: string[]; shared?: string[] } | null = doc.app ?? null;
 const names = Object.keys(modules);
 const problems: string[] = [];
 const cueRun = async (args: string[]) => {
@@ -59,6 +62,30 @@ for (const name of names) {
 for (const name of names) {
   for (const d of modules[name].needs) if (!names.includes(d)) problems.push(`${name} needs ${d}, which is not listed`);
 }
+
+// `reads` names listed modules, and no module reads itself.
+for (const name of names) {
+  for (const d of modules[name].reads ?? []) {
+    if (d === name) problems.push(`${name} reads itself`);
+    else if (!names.includes(d)) problems.push(`${name} reads ${d}, which is not listed`);
+  }
+}
+for (const d of app?.reads ?? []) if (!names.includes(d)) problems.push(`app reads ${d}, which is not listed`);
+
+// Once there is an `app`, every scenario names the chunk it belongs to: `module: "<chunk>"`.
+if (app !== null) {
+  let scenarios: string[] = [];
+  try {
+    scenarios = [...Deno.readDirSync("tests/scenarios")].filter((f) => f.isFile && f.name.endsWith(".cue") && f.name !== "schema.cue").map((f) => f.name).sort();
+  } catch { /* no tests/scenarios */ }
+  for (const f of scenarios) {
+    const text = await Deno.readTextFile(`tests/scenarios/${f}`);
+    const chunk = text.match(/^\s*module:\s*"([^"\n]+)"/m)?.[1];
+    if (chunk === undefined) problems.push(`tests/scenarios/${f} names no module: add module: "<chunk>" (a module's name, or app)`);
+    else if (chunk !== "app" && !names.includes(chunk)) problems.push(`tests/scenarios/${f} names module ${chunk}, which modules.cue does not list (a module's name, or app)`);
+  }
+}
+
 const state: Record<string, number> = {};
 const visit = (n: string, path: string[]) => {
   if (state[n] === 2) return;
@@ -158,4 +185,4 @@ if (problems.length) {
   console.error(problems.map((p) => `modules: ${p}`).join("\n"));
   Deno.exit(1);
 }
-console.log(`modules: ${names.length} modules, no cross-module import, no overlap, no cycle${chunked ? ", every suite in one chunk and run by a check" : ""}`);
+console.log(`modules: ${names.length} modules, no cross-module import, no overlap, no cycle${chunked ? ", every suite in one chunk and run by a check" : ""}, reads name listed modules${app !== null ? ", scenarios name their module" : ""}`);

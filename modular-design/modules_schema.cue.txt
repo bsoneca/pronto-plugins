@@ -8,6 +8,8 @@ package modules
 #Modules: [string]~(Name,_): {
 	// The modules whose exports it reads (the schema is imported, never exported, and may be listed or not).
 	needs: [...string]
+	// The modules whose exports it reads: a change to them re-selects it. Each must name a listed module.
+	reads?: [...string]
 	// What of the package is its export (`cue export -e`); default: its regular fields.
 	expr?: string
 	// Where its export is also written, for the package that joins the modules.
@@ -21,4 +23,10 @@ package modules
 
 // The suites no module owns (the harness's, the app's wiring): the chunk named app. Its presence turns the chunks on:
 // modules/lint.ts then holds every suite to exactly one chunk, and build.nu writes modules/chunks.json.
-#App: {tests: [...string]}
+#App: {
+	tests: [...string]
+	// The modules whose exports the suites and the app read.
+	reads?: [...string]
+	// App-relative file paths that every chunk reads (the app's shared files).
+	shared?: [...string]
+}
