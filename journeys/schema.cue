@@ -22,6 +22,10 @@ import (
 // The gesture keeps a form id's own case: `id="newTodo"` reports `newTodo`.
 #JourneyMoment: =~"^[a-z][a-z0-9_-]*\\.[A-Za-z0-9_-]+$"
 
+// The machine transition a gesture drives: "<machine id>.<event>", as
+// pronto's reducer names it (`code.state.mecha.reducers`).
+#JourneyTransition: =~"^[a-z][a-z0-9_]{0,30}\\.[a-z][a-z0-9_]*$"
+
 // The collector's image, and the same Vector as a host tool (mise's aqua
 // backend) for a host launch and the unit tests, as pronto-perf pins it.
 #JourneysVector:        "timberio/vector:0.59.0-alpine"
@@ -130,6 +134,74 @@ import (
 	// link only sometimes leads to): each such moment is not a run of this
 	// journey at all, so its row counts the runs readers began, not every move.
 	unstarted: *true | false
+	// The machine transitions each of this journey's moments drives: the
+	// moment as key, the transitions it takes as values (each a
+	// `<machine id>.<event>`, one of `machines`' events). A transition a
+	// reader's gesture cannot send (a "mecha" tier event) is refused, as is
+	// one whose machine the app has no. Where a journey names these, the
+	// refused alerts say why each transition refuses. Optional and empty by
+	// default: a journey that names none is unchanged.
+	drives: [#JourneyMoment]: [#JourneyTransition, ...#JourneyTransition]
+}
+
+// A machine a journey's moments drive, as projected from pronto's reducer by
+// `#JourneysReducer`: each event's tier ("omnishell" a reader's gesture can
+// send, "mecha" only the machine's own runtime), each event's transitions
+// (the states it may be sent from, the states it takes the machine to, and
+// every reason a guard or a `requires` gives for refusing it), and the
+// machine's final states.
+#JourneyMachine: {
+	events: [string]: "omnishell" | "mecha"
+	on:     [string]: {
+		from:    [...string]
+		to:      [...string]
+		reasons: [...string]
+	}
+	final: [...string]
+}
+
+// The projection of pronto's reducer (`code.state.mecha.reducers`, a
+// `#MechaReducerMachine` as pronto's `#Reducer` writes it) into a
+// `#JourneyMachine`: each event's tier, the final states, and for each event
+// the states that take it, the states it lands in, and the reasons its guards
+// and `requires` give for a refusal — each contract's `reason` and each
+// `requires`' `reason`, in order of first appearance.
+#JourneysReducer: {
+	in: _
+	out: #JourneyMachine & {
+		let I = in
+		// The states in declaration order; every projection keeps that order,
+		// so `from`, `to` and `reasons` read in first appearance.
+		let names = [for sn, _ in I.states {sn}]
+		// The events any state's `on` takes: an event declared but taken by
+		// no state is no transition.
+		let taken = {for sn in names for ev, _ in I.states[sn].on {(ev): true}}
+		events: {for ev, v in I.events {(ev): v.tier}}
+		final: [for sn in names if I.states[sn].final {sn}]
+		on: {for ev, _ in taken {
+			(ev): {
+				let arrows = [for sn in names if I.states[sn].on[ev] != _|_ {sn}]
+				let targets = [for sn in arrows if I.states[sn].on[ev].target != _|_ {I.states[sn].on[ev].target}]
+				// Per arrow, the reason of each guard it names (the rules' guards
+				// are tried first), then of each `requires`, as the step refuses.
+				let reasons = list.Concat([for sn in arrows {
+					list.Concat([
+						for g in [if I.states[sn].on[ev].guard != _|_ {I.states[sn].on[ev].guard}, []][0]
+						if I.contracts[g] != _|_
+						if I.contracts[g].reason != _|_ {
+							[I.contracts[g].reason]
+						},
+						for r in [if I.states[sn].on[ev].requires != _|_ {I.states[sn].on[ev].requires}, []][0] {
+							[r.reason]
+						},
+					])
+				}])
+				from: arrows
+				to: [for i, t in targets if !list.Contains(list.Slice(targets, 0, i), t) {t}]
+				"reasons": [for i, r in reasons if !list.Contains(list.Slice(reasons, 0, i), r) {r}]
+			}
+		}}
+	}
 }
 
 // The burn-rate pairs of the SRE workbook, as fractions of the budget spent
@@ -253,6 +325,7 @@ _journeysHours: {
 	let J_days = _days
 	let J_idleMs = _idleMs
 	let J_known = _known
+	let J_machines = machines
 	let J_app = app
 	let J_arrivedFloor = arrivedFloor
 	let J_buckets = buckets
@@ -281,6 +354,10 @@ _journeysHours: {
 		}
 	}
 	spec: [string & =~"^[a-z][a-z0-9-]*$"]~(Name,_): #Journey
+	// The app's machines, projected from its reducers by `#JourneysReducer`
+	// (journeys_hatch.cue fills this in from `code.state.mecha.reducers`): a
+	// journey's `drives` name one of these.
+	machines: [string]: #JourneyMachine
 	// One budget window for the app's journeys, so the dashboard reads one
 	// series per journey.
 	window: *"28d" | =~"^[1-9][0-9]*d$"
@@ -324,8 +401,49 @@ _journeysHours: {
 		[for n, j in J_spec if len({for m in j.moments {(m): true}}) != len(j.moments) {
 			"journey \(n) repeats a moment"
 		}],
+		[for n, j in J_spec for d, _ in j.drives if !list.Contains(j.moments, d) {
+			"journey \(n) drives a moment \(d) that is not one of its moments; it has \(strings.Join(j.moments, ", "))"
+		}],
+		[for n, j in J_spec for t in list.Concat([for d, ts in j.drives {ts}])
+		let p = strings.Split(t, ".")
+		if J_machines[p[0]] == _|_ {
+			"journey \(n) drives \(t), which names no machine; the app has \(strings.Join(list.SortStrings([for m, _ in J_machines {m}]), ", "))"
+		}],
+		[for n, j in J_spec for t in list.Concat([for d, ts in j.drives {ts}])
+		let p = strings.Split(t, ".")
+		if J_machines[p[0]] != _|_
+		if J_machines[p[0]].on[p[1]] == _|_ {
+			"journey \(n) drives \(t), which is no transition of machine \(p[0]); it takes \(strings.Join(list.SortStrings([for e, _ in J_machines[p[0]].on {e}]), ", "))"
+		}],
+		[for n, j in J_spec for t in list.Concat([for d, ts in j.drives {ts}])
+		let p = strings.Split(t, ".")
+		if J_machines[p[0]] != _|_
+		if J_machines[p[0]].on[p[1]] != _|_
+		if J_machines[p[0]].events[p[1]] == "mecha" {
+			"journey \(n) drives \(t), whose event is a mecha tier one: no reader's gesture sends it"
+		}],
 	])
 	_refusal: [if len(_violations) == 0 {true}, error(_violations[0])][0]
+
+	// Each driven transition of a journey that its machine gives reasons for
+	// refusing, "<machine>.<event> refuses: r1, r2", each once, in the order
+	// the journey names them, so the refused alerts can say why the server
+	// said no. A transition with no reason has no entry; a journey with none
+	// has none, and its alerts read as before.
+	_journeysReasons: {
+		for n, j in J_spec {
+			let all = list.Concat([for m in j.moments if j.drives[m] != _|_ {j.drives[m]}])
+			let ts = [for i, t in all if !list.Contains(list.Slice(all, 0, i), t) {t}]
+			let lines = [for t in ts
+			let p = strings.Split(t, ".")
+			if J_machines[p[0]] != _|_
+			if J_machines[p[0]].on[p[1]] != _|_
+			if len(J_machines[p[0]].on[p[1]].reasons) > 0 {
+				"\(t) refuses: \(strings.Join(J_machines[p[0]].on[p[1]].reasons, ", "))"
+			}]
+			if len(lines) > 0 {(n): lines}
+		}
+	}
 
 	// The SLIs, one per journey and kind. `errors` is a PromQL ratio of bad to
 	// valid over the range `w`, which each record unifies in; a journey that has
@@ -507,6 +625,9 @@ _journeysHours: {
 		}],
 		// A journey whose refusals are the player's own is not burned by them; most of its
 		// attempts refused is the server saying no to everyone (see `_journeysRefused`).
+		// Where the journey drives a machine transition (`drives`), the summary
+		// says which refusals the machine gives (`_journeysReasons`); a
+		// journey that names none reads as before, byte for byte.
 		[for n, j in J_spec if j.refusals == "player"
 		for t in [{alert: "JourneyRefused", severity: "page", l: _journeysRefused.page}, {alert: "JourneyRefusedDay", severity: "ticket", l: _journeysRefused.ticket}] {
 			let w = t.l.window
@@ -514,6 +635,7 @@ _journeysHours: {
 			// `late_refused` too: a move refused after the optimistic ok is a refused attempt whose run is
 			// already in `good`, so it is in the denominator already.
 			let refused = "(sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"refused|late_refused\"}[\(w)])) or vector(0))"
+			let why = [if _journeysReasons[n] != _|_ {". \(strings.Join(_journeysReasons[n], "; "))"}, ""][0]
 			alert:    t.alert
 			hours:    (_journeysHours & {in: w}).out
 			journey:  n
@@ -521,7 +643,7 @@ _journeysHours: {
 			severity: t.severity
 			for:      "2m"
 			expr:     "\(refused) / \(all) > \(strconv.FormatFloat(t.l.ratio, 103, -1, 64)) and \(all) >= \(t.l.floor)"
-			summary:  "\(n): over \(strconv.FormatFloat(t.l.ratio*100, 103, -1, 64))% of the last \(w)'s attempts were refused: the server is saying no to the players"
+			summary:  "\(n): over \(strconv.FormatFloat(t.l.ratio*100, 103, -1, 64))% of the last \(w)'s attempts were refused: the server is saying no to the players\(why)"
 		}],
 	])
 
@@ -1220,6 +1342,10 @@ _journeysHours: {
 	}
 
 	out: {
+		// The spec's own check: a bad moment (or a bad `drives`) fails the
+		// export here, with the first violation's text, where `out` alone
+		// would pass it. Hidden, so the exported keys are unchanged.
+		_journeysValid: _refusal
 		"journeys.rules.yaml":          rules
 		"journeys.collector.yaml":      collector
 		"journeys.collector.test.yaml": collectorTests

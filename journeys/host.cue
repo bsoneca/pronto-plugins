@@ -239,6 +239,22 @@ _dashboardCompose: """
 				// The app the alerts and the dashboard are named for.
 				journeys: app: "\(H.package)"
 
+				// The machines a journey's `drives` may name: each of the app's
+				// reducers projected into a #JourneyMachine (its events' tiers,
+				// its final states, each event's transitions and the reasons its
+				// guards and requires refuse).
+				journeys: machines: {if code.state.mecha.reducers != _|_ for n, r in code.state.mecha.reducers if r.reducer != _|_ {(n): (#JourneysReducer & {in: r.reducer}).out}}
+
+				// A journey whose gestures drive a machine transition names it in
+				// `drives`, so the refused alerts say why the transition refuses:
+				//
+				//	journeys: spec: play: {
+				//		owner:   "games"
+				//		moments: ["board.move"]
+				//		drives:  {"board.move": ["chess_match.move"]}
+				//		slo: {availability: 99.9}
+				//	}
+
 				// The door proxies to it on a host launch too, by its peer address: the
 				// port a launch hands the collector (its `http`), so stacks side by side
 				// never share one. With no collector there, every page's telemetry would
