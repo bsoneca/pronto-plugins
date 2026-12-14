@@ -8,13 +8,14 @@
 import "npm:@hpke/common@1.13.0";
 import { Aes256Gcm, CipherSuite, HkdfSha256 } from "npm:@hpke/core@1.10.1";
 import { DhkemX25519HkdfSha256 } from "npm:@hpke/dhkem-x25519@1.8.1";
-// pv2 (EXPERIMENTAL, README.md): X-Wing, the X25519 + ML-KEM-768 hybrid KEM (HPKE codepoint 0x647a in
+// pv2 (the default format, README.md): X-Wing, the X25519 + ML-KEM-768 hybrid KEM (HPKE codepoint 0x647a in
 // draft-ietf-hpke-pq), from the same author as hpke-js; 0.x. mlkem is the one it resolves to, pinned too.
 import { XWing } from "npm:@hpke/hybridkem-x-wing@0.7.1";
 import "npm:mlkem@2.7.2";
 
-// The context tag in the data's associated data, `pv1|app|...`, in both formats: it is a tag, not a
-// version, so a rewrap to pv2 keeps the iv and the ciphertext as they are. The formats are told apart
+// The context tag in the data's associated data, `pv1|app|...`, in every format: it is a tag, not a
+// version, so a rewrap to pv2 keeps the iv and the ciphertext as they are. MUST NOT CHANGE, whatever the
+// default format becomes: it is bound into every stored value, so a new tag makes all of them unopenable. The formats are told apart
 // by the wrap's info (`pv1|kid`, `pv2|kid`) and by the KEM itself.
 export const FORMAT = "pv1";
 const MAX_RECIPIENTS = 64;
@@ -46,6 +47,8 @@ export class VaultError extends Error {
   }
 }
 
+/** The legacy escape: pv1 (X25519 alone, not post-quantum) is open-only, and sealing to a pk1 key needs `legacy: "pv1"`. */
+export type Legacy = "pv1";
 export interface Context { app: string; table: string; column: string; row: string; owner: string }
 export interface Recipient { kid: string; publicKey: string }
 export interface KeyPair { kid: string; publicKey: string; privateKey: string }
@@ -90,7 +93,7 @@ function keyBytes(k: unknown, prefix: string): Bytes {
   return unb64((k as string).slice(prefix.length));
 }
 
-export async function generateKeyPair(kid: string, format: Format = "pv1"): Promise<KeyPair> {
+export async function generateKeyPair(kid: string, format: Format = "pv2"): Promise<KeyPair> {
   checkKid(kid);
   const f = FORMATS[format] ?? refuse("invalid format");
   const pair = await f.suite.kem.generateKeyPair();
@@ -103,12 +106,14 @@ export async function generateKeyPair(kid: string, format: Format = "pv1"): Prom
 
 interface Target { kid: string; pk: CryptoKey }
 
-/** Recipients checked and their keys loaded: nothing is unwrapped or sealed before this passes. The format is theirs: all pk1 or all pk2. */
-async function prepare(recipients: Recipient[]): Promise<{ format: Format; targets: Target[] }> {
+/** Recipients checked and their keys loaded: nothing is unwrapped or sealed before this passes. The format is theirs: all pk1 or all pk2; pk1 only with `legacy: "pv1"`. */
+async function prepare(recipients: Recipient[], legacy?: Legacy): Promise<{ format: Format; targets: Target[] }> {
   if (!Array.isArray(recipients) || recipients.length < 1 || recipients.length > MAX_RECIPIENTS) refuse("invalid recipients");
   const first = recipients[0]?.publicKey;
   const format = (Object.keys(FORMATS) as Format[]).find((x) => typeof first === "string" && first.startsWith(FORMATS[x].pk));
   if (!format) return refuse("invalid public key");
+  if (legacy !== undefined && legacy !== "pv1") refuse("invalid legacy");
+  if (format === "pv1" && legacy !== "pv1") refuse("pv1 is open-only");
   const f = FORMATS[format];
   const seen = new Set<string>();
   const targets: Target[] = [];
@@ -142,12 +147,12 @@ async function wrapTo(format: Format, targets: Target[], dek: Bytes, a: Bytes): 
 const aesKey = (dek: Bytes, use: KeyUsage) => crypto.subtle.importKey("raw", dek, "AES-GCM", false, [use]);
 
 export async function seal(
-  o: { recipients: Recipient[]; context: Context; plaintext: string | Uint8Array },
+  o: { recipients: Recipient[]; context: Context; plaintext: string | Uint8Array; legacy?: Legacy },
 ): Promise<string> {
   const a = aad(o.context);
   const pt = typeof o.plaintext === "string" ? text.encode(o.plaintext) : o.plaintext;
   if (!(pt instanceof Uint8Array) || pt.length > MAX_PLAINTEXT) refuse("invalid plaintext");
-  const { format, targets } = await prepare(o.recipients);
+  const { format, targets } = await prepare(o.recipients, o.legacy);
   const dek = crypto.getRandomValues(new Uint8Array(32));
   try {
     const wraps = await wrapTo(format, targets, dek, a);
@@ -217,15 +222,15 @@ export async function open(o: { key: PrivateKey; context: Context; sealed: strin
 
 /** The same DEK, iv and ciphertext, wrapped to a new set of recipients: rotation without re-encrypting the data. */
 export async function rewrap(
-  o: { key: PrivateKey; context: Context; sealed: string; recipients: Recipient[] },
+  o: { key: PrivateKey; context: Context; sealed: string; recipients: Recipient[]; legacy?: Legacy },
 ): Promise<string> {
   // The new set is judged first: what it says does not depend on whether the key opens the value.
-  const { format, targets } = await prepare(o.recipients);
+  const { format, targets } = await prepare(o.recipients, o.legacy);
   let dek: Bytes | undefined;
   try {
     const a = aad(o.context);
     const p = parse(o.sealed);
-    // pv1 to pv1, pv1 to pv2 and pv2 to pv2: never back from pv2, which would undo what it was moved for.
+    // pv1 to pv2 and pv2 to pv2 as a matter of course, pv1 to pv1 only with `legacy: "pv1"`; never back from pv2 (not even with legacy), which would undo what it was moved for.
     if (p.format === "pv2" && format === "pv1") refuse("no downgrade");
     dek = await unwrap(o.key, p, a);
     // The data must open under this DEK and context before it is passed on.

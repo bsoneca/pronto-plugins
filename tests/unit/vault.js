@@ -1,6 +1,6 @@
 // What the vault cases call (vault/vault.ts, vault/emit.ts): the vault on the three fixed keys
 // below, named a, b and c in the cases. TEST-ONLY keys, generated once for these cases: they
-// protect nothing and appear nowhere else.
+// protect nothing and appear nowhere else. They are pv1 keys, open-only now: every seal and rewrap here passes the legacy escape.
 import { kidsOf, MAX_PLAINTEXT, open, rewrap, seal } from "../../vault/vault.ts";
 import { emitChecked, emitJs, redact } from "../../vault/emit.ts";
 import { resolveKeys } from "../../vault/keys.ts";
@@ -14,11 +14,11 @@ const pub = (name) => ({ kid: TEST_ONLY_KEYS[name].kid, publicKey: TEST_ONLY_KEY
 const priv = (name) => ({ kid: TEST_ONLY_KEYS[name].kid, privateKey: TEST_ONLY_KEYS[name].privateKey });
 const bytes = (u8) => Array.from(u8);
 
-export const sealTo = (names, context, plaintext) => seal({ recipients: names.map(pub), context, plaintext });
-export const sealBytes = (names, context, ints) => seal({ recipients: names.map(pub), context, plaintext: Uint8Array.from(ints) });
+export const sealTo = (names, context, plaintext) => seal({ recipients: names.map(pub), context, plaintext, legacy: "pv1" });
+export const sealBytes = (names, context, ints) => seal({ recipients: names.map(pub), context, plaintext: Uint8Array.from(ints), legacy: "pv1" });
 export const openText = async (name, context, sealed) => new TextDecoder().decode(await open({ key: priv(name), context, sealed }));
 export const openBytes = async (name, context, sealed) => bytes(await open({ key: priv(name), context, sealed }));
-export const rewrapTo = (name, context, sealed, names) => rewrap({ key: priv(name), context, sealed, recipients: names.map(pub) });
+export const rewrapTo = (name, context, sealed, names) => rewrap({ key: priv(name), context, sealed, recipients: names.map(pub), legacy: "pv1" });
 export const kids = (sealed) => kidsOf(sealed);
 
 // The parts of a sealed value, by position: `pv1.<n>.(<kid>.<enc>.<wrapped>)*.<iv>.<ct>`.
@@ -48,17 +48,17 @@ export const emitRefusesChecked = async (spec) => { try { await emitChecked(spec
 export const emitRefuses = (spec) => { try { emitJs(spec); return false; } catch { return true; } };
 
 // Keys of the wrong half, and sealed values altered in their header.
-export const sealWithPrivate = (name, context, plaintext) => seal({ recipients: [{ kid: TEST_ONLY_KEYS[name].kid, publicKey: TEST_ONLY_KEYS[name].privateKey }], context, plaintext });
+export const sealWithPrivate = (name, context, plaintext) => seal({ recipients: [{ kid: TEST_ONLY_KEYS[name].kid, publicKey: TEST_ONLY_KEYS[name].privateKey }], context, plaintext, legacy: "pv1" });
 export const openWithPublic = (name, context, sealed) => open({ key: { kid: TEST_ONLY_KEYS[name].kid, privateKey: TEST_ONLY_KEYS[name].publicKey }, context, sealed });
-export const rewrapBadRecipients = (name, context, sealed, recipients) => rewrap({ key: priv(name), context, sealed, recipients });
+export const rewrapBadRecipients = (name, context, sealed, recipients) => rewrap({ key: priv(name), context, sealed, recipients, legacy: "pv1" });
 // Entries of a two-recipient value: the whole (kid, enc, wrapped) triples.
 const entries = (sealed) => { const f = sealed.split("."); return { f, e: [f.slice(2, 5), f.slice(5, 8)], tail: f.slice(8) }; };
 export const strip = (sealed, kidIndex) => { const { e, tail } = entries(sealed); return ["pv1", "1", ...e[1 - kidIndex], ...tail].join("."); };
 export const reorder = (sealed) => { const { e, tail } = entries(sealed); return ["pv1", "2", ...e[1], ...e[0], ...tail].join("."); };
 export const oversize = (n) => "pv1.1." + "a".repeat(n);
-export const oversizePlaintext = (name, context) => seal({ recipients: [pub(name)], context, plaintext: new Uint8Array(MAX_PLAINTEXT + 1) });
-export const maxPlaintextWorks = async (name, context) => (await open({ key: priv(name), context, sealed: await seal({ recipients: [pub(name)], context, plaintext: new Uint8Array(MAX_PLAINTEXT) }) })).length;
-export const sealLoneSurrogate = (name, context) => seal({ recipients: [pub(name)], context: { ...context, row: "r\ud800" }, plaintext: "x" });
+export const oversizePlaintext = (name, context) => seal({ recipients: [pub(name)], context, plaintext: new Uint8Array(MAX_PLAINTEXT + 1), legacy: "pv1" });
+export const maxPlaintextWorks = async (name, context) => (await open({ key: priv(name), context, sealed: await seal({ recipients: [pub(name)], context, plaintext: new Uint8Array(MAX_PLAINTEXT), legacy: "pv1" }) })).length;
+export const sealLoneSurrogate = (name, context) => seal({ recipients: [pub(name)], context: { ...context, row: "r\ud800" }, plaintext: "x", legacy: "pv1" });
 
 // Redaction, and the emitter's own stderr: a misplaced private key never reaches a terminal or a log.
 export const redacts = (text) => redact(text);
@@ -87,6 +87,16 @@ const KEYS_SPEC = () => ({
   keySource: { "test-a@1": "ref+vault://secret/a#k", "test-b@1": "ref+sops://vault.enc.yaml#/test-b@1", "test-c@1": "ref+sops://vault.enc.yaml#/test-c@1" },
   sealed: { one: { recipients: ["test-a@1", "test-b@1"], readers: ["mailer"] }, two: { recipients: ["test-c@1"], readers: ["other"] } },
 });
+// A spec with `next` and `opens`: field one is read by "mailer", wrapped to a, moving to b (next), and c is held to open older values.
+const KEYS_SPEC_MOVE = () => {
+  const s = KEYS_SPEC();
+  s.sealed = { one: { recipients: ["test-a@1"], next: ["test-b@1"], opens: ["test-c@1"], readers: ["mailer"] } };
+  return s;
+};
+export const resolveMove = async (reader, map) => {
+  const got = await resolveKeys(KEYS_SPEC_MOVE(), reader, fakeRun(map));
+  return got.map((k) => k.kid);
+};
 const fakeRun = (map) => (ref) => {
   const v = map[ref];
   if (!v) return Promise.reject(new Error("no such ref " + ref));
@@ -118,7 +128,7 @@ export const keysCli = async (mode) => {
   await Deno.mkdir(bin);
   try {
     const a = TEST_ONLY_KEYS.a;
-    await Deno.writeTextFile(`${specDir}/spec.cue`, `package spec\nvault: {keys: "${a.kid}": publicKey: "${a.publicKey}", sealed: one: {table: "t", column: "c", owner: "o", recipients: ["${a.kid}"], writers: [], readers: ["mailer"]}}\n`);
+    await Deno.writeTextFile(`${specDir}/spec.cue`, `package spec\nvault: {minFormat: "pv1", keys: "${a.kid}": publicKey: "${a.publicKey}", sealed: one: {table: "t", column: "c", owner: "o", recipients: ["${a.kid}"], writers: [], readers: ["mailer"]}}\n`);
     const out = mode === "ok" ? `printf '%s\\n' '${a.privateKey}'` : `echo 'cannot decrypt ${a.privateKey}' >&2; exit 1`;
     await Deno.writeTextFile(`${bin}/vals`, `#!/bin/sh\npwd > "${root}/cwd"\necho "$@" > "${root}/args"\n${out}\n`);
     await Deno.chmod(`${bin}/vals`, 0o755);

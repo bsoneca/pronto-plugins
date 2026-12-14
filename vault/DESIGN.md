@@ -41,15 +41,15 @@ Each value is encrypted under its own random key, and that key is wrapped to eve
 
 ```mermaid
 flowchart LR
-  W[Writer hatch<br/>pk1. keys only] -- seal --> DB[(Postgres<br/>pv1 string)]
-  DB -- open --> R[Reader hatch<br/>sk1. key]
+  W[Writer hatch<br/>pk2. keys only] -- seal --> DB[(Postgres<br/>pv2 string)]
+  DB -- open --> R[Reader hatch<br/>sk2. key]
   DB -- rewrap --> DB
   CUE[vault.cue<br/>fields, recipients] -- emit.ts --> W
 ```
 
 ### Encrypt each value under its own key, wrapped with HPKE
 
-Each value gets a fresh 256-bit data key (DEK) and a random 96-bit IV, and is encrypted with AES-256-GCM. The DEK is wrapped to each recipient with HPKE base mode: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM. The vault implements no primitive: HPKE comes from hpke-js and AES-GCM from WebCrypto. The hpke-js packages are pinned exactly, with hashes in `vault/deno.lock`, and ci checks the code against that lock, frozen. The vault zeroes the DEK after use, and every failure to open raises the same `VaultError("cannot open")`.
+Each value gets a fresh 256-bit data key (DEK) and a random 96-bit IV, and is encrypted with AES-256-GCM. The DEK is wrapped to each recipient with HPKE base mode, by default over X-Wing (below), with HKDF-SHA256 and AES-256-GCM (pv1: DHKEM(X25519, HKDF-SHA256), open-only). The vault implements no primitive: HPKE comes from hpke-js and AES-GCM from WebCrypto. The hpke-js packages are pinned exactly, with hashes in `vault/deno.lock`, and ci checks the code against that lock, frozen. The vault zeroes the DEK after use, and every failure to open raises the same `VaultError("cannot open")`.
 
 ### Bind each value to its app, table, column, row and owner
 
@@ -57,7 +57,13 @@ The context `pv1|app|table|column|row|owner` is the associated data of the encry
 
 ### Store one text string per value, with typed keys
 
-A sealed value is `pv1.<n>.<kid>.<enc>.<wrapped>[…].<iv>.<ct>`, with enc, wrapped, iv and ct in base64url, and 1 to 64 recipients and at most 1 MiB of plaintext. The parser accepts only the canonical spelling and checks sizes before any decryption. Public keys are `pk1.…` and private keys `sk1.…`. `seal` accepts only public keys and `open` only a private key; `rewrap` takes a private key to open and public keys for the new recipients. A key id (kid) is a name and a version, such as `coach-key@1`. The API is five functions: `generateKeyPair`, `seal`, `open`, `rewrap` and `kidsOf` ([README](README.md)).
+A sealed value is `pv2.<n>.<kid>.<enc>.<wrapped>[…].<iv>.<ct>` (`pv1.` for an older one), with enc, wrapped, iv and ct in base64url, and 1 to 64 recipients and at most 1 MiB of plaintext. The parser accepts only the canonical spelling and checks sizes before any decryption. Public keys are `pk2.…` (pv2; `pk1.…` for open-only pv1) and private keys `sk2.…` (`sk1.…`). `seal` accepts only public keys and `open` only a private key; `rewrap` takes a private key to open and public keys for the new recipients. A key id (kid) is a name and a version, such as `coach-key@1`. The API is five functions: `generateKeyPair`, `seal`, `open`, `rewrap` and `kidsOf` ([README](README.md)).
+
+### Wrap with a post-quantum hybrid by default, keep pv1 open-only
+
+A value's DEK is wrapped with HPKE over X-Wing (X25519 + ML-KEM-768, the `MLKEM768-X25519` suite of draft-ietf-hpke-pq, codepoint 0x647a), format pv2, the default. Why safe: X-Wing's combiner hashes both shared secrets together with the X25519 ciphertext and public key, so the wrapped key stays confidential if either X25519 or ML-KEM-768 holds, and pv2 is never weaker than pv1. Standing: a draft, not an RFC; `@hpke/hybridkem-x-wing` 0.7.1 is 0.x, pinned exactly with hashes in `deno.lock`, and known-answer cases (draft-ietf-hpke-pq and draft-connolly-cfrg-xwing-kem vectors) fail a library change that alters a byte. pv1 stays readable: `open` opens it, `rewrap` moves it to pv2 without re-encrypting the data, and `seal` and `rewrap` refuse a `pk1.` recipient (`"pv1 is open-only"`) unless the call passes `legacy: "pv1"`; the spec says the same with `minFormat` (pv2 by default), `next` and `opens`. The data's context tag `pv1|...` is unchanged: it is a tag bound into every stored value, not a version.
+
+When the RFC lands, add pv3 the same way: the newest-format prefix and `minFormat` in `vault.cue` move up, an app lists the pv3 keys in `next` and the pv2 keys in `opens`, `rewrap`s every value pv2 to pv3 (DEK, iv and ciphertext unchanged), then moves `next` into `recipients` behind its flag; pv2 becomes open-only.
 
 ### Rotate keys by expand, rewrap, contract
 
@@ -71,11 +77,11 @@ A kid is minted once and never reused; a new key gets a new version. A removed k
 
 ### Declare sealed fields in CUE and emit public keys only
 
-An app writes `vault: #Vault & {...}` ([vault.cue](vault.cue)). It lists the app's keys and, for each sealed field, its table, column, owner column, recipients, writers and readers. No definition has a field for a private key, and a recipient missing from `keys` is an error. The app's `generate` runs `vault/emit.ts`, which vets the spec against `#Vault` and refuses any `sk1.` value before it writes JS.
+An app writes `vault: #Vault & {...}` ([vault.cue](vault.cue)). It lists the app's keys and, for each sealed field, its table, column, owner column, recipients, writers and readers. No definition has a field for a private key, and a recipient missing from `keys` is an error. The app's `generate` runs `vault/emit.ts`, which vets the spec against `#Vault` and refuses any private-key (`sk1.`, `sk2.`) value before it writes JS.
 
 ### Seal and open run as recorded effects, never inside a pure transform
 
-`seal` draws a random DEK and IV, and the module uses async WebCrypto and a class. Neither fits a Jessie handler, which must be pure and replayable. Adopting apps therefore call the vault from a hatch, as an effect whose result is recorded. The sealed string stored in the row is that record: a replay reads it and never seals again. A reader receives its `sk1.` key as a capability granted to its hatch, not as ambient configuration.
+`seal` draws a random DEK and IV, and the module uses async WebCrypto and a class. Neither fits a Jessie handler, which must be pure and replayable. Adopting apps therefore call the vault from a hatch, as an effect whose result is recorded. The sealed string stored in the row is that record: a replay reads it and never seals again. A reader receives its private key (`sk2.`) as a capability granted to its hatch, not as ambient configuration.
 
 ### Sealed columns are opaque to queries and pipelines
 
@@ -83,7 +89,7 @@ Every value has a fresh DEK and IV, so equal plaintexts give different strings. 
 
 ### Readers get their key from a configurable source (proposed, PRONTO-3597)
 
-Each app names where its private keys live, as a [vals](https://github.com/helmfile/vals) reference in `vault.cue`, and works the same on any host. Writers and the `pv1` format don't change.
+Each app names where its private keys live, as a [vals](https://github.com/helmfile/vals) reference in `vault.cue`, and works the same on any host. Writers and the sealed format don't change.
 
 | App | `keySource` | Store |
 | --- | --- | --- |
@@ -91,13 +97,13 @@ Each app names where its private keys live, as a [vals](https://github.com/helmf
 | An app on Google Cloud | `ref+gcpsecrets://PROJECT/SECRET` | Google Secret Manager |
 | Default | `ref+sops://file#/key` | SOPS + age in git, as today |
 
-Each release target resolves the reference at deploy time into what it delivers: a Kubernetes Secret, an environment variable or a file. The reader's hatch reads `sk1.` from there, so no app calls a secrets service at run time. vals is Apache-2.0 and a single CLI, so nothing ties an app to Kubernetes or to one cloud. External Secrets Operator was rejected because it runs only on Kubernetes.
+Each release target resolves the reference at deploy time into what it delivers: a Kubernetes Secret, an environment variable or a file. The reader's hatch reads its `sk` key from there, so no app calls a secrets service at run time. vals is Apache-2.0 and a single CLI, so nothing ties an app to Kubernetes or to one cloud. External Secrets Operator was rejected because it runs only on Kubernetes.
 
 ## Cross-cutting concerns
 
 | Concern | Impact |
 | --- | --- |
-| Security | Protects dumps, backups and leaked writers. Does not protect against readers, or against a database writer substituting a freshly sealed value. One Opus code and security review: no P1; 3 P2s and 6 P3s fixed before merge. Quantum: AES-256 and SHA-256 hold, but X25519 falls to a large quantum computer, so a dump taken today could be opened then (PRONTO-3598). |
+| Security | Protects dumps, backups and leaked writers. Does not protect against readers, or against a database writer substituting a freshly sealed value. One Opus code and security review: no P1; 3 P2s and 6 P3s fixed before merge. Quantum: AES-256 and SHA-256 hold; the wrap is pv2 by default, X-Wing (X25519 + ML-KEM-768), so a dump taken today stays closed to a large quantum computer while ML-KEM-768 holds, and to a flaw in it while X25519 holds. pv1 (X25519 alone) is open-only (PRONTO-3598, PRONTO-3869). X-Wing is a draft, not an RFC, in a 0.x library: guarded by known-answer cases, with the move to a final format already designed (below). |
 | Privacy / LGPD | Adopting apps seal personal data, but key ids and value sizes stay visible. |
 | Observability | No change: the library writes no logs or metrics, so no DEK or plaintext can leak through them. |
 | Cost | No service to run and no network call. Per value, one HPKE operation per recipient to seal and one to open. Each recipient adds about 120 bytes, and base64url adds a third to the ciphertext. |
@@ -125,8 +131,7 @@ Undo: before any app adopts it, removing `vault/` changes nothing. After adoptio
 | Question | Owner | Due |
 | --- | --- | --- |
 | Who holds each app's private keys beyond SOPS, and which services on the node may use them to decrypt? Coach first (PRONTO-3599). | Bruno Fonseca | TODO(author) |
-| Should the lattice tie `writers` and `readers` to deployment, so only a listed reader's service is given an `sk1.` key? Today nothing enforces the lists. | Bruno Fonseca | TODO(author) |
+| Should the lattice tie `writers` and `readers` to deployment, so only a listed reader's service is given a private key? Today nothing enforces the lists. | Bruno Fonseca | TODO(author) |
 | Should rotation run as a statechart (expand, rewrap, contract) with its rewrap writes recorded, instead of a one-off tool? | Bruno Fonseca | TODO(author) |
 | Add a decrypt service, so readers never hold keys? | Bruno Fonseca | TODO(author) |
 | Add sender authentication (HPKE auth mode or a writer's signature) against substitution? | Bruno Fonseca | TODO(author) |
-| Move wraps to a hybrid KEM (X-Wing: X25519 + ML-KEM-768) as a pv2 format, and rewrap stored values to it, against harvest-now-decrypt-later? (PRONTO-3598) | Bruno Fonseca | TODO(author) |

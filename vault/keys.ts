@@ -2,7 +2,7 @@
 //   deno run --allow-run=cue,vals --allow-read --allow-env vault/keys.ts <cue dir> <reader>
 // prints `[{"kid": ..., "privateKey": ...}]` on stdout and nothing else there. The default run is
 // `vals get <ref>` (github.com/helmfile/vals); nothing here is tied to one platform. Only the kids of
-// sealed fields the reader reads are resolved. Each value must be a private key that pairs with the
+// sealed fields the reader reads are resolved (their recipients, `next` and `opens`). Each value must be a private key that pairs with the
 // kid's public key in the spec. An error names the kid and the ref, never a value.
 import { open, type PrivateKey, seal } from "./vault.ts";
 import { exportSpec, redact, refRules, vetSpec } from "./emit.ts";
@@ -13,7 +13,7 @@ export type Run = (ref: string) => Promise<string>;
 interface Spec {
   keys: Record<string, { publicKey: string }>;
   keySource?: Record<string, string>;
-  sealed: Record<string, { recipients: string[]; readers: string[] }>;
+  sealed: Record<string, { recipients: string[]; next?: string[]; opens?: string[]; readers: string[] }>;
 }
 
 const PROBE = { app: "keys", table: "probe", column: "probe", row: "probe", owner: "probe" };
@@ -26,13 +26,13 @@ export const valsRun = (dir: string): Run => async (ref) => {
   return new TextDecoder().decode(r.stdout);
 };
 
-/** The private keys of every kid that a sealed field `reader` reads is wrapped to. */
+/** The private keys of every kid that a sealed field `reader` reads is wrapped to, or will be (`next`), or was (`opens`). */
 export async function resolveKeys(spec: Spec, reader: string, run: Run, rules?: { allow: RegExp; deny: RegExp }): Promise<PrivateKey[]> {
   // Whoever hands this a spec, a ref is held to vault.cue's rule here too: it is what vals is given.
   const { allow, deny } = rules ?? await refRules();
   const kids = new Set<string>();
   for (const s of Object.values(spec.sealed ?? {})) {
-    if (s.readers.includes(reader)) for (const k of s.recipients) kids.add(k);
+    if (s.readers.includes(reader)) for (const k of [...s.recipients, ...(s.next ?? []), ...(s.opens ?? [])]) kids.add(k);
   }
   const out: PrivateKey[] = [];
   for (const kid of [...kids].sort()) {
@@ -49,7 +49,7 @@ export async function resolveKeys(spec: Spec, reader: string, run: Run, rules?: 
     if (!/^sk\d+\.[A-Za-z0-9_-]+$/.test(value)) throw new Error(`key ${kid}: ${ref} does not hold a private key`);
     const key = { kid, privateKey: value };
     try {
-      const sealed = await seal({ recipients: [{ kid, publicKey }], context: PROBE, plaintext: "probe" });
+      const sealed = await seal({ recipients: [{ kid, publicKey }], context: PROBE, plaintext: "probe", legacy: publicKey.startsWith("pk1.") ? "pv1" : undefined });
       await open({ key, context: PROBE, sealed });
     } catch {
       throw new Error(`key ${kid}: the private key at ${ref} does not match its public key`);
