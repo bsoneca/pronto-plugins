@@ -11,7 +11,7 @@
 // every n-th case ("-- <suite> <k>/<n>" runs the k-th share alone).
 // Every app's copy of this file, tests/unit/select.js and tests/unit/schema.cue is the same; what
 // an app's cases call is its own tests/unit/registry.js, and its suites its tests/unit/suites.cue.
-import { called, chunk, holds, imports, key, lockArgs, needed, reach, sha, slotOf } from "./unit/select.js";
+import { called, chunk, holds, imports, key, lockArgs, needed, reach, sha, slotOf, treeSkips } from "./unit/select.js";
 import { dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -159,12 +159,13 @@ const valueOf: Record<keyof Omit<Seen, "cmd" | "open">, (p: string) => string> =
   dir: (p) => { try { return sha([...fs.readDirSync(p)].map((e) => `${e.name}${e.isDirectory ? "/" : ""}`).sort().join("\n")); } catch { return "absent"; } },
   stat: kindOf,
   env: (n) => sha(fs.env(n) ?? ""),
-  // Every file under it but dependencies, history and scratch; past 20000 files, never the same.
+  // Every file under it but dependencies, history, scratch and pronto's development output
+  // (.pronto/development, by its path from the app: rewritten on every test run); past 20000 files, never the same.
   tree: (p) => {
     const found: string[] = [];
     const walk = (d: string) => {
       for (const e of fs.readDirSync(d)) {
-        if ([".git", "node_modules", ".task", "dist", ".certs"].includes(e.name)) continue;
+        if (treeSkips(e.name, rel(`${d}/${e.name}`))) continue;
         if (found.length > 20000) return;
         if (e.isDirectory) walk(`${d}/${e.name}`);
         else if (e.isFile) found.push(`${d}/${e.name}`);

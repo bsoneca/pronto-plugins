@@ -66,6 +66,10 @@ export function reach(graph, roots) {
   return [...seen].sort();
 }
 
+// A directory a tree hash leaves out, by its name or its path from the app: dependencies, history and scratch,
+// and pronto's own development output (.pronto/development, rewritten on every test run, never an input).
+export const treeSkips = (name, fromApp) => [".git", "node_modules", ".task", "dist", ".certs"].includes(name) || fromApp === ".pronto/development";
+
 // The flags a suite's deno runs take for the lock it is held to (UNIT_LOCK, PRONTO-973): none when there is none,
 // so deno's own lookup stands; else that lock, frozen, so a module the lock does not name fails the run.
 export const lockArgs = (lock) => lock ? [`--lock=${lock}`, "--frozen"] : [];
