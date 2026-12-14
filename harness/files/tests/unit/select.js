@@ -82,9 +82,103 @@ export const holds = (last, now) => !!last && typeof last.key === "string" && ke
 
 // The rule for UNIT_SUITES (the env naming which suites run): the chunk this suite is in.
 export function chunk(env, suite, listed) {
+  // "-" means no suite: unset or empty already means all, so a run that selected nothing needs a value of its own.
+  if ((env ?? "").trim() === "-") return "other";
   const names = (env ?? "").split(/[\s,]+/).filter(Boolean);
   if (!names.length) return "all";
   const unknown = names.filter((name) => !/^[a-z][a-z0-9_]*$/.test(name) || !listed.includes(`"${name}"`));
   if (unknown.length) throw new Error(`UNIT_SUITES names what tests/unit/suites.cue does not list: ${unknown.join(", ")}`);
   return names.includes(suite) ? "this" : "other";
+}
+
+// The modules chunk X's tests may depend on (modules/chunks.json, PRONTO-3760): X, what it needs and reads, what every
+// chunk reads (app.reads) and the schema, sorted. A chunk the file does not list still gets X, the schema and app.reads.
+export function reachOf(chunks, X) {
+  const m = chunks?.modules?.[X] ?? {};
+  return [...new Set([X, ...(m.needs ?? []), ...(m.reads ?? []), ...(chunks?.app?.reads ?? []), "schema"])].sort();
+}
+
+// What changes everything: a change to one of these app-relative paths ("dir/**": anything under dir) runs every chunk.
+const everything = [
+  "mise.lock", ".mise.toml", "deno.json", "deno.jsonc", "deno.lock", "package.json", "hatch-src/package.json", "hatch-src/package-lock.json", "cue.mod/**", "saytw",
+  "tests/unit.ts", "tests/unit/select.js", "tests/unit/pick.ts", "tests/unit/schema.cue", "tests/unit/suites.cue", "tests/unit/registry.js", "tests/scenarios/schema.cue", "tests/scenarios/select.ts",
+  "modules/modules.cue", "modules/modules_plugin.cue", "modules/build.nu", "modules/lint.ts", "modules/schema/**", "spec/schema.js", "program.cue", ".say.cue", ".bayt/**",
+];
+const isEverything = (f) => everything.some((p) => p.endsWith("/**") ? f.startsWith(p.slice(0, -2)) : f === p);
+// JSON with its keys in order, so two parses of one document compare as text.
+const plain = (v) => JSON.stringify(v, (_, x) => x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x);
+
+// Which unit chunks a change touches. `base` and `head` are modules/chunks.json as parsed at the merge base and now (null
+// where absent), `files` the changed paths relative to the app, `records` each suite's record lines of its green runs
+// ("file <path> <hash>", "read <path> <hash>"; a suite with none has no record). All is true, and every chunk selected,
+// whenever the change cannot be judged narrowly: no head or base, an everything-trigger, a change to chunks.json beyond
+// its exports, a file of app.shared. Otherwise a chunk is selected for the first reason that holds: its own files, an
+// export in its reach that changed, a changed file a record of its suites read, or a suite with no record.
+export function touched({ base, head, files, records }) {
+  if (!head) return { all: true, chunks: [], why: {} };
+  const names = Object.keys(head.chunks ?? {}).sort();
+  const everyChunk = (reason) => ({ all: true, chunks: names, why: Object.fromEntries(names.map((c) => [c, reason])) });
+  if (!base) return everyChunk("no chunks.json at the merge base");
+  const trigger = files.find(isEverything);
+  if (trigger) return everyChunk(`${trigger} changes every chunk`);
+  const { exports: _b, ...baseRest } = base;
+  const { exports: _h, ...headRest } = head;
+  if (plain(baseRest) !== plain(headRest)) return everyChunk("modules/chunks.json changed beyond its exports");
+  const shared = files.find((f) => (head.app?.shared ?? []).includes(f));
+  if (shared) return everyChunk(`${shared} is shared by every chunk`);
+  const why = {};
+  for (const X of names) {
+    const suites = head.chunks[X];
+    const own = files.find((f) => f.startsWith(`modules/${X}/`) || suites.some((s) => f === `tests/unit/${s}.cue`));
+    if (own) { why[X] = `its own file ${own} changed`; continue; }
+    const moved = reachOf(head, X).find((m) => (base.exports ?? {})[m] !== (head.exports ?? {})[m]);
+    if (moved) { why[X] = `the export of ${moved} changed`; continue; }
+    const read = files.filter((f) => !f.startsWith("modules/")).map((f) => [f, suites.find((s) => (records?.[s] ?? []).some((l) => l.split(" ")[1] === f))]).find(([, s]) => s);
+    if (read) { why[X] = `${read[0]} is read by a green run of suite ${read[1]}`; continue; }
+    const bare = suites.find((s) => !(records?.[s] ?? []).length);
+    if (bare) why[X] = `suite ${bare} has no record`;
+  }
+  return { all: false, chunks: Object.keys(why).sort(), why };
+}
+
+// `touched` for the app at `app` as it stands: modules/chunks.json now and at the merge base with `base`, the files
+// changed since (committed; with `worktree`, also staged, unstaged and new ones) and the suites' green records under
+// .task/unit (a record counts when it is under 7 days old and saw what it read, as unit.ts keeps it). Null where the
+// app has no modules/chunks.json; all where git or the records cannot be read, never a narrower answer.
+export function touchedNow(app, { base = "origin/main", worktree = false } = {}) {
+  const dir = app.endsWith("/") ? app : `${app}/`;
+  const read = (p) => { try { return Deno.readTextFileSync(p); } catch (e) { if (e instanceof Deno.errors.NotFound) return null; throw e; } };
+  const text = read(`${dir}modules/chunks.json`);
+  if (text === null) return null;
+  const head = JSON.parse(text);
+  const names = Object.keys(head.chunks ?? {}).sort();
+  const safe = (reason) => ({ head, all: true, chunks: names, why: Object.fromEntries(names.map((c) => [c, reason])) });
+  const git = (...args) => {
+    const o = new Deno.Command("git", { args, cwd: dir, stdout: "piped", stderr: "null" }).outputSync();
+    return o.success ? new TextDecoder().decode(o.stdout) : null;
+  };
+  const prefix = git("rev-parse", "--show-prefix")?.trim();
+  const mb = git("merge-base", base, "HEAD")?.trim();
+  if (prefix === undefined || prefix === null || !mb) return safe("git cannot say what changed since the base");
+  const shown = git("show", `${mb}:${prefix}modules/chunks.json`);
+  let before = null;
+  try { before = shown === null ? null : JSON.parse(shown); } catch { before = null; }
+  const listed = worktree
+    ? [git("diff", "--name-only", "--no-renames", "-z", mb), git("ls-files", "-o", "--exclude-standard", "--full-name", "-z")]
+    : [git("diff", "--name-only", "--no-renames", "-z", `${mb}...HEAD`)];
+  if (listed.some((l) => l === null)) return safe("git cannot say what changed since the base");
+  const files = [...new Set(listed.flatMap((l) => l.split("\0")).filter((f) => f && f.startsWith(prefix)).map((f) => f.slice(prefix.length)))].sort();
+  const records = {};
+  for (const suite of new Set(names.flatMap((c) => head.chunks[c]))) {
+    let entries = [];
+    try { entries = [...Deno.readDirSync(`${dir}.task/unit/${suite}`)]; } catch (e) { if (e instanceof Deno.errors.NotFound) continue; return safe(`.task/unit/${suite} cannot be read`); }
+    for (const e of entries) {
+      if (!e.name.endsWith(".json")) continue;
+      let rec;
+      try { rec = JSON.parse(Deno.readTextFileSync(`${dir}.task/unit/${suite}/${e.name}`)); } catch { continue; }
+      if (!rec?.observed?.read || !Array.isArray(rec.lines) || !(Date.now() - Date.parse(rec.at) < 6048e5)) continue;
+      (records[suite] ??= []).push(...rec.lines);
+    }
+  }
+  return { head, ...touched({ base: before, head, files, records }) };
 }

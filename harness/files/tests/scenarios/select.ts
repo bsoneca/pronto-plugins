@@ -52,6 +52,7 @@
 // the tree is still the one it started from; a scenario that fails loses its record.
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative } from "node:path";
+import { reachOf, touchedNow } from "../unit/select.js";
 
 type Keyed = { id: string };
 type Record_ = { key: string; at: string; steps?: string; env?: string; declared?: string; served?: string[]; assets?: Record<string, string> };
@@ -486,6 +487,19 @@ export function select<S extends Keyed>(runner: string, url: string, scenarios: 
     };
   }
 }
+// The scenarios a change touches by module: those with no `module`, a module that is no chunk, or a chunk whose reach holds a touched
+// chunk stay; the rest are dropped and said. Every scenario stays in an app without modules/chunks.json, or where all is touched.
+function byModule<S extends Keyed>(appDir: string, scenarios: S[]): S[] {
+  const now = touchedNow(appDir, { worktree: true });
+  if (!now || now.all) return scenarios;
+  return scenarios.filter((s) => {
+    const module = (s as { module?: string }).module;
+    if (!module || !now.head.chunks[module]) return true;
+    if (reachOf(now.head, module).some((m: string) => now.chunks.includes(m))) return true;
+    console.log(`- ${s.id}: skipped, module ${module} untouched (touched: ${now.chunks.join(", ")})`);
+    return false;
+  });
+}
 const modeOf = (url: string) => selectMode({ local: ["localhost", "127.0.0.1"].includes(new URL(url).hostname), drivers: Deno.env.get("INTEGRATE_LOCAL_DRIVERS"), reuse: Deno.env.get("SCENARIOS_REUSE"), ledger: Deno.env.get("SCENARIOS_LEDGER"), ledgerCommit: Deno.env.get("SCENARIOS_LEDGER_COMMIT"), ledgerRehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL") });
 function build<S extends Keyed>(runner: string, url: string, scenarios: S[], client: string[], more: { derived?: string[]; inert?: string[]; live?: string[]; outside?: string[] }) {
   const appDir = Deno.realPathSync(new URL("..", runner).pathname);
@@ -549,11 +563,14 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
     return sqlRead;
   };
   const cached: S[] = [], run: S[] = [];
+  // A modular app (modules/chunks.json) by hand runs only the scenarios whose module's reach a change touched (PRONTO-3760);
+  // a release's rehearsal and SCENARIOS_ALL run every one, and so does anything git or the records cannot say.
+  const kept = byHand && !all && !reuse ? byModule(appDir, scenarios) : scenarios;
   const pending: { s: S; assets: Record<string, string>; byBytes: boolean }[] = [];
   const diff = all || reuse ? null : changedFiles(root);
   const envNow = env();
   const declaredNow = declaredOf(declared());
-  for (const s of scenarios) {
+  for (const s of kept) {
     const l = byHand ? last(s) : null;
     if (!all && l?.key === keyOf(s)) {
       cached.push(s);
