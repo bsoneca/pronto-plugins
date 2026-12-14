@@ -497,9 +497,9 @@ _reducer: {
 	}
 }
 _machine: (#JourneysReducer & {in: _reducer}).out
-projectsMove:   _machine.on.move == {from: ["playing"], to: ["playing"], reasons: ["not_your_move", "illegal_move", "guest"]}
-projectsResign: _machine.on.resign == {from: ["playing"], to: ["finished"], reasons: []}
-projectsStart:  _machine.on.start == {from: ["waiting"], to: ["playing"], reasons: []}
+projectsMove:   (_machine.on.move == {from: ["playing"], to: ["playing"], reasons: ["not_your_move", "illegal_move", "guest"]}) & true
+projectsResign: (_machine.on.resign == {from: ["playing"], to: ["finished"], reasons: []}) & true
+projectsStart:  (_machine.on.start == {from: ["waiting"], to: ["playing"], reasons: []}) & true
 projectsTier:   _machine.events.start & "mecha"
 projectsFinal:  _machine.final & ["finished"]
 // A target several states share, a reason several guards share: each once, in first appearance.
@@ -512,7 +512,7 @@ _dup: (#JourneysReducer & {in: {
 		t: {final: true, on: {}}
 	}
 }}).out
-projectsDeduped: _dup.on.go == {from: ["s1", "s2"], to: ["t"], reasons: ["r"]}
+projectsDeduped: (_dup.on.go == {from: ["s1", "s2"], to: ["t"], reasons: ["r"]}) & true
 
 _drives: {moments: [...string], d: _, out: (_try & {in: {app: "shop", gestures: {play: ["create-intent", "view"]}, machines: chess_match: _machine, spec: play: {owner: "games", "moments": moments, refusals: "player", drives: d, slo: availability: 99.9}}})}
 _driveGood: (_drives & {moments: ["play.create-intent"], d: {"play.create-intent": ["chess_match.move"]}}).out
@@ -527,10 +527,10 @@ driveGoodExports: _driveGood.outcome & "exported"
 // The refused alerts say why the machine refuses; a journey that drives nothing, or a transition that
 // gives no reason, reads as before.
 driveGoodSummary: strings.Contains(_driveGood.summaries[0], "chess_match.move refuses: not_your_move, illegal_move, guest") & true
-driveGoodReasons: _driveGood.reasons == {play: ["chess_match.move refuses: not_your_move, illegal_move, guest"]}
-driveQuietNoReasons: _driveQuiet.reasons == {}
+driveGoodReasons: (_driveGood.reasons == {play: ["chess_match.move refuses: not_your_move, illegal_move, guest"]}) & true
+driveQuietNoReasons: (_driveQuiet.reasons == {}) & true
 driveQuietSummary: strings.Contains(_driveQuiet.summaries[0], "refuses") & false
-driveNoneSummaryUnchanged: _driveNone.summaries[0] == _driveQuiet.summaries[0]
+driveNoneSummaryUnchanged: (_driveNone.summaries[0] == _driveQuiet.summaries[0]) & true
 driveMachineMessage: _driveMachine.violations & ["journey play drives chess_game.move, which names no machine; the app has chess_match"]
 driveMachineRefused: _driveMachine.outcome & "refused"
 driveEventMessage: _driveEvent.violations & ["journey play drives chess_match.castle, which is no transition of machine chess_match; it takes move, resign, start"]
@@ -544,8 +544,8 @@ driveFormats: [for t in ["Chess.move", "chess_match", "a.b.c", "chess-match.move
 // Machines alone change nothing a journey that drives none exports.
 _noMachines: #Journeys & _momentApp & {spec: checkout: {owner: "payments", moments: ["cart.view", "cart.pay"], slo: availability: 99.9}}
 _withMachines: #Journeys & _momentApp & {machines: chess_match: _machine, spec: checkout: _noMachines.spec.checkout}
-machinesNoDrift: _withMachines.rules == _noMachines.rules
-machinesNoDriftAlerts: _withMachines.alerts == _noMachines.alerts
-noMachinesIsEmpty: _noMachines.machines == {}
+machinesNoDrift: (_withMachines.rules == _noMachines.rules) & true
+machinesNoDriftAlerts: (_withMachines.alerts == _noMachines.alerts) & true
+noMachinesIsEmpty: (_noMachines.machines == {}) & true
 // The host's generated journeys_hatch.cue fills `machines` from the app's reducers.
 hostMachines: strings.Contains(_h.files["journeys_hatch.cue"].text, "journeys: machines:") & true
