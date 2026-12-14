@@ -751,6 +751,21 @@ cases: "a known gap excuses a failure of its step with its error text, and no ot
 		{call: "harness.verdictOf", args: [{passed: 1, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: []}], expect: {passed: 1, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: [], knownGaps: []}, why: "a verdict from before known gaps has none"},
 	]
 }
+
+// PRONTO-3814: a drawn scenario is left out only where it needs a GPU, the browser draws in software and the policy says skip; any other env runs, and no probe means no skip.
+cases: "a GPU-needing scenario is skipped only on a software browser under the skip policy": {
+	suite: "harness"
+	steps: [
+		{call: "harness.gpuPolicyOf", args: ["skip"], expect: "skip"},
+		{call: "harness.gpuPolicyOf", args: [null], expect: "run", why: "no env: the run goes on"},
+		{call: "harness.gpuPolicyOf", args: ["yes"], expect: "run", why: "only \"skip\" skips"},
+		{call: "harness.gpuOf", args: [true, true, "SwiftShader", "skip"], expect: {kind: "skip", why: "needs a GPU; this browser draws in software (SwiftShader)"}},
+		{call: "harness.gpuOf", args: [true, true, "SwiftShader", "run"], expect: {kind: "run"}, why: "the policy runs it anyway"},
+		{call: "harness.gpuOf", args: [true, false, "Apple M2", "skip"], expect: {kind: "run"}, why: "the browser draws in hardware"},
+		{call: "harness.gpuOf", args: [false, true, "SwiftShader", "skip"], expect: {kind: "run"}, why: "the scenario does not need a GPU"},
+		{call: "harness.gpuOf", args: [true, null, "", "skip"], expect: {kind: "run"}, why: "no probe ran"},
+	]
+}
 // PRONTO-740: a stack's test rows are written only to this machine's own stack, run under a slot (at its own port) or a local sayt, and never to production.
 cases: "stackReady is given only this machine's own stack: a loopback door at its slot's port, or a local run, never production, and a refusal says why": {
 	suite: "harness"

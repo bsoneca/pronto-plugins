@@ -404,6 +404,10 @@ export const flakeable = (failed, gapped, closed) => flakeCandidates(failed, new
 // The gap as written, checked at load: what it throws (its message), or "ok".
 export const gapChecked = (id, g) => { try { checkGap(id, g); return "ok"; } catch (e) { return e.message; } };
 export const verdictOf = (v) => parseVerdict(JSON.stringify(v));
+// GPU detection (scenarios/gpu.ts): the policy the env gives, and a scenario's outcome against the browser's WebGL.
+import { gpuOutcome, gpuPolicy } from "../../harness/files/tests/scenarios/gpu.ts";
+export const gpuPolicyOf = (env) => gpuPolicy(env);
+export const gpuOf = (needs, software, renderer, policy) => gpuOutcome(needs, software === null ? null : { software, renderer }, policy);
 
 // What the runner does before a local stack's first scenario (scenarios/stack.ts): the address it may write to, from the door's URL and the env.
 import { NAME_FIELD, personStrip, signUp, signUpPresses, stackTarget } from "../../harness/files/tests/scenarios/stack.ts";
