@@ -84,15 +84,18 @@ if (app !== null) {
     const evaluated = await cueRun(["export", ...files, "--out", "json", "-e", "scenarios"]);
     if (evaluated.ok) {
       const parsed: unknown = JSON.parse(evaluated.out);
-      if (parsed && typeof parsed === "object") {
+      if (parsed === null || typeof parsed !== "object") {
+        problems.push(`tests/scenarios: scenarios is ${parsed === null ? "null" : typeof parsed}, not an object of scenarios`);
+      } else {
         for (const [id, s] of Object.entries(parsed as Record<string, { module?: string } | null>)) {
           const chunk = s?.module;
           if (chunk === undefined) problems.push(`scenario ${id} names no module: add module: "<chunk>" (a module's name, or app)`);
           else if (chunk !== "app" && !names.includes(chunk)) problems.push(`scenario ${id} names module ${chunk}, which modules.cue does not list (a module's name, or app)`);
         }
       }
-    } else if (!/^reference "scenarios" not found:\s+--expression:/.test(evaluated.err)) {
-      // Only a folder with no `scenarios` field at all is nothing to check; any other error (a reference inside a
+    } else if (!/(^|\n)reference "scenarios" not found:\s*\n\s*--expression:/.test(evaluated.err)) {
+      // Only a folder with no `scenarios` field at all is nothing to check (cue's error on a line of its own: the cue
+      // budget wrapper may write lines before it); any other error (a reference inside a
       // scenario that is not found included) is a problem.
       problems.push(`tests/scenarios: ${evaluated.err}`);
     }

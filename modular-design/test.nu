@@ -146,6 +146,18 @@ def main [] {
 	"package scenarios\n\nscenarios: one: {module: \"example\", name: missing}\n" | save --force --raw ($app | path join tests/scenarios/one.cue)
 	let broken = (do { cd $app; ^deno run --allow-read --allow-run --allow-env modules/lint.ts } | complete)
 	check "the lint refuses scenarios that do not evaluate" (($broken.exit_code != 0) and ($broken.stderr | str contains "missing"))
+	"package scenarios\n\nscenarios: \"x\"\n" | save --force --raw ($app | path join tests/scenarios/one.cue)
+	let notobj = (do { cd $app; ^deno run --allow-read --allow-run --allow-env modules/lint.ts } | complete)
+	check "the lint refuses scenarios that are not an object" (($notobj.exit_code != 0) and ($notobj.stderr | str contains "not an object of scenarios"))
+	rm ($app | path join tests/scenarios/one.cue)
+	glob ($app | path join tests/scenarios/*.cue) | each {|f| rm $f }
+	"package scenarios\n\nhelper: 1\n" | save --force --raw ($app | path join tests/scenarios/helpers.cue)
+	let wrap = ($app | path join cue-wrap)
+	$"#!/bin/sh\necho 'slot: cue: weight 2' >&2\nexec (which cue | get path.0) \"$@\"\n" | save --force --raw $wrap
+	chmod +x $wrap
+	let onlyhelpers = (do { cd $app; with-env {CUE: $wrap} { ^deno run --allow-read --allow-run --allow-env modules/lint.ts } } | complete)
+	check "a folder with no scenarios field passes, though cue's wrapper writes first" ($onlyhelpers.exit_code == 0)
+	rm $wrap
 	rm -rf ($app | path join tests/scenarios)
 	let written = (open --raw ($app | path join modules/chunks.json))
 	let chunks = ($written | from json)
