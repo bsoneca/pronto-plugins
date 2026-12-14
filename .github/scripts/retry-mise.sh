@@ -3,9 +3,10 @@
 # failed because a downloaded archive did not match its checksum.
 #
 # On GitHub's hosted runners github.com's release downloads now and then answer with HTTP status 618,
-# which mise 2026.8.11 takes for a success: it keeps the reply's body as the archive, so its checksum
-# differs on every try and the install fails with "Checksum mismatch for file ...". The next download
-# is usually fine. The checksum stays checked: a wrong pin, or an archive that is wrong every time,
+# which mise 2026.8.11 took for a success: it kept the reply's body as the archive, so its checksum
+# differed on every try and the install failed with "Checksum mismatch for file ...". The next download
+# was usually fine. The pins now carry mise 2026.12.0, whose handling of that status was not checked; the
+# retry stays, and costs nothing when no download mismatches. The checksum stays checked: a wrong pin, or an archive that is wrong every time,
 # fails all four tries and so fails the step. Any other failure ends at once. (The workflows' own
 # curl downloads get the same 618, as curl error 22, and retry it with curl --retry-all-errors.)
 #
