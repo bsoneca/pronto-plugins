@@ -57,6 +57,7 @@ The rest have defaults:
 - **secret**: the Kubernetes secret's `name` (`gha-token`) and `kind`. A `pat` is a fine-grained token
   under the key `github_token`. An `app` is a GitHub App's id, installation id and private key. The
   values are never written in the setup. `apply` prints the command that creates the secret.
+- **accounts** on Linux are `trusted` only: see "On Linux" below.
 - **cluster: host**: the machine's `os` (`macos`, or `linux`) and `arch` (`arm64`, or `x64` on
   Linux), which pick the runner's tarball and what GitHub labels it with. `hostService` is
   `launchd` on macOS and `systemd` on Linux.
@@ -66,7 +67,7 @@ The rest have defaults:
   (`_work`), the `path` its jobs run with (Homebrew's folders on a Mac only), and `nice` (10), the
   service's CPU priority, so jobs yield to the person's own work. The schema refuses a setup with
   both scale sets and host runners.
-- **accounts**, and a host runner's `user`, `admits` and `env`: see "On a Mac" below.
+- **accounts**, and a host runner's `user`, `admits` and `env`: see "On a Mac" and "On Linux" below.
 - **versions**: the ARC charts and the runner, BuildKit and binfmt images, each pinned by digest;
   the host runner's first download, by version, with a sha256 per platform (`osx-arm64`,
   `linux-x64`, `linux-arm64`); it updates itself afterwards.
@@ -93,10 +94,8 @@ back afterwards. Every kubectl and helm call names the plan's context and never 
 
 For a host setup, `apply` downloads the runner (checked against its sha256) into its folder,
 registers it, and writes and loads its launchd agent (`~/Library/LaunchAgents/actions.runner.<owner>-<repo>.<name>.plist`,
-logs in `~/Library/Logs/` under the same name), each only when missing or changed. On Linux it writes
-the systemd unit GitHub's `svc.sh` would (`/etc/systemd/system/actions.runner.<owner>-<repo>.<name>.service`,
-run as the person who applies, `Nice=` the runner's), with `sudo -n`, then reloads, enables and
-restarts it. Where sudo asks for a password, `apply` stops and says so. Registering
+logs in `~/Library/Logs/` under the same name), each only when missing or changed. On Linux every
+runner is an account's, with a systemd unit of its own ("On Linux" below). Registering
 takes a short-lived token that `apply` fetches with `gh api` (admin on the repository) and hands to
 `config.sh`, never to a file or the screen. When gh can't fetch it, `apply` prints the command for
 someone who can. `status` shows the agent's state and GitHub's view of the runner (online, busy);
@@ -216,6 +215,42 @@ jobs:
   a job left waiting for 24 hours.
 - **Its own profile.** A Colima setup gets a profile of its own (`arc`), so the `default` VM someone
   uses for Docker is left alone. `colima delete -p arc` removes everything `apply` made.
+
+## On Linux: a trusted runner
+
+For a machine (Ubuntu 24.04) that holds production credentials, so it fails closed. The setup
+`bsoneca-lenovo` runs only bsoneca/pronto's `cd.yml` `release-plan` and `release` jobs from main, as
+the account `pronto-cd` (no sudo of its own), on two runners: `pronto-cd-linux-plan` and
+`pronto-cd-linux-release`, each persistent and registered with `--disableupdate`.
+
+```sh
+deno run -A runners/runners.ts bsoneca-lenovo apply   # on the machine, as an account with sudo; gh with admin on the repo
+```
+
+- **The schema** refuses a `pr` or `owner` account, a runner without a `user` or `admits`, and an admit
+  that is not at `refs/heads/main`, has no `jobs`, or names an event other than `workflow_run`,
+  `schedule` or `workflow_dispatch`. An `env` name must be a plain one, never `ACTIONS_*`, `RUNNER_*`,
+  `HOME`, `PATH`, `BASH_ENV` or `ENV`; a value has no space, newline or quote.
+- **The job-started hook** (`/opt/pronto-runners/<name>/job-started.sh`, `root:root` 755) refuses the job
+  unless all hold: the account; `GITHUB_REPOSITORY`; `GITHUB_REF` `refs/heads/main`; a listed
+  `GITHUB_WORKFLOW_REF`, `GITHUB_EVENT_NAME` and `GITHUB_JOB` together; a `$HOME` of mode 700; `gh`,
+  `git` and `jq` resolving to files root owns. An unset variable refuses.
+- **No re-runs**: `GITHUB_RUN_ATTEMPT` must be 1. To run a failed release again, start a new run.
+- **A `workflow_run` job** also needs its event file (`jq` on `$GITHUB_EVENT_PATH`) to say the earlier
+  run was a `push` whose head repository is this one.
+- **The unit** (`root:root` 644) runs as the account with the hook in its environment (its last line),
+  `NoNewPrivileges=yes`, and the runner's folder read-only but `_work` and `_diag`.
+- **The folder** is `root:<group>`, folders 750 and files 640 or 750, but `_work` and `_diag` (the
+  account's, 700). The lock refuses a mount point, a hard link, a link into `_work` or `_diag`, and any
+  difference from the list of the checked tarball (`tree.list`, root's). It removes `svc.sh`.
+- **Order**: lock, hook, unit. A changed hook restarts only its own unit. The runners share an account,
+  so a step that stops its processes waits until both are idle, and starts the other again after.
+- **Before the first apply**, install the system's `gh`, `git`, `jq` and `curl` (nothing is pinned or
+  copied on Linux: the trusted PATH is `/usr/bin:/bin`). `apply` creates the account (home 700, no
+  password, no extra groups). One you made yourself must be in no `sudo` or `docker` group and have a
+  home of mode 700 (Ubuntu's default is 750, which the hook refuses).
+- There is no `--committed` apply on Linux; `runners/rendered/bsoneca-lenovo.json` (applier `bruno`,
+  home `/home/bruno`) is there to review, and ci keeps it current.
 
 ## Tests
 

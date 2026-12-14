@@ -159,7 +159,8 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 	}
 
 	if setup.cluster.host != _|_ {
-		_os:       setup.cluster.host.os
+		_os:        setup.cluster.host.os
+		_rootGroup: {macos: "wheel", linux: "root"}[_os]
 		_platform: "\({macos: "osx", linux: "linux"}[_os])-\(setup.cluster.host.arch)"
 		// What GitHub labels the runner with besides the setup's: its OS and arch.
 		runsOn: ["self-hosted", {macos: "macOS", linux: "Linux"}[_os], {arm64: "ARM64", x64: "X64"}[setup.cluster.host.arch]]
@@ -223,14 +224,15 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 				_want: [if r.user != "" {r.user}, P.user][0]
 				if r.user != "" || len(r.admits) > 0 {
 					_wantSet: _want & !=""
+					_envFile: {macos: "plist", linux: "unit"}[P._os]
 					hook: {
 						path:  _hookPath
-						owner: "root:wheel"
+						owner: "root:\(P._rootGroup)"
 						mode:  "755"
 						text:  strings.Join([
 							"#!/bin/bash -p",
-							"# Generated from the setup (pronto-plugins runners/host.cue), root:wheel 755: do not edit.",
-							"# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its plist), and the",
+							"# Generated from the setup (pronto-plugins runners/host.cue), root:\(P._rootGroup) 755: do not edit.",
+							"# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its \(_envFile)), and the",
 							"# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.",
 							"jobpath=$PATH",
 							"PATH=/usr/bin:/bin",
@@ -251,12 +253,32 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 				// What an admits hook takes: not a pull request's event, one of the (workflow at its ref,
 				// event) pairs the runner admits, a home that is mode 700 and, for an account's runner, tools
 				// that are root's wherever its PATH finds them.
+				// With `jobs` (every Linux admit), the job id is part of what is matched; an admit without takes any.
+				_hasJobs: len([for a in r.admits if a.jobs != _|_ {a}]) > 0
+				_jobVar: [if _hasJobs {"|${GITHUB_JOB:-}"}, ""][0]
+				_jobSaid: [if _hasJobs {" job ${GITHUB_JOB:-unset}"}, ""][0]
 				_admits: strings.Join([
 					"case \"${GITHUB_EVENT_NAME:-}\" in pull_request*) fail \"event $GITHUB_EVENT_NAME\";; esac",
-					"case \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}\" in",
-					for a in r.admits for e in a.events {"  \"\(_repo)/\(a.workflow)@\(a.ref)|\(e)\") ;;"},
-					"  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-})\";;",
+					// A Linux runner holds production credentials: this repository's main, whatever the workflow's ref says.
+					if P._os == "linux" {"[ \"${GITHUB_REPOSITORY:-}\" = \"\(_repo)\" ] || fail \"repository ${GITHUB_REPOSITORY:-unset}\""},
+					if P._os == "linux" {"[ \"${GITHUB_REF:-}\" = \"refs/heads/main\" ] || fail \"ref ${GITHUB_REF:-unset}\""},
+					// A re-run repeats an older commit's job with today's credentials.
+					if P._os == "linux" {"[ \"${GITHUB_RUN_ATTEMPT:-}\" = \"1\" ] || fail \"run attempt ${GITHUB_RUN_ATTEMPT:-unset}\""},
+					"case \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}\(_jobVar)\" in",
+					for a in r.admits for e in a.events for end in [
+						if a.jobs != _|_ for j in a.jobs {"|\(j)\""},
+						if a.jobs == _|_ if _hasJobs {"|\"*"},
+						if a.jobs == _|_ if !_hasJobs {"\""},
+					] {"  \"\(_repo)/\(a.workflow)@\(a.ref)|\(e)\(end)) ;;"},
+					"  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-})\(_jobSaid)\";;",
 					"esac",
+					// workflow_run runs main's workflow after any run, a fork's pull request's too: only after a push to this repository.
+					if P._os == "linux" {strings.Join([
+						"if [ \"$GITHUB_EVENT_NAME\" = \"workflow_run\" ]; then",
+						"  push=$(/usr/bin/jq -r --arg repo \"\(_repo)\" '.workflow_run.event == \"push\" and .workflow_run.head_repository.full_name == $repo' \"${GITHUB_EVENT_PATH:-}\" 2>/dev/null) || fail \"cannot read the event\"",
+						"  [ \"$push\" = \"true\" ] || fail \"the workflow run is not of a push to \(_repo)\"",
+						"fi",
+					], "\n")},
 					"[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"",
 					if r.user != "" {
 						strings.Join([
@@ -297,8 +319,57 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 				// An applier's runner behind a hook keeps its agent: only the hook is root's.
 				if r.user == "" && len(r.admits) > 0 {
 					files: [
-						{path: _hookDir, owner: "root:wheel", mode: "755", what: "the hook's folder"},
-						{path: _hookPath, owner: "root:wheel", mode: "755", what: "the job-started hook"},
+						{path: _hookDir, owner: "root:\(P._rootGroup)", mode: "755", what: "the hook's folder"},
+						{path: _hookPath, owner: "root:\(P._rootGroup)", mode: "755", what: "the job-started hook"},
+					]
+				}
+
+				// A Linux runner with an account: a system unit (root's) run as it, its folder read-only but the two
+				// its jobs write. No tool is installed: gh, git and jq are the system's, which the hook holds to root's.
+				if P.service == "systemd" && r.user != "" {
+					user:  r.user
+					group: setup.accounts[r.user].group
+					home:  _home
+					service: {
+						label: string
+						path:  "/etc/systemd/system/\(label).service"
+						unit: strings.Join([
+							"[Unit]",
+							"Description=GitHub Actions Runner (\(_repo).\(name))",
+							"After=network.target",
+							"",
+							"[Service]",
+							"ExecStart=/bin/bash \(dir)/bin/runsvc.sh",
+							"User=\(r.user)",
+							"Group=\(setup.accounts[r.user].group)",
+							"WorkingDirectory=\(dir)",
+							"KillMode=process",
+							"KillSignal=SIGTERM",
+							"TimeoutStopSec=5min",
+							"Nice=\(r.nice)",
+							"Environment=ACTIONS_RUNNER_SVC=1",
+							"Environment=HOME=\(_home)",
+							for k, v in P.env {"Environment=\(k)=\(v)"},
+							for k, v in r.env {"Environment=\(k)=\(v)"},
+							"ReadOnlyPaths=\(dir)",
+							"ReadWritePaths=\(dir)/\(work) \(dir)/_diag",
+							"NoNewPrivileges=yes",
+							// Last: of two Environment= lines for one name, systemd keeps the later.
+							"Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=\(_hookPath)",
+							"",
+							"[Install]",
+							"WantedBy=multi-user.target",
+							"",
+						], "\n")
+						sha256: hex.Encode(shalib.Sum256(unit))
+					}
+					files: [
+						{path: _hookDir, owner: "root:root", mode: "755", what: "the hook's folder"},
+						{path: _hookPath, owner: "root:root", mode: "755", what: "the job-started hook"},
+						{path: service.path, owner: "root:root", mode: "644", what: "the systemd unit"},
+						{path: dir, owner: "root:\(setup.accounts[r.user].group)", mode: "750", what: "the runner's folder, readable by its account's group alone"},
+						{path: "\(dir)/\(work)", owner: "\(r.user):\(setup.accounts[r.user].group)", mode: "700", what: "the jobs' checkouts"},
+						{path: "\(dir)/_diag", owner: "\(r.user):\(setup.accounts[r.user].group)", mode: "700", what: "the runner's logs"},
 					]
 				}
 
@@ -382,32 +453,6 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					]
 				}
 
-				// svc.sh's unit (its actions.runner.service.template): the system's, run as the person,
-				// stopped gently so a job may finish.
-				if P.service == "systemd" {service: {
-					label: string
-					path:  "/etc/systemd/system/\(label).service"
-					unit: strings.Join([
-						"[Unit]",
-						"Description=GitHub Actions Runner (\(_repo).\(name))",
-						"After=network.target",
-						"",
-						"[Service]",
-						"ExecStart=/bin/bash \(dir)/bin/runsvc.sh",
-						"User=\(P.user)",
-						"WorkingDirectory=\(dir)",
-						"KillMode=process",
-						"KillSignal=SIGTERM",
-						"TimeoutStopSec=5min",
-						"Nice=\(r.nice)",
-						"Environment=ACTIONS_RUNNER_SVC=1",
-						for k, v in P.env {"Environment=\(k)=\(v)"},
-						"",
-						"[Install]",
-						"WantedBy=multi-user.target",
-						"",
-					], "\n")
-				}}
 			}
 		}}
 	}

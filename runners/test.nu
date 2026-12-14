@@ -66,9 +66,13 @@ def main [] {
 	check "amd64 is cloud-build, emulate or none" (refused "cluster: host: {}\namd64: \"qemu\"\nhostRunners: h: repo: \"r\"")
 	check "a Mac's runner is arm64" (refused "cluster: host: arch: \"x64\"\nhostRunners: h: repo: \"r\"")
 	check "a Mac's runner is a launchd agent" (refused "cluster: host: {}\nhostService: \"systemd\"\nhostRunners: h: repo: \"r\"")
-	check "a Linux runner is a systemd unit" (refused "cluster: host: os: \"linux\"\nhostService: \"launchd\"\nhostRunners: h: repo: \"r\"")
+	# A Linux runner that is fine, which the Linux refusals each break.
+	let lx = "cluster: host: os: \"linux\"\naccounts: tr: role: \"trusted\"\n"
+	let lxr = "hostRunners: h: {repo: \"r\", user: \"tr\", admits: [{workflow: \".github/workflows/cd.yml\", events: [\"schedule\"], jobs: [\"release\"]}]}"
+	check "a Linux runner is a systemd unit" (refused $"($lx)hostService: \"launchd\"\n($lxr)")
 	check "a cluster that emulates amd64 may say so" (not (refused "cluster: context: \"k\"\namd64: \"emulate\"\nbuildkit: emulate: [\"linux/amd64\"]\nscaleSets: s: repo: \"r\""))
-	check "a Linux host on arm64 is fine" (not (refused "cluster: host: os: \"linux\"\nhostRunners: h: repo: \"r\""))
+	check "a Linux host on arm64 is fine" (not (refused $"($lx)($lxr)"))
+	check "no Linux runner runs as the applier, without a hook" (refused "cluster: host: os: \"linux\"\nhostRunners: h: repo: \"r\"")
 
 	# Accounts: a runner of an account that is not a `pr` account has no policy to run without.
 	let gh = "versions: gh: \"osx-arm64\": {url: \"https://example.invalid/gh.zip\", sha256: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", member: \"gh\", binary: \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}\n"
@@ -89,7 +93,7 @@ def main [] {
 	check "an admitted workflow name has no $ or ;" (refused $"($acc)hostRunners: h: {repo: \"r\", user: \"tr\", admits: [{workflow: \".github/workflows/a$x;rm.yml\", events: [\"push\"]}]}")
 	check "an admitted workflow is a file of .github/workflows" (refused $"($acc)hostRunners: h: {repo: \"r\", user: \"tr\", admits: [{workflow: \"scripts/a.yml\", events: [\"push\"]}]}")
 	check "an admitted ref carries no shell metacharacters" (refused $"($acc)hostRunners: h: {repo: \"r\", user: \"tr\", admits: [{workflow: \".github/workflows/a.yml\", ref: \"x\\\"; rm\", events: [\"push\"]}]}")
-	check "a Linux unit has no account" (refused "cluster: host: os: \"linux\"\naccounts: tr: role: \"trusted\"\nhostRunners: h: repo: \"r\"")
+	check "a Linux account is trusted, never pr" (refused "cluster: host: os: \"linux\"\naccounts: pr: role: \"pr\"\nhostRunners: h: {repo: \"r\", user: \"pr\"}")
 	check "a trusted account's runner needs the gh it puts on its PATH pinned" (refused "cluster: host: {}\naccounts: tr: role: \"trusted\"\nhostRunners: h: {repo: \"r\", user: \"tr\", admits: [{workflow: \".github/workflows/a.yml\", events: [\"push\"]}]}")
 	check "an existing account is an owner, trusted with nothing" (refused $"($acc)accounts: me: {role: \"trusted\", existing: true}")
 	check "an owner account is one already on the machine" (refused $"($acc)accounts: me: role: \"owner\", existing: false")

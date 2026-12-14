@@ -346,12 +346,183 @@ const TOOLS = {
   install: '/usr/bin/install', mv: '/bin/mv', chown: '/usr/sbin/chown', chmod: '/bin/chmod', find: '/usr/bin/find', dscl: '/usr/bin/dscl', launchctl: '/bin/launchctl',
   crontab: '/usr/bin/crontab', rm: '/bin/rm', chflags: '/usr/bin/chflags', env: ENV, sh: '/bin/sh',
 };
-export const absoluteTool = (t) => {
-  if (t.startsWith('/')) return t;
-  if (!TOOLS[t]) throw new Error(`no absolute path for the root tool ${t}`);
-  return TOOLS[t];
+/** The same on Ubuntu, where chown is in /usr/bin. */
+const LINUX_TOOLS = {
+  install: '/usr/bin/install', mv: '/usr/bin/mv', chown: '/usr/bin/chown', chmod: '/usr/bin/chmod', find: '/usr/bin/find', rm: '/usr/bin/rm', env: ENV, sh: '/bin/sh',
+  systemctl: '/usr/bin/systemctl', loginctl: '/usr/bin/loginctl', crontab: '/usr/bin/crontab', groupadd: '/usr/sbin/groupadd', useradd: '/usr/sbin/useradd',
 };
+export const absoluteTool = (t, linux = false) => {
+  if (t.startsWith('/')) return t;
+  const table = linux ? LINUX_TOOLS : TOOLS;
+  if (!table[t]) throw new Error(`no absolute path for the root tool ${t}`);
+  return table[t];
+};
+
+// Linux (a systemd host): the same steps, with GNU tools. Its scripts run under Ubuntu's /bin/sh (dash).
+
+const CHECK_LINUX = 'printf "%s  %s\\n" "$0" "$1" | sha256sum -c - >/dev/null';
+const TAR_LINUX = TAR.replace('shasum -a 256 -c -', 'sha256sum -c -');
+const GROUP_FREE_LINUX = '! getent group "$0" >/dev/null 2>&1 || { echo "group $0 exists" >&2; exit 1; }';
+
+/**
+ * `ls_tree DIR WORK`: every entry of DIR with its type and a link's target, and every file's sha256, sorted, outside
+ * WORK, _diag and the state config.sh writes. What is recorded from the checked tarball and compared at every lock.
+ */
+const PRUNE = `\\( -path "./$2" -o -path ./_diag ${STATE.map((f) => `-o -path ./${f}`).join(' ')} \\) -prune -o`;
+const LIST = [
+  'ls_tree() {',
+  '  cd "$1" || return 1',
+  `  e=$(find . -mindepth 1 ${PRUNE} -printf "%y %p %l\\n") || return 1`,
+  `  h=$(find . ${PRUNE} -type f -exec sha256sum {} +) || return 1`,
+  '  printf "%s\\n%s\\n" "$e" "$h" | LC_ALL=C sort',
+  '}',
+].join('\n');
+
+/** MANIFEST for Linux: the checked tarball ($1, digest $0) listed root-only into $2 ($3 is _work). */
+const MANIFEST_LINUX = [
+  'set -e; t=$(mktemp); m=$(mktemp -d); trap \'rm -rf "$t" "$m" "$2.new"\' EXIT',
+  'cat "$1" > "$t"; printf "%s  %s\\n" "$0" "$t" | sha256sum -c - >/dev/null',
+  'tar xzf "$t" -C "$m"',
+  NAMES,
+  'nm "$m" "$3" _diag',
+  LIST,
+  '(ls_tree "$m" "$3") > "$2.new"; chmod 644 "$2.new"; mv -f "$2.new" "$2"',
+].join('\n');
+
+/** PRECHECK for Linux ($0 the folder, $1 its _work): no symlinked folder, mount point, odd name or hard link. Fails closed. */
+const PRECHECK_LINUX = [
+  'r=$0; w=$1',
+  NAMES,
+  '[ -d "$r" ] && [ ! -L "$r" ] || { echo "$r is not a folder" >&2; exit 1; }',
+  'rd=$(stat -c %d "$r") || exit 1; pd=$(stat -c %d "$r/..") || exit 1',
+  '[ "$rd" = "$pd" ] || { echo "$r is a mount point" >&2; exit 1; }',
+  'devs=$(find "$r" -xdev \\( -path "$r/$w" -o -path "$r/_diag" \\) -prune -o -printf "%D\\n") || exit 1',
+  'odd=$(printf "%s\\n" "$devs" | grep -vx "$rd")',
+  '[ -z "$odd" ] || { echo "$r holds a mount point" >&2; exit 1; }',
+  'nm "$r" "$w" _diag || exit 1',
+  'out=$(find "$r" \\( -path "$r/$w" -o -path "$r/_diag" \\) -prune -o ! -type d -links +1 -print) || exit 1',
+  '[ -z "$out" ] || { echo "$out has more than one link" >&2; exit 1; }',
+].join('\n');
+
+/** CLEAN for Linux ($0 the folder, $1 its _work, $2 the record): a changed, extra or missing entry refuses the lock. */
+const CLEAN_LINUX = [
+  'r=$0; w=$1; m=$2',
+  '[ -f "$m" ] && [ ! -L "$m" ] || { echo "$m: no record of the runner tarball" >&2; exit 1; }',
+  `for f in ${STATE.join(' ')}; do if [ -L "$r/$f" ] || { [ -e "$r/$f" ] && [ ! -f "$r/$f" ]; }; then echo "$r/$f is not a plain file" >&2; exit 1; fi; done`,
+  LIST,
+  'out=$(ls_tree "$r" "$w") || exit 1',
+  'printf "%s\\n" "$out" | diff "$m" - >&2 || { echo "the folder is not the runner tarball\'s" >&2; exit 1; }',
+].join('\n');
+
+/** Nothing of the unit ($0) runs: any state but inactive or failed, or no answer at all, refuses. */
+const GONE_LINUX = 's=$(systemctl is-active "$0"); case "$s" in inactive|failed) ;; *) echo "$0 is $s" >&2; exit 1;; esac';
+const GONE_USER_LINUX = 'u=$(id -u "$0") || exit 1; s=$(systemctl is-active "user@$u.service"); case "$s" in inactive|failed) ;; *) echo "user@$u is $s" >&2; exit 1;; esac';
+const STOPUSER = 'u=$(id -u "$0") && systemctl stop "user@$u.service"';
+const ATJOBS_LINUX = '[ ! -d /var/spool/cron/atjobs ] || find /var/spool/cron/atjobs -type f -user "$0" -exec rm -f {} +';
+
+function linuxCommands(plan, name, step, ctx) {
+  const r = plan.host[name];
+  const root = (tool, ...argv) => ({ argv: [SUDO, '-n', ENV, '-i', `PATH=${SYSTEM_PATH}`, absoluteTool(tool, true), ...argv] });
+  const as = (...argv) => ({ argv: [SUDO, '-n', '-u', r.user, '-H', ...argv.map((a, i) => (i === 0 ? absoluteTool(a, true) : a))] });
+  const sh = (dir, script, ...argv) => as('env', `PATH=${CONFIG_PATH}`, '/bin/sh', '-c', `cd "$0" && ${script}`, dir, ...argv);
+  const dirOf = (p) => p.replace(/\/[^/]*$/, '');
+  const folder = (...d) => root('install', '-d', '-m', '755', '-o', 'root', '-g', 'root', ...d);
+  const unit = `${r.service.label}.service`;
+  const stop = () => ({ ...root('systemctl', 'stop', unit), tolerate: true });
+  // Nothing of the account runs before its folder changes hands: the unit stopped, its crontab, at jobs and user
+  // manager gone, its processes killed.
+  const still = () => [stop(), root('/bin/sh', '-c', REAP, r.user), root('/bin/sh', '-c', GONE_LINUX, unit), root('/bin/sh', '-c', GONE_USER_LINUX, r.user)];
+  const quiesce = () => [
+    stop(),
+    { ...root('crontab', '-u', r.user, '-r'), tolerate: true },
+    { ...root('loginctl', 'disable-linger', r.user), tolerate: true },
+    { ...root('loginctl', 'terminate-user', r.user), tolerate: true },
+    { ...root('/bin/sh', '-c', STOPUSER, r.user), tolerate: true },
+    root('/bin/sh', '-c', ATJOBS_LINUX, r.user),
+    ...still().slice(1),
+  ];
+  const put = (sha, staged, dest, mode) => [
+    root('/bin/sh', '-c', CHECK_LINUX, sha, staged),
+    root('install', '-m', mode, '-o', 'root', '-g', 'root', staged, `${dest}.new`),
+    root('/bin/sh', '-c', `${CHECK_LINUX} || { rm -f "$1"; exit 1; }`, sha, `${dest}.new`),
+    root('mv', '-f', `${dest}.new`, dest),
+  ];
+  if (step === 'hook') return [folder(dirOf(r.hook.path)), ...put(r.hook.sha256, `${ctx.stage}/job-started.sh`, r.hook.path, r.hook.mode)];
+  const manifest = `${dirOf(r.dir)}/tree.list`;
+  const keep = `${r.dir}/${r.work}`;
+  const diag = `${r.dir}/_diag`;
+  // Everything in the folder but the two the account writes. find recurses and each entry is named: GNU chmod and
+  // chown -R would follow a link given to them, so neither recurses here, and chmod is never given a link.
+  const inside = (...act) => root('find', r.dir, '-mindepth', '1', '(', '-path', keep, '-o', '-path', diag, ')', '-prune', '-o', ...act);
+  const chown = (owner) => inside('-exec', 'chown', '-h', owner, '{}', '+');
+  const chmod = (mode) => inside('!', '-type', 'l', '-exec', 'chmod', mode, '{}', '+');
+  switch (step) {
+    case 'account': {
+      const a = plan.accounts.find((x) => x.login === r.user);
+      const uid = String(ctx.uids[a.login]);
+      return [
+        root('/bin/sh', '-c', GROUP_FREE_LINUX, a.group),
+        root('groupadd', '--gid', uid, a.group),
+        // useradd leaves the password locked; no supplementary group, so never sudo's.
+        root('useradd', '--uid', uid, '--gid', a.group, '--home-dir', a.home, '--create-home', '--shell', '/usr/sbin/nologin', a.login),
+        root('install', '-d', '-m', a.mode, '-o', a.login, '-g', a.group, a.home),
+      ];
+    }
+    case 'install-as':
+      return [
+        ...quiesce(),
+        folder(dirOf(dirOf(r.dir)), dirOf(r.dir)),
+        root('install', '-d', '-m', '750', '-o', r.user, '-g', r.group, r.dir),
+        root('/bin/sh', '-c', TAR_LINUX, r.download.sha256, `${ctx.stage}/runner.tar.gz`, r.user, r.dir),
+        root('/bin/sh', '-c', MANIFEST_LINUX, r.download.sha256, `${ctx.stage}/runner.tar.gz`, manifest, r.work),
+      ];
+    case 'unregister-as':
+      return [...still(), { ...sh(r.dir, `${TOKEN_IN} && exec ./config.sh remove`), token: true }];
+    case 'register-as':
+      return [...still(), { ...sh(r.dir, `${TOKEN_IN} && exec ./config.sh "$@"`, ...registerArgs(plan, name), '--disableupdate'), token: true }];
+    case 'unlock':
+      return [
+        ...quiesce(),
+        root('/bin/sh', '-c', PRECHECK_LINUX, r.dir, r.work),
+        chown(`${r.user}:${r.group}`),
+        root('chown', '-h', `${r.user}:${r.group}`, r.dir),
+      ];
+    case 'lock':
+      // The order of the Mac's lock: closed to root first, checked, then the group reads it, and the folder last.
+      return [
+        ...quiesce(),
+        root('chown', '-h', 'root:root', r.dir),
+        root('chmod', '700', r.dir),
+        root('/bin/sh', '-c', PRECHECK_LINUX, r.dir, r.work),
+        chown('root:root'),
+        chmod('go-rwx,ug-s'),
+        root('/bin/sh', '-c', UNLINK, keep, diag),
+        // config.sh writes a svc.sh a person might run as root: it is not kept.
+        root('rm', '-f', `${r.dir}/svc.sh`),
+        root('/bin/sh', '-c', CLEAN_LINUX, r.dir, r.work, manifest),
+        root('/bin/sh', '-c', WRITEPATH, r.dir, r.path),
+        root('/bin/sh', '-c', ENVCHECK, r.dir, r.path),
+        chown(`root:${r.group}`),
+        chmod('u=rwX,g=rX,o='),
+        root('/bin/sh', '-c', MAKE, r.user, r.group, keep, diag),
+        root('chmod', '750', r.dir),
+        root('chown', '-h', `root:${r.group}`, r.dir),
+      ];
+    case 'daemon':
+      return [
+        ...put(r.service.sha256, `${ctx.stage}/unit`, r.service.path, '644'),
+        root('systemctl', 'daemon-reload'),
+        root('systemctl', 'enable', unit),
+        root('systemctl', 'restart', unit),
+      ];
+    case 'remove-daemon':
+      return [...quiesce(), { ...root('systemctl', 'disable', unit), tolerate: true }, root('rm', '-f', r.service.path), root('systemctl', 'daemon-reload')];
+  }
+  return [];
+}
+
 export function stepCommands(plan, name, step, ctx) {
+  if (plan.service === 'systemd') return linuxCommands(plan, name, step, ctx);
   const r = plan.host[name];
   // Everything that runs as root names its sudo, its env and its tool by absolute path, under a cleared environment with the system's PATH: a `sudo`, `shasum` or `install` in a
   // folder the applier (and so a pull request's job) can write must not decide what root runs. Inside the scripts, bare tool names resolve on that PATH alone.

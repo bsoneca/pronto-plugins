@@ -1,6 +1,6 @@
 // runners: GitHub Actions runners on a cluster, an ARC runner scale set per repository (or
 // organization) whose runners build through one shared BuildKit; or, for a host setup, GitHub's
-// runner on this machine as a launchd agent (macOS) or a systemd unit (Linux, installed with sudo). README.md says more. From this repository's root:
+// runner on this machine as a launchd agent (macOS) or with an account of its own, a LaunchDaemon; on Linux always a locked-down systemd unit of an account's. README.md says more. From this repository's root:
 //   deno run -A runners/runners.ts <setup> apply    the VM (a Colima setup's), the controller, BuildKit, then the scale sets;
 //                                                   a host setup's runners downloaded, registered and their services started
 //   deno run -A runners/runners.ts <setup> status   the releases and the pods; a host runner's agent and GitHub's view of it
@@ -105,8 +105,7 @@ type HostRunner = {
 };
 
 // A host runner's service: a launchd agent in the person's session, or a systemd unit of the
-// system's, written and started with `sudo -n` (a sudo that asks for a password stops the apply
-// with the commands to run).
+// system's, stopped and removed with `sudo -n` (it is written by plan.js's steps).
 type Service = { loaded(label: string): Promise<boolean>; same(svc: HostRunner["service"]): Promise<boolean>; install(svc: HostRunner["service"]): Promise<void>; stop(svc: HostRunner["service"]): Promise<void>; remove(svc: HostRunner["service"]): Promise<void>; state(label: string): Promise<string> };
 
 const launchd = async (): Promise<Service> => {
@@ -149,8 +148,8 @@ const launchd = async (): Promise<Service> => {
 };
 
 const systemd = (): Service => {
-  const sudo = async (args: string[], input?: string) => {
-    const o = await run("sudo", ["-n", ...args], input);
+  const sudo = async (args: string[]) => {
+    const o = await run("sudo", ["-n", ...args]);
     if (!o.ok) {
       say(`sudo -n ${args.join(" ")} failed: ${o.err || o.out}`);
       say("a systemd unit is the system's: run apply where sudo needs no password, or run that as root and apply again");
@@ -163,12 +162,7 @@ const systemd = (): Service => {
     same: async (svc) => {
       try { return (await Deno.readTextFile(svc.path)) === svc.unit; } catch { return false; }
     },
-    install: async (svc) => {
-      await sudo(["tee", svc.path], svc.unit);
-      await sudo(["systemctl", "daemon-reload"]);
-      await sudo(["systemctl", "enable", svc.label]);
-      await sudo(["systemctl", "restart", svc.label]);
-    },
+    install: () => Promise.reject(new Error("a unit is installed by its hook and daemon steps")),
     stop: async (svc) => {
       if (await loaded(svc.label)) await sudo(["systemctl", "stop", svc.label]);
     },
@@ -184,7 +178,8 @@ const systemd = (): Service => {
 
 // A runner with an account is a LaunchDaemon of the system's: its plist, hook and account are root's,
 // written with `sudo -n`. A sudo that asks for a password stops the apply before any of them, with the
-// commands to run (below); its steps' commands are plan.js's, run here or printed there.
+// commands to run (below); its steps' commands are plan.js's, run here or printed there. A Linux account's
+// is a system unit, read, stopped and removed as any unit is (systemd above).
 const daemon = (): Service => {
   const sudo = async (args: string[]) => {
     // root's tool by absolute path under a cleared environment (plan.js's absoluteTool is the same table)
@@ -229,8 +224,11 @@ if (plan.host) {
       return false;
     }
   };
-  const agents = plan.service === "systemd" ? systemd() : await launchd();
-  const daemons = daemon();
+  const linux = plan.service === "systemd";
+  const agents = linux ? systemd() : await launchd();
+  const daemons = linux ? agents : daemon();
+  const daemonKind = linux ? "systemd unit" : "launchd daemon";
+  const hasAccount = async (login: string) => (linux ? await run("getent", ["passwd", login]) : await run("dscl", [".", "-read", `/Users/${login}`, "UniqueID"])).ok;
   // A runner's service: the system's daemon when it has an account, else the applier's agent (or unit).
   const svcOf = (r: HostRunner) => r.user ? daemons : agents;
   const sudoOk = async () => (await run("sudo", ["-n", "/usr/bin/true"])).ok;
@@ -291,8 +289,8 @@ if (plan.host) {
         const as = (cmd: string[]) => run("sudo", ["-n", "-u", r.user!, "-H", ...cmd]);
         seen[name] = inspectAccount(plan, name, {
           sudo: sudoed,
-          account: (await run("dscl", [".", "-read", `/Users/${r.user}`, "UniqueID"])).ok,
-          oldRegistered: exists(`${r.previous!.dir}/.runner`),
+          account: await hasAccount(r.user),
+          oldRegistered: !!r.previous && exists(`${r.previous.dir}/.runner`),
           hookSame: read(r.hook!.path) === r.hook!.text,
           daemonSame: await daemons.same(r.service),
           loaded: sudoed && await daemons.loaded(r.service.label),
@@ -345,6 +343,7 @@ if (plan.host) {
       // The plan's own text: what root installs is checked against the sha256 the plan renders for it.
       if (r.service.xml) Deno.writeTextFileSync(`${dir}/plist`, r.service.xml);
       if (r.hook) Deno.writeTextFileSync(`${dir}/job-started.sh`, r.hook.text);
+      if (r.user && r.service.unit) Deno.writeTextFileSync(`${dir}/unit`, r.service.unit);
       // Bytes, never a link: what root checks and extracts is a copy that is the stage's own.
       if (todo.some((s) => s.name === name && s.do === "install-as")) {
         if (!tarballs[r.download.url]) {
@@ -373,12 +372,16 @@ if (plan.host) {
       return dir;
     };
     // A free uid for each account to create, chosen once, here: what is printed and what is run agree.
-    const numbers = async (kind: string, key: string) => (await must("dscl", [".", "-list", kind, key])).split("\n").map((l: string) => Number(l.trim().split(/\s+/).pop()));
+    // [name, id] of every user (`/Users`) or group of the machine.
+    const listed = async (kind: string, key: string): Promise<[string, number][]> =>
+      linux
+        ? (await must("getent", [kind === "/Users" ? "passwd" : "group"])).split("\n").map((l: string) => [l.split(":")[0], Number(l.split(":")[2])])
+        : (await must("dscl", [".", "-list", kind, key])).split("\n").map((l: string) => [l.trim().split(/\s+/)[0], Number(l.trim().split(/\s+/).pop())]);
+    const numbers = async (kind: string, key: string) => (await listed(kind, key)).map(([, id]) => id);
     // An account a previous apply made keeps its uid (own): a pinned uid is refused only when someone else holds it.
     const own: Record<string, number> = {};
-    for (const l of (await must("dscl", [".", "-list", "/Users", "UniqueID"])).split("\n")) {
-      const [login, id] = l.trim().split(/\s+/);
-      if (login && plan.accounts?.some((a: { login: string }) => a.login === login)) own[login] = Number(id);
+    for (const [login, id] of await listed("/Users", "UniqueID")) {
+      if (login && plan.accounts?.some((a: { login: string }) => a.login === login)) own[login] = id;
     }
     const uids = plan.accounts ? allocateUids(plan.accounts, await numbers("/Users", "UniqueID"), await numbers("/Groups", "PrimaryGroupID"), 510, own) : {};
     const commands = async (name: string, step: string) => stepCommands(plan, name, step, { uids, stage: await stage(name) });
@@ -475,7 +478,7 @@ if (plan.host) {
         }
         // A runner with an account.
         case "account":
-          if ((await run("dscl", [".", "-read", `/Users/${r.user}`, "UniqueID"])).ok) break;
+          if (await hasAccount(r.user!)) break;
           say(`${step.name}: account ${r.user} (hidden, no password)`);
           await exec(await commands(step.name, "account"));
           break;
@@ -536,7 +539,7 @@ if (plan.host) {
           await exec(await commands(step.name, "hook"));
           break;
         case "daemon":
-          say(`${step.name}: launchd daemon ${r.service.label} as ${r.user}`);
+          say(`${step.name}: ${daemonKind} ${r.service.label} as ${r.user}`);
           await exec(await commands(step.name, "daemon"));
           needsRestart.delete(step.name);
           break;
@@ -548,7 +551,7 @@ if (plan.host) {
       const x = runners[n];
       if (held.has(n)) continue;
       if (await busy(x, n)) { say(`${n}: running a job after its account was stopped for another runner; its daemon is left as it is (apply again once it is idle)`); continue; }
-      say(`${n}: launchd daemon ${x.service.label} started again (its account was stopped for another runner)`);
+      say(`${n}: ${daemonKind} ${x.service.label} started again (its account was stopped for another runner)`);
       await exec(await commands(n, "daemon"));
     }
     Deno.removeSync(stageRoot, { recursive: true });

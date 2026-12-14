@@ -123,6 +123,23 @@ setups: "bsoneca-mac": {
 	hostRunners: "pronto-bulk-3": {repo: "pronto", labels: ["pronto-bulk"]}
 }
 
+// bsoneca's Ubuntu 24.04 machine (x64), for bsoneca/pronto's cd.yml release-plan and release jobs from main and
+// nothing else (README, "On Linux"): it holds production credentials. Both runners are one account's,
+// pronto-cd, which has no sudo of its own; the second says so (sharesAccount).
+setups: "bsoneca-lenovo": {
+	cluster: host: {os: "linux", arch: "x64"}
+	github: {owner: "bsoneca", kind: "user"}
+	accounts: "pronto-cd": role: "trusted"
+	hostRunners: "pronto-cd-linux-plan": {
+		repo: "pronto", user: "pronto-cd"
+		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"], jobs: ["release-plan"]}]
+	}
+	hostRunners: "pronto-cd-linux-release": {
+		repo: "pronto", user: "pronto-cd", sharesAccount: true
+		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"], jobs: ["release"]}]
+	}
+}
+
 // bsoneca/studio-apps, the apps Studio's owner makes (pronto's apps/studio): GitHub registers a
 // personal account's runners per repository, so it has runners of its own on the same Mac, under one
 // label for all its jobs (its ci.yml and automerge.yml: runs-on [self-hosted, macOS, studio-apps]).

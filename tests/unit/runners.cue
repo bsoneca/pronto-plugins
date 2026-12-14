@@ -972,6 +972,182 @@ cases: {
 			{get: "said", matches: f.said},
 		]}
 	}
+
+	// A Linux trusted runner (setups.cue's bsoneca-lenovo): it holds production credentials, so it fails closed.
+	"a Linux runner's unit runs as its account, names the hook, and keeps its folder read-only but _work and _diag": {suite: "runners", steps: [
+		{call: "probe.holdsEach", args: [_rnLx["pronto-cd-linux-release"].service.unit, [
+			"\nUser=pronto-cd\n",
+			"\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-release/job-started.sh\n",
+			"\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-release/runner\n",
+			"\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-release/runner/_work /opt/pronto-runners/pronto-cd-linux-release/runner/_diag\n",
+			"\nNoNewPrivileges=yes\n",
+		]], expect: [true, true, true, true, true]},
+		{value: [for f in rn.plans["bsoneca-lenovo"].files if f.runner == "pronto-cd-linux-release" {f.owner + " " + f.mode}], expect: ["root:root 755", "root:root 755", "root:root 644", "root:pronto-cd 750", "pronto-cd:pronto-cd 700", "pronto-cd:pronto-cd 700"]},
+		{value: [for n, h in _rnLx {[h.labels, h.user, h.path]}], expect: [[["pronto-cd-linux-plan"], "pronto-cd", "/usr/bin:/bin"], [["pronto-cd-linux-release"], "pronto-cd", "/usr/bin:/bin"]]},
+	]}
+	"the Linux hooks are bash, root's, and name the repository, main and each admitted job": {suite: "runners", steps: [
+		for n, h in _rnLx {call: "probe.bashSyntax", args: [h.hook.text], expect: 0},
+		for n, h in _rnLx {value: h.hook.owner, expect: "root:root"},
+		{call: "probe.holdsEach", args: [_rnLxRelease, [
+			"root:root 755",
+			"want='pronto-cd'",
+			"[ \"${GITHUB_REPOSITORY:-}\" = \"bsoneca/pronto\" ]",
+			"[ \"${GITHUB_REF:-}\" = \"refs/heads/main\" ]",
+			"cd.yml@refs/heads/main|workflow_run|release\") ;;",
+			"$t is not root's",
+			"home is not mode 700",
+		]], expect: [true, true, true, true, true, true, true]},
+		{call: "probe.includes", args: [_rnLxRelease, "wheel"], expect: false},
+	]}
+	for n, h in _rnLxAdmitted {
+		"the Linux hook admits \(n)": {suite: "runners", steps: [
+			{call: "probe.runHook", args: [h.hook, _rnOk & {env: h.env, files: "event.json": _rnLxPush}]},
+			{keep: "ran"},
+			{get: "code", expect: 0},
+		]}
+	}
+	for n, e in _rnLxRefused {
+		"the Linux hook refuses \(n)": {suite: "runners", steps: [
+			{call: "probe.runHook", args: [_rnLxRelease, e]},
+			{keep: "ran"},
+			{get: "code", expect: 1},
+			{use: "ran"},
+			{get: "said", matches: "^runner pronto-cd-linux-release refuses: "},
+		]}
+	}
+	"the Linux hook reads no event file for a schedule or a dispatch": {suite: "runners", steps: [
+		for e in ["schedule", "workflow_dispatch"] for s in [{call: "probe.runHook", args: [_rnLxRelease, _rnOk & {env: _rnLxEnv & {GITHUB_EVENT_NAME: e}}]}, {keep: "ran"}, {get: "code", expect: 0}] {s},
+	]}
+	for n, f in _rnLxEvents {
+		"the Linux hook refuses a workflow_run whose event \(n)": {suite: "runners", steps: [
+			{call: "probe.runHook", args: [_rnLxRelease, _rnOk & {env: _rnLxEnv, files: f.files}]},
+			{keep: "ran"},
+			{get: "code", expect: 1},
+			{use: "ran"},
+			{get: "said", matches: f.said},
+		]}
+	}
+	"the Linux unit's last Environment line, after every other, is the hook's": {suite: "runners", steps: [
+		for n, h in _rnLx {call: "probe.includes", args: [h.service.unit, "NoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/\(n)/job-started.sh\n\n[Install]"], expect: true},
+	]}
+	"the schema refuses a Linux env that takes over the hook, the runner, the home, the PATH or bash, or carries a newline": {suite: "runners", steps: [
+		{call: "probe.setupRefused", args: [(_rnLxEnvSetup & {_env: "STACK_POOL: \"/var/tmp/x\""}).body], expect: false, why: "the valid env the others each break"},
+		for e in [
+			"ACTIONS_RUNNER_HOOK_JOB_STARTED: \"/tmp/x\"",
+			"ACTIONS_X: \"1\"",
+			"RUNNER_TEMP: \"/tmp\"",
+			"HOME: \"/tmp\"",
+			"PATH: \"/tmp\"",
+			"BASH_ENV: \"/tmp/x\"",
+			"ENV: \"/tmp/x\"",
+			"\"A\\nExecStartPre\": \"x\"",
+			"\"A=B\": \"x\"",
+			"A: \"x\\nExecStartPre=/bin/true\"",
+		] {call: "probe.setupRefused", args: [(_rnLxEnvSetup & {_env: e}).body], expect: true},
+	]}
+	"the schema refuses a Linux runner without a user or without admits": {suite: "runners", steps: [
+		for b in [
+			_rnLxHost + "hostRunners: h: repo: \"r\"",
+			_rnLxHost + "hostRunners: h: {repo: \"r\", admits: [\(_rnLxAdmit)]}",
+			_rnLxHost + "accounts: tr: role: \"trusted\"\nhostRunners: h: {repo: \"r\", user: \"tr\", admits: []}",
+		] {call: "probe.setupRefused", args: [b], expect: true},
+	]}
+	"the schema refuses a Linux pr or owner account, a trusted runner without admits, empty jobs, and an admit wider than a job at main": {suite: "runners", steps: [
+		{call: "probe.setupRefused", args: [(_rnLxSetup & {_admit: _rnLxAdmit}).body], expect: false, why: "the valid setup the others each break"},
+		for b in [
+			_rnLxHost + "accounts: tr: role: \"pr\"\nhostRunners: h: {repo: \"r\", user: \"tr\"}",
+			_rnLxHost + "accounts: me: {role: \"owner\", existing: true}\nhostRunners: h: repo: \"r\"",
+			_rnLxHost + "accounts: tr: role: \"trusted\"\nhostRunners: h: {repo: \"r\", user: \"tr\"}",
+			(_rnLxSetup & {_admit: "{workflow: \".github/workflows/cd.yml\", events: [\"schedule\"], jobs: []}"}).body,
+			(_rnLxSetup & {_admit: "{workflow: \".github/workflows/cd.yml\", events: [\"schedule\"]}"}).body,
+			(_rnLxSetup & {_admit: "{workflow: \".github/workflows/cd.yml\", events: [\"push\"], jobs: [\"release\"]}"}).body,
+			(_rnLxSetup & {_admit: "{workflow: \".github/workflows/cd.yml\", events: [\"pull_request\"], jobs: [\"release\"]}"}).body,
+			(_rnLxSetup & {_admit: "{workflow: \".github/workflows/cd.yml\", ref: \"refs/heads/x\", events: [\"schedule\"], jobs: [\"release\"]}"}).body,
+		] {call: "probe.setupRefused", args: [b], expect: true},
+	]}
+	"a Linux apply locks the folder before the hook, and the hook before the unit; a changed hook restarts only its own unit": {suite: "runners", steps: [
+		{call: "runners.hostSteps", args: [rn.plans["bsoneca-lenovo"], {}]},
+		{filter: "name"},
+		{map: {pick: ["do", "name"]}, expect: [for n in ["pronto-cd-linux-plan", "pronto-cd-linux-release"] for d in ["account", "install-as", "register-as", "lock", "hook", "daemon"] {[d, n]}]},
+		{call: "runners.hostSteps", args: [rn.plans["bsoneca-lenovo"], {"pronto-cd-linux-plan": _rnDone, "pronto-cd-linux-release": _rnDone & {hook: false}}]},
+		{map: {pick: ["do", "name"]}, expect: [["hook", "pronto-cd-linux-release"], ["daemon", "pronto-cd-linux-release"]]},
+		{call: "runners.stepCommands", args: [rn.plans["bsoneca-lenovo"], "pronto-cd-linux-release", "daemon", {stage: "/s"}]},
+		{map: {call: "runners.shell", args: ["$"]}},
+		{keep: "unit"},
+		{call: "probe.includes", args: ["$unit", "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/systemctl restart actions.runner.bsoneca-pronto.pronto-cd-linux-release.service"], expect: true},
+		{use: "unit"},
+		{get: "1", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -m 644 -o root -g root /s/unit /etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release.service.new"},
+	]}
+	for s in ["account", "install-as", "register-as", "unregister-as", "unlock", "lock", "hook", "daemon", "remove-daemon"] {
+		"the Linux \(s) step's commands name no Mac thing and their scripts parse": {suite: "runners", steps: [
+			{call: "runners.stepCommands", args: [rn.plans["bsoneca-lenovo"], "pronto-cd-linux-release", s, {stage: "/s", uids: {"pronto-cd": 510}}]},
+			{keep: "cmds"},
+			{call: "probe.unparsed", args: ["$cmds"], expect: []},
+			{use: "cmds"},
+			{map: {call: "runners.shell", args: ["$"]}},
+			{keep: "text"},
+			for bad in ["wheel", "dscl", "mtree", "launchctl", "/usr/sbin/chown"] {call: "probe.includes", args: ["$text", bad], expect: false},
+		]}
+	}
+	"the Linux lock hashes the tarball's tree, never recurses a chmod or chown into a link, and gives the folder to the group last": {suite: "runners", steps: [
+		{call: "runners.stepCommands", args: [rn.plans["bsoneca-lenovo"], "pronto-cd-linux-release", "lock", {}]},
+		{map: {call: "runners.shell", args: ["$"]}},
+		{keep: "lock"},
+		for bad in ["chmod -R", "chown -h -R", "chown -R"] {call: "probe.includes", args: ["$lock", bad], expect: false},
+		{call: "probe.includes", args: ["$lock", "'!' -type l -exec chmod u=rwX,g=rX,o= '{}' +"], expect: true},
+		{call: "probe.last", args: ["$lock"], expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/chown -h root:pronto-cd /opt/pronto-runners/pronto-cd-linux-release/runner"},
+	]}
+}
+
+_rnLx:        rn.plans["bsoneca-lenovo"].host
+_rnLxRelease: _rnLx["pronto-cd-linux-release"].hook.text
+_rnLxEnv: {GITHUB_REPOSITORY: *"bsoneca/pronto" | string, GITHUB_REF: *"refs/heads/main" | string, GITHUB_WORKFLOW_REF: *"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main" | string, GITHUB_EVENT_NAME: *"workflow_run" | string, GITHUB_JOB: *"release" | string, GITHUB_RUN_ATTEMPT: *"1" | string, GITHUB_EVENT_PATH: *"@tmp/event.json" | string}
+_rnLxPush: "{\"workflow_run\":{\"event\":\"push\",\"head_repository\":{\"full_name\":\"bsoneca/pronto\"}}}"
+_rnLxNotPush: "the workflow run is not of a push to bsoneca/pronto$"
+_rnLxEvents: {
+	"is a pull request's": {files: "event.json": "{\"workflow_run\":{\"event\":\"pull_request\",\"head_repository\":{\"full_name\":\"bsoneca/pronto\"}}}", said: _rnLxNotPush}
+	"is of a fork": {files: "event.json": "{\"workflow_run\":{\"event\":\"push\",\"head_repository\":{\"full_name\":\"evil/pronto\"}}}", said: _rnLxNotPush}
+	"says nothing of a run": {files: "event.json": "{}", said: _rnLxNotPush}
+	"is empty": {files: "event.json": "", said: "refuses: "}
+	"is not JSON": {files: "event.json": "{", said: "cannot read the event$"}
+	"is JSON and then not": {files: "event.json": _rnLxPush + " x", said: "cannot read the event$"}
+	"is missing": {files: {}, said: "cannot read the event$"}
+}
+_rnLxAdmitted: {
+	for e in ["workflow_run", "schedule", "workflow_dispatch"] {
+		"release on \(e)": {hook: _rnLxRelease, env: _rnLxEnv & {GITHUB_EVENT_NAME: e}}
+		"release-plan on \(e), on the plan runner": {hook: _rnLx["pronto-cd-linux-plan"].hook.text, env: _rnLxEnv & {GITHUB_EVENT_NAME: e, GITHUB_JOB: "release-plan"}}
+	}
+}
+_rnLxRefused: {
+	for n, v in {
+		"a pull_request event": {GITHUB_EVENT_NAME: "pull_request"}
+		"a pull_request_target event": {GITHUB_EVENT_NAME: "pull_request_target"}
+		"a push": {GITHUB_EVENT_NAME: "push"}
+		"ref refs/heads/x": {GITHUB_REF: "refs/heads/x"}
+		"workflow ci.yml@main": {GITHUB_WORKFLOW_REF: "bsoneca/pronto/.github/workflows/ci.yml@refs/heads/main"}
+		"cd.yml at another ref": {GITHUB_WORKFLOW_REF: "bsoneca/pronto/.github/workflows/cd.yml@refs/heads/x"}
+		"another repository": {GITHUB_REPOSITORY: "bsoneca/other"}
+		"job mirror": {GITHUB_JOB: "mirror"}
+		"the plan's job on the release runner": {GITHUB_JOB: "release-plan"}
+		"a re-run": {GITHUB_RUN_ATTEMPT: "2"}
+	} {(n): _rnOk & {env: _rnLxEnv & v, files: "event.json": _rnLxPush}}
+	for k in ["GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_WORKFLOW_REF", "GITHUB_EVENT_NAME", "GITHUB_JOB", "GITHUB_RUN_ATTEMPT", "GITHUB_EVENT_PATH"] {
+		"\(k) unset": _rnOk & {env: {for x, v in _rnLxEnv if x != k {(x): v}}, files: "event.json": _rnLxPush}
+	}
+	"the wrong account": _rnOk & {user: "someone-else", env: _rnLxEnv, files: "event.json": _rnLxPush}
+	"a home that is not mode 700": _rnOk & {homeMode: 0o750, env: _rnLxEnv, files: "event.json": _rnLxPush}
+	"tools that are not root's": _rnOk & {sub: {"rootuid=0": "rootuid=999999"}, env: _rnLxEnv, files: "event.json": _rnLxPush}
+}
+_rnLxHost: "cluster: host: os: \"linux\"\n"
+_rnLxAdmit: "{workflow: \".github/workflows/cd.yml\", events: [\"schedule\"], jobs: [\"release\"]}"
+_rnLxEnvSetup: {
+	_env: string
+	body: _rnLxHost + "accounts: tr: role: \"trusted\"\nhostRunners: h: {repo: \"r\", user: \"tr\", admits: [\(_rnLxAdmit)], env: {\(_env)}}"
+}
+_rnLxSetup: {
+	_admit: string
+	body:   _rnLxHost + "accounts: tr: role: \"trusted\"\nhostRunners: h: {repo: \"r\", user: \"tr\", admits: [\(_admit)]}"
 }
 
 _rnDone: {account: *true | bool, oldRegistered: *false | bool, installed: *true | bool, registration: *"current" | string, hook: *true | bool, tools: *true | bool, locked: *true | bool, daemon: *true | bool}

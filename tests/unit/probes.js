@@ -40,10 +40,27 @@ export const bashSyntax = (script) => {
   }
 };
 /**
+ * Whether the runners' schema and plan refuse a setup written beside them (`cue vet -c` fails): `body` is what
+ * `setups: x` says besides its owner.
+ */
+export const setupRefused = (body) => {
+  const dir = Deno.makeTempDirSync();
+  try {
+    for (const f of ['schema.cue', 'host.cue']) Deno.writeTextFileSync(`${dir}/${f}`, Deno.readTextFileSync(new URL(`../../runners/${f}`, import.meta.url)));
+    Deno.writeTextFileSync(`${dir}/x.cue`, `package runners\n\nsetups: x: {github: owner: "acme"\n${body}\n}\nplans: [string]: {home: "/home/x", user: "x"}\n`);
+    return !new Deno.Command(Deno.env.get('CUE') ?? 'cue', { args: ['vet', '-c', '.'], cwd: dir, stdout: 'null', stderr: 'null' }).outputSync().success;
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+};
+/** Every script of plan.js's commands (the argument after a shell's `-c`) that `sh -n` refuses. */
+export const unparsed = (commands) => commands.flatMap(({ argv }) => argv.filter((_, i) => argv[i - 1] === '-c' && /sh$/.test(argv[i - 2] ?? '')))
+  .filter((script) => !new Deno.Command('/bin/sh', { args: ['-n', '-c', script], stdout: 'null', stderr: 'null' }).outputSync().success);
+/**
  * A generated job-started hook run as the runner runs one (`bash -e -o pipefail`) with only the
  * environment it is given: its exit code and what it said. Options: `user`, the account its `want=`
  * line names ("@me" for the one running it, absent to leave the script as generated); `homeMode`, the
- * mode of the $HOME it sees (a fresh folder); `env`; `bin`, scripts (their bodies) on its PATH ahead of
+ * mode of the $HOME it sees (a fresh folder); `env` (@tmp in a value is the scratch folder); `bin`, scripts (their bodies) on its PATH ahead of
  * /usr/bin:/bin; `files`, files made first (paths under its scratch folder, `home` being $HOME); and
  * `sub`, text of the script replaced by other (@tmp the scratch folder, @uid the user's id, @group one of
  * their groups): how a case points the script's paths at what it made.
@@ -77,7 +94,7 @@ export const runHook = (script, { user, env = {}, homeMode = 0o700, bin = {}, fi
     }
     Deno.chmodSync(`${dir}/home`, homeMode);
     Deno.writeTextFileSync(`${dir}/hook.sh`, text);
-    const o = new Deno.Command('bash', { args: ['--noprofile', '--norc', '-e', '-o', 'pipefail', `${dir}/hook.sh`], clearEnv: true, env: { PATH: `${dir}/bin:/usr/bin:/bin`, HOME: `${dir}/home`, ...env }, stdout: 'null', stderr: 'piped' }).outputSync();
+    const o = new Deno.Command('bash', { args: ['--noprofile', '--norc', '-e', '-o', 'pipefail', `${dir}/hook.sh`], clearEnv: true, env: { PATH: `${dir}/bin:/usr/bin:/bin`, HOME: `${dir}/home`, ...Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v.replaceAll('@tmp', dir)])) }, stdout: 'null', stderr: 'piped' }).outputSync();
     return { code: o.code, said: new TextDecoder().decode(o.stderr).trim() };
   } finally {
     Deno.removeSync(dir, { recursive: true });
