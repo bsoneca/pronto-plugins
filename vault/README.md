@@ -42,7 +42,7 @@ pv2.<n>.<kid>.<enc>.<wrapped>[.<kid>.<enc>.<wrapped>...].<iv>.<ct>
 - `rewrap({key, context, sealed, recipients, legacy?})` returns a new string with the same DEK, iv and ciphertext, wrapped to the new recipients. pv1 to pv2 needs no option; to pv1 it needs `legacy: "pv1"`; pv2 to pv1 is refused even with it.
 - `kidsOf(sealed)` lists the kids without decrypting.
 
-A plaintext is at most `MAX_PLAINTEXT` (1 MiB), and `open` refuses longer input before parsing it. `rewrap` checks the new recipients before it opens anything. The DEK is never returned or logged, and is zeroed after use. The module imports the two hpke-js packages as `npm:` specifiers (Deno); Node users pin all three packages in their own lockfile, map the two imports to them, and run the rest unchanged, since it uses only WebCrypto and `Uint8Array`.
+A plaintext is at most `MAX_PLAINTEXT` (1 MiB), and `open` refuses longer input before parsing it. `rewrap` checks the new recipients before it opens anything. The DEK is never returned or logged, and is zeroed after use. The module imports `@hpke/core`, `@hpke/dhkem-x25519`, `@hpke/hybridkem-x-wing` and `mlkem` (and `@hpke/common`, which they resolve to) as `npm:` specifiers (Deno); Node users pin all five packages in their own lockfile at the versions in `deno.lock`, map the imports to them, and run the rest unchanged, since it uses only WebCrypto and `Uint8Array`.
 
 ## Rotation
 
@@ -53,7 +53,7 @@ To add or remove a key, `rewrap` every value with a key that can still open it a
 An app writes `vault: #Vault & {...}`: `keys` (kid to public key) and `sealed` (a name to `#Sealed`: table, column, the column that names the owner, recipient kids, writers, readers). A recipient that is not in `keys` is an error.
 
 - `minFormat` is `"pv2"` by default: a sealed field with a `pk1.` recipient is an error unless the app says `minFormat: "pv1"`, the explicit legacy escape. A `pk1.` key may still be listed in `keys` and in a field's `opens`.
-- `next` (optional, per field) lists the recipients the app switches to behind its own flag: kids in `keys`, all of the newest format (pk2 today), never also a recipient. Nothing is sealed to them until they move into `recipients`.
+- `next` (optional, per field) lists the recipients the app switches to behind its own flag: kids in `keys`, all of the newest format (pk2 today), never also a recipient. Nothing is sealed to them until they move into `recipients`. Store each reader's private key before its kid goes into `next`: `vault/keys.ts` resolves `next` too, so a reader whose store lacks it fails to start.
 - `opens` (optional, per field) lists kids readers still hold to open older values (a pv1 key after the move to pv2): in `keys`, never also a recipient, never sealed to. `vault/keys.ts` resolves a reader's recipients, `next` and `opens`; `vault/emit.ts` emits `minFormat`, `next` and `opens` with the rest of the public spec.
 - The old `experimental: pv2` switch is gone: the definition is closed, so writing it is an error.
 
