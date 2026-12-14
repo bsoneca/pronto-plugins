@@ -218,6 +218,8 @@ def test_a_reservation_past_the_pods_requests_refuses_the_restart [] {
 	let name = (^hostname | str trim)
 	assert str contains $fits.kubectl $"get node/($name) --request-timeout=20s"
 	assert str contains $fits.kubectl $"spec.nodeName=($name)"
+	assert str contains $fits.kubectl '{"\t"}'
+	assert str contains $fits.kubectl '{"\n"}'
 	let none = (scenario ok {live: "old: file\n"} --k ((valid) | merge {kubeReserved: {cpu: "1"}}) --envs {REQS: ""})
 	assert equal [$none.code $none.restarts] [0 1]
 	# And a node that cannot be read at all refuses, rather than restarting the only kubelet blind.
