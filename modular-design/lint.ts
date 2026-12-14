@@ -91,7 +91,9 @@ if (app !== null) {
           else if (chunk !== "app" && !names.includes(chunk)) problems.push(`scenario ${id} names module ${chunk}, which modules.cue does not list (a module's name, or app)`);
         }
       }
-    } else if (!/not found/.test(evaluated.err)) {
+    } else if (!/^reference "scenarios" not found:\s+--expression:/.test(evaluated.err)) {
+      // Only a folder with no `scenarios` field at all is nothing to check; any other error (a reference inside a
+      // scenario that is not found included) is a problem.
       problems.push(`tests/scenarios: ${evaluated.err}`);
     }
   }
