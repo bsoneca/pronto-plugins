@@ -59,6 +59,39 @@ to that merge and run `bin/pronto-harness` on every app, in one pull request.
 This repository's own `tests/unit.ts`, `tests/unit/select.js` and `tests/unit/schema.cue` are the
 same files, held to `files/` by ci.
 
+## Picking unit chunks (pick.ts)
+
+For a modular app (one with `modules/chunks.json`, PRONTO-3760), `tests/unit/pick.ts` says which unit chunks a change needs. Run it from the app's folder:
+
+```sh
+deno run -A tests/unit/pick.ts [--base <ref>]
+```
+
+It prints one JSON object, `{"chunks": [...], "suites": [...] | "all", "why": {<chunk>: <reason>}}`. The base is `origin/main` unless `--base` names another; the files are `git diff --name-only <merge-base>...HEAD` inside the app. `FORCE` set to anything prints `suites: "all"`. The rule is `touched()` in `tests/unit/select.js`: a chunk is selected for its own files (`modules/<chunk>/`, its suites' `tests/unit/<suite>.cue`), a changed export (`exports` in chunks.json) in its reach, a changed file a green record under `.task/unit` (under 7 days old) of one of its suites read, or a suite with no record. The reach of a chunk is itself, what it `needs` and `reads`, `app.reads` and the schema (`reachOf()`).
+
+Everything runs (`suites: "all"`) when the change cannot be judged narrowly:
+- no chunks.json at the merge base, or `.task/unit` cannot be read, or git cannot say;
+- a change to chunks.json beyond its `exports`, or to a file of `app.shared`;
+- a toolchain, harness or modules-tooling file: mise.lock, .mise.toml, deno.json(c), deno.lock, package.json, hatch-src/package*.json, cue.mod/, saytw, program.cue, .say.cue, .bayt/, tests/unit.ts, tests/unit/{select.js,pick.ts,schema.cue,suites.cue,registry.js}, tests/scenarios/{schema.cue,select.ts}, modules/{modules.cue,modules_plugin.cue,build.nu,lint.ts,schema/}, spec/schema.js.
+
+An app without `modules/chunks.json` is not modular: the output is `{"suites":"all"}`, and the scenarios are selected as ever.
+
+`UNIT_SUITES=-` names no suite: every suite prints `not this chunk` and exits 0 (unset or empty still means all).
+
+```sh
+deno run -A tests/unit/pick.ts lint [--suggest]
+```
+
+Exits 0 when clean (and with no chunks.json), else 1 with a line a violation on stderr. Two checks:
+1. A suite's reach, as `tests/unit.ts` keys it (the registry's graph, the namespaces its cases call; `app.shared` files are not entered): a reached `hatch-src/src/spec/<m>.js`, `spec/joined/<m>.json` or `modules/<m>/...` whose module is not in its chunk's reach fails as `suite <s> (chunk <X>) reaches <file>, module <m> is not in its reach; add <m> to modules.<X>.reads`.
+2. A scenario (tests/scenarios/*.cue) declares `module`, a chunk of chunks.json, or fails as `scenario <id> names no module that is a chunk`; each `/crud/<n>` or `/crud/rpc/<n>` in an http step maps through `sql[<n>]` to a module that must be in the reach of its module, or `scenario <id> reads <n>, module <m> is not in the reach of its module <module>`.
+
+`--suggest` prints the `modules.<X>.reads += <m>` that would fix each violation instead, and exits 0.
+
+By hand (`INTEGRATE_LOCAL_DRIVERS=all`), `tests/scenarios/select.ts` keeps only the scenarios whose module's reach was touched (counting uncommitted changes) and logs each other as `skipped, module <m> untouched`; a scenario with no `module`, `SCENARIOS_ALL` and a rehearsal run every one. The scenario's `module?` field is in `tests/scenarios/schema.cue`.
+
+The cases for `touched()`, `reachOf()` and `UNIT_SUITES=-` are in `tests/unit/harness_select.cue` (suite `harness`).
+
 ## Tests
 
 Unit suites run by name (`deno test --allow-read --allow-env --allow-run tests/unit.ts -- <suite>`); `UNIT_SUITES="a b"`, space or comma separated, runs only those suites and any other prints a `not this chunk (UNIT_SUITES)` line and exits 0.

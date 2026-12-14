@@ -52,6 +52,7 @@
 // the tree is still the one it started from; a scenario that fails loses its record.
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative } from "node:path";
+import { reachOf, touchedNow } from "../unit/select.js";
 
 type Keyed = { id: string };
 type Record_ = { key: string; at: string; steps?: string; env?: string; declared?: string; served?: string[]; assets?: Record<string, string> };
@@ -486,6 +487,19 @@ export function select<S extends Keyed>(runner: string, url: string, scenarios: 
     };
   }
 }
+// The scenarios whose module a change leaves untouched: those with a module that is a chunk whose reach holds no touched
+// chunk. Only a note: such a scenario still runs when the existing rules select it (a module filter never drops one they do).
+// Empty in an app without modules/chunks.json, or where all is touched.
+function untouchedModules<S extends Keyed>(appDir: string, scenarios: S[]): Map<string, string> {
+  const now = touchedNow(appDir, { worktree: true });
+  const left = new Map<string, string>();
+  if (!now || now.all) return left;
+  for (const s of scenarios) {
+    const module = (s as { module?: string }).module;
+    if (module && now.head.chunks[module] && !reachOf(now.head, module).some((m: string) => now.chunks.includes(m))) left.set(s.id, module);
+  }
+  return left;
+}
 const modeOf = (url: string) => selectMode({ local: ["localhost", "127.0.0.1"].includes(new URL(url).hostname), drivers: Deno.env.get("INTEGRATE_LOCAL_DRIVERS"), reuse: Deno.env.get("SCENARIOS_REUSE"), ledger: Deno.env.get("SCENARIOS_LEDGER"), ledgerCommit: Deno.env.get("SCENARIOS_LEDGER_COMMIT"), ledgerRehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL") });
 function build<S extends Keyed>(runner: string, url: string, scenarios: S[], client: string[], more: { derived?: string[]; inert?: string[]; live?: string[]; outside?: string[] }) {
   const appDir = Deno.realPathSync(new URL("..", runner).pathname);
@@ -549,11 +563,16 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
     return sqlRead;
   };
   const cached: S[] = [], run: S[] = [];
+  // A scenario runs when its module's reach was touched (PRONTO-3760) or when the existing rules select it: the module
+  // never drops a scenario they select, so one of an untouched module is only noted. A release's rehearsal and
+  // SCENARIOS_ALL run every one, and so does anything git or the records cannot say.
+  const untouched = byHand && !all && !reuse ? untouchedModules(appDir, scenarios) : new Map<string, string>();
+  const kept = scenarios;
   const pending: { s: S; assets: Record<string, string>; byBytes: boolean }[] = [];
   const diff = all || reuse ? null : changedFiles(root);
   const envNow = env();
   const declaredNow = declaredOf(declared());
-  for (const s of scenarios) {
+  for (const s of kept) {
     const l = byHand ? last(s) : null;
     if (!all && l?.key === keyOf(s)) {
       cached.push(s);
@@ -562,7 +581,7 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
     }
     const verdict = all || reuse ? "" : !diff ? "git cannot say what changed since main" : !l ? "it has no record of a green run" : skippable(l, s, diff);
     if (verdict === true || (typeof verdict === "object")) pending.push({ s, assets: l!.assets ?? {}, byBytes: typeof verdict === "object" });
-    else { run.push(s); if (!all && diff) console.log(`- ${s.id}: runs, ${verdict}`); }
+    else { run.push(s); if (!all && diff) console.log(`- ${s.id}: runs, ${verdict}${untouched.has(s.id) ? ` (module ${untouched.get(s.id)} untouched, but the existing rules select it)` : ""}`); }
   }
 
   // true: no changed file concerns the scenario; {…}: only client sources do, judged by bytes.
