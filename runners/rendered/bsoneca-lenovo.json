@@ -1,0 +1,382 @@
+{
+  "accounts": [
+    {
+      "group": "pronto-cd",
+      "hidden": true,
+      "home": "/home/pronto-cd",
+      "login": "pronto-cd",
+      "mode": "700",
+      "password": false,
+      "role": "trusted"
+    }
+  ],
+  "env": {
+    "PRONTO_AMD64": "cloud-build"
+  },
+  "files": [
+    {
+      "mode": "644",
+      "owner": "root:root",
+      "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-plan.service",
+      "runner": "pronto-cd-linux-plan",
+      "what": "the systemd unit"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-plan",
+      "runner": "pronto-cd-linux-plan",
+      "what": "the hook's folder"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-plan/job-started.sh",
+      "runner": "pronto-cd-linux-plan",
+      "what": "the job-started hook"
+    },
+    {
+      "mode": "750",
+      "owner": "root:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-plan/runner",
+      "runner": "pronto-cd-linux-plan",
+      "what": "the runner's folder, readable by its account's group alone"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-plan/runner/_diag",
+      "runner": "pronto-cd-linux-plan",
+      "what": "the runner's logs"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-plan/runner/_work",
+      "runner": "pronto-cd-linux-plan",
+      "what": "the jobs' checkouts"
+    },
+    {
+      "mode": "644",
+      "owner": "root:root",
+      "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release.service",
+      "runner": "pronto-cd-linux-release",
+      "what": "the systemd unit"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release",
+      "runner": "pronto-cd-linux-release",
+      "what": "the hook's folder"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release/job-started.sh",
+      "runner": "pronto-cd-linux-release",
+      "what": "the job-started hook"
+    },
+    {
+      "mode": "750",
+      "owner": "root:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release/runner",
+      "runner": "pronto-cd-linux-release",
+      "what": "the runner's folder, readable by its account's group alone"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release/runner/_diag",
+      "runner": "pronto-cd-linux-release",
+      "what": "the runner's logs"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release/runner/_work",
+      "runner": "pronto-cd-linux-release",
+      "what": "the jobs' checkouts"
+    }
+  ],
+  "home": "/home/bruno",
+  "host": {
+    "pronto-cd-linux-plan": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/opt/pronto-runners/pronto-cd-linux-plan/runner",
+      "download": {
+        "sha256": "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz"
+      },
+      "files": [
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-plan",
+          "what": "the hook's folder"
+        },
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-plan/job-started.sh",
+          "what": "the job-started hook"
+        },
+        {
+          "mode": "644",
+          "owner": "root:root",
+          "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-plan.service",
+          "what": "the systemd unit"
+        },
+        {
+          "mode": "750",
+          "owner": "root:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-plan/runner",
+          "what": "the runner's folder, readable by its account's group alone"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-plan/runner/_work",
+          "what": "the jobs' checkouts"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-plan/runner/_diag",
+          "what": "the runner's logs"
+        }
+      ],
+      "group": "pronto-cd",
+      "home": "/home/pronto-cd",
+      "hook": {
+        "mode": "755",
+        "owner": "root:root",
+        "path": "/opt/pronto-runners/pronto-cd-linux-plan/job-started.sh",
+        "sha256": "92edf3b7257dc723e371c3d02555b805803cac3649c9d77698af36820f9c2823",
+        "text": "#!/bin/bash -p\n# Generated from the setup (pronto-plugins runners/host.cue), root:root 755: do not edit.\n# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its unit), and the\n# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV PS4 IFS\nunset BASHOPTS SHELLOPTS 2>/dev/null || true # readonly under some bashes, and SHELLOPTS when the runner starts the hook with -o pipefail\nset -u\nwant='pronto-cd'\nfail() { echo \"runner pronto-cd-linux-plan refuses: $*\" >&2; exit 1; }\n[ \"$(/usr/bin/id -un)\" = \"$want\" ] || fail \"wrong account\"\ncase \"${GITHUB_EVENT_NAME:-}\" in pull_request*) fail \"event $GITHUB_EVENT_NAME\";; esac\n[ \"${GITHUB_REPOSITORY:-}\" = \"bsoneca/pronto\" ] || fail \"repository ${GITHUB_REPOSITORY:-unset}\"\n[ \"${GITHUB_REF:-}\" = \"refs/heads/main\" ] || fail \"ref ${GITHUB_REF:-unset}\"\ncase \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}|${GITHUB_JOB:-}\" in\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_run|release-plan\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|schedule|release-plan\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_dispatch|release-plan\") ;;\n  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-}) job ${GITHUB_JOB:-unset}\";;\nesac\n[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"\nrootuid=0\nfor t in gh git jq\ndo\n  p=$(PATH=\"$jobpath\" command -v \"$t\") || fail \"$t not found\"\n  [ \"$(/bin/ls -lnL \"$p\" | /usr/bin/awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"\ndone\nexit 0\n"
+      },
+      "labels": [
+        "pronto-cd-linux-plan"
+      ],
+      "path": "/usr/bin:/bin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-cd-linux-plan",
+        "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-plan.service",
+        "sha256": "2518e4c99714626ff312973cadf2751662514c402f67a92011c260834f1c00c1",
+        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-plan)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-plan/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-plan/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-plan/job-started.sh\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-plan/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-plan/runner/_work /opt/pronto-runners/pronto-cd-linux-plan/runner/_diag\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=multi-user.target\n"
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "user": "pronto-cd",
+      "work": "_work"
+    },
+    "pronto-cd-linux-release": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/opt/pronto-runners/pronto-cd-linux-release/runner",
+      "download": {
+        "sha256": "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz"
+      },
+      "files": [
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release",
+          "what": "the hook's folder"
+        },
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release/job-started.sh",
+          "what": "the job-started hook"
+        },
+        {
+          "mode": "644",
+          "owner": "root:root",
+          "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release.service",
+          "what": "the systemd unit"
+        },
+        {
+          "mode": "750",
+          "owner": "root:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release/runner",
+          "what": "the runner's folder, readable by its account's group alone"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release/runner/_work",
+          "what": "the jobs' checkouts"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release/runner/_diag",
+          "what": "the runner's logs"
+        }
+      ],
+      "group": "pronto-cd",
+      "home": "/home/pronto-cd",
+      "hook": {
+        "mode": "755",
+        "owner": "root:root",
+        "path": "/opt/pronto-runners/pronto-cd-linux-release/job-started.sh",
+        "sha256": "9297531fe796a291edde8c4f5c5a7bf9bf9fb4bd29bb92b81d53fbc4f7a959ee",
+        "text": "#!/bin/bash -p\n# Generated from the setup (pronto-plugins runners/host.cue), root:root 755: do not edit.\n# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its unit), and the\n# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV PS4 IFS\nunset BASHOPTS SHELLOPTS 2>/dev/null || true # readonly under some bashes, and SHELLOPTS when the runner starts the hook with -o pipefail\nset -u\nwant='pronto-cd'\nfail() { echo \"runner pronto-cd-linux-release refuses: $*\" >&2; exit 1; }\n[ \"$(/usr/bin/id -un)\" = \"$want\" ] || fail \"wrong account\"\ncase \"${GITHUB_EVENT_NAME:-}\" in pull_request*) fail \"event $GITHUB_EVENT_NAME\";; esac\n[ \"${GITHUB_REPOSITORY:-}\" = \"bsoneca/pronto\" ] || fail \"repository ${GITHUB_REPOSITORY:-unset}\"\n[ \"${GITHUB_REF:-}\" = \"refs/heads/main\" ] || fail \"ref ${GITHUB_REF:-unset}\"\ncase \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}|${GITHUB_JOB:-}\" in\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_run|release\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|schedule|release\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_dispatch|release\") ;;\n  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-}) job ${GITHUB_JOB:-unset}\";;\nesac\n[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"\nrootuid=0\nfor t in gh git jq\ndo\n  p=$(PATH=\"$jobpath\" command -v \"$t\") || fail \"$t not found\"\n  [ \"$(/bin/ls -lnL \"$p\" | /usr/bin/awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"\ndone\nexit 0\n"
+      },
+      "labels": [
+        "pronto-cd-linux-release"
+      ],
+      "path": "/usr/bin:/bin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-cd-linux-release",
+        "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release.service",
+        "sha256": "994c5f68d1c577c52e4f8eb1bb8dc8ba76d4148ca17733e6c1534cc5d07e847e",
+        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-release)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-release/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-release/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-release/job-started.sh\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-release/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-release/runner/_work /opt/pronto-runners/pronto-cd-linux-release/runner/_diag\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=multi-user.target\n"
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "user": "pronto-cd",
+      "work": "_work"
+    }
+  },
+  "runsOn": [
+    "self-hosted",
+    "Linux",
+    "X64"
+  ],
+  "service": "systemd",
+  "setup": {
+    "accounts": {
+      "pronto-cd": {
+        "existing": false,
+        "group": "pronto-cd",
+        "home": "/home/pronto-cd",
+        "role": "trusted"
+      }
+    },
+    "amd64": "cloud-build",
+    "buildkit": {
+      "cache": 60,
+      "emulate": [],
+      "keep": 40
+    },
+    "cluster": {
+      "host": {
+        "arch": "x64",
+        "os": "linux"
+      }
+    },
+    "forbiddenGroups": [
+      "admin"
+    ],
+    "github": {
+      "kind": "user",
+      "owner": "bsoneca"
+    },
+    "hookRoot": "/opt/pronto-runners",
+    "hostRunners": {
+      "pronto-cd-linux-plan": {
+        "admits": [
+          {
+            "events": [
+              "workflow_run",
+              "schedule",
+              "workflow_dispatch"
+            ],
+            "jobs": [
+              "release-plan"
+            ],
+            "ref": "refs/heads/main",
+            "workflow": ".github/workflows/cd.yml"
+          }
+        ],
+        "dir": "actions-runners/pronto-cd-linux-plan",
+        "env": {},
+        "labels": [
+          "pronto-cd-linux-plan"
+        ],
+        "nice": 10,
+        "path": [
+          "/usr/bin",
+          "/bin"
+        ],
+        "repo": "pronto",
+        "sharesAccount": false,
+        "user": "pronto-cd",
+        "work": "_work"
+      },
+      "pronto-cd-linux-release": {
+        "admits": [
+          {
+            "events": [
+              "workflow_run",
+              "schedule",
+              "workflow_dispatch"
+            ],
+            "jobs": [
+              "release"
+            ],
+            "ref": "refs/heads/main",
+            "workflow": ".github/workflows/cd.yml"
+          }
+        ],
+        "dir": "actions-runners/pronto-cd-linux-release",
+        "env": {},
+        "labels": [
+          "pronto-cd-linux-release"
+        ],
+        "nice": 10,
+        "path": [
+          "/usr/bin",
+          "/bin"
+        ],
+        "repo": "pronto",
+        "sharesAccount": true,
+        "user": "pronto-cd",
+        "work": "_work"
+      }
+    },
+    "hostService": "systemd",
+    "name": "bsoneca-lenovo",
+    "prEnv": {},
+    "protectedPaths": [
+      "/opt/homebrew/bin",
+      "/Library/LaunchDaemons"
+    ],
+    "scaleSets": {},
+    "secret": {
+      "kind": "pat",
+      "name": "gha-token"
+    },
+    "tokenPatterns": [
+      "*TOKEN*",
+      "*SECRET*",
+      "*PASSWORD*",
+      "*PASSWD*",
+      "*API_KEY*",
+      "*_KEY",
+      "*CREDENTIAL*",
+      "*_PAT"
+    ],
+    "trustedTools": [
+      "gh",
+      "git",
+      "jq"
+    ],
+    "versions": {
+      "binfmt": "tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0",
+      "buildkit": "moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe",
+      "charts": "0.15.1",
+      "gh": {},
+      "hostRunner": {
+        "sha256": {
+          "linux-arm64": "670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945",
+          "linux-x64": "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
+          "osx-arm64": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388"
+        },
+        "version": "2.338.2"
+      },
+      "runnerImage": "ghcr.io/actions/actions-runner:2.338.2@sha256:759a1d94a15b05941aba5196974ff43fe15b4cbba29b694b35cbc32a1166b232"
+    }
+  },
+  "user": "bruno"
+}

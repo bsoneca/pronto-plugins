@@ -89,7 +89,7 @@ def main [] {
 	check "an admitted workflow name has no $ or ;" (refused $"($acc)hostRunners: h: {repo: \"r\", user: \"tr\", admits: [{workflow: \".github/workflows/a$x;rm.yml\", events: [\"push\"]}]}")
 	check "an admitted workflow is a file of .github/workflows" (refused $"($acc)hostRunners: h: {repo: \"r\", user: \"tr\", admits: [{workflow: \"scripts/a.yml\", events: [\"push\"]}]}")
 	check "an admitted ref carries no shell metacharacters" (refused $"($acc)hostRunners: h: {repo: \"r\", user: \"tr\", admits: [{workflow: \".github/workflows/a.yml\", ref: \"x\\\"; rm\", events: [\"push\"]}]}")
-	check "a Linux unit has no account" (refused "cluster: host: os: \"linux\"\naccounts: tr: role: \"trusted\"\nhostRunners: h: repo: \"r\"")
+	check "a Linux account is trusted, never pr" (refused "cluster: host: os: \"linux\"\naccounts: pr: role: \"pr\"\nhostRunners: h: repo: \"r\"")
 	check "a trusted account's runner needs the gh it puts on its PATH pinned" (refused "cluster: host: {}\naccounts: tr: role: \"trusted\"\nhostRunners: h: {repo: \"r\", user: \"tr\", admits: [{workflow: \".github/workflows/a.yml\", events: [\"push\"]}]}")
 	check "an existing account is an owner, trusted with nothing" (refused $"($acc)accounts: me: {role: \"trusted\", existing: true}")
 	check "an owner account is one already on the machine" (refused $"($acc)accounts: me: role: \"owner\", existing: false")

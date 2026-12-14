@@ -40,6 +40,23 @@ export const bashSyntax = (script) => {
   }
 };
 /**
+ * Whether the runners' schema and plan refuse a setup written beside them (`cue vet -c` fails): `body` is what
+ * `setups: x` says besides its owner.
+ */
+export const setupRefused = (body) => {
+  const dir = Deno.makeTempDirSync();
+  try {
+    for (const f of ['schema.cue', 'host.cue']) Deno.writeTextFileSync(`${dir}/${f}`, Deno.readTextFileSync(new URL(`../../runners/${f}`, import.meta.url)));
+    Deno.writeTextFileSync(`${dir}/x.cue`, `package runners\n\nsetups: x: {github: owner: "acme"\n${body}\n}\nplans: [string]: {home: "/home/x", user: "x"}\n`);
+    return !new Deno.Command(Deno.env.get('CUE') ?? 'cue', { args: ['vet', '-c', '.'], cwd: dir, stdout: 'null', stderr: 'null' }).outputSync().success;
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+};
+/** Every script of plan.js's commands (the argument after a shell's `-c`) that `sh -n` refuses. */
+export const unparsed = (commands) => commands.flatMap(({ argv }) => argv.filter((_, i) => argv[i - 1] === '-c' && /sh$/.test(argv[i - 2] ?? '')))
+  .filter((script) => !new Deno.Command('/bin/sh', { args: ['-n', '-c', script], stdout: 'null', stderr: 'null' }).outputSync().success);
+/**
  * A generated job-started hook run as the runner runs one (`bash -e -o pipefail`) with only the
  * environment it is given: its exit code and what it said. Options: `user`, the account its `want=`
  * line names ("@me" for the one running it, absent to leave the script as generated); `homeMode`, the

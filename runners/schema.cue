@@ -55,7 +55,7 @@ setups: [Name=string]: #Setup & {name: Name}
 	// probe keeps that account's home out of reach.
 	accounts: [Login=#Login]: {
 		role!: "pr" | "trusted" | "owner"
-		home:  *"/Users/\(Login)" | #Path
+		home:  *"\({macos: "/Users", linux: "/home"}[_os])/\(Login)" | #Path
 		// Its primary group: one of its own, created with it, so what the group may read no other account
 		// can; an owner account keeps the group it has.
 		group:    *Login | #Login
@@ -76,7 +76,8 @@ setups: [Name=string]: #Setup & {name: Name}
 	protectedPaths:  *["/opt/homebrew/bin", "/Library/LaunchDaemons"] | [...#Path]
 	// Where the root-owned hooks and runner folders live. No space in the default: a runner reads its own path through
 	// `import.meta.url`, whose `pathname` keeps a space as `%20`, which breaks a unit gate run from such a folder.
-	hookRoot: *"/Library/pronto-runners" | #Path
+	// On Linux, /opt/pronto-runners (root's, group root; macOS's group is wheel).
+	hookRoot: *{macos: "/Library/pronto-runners", linux: "/opt/pronto-runners"}[_os] | #Path
 	tokenPatterns:   *["*TOKEN*", "*SECRET*", "*PASSWORD*", "*PASSWD*", "*API_KEY*", "*_KEY", "*CREDENTIAL*", "*_PAT"] | [...=~"^[*A-Za-z0-9_]+$"]
 	// The environment a `pr` account's runner gets, `{user}` being its login.
 	prEnv: [string]: string
@@ -84,11 +85,17 @@ setups: [Name=string]: #Setup & {name: Name}
 	// PATH of a root-owned folder, /usr/bin and /bin, to a file root owns. Root puts the one pinned tool, gh
 	// (versions.gh), in that folder; the rest are the system's own (/usr/bin).
 	trustedTools: *["gh", "git", "jq"] | [...=~"^[A-Za-z0-9._-]+$"]
-	// A Linux unit runs as the applier; accounts are a Mac's.
+	// Linux fails closed: accounts are `trusted` only (no probe for pull requests' code there), and every
+	// admit is a job of a workflow at main, on an event that starts a release. Paths and environment values
+	// go into a systemd unit unquoted, so they carry no space, quote, `%` or backslash.
 	if cluster.host != _|_ {
 		if cluster.host.os == "linux" {
-			accounts: [string]: _|_
-			hostRunners: [string]: user: ""
+			hookRoot: =~"^/[A-Za-z0-9._/-]*$"
+			accounts: [string]: role: "trusted"
+			hostRunners: [string]: {
+				admits: [...{ref: "refs/heads/main", events: [..."workflow_run" | "schedule" | "workflow_dispatch"], jobs!: _}]
+				env: [string]: =~"^[A-Za-z0-9_./:,=@+-]*$"
+			}
 		}
 	}
 
@@ -109,7 +116,7 @@ setups: [Name=string]: #Setup & {name: Name}
 	_sharersOnce:   true & list.UniqueItems(_sharers)
 	_hostUsersOnce: true & list.UniqueItems(_hostUsers)
 	hostRunners: [Name=#DNS]: {
-		// The macOS account the runner runs as, a LaunchDaemon's UserName (host.cue). Empty: the
+		// The account the runner runs as, a LaunchDaemon's UserName or a systemd unit's User (host.cue). Empty: the
 		// applier's own, a LaunchAgent in their session, exactly as before.
 		user: *"" | #Login
 		// A second runner of the same account (see _hostUsersOnce): same `user`, another name.
@@ -147,7 +154,11 @@ setups: [Name=string]: #Setup & {name: Name}
 		// The PATH its jobs run with (config.sh records it in .path), ~ the home: not the PATH of
 		// whoever ran apply.
 		// A trusted account's is one no account but root writes.
-		_path: [if user != "" if accounts[user].role == "trusted" {l: ["/usr/local/\(user)/bin", "/usr/bin", "/bin"]}, {l: _defaultPath}][0].l
+		_path: [
+			if user != "" if accounts[user].role == "trusted" if _os == "linux" {l: ["/usr/bin", "/bin"]},
+			if user != "" if accounts[user].role == "trusted" {l: ["/usr/local/\(user)/bin", "/usr/bin", "/bin"]},
+			{l: _defaultPath},
+		][0].l
 		path: *_path | [...(=~"^(/|~/)")]
 		// The service's CPU priority (launchd's and systemd's Nice): its jobs yield to the person's own work.
 		nice: *10 | (int & >=0 & <=20)
@@ -245,11 +256,13 @@ setups: [Name=string]: #Setup & {name: Name}
 
 // A workflow a trusted runner takes, in the repository its runner serves: the file, the ref it must
 // run at, and the events it may run on. What a hook compares GITHUB_WORKFLOW_REF and
-// GITHUB_EVENT_NAME to; a pull request event is refused whatever is written here.
+// GITHUB_EVENT_NAME to; a pull request event is refused whatever is written here. `jobs`, when given (a
+// Linux runner's always are), are the job ids (GITHUB_JOB) of it that the runner takes.
 #Admit: {
 	workflow!: =~"^\\.github/workflows/[A-Za-z0-9._-]+\\.ya?ml$"
 	ref:       *"refs/heads/main" | =~"^[A-Za-z0-9._/-]+$"
 	events!: [...=~"^[a-z_]+$"]
+	jobs?: [=~"^[A-Za-z_][A-Za-z0-9_-]*$", ...=~"^[A-Za-z_][A-Za-z0-9_-]*$"]
 }
 
 #Colima: {
