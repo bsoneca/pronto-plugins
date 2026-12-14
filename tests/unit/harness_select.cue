@@ -267,3 +267,10 @@ cases: "a module-shaped file of a name that is no module, which no record names,
 	{call: "harness.touched", args: [_args & {files: ["hatch-src/src/spec/ghost.js"]}]},
 	{holds: {all: true, chunks: _all}},
 ]}
+cases: "a tree's hash skips pronto's development output by its path from the app, and nothing else named so": {suite: "harness", steps: [
+	{call: "harness.treeSkips", args: ["development", ".pronto/development"], expect: true, why: "mecha-coverage.json there changes on every test run"},
+	{call: "harness.treeSkips", args: ["other.json", ".pronto/other.json"], expect: false, why: "the rest of .pronto still counts"},
+	{call: "harness.treeSkips", args: ["development", "development"], expect: false, why: "a folder named development elsewhere is an input"},
+	{call: "harness.treeSkips", args: ["development", "apps/x/.pronto/development"], expect: false},
+	{call: "harness.treeSkips", args: ["node_modules", "node_modules"], expect: true},
+]}
