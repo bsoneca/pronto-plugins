@@ -21,6 +21,7 @@ cases: {
 		{call: "cron.concerns", args: [["mise.lock"], "apps/brawl-chess", _rehearsal, _lint], expect: {file: "mise.lock", why: "a tool pin above the app"}, why: "the toolchain every check runs on"},
 		{call: "cron.concerns", args: [["apps/studio/mise.lock"], "apps/brawl-chess", _rehearsal, _lint], expect: null, why: "another app's pin"},
 		{call: "cron.concerns", args: [["infra/gcp/main.cue"], "apps/brawl-chess", {kind: "release", names: []}, []], expect: {file: "infra/gcp/main.cue", why: "the cloud's configuration, which a release reads"}},
+		{call: "cron.concerns", args: [["apps/brawl-chess/tests/unit/slot.cue"], "apps/brawl-chess", _rehearsal, ["unit"]], expect: {file: "apps/brawl-chess/tests/unit/slot.cue", why: "a unit suite's cases or runner, and unit failed"}, why: "a unit-only file concerns a failed unit check"},
 		{call: "cron.concerns", args: [["apps/brawl-chess/tests/scenarios/seek.cue"], "apps/brawl-chess", _rehearsal, []], expect: {file: "apps/brawl-chess/tests/scenarios/seek.cue", why: "a scenario's steps, and scenarios failed"}, why: "no check could be read from the log: everything concerns it"},
 	]}
 }

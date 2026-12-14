@@ -142,6 +142,7 @@ export const concerns = (files, app, sig, checks, sqlHot = () => null) => {
   const all = sig.kind === "release" || !checks.length;
   const scenarios = all || checks.some((c) => c.startsWith("scenarios")) || sig.names.length > 0;
   const premium = all || checks.includes("premium");
+  const unit = all || checks.includes("unit");
   const onlyScenarios = !all && checks.every((c) => c.startsWith("scenarios")) && sig.names.length > 0;
   for (const f of files) {
     if (f !== app && !f.startsWith(`${app}/`)) {
@@ -151,7 +152,8 @@ export const concerns = (files, app, sig, checks, sqlHot = () => null) => {
       continue;
     }
     const rel = f.slice(app.length + 1);
-    if (/\.md$/.test(rel) || /^journal\//.test(rel) || /^tests\/unit(\/|\.ts$)/.test(rel)) continue;
+    if (/^tests\/unit(\/|\.ts$)/.test(rel)) { if (unit) return { file: f, why: "a unit suite's cases or runner, and unit failed" }; continue; }
+    if (/\.md$/.test(rel) || /^journal\//.test(rel)) continue;
     if (rel === "tests/premium.ts") { if (premium) return { file: f, why: "premium's runner, and premium failed" }; continue; }
     if (/^tests\/scenarios\/[^/]+\.cue$/.test(rel) && rel !== "tests/scenarios/schema.cue") { if (scenarios) return { file: f, why: "a scenario's steps, and scenarios failed" }; continue; }
     if (rel.endsWith(".sql") && onlyScenarios && sqlHot(f) === false) continue;
