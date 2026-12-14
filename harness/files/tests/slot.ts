@@ -273,10 +273,6 @@ const stackHeadWaitMs = positive(Deno.env.get("STACK_HEAD_WAIT"), 600) * 1000;
 const cueGomax = () => positive(Deno.env.get("GOMAXPROCS"), Math.max(1, Math.min(positive(Deno.env.get("CUE_MAX_CORES"), 7), budget)));
 const say = (s: string) => console.error(`slot: ${s}`);
 
-// The host's ephemeral ports: the ones the kernel hands a connecting socket, which a stack's ports must stay
-// clear of or two of them answer at once. Linux says where they are (/proc/sys/net/ipv4/ip_local_port_range,
-// "lo<TAB>hi"; stock Ubuntu 32768-60999); anywhere else it is macOS's 49152-65535, and an unreadable procfs
-// falls back to Ubuntu's, the wider of the two so a guess never sits inside the real range.
 // The host's ephemeral (outgoing-connection) ports: macOS's 49152-65535, Linux's from procfs. A Linux host whose
 // range cannot be read says so, rather than guessing the stock Ubuntu range and handing out ports the host uses.
 export const ephemeralRange = (): { lo: number; hi: number } => {
@@ -326,8 +322,9 @@ export const doorOf = (n: number, base = stackPorts().base) => base + 100 * (n -
 export type Slot = { n: number; dir: string; door: number; env: Record<string, string>; release: () => void; queued: number; admitted: number; free: number };
 
 // The slot's ports, from the app's process-compose: the variables and the literals, each its own.
-export const layout = (compose: string, n: number) => {
-  const base = doorOf(n);
+// `door`: slot n's first port, the base's own unless a case holds it (the unit cases, on any host's range).
+export const layout = (compose: string, n: number, door = doorOf(n)) => {
+  const base = door;
   const doors = ["CADDY_DOOR_PORT", "CADDY_TLS_HOST_PORT"];
   const vars = [...new Set([...compose.matchAll(/\$\{([A-Z0-9_]+_PORT):-[0-9]+\}/g)].map((m) => m[1]))].filter((v) => !doors.includes(v)).sort();
   // A literal port moves only where a process reads it, and then everywhere it appears (its probe, its url): `PORT=N` (a whole word or a `_PORT` suffix), `ADDR=` and `LISTEN=` (with a

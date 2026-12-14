@@ -459,11 +459,11 @@ export const names = async () => {
 
 // The scheduler's rules (harness/files/tests/slot.ts): what other pools' releases take of a release claim's budget, and the admission rule.
 export { foreignReleaseLoad, admits, admitsCores, claimEnv } from "../../harness/files/tests/slot.ts";
-import { layout as slotLayout } from "../../harness/files/tests/slot.ts";
+import { layout as slotLayout, doorOf as slotDoorOf } from "../../harness/files/tests/slot.ts";
 // A slot's layout of a stand-in .bayt/process-compose.yaml: the literal ports it moved (by number), and the text it wrote.
-export const layoutMoved = (compose, n) => Object.fromEntries(slotLayout(compose, n).moved);
-export const layoutText = (compose, n) => slotLayout(compose, n).text;
-export const layoutFixed = (compose, n) => slotLayout(compose, n).fixed;
+export const layoutMoved = (compose, n) => Object.fromEntries(slotLayout(compose, n, slotDoorOf(n, 33000)).moved);
+export const layoutText = (compose, n) => slotLayout(compose, n, slotDoorOf(n, 33000)).text;
+export const layoutFixed = (compose, n) => slotLayout(compose, n, slotDoorOf(n, 33000)).fixed;
 import { fixedHeld, listeningOn } from "../../harness/files/tests/slot.ts";
 // Whether the holder lookup by exact port names the one port asked, whatever else listens (lsof and ps may be missing: then it is the port alone).
 export async function holderByPort() {
