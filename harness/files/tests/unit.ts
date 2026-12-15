@@ -11,7 +11,7 @@
 // every n-th case ("-- <suite> <k>/<n>" runs the k-th share alone).
 // Every app's copy of this file, tests/unit/select.js and tests/unit/schema.cue is the same; what
 // an app's cases call is its own tests/unit/registry.js, and its suites its tests/unit/suites.cue.
-import { called, chunk, holds, imports, key, lockArgs, needed, reach, sha, slotOf } from "./unit/select.js";
+import { called, casesKey, chunk, cueEnv, holds, imports, key, lockArgs, needed, reach, sha, slotOf, treeSkips } from "./unit/select.js";
 import { dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -66,6 +66,43 @@ const dir = new URL("./unit/", import.meta.url).pathname;
 const coded = [...Deno.readDirSync(new URL(".", import.meta.url))].filter((f) => /\.test\.[jt]s$/.test(f.name)).map((f) => f.name);
 if (coded.length) throw new Error(`write these as cases in tests/unit/*.cue: ${coded.join(", ")}`);
 const files = [...Deno.readDirSync(dir)].filter((f) => f.name.endsWith(".cue")).map((f) => dir + f.name).sort();
+const app = decodeURIComponent(new URL("../", import.meta.url).pathname);
+const rel = (p: string) => relative(app, p) || ".";
+// Deno's own calls, kept before the child watches them (below), for the runner's own hashing.
+const fs = { readFileSync: Deno.readFileSync.bind(Deno), statSync: Deno.statSync.bind(Deno), readDirSync: Deno.readDirSync.bind(Deno), env: Deno.env.get.bind(Deno.env) };
+const hashOf = (p: string) => { try { return sha(fs.readFileSync(p)); } catch { return "absent"; } };
+// Every file under `p` but dependencies, history, scratch and pronto's development output
+// (.pronto/development, by its path from the app: rewritten on every test run), unsorted; past 20000 files it stops
+// at 20001. The `tree` record line and the cases' cache key walk the same way. `links` (the cache key's walk) also takes a
+// symlink to a file, and throws at a symlink to a directory (no key, no cache).
+function filesUnder(p: string, links = false): string[] {
+  const found: string[] = [];
+  const walk = (d: string) => {
+    for (const e of fs.readDirSync(d)) {
+      if (treeSkips(e.name, rel(`${d}/${e.name}`))) continue;
+      if (found.length > 20000) return;
+      if (e.isDirectory) walk(`${d}/${e.name}`);
+      else if (links && e.isSymlink && kindOfDir(`${d}/${e.name}`)) throw new Error(`symlinked directory ${d}/${e.name}`);
+      else if (e.isFile || (links && e.isSymlink && kindOfFile(`${d}/${e.name}`))) found.push(`${d}/${e.name}`);
+    }
+  };
+  walk(p);
+  return found;
+}
+const kindOfFile = (p: string) => { try { return fs.statSync(p).isFile; } catch { return false; } };
+const kindOfDir = (p: string) => { try { return fs.statSync(p).isDirectory; } catch { return false; } };
+// The cue binary the run uses, by its contents: CUE_BUDGET_REAL if set, else CUE, a bare name found through PATH, symlinks resolved.
+// null when it cannot be found: the cases' cache is then off.
+function cueHash(): string | null {
+  try {
+    const name = Deno.env.get("CUE_BUDGET_REAL") || Deno.env.get("CUE") || "cue";
+    const at = name.includes("/") ? [name] : (Deno.env.get("PATH") ?? "").split(":").filter(Boolean).map((d) => `${d}/${name}`);
+    for (const c of at) {
+      try { if (!fs.statSync(c).isFile) continue; return sha(fs.readFileSync(Deno.realPathSync(c))); } catch { /* next */ }
+    }
+  } catch { /* none */ }
+  return null;
+}
 // The parent evaluates the cases once, vet and export side by side, and hands them to its child
 // (and to each share's child) in a scratch file: the child runs this file's top level again and
 // must not evaluate the CUE a second time (UNIT_CASES_FROM).
@@ -75,14 +112,39 @@ const casesFrom = Deno.env.get("UNIT_CASES_FROM");
 let exportedText: string;
 if (casesFrom) exportedText = Deno.readTextFileSync(casesFrom);
 else {
-  const cue = (args: string[]) => new Deno.Command(Deno.env.get("CUE") ?? "cue", { args, stdout: "piped", stderr: "piped" }).output();
-  const [out, exported] = await Promise.all([
-    cue(["vet", "-c", ...files]),
-    cue(["export", ...files, "-e", "{c: cases, j: jobs}", "--out", "json"]),
-  ]);
-  if (!out.success) throw new Error("the cases do not meet their schema:\n" + new TextDecoder().decode(out.stderr));
-  if (!exported.success) throw new Error(new TextDecoder().decode(exported.stderr));
-  exportedText = new TextDecoder().decode(exported.stdout);
+  // The export is cached by the app's contents (PRONTO-3884): every file of the app (the cases import spec and modules
+  // packages and embed JSON), the case files, the cue in use and this runner, hashed by content, never by size or time.
+  // A hit skips vet and export; a failed vet or export is never kept, nor an export of a tree that changed while it ran.
+  const keyNow = (): string | null => {
+    try {
+      const found = filesUnder(app, true);
+      if (found.length > 20000) return null;
+      return casesKey(found.map((f): [string, string] => [relative(app, f), hashOf(f)]).sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0), {
+        files: files.map(rel), cue: cueHash(), env: cueEnv(Deno.env.toObject()),
+        unit: hashOf(app + "tests/unit.ts"), select: hashOf(app + "tests/unit/select.js"),
+      });
+    } catch { return null; }
+  };
+  const caseKey = keyNow();
+  const cached = caseKey ? `${app}.task/unit/_cases/${caseKey}.json` : null;
+  let hit: string | null = null;
+  if (cached) {
+    try { hit = Deno.readTextFileSync(cached); JSON.parse(hit); } catch { hit = null; }
+    // A hit refreshes the file's time, so pruning keeps the most recently used.
+    if (hit !== null) { try { const now = new Date(); Deno.utimeSync(cached, now, now); } catch { /* ignore */ } }
+  }
+  if (hit !== null) exportedText = hit;
+  else {
+    const cue = (args: string[]) => new Deno.Command(Deno.env.get("CUE") ?? "cue", { args, stdout: "piped", stderr: "piped" }).output();
+    const [out, exported] = await Promise.all([
+      cue(["vet", "-c", ...files]),
+      cue(["export", ...files, "-e", "{c: cases, j: jobs}", "--out", "json"]),
+    ]);
+    if (!out.success) throw new Error("the cases do not meet their schema:\n" + new TextDecoder().decode(out.stderr));
+    if (!exported.success) throw new Error(new TextDecoder().decode(exported.stderr));
+    exportedText = new TextDecoder().decode(exported.stdout);
+    if (cached && keyNow() === caseKey) await persist(cached, exportedText, false, 16);
+  }
 }
 const { c: cases, j: jobs }: { c: Record<string, { suite: string; steps: Step[] }>; j: Record<string, number> } = JSON.parse(exportedText);
 // This process's share of the suite, the k-th of n: every case of it when no share is named.
@@ -92,15 +154,10 @@ const mine = Object.entries(cases).filter(([, c]) => c.suite === suite).filter((
 if (!Object.values(cases).some((c) => c.suite === suite)) throw new Error(`no cases ran: the suite "${suite}" has none in tests/unit/*.cue`);
 
 // --- Selection: the suite's inputs, and its last green run's (.task/unit/<suite>/<slot>.json). ---
-const app = decodeURIComponent(new URL("../", import.meta.url).pathname);
 // A record is named by the hash of the suite's static inputs (cases, runner, toolchain, modules),
 // so trees that differ there never meet in one file, and it is written whole (temp file, rename):
 // jobs on other trees may share the folder (ci keeps one per project on the runner machine).
 const recordIn = (base: string[]) => `${app}.task/unit/${suite}/${slotOf(base)}.json`;
-const rel = (p: string) => relative(app, p) || ".";
-// Deno's own calls, kept before the child watches them (below), for the runner's own hashing.
-const fs = { readFileSync: Deno.readFileSync.bind(Deno), statSync: Deno.statSync.bind(Deno), readDirSync: Deno.readDirSync.bind(Deno), env: Deno.env.get.bind(Deno.env) };
-const hashOf = (p: string) => { try { return sha(fs.readFileSync(p)); } catch { return "absent"; } };
 const registryUrl = new URL("./unit/registry.js", import.meta.url).href;
 // A lock the suite is held to (UNIT_LOCK, a path from where the run starts): its graph read, and its cases run, frozen to it,
 // and its contents in the record, so a lock that changes runs the suite again. Unset: deno's own lookup, as before.
@@ -159,18 +216,11 @@ const valueOf: Record<keyof Omit<Seen, "cmd" | "open">, (p: string) => string> =
   dir: (p) => { try { return sha([...fs.readDirSync(p)].map((e) => `${e.name}${e.isDirectory ? "/" : ""}`).sort().join("\n")); } catch { return "absent"; } },
   stat: kindOf,
   env: (n) => sha(fs.env(n) ?? ""),
-  // Every file under it but dependencies, history and scratch; past 20000 files, never the same.
+  // Every file under it but dependencies, history, scratch and pronto's development output
+  // (.pronto/development, by its path from the app: rewritten on every test run); past 20000 files, never the same.
   tree: (p) => {
-    const found: string[] = [];
-    const walk = (d: string) => {
-      for (const e of fs.readDirSync(d)) {
-        if ([".git", "node_modules", ".task", "dist", ".certs"].includes(e.name)) continue;
-        if (found.length > 20000) return;
-        if (e.isDirectory) walk(`${d}/${e.name}`);
-        else if (e.isFile) found.push(`${d}/${e.name}`);
-      }
-    };
-    try { walk(p); } catch { return "absent"; }
+    let found: string[];
+    try { found = filesUnder(p); } catch { return "absent"; }
     return found.length > 20000 ? `too-many ${Math.random()}` : sha(found.sort().map((f) => `${relative(p, f)} ${hashOf(f)}`).join("\n"));
   },
 };
@@ -186,12 +236,14 @@ const linesNow = (s: Seen) => linesOf({
 // The record lives under .task/, which git and bayt's sources leave out. The suites run without
 // --allow-write, so it is written by a deno child, which may write (`deno eval`). A file appears
 // whole or not at all (written beside, then renamed); `prune` also drops what a week has not touched.
-function persist(path: string, content: string | null, prune = false) {
+function persist(path: string, content: string | null, prune = false, keep = 0) {
   const to = JSON.stringify(path);
   const code = content === null
     ? `try { Deno.removeSync(${to}); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }`
     : `const d = ${JSON.stringify(dirname(path))}; Deno.mkdirSync(d, { recursive: true }); const t = ${to} + "." + crypto.randomUUID() + ".tmp"; Deno.writeTextFileSync(t, await new Response(Deno.stdin.readable).text()); Deno.renameSync(t, ${to});`
-      + (prune ? ` for (const e of [...Deno.readDirSync(d)]) { try { if (Date.now() - Deno.statSync(d + "/" + e.name).mtime!.getTime() > 6048e5) Deno.removeSync(d + "/" + e.name); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; } }` : "");
+      + (prune ? ` for (const e of [...Deno.readDirSync(d)]) { try { if (Date.now() - Deno.statSync(d + "/" + e.name).mtime!.getTime() > 6048e5) Deno.removeSync(d + "/" + e.name); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; } }` : "")
+      // `keep`: only the newest n records of the folder stay (the cases' cache).
+      + (keep ? ` const all = []; for (const e of Deno.readDirSync(d)) { if (!e.name.endsWith(".json")) continue; try { all.push([e.name, Deno.statSync(d + "/" + e.name).mtime.getTime()]); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; } } all.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)); for (const [n] of all.slice(${keep})) { try { Deno.removeSync(d + "/" + n); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; } }` : "");
   const child = new Deno.Command(Deno.execPath(), { args: ["eval", code], stdin: "piped", stdout: "null", stderr: "piped" }).spawn();
   const w = child.stdin.getWriter();
   return w.write(new TextEncoder().encode(content ?? "")).then(() => w.close()).then(() => child.output()).then((o) => {

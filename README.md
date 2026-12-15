@@ -419,6 +419,11 @@ not split).
 [`modular-design/README.md`](modular-design/README.md) has the rules; the
 [`pronto-modular-design` skill](skills/pronto-modular-design/SKILL.md) the measuring, the split and the pitfalls.
 
+## pronto-machine-modularization
+
+Makes an app's state machines independent, so a change to one cannot change another and reruns only its own cases. The
+[`pronto-machine-modularization` skill](skills/pronto-machine-modularization/SKILL.md) has the measuring and the steps.
+
 ## pronto-identity
 
 Social sign-in beside the passkey, with no client, secret or cloud console of

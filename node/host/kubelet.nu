@@ -398,7 +398,7 @@ def reserved-refusal [node: string, k: record]: nothing -> string {
 	# as it holds it), so both are read from the one answer.
 	let capacity = (parse-quantity ($cap | get 0 | str trim) ($cap | get 1 | str trim))
 	# What the pods on this node ask for, every container of every pod the scheduler put there.
-	let req_out = (do $read "the pods' requests" $"($kubectl) get pods --all-namespaces --field-selector spec.nodeName=$\(hostname\) --request-timeout=30s -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.resources.requests.cpu}{\"\t\"}{.resources.requests.memory}{\"\n\"}{end}{end}'")
+	let req_out = (do $read "the pods' requests" $"($kubectl) get pods --all-namespaces --field-selector spec.nodeName=$\(hostname\) --request-timeout=30s -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.resources.requests.cpu}{\"\\t\"}{.resources.requests.memory}{\"\\n\"}{end}{end}'")
 	let rows = ($req_out | lines | where {|l| ($l | str trim) != ""} | each {|l|
 		let parts = ($l | split row "\t")
 		{requests: {cpu: ($parts | get -o 0 | default ""), memory: ($parts | get -o 1 | default "")}}

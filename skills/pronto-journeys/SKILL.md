@@ -78,8 +78,18 @@ Then:
    any screen left without the reporter.
 4. `./saytw generate && ./saytw lint && ./saytw test`.
 
-A moment naming no gesture refuses at `cue vet` with the gestures the screen
-has, so write the spec after the first generate has derived them. Re-run `bin/pronto-journeys` to refresh; the spec is kept.
+A moment naming no gesture fails `generate` (`journeys.out`) with the gestures the screen
+has, so write the spec after the first generate has derived them.
+
+A journey whose gestures send a machine's events can say which, so the refused
+alerts name why the server says no: `drives: {"board.move": ["chess_match.move"]}`,
+a moment of the journey as key and `<machine>.<event>` transitions as values.
+`machines` is the app's reducers, read from `code.state.mecha.reducers` by the host
+(each event's tier, its states and the reasons its guards and `requires` give), so
+the transition must be a real one of a machine the app has, and an event of the
+"mecha" tier, which no reader sends, is refused; `generate` fails with the machines
+or events it has. A journey that drives nothing reads as before. `refusals` is still
+written by hand: it is not read from the reducer. Re-run `bin/pronto-journeys` to refresh; the spec is kept.
 
 ## Running it
 

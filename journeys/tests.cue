@@ -449,3 +449,103 @@ _lateMulti: #Journeys & {
 layoutShipped: strings.Contains(_h.files["pronto/layout.nu"].text, "export def caddyfile [") & true
 layoutImported: strings.Contains(_h.files["journeys/journeys.nu"].text, "use ../pronto/layout.nu\n") & true
 layoutNotSourcePath: !strings.Contains(_h.files["journeys/journeys.nu"].text, "common/layout.nu") & true
+
+// A spec's own check: a moment the app has no gesture for fails `out` itself, with the
+// violation's text, so `generate` (which exports `journeys.out`) stops where `cue vet` of
+// the spec alone would pass. A good spec exports. `_try` holds the spec in a `let`, so the
+// refused instance is read for its violations and its export alone, never vetted itself.
+_try: {
+	in: _
+	let J = #Journeys & in
+	violations: J._violations
+	outcome:    [if J.out != _|_ {"exported"}, "refused"][0]
+	summaries:  [if J.out != _|_ for a in J.alerts if a.alert == "JourneyRefused" {a.summary}]
+	reasons:    J._journeysReasons
+}
+_momentApp: {app: "shop", gestures: {cart: ["pay", "view"], done: ["confirm"]}}
+_momentCases: {m: [...string], out: (_try & {in: _momentApp & {spec: checkout: {owner: "payments", moments: m, slo: availability: 99.9}}})}
+_momentNoGesture: (_momentCases & {m: ["cart.nope"]}).out
+_momentNoScreen: (_momentCases & {m: ["lobby.view"]}).out
+_momentRepeated: (_momentCases & {m: ["cart.view", "cart.view"]}).out
+_momentGood: (_momentCases & {m: ["cart.view", "cart.pay"]}).out
+momentNoGestureMessage: _momentNoGesture.violations & ["journey checkout moment cart.nope names no gesture nope on screen cart; it has pay, view"]
+momentNoGestureRefused: _momentNoGesture.outcome & "refused"
+momentNoScreenMessage: _momentNoScreen.violations & ["journey checkout moment lobby.view names no screen lobby"]
+momentNoScreenRefused: _momentNoScreen.outcome & "refused"
+momentRepeatedMessage: _momentRepeated.violations & ["journey checkout repeats a moment"]
+momentRepeatedRefused: _momentRepeated.outcome & "refused"
+momentGoodNoViolation: _momentGood.violations & []
+momentGoodExports: _momentGood.outcome & "exported"
+
+// A journey's `drives`: the machine transitions a moment's gesture sends, checked against
+// the app's machines (pronto's reducers, projected). The reducer here is written by hand,
+// as `code.state.mecha.reducers.<machine>.reducer` holds it.
+_reducer: {
+	events: {move: tier: "omnishell", resign: tier: "omnishell", start: tier: "mecha"}
+	contracts: {
+		yourMove:  {reads: ["x"], reason: "not_your_move"}
+		legalMove: {reads: ["x"], reason: "illegal_move"}
+		full:      {reads: ["x"]}
+	}
+	states: {
+		waiting: {final: false, on: start: {target: "playing"}}
+		playing: {final: false, on: {
+			move: {target: "playing", guard: ["yourMove", "legalMove"], requires: [{sql: "true", reason: "guest"}]}
+			resign: {target: "finished", guard: ["full"]}
+		}}
+		finished: {final: true, on: {}}
+	}
+}
+_machine: (#JourneysReducer & {in: _reducer}).out
+projectsMove:   (_machine.on.move == {from: ["playing"], to: ["playing"], reasons: ["not_your_move", "illegal_move", "guest"]}) & true
+projectsResign: (_machine.on.resign == {from: ["playing"], to: ["finished"], reasons: []}) & true
+projectsStart:  (_machine.on.start == {from: ["waiting"], to: ["playing"], reasons: []}) & true
+projectsTier:   _machine.events.start & "mecha"
+projectsFinal:  _machine.final & ["finished"]
+// A target several states share, a reason several guards share: each once, in first appearance.
+_dup: (#JourneysReducer & {in: {
+	events: go: tier: "omnishell"
+	contracts: {a: {reads: [], reason: "r"}, b: {reads: [], reason: "r"}}
+	states: {
+		s1: {final: false, on: go: {target: "t", guard: ["a", "b"]}}
+		s2: {final: false, on: go: {target: "t", guard: ["b"]}}
+		t: {final: true, on: {}}
+	}
+}}).out
+projectsDeduped: (_dup.on.go == {from: ["s1", "s2"], to: ["t"], reasons: ["r"]}) & true
+
+_drives: {moments: [...string], d: _, out: (_try & {in: {app: "shop", gestures: {play: ["create-intent", "view"]}, machines: chess_match: _machine, spec: play: {owner: "games", "moments": moments, refusals: "player", drives: d, slo: availability: 99.9}}})}
+_driveGood: (_drives & {moments: ["play.create-intent"], d: {"play.create-intent": ["chess_match.move"]}}).out
+_driveMachine: (_drives & {moments: ["play.create-intent"], d: {"play.create-intent": ["chess_game.move"]}}).out
+_driveEvent: (_drives & {moments: ["play.create-intent"], d: {"play.create-intent": ["chess_match.castle"]}}).out
+_driveMecha: (_drives & {moments: ["play.create-intent"], d: {"play.create-intent": ["chess_match.start"]}}).out
+_driveMoment: (_drives & {moments: ["play.create-intent"], d: {"play.lobby": ["chess_match.move"]}}).out
+_driveQuiet: (_drives & {moments: ["play.create-intent"], d: {"play.create-intent": ["chess_match.resign"]}}).out
+_driveNone: (_drives & {moments: ["play.create-intent"], d: {}}).out
+driveGoodNoViolation: _driveGood.violations & []
+driveGoodExports: _driveGood.outcome & "exported"
+// The refused alerts say why the machine refuses; a journey that drives nothing, or a transition that
+// gives no reason, reads as before.
+driveGoodSummary: strings.Contains(_driveGood.summaries[0], "chess_match.move refuses: not_your_move, illegal_move, guest") & true
+driveGoodReasons: (_driveGood.reasons == {play: ["chess_match.move refuses: not_your_move, illegal_move, guest"]}) & true
+driveQuietNoReasons: (_driveQuiet.reasons == {}) & true
+driveQuietSummary: strings.Contains(_driveQuiet.summaries[0], "refuses") & false
+driveNoneSummaryUnchanged: (_driveNone.summaries[0] == _driveQuiet.summaries[0]) & true
+driveMachineMessage: _driveMachine.violations & ["journey play drives chess_game.move, which names no machine; the app has chess_match"]
+driveMachineRefused: _driveMachine.outcome & "refused"
+driveEventMessage: _driveEvent.violations & ["journey play drives chess_match.castle, which is no transition of machine chess_match; it takes move, resign, start"]
+driveEventRefused: _driveEvent.outcome & "refused"
+driveMechaMessage: _driveMecha.violations & ["journey play drives chess_match.start, whose event is a mecha tier one: no reader's gesture sends it"]
+driveMechaRefused: _driveMecha.outcome & "refused"
+driveMomentMessage: _driveMoment.violations & ["journey play drives a moment play.lobby that is not one of its moments; it has play.create-intent"]
+driveMomentRefused: _driveMoment.outcome & "refused"
+// A transition is `<machine>.<event>`: lower snake case, one dot.
+driveFormats: [for t in ["Chess.move", "chess_match", "a.b.c", "chess-match.move", "chess_match.move"] if (t & #JourneyTransition) != _|_ {t}] & ["chess_match.move"]
+// Machines alone change nothing a journey that drives none exports.
+_noMachines: #Journeys & _momentApp & {spec: checkout: {owner: "payments", moments: ["cart.view", "cart.pay"], slo: availability: 99.9}}
+_withMachines: #Journeys & _momentApp & {machines: chess_match: _machine, spec: checkout: _noMachines.spec.checkout}
+machinesNoDrift: (_withMachines.rules == _noMachines.rules) & true
+machinesNoDriftAlerts: (_withMachines.alerts == _noMachines.alerts) & true
+noMachinesIsEmpty: (_noMachines.machines == {}) & true
+// The host's generated journeys_hatch.cue fills `machines` from the app's reducers.
+hostMachines: strings.Contains(_h.files["journeys_hatch.cue"].text, "journeys: machines:") & true
