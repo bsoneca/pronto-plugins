@@ -333,11 +333,15 @@ def age-key []: nothing -> string {
 	if ($env.SOPS_AGE_KEY? | is-not-empty) { return $env.SOPS_AGE_KEY }
 	let file_key = (age-key-file)
 	if $file_key != null { return $file_key }
-	let key = (do { ^security find-generic-password -s pronto-sops-age -w } | complete)
-	# `security`'s own words (its stderr and exit code, never its stdout: that is the key) say why: no item (44), or an item this process
-	# cannot read, as in a launchd job started with SessionCreate (36 or 128, "User interaction is not allowed").
-	if $key.exit_code != 0 { error make {msg: $"cannot read the Keychain item pronto-sops-age \(security exit ($key.exit_code): ($key.stderr | str trim)\) and no SOPS_AGE_KEY is set: the node's secrets cannot be decrypted"} }
-	$key.stdout | str trim
+	# Either identity may be absent during migration. Only exit 44 means absent, never a locked Keychain.
+	let keys = ([pronto-sops-age pronto-sops-age-pq] | each {|service|
+		let key = (do { ^security find-generic-password -s $service -w } | complete)
+		if $key.exit_code == 44 { return null }
+		if $key.exit_code != 0 { error make {msg: $"cannot read the Keychain item ($service) \(security exit ($key.exit_code): ($key.stderr | str trim)\)"} }
+		$key.stdout | str trim
+	})
+	if ($keys | is-empty) { error make {msg: "neither pronto-sops-age nor pronto-sops-age-pq found in Keychain (security exit 44) and no SOPS_AGE_KEY is set"} }
+	$keys | str join "\n"
 }
 
 # The SOPS file's Secrets, in memory, each in `namespace` (a preview's is not production's).
