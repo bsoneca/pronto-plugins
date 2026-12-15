@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "name": "Pronto Terminal",
+    "slug": "pronto-terminal",
+    "newArchEnabled": true,
+    "plugins": [
+      ["expo-build-properties", { "android": { "minSdkVersion": 26, "kotlinVersion": "2.3.21" } }],
+      "./withTerminalKotlin"
+    ],
+    "android": { "package": "dev.pronto.terminal", "allowBackup": false },
+    "androidStatusBar": { "barStyle": "dark-content" },
+    "ios": { "bundleIdentifier": "dev.pronto.terminal" }
+  }
+}

@@ -1,0 +1,66 @@
+apply plugin: 'com.android.library'
+apply plugin: 'expo-module-gradle-plugin'
+
+group = 'dev.pronto.terminal'
+version = '0.1.0'
+
+def repo = file('../../../..')
+def program = new File(repo, 'examples/hello-android')
+def kit = new File(repo, 'android/template/terminal')
+def host = new File(kit, 'app/src')
+def engine = tasks.register('terminalEngine', Sync) {
+  from("$host/main/kotlin") { include 'TerminalEngine.kt', 'SealedStore.kt', 'Kv.kt', 'Unlock.kt' }
+  from("$host/release/kotlin") { include 'Passkeys.kt' }
+  filter { line -> line.replace('__APPLICATION_ID__', 'dev.pronto.terminal') }
+  into layout.buildDirectory.dir('generated/engine')
+}
+
+// Stage the inputs in bundle.ts's expected layout without touching the example
+// or packaging its standalone activity and hand-authored screen.js.
+def sources = tasks.register('terminalSources', Sync) {
+  from(kit) { include '*.js', 'bundle.ts'; into 'android/template/terminal' }
+  from('trust.ts') { into 'android/template/terminal' }
+  from("$repo/native/passkeys.js") { into 'android/template/terminal' }
+  from("$repo/common/layout.ts") { into 'common' }
+  from(program) { include 'shell/**', 'messages/**' }
+  into layout.buildDirectory.dir('program')
+  preserve { include 'android/app/**' }
+  doLast { new File(destinationDir, 'android/android.json').text = '{}' }
+}
+
+def bundle = tasks.register('terminalBundle', Exec) {
+  def root = sources.get().destinationDir
+  workingDir root
+  environment 'DENO_NO_PACKAGE_JSON', '1'
+  def lock = new File(program, 'mise.lock').text
+  def pin = (lock =~ /\[\[tools\."github:bonisoft3\/omnishell"\]\]\s+version = "([^"]+)"/)[0][1]
+  def omni = System.getenv('OMNISHELL_DIR') ?: "${System.getProperty('user.home')}/.local/share/mise/installs/github-bonisoft3-omnishell/$pin"
+  commandLine 'deno', 'run', '-A', '--no-lock', 'android/template/terminal/bundle.ts', omni
+  dependsOn sources
+  inputs.files(fileTree(root) { exclude 'android/app/**' })
+  inputs.dir("$omni/interpreter")
+  outputs.dir("$root/android/app/build/generated/terminal")
+}
+
+android {
+  namespace 'dev.pronto.terminal.view'
+  defaultConfig {
+    versionCode 1
+    versionName project.version.toString()
+  }
+  sourceSets.main.java.srcDir(engine.get().destinationDir)
+  sourceSets.main.assets.srcDirs("$program/shell", "$host/main/assets", bundle.get().outputs.files.singleFile)
+}
+
+preBuild.dependsOn(engine, bundle)
+
+dependencies {
+  implementation 'androidx.appcompat:appcompat:1.7.1'
+  implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.7'
+  implementation 'androidx.biometric:biometric:1.1.0'
+  implementation 'androidx.credentials:credentials:1.5.0'
+  implementation 'io.github.dokar3:quickjs-kt-android:1.0.14'
+  implementation 'com.yandex.div:div:33.6.0'
+  implementation 'com.yandex.div:div-core:33.6.0'
+  implementation 'com.yandex.div:glide:33.6.0'
+}

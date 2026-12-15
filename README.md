@@ -23,6 +23,7 @@ and `bin/pronto-journeys` refuse an app that is not.
 - [doorguard](doorguard/README.md): the door's Dapr guard (PRONTO-1307), a block in the app's docker/Caddyfile that answers 404 for Dapr API paths under every public prefix.
 - [ir-md](ir-md/README.md): the app's ir.html as Markdown (ir.md), written by generate after pronto's writer (PRONTO-740 PP7).
 - [android](android/README.md): a native Android host, no WebView.
+- [expo](expo/README.md): the Android terminal as a single native view in a React Native shell, with an iOS stub.
 - [native](native/README.md): what every native host shares, in CUE: the host core, the bridge contracts and the host battery.
 - [billing](billing/README.md): paid plans through a shared Stripe broker.
 - [errors](errors/README.md): what the pages throw, reported to a self-hosted GlitchTip (Sentry protocol): the node's server, the page's reporter, the door's route.
