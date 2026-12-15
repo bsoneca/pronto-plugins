@@ -657,10 +657,11 @@ export async function forcedRunIgnoresPoisonedCache() {
     for (const k of ["UNIT_ALL", "UNIT_SUITES", "UNIT_CASES_FROM", "UNIT_OBSERVED_TO", "UNIT_LOCK"]) delete env[k];
     const run = (extra) => new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "a"], cwd: dir, env: { ...env, ...extra }, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
     const first = await run({}); // writes the cache under `${dir}/.task/unit/_cases/`
+    if (!first.success) throw new Error(`cache setup failed: ${new TextDecoder().decode(first.stderr)}`);
     const poisoned = [...Deno.readDirSync(`${dir}/.task/unit/_cases`)].filter((e) => e.name.endsWith(".json"));
     if (poisoned.length === 0) throw new Error("no case cache written");
     for (const e of poisoned) Deno.writeTextFileSync(`${dir}/.task/unit/_cases/${e.name}`, '{"c":{},"j":{}}');
-    const second = await run({ UNIT_ALL: "1" });
-    return { exit: second.code, ranCases: /^a > adds \.\.\. ok/m.test(new TextDecoder().decode(second.stdout).replace(/\x1b\[[0-9;]*m/g, "")) };
+    const second = await run({ UNIT_ALL: "1", NO_COLOR: "1" });
+    return { exit: second.code, ranCases: /^a > adds \.\.\. ok/m.test(new TextDecoder().decode(second.stdout)) };
   } finally { await Deno.remove(dir, { recursive: true }); }
 }
