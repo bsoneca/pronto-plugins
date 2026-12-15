@@ -817,6 +817,9 @@ export function actorHostTierView() {
   const [warm, ...offline] = text.split(/RUN --network=none/);
   const proof = offline.join('\n');
   const hostBins = /HOST_BINS="([^"]+)"/.exec(warm)?.[1] ?? '';
+  const from = proof.indexOf('"$HOME/.cache/pronto/stacks"');
+  const to = from < 0 ? -1 : proof.indexOf('/tmp/bayt-host-*', from);
+  const cleanup = to < 0 ? '' : proof.slice(from, to);
   return {
     // As root, before the dev user exists: `install-deps` is an apt call and the dev user cannot run one.
     installDepsChromiumAsRoot: /deno run -A ["']?npm:playwright@[^"'\s]*["']? install-deps chromium/.test(asRoot),
@@ -824,10 +827,11 @@ export function actorHostTierView() {
       /MISE_ENV=host mise install/.test(warm) &&
       /MISE_ENV=host mise which/.test(warm) &&
       ['process-compose', 'postgres', 'postgrest', 'hydra', 'flagd', 'caddy', 'redis-server'].every((t) => hostBins.split(/\s+/).includes(t)) &&
-      /SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 \.\/saytw integrate@host/.test(warm),
-    offlineProofMemstepIntegrate: /memstep integrate "\$ACTOR_MEM_LIMIT_GIB" env SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 \.\/saytw integrate@host/.test(proof),
-    // The proof's own run state never ships: the scenario and premium records under ~/.cache/pronto and the host's folders in /tmp.
-    cleansScenarioRecords: /\.cache\/pronto\/scenarios/.test(proof) && /\.cache\/pronto\/premium/.test(proof) && /\/tmp\/bayt-host-\*/.test(proof),
+      /SCENARIOS_ALL=1 MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 \.\/saytw integrate@host/.test(warm),
+    // The offline proof runs no integrate@host: with only loopback Chromium is offline and omnishell's shell never adopts a served page (PRONTO-3814 build 12).
+    offlineProofSkipsIntegrate: !/memstep integrate /.test(proof),
+    // The warm pass's green scenario records ship (a trial runs only what its change touches, PRONTO-3883); the premium records and the host's /tmp folders do not.
+    keepsScenarioRecords: cleanup !== '' && cleanup.includes('.cache/pronto/premium') && !cleanup.includes('.cache/pronto/scenarios'),
   };
 }
 

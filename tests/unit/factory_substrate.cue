@@ -872,9 +872,9 @@ cases: {
 		{call: "factoryrun.actorHostTierView", args: [], expect: {
 			installDepsChromiumAsRoot: true
 			warmRunsIntegrateHost: true
-			offlineProofMemstepIntegrate: true
-			cleansScenarioRecords: true
-		}, why: "PRONTO-3814: the actor image bakes what the verify-only integrate@host needs (Chromium's libraries as root, the host tools and a warm run with network on, the whole suite again in the offline proof under the memory bound) and ships none of its run state"},
+			offlineProofSkipsIntegrate: true
+			keepsScenarioRecords: true
+		}, why: "PRONTO-3814: the actor image bakes what the verify-only integrate@host needs (Chromium's libraries as root, the host tools, and one warm run of the whole suite with network on, drawn scenarios left out and the menu time reported); the offline proof runs no integrate@host, and the image keeps the warm run's scenario records but none of its other run state"},
 		{call: "factoryrun.evaluateWorkflowRun", args: [[
 			{name: "cue vet", ok: true, code: 0},
 			{name: "deno lint", ok: true, code: 0},
