@@ -128,10 +128,11 @@ else {
   const caseKey = keyNow();
   const cached = caseKey ? `${app}.task/unit/_cases/${caseKey}.json` : null;
   let hit: string | null = null;
-  if (cached) {
+  // A forced run (--all, UNIT_ALL=1) never reads it: the cache is shared by every tree on a runner, so only a forced run's own vet decides.
+  if (cached && !all) {
     try { hit = Deno.readTextFileSync(cached); JSON.parse(hit); } catch { hit = null; }
     // A hit refreshes the file's time, so pruning keeps the most recently used.
-    if (hit !== null) { try { const now = new Date(); Deno.utimeSync(cached, now, now); } catch { /* ignore */ } }
+    if (hit !== null) { try { const now = new Date(); Deno.utimeSync(cached, now, now); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) console.warn(`case cache: could not refresh ${cached}: ${e}`); } }
   }
   if (hit !== null) exportedText = hit;
   else {
