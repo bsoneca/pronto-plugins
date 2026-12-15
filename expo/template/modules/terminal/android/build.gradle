@@ -1,0 +1,54 @@
+apply plugin: 'com.android.library'
+apply plugin: 'expo-module-gradle-plugin'
+
+group = 'dev.pronto.terminal'
+version = '0.1.0'
+
+def program = file('../../../..')
+
+// Keep bundle.ts's outputs separate from any standalone Android host.
+def sources = tasks.register('terminalSources', Sync) {
+  from('terminal') { into 'android/terminal' }
+  from('pronto') { into 'pronto' }
+  from(program) { include 'shell/**', 'messages/**', '.pronto/manifest.json', '.pronto/shell/**' }
+  into layout.buildDirectory.dir('program')
+  preserve { include 'android/app/**' }
+  doLast { new File(destinationDir, 'android/android.json').text = '{}' }
+}
+
+def bundle = tasks.register('terminalBundle', Exec) {
+  def root = sources.get().destinationDir
+  workingDir root
+  environment 'DENO_NO_PACKAGE_JSON', '1'
+  def omni = providers.environmentVariable('OMNISHELL_DIR').get()
+  commandLine 'deno', 'run', '-A', '--no-lock', 'android/terminal/bundle.ts', omni
+  dependsOn sources
+  inputs.files(fileTree(root) { exclude 'android/app/**' })
+  inputs.dir("$omni/interpreter")
+  outputs.dir("$root/android/app/build/generated/terminal")
+}
+
+android {
+  namespace 'dev.pronto.terminal.view'
+  defaultConfig {
+    versionCode 1
+    versionName project.version.toString()
+  }
+  sourceSets.main.assets.srcDirs("$program/shell", bundle.get().outputs.files.singleFile)
+  sourceSets.debug.assets.srcDir(layout.buildDirectory.dir('program/android/app/build/generated/terminal-css'))
+}
+
+preBuild.dependsOn(bundle)
+
+dependencies {
+  testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.json:json:20250517'
+  implementation 'androidx.appcompat:appcompat:1.7.1'
+  implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.7'
+  implementation 'androidx.biometric:biometric:1.1.0'
+  implementation 'androidx.credentials:credentials:1.5.0'
+  implementation 'io.github.dokar3:quickjs-kt-android:1.0.14'
+  implementation 'com.yandex.div:div:33.6.0'
+  implementation 'com.yandex.div:div-core:33.6.0'
+  implementation 'com.yandex.div:glide:33.6.0'
+}

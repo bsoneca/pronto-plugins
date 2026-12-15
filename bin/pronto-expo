@@ -1,0 +1,12 @@
+#!/bin/sh
+# Add or refresh an app's Expo host alongside any standalone Android host.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+app=$(cd "${1:?usage: pronto-expo <app-dir> [app-name]}" && pwd -P)
+test -f "$app/program.cue" && test -f "$app/saytw" || { echo 'expected a Pronto app' >&2; exit 1; }
+name=${2:-$(basename "$app")}
+files=$(mktemp)
+trap 'rm -f "$files"' EXIT
+cd "$here"
+./saytw --script tools.nu cue export ./expo/export -t "app=$name" -e files --out json > "$files"
+./saytw --script tools.nu nu bin/write.nu "$files" "$app"

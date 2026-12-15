@@ -83,7 +83,7 @@ class ProntoTerminalView(context: Context, appContext: AppContext) : ExpoView(co
         val uri = Uri.parse(programUri ?: return)
         val activity = appContext.currentActivity as? AppCompatActivity ?: return error("No host activity")
         // Only the packaged program can run. The URI selects its initial route, never code.
-        if (uri.scheme != "asset" || uri.authority != "hello-android") return error("Unknown program")
+        if (uri.scheme != "asset" || uri.authority != "__APP__") return error("Unknown program")
         val base = "https://${uri.host}.invalid"
         val route = uri.buildUpon().scheme("https").authority("${uri.host}.invalid").build()
         val actor = uri.host!!

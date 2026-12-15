@@ -69,6 +69,8 @@ jobs:
           sayt --script tools.nu cue vet -c ./native
           sayt --script tools.nu cue vet -c ./android
           sayt --script tools.nu cue vet -c -t app=check ./android/export
+          sayt --script tools.nu cue vet -c ./expo
+          sayt --script tools.nu cue vet -c -t app=check ./expo/export
           sayt --script tools.nu cue vet -c ./ios
           sayt --script tools.nu cue vet -c -t app=check ./ios/export
           sayt --script tools.nu cue vet -c ./firebase
@@ -156,6 +158,16 @@ jobs:
           jq -e '.android.links == ["example.com"] and .scenarios == ["tests/scenarios/table.cue"]' "$app/unity/unity.json"
           grep -q 'wellKnown: "assetlinks.json"' "$app/unity_surface.cue"
           ! ./bin/pronto-unity "$app" fingerprints=
+      - name: Refreshing Expo keeps the standalone Android rules and sources
+        run: |
+          app=$(mktemp -d)/hello-android
+          cp -R examples/hello-android "$app"
+          ./bin/pronto-expo "$app"
+          cp "$app/.say.json" "$app/first.json"
+          ./bin/pronto-expo "$app"
+          cmp "$app/first.json" "$app/.say.json"
+          diff -r examples/hello-android/android "$app/android"
+          jq -e '.say.build.rulemap | .android.platform == "android" and .expo.platform == "expo"' "$app/.say.json"
       - name: An app's Unity player and Android terminal serve one assetlinks.json, and its release's passkeys reach auth
         run: |
           app=$(mktemp -d)/app && mkdir -p "$app/android" && printf 'package demo\n' > "$app/program.cue"

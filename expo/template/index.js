@@ -10,7 +10,7 @@ function onEvent({ nativeEvent }) {
 }
 
 function App() {
-  return <ProntoTerminalView style={{ flex: 1 }} programUri="asset://hello-android/" onEvent={onEvent} />;
+  return <ProntoTerminalView style={{ flex: 1 }} programUri="asset://__APP__/" onEvent={onEvent} />;
 }
 
 registerRootComponent(App);

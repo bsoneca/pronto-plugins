@@ -1,26 +1,33 @@
 # Expo terminal
 
-This development app runs [hello-android](../examples/hello-android/program.cue)
-in one native Fabric view. React Native mounts the view and handles exit and
-error events. Only DivKit draws screens. The `asset://hello-android/` URI
-selects a route inside the packaged program, never a remote script.
+`bin/pronto-expo <app-dir> [app-name]` adds or refreshes an Expo development
+host in a Pronto app. React Native mounts one Fabric view and handles exit and
+error events. Only DivKit draws screens. The `asset://<app-name>/` URI selects
+a route inside the packaged program, never a remote script.
 
 ## Run on Android
 
-Use Node 22.13+ with npm, Deno 2 with `deno bundle`, JDK 21, Android SDK 36
-and an emulator or phone (API 26+). Set `JAVA_HOME` and `ANDROID_HOME`.
-Use the Omnishell release pinned in [mise.lock](../examples/hello-android/mise.lock).
-Gradle looks in `~/.local/share/mise/installs/github-bonisoft3-omnishell/`.
-For another installation, set `OMNISHELL_DIR` to the release directory containing
-`interpreter/`. From `expo/`:
+From this repository, try [hello-android](../examples/hello-android/program.cue)
+with a connected emulator or phone (API 26+):
 
 ```sh
-npm ci
-npm run android
+bin/pronto-expo examples/hello-android
+cd examples/hello-android
+./saytw setup@expo
+./saytw build@expo
+./saytw test@expo
+./saytw launch@expo
 ```
 
-Expo Go lacks this native module. Expo generates `android/` and `ios/` locally.
-After changing a config plugin, rerun `npx expo prebuild --clean`.
+The [host](host.cue) merges `@expo` into `.say.json` beside `@android`.
+Setup locks Node, Java and the Android SDK through mise, installs npm packages
+from the lockfile and runs Expo prebuild. Keep `.config/mise/mise.lock` with
+the generated host. Rerun setup after refreshing the plugin.
+
+Build, test and launch run the app's Bayt `generate` task first. Sayt resolves
+Omnishell through mise. Expo's own Gradle wrapper builds the debug APK under
+`expo/android/app/build/outputs/apk/debug/` and runs the terminal's JVM tests.
+Launch installs the debug app and starts Metro. Expo Go lacks this module.
 
 Tap + twice, then −. The counter should go from 0 to 2 to 1. Backgrounding
 and resuming keeps 1. Force-stopping and relaunching starts a new tab at 0,
@@ -28,7 +35,7 @@ as the program declares. Android Back exits at the root.
 
 ## What the native view shares
 
-[Gradle](modules/terminal/android/build.gradle) packages the example's emitted
+[Gradle](template/modules/terminal/android/build.gradle) packages the example's emitted
 `shell/` and messages with the [Android terminal](../android/template/terminal).
 It excludes the example's standalone activity and hand-authored `screen.js`.
 QuickJS evaluates `prelude.js` (console and Iterator repair), the pinned SES
