@@ -128,8 +128,8 @@
         }
     },
     "controllerJob": {
-        "image": "localhost:30500/pronto-factory-controller@sha256:6c93e1dcb16d302312aa46f08a619c76e9e19a45045bbc53ff688d51ed92540b",
-        "sourceHash": "6d09d04f720b2168f9e8e213093c9d734e7a0acf80327533b87cb9323ba2ca2b",
+        "image": "localhost:30500/pronto-factory-controller@sha256:2cd1fa7ba4e23c0547c8e223a4d77571182eab0b401c261c1cd63bd2a23d5e20",
+        "sourceHash": "97d331a886d69bef2db49cf25670b3bd9334333c785b10ff21710570822321e7",
         "namePrefix": "factory",
         "serviceAccount": "factory-controller",
         "role": "controller",
@@ -311,11 +311,11 @@
         }
     },
     "workerImage": "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
-    "actorImage": "localhost:30500/pronto-factory-actor@sha256:68ad1b14279cce78b2ab1c82b2bbfacfac05322ca474830eca136ea7784eb587",
+    "actorImage": "localhost:30500/pronto-factory-actor@sha256:93bb2a24696f1ca1d6497e04eb6fc94d639846e93cce3d5d324914e80523fd44",
     "registryPins": [
-        "localhost:30500/pronto-factory-actor@sha256:68ad1b14279cce78b2ab1c82b2bbfacfac05322ca474830eca136ea7784eb587",
+        "localhost:30500/pronto-factory-actor@sha256:93bb2a24696f1ca1d6497e04eb6fc94d639846e93cce3d5d324914e80523fd44",
         "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
-        "localhost:30500/pronto-factory-controller@sha256:6c93e1dcb16d302312aa46f08a619c76e9e19a45045bbc53ff688d51ed92540b",
+        "localhost:30500/pronto-factory-controller@sha256:2cd1fa7ba4e23c0547c8e223a4d77571182eab0b401c261c1cd63bd2a23d5e20",
         "localhost:30500/pronto-factory-meter@sha256:08fd55c1a7b8cf4a27ac98a01023b48ff9c3028672bf75fa931917b97d272b0f"
     ],
     "actorSayt": "v0.51.1",
