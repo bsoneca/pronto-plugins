@@ -620,3 +620,26 @@ export { touched, reachOf, chunk, suitesIn, moduleOf, lineConcerns, treeSkips, n
 export const casesKeyOf = (entries, extra) => casesKey(entries, extra);
 export const differs = (a, b) => a !== b;
 export const cueEnvOf = (env) => cueEnv(env);
+
+// The unit runner on a tiny app, run twice (PRONTO-3884): `deno test tests/unit.ts -- a` of the harness's own copy, in a fresh
+// folder with one case, and the exit of each run. The second finds the suite cached and exits from the module's top level,
+// which deno fails (exit 1, "Cannot evaluate module") when nothing was awaited before the exit.
+export async function cachedRunExits() {
+  const dir = await Deno.makeTempDir();
+  try {
+    const from = (p) => new URL(`../../harness/files/tests/${p}`, import.meta.url);
+    await Deno.mkdir(`${dir}/tests/unit`, { recursive: true });
+    for (const f of ["unit.ts", "unit/select.js", "unit/schema.cue"]) await Deno.copyFile(from(f), `${dir}/tests/${f}`);
+    await Deno.writeTextFile(`${dir}/tests/unit/registry.js`, "export const registry = (_suite) => ({ one: { plus: (a, b) => a + b } });\n");
+    await Deno.writeTextFile(`${dir}/tests/unit/a.cue`, 'package unit\ncases: "adds": {suite: "a", steps: [{call: "one.plus", args: [1, 2], expect: 3}]}\n');
+    const env = { ...Deno.env.toObject() };
+    for (const k of ["UNIT_ALL", "UNIT_SUITES", "UNIT_CASES_FROM", "UNIT_OBSERVED_TO", "UNIT_LOCK"]) delete env[k];
+    const run = async () => {
+      const r = await new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "a"], cwd: dir, env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
+      return { code: r.code, cached: new TextDecoder().decode(r.stdout).includes("a: cached, its 1 cases were green") };
+    };
+    const first = await run();
+    const second = await run();
+    return { first, second };
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}
