@@ -321,5 +321,13 @@ cases: "a suite run twice on one tree is green, then cached, and both runs exit 
 
 // A forced run (--all, UNIT_ALL=1) never reads the shared case cache, so a poisoned one cannot stand in for its cases (PRONTO-3884).
 cases: "a forced run ignores a poisoned case cache and runs the cases": {suite: "harness", steps: [
-	{call: "harness.forcedRunIgnoresPoisonedCache", expect: {exit: 0, ranCases: true}},
+	{call: "harness.forcedRunIgnoresPoisonedCache", expect: {exit: 0, ranCases: true, unchanged: true}},
+]}
+
+cases: "only the newest 16 case exports stay, leaving other files and links alone": {suite: "harness", steps: [
+	{call: "harness.caseCachePruning", expect: {exit: 0, notes: "notes", link: true, count: 18, oldestGone: true}},
+]}
+
+cases: "a linked case cache stays unused": {suite: "harness", steps: [
+	{call: "harness.linkedCaseCache", expect: {exit: 0, entries: 0}},
 ]}

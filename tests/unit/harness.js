@@ -644,8 +644,8 @@ export async function cachedRunExits() {
   } finally { await Deno.remove(dir, { recursive: true }); }
 }
 
-// A forced run ignores a poisoned case cache and still runs the suite's case.
-export async function forcedRunIgnoresPoisonedCache() {
+// Run the real harness against one case in an isolated app.
+async function withCaseCache(check) {
   const dir = await Deno.makeTempDir();
   try {
     const from = (p) => new URL(`../../harness/files/tests/${p}`, import.meta.url);
@@ -656,12 +656,49 @@ export async function forcedRunIgnoresPoisonedCache() {
     const env = { ...Deno.env.toObject() };
     for (const k of ["UNIT_ALL", "UNIT_SUITES", "UNIT_CASES_FROM", "UNIT_OBSERVED_TO", "UNIT_LOCK"]) delete env[k];
     const run = (extra) => new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "a"], cwd: dir, env: { ...env, ...extra }, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
-    const first = await run({}); // writes the cache under `${dir}/.task/unit/_cases/`
-    if (!first.success) throw new Error(`cache setup failed: ${new TextDecoder().decode(first.stderr)}`);
-    const poisoned = [...Deno.readDirSync(`${dir}/.task/unit/_cases`)].filter((e) => e.name.endsWith(".json"));
-    if (poisoned.length === 0) throw new Error("no case cache written");
-    for (const e of poisoned) Deno.writeTextFileSync(`${dir}/.task/unit/_cases/${e.name}`, '{"c":{},"j":{}}');
-    const second = await run({ UNIT_ALL: "1", NO_COLOR: "1" });
-    return { exit: second.code, ranCases: /^a > adds \.\.\. ok/m.test(new TextDecoder().decode(second.stdout)) };
+    return await check(`${dir}/.task/unit/_cases`, run);
   } finally { await Deno.remove(dir, { recursive: true }); }
+}
+
+export function forcedRunIgnoresPoisonedCache() {
+  return withCaseCache(async (cache, run) => {
+    const first = await run({});
+    if (!first.success) throw new Error(`cache setup failed: ${new TextDecoder().decode(first.stderr)}`);
+    const poisoned = [...Deno.readDirSync(cache)].filter((e) => e.name.endsWith(".json"));
+    if (poisoned.length === 0) throw new Error("no case cache written");
+    const empty = '{"c":{},"j":{}}';
+    for (const e of poisoned) Deno.writeTextFileSync(`${cache}/${e.name}`, empty);
+    const second = await run({ UNIT_ALL: "1", NO_COLOR: "1" });
+    const unchanged = poisoned.every((e) => Deno.readTextFileSync(`${cache}/${e.name}`) === empty);
+    return { exit: second.code, ranCases: /^a > adds \.\.\. ok/m.test(new TextDecoder().decode(second.stdout)), unchanged };
+  });
+}
+
+export function caseCachePruning() {
+  return withCaseCache(async (cache, run) => {
+    Deno.mkdirSync(cache, { recursive: true });
+    const record = (i) => `${cache}/${i.toString(16).padStart(64, "0")}.json`;
+    for (let i = 0; i < 16; i++) {
+      Deno.writeTextFileSync(record(i), "{}");
+      Deno.utimeSync(record(i), 100 + i, 100 + i);
+    }
+    const other = `${cache}/notes.json`;
+    Deno.writeTextFileSync(other, "notes");
+    Deno.utimeSync(other, 1, 1);
+    Deno.symlinkSync(other, record(16));
+    const result = await run({});
+    const entries = [...Deno.readDirSync(cache)];
+    return { exit: result.code, notes: Deno.readTextFileSync(other), link: Deno.lstatSync(record(16)).isSymlink,
+      count: entries.length, oldestGone: !entries.some((e) => `${cache}/${e.name}` === record(0)) };
+  });
+}
+
+export function linkedCaseCache() {
+  return withCaseCache(async (cache, run) => {
+    const target = `${cache}-unused`;
+    Deno.mkdirSync(target, { recursive: true });
+    Deno.symlinkSync(target, cache);
+    const result = await run({});
+    return { exit: result.code, entries: [...Deno.readDirSync(target)].length };
+  });
 }
