@@ -266,7 +266,9 @@ if (!observedTo) {
   if (base && last && !all) {
     const now = [...base, ...linesNow(last.observed)];
     if (holds(last, now)) {
-      console.log(`${suite}: cached, its ${mine.length} cases were green on these inputs at ${last.at} (--all or UNIT_ALL=1 runs them)`);
+      // The exit comes after an await, as the cache's cue calls once made it: this module has top-level awaits,
+      // and deno fails a test run (exit 1, "Cannot evaluate module") whose module exits before its first await resolves.
+      await Deno.stdout.write(new TextEncoder().encode(`${suite}: cached, its ${mine.length} cases were green on these inputs at ${last.at} (--all or UNIT_ALL=1 runs them)\n`));
       Deno.exit(0);
     }
     const before = new Set(last.lines ?? []);
