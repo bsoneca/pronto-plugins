@@ -125,11 +125,17 @@ else {
       });
     } catch { return null; }
   };
-  const caseKey = keyNow();
-  const cached = caseKey ? `${app}.task/unit/_cases/${caseKey}.json` : null;
+  // A forced run neither reads nor maintains the shared export cache.
+  const caseKey = all ? null : keyNow();
+  const cacheDir = `${app}.task/unit/_cases`;
+  let cached = caseKey ? `${cacheDir}/${caseKey}.json` : null;
   let hit: string | null = null;
-  // A forced run (--all, UNIT_ALL=1) never reads it: the cache is shared by every tree on a runner, so only a forced run's own vet decides.
-  if (cached && !all) {
+  if (cached) {
+    try {
+      if (!Deno.lstatSync(cacheDir).isDirectory || !Deno.lstatSync(cached).isFile) cached = null;
+    } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
+  }
+  if (cached) {
     try { hit = Deno.readTextFileSync(cached); JSON.parse(hit); } catch { hit = null; }
     // A hit refreshes the file's time, so pruning keeps the most recently used.
     if (hit !== null) { try { const now = new Date(); Deno.utimeSync(cached, now, now); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) console.warn(`case cache: could not refresh ${cached}: ${e}`); } }
@@ -241,10 +247,23 @@ function persist(path: string, content: string | null, prune = false, keep = 0) 
   const to = JSON.stringify(path);
   const code = content === null
     ? `try { Deno.removeSync(${to}); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }`
-    : `const d = ${JSON.stringify(dirname(path))}; Deno.mkdirSync(d, { recursive: true }); const t = ${to} + "." + crypto.randomUUID() + ".tmp"; Deno.writeTextFileSync(t, await new Response(Deno.stdin.readable).text()); Deno.renameSync(t, ${to});`
+    : `const d = ${JSON.stringify(dirname(path))}; const data = await new Response(Deno.stdin.readable).text(); Deno.mkdirSync(d, { recursive: true });`
+      + (keep ? ` if (!Deno.lstatSync(d).isDirectory) Deno.exit(0);` : "")
+      + ` const t = ${to} + "." + crypto.randomUUID() + ".tmp"; Deno.writeTextFileSync(t, data, { createNew: true }); Deno.renameSync(t, ${to});`
       + (prune ? ` for (const e of [...Deno.readDirSync(d)]) { try { if (Date.now() - Deno.statSync(d + "/" + e.name).mtime!.getTime() > 6048e5) Deno.removeSync(d + "/" + e.name); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; } }` : "")
       // `keep`: only the newest n records of the folder stay (the cases' cache).
-      + (keep ? ` const all = []; for (const e of Deno.readDirSync(d)) { if (!e.name.endsWith(".json")) continue; try { all.push([e.name, Deno.statSync(d + "/" + e.name).mtime.getTime()]); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; } } all.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)); for (const [n] of all.slice(${keep})) { try { Deno.removeSync(d + "/" + n); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; } }` : "");
+      + (keep ? ` const all = [];
+        if (!Deno.lstatSync(d).isDirectory) Deno.exit(0);
+        for (const e of Deno.readDirSync(d)) {
+          if (!e.isFile || !/^[a-f0-9]{64}\\.json$/.test(e.name)) continue;
+          try { all.push([e.name, Deno.lstatSync(d + "/" + e.name).mtime.getTime()]); }
+          catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
+        }
+        all.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+        for (const [n] of all.slice(${keep})) {
+          try { if (Deno.lstatSync(d).isDirectory && Deno.lstatSync(d + "/" + n).isFile) Deno.removeSync(d + "/" + n); }
+          catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
+        }` : "");
   const child = new Deno.Command(Deno.execPath(), { args: ["eval", code], stdin: "piped", stdout: "null", stderr: "piped" }).spawn();
   const w = child.stdin.getWriter();
   return w.write(new TextEncoder().encode(content ?? "")).then(() => w.close()).then(() => child.output()).then((o) => {
