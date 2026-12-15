@@ -827,7 +827,7 @@ export function actorHostTierView() {
       /MISE_ENV=host mise install/.test(warm) &&
       /MISE_ENV=host mise which/.test(warm) &&
       ['process-compose', 'postgres', 'postgrest', 'hydra', 'flagd', 'caddy', 'redis-server'].every((t) => hostBins.split(/\s+/).includes(t)) &&
-      /SCENARIOS_ALL=1 MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 \.\/saytw integrate@host/.test(warm),
+      /INTEGRATE_LOCAL_DRIVERS=all SCENARIOS_ALL=1 MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 \.\/saytw integrate@host/.test(warm),
     // The offline proof runs no integrate@host: with only loopback Chromium is offline and omnishell's shell never adopts a served page (PRONTO-3814 build 12).
     offlineProofSkipsIntegrate: !/memstep integrate /.test(proof),
     // The warm pass's green scenario records ship (a trial runs only what its change touches, PRONTO-3883); the premium records and the host's /tmp folders do not.

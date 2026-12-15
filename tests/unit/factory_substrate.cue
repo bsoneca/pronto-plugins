@@ -164,7 +164,7 @@ _subProntoTargets: {
 // normal verbs and the implementer never does.
 _subVerifyTargets: {
 	admittedTargets: [
-		{path: "apps/brawl-chess", admitted: true, timeoutSec: 1800, env: {SCENARIOS_ALL: "1"}, verbs: ["cue-0.18 export ./modules/analytics -e analytics --out json"], verifyVerbs: ["SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host"]},
+		{path: "apps/brawl-chess", admitted: true, timeoutSec: 1800, env: {SCENARIOS_ALL: "1"}, verbs: ["cue-0.18 export ./modules/analytics -e analytics --out json"], verifyVerbs: ["INTEGRATE_LOCAL_DRIVERS=all MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host"]},
 	]
 }
 _subNoVerifyTargets: {
@@ -247,7 +247,7 @@ cases: {
 					nodeSelector: {"kubernetes.io/hostname": "kind-worker"}
 					resources: {
 						requests: {cpu: "250m", memory: "2Gi"}
-						limits: {cpu: "2", memory: "10240Mi"}
+						limits: {cpu: "4", memory: "10240Mi"}
 					}
 				}
 			}
@@ -277,7 +277,7 @@ cases: {
 				preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY"
 				goldenSnapshotConfig: {mode: "GOLDEN_SNAPSHOT_MODE_DISABLED"}
 			}
-			resources: limits: {cpuMillicores: 2000, memoryBytes: 10200547328}
+			resources: limits: {cpuMillicores: 4000, memoryBytes: 10200547328}
 			volumes: [{
 				name: "system-info"
 				systemInfo: dataSources: [{
@@ -852,7 +852,7 @@ cases: {
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/brawl-chess"], targetConfig: _subVerifyTargets}], holds: {
 			commands: [
 				"(cd apps/brawl-chess && cue-0.18 export ./modules/analytics -e analytics --out json)",
-				"(cd apps/brawl-chess && SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host)",
+				"(cd apps/brawl-chess && INTEGRATE_LOCAL_DRIVERS=all MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host)",
 			]
 		}, why: "PRONTO-3814: a target's verifyVerbs run after its own verbs, in the target's folder"},
 		{keep: "wf"},

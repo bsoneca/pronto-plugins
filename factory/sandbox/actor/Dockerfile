@@ -42,8 +42,6 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     openssl \
     patch \
     openssh-client \
-    openssl \
-    patch \
     pkg-config \
     procps \
     ripgrep \
@@ -335,15 +333,17 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     # PRONTO-3818 locks them.
     # Installed from /, outside the app's config, with the lockfile off too: inside it, an unlocked install re-locks the whole config
     # (the private pronto-csharp included) and fails. A later locked `mise x` of the same spec finds it installed.
+    && case "${TARGETARCH}" in arm64) HYDRA_ARCH=arm64 ;; amd64) HYDRA_ARCH=64bit ;; *) echo "no hydra asset for ${TARGETARCH}" >&2; exit 1 ;; esac \
     && (cd / && MISE_LOCKED=false MISE_LOCKFILE=false mise install "github:google/go-containerregistry[bin=crane]@v0.20.2" \
-         "github:ory/hydra[asset_pattern=hydra_*-linux_sqlite_arm64.tar.gz]@26.2.0") \
+         "github:ory/hydra[asset_pattern=hydra_*-linux_sqlite_${HYDRA_ARCH}.tar.gz]@26.2.0") \
+    # INTEGRATE_LOCAL_DRIVERS=all: the scenario runner reads and writes its green records only then (pronto apps/*/tests/scenarios/select.ts, the local gate selection on a localhost door), so the records this run leaves (kept in the image, PRONTO-3883) are what a trial integrate@host selects by; the verify verb sets it too.
     # MENU_TIME=report: brawl-chess's menu budget (tests/menu-budget.ts) holds its time only on the phone profile's machine; this
-    # VM (4 vCPUs, gVisor) is slower than that profile (13.8/8.6/7.8 s against 6 s, build 9), as the rc preview's Cloud Build is,
+    # image build (8 vCPUs, BuildKit's runc) and the gVisor verify actor are slower than that profile (13.8/8.6/7.8 s against 6 s, build 9), as the rc preview's Cloud Build is,
     # so the time is reported here while the bytes and the `after` list still hold. The Mac's release rehearsal holds the time.
     # SCENARIOS_SOFTWARE_GL=skip: this VM has no GPU, so Chromium draws WebGL in SwiftShader and the scenarios whose actors draw the
     # 3D stage starve (fun-fights-last-blow's open took 38.9 s, build 10); the runner leaves out what its app's needsGpu names and
     # lists it as not run here, never as passed (tests/scenarios/gpu.ts). The Mac's release rehearsal, on a GPU, runs them.
-    && env MISE_AUTO_INSTALL=true MISE_EXEC_AUTO_INSTALL=true SCENARIOS_ALL=1 MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
+    && env MISE_AUTO_INSTALL=true MISE_EXEC_AUTO_INSTALL=true INTEGRATE_LOCAL_DRIVERS=all SCENARIOS_ALL=1 MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
     && cd / && rm -rf /tmp/pronto-warm
 
 # hatch build fetches hatch-src's npm packages (vite and the rest, from its deno.lock) and runs only when hatch-src's sources differ

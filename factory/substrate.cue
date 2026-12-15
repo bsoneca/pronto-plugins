@@ -687,7 +687,7 @@ substrate: #Substrate & {
 			requestsCpu:         "250m"
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
-			limitsCpu:           "2"
+			limitsCpu:           "4"
 			limitsMemory:        "10240Mi"
 			poolMemoryLimitsMiB: 10240
 		}
@@ -703,7 +703,7 @@ substrate: #Substrate & {
 			requestsCpu:         "250m"
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
-			limitsCpu:           "2"
+			limitsCpu:           "4"
 			limitsMemory:        "10240Mi"
 			poolMemoryLimitsMiB: 10240
 		}
@@ -731,7 +731,8 @@ substrate: #Substrate & {
 		wakeupTimeoutSeconds: 30
 		// Owner's decision of 2026-12-13: 24 h (86400 s), kept until real runs are measured; the $10 per-attempt cap stays and a hung step holds a worker (PRONTO-3787).
 		maxProcessMin:        1440
-		cpuMillicores:        2000
+		// The VM's 8 (PRONTO-3814): the verify actor runs Bonk Chess integrate@host; limits, not requests, so two actors may share the VM.
+		cpuMillicores:        4000
 		actorMemoryBytes:     10200547328 // 9728 MiB = 10240 MiB - 512 MiB (strictly <= (10240 - 64) MiB). PRONTO-3764: brawl-chess lint's one `cue vet -c ./...` holds ~7 GiB even under GOMEMLIMIT=3GiB (measured 7.58 GB cgroup peak in 8 GiB; OOM without the limit), so 8 GiB left Claude no room. Two 10240 MiB pools + systemReserveMiB fill the 24 GiB VM exactly.
 		preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
 		goldenSnapshotMode:   "GOLDEN_SNAPSHOT_MODE_DISABLED"

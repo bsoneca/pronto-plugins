@@ -264,17 +264,17 @@ cases: {
 		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "t"}, "", [
 			{cmd: "(cd apps/brawl-chess && ./saytw generate)", env: {}},
 			{cmd: "(cd apps/brawl-chess && UNIT_ALL=1 ./saytw test)", env: {}},
-			{cmd: "(cd apps/brawl-chess && SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host)", env: {}, verifyOnly: true},
+			{cmd: "(cd apps/brawl-chess && INTEGRATE_LOCAL_DRIVERS=all MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host)", env: {}, verifyOnly: true},
 		]], matches: "run these[^\\n]*\\n- `\\(cd apps/brawl-chess && \\./saytw generate\\)`\\n- `\\(cd apps/brawl-chess && \\./saytw test\\)`\\n\\n", why: "the run list holds the target's own verbs, the plain test, and stops"},
 		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "t"}, "", [
 			{cmd: "(cd apps/brawl-chess && ./saytw generate)", env: {}},
 			{cmd: "(cd apps/brawl-chess && UNIT_ALL=1 ./saytw test)", env: {}},
-			{cmd: "(cd apps/brawl-chess && SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host)", env: {}, verifyOnly: true},
-		]], matches: "For the bar only[^\\n]*\\n- `\\(cd apps/brawl-chess && \\./saytw generate\\)`\\n- `\\(cd apps/brawl-chess && UNIT_ALL=1 ./saytw test\\)`\\n- `\\(cd apps/brawl-chess && SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 \\./saytw integrate@host\\)`", why: "the bar keeps the verify verb, the full test"},
+			{cmd: "(cd apps/brawl-chess && INTEGRATE_LOCAL_DRIVERS=all MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host)", env: {}, verifyOnly: true},
+		]], matches: "For the bar only[^\\n]*\\n- `\\(cd apps/brawl-chess && \\./saytw generate\\)`\\n- `\\(cd apps/brawl-chess && UNIT_ALL=1 ./saytw test\\)`\\n- `\\(cd apps/brawl-chess && INTEGRATE_LOCAL_DRIVERS=all MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 \\./saytw integrate@host\\)`", why: "the bar keeps the verify verb, the full test"},
 		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "t"}, "", [
 			{cmd: "(cd apps/brawl-chess && ./saytw generate)", env: {}},
 			{cmd: "(cd apps/brawl-chess && UNIT_ALL=1 ./saytw test)", env: {}},
-			{cmd: "(cd apps/brawl-chess && SCENARIOS_ALL=1 STACK_CLAIM_WEIGHT=2 ./saytw integrate@host)", env: {}, verifyOnly: true},
+			{cmd: "(cd apps/brawl-chess && INTEGRATE_LOCAL_DRIVERS=all MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host)", env: {}, verifyOnly: true},
 		]], matches: "check one scenario you changed, run `ONLY=<scenario id> \\./saytw integrate@host`", why: "one scenario of its own, never the suite"},
 		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "t"}, "", [{cmd: "./saytw test", env: {}}]], matches: "^(?![\\s\\S]*ONLY=<scenario id>)[\\s\\S]*$", why: "a target with no verify verb is not told about scenarios"},
 	]}

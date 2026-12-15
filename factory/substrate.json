@@ -334,7 +334,7 @@
             "requestsCpu": "250m",
             "requestsMemory": "2Gi",
             "requestsGiB": 2,
-            "limitsCpu": "2",
+            "limitsCpu": "4",
             "limitsMemory": "10240Mi",
             "poolMemoryLimitsMiB": 10240
         },
@@ -352,7 +352,7 @@
             "requestsCpu": "250m",
             "requestsMemory": "2Gi",
             "requestsGiB": 2,
-            "limitsCpu": "2",
+            "limitsCpu": "4",
             "limitsMemory": "10240Mi",
             "poolMemoryLimitsMiB": 10240
         }
@@ -378,7 +378,7 @@
         "wakeupPath": "/readyz",
         "wakeupTimeoutSeconds": 30,
         "maxProcessMin": 1440,
-        "cpuMillicores": 2000,
+        "cpuMillicores": 4000,
         "actorMemoryBytes": 10200547328,
         "preferredFidelity": "SNAPSHOT_FIDELITY_MEMORY",
         "goldenSnapshotMode": "GOLDEN_SNAPSHOT_MODE_DISABLED",
