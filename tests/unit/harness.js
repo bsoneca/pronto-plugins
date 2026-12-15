@@ -629,7 +629,7 @@ export async function cachedRunExits() {
   try {
     const from = (p) => new URL(`../../harness/files/tests/${p}`, import.meta.url);
     await Deno.mkdir(`${dir}/tests/unit`, { recursive: true });
-    for (const f of ["unit.ts", "unit/select.js", "unit/schema.cue"]) await Deno.copyFile(from(f), `${dir}/tests/${f}`);
+    for (const f of ["unit.ts", "unit/select.js", "unit/schema.cue"]) await Deno.writeFile(`${dir}/tests/${f}`, await Deno.readFile(from(f))); // read, so the run records the sources as inputs
     await Deno.writeTextFile(`${dir}/tests/unit/registry.js`, "export const registry = (_suite) => ({ one: { plus: (a, b) => a + b } });\n");
     await Deno.writeTextFile(`${dir}/tests/unit/a.cue`, 'package unit\ncases: "adds": {suite: "a", steps: [{call: "one.plus", args: [1, 2], expect: 3}]}\n');
     const env = { ...Deno.env.toObject() };
