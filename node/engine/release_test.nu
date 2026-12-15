@@ -320,6 +320,7 @@ def main [] {
 	test_operators_that_differ_are_refused_before_any_write
 	test_backups_need_their_secret
 	test_sops_secrets_go_to_the_namespace_of_the_preview
+	test_sops_reads_either_or_both_keychain_identities
 	test_an_unreadable_age_key_says_why_security_refused
 	test_the_cd_age_key_file_reaches_sops_alone_and_only_when_private
 	test_a_preview_decrypts_only_its_own_sops_file
@@ -1037,6 +1038,38 @@ def test_sops_secrets_go_to_the_namespace_of_the_preview [] {
 	let r = (in-world $w -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' aprende-rc | get metadata.namespace | to json --raw")
 	assert equal $r.exit_code 0 $r.stderr
 	assert equal ($r.stdout | str trim) '["aprende-rc","aprende-rc"]'
+	rm -rf $w.dir
+}
+
+def test_sops_reads_either_or_both_keychain_identities [] {
+	print "test SOPS gets each available Keychain identity, one per line, and refuses a locked second item..."
+	let w = (sandbox)
+	"apiVersion: v1\nkind: Secret\nmetadata:\n  name: a\n" | save -f ($w.dir | path join sops.yaml)
+	let bin = ($w.dir | path join bin)
+	r#'
+#!/bin/sh
+case "$3" in
+  pronto-sops-age) echo classic; exit "$CLASSIC_STATUS" ;;
+  pronto-sops-age-pq) echo hybrid; exit "$PQ_STATUS" ;;
+  *) exit 1 ;;
+esac
+'# | str trim --left | save -f ($bin | path join security)
+	^chmod +x ($bin | path join security)
+	let path = ([$bin] ++ $env.PATH | str join (char esep))
+	for c in [[classic pq expected]; [0 0 "classic\nhybrid"] [44 0 hybrid] [0 44 classic] [0 36 null]] {
+		let r = (with-env {PATH: $path, SOPS_AGE_KEY: "", PRONTO_CD_AGE_KEY_FILE: "", CLASSIC_STATUS: ($c.classic | into string), PQ_STATUS: ($c.pq | into string)} {
+			do { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' ns | length" } | complete
+		})
+		let received = ($w.dir | path join sops.key)
+		if $c.expected == null {
+			assert ($r.exit_code != 0 and (has $r.stderr "pronto-sops-age-pq") and (has $r.stderr "security exit 36")) $r.stderr
+			assert (not ($received | path exists)) "sops ran with a partial keyring"
+		} else {
+			assert equal $r.exit_code 0 $r.stderr
+			assert equal (open --raw $received) ($c.expected + "\n")
+			rm $received
+		}
+	}
 	rm -rf $w.dir
 }
 
