@@ -318,3 +318,8 @@ cases: "the cases' key is the same for the same inputs in another order": {suite
 cases: "a suite run twice on one tree is green, then cached, and both runs exit 0": {suite: "harness", steps: [
 	{call: "harness.cachedRunExits", expect: {first: {code: 0, cached: false}, second: {code: 0, cached: true}}},
 ]}
+
+// A forced run (--all, UNIT_ALL=1) never reads the shared case cache, so a poisoned one cannot stand in for its cases (PRONTO-3884).
+cases: "a forced run ignores a poisoned case cache and runs the cases": {suite: "harness", steps: [
+	{call: "harness.forcedRunIgnoresPoisonedCache", expect: {exit: 0, ranCases: true}},
+]}

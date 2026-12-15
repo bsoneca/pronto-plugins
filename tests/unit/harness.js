@@ -643,3 +643,25 @@ export async function cachedRunExits() {
     return { first, second };
   } finally { await Deno.remove(dir, { recursive: true }); }
 }
+
+// A forced run ignores a poisoned case cache and still runs the suite's case.
+export async function forcedRunIgnoresPoisonedCache() {
+  const dir = await Deno.makeTempDir();
+  try {
+    const from = (p) => new URL(`../../harness/files/tests/${p}`, import.meta.url);
+    await Deno.mkdir(`${dir}/tests/unit`, { recursive: true });
+    for (const f of ["unit.ts", "unit/select.js", "unit/schema.cue"]) await Deno.writeFile(`${dir}/tests/${f}`, await Deno.readFile(from(f))); // read, so the run records the sources as inputs
+    await Deno.writeTextFile(`${dir}/tests/unit/registry.js`, "export const registry = (_suite) => ({ one: { plus: (a, b) => a + b } });\n");
+    await Deno.writeTextFile(`${dir}/tests/unit/a.cue`, 'package unit\ncases: "adds": {suite: "a", steps: [{call: "one.plus", args: [1, 2], expect: 3}]}\n');
+    const env = { ...Deno.env.toObject() };
+    for (const k of ["UNIT_ALL", "UNIT_SUITES", "UNIT_CASES_FROM", "UNIT_OBSERVED_TO", "UNIT_LOCK"]) delete env[k];
+    const run = (extra) => new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "a"], cwd: dir, env: { ...env, ...extra }, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
+    const first = await run({}); // writes the cache under `${dir}/.task/unit/_cases/`
+    if (!first.success) throw new Error(`cache setup failed: ${new TextDecoder().decode(first.stderr)}`);
+    const poisoned = [...Deno.readDirSync(`${dir}/.task/unit/_cases`)].filter((e) => e.name.endsWith(".json"));
+    if (poisoned.length === 0) throw new Error("no case cache written");
+    for (const e of poisoned) Deno.writeTextFileSync(`${dir}/.task/unit/_cases/${e.name}`, '{"c":{},"j":{}}');
+    const second = await run({ UNIT_ALL: "1", NO_COLOR: "1" });
+    return { exit: second.code, ranCases: /^a > adds \.\.\. ok/m.test(new TextDecoder().decode(second.stdout)) };
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}
