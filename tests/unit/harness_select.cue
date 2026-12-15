@@ -313,3 +313,8 @@ cases: "the cases' key is the same for the same inputs in another order": {suite
 	{call: "harness.casesKeyOf", args: [[_entries[2], _entries[0], _entries[1]], _extra]},
 	{call: "harness.differs", args: ["$k", "$"], expect: false},
 ]}
+
+// A suite that is cached exits 0 (PRONTO-3884: its exit from the module's top level, before any await, failed deno test).
+cases: "a suite run twice on one tree is green, then cached, and both runs exit 0": {suite: "harness", steps: [
+	{call: "harness.cachedRunExits", expect: {first: {code: 0, cached: false}, second: {code: 0, cached: true}}},
+]}
