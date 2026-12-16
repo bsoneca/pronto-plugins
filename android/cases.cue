@@ -42,6 +42,15 @@ _cases: {
 			{requested: "http://localhost:33100", allowed: false},
 		]
 		actor: "one"
+		pins: [
+			{why: "first release launch", actor: "me", driven: false, configured: true, want: "me"},
+			{why: "same release origin", original: "scope", actor: "me", driven: false, configured: true, want: "me"},
+			{why: "new packaged origin", original: "old", actor: "me", driven: false, configured: true, want: "scope"},
+			{why: "different base cannot claim the pin", actor: "me", driven: false, configured: false, want: "scope"},
+			{why: "driven build", actor: "me", driven: true, configured: true, want: "scope"},
+			{why: "different actor", actor: "other", driven: false, configured: true, want: "scope"},
+		]
+		scoped: "scope"
 		partitions: [
 			{base: "https://APP.example:443/", actor: "one", same: true},
 			{base: configured, actor: "two", same: false},

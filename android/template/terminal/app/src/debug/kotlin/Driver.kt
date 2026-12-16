@@ -2,6 +2,8 @@ package __APPLICATION_ID__
 
 import android.content.Context
 import android.net.LocalServerSocket
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import kotlinx.coroutines.runBlocking
@@ -21,17 +23,21 @@ class ScenarioActivity : MainActivity() {
 // {"display": true} whether the page has the whole screen (`fullscreen`, the bars hidden, or `standard`), its viewport in dp and the screen in px;
 // {"frames": true} how many times the screen was drawn; {"hideKeyboard": true} puts the keyboard away, as a person would, without a key the app reads.
 object Driver {
-    private var server: LocalServerSocket? = null
+    @Volatile private var server: LocalServerSocket? = null
+    private lateinit var address: LocalSocketAddress
+    private lateinit var listener: Thread
 
     fun attach(activity: MainActivity, engine: TerminalEngine, root: View) {
         detach()
         val verifier = activity.intent.getStringExtra("driver") ?: return
         if (!verifier.matches(Regex("[0-9a-f]{64}"))) return
-        val socket = LocalServerSocket("pronto-$verifier")
+        address = LocalSocketAddress("pronto-$verifier")
+        val socket = LocalServerSocket(address.name)
         server = socket
-        thread(isDaemon = true, name = "pronto-driver") {
-            while (true) {
+        listener = thread(isDaemon = true, name = "pronto-driver") {
+            while (server === socket) {
                 val c = runCatching { socket.accept() }.getOrNull() ?: break
+                if (server !== socket) { c.close(); break }
                 val uid = c.peerCredentials.uid
                 if (!LaunchPolicy.adbPeer(uid)) { c.close(); continue }
                 thread(isDaemon = true) {
@@ -43,6 +49,7 @@ object Driver {
                         } catch (_: java.io.IOException) { return@use }
                         catch (_: org.json.JSONException) { return@use }
                         if (!LaunchPolicy.authorized(uid, verifier, q.opt("secret") as? String)) return@use
+                        if (server !== socket) return@use
                         val answer = when {
                             q.has("probe") -> runBlocking { engine.probe(q.getString("probe")) }
                             q.has("bounds") -> bounds(activity, root, q.getString("bounds"))
@@ -107,7 +114,13 @@ object Driver {
     }
 
     fun detach() {
-        server?.close()
+        val socket = server ?: return
         server = null
+        // close alone leaves accept blocked with the abstract name still bound.
+        // Wake only the accept thread, never wait for a request that needs the UI.
+        socket.use {
+            LocalSocket().use { it.connect(address) }
+            listener.join()
+        }
     }
 }

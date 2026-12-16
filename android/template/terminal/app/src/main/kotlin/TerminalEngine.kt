@@ -63,15 +63,19 @@ object LaunchPolicy {
     // A release has only ever used its packaged origin and actor "me". Pin that
     // partition once so upgrades retain device tables, even after a later base change.
     // Old scenario data has no trustworthy origin and is never adopted.
+    fun pinnedActor(original: String?, scoped: String, actor: String, driven: Boolean, configured: Boolean): String =
+        if (!driven && configured && actor == "me" && (original == null || original == scoped)) actor else scoped
+
     @Synchronized
     fun storageActor(context: Context, base: String, actor: String): String {
         val scoped = partition(base, actor)
-        if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 ||
-            context.getString(R.string.pronto_driver) == "on" || actor != "me" ||
-            base != context.getString(R.string.pronto_base).trimEnd('/')) return scoped
+        val driven = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 ||
+            context.getString(R.string.pronto_driver) == "on"
         val prefs = context.getSharedPreferences("pronto-origin", Context.MODE_PRIVATE)
-        if (!prefs.contains("original")) check(prefs.edit().putString("original", scoped).commit())
-        return if (prefs.getString("original", null) == scoped) actor else scoped
+        val original = prefs.getString("original", null)
+        val selected = pinnedActor(original, scoped, actor, driven, base == context.getString(R.string.pronto_base).trimEnd('/'))
+        if (selected == "me" && original == null) check(prefs.edit().putString("original", scoped).commit())
+        return selected
     }
 
     fun adbPeer(uid: Int) = uid == 2000 || uid == 0
