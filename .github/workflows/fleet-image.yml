@@ -5,9 +5,7 @@
 name: fleet-image
 on:
   push:
-    branches: [main, 'fleet-image/**']
-    paths: ['fleet/fleet.cue', 'fleet/runner/**', '.github/workflows/fleet-image.yml']
-  workflow_dispatch:
+    branches: ['fleet-image/**']
 permissions:
   contents: read
   packages: write

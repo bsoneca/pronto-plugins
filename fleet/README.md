@@ -37,7 +37,7 @@ Run from `fleet/`, all through sayt:
 ```
 
 - **The image** is built from `fleet.cue` by [`fleet-image.yml`](../.github/workflows/fleet-image.yml) on GitHub's
-  hosted runner when `fleet/` changes on main: Ubuntu by digest, its packages from one dated snapshot of Ubuntu's
+  hosted runner when a commit is pushed as a branch `fleet-image/<name>`: Ubuntu by digest, its packages from one dated snapshot of Ubuntu's
   archive, GitHub's runner, gh and deno by sha256. Its summary prints the digest; `image.pin` names it, and
   `release@fleet` rolls it out. Nothing installs a runner by hand on a host.
 - **A host** is an account `pronto-tools` with no password, no sudo, no group but its own and a home of mode 700, with
