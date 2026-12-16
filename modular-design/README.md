@@ -82,7 +82,7 @@ module that creates it), all sorted, so the same inputs give the same bytes. Onc
 
 Release integration tests use the same ownership rule as unit chunks, but the release engine owns their grouping. For example, [the node suite](../node/engine/release_test.nu) runs release code against simulated infrastructure. A change to the lease lifecycle can affect rollback even when no app module changes.
 
-Every node group currently imports the whole engine through `release.nu`, so changing any engine file invalidates every group's cache entry.
+Each node group sources its own case file. Nushell's `view files` records the modules and shared helpers it loads. The inventory names data read by subprocesses. For example, the tunnel tests load `tunnel.nu` and `scratch.nu`, while the integration flows load `release.nu` and its imports. CI still forces a full run for shared or engine changes.
 
 Use this contract when splitting a release suite:
 

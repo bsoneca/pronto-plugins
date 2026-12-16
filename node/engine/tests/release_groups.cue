@@ -13,5 +13,14 @@ releaseGroups: {
 	edit:            {module: "push.nu", group: "release"}
 	untrackedImport: {from: "push.nu", module: "unlisted.nu", error: "missing engine input: unlisted.nu"}
 	unknown:         "future-module.nu"
-	shared:          ["release_test.nu", "release_groups.cue", "fixtures/fake-kubectl", "runtime.nu", "nslease.nu", unknown]
+	private:         "tests/release/database.nu"
+	shared:          ["release_test.nu", "release_groups.cue", "fixtures/fake-kubectl", "schema/node.cue", "fixtures/001_roles.sql", "scratch.nu", "tunnel.nu", unknown]
+	dependencies: [
+		{path: "fixtures/game/Dockerfile.database", groups: ["tenant", "tenant-release", "push", "release"]},
+		{path: "tests/externalsecret/cases.cue", groups: ["tenant", "cluster-rollout", "cross-machine", "registry-recovery"]},
+		{path: "tests/helpers/database.nu", groups: ["database", "database-rollout", "cross-machine"]},
+		{path: "tests/helpers/namespace.nu", groups: ["database-rollout", "lease-rollout"]},
+		{path: "tests/helpers/registry.nu", groups: ["cross-machine", "registry"]},
+		{path: "tests/helpers/seed-lease.nu", groups: ["cross-machine", "registry", "image-release"]},
+	]
 }

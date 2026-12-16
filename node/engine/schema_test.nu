@@ -60,15 +60,25 @@ def test_release_groups [] {
 	let plan = (^$nu.current-exe -n $runner --plan | from json)
 	let selected = ($plan | where {|g| $changed | any {|f| $f in $g.paths } } | get name)
 	assert ($cases.edit.group in $selected) $"($changed) missed ($cases.edit.group)"
-	# Check a superset of the entire use/source closure independently of Git
-	# and the inventory: every module, even one reached only indirectly.
-	let modules = (glob $"($dir)/**/*.nu" | each {|f| $f | path relative-to $dir })
+	# Check shared edges independently of the planner's parser.
 	assert not equal $plan []
+	for edge in $cases.dependencies {
+		let readers = ($plan | where {|row| $"node/engine/($edge.path)" in $row.paths } | get name | sort)
+		assert equal $readers ($edge.groups | sort) $edge.path
+	}
 	for g in $plan {
-		for file in ($cases.shared | append $modules | uniq) {
+		let owners = ($plan | where {|row| $"node/engine/tests/release/($g.name).nu" in $row.paths } | get name)
+		assert equal $owners [$g.name] "each case file selects only its own group"
+		for file in $cases.shared {
 			assert ($"node/engine/($file)" in $g.paths) $"($g.name) omits ($file)"
 		}
 	}
+	let leaf = ($dir | path join $cases.private)
+	let original = (open --raw $leaf)
+	$original + "\ndef test_unowned [] {}\n" | save -f $leaf
+	let bad = (^$nu.current-exe -n $runner --plan | complete)
+	assert ($bad.exit_code != 0 and ($bad.stderr | str contains "missing [test_unowned]")) $bad.stderr
+	$original | save -f $leaf
 	let source = (open --raw $runner)
 	let ownership = (open --raw $inventory)
 	for c in $cases.refused {

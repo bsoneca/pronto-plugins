@@ -24,13 +24,28 @@ export async function checkRuns(name, files, runs) {
         if (run.omit === path) continue;
         await Deno.mkdir(`${cwd}/${path.slice(0, path.lastIndexOf("/") + 1)}`, { recursive: true });
         if (run.external === path) await Deno.symlink(`${tmp}/check-shadow.json`, `${cwd}/${path}`);
-        else await Deno.writeTextFile(`${cwd}/${path}`, path === run.change ? "changed" : "original");
+        else await Deno.writeTextFile(`${cwd}/${path}`, !run.reuse && path === run.change ? "changed" : "original");
+      }
+      const git = async (...args) => {
+        const r = await new Deno.Command("git", { cwd, args }).output();
+        if (!r.success) throw new Error(decode(r.stderr));
+        return decode(r.stdout).trim();
+      };
+      let base;
+      if (run.reuse) {
+        await git("add", ".");
+        base = await git("write-tree");
+        if (run.change) await Deno.writeTextFile(`${cwd}/${run.change}`, "changed");
+        await git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qam", "head");
       }
       const env = {
         PATH: Deno.env.get("PATH"), HOME: tmp, RUNNER_TEMP: tmp, GITHUB_REPOSITORY_ID: "fixture",
         ImageOS: run.os ?? "ubuntu", ImageVersion: run.image ?? "one", GITHUB_STEP_SUMMARY: `${tmp}/summary-${i}`,
         PLAN: run.invalid ? "{" : JSON.stringify(run.plan ?? []), PLAN_EXIT: String(run.planExit ?? 0),
         GITHUB_EVENT_NAME: run.pr ? "pull_request" : "push", GITHUB_REF: "refs/heads/main",
+        RELEASE_REUSE: run.reuse && !run.off ? "1" : "0", RELEASE_BASE: base ?? "",
+        RELEASE_INPUTS: run.noInputs ? "" : sha(run.runtime ?? "pinned"),
+        SCENARIOS_ALL: run.scenarios ? "1" : "", STACK_PRIORITY: run.rehearsal ? "release" : "",
         CHECK_NODE_VERSION: run.node ?? "one", UNIT_ALL: run.force ? "1" : "", OUTCOME: run.outcome ?? "pass",
       };
       const command = `
@@ -42,6 +57,12 @@ export async function checkRuns(name, files, runs) {
         args: ["run", "--no-config", "-A", `${scripts}check-shadow.js`, name, "sh", "-c", command, "check"],
       }).output();
       const out = decode(r.stdout);
+      if (run.reuse) {
+        const args = [...out.matchAll(/^args:(.*)$/gm)].map((a) => a[1]);
+        const skipped = [...out.matchAll(/group:([\w-]+): prediction=hit actual=skipped/g)].map((a) => a[1]);
+        results.push([args, skipped, r.code]);
+        continue;
+      }
       const m = /prediction=(\w+) actual=\w+ result=(\w+) seconds=([\d.]+) potential_seconds=([\d.]+) skips=0 skipped_seconds=0/.exec(out);
       if (!m || !out.includes(`ran:${env.UNIT_ALL}\n`) || Number(m[4]) !== (m[1] === "hit" ? Number(m[3]) : 0)) throw new Error(out + decode(r.stderr));
       if (run.fallback) {
