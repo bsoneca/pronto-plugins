@@ -1,12 +1,14 @@
 ---
 name: pronto-modular-design
-description: "Split a pronto app's design (its CUE spec) into modules, small CUE packages each exported on its own and joined by a small package, so an edit re-evaluates one module and not the whole spec; or start a new app that way. Use when an app's own `cue export` of its spec is slow or large (tens of seconds or gigabytes) and an edit to one family of data (a lesson, a question, a level) costs as much as a fresh build; not for a cheap design."
+description: "Splits expensive Pronto CUE designs into modules and groups release integration tests by state machine. Use for a new modular app, a slow spec export, or a release suite that reruns unrelated machines."
 ---
 
 # pronto-modular-design
 
 A plugin beside pronto, not part of it: the app holds the modules, the plugin writes what every modular app shares (the build
 step, the lint, the generate rule, the `#Modules` schema).
+
+For release tests, go straight to “Release tests by state machine”. A slow release suite alone is no reason to split the app's spec.
 
 ## When to use it, and how to measure first
 
@@ -80,6 +82,14 @@ sha256 of each exported module's bytes), `modules` (each module's sorted `needs`
 `shared`) and `sql` (each table, view or function a module's export creates with `CREATE`, by name without its schema, to the first
 module that creates it), all sorted, so the same inputs give the same bytes. Once modules.cue has an `app`, every scenario
 (`tests/scenarios/*.cue` but `schema.cue`) declares `module: "<chunk>"`, a module's name or `app`, and `modules/lint.ts` refuses one that does not.
+
+## Release tests by state machine
+
+Time the full release test command and inventory both the cases it defines and the ones it actually calls. Resolve missing or duplicate cases before using the inventory as a baseline.
+
+Group cases in CUE by the release state they exercise. For example, lease acquisition belongs to the lease group. Losing a lease during rollback belongs to a cross-machine group that depends on both. Keep release cases out of the app's unit `tests` list. Follow the [release group contract](../../modular-design/README.md#release-tests-by-state-machine).
+
+Run each group in isolation, then compare the combined case names and outcomes with a full run. Verify a single-machine edit, a shared input change and an unknown input. Report elapsed time and predicted savings separately while shadow mode still runs every group.
 
 ## Pitfalls
 
