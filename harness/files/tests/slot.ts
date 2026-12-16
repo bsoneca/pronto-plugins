@@ -1469,20 +1469,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       throw new Error(`slot ${asked} (STACK_SLOT) is held by ${held}, this process or one above it: ${what} runs on the slot it was given and takes none of its own, so it is not run under tests/slot.ts (verify@local takes its own slot: run it directly)`);
     }
   }
-  // A claim is nested when a live holder is above it: by the process tree (not this process, whose
-  // own slot a rehearsal's lanes sit beside), or by the environment when the tree was lost (a daemon):
-  // STACK_JOB, the job that ran it, and for a job STACK_SLOT, its slot.
-  const above = [...lineage.slice(1), Number(Deno.env.get("STACK_JOB") ?? 0), job && asked ? await holder(`slot-${asked}`) : 0];
-  const live: number[] = [];
-  let insideCue = false;
-  for await (const e of Deno.readDir(pool)) {
-    const h = /^(?:slot|job)-[0-9]+$/.test(e.name) ? await holder(e.name) : 0;
-    if (h > 0 && above.includes(h) && await alive(h)) {
-      live.push(h);
-      if ((await weighs(e.name, h)).cue) insideCue = true;
-    }
-  }
-  const parent = nestedUnder(live, above);
+  const { parent, live, insideCue } = await enclosingClaim(lineage, job);
   if (parent) weight = 0;
   const release = releaseClaim(Deno.env.get("STACK_PRIORITY")) && weight > 0;
   const line = lineOf(parent, mem, insideCue);
@@ -1513,7 +1500,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
   if (line !== "none") await put(`${queue}/${mine}`, ticketText({ weight, nested, mem: line === "cue" ? mem : undefined, cores: line === "cue" ? cores : undefined, release, marked: true, what }));
   const minutes = Number(Deno.env.get("STACK_WAIT_MINUTES") ?? 120);
   const cancelFile = Deno.env.get("STACK_CANCEL_FILE") ?? "";
-  const cancelled = (when: string) => cancelFile ? Deno.stat(cancelFile).then(() => `gave up ${when}: ${cancelFile} (STACK_CANCEL_FILE) exists, so the run that queued this claim was cancelled`, () => "") : Promise.resolve("");
+  const cancelled = async (when: string) => launcherGone?.() ? `gave up ${when}: Sayt exited` : cancelFile ? Deno.stat(cancelFile).then(() => `gave up ${when}: ${cancelFile} (STACK_CANCEL_FILE) exists, so the run that queued this claim was cancelled`, () => "") : "";
   const grant = async (granted: Slot): Promise<Slot> => keptUnlessCancelled(granted, await cancelled("the slot it was granted"));
   let end = Date.now() + minutes * 60_000, fewest = Infinity, fewestCores = Infinity, lightest = Infinity, leanest = Infinity;
   const warned = new Set<string>();
@@ -3077,6 +3064,65 @@ export async function ownerVerb(verb: string, args: string[]): Promise<never> {
 }
 
 
+// Prep has no STACK_JOB. Check the process tree as well as the holder hints
+// inherited by daemons, always against live records in this pool.
+async function enclosingClaim(lineage: number[], job: boolean) {
+  const above = [...lineage.slice(1), Number(Deno.env.get("STACK_JOB") ?? 0), job && asked ? await holder(`slot-${asked}`) : 0];
+  const live: number[] = [];
+  let insideCue = false;
+  for await (const e of Deno.readDir(pool)) {
+    const h = /^(?:slot|job)-[0-9]+$/.test(e.name) ? await holder(e.name) : 0;
+    if (h > 0 && above.includes(h) && await alive(h)) {
+      live.push(h);
+      if ((await weighs(e.name, h)).cue) insideCue = true;
+    }
+  }
+  return { parent: nestedUnder(live, above), live, insideCue };
+}
+
+// A queued claim checks for cancellation itself, so its finally removes the
+// ticket. While running, stop through the same owner that handles signals.
+let launcherGone: (() => boolean) | undefined;
+async function runVerb(cmd: string[], opts: OwnOpts = {}) {
+  if (!launcherGone) return await ownRun(cmd, opts);
+  const control: NonNullable<OwnOpts["control"]> = opts.control ?? {};
+  const timer = setInterval(() => {
+    if (launcherGone?.()) control.stop?.(130);
+  }, 250);
+  try { return await ownRun(cmd, { ...opts, control, sys: ownSys() }); }
+  finally { clearInterval(timer); }
+}
+
+// The launcher can die without signalling the intervening mise and Nu
+// processes. Follow its identity, not our immediate parent or a PID alone.
+if (import.meta.main && Deno.args.at(0) === "--sayt") {
+  Deno.args.shift();
+  // @local selects this rule, not the checkout's generate and build.
+  if (Deno.args[1] === "integrate@local") {
+    Deno.env.delete("SAYT_CLI_PLATFORM");
+    Deno.env.delete("SAYT_PLATFORM");
+  }
+  // The CUE wrapper passes awk's fractional core estimate back to slot.ts.
+  // A decimal comma (pt_BR) would make that reservation invalid.
+  Deno.env.set(Deno.env.get("LC_ALL") ? "LC_ALL" : "LC_NUMERIC", "C");
+  const chain = await ancestry(Deno.pid, true);
+  const sys = ownSys();
+  // Linux comm is truncated to 15 bytes. Read the executable instead.
+  const pid = chain.find((p) => /^sayt-(?:macos|linux)-[\w-]+$/.test(
+    sys.os === "linux" ? exeName(Deno.readLinkSync(`/proc/${p}/exe`)) : sys.command(p)));
+  if (!pid) throw new Error("slot: Sayt launcher not found");
+  const start = sys.row(pid).start;
+  if (start === undefined) throw new Error("slot: Sayt launcher disappeared");
+  launcherGone = () => keeperDecision(sys.row(pid), start) === "exit";
+  if (Deno.args[0] === "--weight") {
+    await Deno.mkdir(pool, { recursive: true, mode: 0o755 });
+    requireOwnDir(pool);
+    if ((await enclosingClaim(chain, true)).parent) {
+      Deno.exit((await runVerb(Deno.args.slice(Deno.args.indexOf("--") + 1))).code);
+    }
+  }
+}
+
 if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-claim", "--wait-out", "--mem-learn", "--cores-learn"].includes(Deno.args[0] ?? "")) {
   // A job: its weight claimed (--mem: cue memory and --cores-claim cores from the cue budget instead), no stack, the command run where it is.
   const split = Deno.args.indexOf("--");
@@ -3173,8 +3219,11 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
     series.length = 0;
     series.push({ t: 0, cpu: 0 });
     owned = true;
-    const ran = await ownRun(cmd, {
+    const ran = await runVerb(cmd, {
       what, env: { ...slot?.env, STACK_JOB: String(Deno.pid) }, control,
+      // CI's hour starts at admission, not while waiting behind a release.
+      timeoutMs: launcherGone ? Number(Deno.env.get("STACK_JOB_TIMEOUT_MS")) : undefined,
+      grace: launcherGone ? 60_000 : undefined,
       onSpawn: (pid) => {
         childPid = pid;
         // The process the claim runs, for a holder that outlives it (a stuck claim holds no memory after a minute).
@@ -3183,13 +3232,15 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
         spawned = Date.now();
         sampler = learn || coresLearn || mem > 0 || heavy ? (tick(), setInterval(tick, 1000)) : undefined;
       },
-    }).finally(() => { owned = false; });
-    running = false;
-    wall = (Date.now() - spawned) / 1000;
-    clearInterval(sampler);
-    await samples.idle();
-    slot.release();
-    slot = undefined;
+    }).finally(async () => {
+      running = false;
+      wall = (Date.now() - spawned) / 1000;
+      clearInterval(sampler);
+      await samples.idle();
+      held.release();
+      slot = undefined;
+      owned = false;
+    });
     status = { success: ran.code === 0, code: ran.code, signal: ran.signal === 9 ? "SIGKILL" : null };
     // A sampler that failed fails the job, whatever the command's own end: its reservation was not true while it ran.
     if (samplerError) status = { success: false, code: 125, signal: null };
@@ -3319,12 +3370,15 @@ if (import.meta.main) {
   // like any heavy work; the stack's slot is claimed after, once generate has written its definition.
   if (args !== Deno.args || hostGate) {
     const prep = await orGiveUp(() => claim(Deno.pid, `generate and build for ${defaultWhat(args)}`, weights.stack, true, true));
-    for (const verb of ["generate", "build"]) {
-      say(`${verb}, in the checkout, as ${hostGate ? "integrate@host" : Deno.args[1] === "launch@host" ? "launch@host" : "launch@local"} does before its stack`);
-      const { code } = await new Deno.Command("./saytw", { args: [verb], cwd: app, stdin: "null", stdout: "inherit", stderr: "inherit" }).output();
-      if (code) { prep.release(); Deno.exit(code); }
-    }
-    prep.release();
+    let code = 0;
+    try {
+      for (const verb of ["generate", "build"]) {
+        say(`${verb}, in the checkout, as ${hostGate ? "integrate@host" : Deno.args[1] === "launch@host" ? "launch@host" : "launch@local"} does before its stack`);
+        code = (await runVerb(["./saytw", verb], { cwd: app })).code;
+        if (code) break;
+      }
+    } finally { prep.release(); }
+    if (code) Deno.exit(code);
   }
   // The tree as it is when its stack starts: generate and build have written what they write.
   const before = gateSteps?.mode === "all" ? await gateSteps.key() : "";
@@ -3412,7 +3466,7 @@ if (import.meta.main) {
     const control: { stop?: (code: number) => void } = {};
     let unwatch = () => {};
     const stallMs = hostGate || gateSteps ? stallWindowMs(Deno.env.get("STACK_STALL_MINUTES")) : 0;
-    code = (await ownRun(argv, { what: defaultWhat(args), cwd: slot.dir, env, control, onSpawn: (pid) => { unwatch = watchStall(pid, stallMs, () => control.stop?.(3)); } })).code;
+    code = (await runVerb(argv, { what: defaultWhat(args), cwd: slot.dir, env, control, onSpawn: (pid) => { unwatch = watchStall(pid, stallMs, () => control.stop?.(3)); } })).code;
     unwatch();
     // A failed run keeps its stack logs, trimmed (a signal's end is no failure to read); reapRuns prunes them later, by age and size.
     if (tmp && code !== 0 && code !== 129 && code !== 130) { try { await keepFailed(tmp); say(`${defaultWhat(args)} failed: its logs are kept in ${tmp}`); } catch (e) { say(`${defaultWhat(args)} failed: its logs could not be trimmed (${(e as Error).message}); they stay in ${tmp}`); } }
