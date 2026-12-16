@@ -667,7 +667,9 @@ export class Run {
       const { of, gutter, tall, widths } = st.layout, size = p.viewportSize()!;
       for (const width of widths ?? [size.width]) {
         await p.setViewportSize({ width, height: size.height });
-        await p.waitForFunction(async () => { await document.fonts.ready; return document.getAnimations().every((x) => x.playState !== "running"); }, undefined, { timeout: ms });
+        // Playwright stops polling on a truthy Promise, even one that resolves to false.
+        await p.waitForFunction(() => document.getAnimations().every((x) => x.playState !== "running" || x.effect?.getComputedTiming().endTime === Infinity)
+          && document.fonts.status === "loaded", undefined, { timeout: ms });
         const wrong = await (await sel(of)).evaluate((root, [g, h]) => {
           const w = document.documentElement.clientWidth, out: string[] = [];
           if (document.documentElement.scrollWidth > w) out.push(`the page scrolls sideways, ${document.documentElement.scrollWidth} wide in ${w}`);
