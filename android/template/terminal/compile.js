@@ -557,10 +557,10 @@ function outerBox(el, st, pctx, C, type, hint) {
   let hpx = null, hMatch = false, hWeight = null;
   const hv = p.height;
   if (hv !== undefined && hv !== "auto") {
-    const sz = size(hv, { fs, width: C.width, vh: C.vh });
+    const sz = size(hv, { fs, basis: pctx.contentH, width: C.width, vh: C.vh });
     if (!sz) C.rep("height: " + hv, sel);
     else if (sz.pct === 100) hMatch = true;
-    else if (sz.px !== undefined) hpx = borderBox ? sz.px : sz.px + padH;
+    else if (sz.px !== undefined && (sz.pct === undefined || (sz.pct >= 0 && sz.pct < 100))) hpx = borderBox ? sz.px : sz.px + padH;
     else C.rep("height: " + hv, sel);
   } else if (hint && hint.h !== undefined) hpx = hint.h + (borderBox ? 0 : padH);
   if (kind === "col" && grow > 0 && hpx === null) { hMatch = true; hWeight = grow; }
@@ -620,7 +620,8 @@ function outerBox(el, st, pctx, C, type, hint) {
   if (/^(hidden|clip)$/.test(p["overflow-x"] || "") || /^(hidden|clip)$/.test(p["overflow-y"] || "")) fields.clip_to_bounds = true;
 
   const visible = background.length > 0 || !!bd.border || hpx !== null || hMin !== null || padH + padW > 0 || !!fields.aspect;
-  return { fields, contentW, visible, auto, pads, wFixed: wpx };
+  const contentH = fields.height.type === "fixed" ? Math.max(0, fields.height.value - padH) : undefined;
+  return { fields, contentW, contentH, visible, auto, pads, wFixed: wpx };
 }
 
 // ---------------------------------------------------------------- accessibility and actions
@@ -936,11 +937,11 @@ function childItems(el, st, cctx, C, flexish, parentId) {
   return out;
 }
 
-// The tracks of a grid-template-columns written out, each {fr: n} or {px: n}; null when one is not a
-// fixed length or a flexible one (auto, min-content, a minmax that is not minmax(x, Nfr), auto-fit...).
+// Expand fixed, flexible and auto tracks. Other sizes go to gridColumns.
 function trackSizes(v, lctx) {
   const out = [];
   for (const t of splitWs(v.trim().toLowerCase())) {
+    if (t === "auto") { out.push({ auto: true }); continue; }
     const rep = /^repeat\(\s*(\d+)\s*,\s*([\s\S]+)\)$/.exec(t);
     if (rep) {
       const inner = trackSizes(rep[2], lctx);
@@ -959,8 +960,9 @@ function trackSizes(v, lctx) {
   return out;
 }
 
-// Whether the tracks differ in size, so a grid view (equal columns only) cannot draw them.
-const unequalTracks = (tracks) => tracks && tracks.length > 1 && !tracks.every((t) => t.fr !== undefined && t.fr === tracks[0].fr);
+// A row can wrap one trailing value before sharing the rest among its weighted cells.
+const unequalTracks = (tracks) => tracks && tracks.length > 1 && !tracks.slice(0, -1).some((t) => t.auto)
+  && !tracks.every((t) => t.fr !== undefined && t.fr === tracks[0].fr);
 
 function gridColumns(st, gap, avail, el, C) {
   const v = (st.p["grid-template-columns"] || "").trim().toLowerCase();
@@ -1017,7 +1019,7 @@ function containerElement(el, st, pctx, C, kind) {
     const dir = (p["flex-direction"] || "row").toLowerCase();
     const row = dir === "row" || dir === "row-reverse";
     reverse = /reverse$/.test(dir);
-    childCtx = { kind: row ? "row" : "col", avail: b.contentW, ai: p["align-items"], ji: p["justify-items"], ta: p["text-align"] };
+    childCtx = { kind: row ? "row" : "col", avail: b.contentW, contentH: b.contentH, ai: p["align-items"], ji: p["justify-items"], ta: p["text-align"] };
     div.orientation = row ? "horizontal" : "vertical";
     const wrap = (p["flex-wrap"] || "nowrap") !== "nowrap";
     if (wrap && row) {
@@ -1046,11 +1048,16 @@ function containerElement(el, st, pctx, C, kind) {
       const w2 = (n) => Math.max(0.01, Math.round(n * 100) / 100);
       const widthOf = (span) => {
         const gaps = colGap * (span.length - 1);
+        if (span.length === 1 && span[0].auto) return { type: "wrap_content" };
         if (span.every((t) => t.fr !== undefined)) return { type: "match_parent", weight: w2(span.reduce((a, t) => a + t.fr, 0) * unit + gaps) };
         if (span.every((t) => t.px !== undefined)) return { type: "fixed", value: round(span.reduce((a, t) => a + t.px, 0) + gaps) };
         return null;
       };
-      const spanPx = (from, sp) => tracks.slice(from, from + sp).reduce((a, t) => a + (t.fr !== undefined ? t.fr * unit : t.px), 0) + colGap * (sp - 1);
+      const spanPx = (from, sp) => {
+        const span = tracks.slice(from, from + sp);
+        if (span.some((t) => t.auto)) return b.contentW;
+        return span.reduce((a, t) => a + (t.fr !== undefined ? t.fr * unit : t.px), 0) + colGap * (sp - 1);
+      };
       childCtx = { kind: "grid", avail: 0, ai: p["align-items"], ji: p["justify-items"], ta: p["text-align"] };
       div.orientation = "vertical";
       if (rowGap) div.item_spacing = round(rowGap);
@@ -1086,8 +1093,12 @@ function containerElement(el, st, pctx, C, kind) {
         const line = { type: "container", id: id + "_r" + n, orientation: "horizontal", width: { type: "match_parent" }, height: { type: "wrap_content" }, items: [] };
         let used = 0;
         for (const c of r) {
-          let w = widthOf(tracks.slice(c.from, c.from + c.sp));
-          if (!w) { C.rep("a grid cell spanning fixed and flexible tracks", desc(el)); w = { type: "match_parent", weight: w2(spanPx(c.from, c.sp)) }; }
+          const span = tracks.slice(c.from, c.from + c.sp);
+          let w = widthOf(span);
+          if (!w) {
+            C.rep(span.some((t) => t.auto) ? "a grid cell spanning auto and other tracks" : "a grid cell spanning fixed and flexible tracks", desc(el));
+            w = { type: "match_parent", weight: w2(spanPx(c.from, c.sp)) };
+          }
           c.d.width = w;
           if (colGap && c.from + c.sp < cols) c.d.margins = Object.assign({}, c.d.margins, { right: ((c.d.margins || {}).right || 0) + round(colGap) });
           line.items.push(c.d);
@@ -1131,7 +1142,7 @@ function containerElement(el, st, pctx, C, kind) {
       });
     }
   } else {
-    childCtx = { kind: "block", avail: b.contentW, ta: p["text-align"] };
+    childCtx = { kind: "block", avail: b.contentW, contentH: b.contentH, ta: p["text-align"] };
     div.orientation = "vertical";
     items = childItems(el, st, childCtx, C, false, id);
     collapseMargins(items);

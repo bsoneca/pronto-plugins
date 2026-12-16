@@ -5,6 +5,32 @@
 package unit
 
 cases: {
+	"a bar takes its percentage of the chart content height": {suite: "android", steps: [
+		{call: "android.render", args: [#"<div><div style="height:25%"></div><div style="height:0%"></div></div>"#, "body > div { display: flex; align-items: flex-end; height: 140px; padding: 10px; box-sizing: border-box } div div { flex: 1; min-height: 2px; background: blue }"]},
+		{pick: ["items.0.items.0.height", "items.0.items.0.alignment_vertical", "items.0.items.1.height", "whats"], expect: [{type: "fixed", value: 30}, "bottom", {type: "fixed", value: 2}, []]},
+		{call: "android.render", args: [#"<div><p style="height:25%">x</p></div>"#, "div { min-height: 120px }"]},
+		{get: "whats", expect: ["height: 25%"], why: "a minimum alone is not a definite height"},
+		{call: "android.render", args: [#"<div><p style="height:100%">x</p><p style="height:75%">y</p></div>"#, "div { height: 120px; padding: 8px }"]},
+		{pick: ["items.0.items.0.height", "items.0.items.1.height"], expect: [{type: "match_parent"}, {type: "fixed", value: 90}]},
+	]}
+
+	"a flexible track can precede one trailing auto track": {suite: "android", steps: [
+		{call: "android.render", args: ["<div><p>a</p><p>b</p><p>c</p></div>", "div { display: grid; grid-template-columns: 120px 1fr auto }"]},
+		{pick: ["items.0.items.0.items.0.width", "items.0.items.0.items.1.width.type", "items.0.items.0.items.2.width.type", "whats"], expect: [{type: "fixed", value: 120}, "match_parent", "wrap_content", []]},
+		{call: "android.render", args: ["<div><p>a</p></div>", "div { display: grid; grid-template-columns: 2fr auto } p { grid-column: span 2 }"]},
+		{get: "whats", expect: ["a grid cell spanning auto and other tracks"]},
+	]}
+
+	"two auto tracks keep the equal grid fallback and its report": {suite: "android", steps: [
+		{call: "android.render", args: ["<div><p>a</p><p>b</p></div>", "div { display: grid; grid-template-columns: auto auto }"]},
+		{pick: ["items.0.type", "items.0.column_count", "items.0.items.0.width.type", "items.0.items.1.width.type", "whats"], expect: ["grid", 2, "match_parent", "match_parent", ["grid-template-columns with tracks of unequal size"]]},
+	]}
+
+	"a figure leaves the label the space beside an intrinsic trailing column": {suite: "android", steps: [
+		{call: "android.render", args: ["<dl><dt>Twenty-eight day training load</dt><dd>18</dd></dl>", "dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px } dd { margin: 0; text-align: right }", {width: 360}]},
+		{pick: ["items.0.items.0.items.0.width.type", "items.0.items.0.items.0.margins.right", "items.0.items.0.items.1.width.type", "items.0.items.0.items.1.text", "whats"], expect: ["match_parent", 16, "wrap_content", "18", []], why: "only the label stretches; the two digits occupy their own width instead of half the row"},
+	]}
+
 	"what is hidden, closed or inert is not drawn": {suite: "android", steps: [
 		{call: "android.render", args: [#"""
 			<p>shown</p><p hidden>a</p><p style="display:none">b</p><p class="gone">c</p><p style="visibility:hidden">d</p>
