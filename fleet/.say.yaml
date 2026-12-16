@@ -1,0 +1,27 @@
+# The pool's verbs (README.md), each on the `fleet` platform, run from this folder: ../saytw <verb>@fleet.
+say:
+  setup:
+    rulemap:
+      fleet:
+        platform: fleet
+        cmds:
+          - do: "use tools.nu [run-mise]; run-mise exec -- deno run -A launch.ts setup"
+  release:
+    rulemap:
+      builtin: null
+      fleet:
+        platform: fleet
+        cmds:
+          - do: "use tools.nu [run-mise]; run-mise exec -- deno run -A launch.ts release"
+  launch:
+    rulemap:
+      fleet:
+        platform: fleet
+        cmds:
+          - do: "use tools.nu [run-mise]; run-mise exec -- deno run -A launch.ts launch"
+  verify:
+    rulemap:
+      fleet:
+        platform: fleet
+        cmds:
+          - do: "use tools.nu [run-mise]; run-mise exec -- deno run -A launch.ts status"

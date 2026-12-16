@@ -47,6 +47,7 @@ and `bin/pronto-journeys` refuse an app that is not.
 - [factory](factory/README.md): the software factory's tools; first the cost ledger, every Claude request on a Mac with its price, issue and pull request: `bin/pronto-factory ledger import|report`.
 - [graph](graph/README.md): the dependency graph of a repository of pronto apps, read from the references in its code: which apps a change reaches, and a key for each CI part from the git trees of what it reads, written by `bin/pronto-graph`.
 - [release-cron](release-cron/README.md): an app released to production on a schedule, from main, by launchd.
+- [fleet](fleet/README.md): an app's verbs on a pool of runners instead of the agent's machine (`./saytw test@fleet`): a pinned runner image, its replicas kept on each host by `./saytw launch@fleet`, rolled by `./saytw release@fleet`.
 - [runners](runners/README.md): GitHub Actions runners on your own cluster, an ARC scale set per repository sharing one BuildKit.
 - [unity](unity/README.md): an app's opt-in to pronto-csharp's Unity host, and its `./saytw unity@local` check.
 
