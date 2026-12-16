@@ -6,6 +6,8 @@ _early: {run: 2, attempt: 5, hash: "first"}
 _later: {run: 3, attempt: 1, blocked: false}
 _retry: {run: 3, attempt: 2, hash: "retry"}
 _blocked: {run: 1, attempt: 1, blocked: true}
+_completeVerdict: {at: 10, hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", names: {read: [], dir: [], stat: [], tree: [], env: []}}
+_partialVerdict: {at: 10, hash: _completeVerdict.hash, names: {read: [], dir: [], stat: [], tree: []}}
 
 cases: {
 	"publishers merge out of order without reviving a discarded or quarantined green": {suite: "harness", steps: [
@@ -18,6 +20,8 @@ cases: {
 		{call: "harness.shadowMerge", args: [_retry, _blocked], expect: _blocked},
 	]}
 	"only fresh final verdicts go to the publisher": {suite: "harness", steps: [
+		{call: "harness.shadowVerdict", args: [_completeVerdict], expect: _completeVerdict},
+		{call: "harness.shadowVerdict", args: [_partialVerdict], expect: null},
 		{call: "harness.shadowVerdict", args: [_blocked & {at: 10}], expect: null},
 		{call: "harness.shadowVerdict", args: [{token: "lease", until: 12}], expect: null},
 		{call: "harness.shadowVerdict", args: [{at: 10, hash: "invalid"}], expect: null},

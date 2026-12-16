@@ -36,6 +36,8 @@ export function verdict(entry) {
   return { at, hash, names: Object.fromEntries(kinds.map((k) => [k, names[k]])) };
 }
 
+// The v1 publisher stamps every entry with run and attempt. An incompatible
+// snapshot (for example one without run) requires a new cache prefix, v2.
 export function merge(current, incoming) {
   const newer = !current || incoming.run > current.run || (incoming.run === current.run && incoming.attempt > current.attempt);
   const state = decide("merge", { blocked: current?.blocked === true, incomingBlock: incoming.blocked === true, newer });

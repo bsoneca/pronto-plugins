@@ -87,7 +87,9 @@ Never share `.task/unit`: those local records can include command arguments and 
 In this repository the intents step restores a GitHub Actions cache snapshot. PRs only read.
 Main checks run in parallel and upload their verdicts, even on test failure. Only the publisher
 queues: it merges those verdicts into the latest snapshot by workflow run number and attempt.
-Quarantine wins in either order. Eviction (seven days unused or cache capacity pressure) can
+Quarantine wins in either order. Its seven days start when it is set; seeing it again does not
+refresh the timestamp. If restore misses, the publisher seeds only after the caches API confirms
+there are no matching main snapshots. Eviction (seven days unused or cache capacity pressure) can
 erase quarantines as well as greens. That costs prediction history only: every suite still runs.
 Refresh the machine here with
 `cue export ./harness/export -e files | jq -j '.["tests/unit/shadow.json"].text' > tests/unit/shadow.json`.

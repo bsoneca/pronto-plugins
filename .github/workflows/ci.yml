@@ -658,6 +658,9 @@ jobs:
     needs: check
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check.outputs.verdicts != '' }}
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     continue-on-error: true
     concurrency:
       group: unit-shadow-main
@@ -681,8 +684,24 @@ jobs:
           key: unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-
-      - run: node .github/scripts/unit-shadow.mjs merge "$RUNNER_TEMP/verdicts" "$RUNNER_TEMP/unit-shadow"
+      # Restore also reports a miss on service errors. Only an independent, successful
+      # listing of zero main snapshots permits starting from an empty directory.
+      - name: Confirm the first snapshot
+        id: seed
+        if: steps.latest.outputs.cache-matched-key == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url="repos/$GITHUB_REPOSITORY/actions/caches?key=unit-shadow-v1-$RUNNER_OS-$RUNNER_ARCH-&ref=refs%2Fheads%2Fmain&per_page=1"
+          if listing=$(gh api "$url") && jq -e '.total_count == 0 and .actions_caches == []' <<< "$listing" >/dev/null; then
+            echo 'empty=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::No restored snapshot and no confirmed empty cache. Skipping publication.'
+          fi
+      - if: steps.latest.outputs.cache-matched-key != '' || steps.seed.outputs.empty == 'true'
+        run: node .github/scripts/unit-shadow.mjs merge "$RUNNER_TEMP/verdicts" "$RUNNER_TEMP/unit-shadow"
       - uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        if: steps.latest.outputs.cache-matched-key != '' || steps.seed.outputs.empty == 'true'
         with:
           path: ${{ runner.temp }}/unit-shadow/*.json
           key: ${{ steps.latest.outputs.cache-primary-key }}
