@@ -10,22 +10,44 @@ _completeVerdict: {at: 10, hash: "0123456789abcdef0123456789abcdef0123456789abcd
 _partialVerdict: {at: 10, hash: _completeVerdict.hash, names: {read: [], dir: [], stat: [], tree: []}}
 
 _checkFiles: ["node/engine/source", ".github/workflows/ci.yml", ".github/actions/install-sayt/action.yml", "mise.lock", "harness/files/tests/unit.ts"]
-_plan: [{name: "a", paths: ["node/engine/a"]}, {name: "b", paths: ["node/engine/b"]}, {name: "cross", paths: ["node/engine/a", "node/engine/b"]}]
+_inventory: "node/engine/release_groups.cue"
+_releaseEntry: "node/engine/release_test.nu"
+_engineFiles: [_inventory, _releaseEntry, "node/engine/a", "node/engine/b", "node/engine/other", "mise.lock"]
+// Only one row names the entrypoint and inventory. Both still affect every group.
+_plan: [{name: "a", paths: ["node/engine/a", _releaseEntry, _inventory]}, {name: "b", paths: ["node/engine/b"]}, {name: "cross", paths: ["node/engine/a", "node/engine/b"]}]
 _groups: ["--group a", "--group b", "--group cross"]
 cases: {
-	"release groups share unowned inputs, and malformed or unsafe plans run the full command": {suite: "harness", steps: [
-		{call: "harness.checkRuns", args: ["engine:release", ["node/engine/release_groups.cue", "node/engine/a", "node/engine/b", "node/engine/other", "mise.lock"], [
+	"release groups always share the entrypoint, inventory, unowned files and pins": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
 			{plan: _plan}, {plan: _plan, pr: true, change: "node/engine/a"},
+			{plan: _plan, pr: true, change: _releaseEntry}, {plan: _plan, pr: true, change: _inventory},
 			{plan: _plan, pr: true, change: "node/engine/other"}, {plan: _plan, pr: true, change: "mise.lock"},
 			{plan: _plan, pr: true, outcome: "fail"},
-			{plan: _plan, planExit: 1, pr: true}, {plan: _plan, invalid: true, pr: true},
-			{plan: [{name: "unsafe", paths: ["../outside"]}], pr: true, outcome: "fail"},
 		]], expect: [
 			[_groups, ["miss", "miss", "miss"], 0], [_groups, ["miss", "hit", "miss"], 0],
 			[_groups, ["miss", "miss", "miss"], 0], [_groups, ["miss", "miss", "miss"], 0],
+			[_groups, ["miss", "miss", "miss"], 0], [_groups, ["miss", "miss", "miss"], 0],
 			[_groups, ["hit", "hit", "hit"], 7],
-			[[""], ["miss"], 0], [[""], ["miss"], 0], [[""], ["miss"], 7],
 		]},
+	]}
+	"without inventory the planner never runs; empty, incomplete or unsafe plans explain the full run": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
+			{plan: _plan, omit: _inventory, fallback: "no inventory"},
+			{plan: _plan, external: "node/engine/a", fallback: "path outside the repository"},
+			{plan: [{name: "empty", paths: []}], fallback: "missing group inputs"},
+			// The engine refuses incomplete case coverage even if stdout looks like a plan.
+			{plan: [_plan[0]], planExit: 1, fallback: "planner exited 1"},
+			{invalid: true, fallback: "invalid JSON"},
+			{plan: [{name: "unsafe", paths: ["../outside"]}], fallback: "path outside the engine inventory", outcome: "fail"},
+		]], expect: [
+			[false, true, true, 0], [true, true, true, 0], [true, true, true, 0],
+			[true, true, true, 0], [true, true, true, 0], [true, true, true, 7],
+		]},
+	]}
+	"machine rechecks a changed board schema or runner image": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["machine", ["machine/cue", "devflow/schema.cue"], [
+			{}, {pr: true}, {pr: true, change: "devflow/schema.cue"}, {pr: true, os: "other"}, {pr: true, image: "two"},
+		]], expect: [["miss", "publish", 0], ["hit", "verified", 0], ["miss", "readonly", 0], ["miss", "readonly", 0], ["miss", "readonly", 0]]},
 	]}
 	"a declared verdict crosses checkouts but no input class can change on a hit": {suite: "harness", steps: [
 		{call: "harness.checkRuns", args: ["engine:release", _checkFiles, [

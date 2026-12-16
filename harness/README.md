@@ -87,12 +87,16 @@ Never share `.task/unit`: those local records can include command arguments and 
 This repository restores one GitHub Actions snapshot before host vetting. PRs only read.
 For commands with subprocesses, `.github/scripts/check-shadow.cue` declares the source trees
 and shared inputs. `check-shadow.js` fingerprints their names, modes, links and contents before
-and after the command, including the workflow and tool pins. The three declared unit suites
-also fingerprint the exported cases. Other unit suites still use observed inputs.
+and after the command, including the workflow, tool pins and runner image version. The three
+declared unit suites also fingerprint the exported cases. Other suites still use observed inputs.
+The machine suite includes the local `devflow/schema.cue`. Its `flakeBoardPin` case also
+fetches `origin/main` and compares that remote schema with the pinned commit. That live
+comparison sits outside the fingerprint and must always run, even on a predicted hit.
 
 With `node/engine/release_groups.cue` present, `release_test.nu --plan` supplies each group's
-name and exact paths. The engine checks case ownership. CI runs every group with `--group`,
-including unassigned engine files in every fingerprint. A missing or invalid plan, a failed
+name and exact paths. CI relies on the engine to reject empty groups and check that each
+test definition has exactly one owner. CI runs every group with `--group` and includes the
+entrypoint, inventory and unassigned engine files in every fingerprint. A missing or invalid plan, a failed
 planner or a path outside the engine inventory sends CI through the original full command.
 
 Keep setup outside a verdict: installs, runtime links, case generation and cache warming must

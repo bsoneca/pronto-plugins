@@ -19,9 +19,9 @@ inputs: {
 	infra: ["unity", "assetlinks", "infra", "examples/infra"]
 	hung: ["release-cron"]
 	engine: list.Concat([_engineShared, ["node/engine"]])
-	group: _engineShared // --plan supplies the exact engine files
+	group: list.Concat([_engineShared, ["node/engine/release_test.nu", "node/engine/release_groups.cue"]])
 	wrapper: ["machine", "bin/pronto-machine"]
 	devflow: ["."] // workflow quotes also read documentation and skills
-	machine: list.Concat([_unit, ["machine", "gcp/engine", "bin"]])
+	machine: list.Concat([_unit, ["machine", "gcp/engine", "bin", "devflow/schema.cue"]])
 	registries: list.Concat([_unit, ["node/host"]])
 }

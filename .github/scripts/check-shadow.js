@@ -17,31 +17,40 @@ function inputs(paths) {
 
 // The engine checks case coverage. Only exclude a file from a group when
 // another group explicitly owns it: every unassigned engine file is shared.
-function releasePlan() {
+function releasePlan([program, ...args]) {
+  const fallback = (reason) => {
+    report(`Release plan: ${reason}; running the mandatory full test`);
+    return null;
+  };
+  let reason = "no inventory";
   try {
     Deno.statSync("node/engine/release_groups.cue");
-    const plan = new Deno.Command("nu", { args: ["node/engine/release_test.nu", "--plan"] }).outputSync();
-    if (!plan.success) return null;
+    reason = "planner unavailable";
+    const plan = new Deno.Command(program, { args: [...args, "--plan"] }).outputSync();
+    if (!plan.success) return fallback(`planner exited ${plan.code}`);
+    reason = "invalid JSON";
     const groups = JSON.parse(text(plan.stdout));
-    if (!Array.isArray(groups) || !groups.length) return null;
+    if (!Array.isArray(groups) || !groups.length) return fallback("missing groups");
+    reason = "invalid or unreadable inputs";
     const names = new Set(), covered = new Set();
     const engine = new Set(inputs(["node/engine"]));
     for (const file of engine) {
-      if (!Deno.realPathSync(file).startsWith(`${Deno.cwd()}/`) || !Deno.statSync(file).isFile) return null;
+      if (!Deno.realPathSync(file).startsWith(`${Deno.cwd()}/`)) return fallback("path outside the repository");
+      if (!Deno.statSync(file).isFile) return fallback("non-file input");
     }
     for (const { name, paths } of groups) {
-      if (typeof name !== "string" || !/^[a-zA-Z0-9_-]+$/.test(name) || names.has(name)) return null;
+      if (typeof name !== "string" || !/^[a-zA-Z0-9_-]+$/.test(name) || names.has(name)) return fallback("invalid or duplicate group");
       names.add(name);
-      if (!Array.isArray(paths) || !paths.length) return null;
+      if (!Array.isArray(paths) || !paths.length) return fallback("missing group inputs");
       for (const path of paths) {
-        if (!engine.has(path)) return null;
+        if (!engine.has(path)) return fallback("path outside the engine inventory");
         covered.add(path);
       }
     }
     return groups.map(({ name, paths }) => ({
       name, files: () => [...paths, ...inputs(["node/engine"]).filter((p) => !covered.has(p))],
     }));
-  } catch { return null; }
+  } catch { return fallback(reason); }
 }
 
 function snapshot(root, paths, command, exact) {
@@ -49,11 +58,12 @@ function snapshot(root, paths, command, exact) {
   for (const name of [...inputs(paths), ...exact()]) {
     const path = join(root, name);
     const stat = Deno.lstatSync(path);
+    if (stat.isSymlink && !Deno.realPathSync(path).startsWith(`${root}/`)) return null;
     const link = stat.isSymlink ? Deno.readLinkSync(path) : "";
     lines.push(JSON.stringify([name, stat.mode, link, sha(Deno.readFileSync(path))]));
   }
   if (!lines.length) throw new Error("empty check inputs");
-  lines.push(JSON.stringify([command, Deno.version, Deno.build, env("CHECK_NODE_VERSION"), env("CONTRACT_PIN")]));
+  lines.push(JSON.stringify([command, Deno.version, Deno.build, env("CHECK_NODE_VERSION"), env("CONTRACT_PIN"), env("ImageOS"), env("ImageVersion")]));
   if (env("UNIT_CASES_FROM")) lines.push(sha(Deno.readFileSync(env("UNIT_CASES_FROM"))));
   // Replay enumerates the whole declaration again, so only its tree digest travels.
   return observation(root, { read: {}, dir: {}, stat: {}, tree: { [root]: key(lines) }, env: {}, cmd: [] });
@@ -106,9 +116,8 @@ async function run(name, command, exact = () => []) {
 if (import.meta.main) {
   const [name, ...command] = Deno.args;
   if (!command.length) command.push("bash", "-e", "-c", await new Response(Deno.stdin.readable).text());
-  const groups = name === "engine:release" && releasePlan();
+  const groups = name === "engine:release" && releasePlan(command);
   if (!groups) {
-    if (name === "engine:release") console.log("No complete release plan; running the full test");
     Deno.exit((await run(name, command)).code);
   }
   let seconds = 0, potential = 0, code = 0;

@@ -16,29 +16,39 @@ export async function checkRuns(name, files, runs) {
     const spec = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["export", `${scripts}check-shadow.cue`] }).output();
     if (!spec.success) throw new Error(decode(spec.stderr));
     await Deno.writeFile(`${tmp}/check-shadow.json`, spec.stdout);
-    await Deno.writeTextFile(`${tmp}/nu`, '#!/bin/sh\n[ "$2" = --plan ] || exit 2\necho "$PLAN"\nexit "$PLAN_EXIT"\n', { mode: 0o755 });
     const results = [];
     for (const [i, run] of runs.entries()) {
       const cwd = `${tmp}/${i}`;
       if (!(await new Deno.Command("git", { args: ["init", "-q", cwd] }).output()).success) throw new Error("git init");
       for (const path of files) {
+        if (run.omit === path) continue;
         await Deno.mkdir(`${cwd}/${path.slice(0, path.lastIndexOf("/") + 1)}`, { recursive: true });
-        await Deno.writeTextFile(`${cwd}/${path}`, path === run.change ? "changed" : "original");
+        if (run.external === path) await Deno.symlink(`${tmp}/check-shadow.json`, `${cwd}/${path}`);
+        else await Deno.writeTextFile(`${cwd}/${path}`, path === run.change ? "changed" : "original");
       }
       const env = {
-        PATH: `${tmp}:${Deno.env.get("PATH")}`, HOME: tmp, RUNNER_TEMP: tmp, GITHUB_REPOSITORY_ID: "fixture",
+        PATH: Deno.env.get("PATH"), HOME: tmp, RUNNER_TEMP: tmp, GITHUB_REPOSITORY_ID: "fixture",
+        ImageOS: run.os ?? "ubuntu", ImageVersion: run.image ?? "one", GITHUB_STEP_SUMMARY: `${tmp}/summary-${i}`,
         PLAN: run.invalid ? "{" : JSON.stringify(run.plan ?? []), PLAN_EXIT: String(run.planExit ?? 0),
         GITHUB_EVENT_NAME: run.pr ? "pull_request" : "push", GITHUB_REF: "refs/heads/main",
         CHECK_NODE_VERSION: run.node ?? "one", UNIT_ALL: run.force ? "1" : "", OUTCOME: run.outcome ?? "pass",
       };
-      const command = 'echo "ran:$UNIT_ALL"; echo "args:$*"; case "$OUTCOME" in fail) exit 7;; drift) echo edit >> node/engine/source;; esac';
+      const command = `
+        if [ "$1" = --plan ]; then touch .git/planned; echo "$PLAN"; exit "$PLAN_EXIT"; fi
+        echo "ran:$UNIT_ALL"
+        echo "args:$*"
+        case "$OUTCOME" in fail) exit 7;; drift) echo edit >> node/engine/source;; esac`;
       const r = await new Deno.Command(Deno.execPath(), { cwd, env, clearEnv: true,
         args: ["run", "--no-config", "-A", `${scripts}check-shadow.js`, name, "sh", "-c", command, "check"],
       }).output();
       const out = decode(r.stdout);
       const m = /prediction=(\w+) actual=\w+ result=(\w+) seconds=([\d.]+) potential_seconds=([\d.]+) skips=0 skipped_seconds=0/.exec(out);
       if (!m || !out.includes(`ran:${env.UNIT_ALL}\n`) || Number(m[4]) !== (m[1] === "hit" ? Number(m[3]) : 0)) throw new Error(out + decode(r.stderr));
-      if (run.plan) {
+      if (run.fallback) {
+        const summary = await Deno.readTextFile(env.GITHUB_STEP_SUMMARY);
+        const planned = [...Deno.readDirSync(`${cwd}/.git`)].some((e) => e.name === "planned");
+        results.push([planned, summary.includes(`Release plan: ${run.fallback};`), out.includes("args:\n"), r.code]);
+      } else if (run.plan) {
         const args = [...out.matchAll(/^args:(.*)$/gm)].map((a) => a[1]);
         const predictions = [...out.matchAll(/shadow prediction=(\w+)/g)].map((p) => p[1]);
         results.push([args, predictions, r.code]);
