@@ -1,5 +1,16 @@
 # harness
 
+The harness adds four rules in `.say.cue` beside the program's `.say.json`. Run `./saytw generate`, `./saytw lint`,
+`./saytw test` and `./saytw integrate@local` directly. Sayt starts the app's pinned Deno
+through mise. The first three run Bayt under a job in the machine pool; a live enclosing
+claim covers them instead when nested. Integration prepares the checkout under one job,
+releases it, then takes a stack with its own ports. CUE still claims memory separately.
+
+Cancellation is asynchronous. If only the launcher dies, the holder checks its PID and
+start time every 250 ms while the command runs, stops the command tree, then releases.
+In local measurements TERM reached the leaf in about 250 ms and the claim was free in
+about 450 ms. Those are observations, not deadlines. A stopped launcher retains its claim.
+
 The test files every pronto app holds byte for byte the same: the one copy of what each app used to
 copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are data"; PRONTO-480).
 

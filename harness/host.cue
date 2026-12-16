@@ -32,12 +32,15 @@ _migrations: _ @embed(file="files/tests/scenarios/migrations.ts", type=text)
 _slow:       _ @embed(file="files/tests/slow.ts", type=text)
 _upgrade:    _ @embed(file="files/tests/gate/upgrade-from-released.ts", type=text)
 
+_say: _ @embed(file="files/.say.cue", type=text)
+
 #Host: H={
 	// Whether the app runs scenarios (tests/scenarios.ts): only then does it get their runner, schema,
 	// selector and helpers.
 	scenarios: *false | bool
 
 	files: {
+		".say.cue": {seed: false, text: _say}
 		"tests/slot.ts": {seed: false, text: _slot}
 		"tests/unit.ts": {seed: false, text: _unit}
 		"tests/unit/select.js": {seed: false, text: _select}
