@@ -48,12 +48,13 @@ import "strings"
 	// The address the door takes the reports at on the page's own origin; GlitchTip's own paths
 	// (`/api/<project>/envelope/`) follow it.
 	prefix: *"/e" | =~"^/[a-z0-9_-]+$"
-	// The pronto-flags flag (flags_spec.cue) that turns the reporter on.
-	flag: *"error_tracking" | =~"^[a-z][a-z0-9_-]{0,63}$"
+	// Keep the original gate unless the app explicitly retires it with flag: "".
+	flag:        *"error_tracking" | "" | =~"^[a-z][a-z0-9_-]{0,63}$"
+	_reportName: [if E.flag == "" {"error_reports"}, E.flag][0]
 	// The pronto-flags flag (flags_spec.cue, default false where the app is released, local true) that lets
 	// pronto-journeys' reporter send an error's message, frames, stack and browser tag. Unnamed or off, an
 	// error leaves as its name alone. It has scenarios of its own, beside the reporter's, once named.
-	detailFlag: *"" | (=~"^[a-z][a-z0-9_-]{0,63}$" & !=E.flag)
+	detailFlag: *"" | (=~"^[a-z][a-z0-9_-]{0,63}$" & !=E._reportName)
 	// Where the journeys reporter's batches go on the page's own origin.
 	detailBeacon: *"/telemetry" | =~"^/[a-z0-9_/-]+$"
 
@@ -94,16 +95,54 @@ import "strings"
 		"errors.sourcemaps.json": {upstream: E.upstream, org: E.org, slug: E.slug, files: E.sourcemaps.files, build: E.sourcemaps.build, token: E.sourcemaps.token}
 		if E.project != 0 && E.key != "" {
 			"errors.scenarios.json": {
-				(E.flag): {
-					accepts: E.scenarios.accepts
-					flags:   [E.flag]
-					actors: eli: name: "Eli"
-					steps: [
-						{by: "eli", open: "/?probe={run}", flag: E.flag},
-						{by: "eli", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, matches: "\"id\"", sent: "\"release\":\"[0-9a-f]{12}\".*\"request\":\\{\"url\":\"https?://[^\"?#]+\"\\}", when: {throw: "scenario-throw-{run}"}}, why: "the uncaught error is one envelope to the door's own address, carrying its release and the page's path alone", flag: E.flag},
-						{http: {path: "\(E.prefix)/api/events", anon: true, expect: {status: 200, has: ["scenario-throw-{run}", "\"type\":\"Error\"", "\"platform\":\"javascript\"", "\"level\":\"error\""], lacks: ["probe={run}", "\"user\"", "\"release\":\"unknown\""]}}, poll: true, why: "what the stand-in kept: the error's type and message, no query of the page's address, no user", flag: E.flag},
-						{by: "eli", never: E._upstreamHost, why: "no address of another host was asked for: the reports go to the page's own origin", flag: E.flag},
-					]
+				// Keep the gated literals in export order: apps commit the generated scenarios.
+				if E.flag != "" {
+					(E.flag): {
+						accepts: E.scenarios.accepts
+						flags:   [E.flag]
+						actors: eli: name: "Eli"
+						steps: [
+							{by: "eli", open: "/?probe={run}", flag: E.flag},
+							{by: "eli", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, matches: "\"id\"", sent: "\"release\":\"[0-9a-f]{12}\".*\"request\":\\{\"url\":\"https?://[^\"?#]+\"\\}", when: {throw: "scenario-throw-{run}"}}, why: "the uncaught error is one envelope to the door's own address, carrying its release and the page's path alone", flag: E.flag},
+							{http: {path: "\(E.prefix)/api/events", anon: true, expect: {status: 200, has: ["scenario-throw-{run}", "\"type\":\"Error\"", "\"platform\":\"javascript\"", "\"level\":\"error\""], lacks: ["probe={run}", "\"user\"", "\"release\":\"unknown\""]}}, poll: true, why: "what the stand-in kept: the error's type and message, no query of the page's address, no user", flag: E.flag},
+							{by: "eli", never: E._upstreamHost, why: "no address of another host was asked for: the reports go to the page's own origin", flag: E.flag},
+						]
+					}
+					"\(E.flag)_tester": {
+						accepts:    E.scenarios.accepts
+						flags:      [E.flag]
+						production: true
+						actors: tess: name: E.scenarios.tester
+						steps: [
+							{by: "tess", open: "/", flag: E.flag},
+							{by: "tess", signIn: true, flag: E.flag},
+							{by: "tess", closeDialogs: true, flag: E.flag},
+							{by: "tess", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, sent: "\"release\":\"[0-9a-f]{12}\"", when: {throw: "production check of \(E.flag) {run}"}}, timeout: 60, why: "the report reaches GlitchTip through the door, which answers 200", flag: E.flag},
+						]
+					}
+				}
+				if E.flag == "" {
+					"error_reports": {
+						accepts: E.scenarios.accepts
+						actors: eli: name: "Eli"
+						steps: [
+							{by: "eli", open: "/?probe={run}"},
+							{by: "eli", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, matches: "\"id\"", sent: "\"release\":\"[0-9a-f]{12}\".*\"request\":\\{\"url\":\"https?://[^\"?#]+\"\\}", when: {throw: "scenario-throw-{run}"}}, why: "the uncaught error is one envelope to the door's own address, carrying its release and the page's path alone"},
+							{http: {path: "\(E.prefix)/api/events", anon: true, expect: {status: 200, has: ["scenario-throw-{run}", "\"type\":\"Error\"", "\"platform\":\"javascript\"", "\"level\":\"error\""], lacks: ["probe={run}", "\"user\"", "\"release\":\"unknown\""]}}, poll: true, why: "what the stand-in kept: the error's type and message, no query of the page's address, no user"},
+							{by: "eli", never: E._upstreamHost, why: "no address of another host was asked for: the reports go to the page's own origin"},
+						]
+					}
+					"error_reports_tester": {
+						accepts:    E.scenarios.accepts
+						production: true
+						actors: tess: name: E.scenarios.tester
+						steps: [
+							{by: "tess", open: "/"},
+							{by: "tess", signIn: true},
+							{by: "tess", closeDialogs: true},
+							{by: "tess", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, sent: "\"release\":\"[0-9a-f]{12}\"", when: {throw: "production check of \(E._reportName) {run}"}}, timeout: 60, why: "the report reaches GlitchTip through the door, which answers 200"},
+						]
+					}
 				}
 				if E.detailFlag != "" {
 					(E.detailFlag): {
@@ -127,18 +166,6 @@ import "strings"
 							{by: "tess", response: {to: E.detailBeacon, method: "POST", status: 200, sent: "\"browser\":\"(instagram|facebook|wv|other)\"", when: {throw: "production check of \(E.detailFlag) {run}", detail: true}}, timeout: 60, why: "the error's beacon carries its browser tag, so the detail is on for the tester", flag: E.detailFlag},
 						]
 					}
-				}
-				"\(E.flag)_tester": {
-					accepts:    E.scenarios.accepts
-					flags:      [E.flag]
-					production: true
-					actors: tess: name: E.scenarios.tester
-					steps: [
-						{by: "tess", open: "/", flag: E.flag},
-						{by: "tess", signIn: true, flag: E.flag},
-						{by: "tess", closeDialogs: true, flag: E.flag},
-						{by: "tess", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, sent: "\"release\":\"[0-9a-f]{12}\"", when: {throw: "production check of \(E.flag) {run}"}}, timeout: 60, why: "the report reaches GlitchTip through the door, which answers 200", flag: E.flag},
-					]
 				}
 			}
 		}

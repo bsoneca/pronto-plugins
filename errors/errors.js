@@ -10,7 +10,7 @@
 // GlitchTip's, sent at release, never the page's), the page's path (no query, no hash, an id-like segment as :id) and the release; no user, no cookie
 // (the request omits them), no breadcrumb and nothing a reader typed.
 //
-// It reports only when the pronto-flags flag config.flag answers true, asked over OFREP on the
+// With a flag configured it reports only when config.flag answers true, asked over OFREP on the
 // page's own origin, as every other flag is. What is thrown before the flag answers is held, then
 // sent or dropped. At most one report of each message, and twenty events a page load.
 
@@ -182,7 +182,7 @@ export default function mount() {
 		// check that throws to see the detail waits for it, never a sleep. Unnamed, it settles "off" at once.
 		document.documentElement.dataset.errorDetail = detail ? "on" : "off";
 	});
-	Promise.all([flagOn(config.flag), releaseOf()]).then(([on, id]) => {
+	Promise.all([config.flag === "" || flagOn(config.flag), releaseOf()]).then(([on, id]) => {
 		release = id;
 		settle(on ? "on" : "off");
 		// Whether it reports is the page's to show: a check waits for it before it throws.

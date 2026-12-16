@@ -118,7 +118,8 @@ export def write [] {
 		} else if $f == "errors.sourcemaps.json" {
 			$value | to json | $"($in)\n" | save-changed errors/sourcemaps.json
 		} else if $f == "errors.scenarios.json" {
-			$"($scenariosHeader)\npackage scenarios\n\n// On a host launch, a thrown error reaches the stand-in through the door's own address and no\n// other host's; in production, as the tester, the live server accepts one, which the flag's flip runs.\nscenarios: ($value | to json)\n" | save-changed $scenarios
+			let flip = if ($out | get -o 'errors.loader.json' | get -o flag) == "" { "" } else { ", which the flag's flip runs" }
+			$"($scenariosHeader)\npackage scenarios\n\n// On a host launch, a thrown error reaches the stand-in through the door's own address and no\n// other host's; in production, as the tester, the live server accepts one($flip).\nscenarios: ($value | to json)\n" | save-changed $scenarios
 		} else {
 			error make {msg: $"errors write: no place for ($f)"}
 		}
