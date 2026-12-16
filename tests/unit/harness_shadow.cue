@@ -9,7 +9,40 @@ _blocked: {run: 1, attempt: 1, blocked: true}
 _completeVerdict: {at: 10, hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", names: {read: [], dir: [], stat: [], tree: [], env: []}}
 _partialVerdict: {at: 10, hash: _completeVerdict.hash, names: {read: [], dir: [], stat: [], tree: []}}
 
+_checkFiles: ["node/engine/source", ".github/workflows/ci.yml", ".github/actions/install-sayt/action.yml", "mise.lock", "harness/files/tests/unit.ts"]
+_plan: [{name: "a", paths: ["node/engine/a"]}, {name: "b", paths: ["node/engine/b"]}, {name: "cross", paths: ["node/engine/a", "node/engine/b"]}]
+_groups: ["--group a", "--group b", "--group cross"]
 cases: {
+	"release groups share unowned inputs, and malformed or unsafe plans run the full command": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", ["node/engine/release_groups.cue", "node/engine/a", "node/engine/b", "node/engine/other", "mise.lock"], [
+			{plan: _plan}, {plan: _plan, pr: true, change: "node/engine/a"},
+			{plan: _plan, pr: true, change: "node/engine/other"}, {plan: _plan, pr: true, change: "mise.lock"},
+			{plan: _plan, pr: true, outcome: "fail"},
+			{plan: _plan, planExit: 1, pr: true}, {plan: _plan, invalid: true, pr: true},
+			{plan: [{name: "unsafe", paths: ["../outside"]}], pr: true, outcome: "fail"},
+		]], expect: [
+			[_groups, ["miss", "miss", "miss"], 0], [_groups, ["miss", "hit", "miss"], 0],
+			[_groups, ["miss", "miss", "miss"], 0], [_groups, ["miss", "miss", "miss"], 0],
+			[_groups, ["hit", "hit", "hit"], 7],
+			[[""], ["miss"], 0], [[""], ["miss"], 0], [[""], ["miss"], 7],
+		]},
+	]}
+	"a declared verdict crosses checkouts but no input class can change on a hit": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", _checkFiles, [
+			{pr: true}, {}, {pr: true}, {force: true},
+			for f in _checkFiles {{pr: true, change: f}},
+			{pr: true, node: "two"}, {pr: true, outcome: "fail"}, {},
+		]], expect: [
+			["miss", "readonly", 0], ["miss", "publish", 0], ["hit", "verified", 0], ["hit", "publish", 0],
+			for _ in _checkFiles {["miss", "readonly", 0]},
+			["miss", "readonly", 0], ["hit", "disagree", 7], ["hit", "publish", 0],
+		]},
+	]}
+	"a mandatory check discards a drifting green and quarantines a failing hit": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", _checkFiles, [
+			{}, {outcome: "drift"}, {}, {outcome: "fail"}, {},
+		]], expect: [["miss", "publish", 0], ["hit", "discard", 0], ["miss", "publish", 0], ["hit", "quarantine", 7], ["quarantined", "quarantined", 0]]},
+	]}
 	"publishers merge out of order without reviving a discarded or quarantined green": {suite: "harness", steps: [
 		{call: "harness.shadowMerge", args: [null, _early], expect: _early},
 		{call: "harness.shadowMerge", args: [_early, _later], expect: _later},

@@ -1,0 +1,27 @@
+// CI commands have a closed set of repository inputs, unlike arbitrary unit
+// subprocesses. Runtime and action pins live in ci.yml and install-sayt.
+package checks
+
+import "list"
+
+// The engine's release test alone can outlast a unit lease. Each check job
+// owns a private snapshot for at most GitHub's hosted job limit.
+leaseMs: 6 * 60 * 60 * 1000
+common: [".github/workflows/ci.yml", ".github/actions/install-sayt", ".github/scripts", ".mise.toml", "mise.lock", "saytw", "cue.mod", "harness", "tests/unit.ts", "tests/unit/select.js", "tests/unit/shadow.js", "tests/unit/shadow.json", "tests/unit/schema.cue"]
+
+// The registry imports all namespaces eagerly. Include indirect modules as
+// well as the cases and the files each suite's subprocesses open themselves.
+_unit: ["tests", "*.js", "*.ts", "*.json", "vault/deno.lock"]
+_engineShared: ["common", "gcp/engine", "identity", "bin"]
+inputs: {
+	packages: ["native", "android", "assetlinks", "ios", "firebase", "gcp", "common", "journeys", "perf", "analytics", "errors", "identity", "migrations", "devflow", "factory", "graph", "release-cron"]
+	services: ["prod-watch", "status", "alerts", "common", "probe", "release-notes", "runners", "fleet"]
+	infra: ["unity", "assetlinks", "infra", "examples/infra"]
+	hung: ["release-cron"]
+	engine: list.Concat([_engineShared, ["node/engine"]])
+	group: _engineShared // --plan supplies the exact engine files
+	wrapper: ["machine", "bin/pronto-machine"]
+	devflow: ["."] // workflow quotes also read documentation and skills
+	machine: list.Concat([_unit, ["machine", "gcp/engine", "bin"]])
+	registries: list.Concat([_unit, ["node/host"]])
+}

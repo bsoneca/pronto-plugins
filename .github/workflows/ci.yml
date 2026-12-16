@@ -66,8 +66,34 @@ jobs:
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch -q --no-tags --unshallow origin; fi
           git fetch -q --no-tags origin "$HEAD_SHA"
           sh .github/scripts/no-personal-mail.sh --commits "$BASE_SHA" "$HEAD_SHA"
+      # Deno, the release binary checked against a pinned checksum rather than fetched by an action.
+      - name: Install Deno
+        env:
+          DENO_VERSION: v2.5.0
+          DENO_SHA256: 4561adb06b13f287a3785276cb29f377b7ffb49d54290178223b037e161446d3
+        run: |
+          dir="$RUNNER_TEMP/deno"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$dir/deno.zip" "https://github.com/denoland/deno/releases/download/$DENO_VERSION/deno-x86_64-unknown-linux-gnu.zip"
+          echo "$DENO_SHA256  $dir/deno.zip" | sha256sum -c -
+          unzip -q "$dir/deno.zip" -d "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+      - name: Restore main's unit predictions (never the local green records)
+        id: shadow
+        continue-on-error: true
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/unit-shadow/*.json
+          key: unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Declare the CI verdict inputs
+        run: |
+          cue export .github/scripts/check-shadow.cue > "$RUNNER_TEMP/check-shadow.json"
+          echo "CHECK_NODE_VERSION=$(node --version)" >> "$GITHUB_ENV"
       - name: Vet each host
         run: |
+          deno run --no-config -A .github/scripts/check-shadow.js packages <<'VET'
           sayt --script tools.nu cue vet -c ./native
           sayt --script tools.nu cue vet -c ./android
           sayt --script tools.nu cue vet -c -t app=check ./android/export
@@ -101,6 +127,7 @@ jobs:
           sayt --script tools.nu cue export ./harness/files/tests/scenarios/schema.cue --out json > /dev/null
           sayt --script tools.nu cue vet -c ./release-cron
           sayt --script tools.nu cue vet -c -t package=check ./release-cron/export
+          VET
           # pause and resume tell the repository's other drivers (a publisher), and are undone when it fails: PRONTO-2575
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/pause_test.sh
           # a failed origin lookup in the wake is no answer: exit 0, the state as it was: PRONTO-905
@@ -116,7 +143,8 @@ jobs:
           # the driver type-checks laid out as an app's copy is (deno check): PRONTO-992
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/typecheck_test.sh
           # a rehearsal past its ceiling is ended as hung (a heartbeat, a frozen driver and a child that ignores TERM included); a slot wait, a sleep and no ceiling are not: PRONTO-990
-          sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/hung_test.sh
+          deno run --no-config -A .github/scripts/check-shadow.js hung sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/hung_test.sh
+          deno run --no-config -A .github/scripts/check-shadow.js services <<'VET'
           sayt --script tools.nu cue vet -c ./prod-watch
           sayt --script tools.nu cue vet -c -t package=check ./prod-watch/export
           sayt --script tools.nu cue vet -c ./status
@@ -137,13 +165,16 @@ jobs:
           # compares the install with, from a root-owned clone. Generated, so it must be current.
           sayt --script tools.nu cue export -t setup=bsoneca-mac -t user=bruno -t home=/Users/bruno ./runners/export -e plan --out json | jq -S -f runners/rendered/normalize.jq | diff - runners/rendered/bsoneca-mac.json
           sayt --script tools.nu cue export -t setup=bsoneca-lenovo -t user=bruno -t home=/home/bruno ./runners/export -e plan --out json | jq -S -f runners/rendered/normalize.jq | diff - runners/rendered/bsoneca-lenovo.json
+          VET
           sayt --script tools.nu nu runners/test.nu
+          deno run --no-config -A .github/scripts/check-shadow.js infra <<'VET'
           sayt --script tools.nu cue vet -c ./unity
           sayt --script tools.nu cue vet -c ./assetlinks
           sayt --script tools.nu cue vet -c -t package=check -t screens=table ./unity/export
           sayt --script tools.nu cue vet -c ./infra
           sayt --script tools.nu cue vet -c ./examples/infra
           sayt --script tools.nu cue vet -c -t module=example.com/infra@v0 -t bucket=my-org-infra-tfstate -t project=my-admin-project ./infra/export
+          VET
       - name: Opt an app into Unity, then refresh it with nothing changed
         run: |
           app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
@@ -337,18 +368,6 @@ jobs:
         run: sayt --script tools.nu nu common/test.nu
       - name: Vet the shared package
         run: sayt --script tools.nu cue vet -c ./common
-      # Deno, the release binary checked against a pinned checksum rather than fetched by an action.
-      - name: Install Deno
-        env:
-          DENO_VERSION: v2.5.0
-          DENO_SHA256: 4561adb06b13f287a3785276cb29f377b7ffb49d54290178223b037e161446d3
-        run: |
-          dir="$RUNNER_TEMP/deno"
-          mkdir -p "$dir"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$dir/deno.zip" "https://github.com/denoland/deno/releases/download/$DENO_VERSION/deno-x86_64-unknown-linux-gnu.zip"
-          echo "$DENO_SHA256  $dir/deno.zip" | sha256sum -c -
-          unzip -q "$dir/deno.zip" -d "$dir"
-          echo "$dir" >> "$GITHUB_PATH"
       # After the step that puts deno on the PATH: the driver is a deno script.
       - name: Opt an app into status, then refresh it keeping its own opt-in, and refuse a webhook URL as a secret
         run: |
@@ -484,34 +503,36 @@ jobs:
           # schema_test.nu resolves the release rules with the config.cue of sayt 0.49.7 (the engine's rule must run before upstream 1.28's deployment-k8s).
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/sayt@0.49.7
           export SAYT_049_DIR=$(sayt --script tools.nu mise where github:bonisoft3/sayt@0.49.7 | tail -n 1)
+          # Installs and links always run, outside each measured verdict.
+          engine() { deno run --no-config -A .github/scripts/check-shadow.js "engine:${CONTRACT_PIN:-$1}" sayt --script tools.nu nu "node/engine/${1}_test.nu"; }
           sayt --script tools.nu cue vet -c ./node/engine/tests
-          for t in schema cluster release restore; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
+          for t in schema cluster release restore; do engine "$t" || exit 1; done
           # the contract with upstream, once for each shape of its release: the providers' names (module v1.21.1, runtime 1.21.0), the deployment (module v1.28.3, runtime 1.28.2) the named release (module v1.31.2, runtime 1.31.1) and its 1.32 form (module v1.32.1, runtime 1.32.0) 1.34's (module v1.34.1, runtime 1.34.0) and 1.36's (module v1.36.1, runtime 1.36.0)
           # upstream's release_test.nu finds mecha at `libraries/mecha` beside the runtimes' install directory, which both runtimes share: each run links the mecha its runtime's bootstrap/mise.lock pins
           # (0.37.0 at 1.21, 0.44.0 at 1.28, 0.46.0 at 1.31, 0.47.0 at 1.32, 0.50.0 at 1.34, 0.52.0 at 1.36).
-          CONTRACT_PIN=1.21.1 PRONTO_RUNTIME="$PRONTO_RUNTIME" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          CONTRACT_PIN=1.21.1 PRONTO_RUNTIME="$PRONTO_RUNTIME" engine contract || exit 1
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_28"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_28" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.28.3 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_28" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          CONTRACT_PIN=1.28.3 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_28" engine contract || exit 1
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_31"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_31" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.31.2 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_31" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          CONTRACT_PIN=1.31.2 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_31" engine contract || exit 1
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_32"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_32" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.32.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_32" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          CONTRACT_PIN=1.32.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_32" engine contract || exit 1
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_34"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_34" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.34.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_34" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          CONTRACT_PIN=1.34.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_34" engine contract || exit 1
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_36"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_36" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.36.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_36" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          CONTRACT_PIN=1.36.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_36" engine contract || exit 1
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_37"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_37" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.37.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_37" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          CONTRACT_PIN=1.37.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_37" engine contract || exit 1
       - name: The machine's cue wrapper against a fake cue
         run: |
           sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine
-          deno test --no-config -A machine/tests/cue_test.ts machine/tests/slot_wedge_test.ts machine/tests/slot_port_base_test.ts machine/tests/slot_ports_test.ts
+          deno run --no-config -A .github/scripts/check-shadow.js wrapper deno test --no-config -A machine/tests/cue_test.ts machine/tests/slot_wedge_test.ts machine/tests/slot_port_base_test.ts machine/tests/slot_ports_test.ts
       - name: Test the Android host
         run: deno test --allow-read --allow-env android/test/host_test.ts android/test/bound_test.ts
       - name: Test the dependency graph's command on a temporary git repository
@@ -528,15 +549,6 @@ jobs:
       # bin/pronto-ios generates, placeholders filled, sourced as sayt runs it. Every other script is parsed as it stands.
       - name: Parse each nushell script
         run: sayt --script tools.nu nu -c 'let bad = (glob **/*.nu | where {|f| not ($f | str contains "/ios/template/") } | where {|f| not (nu-check $f) }); if ($bad | is-not-empty) { print $bad; exit 1 }'
-      - name: Restore main's unit predictions (never the local green records)
-        id: shadow
-        continue-on-error: true
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: ${{ runner.temp }}/unit-shadow/*.json
-          key: unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-
       # The cases' CUE is evaluated once here, from this tree, and handed to every suite (UNIT_CASES_FROM, tests/unit.ts), which otherwise vets and exports all of
       # tests/unit/*.cue again before its first case. The same commands, so the same gate: a vet or export failure fails the step, and a missing or empty export
       # fails the suite that reads it (no cases ran), never a pass with zero cases. The file is removed first, so no earlier one is read, and made read-only. The list
@@ -568,7 +580,14 @@ jobs:
           fi
           # vault/deno.lock holds the hashes of the vault's three npm packages (hpke-js), pinned exactly: a changed tarball fails this check before any suite loads them.
           deno check --no-config --lock=vault/deno.lock --frozen vault/vault.ts vault/emit.ts
-          for s in $suites; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
+          for s in $suites; do
+            runner=()
+            # These subprocess suites have declared inputs. Compare once, with UNIT_ALL still set.
+            case "$s" in
+              devflow|machine|registries) runner=(env -u UNIT_SHADOW_DIR -u UNIT_SHADOW_WRITE -u UNIT_SHADOW_SCOPE deno run --no-config -A .github/scripts/check-shadow.js "$s") ;;
+            esac
+            "${runner[@]}" deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1
+          done
       # Even a failed test may quarantine a previous hit. Send only this run's verdicts.
       - name: Collect main's unit verdicts
         id: collect
