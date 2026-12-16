@@ -58,8 +58,8 @@ apps/brawl-chess's copies to that commit; `.github/ci-shared` holds every other 
 brawl-chess's. To change the harness: change `files/` here and merge; then in pronto move the pin
 to that merge and run `bin/pronto-harness` on every app, in one pull request.
 
-This repository's own `tests/unit.ts`, `tests/unit/select.js` and `tests/unit/schema.cue` are the
-same files, held to `files/` by ci.
+CI checks this repository's `tests/unit.ts` and `tests/unit/{select.js,shadow.js,shadow.json,schema.cue}`
+against the harness installed in an app.
 
 ## Shared predictions never skip tests
 
@@ -75,7 +75,8 @@ UNIT_ALL=1 UNIT_SHADOW_DIR="$HOME/.cache/pronto/unit-shadow" UNIT_SHADOW_SCOPE=p
 
 `prediction=hit actual=pass result=verified` means the reader ran every case and reproduced the
 writer's inputs. Shadow mode forces execution even without `UNIT_ALL`. A writer quarantines a hit
-that fails or observes different inputs. A reader reports `disagree` without changing trusted state.
+that fails or observes different stable inputs. A green run without stable observations is discarded.
+A reader reports `disagree` without changing trusted state. Writers prune records after seven days.
 Busy or expired leases never authorize publication. A missing or broken store leaves the real exit in charge.
 
 The static slot adds scope, target and tool fingerprints to the local selector's inputs. Readers
@@ -83,9 +84,12 @@ resolve hashed dependency names locally and recheck their aggregate SHA. Command
 unresolved paths and nonempty variables outside the machine's allowlist prevent publication.
 Never share `.task/unit`: those local records can include command arguments and absolute paths.
 
-In this repository the intents step restores a GitHub Actions cache snapshot. Only serialized main
-pushes save snapshots, even on test failure, so a quarantine survives. PRs only read. GitHub may
-evict a snapshot; the next run starts cold. Refresh the machine here with
+In this repository the intents step restores a GitHub Actions cache snapshot. PRs only read.
+Main checks run in parallel and upload their verdicts, even on test failure. Only the publisher
+queues: it merges those verdicts into the latest snapshot by workflow run number and attempt.
+Quarantine wins in either order. Eviction (seven days unused or cache capacity pressure) can
+erase quarantines as well as greens. That costs prediction history only: every suite still runs.
+Refresh the machine here with
 `cue export ./harness/export -e files | jq -j '.["tests/unit/shadow.json"].text' > tests/unit/shadow.json`.
 
 ## Picking unit chunks (pick.ts)

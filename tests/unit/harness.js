@@ -4,6 +4,7 @@ import { fileFlake } from "../../harness/files/tests/scenarios/flakes.ts";
 import { casesKey, cueEnv, lockArgs, sha } from "../../harness/files/tests/unit/select.js";
 import { claim, observation } from "./shadow.js";
 import machine from "./shadow.json" with { type: "json" };
+export { merge as shadowMerge, verdict as shadowVerdict } from "./shadow.js";
 
 // Interleave owners of one real file. Time advances only at the calls named by the case.
 export function shadowClaims(events) {
@@ -11,11 +12,11 @@ export function shadowClaims(events) {
   const claims = {};
   let now = 1, input = "original";
   try {
-    return events.map(({ owner, expire, age, change, green, readonly }) => {
+    return events.map(({ owner, expire, age, change, green, readonly, missing, observed }) => {
       if (expire) now += machine.leaseMs;
       if (age) now += machine.maxAgeMs;
       if (change) input = change;
-      if (green !== undefined) return claims[owner].finish(green, claims[owner].snapshot);
+      if (green !== undefined) return claims[owner].finish(green, missing ? null : observed ? { hash: sha(observed), names: {} } : claims[owner].snapshot);
       const c = claim(dir, sha("suite"), !readonly, () => sha(input), () => now);
       claims[owner] = { ...c, snapshot: { hash: sha(input), names: {} } };
       return c.state;

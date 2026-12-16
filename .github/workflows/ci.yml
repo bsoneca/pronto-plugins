@@ -17,13 +17,8 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    # Actions snapshots are immutable, not a shared filesystem. Only main publishes;
-    # its next writer starts from the previous writer's quarantine, never a stale fork.
-    # Beyond 100 waiting jobs GitHub cancels a writer before restore: its inputs may
-    # miss next time, but it cannot save over the latest snapshot. PRs never queue here.
-    concurrency:
-      group: unit-shadow-${{ github.event_name == 'push' && 'main' || github.run_id }}
-      queue: max
+    outputs:
+      verdicts: ${{ steps.verdicts.outputs.artifact-id }}
     # mise asks GitHub's API for the tools' releases and attestations: with the run's read-only
     # token it has the token's rate limit, not the 60 an hour anonymous calls share per runner IP.
     env:
@@ -568,14 +563,21 @@ jobs:
           # vault/deno.lock holds the hashes of the vault's three npm packages (hpke-js), pinned exactly: a changed tarball fails this check before any suite loads them.
           deno check --no-config --lock=vault/deno.lock --frozen vault/vault.ts vault/emit.ts
           for s in $suites; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
-      # A failed real test can quarantine a previous hit. Save that verdict even on red.
-      - name: Publish main's unit predictions
+      # Even a failed test may quarantine a previous hit. Send only this run's verdicts.
+      - name: Collect main's unit verdicts
+        id: collect
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.shadow.outcome == 'success' }}
         continue-on-error: true
-        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        run: node .github/scripts/unit-shadow.mjs collect "$RUNNER_TEMP/unit-shadow" "$RUNNER_TEMP/verdicts"
+      - name: Hand verdicts to the publisher
+        id: verdicts
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ${{ runner.temp }}/unit-shadow/*.json
-          key: ${{ steps.shadow.outputs.cache-primary-key }}
+          name: unit-verdicts-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verdicts/*.json
+          retention-days: 1
       # pronto-api (api/, tests/unit/api_generate.cue): its views run on PGlite, its door in caddy,
       # the version pronto's doors run (caddy:2.11.7-alpine), checked against its release's digest.
       - name: Test pronto-api (caddy 2.11.7)
@@ -649,6 +651,41 @@ jobs:
         run: deno lint --no-config ads && deno test --no-config --allow-read --allow-write --allow-run ads
       - name: Test infra
         run: sayt --script tools.nu nu infra/test.nu
+
+  # Only the short restore/merge/save is serialized. Beyond 100 waiting jobs a
+  # cancelled publisher costs a possible miss, never a stale write or a lost check.
+  publish:
+    needs: check
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check.outputs.verdicts != '' }}
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    concurrency:
+      group: unit-shadow-main
+      queue: max
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tests/unit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.check.outputs.verdicts }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/verdicts
+      - uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        id: latest
+        with:
+          path: ${{ runner.temp }}/unit-shadow/*.json
+          key: unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-
+      - run: node .github/scripts/unit-shadow.mjs merge "$RUNNER_TEMP/verdicts" "$RUNNER_TEMP/unit-shadow"
+      - uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/unit-shadow/*.json
+          key: ${{ steps.latest.outputs.cache-primary-key }}
 
   # The Android host's Kotlin unit tests, android/template's src/test, run the way an app gets
   # them: bin/pronto-android writes the current host into hello-android, whose own pinned toolchain

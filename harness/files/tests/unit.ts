@@ -9,8 +9,8 @@
 // list fails the run.
 // A suite the app gives jobs (suites.cue) runs its cases over that many processes at once, each
 // every n-th case ("-- <suite> <k>/<n>" runs the k-th share alone).
-// Every app's copy of this file, tests/unit/select.js and tests/unit/schema.cue is the same; what
-// an app's cases call is its own tests/unit/registry.js, and its suites its tests/unit/suites.cue.
+// Every app shares this file and tests/unit/{select.js,shadow.js,shadow.json,schema.cue}.
+// An app owns tests/unit/registry.js and tests/unit/suites.cue.
 import { called, casesKey, chunk, cueEnv, holds, imports, key, lockArgs, needed, reach, sha, slotOf, treeSkips } from "./unit/select.js";
 import { dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";

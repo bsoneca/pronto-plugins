@@ -1,5 +1,5 @@
 // First matching guard wins. A claim never authorizes a skip, only the publication
-// of a comparison. A disagreement poisons the slot until its static inputs change.
+// of a comparison. A disagreement quarantines the slot for the life of the record.
 package harness
 
 #Decision: {
@@ -12,8 +12,10 @@ package harness
 		green?: bool
 		same?: bool
 		write?: bool
+		incomingBlock?: bool
+		newer?: bool
 	}
-	state: "quarantined" | "busy" | "hit" | "miss" | "fenced" | "discard" | "quarantine" | "publish" | "verified" | "disagree" | "readonly"
+	state: "quarantined" | "busy" | "hit" | "miss" | "fenced" | "discard" | "quarantine" | "publish" | "verified" | "disagree" | "readonly" | "keep" | "replace"
 }
 
 shadow: {
@@ -28,12 +30,19 @@ shadow: {
 	]
 	finish: [...#Decision] & [
 		{when: {owned: false}, state: "fenced"},
+		{when: {green: true, stable: false}, state: "discard"},
 		{when: {write: false, hit: true, same: false}, state: "disagree"},
 		{when: {write: false, hit: true}, state: "verified"},
 		{when: {write: false}, state: "readonly"},
 		{when: {hit: true, same: false}, state: "quarantine"},
 		{when: {green: false}, state: "discard"},
-		{when: {stable: false}, state: "discard"},
 		{when: {}, state: "publish"},
+	]
+	// Main checks finish out of order. Quarantine wins in either direction.
+	merge: [...#Decision] & [
+		{when: {blocked: true}, state: "keep"},
+		{when: {incomingBlock: true}, state: "replace"},
+		{when: {newer: true}, state: "replace"},
+		{when: {}, state: "keep"},
 	]
 }

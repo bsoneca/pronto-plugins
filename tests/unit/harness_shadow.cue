@@ -2,7 +2,27 @@ package unit
 
 _sample: {executes: {suite: "sample", steps: [{call: "sample.check", expect: true}]}}
 
+_early: {run: 2, attempt: 5, hash: "first"}
+_later: {run: 3, attempt: 1, blocked: false}
+_retry: {run: 3, attempt: 2, hash: "retry"}
+_blocked: {run: 1, attempt: 1, blocked: true}
+
 cases: {
+	"publishers merge out of order without reviving a discarded or quarantined green": {suite: "harness", steps: [
+		{call: "harness.shadowMerge", args: [null, _early], expect: _early},
+		{call: "harness.shadowMerge", args: [_early, _later], expect: _later},
+		{call: "harness.shadowMerge", args: [_later, _early], expect: _later},
+		{call: "harness.shadowMerge", args: [_later, _retry], expect: _retry},
+		{call: "harness.shadowMerge", args: [_retry, _later], expect: _retry},
+		{call: "harness.shadowMerge", args: [_blocked, _retry], expect: _blocked},
+		{call: "harness.shadowMerge", args: [_retry, _blocked], expect: _blocked},
+	]}
+	"only fresh final verdicts go to the publisher": {suite: "harness", steps: [
+		{call: "harness.shadowVerdict", args: [_blocked & {at: 10}], expect: null},
+		{call: "harness.shadowVerdict", args: [{token: "lease", until: 12}], expect: null},
+		{call: "harness.shadowVerdict", args: [{at: 10, hash: "invalid"}], expect: null},
+		{call: "harness.shadowVerdict", args: [{at: 10, blocked: true, extra: "private"}], expect: {at: 10, blocked: true}},
+	]}
 	"a hit executes in a fresh checkout, under UNIT_ALL and over a warm local green": {suite: "harness", steps: [
 		{call: "harness.shadowRuns", args: [[
 			{copy: "a"}, {copy: "b", reader: true, all: true}, {copy: "b"},
@@ -28,6 +48,13 @@ cases: {
 			{owner: "c"}, {owner: "c", green: true}, {owner: "d", readonly: true}, {owner: "d", green: false},
 			{owner: "e", readonly: true}, {owner: "f", age: true},
 		]], expect: ["miss", "discard", "miss", "discard", "miss", "publish", "hit", "disagree", "hit", "miss"]},
+	]}
+	"a green hit without observations is discarded, a stable disagreement is quarantined": {suite: "harness", steps: [
+		{call: "harness.shadowClaims", args: [[
+			{owner: "a"}, {owner: "a", green: true}, {owner: "b"}, {owner: "b", green: true, missing: true},
+			{owner: "c"}, {owner: "c", green: true}, {owner: "d"}, {owner: "d", green: true, change: "new", observed: "new"},
+			{owner: "e"}, {owner: "f", age: true},
+		]], expect: ["miss", "publish", "hit", "discard", "miss", "publish", "hit", "quarantine", "quarantined", "miss"]},
 	]}
 	"commands, sensitive environment and open inputs stay local": {suite: "harness", steps: [
 		{call: "harness.shadowPrivate", args: [["private command"], {}], expect: null},
