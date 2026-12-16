@@ -1948,7 +1948,8 @@ export const stack = (slot: Slot, run: string, more: Record<string, string> = {}
   // The stack is the root of a run of its own (its own process group, so a signal to the launch's reaches only `down`):
   // when it ends, so does everything it started that `down` left.
   let rootpid = 0;
-  const status = ownRun(["sh", "-c", 'out=$1; shift; exec "$@" >"$out" 2>/dev/null </dev/null', "sh", `${run}/processes.log`, "process-compose", ...pc(["-f", ".bayt/process-compose.yaml", "up", "--tui=false"])],
+  // As in launch@host, start only launch and its dependencies. Bare `up` also runs the checks against the rehearsal's stack.
+  const status = ownRun(["sh", "-c", 'out=$1; shift; exec "$@" >"$out" 2>/dev/null </dev/null', "sh", `${run}/processes.log`, "process-compose", ...pc(["-f", ".bayt/process-compose.yaml", "up", "--tui=false", "launch"])],
     { what: `launch slot ${slot.n}`, cwd: slot.dir, env, pgroup: true, stop: owner.stop, onSpawn: (pid) => { rootpid = pid; } });
   const child = { status: status.then((r) => ({ code: r.code })), kill: (sig: Deno.Signal) => { if (rootpid) Deno.kill(rootpid, sig); } };
   let exited = false;

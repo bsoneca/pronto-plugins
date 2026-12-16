@@ -6,9 +6,12 @@
 
 package harness
 
+import "encoding/json"
+
 _slot:       _ @embed(file="files/tests/slot.ts", type=text)
 _unit:       _ @embed(file="files/tests/unit.ts", type=text)
 _select:     _ @embed(file="files/tests/unit/select.js", type=text)
+_shadow:     _ @embed(file="files/tests/unit/shadow.js", type=text)
 _pick:       _ @embed(file="files/tests/unit/pick.ts", type=text)
 _schema:     _ @embed(file="files/tests/unit/schema.cue", type=text)
 _browser:    _ @embed(file="files/tests/browser.ts", type=text)
@@ -38,6 +41,8 @@ _upgrade:    _ @embed(file="files/tests/gate/upgrade-from-released.ts", type=tex
 		"tests/slot.ts": {seed: false, text: _slot}
 		"tests/unit.ts": {seed: false, text: _unit}
 		"tests/unit/select.js": {seed: false, text: _select}
+		"tests/unit/shadow.js": {seed: false, text: _shadow}
+		"tests/unit/shadow.json": {seed: false, text: json.Marshal(shadow) + "\n"}
 		"tests/unit/schema.cue": {seed: false, text: _schema}
 		"tests/browser.ts": {seed: false, text: _browser}
 		"tests/lint.ts": {seed: false, text: _lint}

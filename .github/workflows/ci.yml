@@ -17,6 +17,8 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    outputs:
+      verdicts: ${{ steps.verdicts.outputs.artifact-id }}
     # mise asks GitHub's API for the tools' releases and attestations: with the run's read-only
     # token it has the token's rate limit, not the 60 an hour anonymous calls share per runner IP.
     env:
@@ -204,6 +206,7 @@ jobs:
           for f in tests/unit/pick.ts tests/scenarios.ts tests/scenarios/schema.cue tests/scenarios/select.ts tests/scenarios/early.ts tests/scenarios/gate.ts tests/scenarios/flakes.ts tests/scenarios/verdict.ts tests/scenarios/load.ts tests/scenarios/gap.ts tests/scenarios/gpu.ts tests/scenarios/session.ts tests/scenarios/stack.ts tests/scenarios/migrations.ts tests/slow.ts; do cmp "$app/$f" "harness/files/$f"; done
           ! ./bin/pronto-harness "$(mktemp -d)"
           for f in tests/unit.ts tests/unit/select.js tests/unit/schema.cue; do cmp "$f" "harness/files/$f"; done
+          for f in tests/unit/shadow.js tests/unit/shadow.json; do cmp "$f" "$app/$f"; done
       - name: Write the dependency graph into a repository, and hold this repository's own copies to it
         run: |
           repo=$(mktemp -d)/repo && mkdir -p "$repo" && git -C "$repo" init -q
@@ -519,11 +522,25 @@ jobs:
       # bin/pronto-ios generates, placeholders filled, sourced as sayt runs it. Every other script is parsed as it stands.
       - name: Parse each nushell script
         run: sayt --script tools.nu nu -c 'let bad = (glob **/*.nu | where {|f| not ($f | str contains "/ios/template/") } | where {|f| not (nu-check $f) }); if ($bad | is-not-empty) { print $bad; exit 1 }'
+      - name: Restore main's unit predictions (never the local green records)
+        id: shadow
+        continue-on-error: true
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/unit-shadow/*.json
+          key: unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-
       # The cases' CUE is evaluated once here, from this tree, and handed to every suite (UNIT_CASES_FROM, tests/unit.ts), which otherwise vets and exports all of
       # tests/unit/*.cue again before its first case. The same commands, so the same gate: a vet or export failure fails the step, and a missing or empty export
       # fails the suite that reads it (no cases ran), never a pass with zero cases. The file is removed first, so no earlier one is read, and made read-only. The list
       # is the one tests/unit.ts reads: every name ending in .cue, a dot file too (dotglob).
       - name: Test the intents (tests/unit/*.cue)
+        env:
+          UNIT_ALL: '1'
+          UNIT_SHADOW_DIR: ${{ runner.temp }}/unit-shadow
+          UNIT_SHADOW_SCOPE: ${{ github.repository_id }}/main/ubuntu-24.04
+          UNIT_SHADOW_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
         run: |
           cases="$RUNNER_TEMP/unit-cases.json"
           rm -f "$cases"
@@ -546,6 +563,21 @@ jobs:
           # vault/deno.lock holds the hashes of the vault's three npm packages (hpke-js), pinned exactly: a changed tarball fails this check before any suite loads them.
           deno check --no-config --lock=vault/deno.lock --frozen vault/vault.ts vault/emit.ts
           for s in $suites; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
+      # Even a failed test may quarantine a previous hit. Send only this run's verdicts.
+      - name: Collect main's unit verdicts
+        id: collect
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.shadow.outcome == 'success' }}
+        continue-on-error: true
+        run: node .github/scripts/unit-shadow.mjs collect "$RUNNER_TEMP/unit-shadow" "$RUNNER_TEMP/verdicts"
+      - name: Hand verdicts to the publisher
+        id: verdicts
+        if: ${{ !cancelled() && steps.collect.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-verdicts-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verdicts/*.json
+          retention-days: 1
       # pronto-api (api/, tests/unit/api_generate.cue): its views run on PGlite, its door in caddy,
       # the version pronto's doors run (caddy:2.11.7-alpine), checked against its release's digest.
       - name: Test pronto-api (caddy 2.11.7)
@@ -619,6 +651,60 @@ jobs:
         run: deno lint --no-config ads && deno test --no-config --allow-read --allow-write --allow-run ads
       - name: Test infra
         run: sayt --script tools.nu nu infra/test.nu
+
+  # Only the short restore/merge/save is serialized. Beyond 100 waiting jobs a
+  # cancelled publisher costs a possible miss, never a stale write or a lost check.
+  publish:
+    needs: check
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.check.outputs.verdicts != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    continue-on-error: true
+    concurrency:
+      group: unit-shadow-main
+      queue: max
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tests/unit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.check.outputs.verdicts }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/verdicts
+      - uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        id: latest
+        with:
+          path: ${{ runner.temp }}/unit-shadow/*.json
+          key: unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-
+      # Restore also reports a miss on service errors. Only an independent, successful
+      # listing of zero main snapshots permits starting from an empty directory.
+      - name: Confirm the first snapshot
+        id: seed
+        if: steps.latest.outputs.cache-matched-key == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url="repos/$GITHUB_REPOSITORY/actions/caches?key=unit-shadow-v1-$RUNNER_OS-$RUNNER_ARCH-&ref=refs%2Fheads%2Fmain&per_page=1"
+          if listing=$(gh api "$url") && jq -e '.total_count == 0 and .actions_caches == []' <<< "$listing" >/dev/null; then
+            echo 'empty=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::No restored snapshot and no confirmed empty cache. Skipping publication.'
+          fi
+      - if: steps.latest.outputs.cache-matched-key != '' || steps.seed.outputs.empty == 'true'
+        run: node .github/scripts/unit-shadow.mjs merge "$RUNNER_TEMP/verdicts" "$RUNNER_TEMP/unit-shadow"
+      - uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        if: steps.latest.outputs.cache-matched-key != '' || steps.seed.outputs.empty == 'true'
+        with:
+          path: ${{ runner.temp }}/unit-shadow/*.json
+          key: ${{ steps.latest.outputs.cache-primary-key }}
 
   # The Android host's Kotlin unit tests, android/template's src/test, run the way an app gets
   # them: bin/pronto-android writes the current host into hello-android, whose own pinned toolchain

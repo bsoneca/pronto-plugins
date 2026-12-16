@@ -1,7 +1,68 @@
 // The harness's flake filing (harness/files/tests/scenarios/flakes.ts) on a fake board: one that
 // refuses, one that is missing, one that files. Each call is one filing into a fresh marks folder.
 import { fileFlake } from "../../harness/files/tests/scenarios/flakes.ts";
-import { casesKey, cueEnv, lockArgs } from "../../harness/files/tests/unit/select.js";
+import { casesKey, cueEnv, lockArgs, sha } from "../../harness/files/tests/unit/select.js";
+import { claim, observation } from "./shadow.js";
+import machine from "./shadow.json" with { type: "json" };
+export { merge as shadowMerge, verdict as shadowVerdict } from "./shadow.js";
+
+// Interleave owners of one real file. Time advances only at the calls named by the case.
+export function shadowClaims(events) {
+  const dir = Deno.makeTempDirSync();
+  const claims = {};
+  let now = 1, input = "original";
+  try {
+    return events.map(({ owner, expire, age, change, green, readonly, missing, observed }) => {
+      if (expire) now += machine.leaseMs;
+      if (age) now += machine.maxAgeMs;
+      if (change) input = change;
+      if (green !== undefined) return claims[owner].finish(green, missing ? null : observed ? { hash: sha(observed), names: {} } : claims[owner].snapshot);
+      const c = claim(dir, sha("suite"), !readonly, () => sha(input), () => now);
+      claims[owner] = { ...c, snapshot: { hash: sha(input), names: {} } };
+      return c.state;
+    });
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+}
+
+export function shadowPrivate(cmd, env, open) {
+  return observation("/app", { read: {}, stat: {}, dir: {}, tree: {}, cmd, env, open });
+}
+
+// Two independent copies of the runner. The fixture's unobserved switch simulates
+// a false prediction without changing the cases, modules or observed inputs.
+export async function shadowRuns(runs, cases) {
+  const root = await Deno.makeTempDir();
+  const shared = `${root}/shared`;
+  try {
+    await Deno.writeTextFile(`${root}/cases`, JSON.stringify({ c: cases, j: {} }));
+    for (const copy of ["a", "b"]) {
+      const cwd = `${root}/${copy}`;
+      await Deno.mkdir(`${cwd}/tests/unit`, { recursive: true });
+      for (const f of ["unit.ts", "unit/select.js", "unit/shadow.js", "unit/shadow.json", "unit/schema.cue"]) {
+        await Deno.writeFile(`${cwd}/tests/${f}`, await Deno.readFile(new URL(`../${f}`, import.meta.url)));
+      }
+      await Deno.writeTextFile(`${cwd}/tests/unit/registry.js`, `import { existsSync } from 'node:fs';
+export const registry = (_suite) => ({ sample: { check: () => Deno.readTextFileSync('input').length && Deno.env.get('TZ') && !existsSync('fail') } });`);
+    }
+    const results = [];
+    for (const { copy, all, reader, input, fail, scope, zone, lock } of runs) {
+      const cwd = `${root}/${copy}`;
+      await Deno.writeTextFile(`${cwd}/input`, input ?? "sample");
+      await Deno.writeTextFile(`${cwd}/mise.lock`, lock ?? "pin");
+      if (fail) await Deno.writeTextFile(`${cwd}/fail`, "");
+      const env = { CUE: Deno.env.get("CUE"), PATH: Deno.env.get("PATH"), TMPDIR: root, TZ: zone ?? "Etc/UTC",
+        UNIT_CASES_FROM: `${root}/cases`, UNIT_SHADOW_DIR: shared, UNIT_SHADOW_SCOPE: scope ?? "fixture", UNIT_SHADOW_WRITE: reader ? "0" : "1",
+        UNIT_ALL: all ? "1" : "", NO_COLOR: "1" };
+      const r = await new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "sample"], cwd, env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
+      const out = new TextDecoder().decode(r.stdout);
+      const m = /shadow prediction=(\w+) actual=(\w+) result=(\w+)/.exec(out);
+      if (!m) throw new Error(`no comparison: ${out} ${new TextDecoder().decode(r.stderr)}`);
+      results.push([m[1], m[2], m[3], r.code, /^sample > executes \.\.\. (ok|FAILED)/m.test(out)]);
+    }
+    const records = [...Deno.readDirSync(shared)].filter((f) => f.name.endsWith(".json")).map((f) => Deno.readTextFileSync(`${shared}/${f.name}`));
+    return { results, leaked: records.some((s) => /Etc\/UTC|sample|input|TMPDIR|fixture|TZ/.test(s) || s.includes(root)) };
+  } finally { await Deno.remove(root, { recursive: true }); }
+}
 
 // The unit runner's lock flags (UNIT_LOCK, PRONTO-973), and what deno does with them: `deno info` on a module importing one
 // served here on 127.0.0.1 (no registry, a fresh DENO_DIR), against a lock that names nothing, with the flags lockArgs
@@ -644,8 +705,8 @@ export async function cachedRunExits() {
   } finally { await Deno.remove(dir, { recursive: true }); }
 }
 
-// A forced run ignores a poisoned case cache and still runs the suite's case.
-export async function forcedRunIgnoresPoisonedCache() {
+// Run the real harness against one case in an isolated app.
+async function withCaseCache(check) {
   const dir = await Deno.makeTempDir();
   try {
     const from = (p) => new URL(`../../harness/files/tests/${p}`, import.meta.url);
@@ -656,12 +717,49 @@ export async function forcedRunIgnoresPoisonedCache() {
     const env = { ...Deno.env.toObject() };
     for (const k of ["UNIT_ALL", "UNIT_SUITES", "UNIT_CASES_FROM", "UNIT_OBSERVED_TO", "UNIT_LOCK"]) delete env[k];
     const run = (extra) => new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "a"], cwd: dir, env: { ...env, ...extra }, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
-    const first = await run({}); // writes the cache under `${dir}/.task/unit/_cases/`
-    if (!first.success) throw new Error(`cache setup failed: ${new TextDecoder().decode(first.stderr)}`);
-    const poisoned = [...Deno.readDirSync(`${dir}/.task/unit/_cases`)].filter((e) => e.name.endsWith(".json"));
-    if (poisoned.length === 0) throw new Error("no case cache written");
-    for (const e of poisoned) Deno.writeTextFileSync(`${dir}/.task/unit/_cases/${e.name}`, '{"c":{},"j":{}}');
-    const second = await run({ UNIT_ALL: "1", NO_COLOR: "1" });
-    return { exit: second.code, ranCases: /^a > adds \.\.\. ok/m.test(new TextDecoder().decode(second.stdout)) };
+    return await check(`${dir}/.task/unit/_cases`, run);
   } finally { await Deno.remove(dir, { recursive: true }); }
+}
+
+export function forcedRunIgnoresPoisonedCache() {
+  return withCaseCache(async (cache, run) => {
+    const first = await run({});
+    if (!first.success) throw new Error(`cache setup failed: ${new TextDecoder().decode(first.stderr)}`);
+    const poisoned = [...Deno.readDirSync(cache)].filter((e) => e.name.endsWith(".json"));
+    if (poisoned.length === 0) throw new Error("no case cache written");
+    const empty = '{"c":{},"j":{}}';
+    for (const e of poisoned) Deno.writeTextFileSync(`${cache}/${e.name}`, empty);
+    const second = await run({ UNIT_ALL: "1", NO_COLOR: "1" });
+    const unchanged = poisoned.every((e) => Deno.readTextFileSync(`${cache}/${e.name}`) === empty);
+    return { exit: second.code, ranCases: /^a > adds \.\.\. ok/m.test(new TextDecoder().decode(second.stdout)), unchanged };
+  });
+}
+
+export function caseCachePruning() {
+  return withCaseCache(async (cache, run) => {
+    Deno.mkdirSync(cache, { recursive: true });
+    const record = (i) => `${cache}/${i.toString(16).padStart(64, "0")}.json`;
+    for (let i = 0; i < 16; i++) {
+      Deno.writeTextFileSync(record(i), "{}");
+      Deno.utimeSync(record(i), 100 + i, 100 + i);
+    }
+    const other = `${cache}/notes.json`;
+    Deno.writeTextFileSync(other, "notes");
+    Deno.utimeSync(other, 1, 1);
+    Deno.symlinkSync(other, record(16));
+    const result = await run({});
+    const entries = [...Deno.readDirSync(cache)];
+    return { exit: result.code, notes: Deno.readTextFileSync(other), link: Deno.lstatSync(record(16)).isSymlink,
+      count: entries.length, oldestGone: !entries.some((e) => `${cache}/${e.name}` === record(0)) };
+  });
+}
+
+export function linkedCaseCache() {
+  return withCaseCache(async (cache, run) => {
+    const target = `${cache}-unused`;
+    Deno.mkdirSync(target, { recursive: true });
+    Deno.symlinkSync(target, cache);
+    const result = await run({});
+    return { exit: result.code, entries: [...Deno.readDirSync(target)].length };
+  });
 }
