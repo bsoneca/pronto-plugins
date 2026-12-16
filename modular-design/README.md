@@ -78,6 +78,19 @@ sha256 of each exported module's bytes), `modules` (each module's sorted `needs`
 module that creates it), all sorted, so the same inputs give the same bytes. Once modules.cue has an `app`, every scenario
 (`tests/scenarios/*.cue` but `schema.cue`) declares `module: "<chunk>"`, a module's name or `app`, and `modules/lint.ts` refuses one that does not.
 
+## Release tests by state machine
+
+Release integration tests use the same ownership rule as unit chunks, but the release engine owns their grouping. For example, [the node suite](../node/engine/release_test.nu) runs release code against simulated infrastructure. A change to the lease lifecycle can affect rollback even when no app module changes.
+
+Every node group currently imports the whole engine through `release.nu`, so changing any engine file invalidates every group's cache entry.
+
+Use this contract when splitting a release suite:
+
+- Declare each case once in CUE under the machine whose transition it checks. Give a flow spanning machines one owner and record all the machines it reads. A lease change selects both lease cases and flows that depend on leases.
+- Derive the group runs and the full run from the same inventory. Check it against the test definitions independently. Fail validation on missing, unknown or duplicate cases. Each group starts with fresh fixtures and must pass without relying on another group's side effects.
+- Include the case code, fixtures, machine dependencies and shared inputs in each group's fingerprint. A shared helper, workflow, tool or runtime pin change invalidates every group that uses it. If the affected groups cannot be determined, run the full suite. Keep required setup, installs and links outside cached results.
+- Compare shadow predictions with actual outcomes before allowing reuse. A predicted hit never replaces a mandatory run. Keep the full release rehearsal intact, including checks that need live infrastructure.
+
 ## Tests
 
 - [`tests.cue`](tests.cue): what the host writes, checked with `cue vet`.
