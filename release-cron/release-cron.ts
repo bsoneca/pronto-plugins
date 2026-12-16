@@ -760,7 +760,7 @@ if (verb === "install") {
   const path = [...new Set([mise.replace(/\/mise$/, ""), `${home}/.local/share/mise/shims`, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])].join(":");
   // gcloud's `pronto` configuration, never this Mac's default one, which is the owner's other work
   // and asks to sign in again where launchd cannot answer (integrate@local's check-secrets).
-  const env = { PATH: path, HOME: home, ...schedulerEnv(Deno.env.toObject(), Deno.build.os) };
+  const env = { PATH: path, HOME: home, ...schedulerEnv(Deno.env.toObject()) };
   const job = { label, program: Deno.execPath(), args: ["run", "-A", `${wt}/${appRel}/release-cron/release-cron.ts`, app, "run"], poll: cron.poll };
   if (cron.scheduler.kind === "systemd") {
     const u = systemdUnits({ ...job, log: `${state}/systemd.log`, env });

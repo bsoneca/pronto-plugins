@@ -294,7 +294,7 @@ if (import.meta.main) {
     let gcloudAt = Deno.realPathSync(found);
     if (gcloudAt.split("/").pop() === "mise") gcloudAt = Deno.realPathSync(sh(gcloudAt, ["which", "gcloud"], apps[0]));
     if (gcloudAt.split("/").pop() === "mise") throw new Error(`${found} is a mise shim that names no gcloud: install it, or put the real one on the PATH`);
-    const env = jobEnv({ env: Deno.env.toObject(), os: Deno.build.os, home, gcloud: gcloudAt });
+    const env = jobEnv({ env: Deno.env.toObject(), home, gcloud: gcloudAt });
     // One token, fetched with the job's exact environment before the job is installed: a job that cannot fetch one
     // would only fail in its log, long after. The token is dropped unread; what is said of a failure is gcloud's
     // last lines of stderr.

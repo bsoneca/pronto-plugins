@@ -691,10 +691,9 @@ export const bisectUnit = (label, argv, env, cwd) => ["--user", "--quiet", "--co
 // Every process the check starts inherits both. `os` is Deno.build.os: Linux has no taskpolicy.
 export const lowPriority = (argv, os = "darwin") => [...(os === "darwin" ? ["taskpolicy", "-b"] : []), "nice", "-n", "19", ...argv];
 
-// The environment a scheduled run starts with, beside its PATH and HOME: gcloud's Python and config,
-// each the caller's when set. Homebrew's Python is only a default on macOS; elsewhere gcloud finds its own.
-export const schedulerEnv = (env, os = "darwin") => ({
-  ...(env.CLOUDSDK_PYTHON ? { CLOUDSDK_PYTHON: env.CLOUDSDK_PYTHON } : os === "darwin" ? { CLOUDSDK_PYTHON: "/opt/homebrew/bin/python3.13" } : {}),
+// Let gcloud find its own Python unless the installer chose one.
+export const schedulerEnv = (env) => ({
+  ...(env.CLOUDSDK_PYTHON ? { CLOUDSDK_PYTHON: env.CLOUDSDK_PYTHON } : {}),
   CLOUDSDK_ACTIVE_CONFIG_NAME: env.CLOUDSDK_ACTIVE_CONFIG_NAME ?? "pronto",
 });
 
