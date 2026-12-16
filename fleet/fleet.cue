@@ -180,3 +180,33 @@ workflow: """
 	}
 }
 #Repo: files: ".github/workflows/fleet.yml": {seed: false, text: workflow}
+
+// The controller as a LaunchAgent on the Mac holding the gh login (`cue export ./fleet/export -t home=… -t checkout=…
+// -t path=… -e agent --out text` into ~/Library/LaunchAgents/dev.pronto.fleet.plist): `../saytw launch@fleet` from
+// the checkout's fleet/, at login and again whenever it exits. The checkout must stay (one that tracks main).
+#Agent: G={
+	home!:     string
+	checkout!: string
+	path!:     string
+	label:     "dev.pronto.fleet"
+	_logs:     "\(G.home)/Library/Logs/\(G.label)"
+	text: """
+		<?xml version="1.0" encoding="UTF-8"?>
+		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+		<plist version="1.0">
+		<dict>
+			<key>Label</key><string>\(G.label)</string>
+			<key>ProgramArguments</key><array><string>\(G.checkout)/saytw</string><string>launch@fleet</string></array>
+			<key>WorkingDirectory</key><string>\(G.checkout)/fleet</string>
+			<key>EnvironmentVariables</key><dict><key>PATH</key><string>\(G.path)</string><key>HOME</key><string>\(G.home)</string><key>LC_ALL</key><string>C</string></dict>
+			<key>RunAtLoad</key><true/>
+			<key>KeepAlive</key><true/>
+			<key>ThrottleInterval</key><integer>60</integer>
+			<key>ProcessType</key><string>Background</string>
+			<key>StandardOutPath</key><string>\(G._logs)/stdout.log</string>
+			<key>StandardErrorPath</key><string>\(G._logs)/stderr.log</string>
+		</dict>
+		</plist>
+
+		"""
+}

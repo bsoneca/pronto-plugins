@@ -51,8 +51,14 @@ Run from `fleet/`, all through sayt:
   within a minute of starting backs off from 30 s to 10 min.
 - **Capacity** is a host line in `setups.<name>.hosts` and its `replicas`.
 
-`launch@fleet` runs on the Mac that holds the gh login; keep it running as a LaunchAgent (see `bsoneca/pronto`'s
-docs/queue.md).
+`launch@fleet` runs on the Mac that holds the gh login, as the LaunchAgent `dev.pronto.fleet`, from a checkout that
+stays (one that tracks main):
+
+```sh
+LC_ALL=C ./saytw --script tools.nu cue export ./fleet/export -t home="$HOME" -t checkout="$PWD" -t path="$PATH" \
+  -e agent --out text > ~/Library/LaunchAgents/dev.pronto.fleet.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.pronto.fleet.plist
+```
 
 ## Tests
 
