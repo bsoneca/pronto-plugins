@@ -53,11 +53,11 @@ epoch() {
   echo $(((365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d - 1 - 719468) * 86400 + s))
 }
 
-# One line a pod that asks for the sidecar: namespace|name|phase|deleting|created|owner kind/name@uid|containers|uid,
+# One line a pod that asks for the sidecar: namespace|name|phase|deleting|created|owner kind/name@uid|containers|uid|opt-in,
 # each container (init containers too: a native sidecar is one) with a comma after it. Only the listed namespaces are read.
 pods=""
 for n in $NAMESPACES; do
-  pods="$pods$(k -n "$n" get pods -o go-template='{{range .items}}{{$a := .metadata.annotations}}{{if $a}}{{if eq (index $a "dapr.io/enabled") "true"}}{{.metadata.namespace}}|{{.metadata.name}}|{{.status.phase}}|{{if .metadata.deletionTimestamp}}deleting{{end}}|{{.metadata.creationTimestamp}}|{{range .metadata.ownerReferences}}{{if .controller}}{{.kind}}/{{.name}}@{{.uid}}{{end}}{{end}}|{{range .spec.containers}}{{.name}},{{end}}{{range .spec.initContainers}}{{.name}},{{end}}|{{.metadata.uid}}{{"\n"}}{{end}}{{end}}{{end}}')"$'\n'
+  pods="$pods$(k -n "$n" get pods -o go-template='{{range .items}}{{$a := .metadata.annotations}}{{if $a}}{{if eq (index $a "dapr.io/enabled") "true"}}{{.metadata.namespace}}|{{.metadata.name}}|{{.status.phase}}|{{if .metadata.deletionTimestamp}}deleting{{end}}|{{.metadata.creationTimestamp}}|{{range .metadata.ownerReferences}}{{if .controller}}{{.kind}}/{{.name}}@{{.uid}}{{end}}{{end}}|{{range .spec.containers}}{{.name}},{{end}}{{range .spec.initContainers}}{{.name}},{{end}}|{{.metadata.uid}}|{{if eq (index $a "pronto.dev/heal-stalled-daprd") "true"}}watch{{end}}{{"\n"}}{{end}}{{end}}{{end}}')"$'\n'
 done
 
 # grep's three answers kept apart: 0 a match, 1 none, anything else (it could not read its input, or run) stops the sweep before a workload is
@@ -151,14 +151,100 @@ prune_marks() {
   rm -f "$errf"
 }
 
+# Only a settled, single-replica Deployment can opt in. Verify the whole ownership chain and revision again before a stop.
+sidecar_snapshot() {
+  k -n "$ns" get "pod/$name" "replicaset/$rs" "deployment/$deployment" -o json |
+    jq -er --arg uid "$puid" '
+      def opted: .annotations["pronto.dev/heal-stalled-daprd"] == "true" and .annotations["dapr.io/enabled"] == "true";
+      def owned($parent): [.metadata.ownerReferences[] | select(.controller)] | length == 1 and
+        .[0].kind == $parent.kind and .[0].uid == $parent.metadata.uid and .[0].name == $parent.metadata.name;
+      select(.items | length == 3 and all(.metadata.deletionTimestamp == null)) |
+      (.items | map({key: .kind, value: .}) | from_entries) as {Pod: $p, ReplicaSet: $r, Deployment: $d} |
+      select($p.metadata.uid == $uid and ($p.metadata | opted) and ($p | owned($r)) and ($r | owned($d))) |
+      select($d.spec.template.metadata | opted) |
+      select($d.spec.paused != true and $d.metadata.generation == $d.status.observedGeneration and
+        $d.spec.replicas == 1 and $d.status.replicas == 1 and $d.status.updatedReplicas == 1 and
+        $r.metadata.annotations["deployment.kubernetes.io/revision"] != null and
+        $r.metadata.annotations["deployment.kubernetes.io/revision"] == $d.metadata.annotations["deployment.kubernetes.io/revision"]) |
+      select($p.status.phase == "Running" and $p.spec.hostNetwork != true and ($p.spec.containers | length == 2)) |
+      $p.status.containerStatuses as $cs | select($cs | length == 2 and all(.state.running != null)) |
+      select(any($cs[]; .name != "daprd" and .ready == true)) |
+      $cs[] | select(.name == "daprd" and (.ready | type == "boolean")) |
+      select(.containerID | test("^containerd://[a-f0-9]{64}$")) |
+      [(.containerID | ltrimstr("containerd://")), .ready, $p.status.podIP] | @tsv'
+}
+
+# Keep observations outside the bare-pod marks. A stop consumes the evidence of prior readiness, even if CRI loses its reply.
+observe() {
+  [ "$dry" = 0 ] || return 0
+  mkdir -p "$state.sidecars" && printf '%s %s %s %s\n' "$puid" "${3:-$cid}" "$1" "$2" >"$record.$$" &&
+    mv -f "$record.$$" "$record"
+}
+
+watch_sidecar() {
+  local rs deployment snapshot cid ready ip record prev old since last reply controls current
+  local runtime=${KUBECTL% kubectl}
+  [[ $runtime == */k3s ]] || return 1
+  case " $NAMESPACES " in *" $ns "*) ;; *) return 1 ;; esac
+  [[ $owner =~ ^ReplicaSet/([a-z0-9][a-z0-9.-]*-[a-z0-9]+)@[a-f0-9-]+$ ]] || return 1
+  rs=${BASH_REMATCH[1]}; deployment=${rs%-*}
+  [[ $name =~ ^[a-z0-9][a-z0-9.-]*$ && $puid =~ ^[a-f0-9-]+$ ]] || return 1
+  record="$state.sidecars/$ns.$deployment"
+  prev='' old='' since=0 last=0
+  if [ -e "$record" ]; then
+    read -r prev old since last <"$record" || return 1
+    [[ $since =~ ^[0-9]+$ && $last =~ ^[0-9]+$ ]] || return 1
+  fi
+  if ! snapshot=$(sidecar_snapshot); then
+    if [ "$since" != 0 ]; then observe 0 "$last" "$old" || return 1; fi
+    return 1
+  fi
+  read -r cid ready ip <<<"$snapshot"
+  if [ "$ready" = true ]; then observe 0 "$last"; return; fi
+  # Never restart a sidecar we have not seen ready, or act on a replacement using its predecessor's evidence.
+  [ "$prev:$old" = "$puid:$cid" ] || return 0
+  [ "$now" -ge $((last + COOLDOWN_MINUTES * 60)) ] || return 0
+  [[ $ip =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  # Reset the streak on any other answer, including a timeout or an unhealthy control plane.
+  observe 0 "$last" || return 1
+  reply=$(curl -qsS --noproxy '*' --max-time 5 --max-filesize 4096 -w '\n%{http_code}' "http://$ip:3501/v1.0/healthz") || return 1
+  [ "${reply##*$'\n'}" = 500 ] || return 0
+  jq -se 'length == 1 and .[0].errorCode == "ERR_HEALTH_NOT_READY" and .[0].message == "dapr is not ready: [grpc-api-server grpc-internal-server]"' \
+    <<<"${reply%$'\n'*}" >/dev/null || return 0
+  controls=$(k -n dapr-system get statefulset/dapr-placement-server statefulset/dapr-scheduler-server deployment/dapr-sentry deployment/dapr-operator deployment/dapr-sidecar-injector -o json) || return 1
+  jq -e '.items | length == 5 and all(.spec.replicas > 0 and .status.readyReplicas == .spec.replicas and .metadata.deletionTimestamp == null)' <<<"$controls" >/dev/null || return 1
+  if [ "$since" = 0 ]; then observe "$now" "$last"; return; fi
+  if [ $((now - since)) -lt "$GRACE_SECONDS" ]; then observe "$since" "$last"; return; fi
+  current=$(sidecar_snapshot) || return 1
+  [ "$current" = "$snapshot" ] || return 1
+  # CRI can still report a dead task as running. Never try to clean up a stale runtime record.
+  if ! "$runtime" ctr -n k8s.io tasks ls | awk -v id="$cid" '$1 == id && $3 == "RUNNING" {found++} END {exit found != 1}'; then
+    echo "dapr-heal: $ns/$name: containerd cannot confirm a running task for $cid; no stop" >&2
+    return 1
+  fi
+  "$runtime" crictl inspect "$cid" | jq -e --arg id "$cid" --arg uid "$puid" --arg ns "$ns" --arg pod "$name" '
+    .status | .id == $id and .state == "CONTAINER_RUNNING" and .metadata.name == "daprd" and
+    .labels["io.kubernetes.pod.uid"] == $uid and .labels["io.kubernetes.pod.namespace"] == $ns and .labels["io.kubernetes.pod.name"] == $pod' >/dev/null || return 1
+  if [ "$dry" = 1 ]; then echo "dapr-heal: would stop $ns/$name daprd $cid"; return 0; fi
+  observe 0 "$now" - && flush "$record" "$state.sidecars" || return 1
+  echo "dapr-heal: stopping $ns/$name stalled daprd $cid"
+  "$runtime" crictl stop "$cid"
+}
+
 now=$(date +%s)
 bare=""
 pod_errors=0
-while IFS='|' read -r ns name phase deleting created owner containers puid; do
+while IFS='|' read -r ns name phase deleting created owner containers puid opt; do
   [ -n "$name" ] || continue
   [ -z "$deleting" ] || continue
   case "$phase" in Succeeded | Failed) continue ;; esac
-  case ",$containers" in *,daprd,*) continue ;; esac
+  case ",$containers" in *,daprd,*)
+    if [ "$opt" = watch ] && [ "$phase" = Running ] && ! watch_sidecar; then
+      echo "dapr-heal: $ns/$name: could not verify or recover daprd; check pod and runtime state" >&2
+      failed=1
+    fi
+    continue ;;
+  esac
   # The injector adds the sidecar when the pod is admitted, so a bare pod stays bare; the grace is only for a pod whose
   # creation time cannot be told from one being created this second: it is not judged, but its workload is still not healthy
   # (its mark, below, stays).

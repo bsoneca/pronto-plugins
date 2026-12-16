@@ -387,3 +387,32 @@ cases: "a ReplicaSet name that is not a name is never an argument, and the Repli
 		{pick: ["err"], matches: "is not the one the pod names"},
 	]
 }
+
+_sidecarID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+cases: "only the previously ready sidecar stalled across sweeps is stopped": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.sweeps", args: [[{ready: true}, {}, {at: 419}]], holds: {codes: [0, 0, 0], stops: []}},
+		{call: "daprheal.sweeps", args: [[{ready: true}, {}, {at: 420}, {id: "b", ready: true}, {id: "b"}, {id: "b"}]], holds: {codes: [0, 0, 0, 0, 0, 0], stops: [_sidecarID]}, why: "the grace elapsed, and the replacement inherits the workload cooldown"},
+		{call: "daprheal.sweeps", args: [[{ready: true}, {}, {dry: true}, {}]], holds: {codes: [0, 0, 0, 0], stops: [_sidecarID]}},
+		{pick: ["output", 2], matches: "would stop sample/demo-abc-x daprd"},
+		{call: "daprheal.sweeps", args: [[{ready: true}, {}, {}, {at: 3000}, {at: 3300}]], holds: {stops: [_sidecarID]}, why: "no second stop of the same incident after cooldown"},
+	]
+}
+
+cases: "startup, opt-out, transient errors and a changed sidecar do not qualify": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.sweeps", args: [[{}, {}, {}]], holds: {codes: [0, 0, 0], stops: []}},
+		for guard in [{off: true}, {deleting: true}, {id: "b"}, {ready: true}, {http: 204}, {message: "dapr is not ready: [placement]"}] {
+			{call: "daprheal.sweeps", args: [[{ready: true}, {}, guard]], holds: {codes: [0, 0, 0], stops: []}}
+		},
+	]
+}
+
+cases: "a failed cross-check blocks the sidecar stop and reports the uncertainty": {
+	suite: "daprheal"
+	steps: [for guard in [{appDown: true}, {rolling: true}, {disabled: true}, {outage: true}, {timeout: true}, {replaced: true}, {restarted: true}, {wrong: true}, {stale: true}] {
+		{call: "daprheal.sweeps", args: [[{ready: true}, {}, guard, {}]], holds: {codes: [0, 0, 1, 0], stops: []}}
+	}]
+}

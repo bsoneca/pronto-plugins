@@ -127,3 +127,67 @@ esac
     Deno.removeSync(dir, { recursive: true });
   }
 };
+
+// Reuse a host's observations across sweeps, with a private clock and no real runtime or network.
+export const sweeps = (steps) => {
+  const dir = Deno.makeTempDirSync();
+  const write = (name, value) => Deno.writeTextFileSync(`${dir}/${name}`, typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o755 });
+  try {
+    write('env', `KUBECTL='${dir}/k3s kubectl'\nNAMESPACES=sample\nGRACE_SECONDS=120\nCOOLDOWN_MINUTES=30\n`);
+    write('date', '#!/bin/sh\ncat clock\n');
+    write('sync', '#!/bin/sh\nexit 0\n');
+    write('curl', `#!/bin/sh
+for url do :; done
+[ "$url" = http://192.0.2.1:3501/v1.0/healthz ] || exit 2
+[ -s health ] || exit 28
+cat health`);
+    write('k3s', `#!/bin/sh
+case "$*" in
+  *' -n sample get pods '*) cat inventory ;;
+  *' -n sample get pod/demo-abc-x replicaset/demo-abc deployment/demo -o json')
+    if [ -e seen ]; then cat final; else touch seen; cat snapshot; fi ;;
+  *' -n dapr-system get statefulset/dapr-placement-server '*) cat controls ;;
+  'crictl inspect '*) cat inspect ;;
+  'ctr -n k8s.io tasks ls') cat tasks ;;
+  'crictl stop '*) echo "$3" >> stops ;;
+  *) echo "unexpected: $*" >&2; exit 9 ;;
+esac`);
+    write('stops', '');
+    const owner = (obj) => [{ kind: obj.kind, name: obj.metadata.name, controller: true, uid: obj.metadata.uid }];
+    const codes = [], output = [];
+    for (const [i, s] of steps.entries()) {
+      const uid = uidOf('pod'), id = (s.id ?? 'a').repeat(64);
+      const annotations = { 'dapr.io/enabled': 'true', 'pronto.dev/heal-stalled-daprd': 'true' };
+      const revision = { 'deployment.kubernetes.io/revision': '2' };
+      const deployment = { kind: 'Deployment', metadata: { name: 'demo', uid: uidOf('demo'), generation: 2, annotations: revision },
+        spec: { replicas: 1, template: { metadata: { annotations: s.disabled ? {} : annotations } } },
+        status: { observedGeneration: s.rolling ? 1 : 2, replicas: 1, updatedReplicas: 1 } };
+      const rs = { kind: 'ReplicaSet', metadata: { name: 'demo-abc', uid: uidOf('rs'), annotations: revision, ownerReferences: owner(deployment) } };
+      const pod = { kind: 'Pod', metadata: { uid, name: 'demo-abc-x', annotations, ownerReferences: owner(rs) }, spec: { containers: [{name:'app'}, {name:'daprd'}] },
+        status: { phase: 'Running', podIP: '192.0.2.1', containerStatuses: [
+          { name: 'app', ready: !s.appDown, state: { running: {} } },
+          { name: 'daprd', ready: !!s.ready, state: { running: {} }, containerID: `containerd://${id}` },
+        ] } };
+      write('clock', String(100000 + (s.at ?? i * 300)));
+      write('inventory', `sample|demo-abc-x|Running|${s.deleting ? 'deleting' : ''}|${iso(0)}|ReplicaSet/demo-abc@${rs.metadata.uid}|app,daprd,|${uid}|${s.off ? '' : 'watch'}\n`);
+      write('snapshot', { items: [pod, rs, deployment] });
+      if (s.replaced) pod.metadata.uid = uidOf('replacement');
+      if (s.restarted) pod.status.containerStatuses[1].containerID = `containerd://${'c'.repeat(64)}`;
+      write('final', { items: [pod, rs, deployment] });
+      write('controls', { items: Array.from({ length: 5 }, (_, n) => ({ spec: { replicas: 1 }, status: { readyReplicas: n === 0 && s.outage ? 0 : 1 } })) });
+      write('health', s.timeout ? '' : JSON.stringify({ errorCode: 'ERR_HEALTH_NOT_READY', message: s.message ?? 'dapr is not ready: [grpc-api-server grpc-internal-server]' }) + `\n${s.http ?? 500}`);
+      write('inspect', { status: { id, state: 'CONTAINER_RUNNING', metadata: { name: s.wrong ? 'app' : 'daprd' }, labels: {
+        'io.kubernetes.pod.uid': uid, 'io.kubernetes.pod.namespace': 'sample', 'io.kubernetes.pod.name': 'demo-abc-x',
+      } } });
+      write('tasks', `${id} 42 ${s.stale ? 'STOPPED' : 'RUNNING'}\n`);
+      const r = new Deno.Command('bash', { cwd: dir, args: [script, ...(s.dry ? ['--dry-run'] : [])],
+        env: { DAPR_HEAL_ENV: `${dir}/env`, DAPR_HEAL_STATE: `${dir}/state`, PATH: `${dir}:/usr/bin:/bin` } }).outputSync();
+      codes.push(r.code);
+      output.push(new TextDecoder().decode(r.stdout) + new TextDecoder().decode(r.stderr));
+      try { Deno.removeSync(`${dir}/seen`); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
+    }
+    return { codes, output, stops: Deno.readTextFileSync(`${dir}/stops`).split('\n').filter(Boolean) };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+};
