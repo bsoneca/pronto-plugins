@@ -37,7 +37,7 @@ cases: "a failing modules build names nu's boxed message, not the box": {
 cases: "the app's modules build runs on the app's own sayt, not devflow's": {
 	suite: "devflow"
 	steps: [
-		{call: "flagsexport.appEnvUnder", args: [{SAYT_VERSION: "v0.44.1"}], expect: {SAYT_VERSION: null, home: true}, why: "devflow runs under pronto-plugins' saytw, which exports SAYT_VERSION=v0.44.1; the app's saytw would take it over its own pin and refuse it for want of its digest"},
+		{call: "flagsexport.appEnvUnder", args: [{SAYT_VERSION: "v0.44.1"}], expect: {home: true, SAYT_VERSION: null}, why: "devflow runs under pronto-plugins' saytw, which exports SAYT_VERSION=v0.44.1; the app's saytw would take it over its own pin and refuse it for want of its digest"},
 	]
 }
 
@@ -49,9 +49,12 @@ cases: "the app's modules build resolves its own mise without inheriting launche
 			PATH: "/tools:/data/installs/deno/1/bin:/cache/sayt/mise-v1:/usr/bin"
 			SAYT_MISE_BIN: "/cache/sayt/mise-v1/mise"
 			MISE_DATA_DIR: "/data"
+			MISE_CACHE_DIR: "/cache"
+			MISE_GITHUB_TOKEN: "fixture"
 			MISE_TRUSTED_CONFIG_PATHS: "/plugin"
 			"__MISE_DIFF": "plugin"
 		}]
-		expect: {home: true, PATH: "/tools:/usr/bin", SAYT_MISE_BIN: null, MISE_DATA_DIR: null, MISE_TRUSTED_CONFIG_PATHS: null, "__MISE_DIFF": null}
+		expect: {home: true, PATH: "/tools:/usr/bin", SAYT_MISE_BIN: null, MISE_DATA_DIR: "/data", MISE_CACHE_DIR: "/cache", MISE_GITHUB_TOKEN: "fixture", MISE_TRUSTED_CONFIG_PATHS: null, "__MISE_DIFF": null}
+		why: "the app must use its own mise and trust checks while sharing installed tools and downloads"
 	}]
 }
