@@ -2,7 +2,7 @@
 // integrate@android's runner: an app's CUE scenarios (tests/scenarios/schema.cue) run on an
 // emulator through the system's own touches. Tests are data; this is the runner, as
 // tests/scenarios.ts is the web's. The page is the real DOM in the phone, so a scenario's
-// selectors are the web's: the debug build's driver (Driver.kt, 127.0.0.1:8765 through adb forward)
+// selectors are the web's: the debug build's driver (Driver.kt, a local socket through adb forward)
 // answers {"probe": selector} with the DOM's elements and {"bounds": id} with the drawn view's
 // rectangle, and every action here is `adb shell input` on those pixels.
 //
@@ -264,12 +264,19 @@ async function unlockDevice(): Promise<void> {
   await sh("input keyevent KEYCODE_HOME");
 }
 
+// Only the verifier travels in the launch command. The secret lives for this runner alone.
+const secret = crypto.randomUUID();
+const verifier = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret))),
+  (v) => v.toString(16).padStart(2, "0")).join("");
+let port: number | undefined;
+
 /** The driver's one-line socket: a retry while the app is (re)starting and nothing answers yet. */
 async function ask(q: object): Promise<any | null> {
+  if (!port) return undefined;
   let conn: Deno.Conn;
-  try { conn = await Deno.connect({ hostname: "127.0.0.1", port: 8765 }); } catch { return undefined; }
+  try { conn = await Deno.connect({ hostname: "127.0.0.1", port }); } catch { return undefined; }
   try {
-    await conn.write(new TextEncoder().encode(JSON.stringify(q) + "\n"));
+    await conn.write(new TextEncoder().encode(JSON.stringify({ ...q, secret }) + "\n"));
     const buf = new Uint8Array(1 << 20);
     let got = "";
     for (;;) {
@@ -445,7 +452,7 @@ class Phone {
   /** The link back from a trip, handed to the app as the OS hands it an App Link. */
   private async deliver(url: string) {
     this.page = null;
-    await sh(`am start -W -a android.intent.action.VIEW -d ${quote(url)} -n ${this.id}/.MainActivity`);
+    await sh(`am start -W -a android.intent.action.VIEW -d ${quote(url)} -n ${this.id}/.ScenarioActivity`);
   }
 
   /** The elements a selector finds, each with whether it is shown (not hidden and drawn) and, if so, its box. */
@@ -468,13 +475,15 @@ class Phone {
   async start(path: string, actor: string, unlock: boolean | "cancel" | "touch" = false, boot = 30) {
     // The device's ports to this machine are tied to adb's connection, which a busy emulator drops
     // and remakes: they are made again before every start, so the app always reaches the stack.
-    await adb("forward", "tcp:8765", "tcp:8765");
+    const bound = await adb("forward", `tcp:${port ?? 0}`, `localabstract:pronto-${verifier}`);
+    port ??= Number(bound.trim());
+    if (!port) throw new Fail("adb did not allocate a driver port");
     const door = this.base.match(/^https:\/\/localhost:(\d+)/);
     if (door) await adb("reverse", `tcp:${door[1]}`, `tcp:${door[1]}`);
     this.page = null;
     // A debug or rehearsal build of an app that reads Health Connect may be given other origins (Health.kt).
     const healthOrigins = Deno.env.get("PRONTO_ANDROID_HEALTH_ORIGINS");
-    await sh(`am start -S -n ${this.id}/.MainActivity --es base ${quote(this.base)} --es path ${quote(seeded(path, `${this.scenario}/${actor}`))} --es actor ${quote(actor)} --es browser standin${healthOrigins ? ` --es health_origins ${quote(healthOrigins)}` : ""}`);
+    await sh(`am start -S -n ${this.id}/.ScenarioActivity --es driver ${verifier} --es base ${quote(this.base)} --es path ${quote(seeded(path, `${this.scenario}/${actor}`))} --es actor ${quote(actor)} --es browser standin${healthOrigins ? ` --es health_origins ${quote(healthOrigins)}` : ""}`);
     // The prompt of an app that asks for its owner (Unlock.kt) shows before the driver answers: the sensor is touched once it is up.
     if (unlock === "cancel") {
       // The person dismisses the prompt: the terminal never starts, so nothing waits for it.
@@ -912,7 +921,6 @@ async function main() {
   try {
     await unlockDevice();
     await adb("install", "-r", apk);
-    await adb("forward", "tcp:8765", "tcp:8765");
     const door = running.base.match(/^https:\/\/localhost:(\d+)/);
     if (door) await adb("reverse", `tcp:${door[1]}`, `tcp:${door[1]}`);
     const phone = new Phone(id, running.base);
@@ -942,7 +950,12 @@ async function main() {
       }
     }
   } finally {
-    await running.stop();
+    try {
+      if (port) {
+        try { await sh(`am force-stop ${quote(id)}`); }
+        finally { await adb("forward", "--remove", `tcp:${port}`); }
+      }
+    } finally { await running.stop(); }
   }
   console.log(results.join("\n"));
   if (failed) throw new Fail(`${failed} of ${names.length} scenarios failed`);

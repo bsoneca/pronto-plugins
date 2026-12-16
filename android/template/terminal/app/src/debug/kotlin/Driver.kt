@@ -1,15 +1,20 @@
 package __APPLICATION_ID__
 
 import android.content.Context
+import android.net.LocalServerSocket
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
-import java.net.InetAddress
-import java.net.ServerSocket
 import kotlin.concurrent.thread
 
-// integrate@android's eyes: on loopback in a debug build, reached through adb
+class ScenarioActivity : MainActivity() {
+    override val scenario = true
+}
+
+// integrate@android's eyes: a per-run socket in debug and rehearsal, reached through adb
 // forward. A line in, a line out: {"probe": selector} answers the DOM's elements;
 // {"bounds": id} the drawn view's rectangle on screen, so a tap is the system's own;
 // {"where": true} the page's address; {"session": true} the token, id and guest-ness of the session it holds;
@@ -18,19 +23,33 @@ import kotlin.concurrent.thread
 // {"display": true} whether the page has the whole screen (`fullscreen`, the bars hidden, or `standard`), its viewport in dp and the screen in px;
 // {"frames": true} how many times the screen was drawn; {"hideKeyboard": true} puts the keyboard away, as a person would, without a key the app reads.
 object Driver {
-    private var server: ServerSocket? = null
+    @Volatile private var server: LocalServerSocket? = null
+    private lateinit var address: LocalSocketAddress
+    private lateinit var listener: Thread
 
     fun attach(activity: MainActivity, engine: TerminalEngine, root: View) {
         detach()
-        val socket = ServerSocket(8765, 8, InetAddress.getByName("127.0.0.1"))
+        val verifier = activity.intent.getStringExtra("driver") ?: return
+        if (!verifier.matches(Regex("[0-9a-f]{64}"))) return
+        address = LocalSocketAddress("pronto-$verifier")
+        val socket = LocalServerSocket(address.name)
         server = socket
-        thread(isDaemon = true, name = "pronto-driver") {
-            while (!socket.isClosed) {
+        listener = thread(isDaemon = true, name = "pronto-driver") {
+            while (server === socket) {
                 val c = runCatching { socket.accept() }.getOrNull() ?: break
+                if (server !== socket) { c.close(); break }
+                val uid = c.peerCredentials.uid
+                if (!LaunchPolicy.adbPeer(uid)) { c.close(); continue }
                 thread(isDaemon = true) {
                     c.use {
-                        val line = it.getInputStream().bufferedReader().readLine() ?: return@use
-                        val q = JSONObject(line)
+                        val q = try {
+                            it.soTimeout = 5000
+                            val line = it.inputStream.bufferedReader().readLine() ?: return@use
+                            JSONObject(line)
+                        } catch (_: java.io.IOException) { return@use }
+                        catch (_: org.json.JSONException) { return@use }
+                        if (!LaunchPolicy.authorized(uid, verifier, q.opt("secret") as? String)) return@use
+                        if (server !== socket) return@use
                         val answer = when {
                             q.has("probe") -> runBlocking { engine.probe(q.getString("probe")) }
                             q.has("bounds") -> bounds(activity, root, q.getString("bounds"))
@@ -95,7 +114,13 @@ object Driver {
     }
 
     fun detach() {
-        server?.close()
+        val socket = server ?: return
         server = null
+        // close alone leaves accept blocked with the abstract name still bound.
+        // Wake only the accept thread, never wait for a request that needs the UI.
+        socket.use {
+            LocalSocket().use { it.connect(address) }
+            listener.join()
+        }
     }
 }

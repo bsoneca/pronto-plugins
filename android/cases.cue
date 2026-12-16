@@ -23,6 +23,43 @@ _sha: {
 }
 
 _cases: {
+	launch: {
+		verifier: "79041984310a08ce31c092224cdfab171a97f46c496b8c7452b290cb19ab98d9"
+		requests: [
+			{why: "a request without a secret is refused even from adb", uid: 2000, allowed: false},
+			{why: "a different run", uid: 2000, secret: "other", allowed: false},
+			{why: "an app is not adb", uid: 10042, secret: "scenario-test", allowed: false},
+			{why: "adb and this run", uid: 2000, secret: "scenario-test", allowed: true},
+		]
+		configured: "https://app.example"
+		bases: [
+			{requested: "https://app.example", allowed: true},
+			{requested: "https://localhost:33100", allowed: true},
+			{requested: "https://10.0.2.2:33100", allowed: true},
+			{requested: "https://other.example", allowed: false},
+			{requested: "https://localhost:33100@other.example", allowed: false},
+			{requested: "https://localhost:65536", allowed: false},
+			{requested: "http://localhost:33100", allowed: false},
+		]
+		actor: "one"
+		pins: [
+			{why: "first release launch", actor: "me", driven: false, configured: true, want: "me"},
+			{why: "same release origin", original: "scope", actor: "me", driven: false, configured: true, want: "me"},
+			{why: "new packaged origin", original: "old", actor: "me", driven: false, configured: true, want: "scope"},
+			{why: "different base cannot claim the pin", actor: "me", driven: false, configured: false, want: "scope"},
+			{why: "driven build", actor: "me", driven: true, configured: true, want: "scope"},
+			{why: "different actor", actor: "other", driven: false, configured: true, want: "scope"},
+		]
+		scoped: "scope"
+		partitions: [
+			{base: "https://APP.example:443/", actor: "one", same: true},
+			{base: configured, actor: "two", same: false},
+			{base: "https://app.example:444", actor: "one", same: false},
+			{base: "https://other.example", actor: "one", same: false},
+			{base: "http://app.example:443", actor: "one", same: false},
+		]
+	}
+
 	// OpenPolicy.allows(url, own) (TerminalEngine.kt): where __native_open may hand an address; the one list is native/bridges.cue's.
 	open: native.open.cases
 

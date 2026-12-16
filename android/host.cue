@@ -292,6 +292,7 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 		if H.mode == "terminal" {{do: "use tools.nu [run-mise]; run-mise exec -- deno run -A --no-lock android/terminal/bundle.ts (run-mise where github:bonisoft3/omnishell | str trim)"}},
 	]
 	// PRONTO_BASE names a local stack; the emulator reaches the host at 10.0.2.2.
+	_startActivity: [if H.mode == "terminal" && H.activity == ".MainActivity" {".ScenarioActivity"}, H.activity][0]
 	_startExtras: [if H.mode == "terminal" {"${PRONTO_BASE:+ --es base $PRONTO_BASE}"}, ""][0]
 
 	surface: {
@@ -330,7 +331,7 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 				cmds: list.Concat([H._bundle, [
 					{do: "\(H._gradle) :app:assembleDebug"},
 					{do: "\(H._adb) \"$ANDROID_HOME/platform-tools/adb install -r \(H._apk)\""},
-					{do: "\(H._adb) \"$ANDROID_HOME/platform-tools/adb shell am start -S -n \(H.applicationId)/\(H.activity)\(H._startExtras)\""},
+					{do: "\(H._adb) \"$ANDROID_HOME/platform-tools/adb shell am start -S -n \(H.applicationId)/\(H._startActivity)\(H._startExtras)\""},
 				]])
 			}
 			// The release APK, signed with the app's release key (sign-release.sh, android/android.json's `release`):

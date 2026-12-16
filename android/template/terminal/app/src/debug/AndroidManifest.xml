@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- A debug build talks to a local stack on the host (bundle.ts writes this config). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:networkSecurityConfig="@xml/local_stack" />
+    <application android:networkSecurityConfig="@xml/local_stack">
+        <!-- Only the shell or a privileged diagnostics caller can start a scenario. -->
+        <activity android:name=".ScenarioActivity" android:exported="true"
+            android:permission="android.permission.DUMP" android:excludeFromRecents="true"
+            android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" />
+    </application>
 </manifest>
