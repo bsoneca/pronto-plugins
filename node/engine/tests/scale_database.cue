@@ -82,6 +82,38 @@ _initdbOf: {
 }
 
 cases: {
+	"invoked apps serve through discovery expiry and daprd shutdown, with time left to exit": {
+		_got: {for svc in ["crud", "auth", "plain"] {
+			let pod = (schema.#TuneDeployment & {
+				release: _base
+				in: {
+					metadata: name: "app-\(svc)"
+					spec: template: {
+						if svc != "plain" {metadata: annotations: {"dapr.io/enabled": "true", "dapr.io/app-port": "3000"}}
+						if svc == "crud" {metadata: annotations: "dapr.io/block-shutdown-duration": "20s"}
+						if svc == "auth" {metadata: annotations: {"dapr.io/block-shutdown-duration": "40s", "dapr.io/graceful-shutdown-seconds": "9"}}
+						spec: {
+							terminationGracePeriodSeconds: 30
+							containers: [{name: svc, lifecycle: preStop: sleep: seconds: 15}]
+						}
+					}
+				}
+			}).out.spec.template
+			(svc): {
+				if svc != "plain" {
+					block: pod.metadata.annotations["dapr.io/block-shutdown-duration"]
+					graceful: pod.metadata.annotations["dapr.io/graceful-shutdown-seconds"]
+				}
+				sleep: pod.spec.containers[0].lifecycle.preStop.sleep.seconds
+				grace: pod.spec.terminationGracePeriodSeconds
+			}
+		}}
+		_want: {
+			crud: {block: "30s", graceful: "5", sleep: >(30+5), grace: >sleep}
+			auth: {block: "40s", graceful: "9", sleep: >(40+9), grace: >sleep}
+			plain: {sleep: 15, grace: 30}
+		}
+	}
 	"an initdb command that is not bash -c script is left as upstream renders it, whatever its length": {
 		_got: {
 			none:   (_initdbOf & {command: []}).out.command

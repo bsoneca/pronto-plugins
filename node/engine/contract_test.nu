@@ -509,6 +509,17 @@ def without-crud-pool []: list -> list {
 	}
 }
 
+# Apply the declared drain to upstream's fixtures, including the runtime's longer pod grace.
+def with-dapr-drain []: list -> list {
+	$in | each {|o|
+		let ann = ($o | get -o spec.template.metadata.annotations)
+		if $o.kind != "Deployment" or ($ann | get -o "dapr.io/enabled") != "true" or ($ann | get -o "dapr.io/app-port") == null { return $o }
+		$o | update spec.template.metadata.annotations ($ann | merge {"dapr.io/block-shutdown-duration": "30s", "dapr.io/graceful-shutdown-seconds": "5"})
+			| upsert spec.template.spec.terminationGracePeriodSeconds ([51 ($o | get -o spec.template.spec.terminationGracePeriodSeconds | default 0)] | math max)
+			| update spec.template.spec.containers {|x| $x.spec.template.spec.containers | each {|c| $c | upsert lifecycle.preStop.sleep.seconds 36 } }
+	}
+}
+
 def test_objects_change_only_as_declared [fx: record] {
 	print $"test ($fx.name): the engine's objects are upstream's, but for its declared patches and additions..."
 	for variant in [
@@ -536,7 +547,7 @@ def test_objects_change_only_as_declared [fx: record] {
 		let mine = (if ($rehomed | is-empty) { $mine } else { $mine | without-preview-yield })
 		let theirs = (if ($rehomed | is-empty) { $theirs } else { $theirs | without-preview-yield })
 		let mine = ($mine | without-crud-pool | without-resiliency-policy)
-		let theirs = ($theirs | without-crud-pool | without-resiliency-policy)
+		let theirs = ($theirs | without-crud-pool | without-resiliency-policy | with-dapr-drain)
 		assert equal ($mine | canon | to json) ($theirs | canon | to json) $"variant ($variant | str trim): (differences $mine $theirs)"
 		if $tuned != false and ($tuned.scaled? | default false) {
 			# the tunings themselves: the numbers the fixture's release.cue names, in production and in the preview

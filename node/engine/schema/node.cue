@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The node release engine's schema (README.md, "The node release engine"): the release of a pronto
@@ -2061,7 +2062,6 @@ import (
 			"dapr.io/config":                  "\(release.name)-dapr-config"
 			"dapr.io/enable-metrics":          "true"
 			"dapr.io/metrics-port":            "9090"
-			"dapr.io/block-shutdown-duration": "20s"
 		}
 	}
 
@@ -2117,8 +2117,6 @@ import (
 							if s.jail {securityContext: procMount: "Unmasked"}
 							image:           (imageOf & {svc: n}).out
 							imagePullPolicy: release.environment.imagePullPolicy
-							// A pod going away keeps serving while the mesh learns of its successor.
-							lifecycle: preStop: sleep: seconds: 15
 							ports: [{name: "http", containerPort: s.port}, if s.metrics != _|_ if s.metrics.port != s.port {{name: "metrics", containerPort: s.metrics.port}}]
 							env: list.Concat([
 								[for k, v in s.env if k != "ORIGIN" {name: k, value: v}],
@@ -2292,7 +2290,6 @@ import (
 							imagePullPolicy: release.environment.imagePullPolicy
 							command:         ["rclone"]
 							args:            ["serve", "s3", "--addr=0.0.0.0:\(blobsPorts.rcloneS3)", "--vfs-cache-mode=off", "objects:"]
-							lifecycle: preStop: sleep: seconds: 15
 							ports: [{name: "http", containerPort: blobsPorts.rcloneS3}]
 							// mecha's blob plane over the bucket: a combine remote names its root mecha-objects, and the pod's
 							// service account reaches it with no key.
@@ -2345,7 +2342,6 @@ import (
 							name:            "imgproxy"
 							image:           (imageOf & {svc: "imgproxy"}).out
 							imagePullPolicy: release.environment.imagePullPolicy
-							lifecycle: preStop: sleep: seconds: 15
 							ports: [{name: "http", containerPort: blobsPorts.imgproxy}]
 							// As the app's compose: mecha's presets alone, no key signs a URL.
 							env: [
@@ -2875,7 +2871,18 @@ import (
 				// Dapr's sidecar probes (Release.daprProbes), on a pod that asks for a sidecar and says nothing of its own about them.
 				let meta = [if in.spec.template.metadata != _|_ {in.spec.template.metadata}, {}][0]
 				let ann = [if meta.annotations != _|_ {meta.annotations}, {}][0]
-				let mesh = len([if ann["dapr.io/enabled"] != _|_ if ann["dapr.io/enabled"] == "true" if !release._publisher {true}]) > 0
+				let enabled = [if ann["dapr.io/enabled"] != _|_ {ann["dapr.io/enabled"]}, "false"][0] == "true"
+				let mesh = enabled && !release._publisher
+				// Dapr 1.16's resolverCacheTTL starts at the last DNS lookup, not at deletion.
+				// Allow for EndpointSlice propagation and CoreDNS's Kubernetes TTL before that lookup.
+				let invoked = enabled && ann["dapr.io/app-port"] != _|_
+				let addressCache = 20
+				let dnsTTL = 5
+				let propagation = 5
+				let second = time.ParseDuration("1s")
+				let block = list.Max([propagation + dnsTTL + addressCache, if ann["dapr.io/block-shutdown-duration"] != _|_ {div(time.ParseDuration(ann["dapr.io/block-shutdown-duration"])+second-1, second)}])
+				let graceful = list.Max([5, if ann["dapr.io/graceful-shutdown-seconds"] != _|_ {strconv.Atoi(ann["dapr.io/graceful-shutdown-seconds"])}])
+				let appSleep = list.Max([block + graceful + 1, for c in appContainers if c.lifecycle.preStop.sleep.seconds != _|_ {c.lifecycle.preStop.sleep.seconds}])
 				if in.spec.template.metadata != _|_ {
 					metadata: {
 						for k, v in meta if k != "annotations" {(k): v}
@@ -2883,16 +2890,30 @@ import (
 							annotations: {
 								if mesh for k, v in daprProbeAnnotations if ann[k] == _|_ {(k): v}
 								if mesh if !production for k, v in sidecarLimitAnnotations if ann[k] == _|_ {(k): v}
-								for k, v in ann {(k): v}
+								if invoked {
+									"dapr.io/block-shutdown-duration": "\(block)s"
+									"dapr.io/graceful-shutdown-seconds": "\(graceful)"
+								}
+								for k, v in ann if !invoked || (k != "dapr.io/block-shutdown-duration" && k != "dapr.io/graceful-shutdown-seconds") {(k): v}
 							}
 						}
 					}
 				}
 				spec: {
-					for k, v in in.spec.template.spec if k != "containers" && (production || k != "priorityClassName") {(k): v}
+					for k, v in in.spec.template.spec if k != "containers" && (production || k != "priorityClassName") && (!invoked || k != "terminationGracePeriodSeconds") {(k): v}
+					if invoked {
+						terminationGracePeriodSeconds: list.Max([appSleep + 15, if in.spec.template.spec.terminationGracePeriodSeconds != _|_ {in.spec.template.spec.terminationGracePeriodSeconds}])
+					}
 					if !production {priorityClassName: release.previewYield.priorityClass}
 					containers: [for c in in.spec.template.spec.containers {
-						for k, v in c if k != "resources" && k != "env" {(k): v}
+						for k, v in c if k != "resources" && k != "env" && (!invoked || k != "lifecycle") {(k): v}
+						if invoked {
+							lifecycle: {
+								if c.lifecycle != _|_ for k, v in c.lifecycle if k != "preStop" {(k): v}
+								if c.lifecycle.preStop != _|_ if c.lifecycle.preStop.sleep == _|_ {preStop: error("cannot replace a custom preStop with the Dapr drain")}
+								preStop: sleep: seconds: appSleep
+							}
+						}
 						// Only a container with a liveness probe: one with a readiness probe alone (the lake writer's "patient" one, vector, a daprd on a TCP port) is not one a probe kills, and stays so.
 						if c.startupProbe == _|_ if c.livenessProbe != _|_ {
 							startupProbe: {
