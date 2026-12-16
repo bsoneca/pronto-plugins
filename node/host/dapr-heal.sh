@@ -154,10 +154,11 @@ prune_marks() {
 # Only a settled, single-replica Deployment can opt in. Verify the whole ownership chain and revision again before a stop.
 sidecar_snapshot() {
   k -n "$ns" get "pod/$name" "replicaset/$rs" "deployment/$deployment" -o json |
-    jq -er --arg uid "$puid" '
+    jq -sr --arg uid "$puid" '
       def opted: .annotations["pronto.dev/heal-stalled-daprd"] == "true" and .annotations["dapr.io/enabled"] == "true";
       def owned($parent): [.metadata.ownerReferences[] | select(.controller)] | length == 1 and
         .[0].kind == $parent.kind and .[0].uid == $parent.metadata.uid and .[0].name == $parent.metadata.name;
+      if length != 1 then error("expected one workload list") else .[0] end |
       select(.items | length == 3 and all(.metadata.deletionTimestamp == null)) |
       (.items | map({key: .kind, value: .}) | from_entries) as {Pod: $p, ReplicaSet: $r, Deployment: $d} |
       select($p.metadata.uid == $uid and ($p.metadata | opted) and ($p | owned($r)) and ($r | owned($d))) |
@@ -170,19 +171,19 @@ sidecar_snapshot() {
       $p.status.containerStatuses as $cs | select($cs | length == 2 and all(.state.running != null)) |
       select(any($cs[]; .name != "daprd" and .ready == true)) |
       $cs[] | select(.name == "daprd" and (.ready | type == "boolean")) |
-      select(.containerID | test("^containerd://[a-f0-9]{64}$")) |
+      select((.containerID // "") | test("^containerd://[a-f0-9]{64}$")) |
       [(.containerID | ltrimstr("containerd://")), .ready, $p.status.podIP] | @tsv'
 }
 
 # Keep observations outside the bare-pod marks. A stop consumes the evidence of prior readiness, even if CRI loses its reply.
 observe() {
   [ "$dry" = 0 ] || return 0
-  mkdir -p "$state.sidecars" && printf '%s %s %s %s\n' "$puid" "${3:-$cid}" "$1" "$2" >"$record.$$" &&
+  mkdir -p "$state.sidecars" && printf '%s %s %s %s\n' "${4:-$puid}" "${3:-$cid}" "$1" "$2" >"$record.$$" &&
     mv -f "$record.$$" "$record"
 }
 
 watch_sidecar() {
-  local rs deployment snapshot cid ready ip record prev old since last reply controls current
+  local rs deployment snapshot cid ready ip record prev old since last reply controls current rc=0
   local runtime=${KUBECTL% kubectl}
   [[ $runtime == */k3s ]] || return 1
   case " $NAMESPACES " in *" $ns "*) ;; *) return 1 ;; esac
@@ -191,13 +192,17 @@ watch_sidecar() {
   [[ $name =~ ^[a-z0-9][a-z0-9.-]*$ && $puid =~ ^[a-f0-9-]+$ ]] || return 1
   record="$state.sidecars/$ns.$deployment"
   prev='' old='' since=0 last=0
-  if [ -e "$record" ]; then
-    read -r prev old since last <"$record" || return 1
-    [[ $since =~ ^[0-9]+$ && $last =~ ^[0-9]+$ ]] || return 1
+  if [ -e "$record" ] && { ! read -r prev old since last <"$record" ||
+    ! [[ $prev =~ ^[a-f0-9-]{36}$ && $old =~ ^(-|[a-f0-9]{64})$ && $since =~ ^(0|[1-9][0-9]{0,9})$ && $last =~ ^(0|[1-9][0-9]{0,9})$ ]]; }; then
+    # A damaged mark proves neither prior readiness nor the end of a cooldown.
+    prev='' old=- since=0 last=$now
+    observe 0 "$last" - || return 1
   fi
-  if ! snapshot=$(sidecar_snapshot); then
-    if [ "$since" != 0 ]; then observe 0 "$last" "$old" || return 1; fi
-    return 1
+  # A successful query with no eligible pod (e.g. a surge) breaks the streak without failing the timer.
+  snapshot=$(sidecar_snapshot) || rc=1
+  if [ "$rc" != 0 ] || [ -z "$snapshot" ]; then
+    if [ "$since" != 0 ]; then observe 0 "$last" "$old" "$prev" || return 1; fi
+    return "$rc"
   fi
   read -r cid ready ip <<<"$snapshot"
   if [ "$ready" = true ]; then observe 0 "$last"; return; fi
@@ -216,7 +221,7 @@ watch_sidecar() {
   if [ "$since" = 0 ]; then observe "$now" "$last"; return; fi
   if [ $((now - since)) -lt "$GRACE_SECONDS" ]; then observe "$since" "$last"; return; fi
   current=$(sidecar_snapshot) || return 1
-  [ "$current" = "$snapshot" ] || return 1
+  [ "$current" = "$snapshot" ] || return 0
   # CRI can still report a dead task as running. Never try to clean up a stale runtime record.
   if ! "$runtime" ctr -n k8s.io tasks ls | awk -v id="$cid" '$1 == id && $3 == "RUNNING" {found++} END {exit found != 1}'; then
     echo "dapr-heal: $ns/$name: containerd cannot confirm a running task for $cid; no stop" >&2

@@ -135,7 +135,10 @@ export const sweeps = (steps) => {
   try {
     write('env', `KUBECTL='${dir}/k3s kubectl'\nNAMESPACES=sample\nGRACE_SECONDS=120\nCOOLDOWN_MINUTES=30\n`);
     write('date', '#!/bin/sh\ncat clock\n');
-    write('sync', '#!/bin/sh\nexit 0\n');
+    write('sync', `#!/bin/sh
+[ "$1" = "$DAPR_HEAL_STATE.sidecars/sample.demo" ] && [ "$2" = "$DAPR_HEAL_STATE.sidecars" ] || exit 1
+read -r uid id since last <"$1" || exit 1
+echo "flush $id $since $last" >> events`);
     write('curl', `#!/bin/sh
 for url do :; done
 [ "$url" = http://192.0.2.1:3501/v1.0/healthz ] || exit 2
@@ -145,23 +148,25 @@ cat health`);
 case "$*" in
   *' -n sample get pods '*) cat inventory ;;
   *' -n sample get pod/demo-abc-x replicaset/demo-abc deployment/demo -o json')
+    [ ! -e unavailable ] || exit 1
     if [ -e seen ]; then cat final; else touch seen; cat snapshot; fi ;;
   *' -n dapr-system get statefulset/dapr-placement-server '*) cat controls ;;
   'crictl inspect '*) cat inspect ;;
   'ctr -n k8s.io tasks ls') cat tasks ;;
-  'crictl stop '*) echo "$3" >> stops ;;
+  'crictl stop '*) echo stop >> events; echo "$3" >> stops ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
 esac`);
     write('stops', '');
+    write('events', '');
     const owner = (obj) => [{ kind: obj.kind, name: obj.metadata.name, controller: true, uid: obj.metadata.uid }];
     const codes = [], output = [];
     for (const [i, s] of steps.entries()) {
-      const uid = uidOf('pod'), id = (s.id ?? 'a').repeat(64);
+      const uid = uidOf(s.newPod ? 'new' : 'pod'), id = (s.id ?? 'a').repeat(64);
       const annotations = { 'dapr.io/enabled': 'true', 'pronto.dev/heal-stalled-daprd': 'true' };
       const revision = { 'deployment.kubernetes.io/revision': '2' };
       const deployment = { kind: 'Deployment', metadata: { name: 'demo', uid: uidOf('demo'), generation: 2, annotations: revision },
-        spec: { replicas: 1, template: { metadata: { annotations: s.disabled ? {} : annotations } } },
-        status: { observedGeneration: s.rolling ? 1 : 2, replicas: 1, updatedReplicas: 1 } };
+        spec: { replicas: s.scale ?? 1, template: { metadata: { annotations: s.disabled ? {} : annotations } } },
+        status: { observedGeneration: s.rolling ? 1 : 2, replicas: s.surge ? 2 : s.scale ?? 1, updatedReplicas: s.scale ?? 1 } };
       const rs = { kind: 'ReplicaSet', metadata: { name: 'demo-abc', uid: uidOf('rs'), annotations: revision, ownerReferences: owner(deployment) } };
       const pod = { kind: 'Pod', metadata: { uid, name: 'demo-abc-x', annotations, ownerReferences: owner(rs) }, spec: { containers: [{name:'app'}, {name:'daprd'}] },
         status: { phase: 'Running', podIP: '192.0.2.1', containerStatuses: [
@@ -170,23 +175,27 @@ esac`);
         ] } };
       write('clock', String(100000 + (s.at ?? i * 300)));
       write('inventory', `sample|demo-abc-x|Running|${s.deleting ? 'deleting' : ''}|${iso(0)}|ReplicaSet/demo-abc@${rs.metadata.uid}|app,daprd,|${uid}|${s.off ? '' : 'watch'}\n`);
-      write('snapshot', { items: [pod, rs, deployment] });
+      if (s.unavailable) write('unavailable', '');
+      if (s.record !== undefined) write('state.sidecars/sample.demo', s.record);
+      if (s.unreadable) Deno.chmodSync(`${dir}/state.sidecars/sample.demo`, 0);
+      write('snapshot', s.invalid ? '{' : { items: [pod, rs, deployment] });
       if (s.replaced) pod.metadata.uid = uidOf('replacement');
       if (s.restarted) pod.status.containerStatuses[1].containerID = `containerd://${'c'.repeat(64)}`;
       write('final', { items: [pod, rs, deployment] });
       write('controls', { items: Array.from({ length: 5 }, (_, n) => ({ spec: { replicas: 1 }, status: { readyReplicas: n === 0 && s.outage ? 0 : 1 } })) });
-      write('health', s.timeout ? '' : JSON.stringify({ errorCode: 'ERR_HEALTH_NOT_READY', message: s.message ?? 'dapr is not ready: [grpc-api-server grpc-internal-server]' }) + `\n${s.http ?? 500}`);
+      write('health', s.timeout ? '' : JSON.stringify({ errorCode: s.errorCode ?? 'ERR_HEALTH_NOT_READY', message: s.message ?? 'dapr is not ready: [grpc-api-server grpc-internal-server]' }) + `\n${s.http ?? 500}`);
       write('inspect', { status: { id, state: 'CONTAINER_RUNNING', metadata: { name: s.wrong ? 'app' : 'daprd' }, labels: {
-        'io.kubernetes.pod.uid': uid, 'io.kubernetes.pod.namespace': 'sample', 'io.kubernetes.pod.name': 'demo-abc-x',
+        'io.kubernetes.pod.uid': s.wrongUid ? uidOf('other') : uid, 'io.kubernetes.pod.namespace': s.wrongNamespace ? 'other' : 'sample', 'io.kubernetes.pod.name': 'demo-abc-x',
       } } });
       write('tasks', `${id} 42 ${s.stale ? 'STOPPED' : 'RUNNING'}\n`);
       const r = new Deno.Command('bash', { cwd: dir, args: [script, ...(s.dry ? ['--dry-run'] : [])],
         env: { DAPR_HEAL_ENV: `${dir}/env`, DAPR_HEAL_STATE: `${dir}/state`, PATH: `${dir}:/usr/bin:/bin` } }).outputSync();
       codes.push(r.code);
+      if (s.unavailable) Deno.removeSync(`${dir}/unavailable`);
       output.push(new TextDecoder().decode(r.stdout) + new TextDecoder().decode(r.stderr));
       try { Deno.removeSync(`${dir}/seen`); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
     }
-    return { codes, output, stops: Deno.readTextFileSync(`${dir}/stops`).split('\n').filter(Boolean) };
+    return { codes, output, events: Deno.readTextFileSync(`${dir}/events`).trim().split('\n'), stops: Deno.readTextFileSync(`${dir}/stops`).split('\n').filter(Boolean) };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }

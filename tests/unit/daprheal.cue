@@ -394,7 +394,7 @@ cases: "only the previously ready sidecar stalled across sweeps is stopped": {
 	steps: [
 		{call: "daprheal.sweeps", args: [[{ready: true}, {}, {at: 419}]], holds: {codes: [0, 0, 0], stops: []}},
 		{call: "daprheal.sweeps", args: [[{ready: true}, {}, {at: 420}, {id: "b", ready: true}, {id: "b"}, {id: "b"}]], holds: {codes: [0, 0, 0, 0, 0, 0], stops: [_sidecarID]}, why: "the grace elapsed, and the replacement inherits the workload cooldown"},
-		{call: "daprheal.sweeps", args: [[{ready: true}, {}, {dry: true}, {}]], holds: {codes: [0, 0, 0, 0], stops: [_sidecarID]}},
+		{call: "daprheal.sweeps", args: [[{ready: true}, {}, {dry: true}, {}]], holds: {codes: [0, 0, 0, 0], events: ["flush - 0 100900", "stop"], stops: [_sidecarID]}},
 		{pick: ["output", 2], matches: "would stop sample/demo-abc-x daprd"},
 		{call: "daprheal.sweeps", args: [[{ready: true}, {}, {}, {at: 3000}, {at: 3300}]], holds: {stops: [_sidecarID]}, why: "no second stop of the same incident after cooldown"},
 	]
@@ -404,15 +404,32 @@ cases: "startup, opt-out, transient errors and a changed sidecar do not qualify"
 	suite: "daprheal"
 	steps: [
 		{call: "daprheal.sweeps", args: [[{}, {}, {}]], holds: {codes: [0, 0, 0], stops: []}},
-		for guard in [{off: true}, {deleting: true}, {id: "b"}, {ready: true}, {http: 204}, {message: "dapr is not ready: [placement]"}] {
+		for guard in [{off: true}, {deleting: true}, {id: "b"}, {ready: true}, {http: 204}, {errorCode: "OTHER"}, {message: "dapr is not ready: [placement]"}] {
 			{call: "daprheal.sweeps", args: [[{ready: true}, {}, guard]], holds: {codes: [0, 0, 0], stops: []}}
 		},
 	]
 }
 
+cases: "an ineligible snapshot breaks the streak without failing the sweep": {
+	suite: "daprheal"
+	steps: [
+		for guard in [{appDown: true}, {rolling: true}, {surge: true}, {scale: 2}, {disabled: true}, {replaced: true}, {restarted: true}] {
+			{call: "daprheal.sweeps", args: [[{ready: true}, {}, guard, {}]], holds: {codes: [0, 0, 0, 0], stops: []}}
+		},
+		{call: "daprheal.sweeps", args: [[{ready: true}, {}, {newPod: true, rolling: true}, {newPod: true}, {newPod: true}]], holds: {codes: [0, 0, 0, 0, 0], stops: []}, why: "resetting a streak never transfers readiness to another pod"},
+	]
+}
+
+cases: "a damaged observation forgets readiness and starts a fresh cooldown": {
+	suite: "daprheal"
+	steps: [for damage in [{record: ""}, {record: "broken record 08 0\n"}, {unreadable: true}] {
+		{call: "daprheal.sweeps", args: [[{ready: true}, {}, damage, {ready: true}, {}, {}, {at: 2400}, {at: 2520}]], holds: {codes: [0, 0, 0, 0, 0, 0, 0, 0], events: ["flush - 0 102520", "stop"], stops: [_sidecarID]}}
+	}]
+}
+
 cases: "a failed cross-check blocks the sidecar stop and reports the uncertainty": {
 	suite: "daprheal"
-	steps: [for guard in [{appDown: true}, {rolling: true}, {disabled: true}, {outage: true}, {timeout: true}, {replaced: true}, {restarted: true}, {wrong: true}, {stale: true}] {
+	steps: [for guard in [{unavailable: true}, {invalid: true}, {outage: true}, {timeout: true}, {wrong: true}, {wrongUid: true}, {wrongNamespace: true}, {stale: true}] {
 		{call: "daprheal.sweeps", args: [[{ready: true}, {}, guard, {}]], holds: {codes: [0, 0, 1, 0], stops: []}}
 	}]
 }
