@@ -118,14 +118,13 @@ export const plist = ({ label, program, args, log, env }) => {
 `;
 };
 
-// The environment the launchd job starts with: a fixed bare PATH, HOME, the `pronto` gcloud configuration (never the
-// caller's, which may be the owner's other work), gcloud's Python as release-cron gives it (the caller's, else
-// Homebrew's on macOS: gcloud 589 crashed on the newest system Python) and gcloud by its absolute path.
-export const jobEnv = ({ env, os = "darwin", home, gcloud }) => ({
+// Let gcloud choose its interpreter unless explicitly overridden. Homebrew can remove a minor version
+// while the job is still running, breaking the next token refresh.
+export const jobEnv = ({ env, home, gcloud }) => ({
   PATH: "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
   HOME: home,
   CLOUDSDK_ACTIVE_CONFIG_NAME: "pronto",
-  ...(env.CLOUDSDK_PYTHON ? { CLOUDSDK_PYTHON: env.CLOUDSDK_PYTHON } : os === "darwin" ? { CLOUDSDK_PYTHON: "/opt/homebrew/bin/python3.13" } : {}),
+  ...(env.CLOUDSDK_PYTHON ? { CLOUDSDK_PYTHON: env.CLOUDSDK_PYTHON } : {}),
   ALERTS_GCLOUD: gcloud,
 });
 
