@@ -1,0 +1,16 @@
+#!/bin/sh
+# Lets a pronto app run its verbs on the fleet pool (fleet/README.md): `./saytw test@fleet`.
+#   bin/pronto-fleet <app-dir>
+# Writes the app's rules and fleet/ client, and the repository's .github/workflows/fleet.yml.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+app=$(cd "$1" && pwd)
+root=$(git -C "$app" rev-parse --show-toplevel)
+dir=${app#"$root"/}
+files=$(mktemp)
+trap 'rm -f "$files"' EXIT
+cd "$here"
+LC_ALL=C ./saytw --script tools.nu cue export ./fleet/export -t "app=$(basename "$app")" -t "dir=$dir" -e files --out json > "$files"
+./saytw --script tools.nu nu bin/write.nu "$files" "$app"
+LC_ALL=C ./saytw --script tools.nu cue export ./fleet/export -e repo --out json > "$files"
+./saytw --script tools.nu nu bin/write.nu "$files" "$root"

@@ -128,6 +128,8 @@ jobs:
           sayt --script tools.nu cue vet -c ./release-notes
           sayt --script tools.nu cue vet -c -t package=check ./release-notes/export
           sayt --script tools.nu cue vet -c ./runners
+          sayt --script tools.nu cue vet -c ./fleet
+          sayt --script tools.nu cue vet -c -t app=check -t dir=apps/check ./fleet/export
           sayt --script tools.nu cue vet -c -t setup=check-org ./runners/export
           sayt --script tools.nu cue vet -c -t setup=check-linux -t user=check ./runners/export
           sayt --script tools.nu cue vet -c -t setup=check-accounts -t user=check ./runners/export
@@ -513,7 +515,7 @@ jobs:
       - name: Test the identity broker
         run: deno test --no-config --allow-net --allow-read --allow-env identity/oidc_test.ts identity/broker
       - name: Test the billing broker
-        run: deno lint --no-config billing doorguard ir-md intents gcp devflow factory release-cron release-notes prod-watch status probe alerts runners migrations graph vault tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
+        run: deno lint --no-config billing doorguard ir-md intents gcp devflow factory release-cron release-notes prod-watch status probe alerts runners fleet migrations graph vault tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
       # A script that does not parse fails only when it is run, and a release script runs rarely
       # (identity/release.nu shipped `env: [...] ++ $phone`, a record field nu cannot parse).
       # ios/template/*.nu are templates, not scripts: they hold placeholders (`const weight = __WEIGHT__`) and are
@@ -551,7 +553,7 @@ jobs:
           test -s "$cases"
           chmod a-w "$cases"
           export UNIT_CASES_FROM="$cases"
-          suites="stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native flags alerts daprheal registries dapr graph ads factory vault"
+          suites="stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native flags alerts daprheal registries dapr graph ads factory vault fleet"
           # Every suite the cases name runs here or in its own step below (api): a suite added to the cases and not to this list fails the step, not passes unrun.
           want=$(echo "$suites api" | tr ' ' '\n' | LC_ALL=C sort -u)
           have=$(jq -r '.c[].suite' "$cases" | LC_ALL=C sort -u)
