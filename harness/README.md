@@ -8,6 +8,7 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/slot.ts` | the machine's slots and weight budget: ports for a local stack, cores and memory for a job |
 | `tests/unit.ts` | runs an app's unit cases (`tests/unit/*.cue`) as Deno tests, a suite at a time |
 | `tests/unit/select.js` | which suites are cached: their inputs as at their last green run |
+| `tests/unit/shadow.js`, `tests/unit/shadow.json` | compares shared predictions to real exits, using the machine in `harness/shadow.cue` |
 | `tests/unit/schema.cue` | what a unit case may say |
 | `tests/gate/upgrade-from-released.ts` | the last release's database, carried forward for `integrate@local`'s gate (from the runtime that has one, else this copy) |
 | `tests/browser.ts` | the browsers a run launches, shut down however it ends |
@@ -59,6 +60,33 @@ to that merge and run `bin/pronto-harness` on every app, in one pull request.
 
 This repository's own `tests/unit.ts`, `tests/unit/select.js` and `tests/unit/schema.cue` are the
 same files, held to `files/` by ci.
+
+## Shared predictions never skip tests
+
+Set `UNIT_SHADOW_DIR` to a dedicated directory outside the checkout and `UNIT_SHADOW_SCOPE` to
+the same repository, app and trust domain in both checkouts. Give only trusted producers write
+access and `UNIT_SHADOW_WRITE=1`. The directory needs advisory locks and atomic rename. For example,
+run this here, then in a second checkout with the same directory and without `UNIT_SHADOW_WRITE`:
+
+```sh
+UNIT_ALL=1 UNIT_SHADOW_DIR="$HOME/.cache/pronto/unit-shadow" UNIT_SHADOW_SCOPE=plugins/local \
+  UNIT_SHADOW_WRITE=1 deno test --no-config -A tests/unit.ts -- fingerprint
+```
+
+`prediction=hit actual=pass result=verified` means the reader ran every case and reproduced the
+writer's inputs. Shadow mode forces execution even without `UNIT_ALL`. A writer quarantines a hit
+that fails or observes different inputs. A reader reports `disagree` without changing trusted state.
+Busy or expired leases never authorize publication. A missing or broken store leaves the real exit in charge.
+
+The static slot adds scope, target and tool fingerprints to the local selector's inputs. Readers
+resolve hashed dependency names locally and recheck their aggregate SHA. Commands, remote access,
+unresolved paths and nonempty variables outside the machine's allowlist prevent publication.
+Never share `.task/unit`: those local records can include command arguments and absolute paths.
+
+In this repository the intents step restores a GitHub Actions cache snapshot. Only serialized main
+pushes save snapshots, even on test failure, so a quarantine survives. PRs only read. GitHub may
+evict a snapshot; the next run starts cold. Refresh the machine here with
+`cue export ./harness/export -e files | jq -j '.["tests/unit/shadow.json"].text' > tests/unit/shadow.json`.
 
 ## Picking unit chunks (pick.ts)
 

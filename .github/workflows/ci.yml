@@ -17,6 +17,13 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    # Actions snapshots are immutable, not a shared filesystem. Only main publishes;
+    # its next writer starts from the previous writer's quarantine, never a stale fork.
+    # Beyond 100 waiting jobs GitHub cancels a writer before restore: its inputs may
+    # miss next time, but it cannot save over the latest snapshot. PRs never queue here.
+    concurrency:
+      group: unit-shadow-${{ github.event_name == 'push' && 'main' || github.run_id }}
+      queue: max
     # mise asks GitHub's API for the tools' releases and attestations: with the run's read-only
     # token it has the token's rate limit, not the 60 an hour anonymous calls share per runner IP.
     env:
@@ -204,6 +211,7 @@ jobs:
           for f in tests/unit/pick.ts tests/scenarios.ts tests/scenarios/schema.cue tests/scenarios/select.ts tests/scenarios/early.ts tests/scenarios/gate.ts tests/scenarios/flakes.ts tests/scenarios/verdict.ts tests/scenarios/load.ts tests/scenarios/gap.ts tests/scenarios/gpu.ts tests/scenarios/session.ts tests/scenarios/stack.ts tests/scenarios/migrations.ts tests/slow.ts; do cmp "$app/$f" "harness/files/$f"; done
           ! ./bin/pronto-harness "$(mktemp -d)"
           for f in tests/unit.ts tests/unit/select.js tests/unit/schema.cue; do cmp "$f" "harness/files/$f"; done
+          for f in tests/unit/shadow.js tests/unit/shadow.json; do cmp "$f" "$app/$f"; done
       - name: Write the dependency graph into a repository, and hold this repository's own copies to it
         run: |
           repo=$(mktemp -d)/repo && mkdir -p "$repo" && git -C "$repo" init -q
@@ -519,11 +527,25 @@ jobs:
       # bin/pronto-ios generates, placeholders filled, sourced as sayt runs it. Every other script is parsed as it stands.
       - name: Parse each nushell script
         run: sayt --script tools.nu nu -c 'let bad = (glob **/*.nu | where {|f| not ($f | str contains "/ios/template/") } | where {|f| not (nu-check $f) }); if ($bad | is-not-empty) { print $bad; exit 1 }'
+      - name: Restore main's unit predictions (never the local green records)
+        id: shadow
+        continue-on-error: true
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/unit-shadow/*.json
+          key: unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            unit-shadow-v1-${{ runner.os }}-${{ runner.arch }}-
       # The cases' CUE is evaluated once here, from this tree, and handed to every suite (UNIT_CASES_FROM, tests/unit.ts), which otherwise vets and exports all of
       # tests/unit/*.cue again before its first case. The same commands, so the same gate: a vet or export failure fails the step, and a missing or empty export
       # fails the suite that reads it (no cases ran), never a pass with zero cases. The file is removed first, so no earlier one is read, and made read-only. The list
       # is the one tests/unit.ts reads: every name ending in .cue, a dot file too (dotglob).
       - name: Test the intents (tests/unit/*.cue)
+        env:
+          UNIT_ALL: '1'
+          UNIT_SHADOW_DIR: ${{ runner.temp }}/unit-shadow
+          UNIT_SHADOW_SCOPE: ${{ github.repository_id }}/main/ubuntu-24.04
+          UNIT_SHADOW_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
         run: |
           cases="$RUNNER_TEMP/unit-cases.json"
           rm -f "$cases"
@@ -546,6 +568,14 @@ jobs:
           # vault/deno.lock holds the hashes of the vault's three npm packages (hpke-js), pinned exactly: a changed tarball fails this check before any suite loads them.
           deno check --no-config --lock=vault/deno.lock --frozen vault/vault.ts vault/emit.ts
           for s in $suites; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
+      # A failed real test can quarantine a previous hit. Save that verdict even on red.
+      - name: Publish main's unit predictions
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.shadow.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: ${{ runner.temp }}/unit-shadow/*.json
+          key: ${{ steps.shadow.outputs.cache-primary-key }}
       # pronto-api (api/, tests/unit/api_generate.cue): its views run on PGlite, its door in caddy,
       # the version pronto's doors run (caddy:2.11.7-alpine), checked against its release's digest.
       - name: Test pronto-api (caddy 2.11.7)
