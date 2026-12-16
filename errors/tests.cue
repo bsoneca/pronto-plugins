@@ -37,6 +37,17 @@ scenarioTo:     _sc.error_tracking.steps[1].response.to & "/e/api/3/envelope/"
 scenarioNever:  _sc.error_tracking.steps[3].never & "errors.example.com"
 testerOnly:     _sc.error_tracking_tester.production & true
 testerName:     _sc.error_tracking_tester.actors.tess.name & "Tess"
+gatedSteps: [for _, sc in _sc for step in sc.steps {step.flag}] & list.Repeat(["error_tracking"], 8)
+
+// Retiring the gate keeps both envelope checks, without flag requirements on either the case or its steps.
+_always: _s & {flag: ""}
+_reports: _always.out["errors.scenarios.json"]
+alwaysLoader: _always.out["errors.loader.json"].flag & ""
+alwaysNames: list.SortStrings([for n, _ in _reports {n}]) & ["error_reports", "error_reports_tester"]
+alwaysFlags: [for _, sc in _reports if sc.flags != _|_ {sc.flags}] & []
+alwaysStepFlags: [for _, sc in _reports for step in sc.steps if step.flag != _|_ {step.flag}] & []
+alwaysLocal: _reports.error_reports.steps[1].response.to & "/e/api/3/envelope/"
+alwaysTester: _reports.error_reports_tester.steps[3].response.to & "/e/api/3/envelope/"
 // …and none while the app is inert.
 blankNoScenarios: (_blank.out["errors.scenarios.json"] == _|_) & true
 // Each frame names its file as GlitchTip matches a source map's bundle to it, and the event the bundles' debug IDs.

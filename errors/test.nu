@@ -57,6 +57,8 @@ def main [] {
 	{"errors.scenarios.json": {error_tracking: {flags: ["error_tracking"], steps: []}}} | to json | errors write
 	let sc = open --raw tests/scenarios/errors_plugin.cue
 	check "the scenarios are written into the app's scenarios package" (($sc | str contains "\npackage scenarios\n") and ($sc | str contains "\"error_tracking\""))
+	{"errors.loader.json": {flag: ""}, "errors.scenarios.json": {error_reports: {steps: []}}} | to json | errors write
+	check "unconditional reports need no flip" (not ((open --raw tests/scenarios/errors_plugin.cue) | str contains "flag's flip"))
 	{"errors.loader.json": {project: 0, key: "", prefix: "/e", flag: "error_tracking"}} | to json | errors write
 	check "an inert app's scenarios are taken away" (not ("tests/scenarios/errors_plugin.cue" | path exists))
 	"// the app's own\npackage scenarios\n" | save tests/scenarios/errors_plugin.cue
@@ -103,6 +105,15 @@ def main [] {
 
 	cd -
 	rm --recursive $dir
+
+	# Apps commit this export. An equivalent CUE embedding can reorder the keys and dirty their gates.
+	let cases = ^cue export ./errors -e _sc | from json
+	check "default scenarios keep their export order" (($cases | columns) == [error_tracking error_tracking_tester])
+	check "the local case keeps its field order" (($cases.error_tracking | columns) == [accepts flags actors steps])
+	check "the tester case keeps its field order" (($cases.error_tracking_tester | columns) == [accepts flags production actors steps])
+	for scenario in ($cases | values) {
+		check "the step flag stays last" ($scenario.steps | all {|step| ($step | columns | last) == "flag" })
+	}
 
 	# The schema's rules, each by a spec that breaks it.
 	check "a key is 32 hex digits" (refused "package errors\nx: #Errors & {project: 1, key: \"abc\"}\n")

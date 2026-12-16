@@ -88,7 +88,9 @@ and caps a body at 64KB.
 
 At most one report of each message, and twenty events a page load. It reports only while the
 pronto-flags flag `error_tracking` is true, asked over OFREP at `/ofrep/` on the same origin; what is
-thrown before the flag answers is held, then sent or dropped.
+thrown before the flag answers is held, then sent or dropped. Omitting `flag` keeps this default.
+After rollout, set `flag: ""` in `errors_spec.cue` to report without a flag lookup. The same checks
+run as `error_reports` and `error_reports_tester` without flag requirements.
 
 `detailFlag` (spec field, default none, never `flag`) names a second pronto-flags flag, asked the same way, which lets
 pronto-journeys' reporter send an error's message, top script frames, a browser tag and the screen in its beacon

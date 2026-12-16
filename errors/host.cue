@@ -118,7 +118,7 @@ _configPath:   "shell/hatches/errors/config.js"
 					kind:  "host-dom"
 					src:   "\(_reporterPath)"
 					files: ["\(_reporterPath)", "\(_configPath)"]
-					note:  "pronto-errors' reporter: sends what the page throws to GlitchTip through the door, while the flag is on"
+					note:  "pronto-errors' reporter: sends what the page throws to GlitchTip through the door, subject to the flag if configured"
 				}
 				_errorsOwnHatches: *[] | [...string]
 				code: surface: screens: [!~"^(\\(strings.Join(_errorsOwnHatches, "|")))$"]: hatches: ["errors"]
