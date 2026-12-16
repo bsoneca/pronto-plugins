@@ -559,8 +559,8 @@ function outerBox(el, st, pctx, C, type, hint) {
   if (hv !== undefined && hv !== "auto") {
     const sz = size(hv, { fs, basis: pctx.contentH, width: C.width, vh: C.vh });
     if (!sz) C.rep("height: " + hv, sel);
-    else if (sz.px !== undefined) hpx = borderBox ? sz.px : sz.px + padH;
     else if (sz.pct === 100) hMatch = true;
+    else if (sz.px !== undefined && (sz.pct === undefined || (sz.pct >= 0 && sz.pct < 100))) hpx = borderBox ? sz.px : sz.px + padH;
     else C.rep("height: " + hv, sel);
   } else if (hint && hint.h !== undefined) hpx = hint.h + (borderBox ? 0 : padH);
   if (kind === "col" && grow > 0 && hpx === null) { hMatch = true; hWeight = grow; }
@@ -937,11 +937,11 @@ function childItems(el, st, cctx, C, flexish, parentId) {
   return out;
 }
 
-// The tracks of a grid-template-columns written out, each {fr: n} or {px: n}; null when one is not a
-// fixed length or a flexible one (auto, min-content, a minmax that is not minmax(x, Nfr), auto-fit...).
+// Expand fixed, flexible and auto tracks. Other sizes go to gridColumns.
 function trackSizes(v, lctx) {
   const out = [];
   for (const t of splitWs(v.trim().toLowerCase())) {
+    if (t === "auto") { out.push({ auto: true }); continue; }
     const rep = /^repeat\(\s*(\d+)\s*,\s*([\s\S]+)\)$/.exec(t);
     if (rep) {
       const inner = trackSizes(rep[2], lctx);
@@ -960,8 +960,9 @@ function trackSizes(v, lctx) {
   return out;
 }
 
-// Whether the tracks differ in size, so a grid view (equal columns only) cannot draw them.
-const unequalTracks = (tracks) => tracks && tracks.length > 1 && !tracks.every((t) => t.fr !== undefined && t.fr === tracks[0].fr);
+// A row can wrap one trailing value before sharing the rest among its weighted cells.
+const unequalTracks = (tracks) => tracks && tracks.length > 1 && !tracks.slice(0, -1).some((t) => t.auto)
+  && !tracks.every((t) => t.fr !== undefined && t.fr === tracks[0].fr);
 
 function gridColumns(st, gap, avail, el, C) {
   const v = (st.p["grid-template-columns"] || "").trim().toLowerCase();
@@ -1034,9 +1035,7 @@ function containerElement(el, st, pctx, C, kind) {
     else if (reverse && !jc) div[row ? "content_alignment_horizontal" : "content_alignment_vertical"] = row ? "right" : "bottom";
     items = childItems(el, st, childCtx, C, true, id);
   } else if (kind === "grid") {
-    const template = p["grid-template-columns"] || "";
-    // DivKit measures a wrapped value before giving the label the rest of the row.
-    const tracks = /^1fr\s+auto$/i.test(template.trim()) ? [{ fr: 1 }, { auto: true }] : trackSizes(template, lctx);
+    const tracks = trackSizes(p["grid-template-columns"] || "", lctx);
     const weighted = unequalTracks(tracks);
     const cols = weighted ? tracks.length : gridColumns(st, colGap, b.contentW, el, C);
     if (weighted) {
@@ -1050,7 +1049,6 @@ function containerElement(el, st, pctx, C, kind) {
       const widthOf = (span) => {
         const gaps = colGap * (span.length - 1);
         if (span.length === 1 && span[0].auto) return { type: "wrap_content" };
-        if (span.some((t) => t.auto)) return { type: "match_parent" };
         if (span.every((t) => t.fr !== undefined)) return { type: "match_parent", weight: w2(span.reduce((a, t) => a + t.fr, 0) * unit + gaps) };
         if (span.every((t) => t.px !== undefined)) return { type: "fixed", value: round(span.reduce((a, t) => a + t.px, 0) + gaps) };
         return null;
@@ -1095,8 +1093,12 @@ function containerElement(el, st, pctx, C, kind) {
         const line = { type: "container", id: id + "_r" + n, orientation: "horizontal", width: { type: "match_parent" }, height: { type: "wrap_content" }, items: [] };
         let used = 0;
         for (const c of r) {
-          let w = widthOf(tracks.slice(c.from, c.from + c.sp));
-          if (!w) { C.rep("a grid cell spanning fixed and flexible tracks", desc(el)); w = { type: "match_parent", weight: w2(spanPx(c.from, c.sp)) }; }
+          const span = tracks.slice(c.from, c.from + c.sp);
+          let w = widthOf(span);
+          if (!w) {
+            C.rep(span.some((t) => t.auto) ? "a grid cell spanning auto and other tracks" : "a grid cell spanning fixed and flexible tracks", desc(el));
+            w = { type: "match_parent", weight: w2(spanPx(c.from, c.sp)) };
+          }
           c.d.width = w;
           if (colGap && c.from + c.sp < cols) c.d.margins = Object.assign({}, c.d.margins, { right: ((c.d.margins || {}).right || 0) + round(colGap) });
           line.items.push(c.d);
