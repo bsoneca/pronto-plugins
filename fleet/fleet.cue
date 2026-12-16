@@ -165,13 +165,15 @@ workflow: """
 	app!: string
 	// The app's folder from the repository's root, which the request names.
 	dir!: string & !~"^/" & !~"\\.\\."
+	// The runners its verbs go to unless PRONTO_FLEET_ON says otherwise: mac for an app with a suite that needs macOS.
+	on: *"any" | or(request.on)
 	files: {
 		".say.json": {
 			seed:  false
 			merge: true
 			text:  json.Indent(json.Marshal({say: {for verb, _ in request.verbs {(verb): rulemap: fleet: {
 				platform: "fleet"
-				cmds: [{do: "use tools.nu [run-mise]; run-mise exec -- deno run -A fleet/run.ts \(verb) \(A.dir)"}]
+				cmds: [{do: "use tools.nu [run-mise]; run-mise exec -- deno run -A fleet/run.ts \(verb) \(A.dir) \(A.on)"}]
 			}}}}), "", "  ") + "\n"
 		}
 		"fleet/run.ts": {seed: false, text: _run}

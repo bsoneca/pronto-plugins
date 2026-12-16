@@ -13,8 +13,8 @@ Why it is built this way, and what was rejected: [`docs/fleet-design.md`](../doc
 ## In an app
 
 ```sh
-<this repo>/bin/pronto-fleet <app-dir>     # the app's <verb>@fleet rules and fleet/, the repository's fleet.yml
-./saytw test@fleet                         # this app's test on the pool; PRONTO_FLEET_ON=mac|linux|any (any)
+<this repo>/bin/pronto-fleet <app-dir> [mac|linux]   # the app's <verb>@fleet rules and fleet/, the repository's fleet.yml
+./saytw test@fleet                         # this app's test on its runners; PRONTO_FLEET_ON=mac|linux|any for one run
 UNIT_ALL=1 ./saytw lint@fleet
 ```
 
@@ -23,8 +23,8 @@ working tree, uncommitted and untracked files included, into a commit with `.fle
 `fleet/<on>/<id>`, follows the repository's `fleet` workflow, prints the host and the verb's output, deletes the
 branch and exits with the verb's code. A request names a verb of `request.verbs` and nothing else, never a command
 line, so a runner runs only the app's own rules; it carries only the variables of `request.env` (none a secret: the
-request is committed and printed). Nothing comes back into the checkout but the output. A suite that needs macOS goes
-`PRONTO_FLEET_ON=mac`.
+request is committed and printed). Nothing comes back into the checkout but the output. An app with a suite that needs macOS is
+generated with `mac` (`#App.on`), so its verbs always go to a Mac unless `PRONTO_FLEET_ON` overrides one run.
 
 ## The pool
 

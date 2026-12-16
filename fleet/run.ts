@@ -3,11 +3,12 @@
 //
 // It snapshots the working tree (tracked and untracked files, what .gitignore leaves in) into a commit on top of
 // HEAD with .fleet/request.json, pushes it to fleet/<on>/<id>, follows the repository's fleet workflow, prints where
-// it ran and the verb's output, deletes the branch and exits with the verb's exit code. PRONTO_FLEET_ON picks the
-// runners: mac, linux or any (the default). Nothing comes back into the checkout but that output.
+// it ran and the verb's output, deletes the branch and exits with the verb's exit code. The runners are the app's
+// (its rule's third argument, from fleet.cue's #App.on); PRONTO_FLEET_ON=mac|linux|any overrides them for one run.
+// Nothing comes back into the checkout but that output.
 import * as plan from "./plan.js";
 
-const [verb, dir] = Deno.args;
+const [verb, dir, on = "any"] = Deno.args;
 const policy = JSON.parse(await Deno.readTextFile(new URL("./policy.json", import.meta.url)));
 const dec = new TextDecoder();
 async function run(cmd: string, args: string[], o: { env?: Record<string, string>; stdin?: string } = {}) {
@@ -26,7 +27,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 let req;
 try {
-  req = plan.request(policy, { verb, dir, env: Deno.env.toObject(), on: Deno.env.get("PRONTO_FLEET_ON") || "any" });
+  req = plan.request(policy, { verb, dir, env: Deno.env.toObject(), on: Deno.env.get("PRONTO_FLEET_ON") || on });
 } catch (e) {
   say((e as Error).message);
   Deno.exit(2);
@@ -81,7 +82,7 @@ try {
     await sleep(5000);
   }
   // The log's lines are `job <tab> step <tab> time line`: the request step's host line, then the run step's output.
-  const log = (await run("gh", ["run", "view", id, "-R", repo, "--log"])).out.split("\n").map((l) => l.split("\t"));
+  const log = (await must("gh", ["run", "view", id, "-R", repo, "--log"])).split("\n").map((l) => l.split("\t"));
   const text = (l: string[]) => (l[2] ?? "").replace(/^\S+Z /, "");
   const host = log.find((l) => l[1] === "request" && text(l).startsWith("host: "));
   if (host) say(text(host));
@@ -93,6 +94,8 @@ try {
   say((e as Error).message);
   code = 1;
 } finally {
-  await run("git", ["push", "-q", "origin", "--delete", branch]);
+  // The branch holds the working tree, untracked files included: a run that leaves it behind fails.
+  const d = await run("git", ["push", "-q", "origin", "--delete", branch]);
+  if (!d.ok) { say(`${branch} is still on origin; delete it: ${d.err}`); code ||= 1; }
 }
 Deno.exit(code);

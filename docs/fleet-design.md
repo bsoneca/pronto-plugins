@@ -52,7 +52,8 @@ functions in [`fleet/plan.js`](../fleet/plan.js), with unit cases in
 
 `request.verbs` lists `test` (slot weight 2) and `lint` (weight 1). `request.env` admits `UNIT_ALL`,
 `UNIT_SUITES` and `CUE_BUDGET`; none is a secret, because the request is committed and printed.
-`PRONTO_FLEET_ON` picks `mac`, `linux` or `any`; a suite that needs macOS, such as `sops_pq`, goes to `mac`.
+An app declares its runners in `#App.on` (`any` unless set); one with a suite that needs macOS, such as
+`tools/flags` with `sops_pq`, is generated with `mac`. `PRONTO_FLEET_ON` overrides it for one run.
 Nothing comes back into the caller's checkout but the output.
 
 ### The image is pinned by digest and built on GitHub

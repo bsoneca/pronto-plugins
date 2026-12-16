@@ -15,7 +15,7 @@ The model stays in the session; only an app's own verbs run on the pool, queued 
 In an app that has the fleet (`ls fleet/run.ts`): `./saytw test@fleet`, `./saytw lint@fleet`, with
 `PRONTO_FLEET_ON=mac|linux|any` and only the variables `request.env` allows (`UNIT_ALL`, `UNIT_SUITES`,
 `CUE_BUDGET`). It prints the host, the output and exits with the verb's code. An app without it gets it from a
-pronto-plugins clone: `bin/pronto-fleet <app-dir>`, then commit what it wrote.
+pronto-plugins clone: `bin/pronto-fleet <app-dir> [mac|linux]`, then commit what it wrote.
 
 ## Changing the pool
 
@@ -52,7 +52,8 @@ an emitted file, then re-run `bin/pronto-fleet` on each app that has the fleet (
 - Never pipe a tarball through sayt's stdout; sayt writes its own lines there. `launch.ts` writes to a file and
   streams it into `podman load`.
 - `launch.ts` calls `${here}../saytw` by path; the LaunchAgent's PATH has no `./saytw`.
-- `sops_pq` needs macOS: a suite list with it goes `PRONTO_FLEET_ON=mac`.
+- An app with a suite that needs macOS (`tools/flags`: `sops_pq`) is generated with `bin/pronto-fleet <app-dir> mac`;
+  give `mac` again on every regeneration, or its verbs go to any runner and fail on Linux.
 
 ## Checks before a pull request
 
