@@ -90,10 +90,34 @@ _subVerifyLive: _subActor & {_run: _subRunId, _role: "verify", _nm: "fb-pronto-1
 _subImplLive2:  _subActor & {_run: _subRunId2, _role: "implement", _nm: "fa-pronto-2-66666666"}
 // Pools a case changes (a second implement worker, both roles on one node) are spelled out: a committed value cannot be overridden.
 // The WorkerPools as `kubectl get workerpools -o json` prints them when the cluster is as configured.
+// Resources come from the configured pool of the same name, as the API server prints them back (`4000m` would read `4`).
+_subPoolByName: {for _, v in fy.substrate.workerPools {(v.name): v}}
 _subLivePool: {
 	_p: _
+	_c: _subPoolByName[_p.name]
 	metadata: name: _p.name
-	spec: {replicas: _p.replicas, template: {labels: _p.labels, nodeSelector: {"kubernetes.io/hostname": _p.nodeName}}}
+	spec: {replicas: _p.replicas, template: {
+		labels: _p.labels
+		nodeSelector: {"kubernetes.io/hostname": _p.nodeName}
+		resources: {requests: {cpu: _c.requestsCpu, memory: _c.requestsMemory}, limits: {cpu: _c.limitsCpu, memory: _c.limitsMemory}}
+	}}
+}
+// The verify pool as the VM still had it before PRONTO-3814 (limits.cpu 2), and the same pool with its amounts in another unit.
+_subOldVerifyPool: {
+	metadata: name: "factory-worker-b"
+	spec: {replicas: 1, template: {
+		labels: fy.substrate.workerPools.verify.labels
+		nodeSelector: {"kubernetes.io/hostname": fy.substrate.workerPools.verify.nodeName}
+		resources: {requests: {cpu: "250m", memory: "2Gi"}, limits: {cpu: "2", memory: "10240Mi"}}
+	}}
+}
+_subSameVerifyPoolOtherUnits: {
+	metadata: name: "factory-worker-b"
+	spec: {replicas: 1, template: {
+		labels: fy.substrate.workerPools.verify.labels
+		nodeSelector: {"kubernetes.io/hostname": fy.substrate.workerPools.verify.nodeName}
+		resources: {requests: {cpu: "0.25", memory: "2048Mi"}, limits: {cpu: "4000m", memory: "10Gi"}}
+	}}
 }
 _subLivePools: {items: [
 	_subLivePool & {_p: fy.substrate.workerPools.implement},
@@ -472,6 +496,9 @@ cases: {
 			_subLivePool & {_p: fy.substrate.workerPools.verify},
 		]}, []], expect: ["WorkerPool factory-worker-a: replicas 3, want 1"]},
 		{call: "factoryrun.clusterConfigDrift", args: [{items: [_subLivePool & {_p: fy.substrate.workerPools.verify}]}, []], expect: ["WorkerPool factory-worker-a does not exist"]},
+		{call: "factoryrun.clusterConfigDrift", args: [{items: [_subLivePool & {_p: fy.substrate.workerPools.implement}, _subOldVerifyPool]}, []], expect: ["WorkerPool factory-worker-b: limits.cpu 2, want 4"], why: "a pool applied before the verify actor got 4 CPUs: substrate up must run, or verify silently gets 2"},
+		{call: "factoryrun.clusterConfigDrift", args: [{items: [_subLivePool & {_p: fy.substrate.workerPools.implement}, _subSameVerifyPoolOtherUnits]}, []], expect: [], why: "the same amounts in another unit are no drift"},
+		{call: "factoryrun.clusterConfigDrift", args: [{items: [_subLivePool & {_p: fy.substrate.workerPools.implement}, {metadata: name: "factory-worker-b", spec: {replicas: 1, template: {labels: fy.substrate.workerPools.verify.labels, nodeSelector: {"kubernetes.io/hostname": fy.substrate.workerPools.verify.nodeName}}}}]}, []], expect: ["WorkerPool factory-worker-b: requests.cpu undefined, want 250m", "WorkerPool factory-worker-b: requests.memory undefined, want 2Gi", "WorkerPool factory-worker-b: limits.cpu undefined, want 4", "WorkerPool factory-worker-b: limits.memory undefined, want 10240Mi"], why: "a pool with no resources is drift, never ok"},
 		{call: "factoryrun.clusterConfigDrift", args: [{}, []], expect: ["WorkerPool factory-worker-a does not exist", "WorkerPool factory-worker-b does not exist"], why: "nothing readable is drift, never ok"},
 	]}
 	"factory substrate: a resumed actor must be on its role's pool and node, and a missing answer fails closed": {suite: "factory", steps: [

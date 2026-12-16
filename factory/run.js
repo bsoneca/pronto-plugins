@@ -406,7 +406,7 @@ export function buildBrief(issue, rulesText = "", gateSteps = []) {
   const runSteps = steps.filter((st) => st.verifyOnly !== true);
   const noSwitch = "Never set UNIT_ALL or pass --all when you test: the verifier runs the full gate afterwards, offline, and a failure there is a failed run.";
   const cachedNote = "In a fresh actor your first plain test runs every suite (the green-run records are not seeded, PRONTO-3630); repeats run only the suites your edits touched.";
-  const hostNote = "To check one scenario you changed, run `ONLY=<scenario id> ./saytw integrate@host` from the app's folder; never run the whole suite — the verify actor runs it offline.";
+  const hostNote = "To check one scenario you changed, run `ONLY=<scenario id> MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip ./saytw integrate@host` from the app's folder (this machine is slower than the phone profile and has no GPU, as the verify actor's); never run the whole suite — the verify actor runs it.";
   let verify;
   if (steps.length > 0) {
     const mine = [...new Set(runSteps.filter((st) => !isNoDiffStep(st)).map((st) => stepText(plainStep(st))))];

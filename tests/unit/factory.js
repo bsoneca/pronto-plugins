@@ -812,7 +812,7 @@ export function actorHostTierView() {
   const read = (rel) => {
     try { return Deno.readTextFileSync(new URL(`../../factory/sandbox/actor/${rel}`, import.meta.url).pathname); } catch { return ''; }
   };
-  const text = [read('Dockerfile'), read('build.sh')].join('\n');
+  const text = read('Dockerfile');
   const [asRoot] = text.split(/\nUSER dev\n/);
   const [warm, ...offline] = text.split(/RUN --network=none/);
   const proof = offline.join('\n');

@@ -1329,8 +1329,10 @@ export function resumeStep(stderr, waitedMs, cfg = substrate.admission) {
   return { action: "wait", why: "no worker has room yet" };
 }
 
-/** What differs between the cluster's WorkerPools and templates and what this version of the config would apply: each pool's replicas, template labels and
- * nodeSelector (the role label and the node), a pool that is missing, and a global template an earlier version left. Empty when the cluster is as configured.
+/** What differs between the cluster's WorkerPools and templates and what this version of the config would apply: each pool's replicas, template labels,
+ * nodeSelector (the role label and the node) and resources (the CPU and memory an actor gets: a pool applied with an older limit would hand a run less than
+ * the config says, PRONTO-3814), a pool that is missing, and a global template an earlier version left. Empty when the cluster is as configured.
+ * Resources compare by amount, so the API server's normal form (`4000m` read back as `4`) is no drift.
  * @param {any} poolsJson `kubectl get workerpools -o json`, parsed
  * @param {string[]} templateNames the atespace's ActorTemplates
  * @param {any} [cfg] substrate */
@@ -1338,6 +1340,11 @@ export function clusterConfigDrift(poolsJson, templateNames, cfg = substrate) {
   const out = [];
   const items = Array.isArray(poolsJson?.items) ? poolsJson.items : [];
   const same = (a, b) => JSON.stringify(Object.entries(a ?? {}).sort()) === JSON.stringify(Object.entries(b ?? {}).sort());
+  const units = { m: 1e-3, k: 1e3, M: 1e6, G: 1e9, T: 1e12, Ki: 2 ** 10, Mi: 2 ** 20, Gi: 2 ** 30, Ti: 2 ** 40 };
+  const amount = (q) => {
+    const m = /^([0-9.]+)(m|k|M|G|T|Ki|Mi|Gi|Ti)?$/.exec(String(q ?? "").trim());
+    return m ? Number(m[1]) * (m[2] ? units[m[2]] : 1) : NaN;
+  };
   for (const pool of Object.values(cfg.workerPools ?? {})) {
     const live = items.find((i) => i?.metadata?.name === pool.name);
     if (!live) {
@@ -1347,6 +1354,13 @@ export function clusterConfigDrift(poolsJson, templateNames, cfg = substrate) {
     const want = workerPoolManifest(pool, cfg.workerImage);
     if (!same(live.spec?.template?.labels, want.spec.template.labels)) out.push(`WorkerPool ${pool.name}: template labels differ (want ${JSON.stringify(want.spec.template.labels)})`);
     if (!same(live.spec?.template?.nodeSelector, want.spec.template.nodeSelector)) out.push(`WorkerPool ${pool.name}: nodeSelector differs (want ${JSON.stringify(want.spec.template.nodeSelector)})`);
+    for (const kind of ["requests", "limits"]) {
+      for (const res of ["cpu", "memory"]) {
+        const got = live.spec?.template?.resources?.[kind]?.[res];
+        const wanted = want.spec.template.resources[kind][res];
+        if (!(amount(got) === amount(wanted))) out.push(`WorkerPool ${pool.name}: ${kind}.${res} ${String(got)}, want ${wanted}`);
+      }
+    }
     if (Number(live.spec?.replicas) !== want.spec.replicas) out.push(`WorkerPool ${pool.name}: replicas ${String(live.spec?.replicas)}, want ${want.spec.replicas}`);
   }
   for (const name of cfg.actorTemplates?.legacy ?? []) {

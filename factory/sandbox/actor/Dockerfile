@@ -39,9 +39,9 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     git \
     jq \
     netcat-openbsd \
+    openssh-client \
     openssl \
     patch \
-    openssh-client \
     pkg-config \
     procps \
     ripgrep \
@@ -316,7 +316,7 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     && test -d "${DENO_DIR}/npm/registry.npmjs.org/vite" \
     && /usr/local/lib/factory-actor/hatch-deps.sh write /tmp/pronto-warm \
     # The host integration suite (`./saytw integrate@host`, PRONTO-3814), warm: the host tools under mise's `host` env, then the
-    # whole suite once with network, so the verify actor (deny-all egress) runs it offline. Everything it leaves behind (the
+    # whole suite once with network, so the verify actor (deny-all egress) needs no download for it. Everything it leaves behind (the
     # downloaded browsers, the scenario records, the premium records) is either a cache the image ships or is removed after the
     # offline proof below.
     && HOST_BINS="process-compose postgres pg_ctl postgrest hydra flagd caddy redis-server" \
@@ -329,13 +329,22 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     # The identity targets run two tools the app's lock does not hold, so locked mode refuses them: crane
     # (`mise x github:google/go-containerregistry[bin=crane]@v0.20.2`, pronto's generated process-compose) and Hydra
     # (`mise x github:ory/hydra[asset_pattern=...]@26.2.0`, the identity image's hydra/local.sh). Install both unlocked here, with
-    # network, and later `mise x` calls find them installed. Not checksum-pinned, like the apt packages; they come out when
-    # PRONTO-3818 locks them.
+    # network, and later `mise x` calls find them installed. Neither is in a lock, so each installed binary is held to a committed
+    # sha256 (the binary inside the release tarball, whose own sha256 matched the release's checksums.txt) and the build fails on
+    # any other; PRONTO-3818 moves them into the lock.
     # Installed from /, outside the app's config, with the lockfile off too: inside it, an unlocked install re-locks the whole config
     # (the private pronto-csharp included) and fails. A later locked `mise x` of the same spec finds it installed.
-    && case "${TARGETARCH}" in arm64) HYDRA_ARCH=arm64 ;; amd64) HYDRA_ARCH=64bit ;; *) echo "no hydra asset for ${TARGETARCH}" >&2; exit 1 ;; esac \
+    && case "${TARGETARCH}" in \
+      arm64) HYDRA_ARCH=arm64; CRANE_SHA=1dd7affc6f3e65b3f2d4b2ceed85f2b23bcf6d2165b962c9040d5a2e5ca5a23e; HYDRA_SHA=3ae75e02eb5dd20f6dc0ef4729007f77ffcd925d816b9a8e25f9152d6bf7d529 ;; \
+      amd64) HYDRA_ARCH=64bit; CRANE_SHA=7e00f53d871214a6eff6f67eef434745af6fd5e1c04fb563df37b93cc352f8c1; HYDRA_SHA=5420126fcc96e23243f578801a68ea58a0bee74b38d431e4f29d92c3ba4bc928 ;; \
+      *) echo "no committed sha256 for crane and hydra on ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
     && (cd / && MISE_LOCKED=false MISE_LOCKFILE=false mise install "github:google/go-containerregistry[bin=crane]@v0.20.2" \
          "github:ory/hydra[asset_pattern=hydra_*-linux_sqlite_${HYDRA_ARCH}.tar.gz]@26.2.0") \
+    && for t in "go-containerregistry crane ${CRANE_SHA}" "ory-hydra hydra ${HYDRA_SHA}"; do set -- $t; \
+         f=$(find "$HOME/.local/share/mise/installs" -path "*$1*" -type f -name "$2"); \
+         [ -n "$f" ] && [ "$(printf '%s\n' "$f" | wc -l)" -eq 1 ] || { echo "want one installed $2, found: ${f:-none}" >&2; exit 1; }; \
+         echo "$3  $f" | sha256sum -c - || exit 1; done \
     # INTEGRATE_LOCAL_DRIVERS=all: the scenario runner reads and writes its green records only then (pronto apps/*/tests/scenarios/select.ts, the local gate selection on a localhost door), so the records this run leaves (kept in the image, PRONTO-3883) are what a trial integrate@host selects by; the verify verb sets it too.
     # MENU_TIME=report: brawl-chess's menu budget (tests/menu-budget.ts) holds its time only on the phone profile's machine; this
     # image build (8 vCPUs, BuildKit's runc) and the gVisor verify actor are slower than that profile (13.8/8.6/7.8 s against 6 s, build 9), as the rc preview's Cloud Build is,
@@ -344,7 +353,7 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     # 3D stage starve (fun-fights-last-blow's open took 38.9 s, build 10); the runner leaves out what its app's needsGpu names and
     # lists it as not run here, never as passed (tests/scenarios/gpu.ts). The Mac's release rehearsal, on a GPU, runs them.
     && env MISE_AUTO_INSTALL=true MISE_EXEC_AUTO_INSTALL=true INTEGRATE_LOCAL_DRIVERS=all SCENARIOS_ALL=1 MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host \
-    && cd / && rm -rf /tmp/pronto-warm
+    && cd / && rm -rf /tmp/pronto-warm "$HOME/.cache/pronto/premium" /tmp/bayt-host-*
 
 # hatch build fetches hatch-src's npm packages (vite and the rest, from its deno.lock) and runs only when hatch-src's sources differ
 # from the committed bundle's stamp, so the plain gate above never fetches them. The extra `rm -f hatch-src/.bundle-sha` + generate in
