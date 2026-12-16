@@ -5375,6 +5375,19 @@ HEALTHCHECK --interval=1s CMD [\"pg_isready\"]
 	# A relative COPY lands in the stage's WORKDIR (PRONTO-2278): into postgres's own folders it keeps the full image, into initdb.d or the root it does not.
 	let head = "FROM libraries_mecha-database-image AS database\n"
 	let ok = {name: "libraries_mecha-database-image", ref: $base}
+	let bayt = $head + "ARG BAYT_DIR\nWORKDIR /monorepo\nWORKDIR ./${BAYT_DIR}\nCOPY raw-migrations/a.sql /docker-entrypoint-initdb.d/\nCOPY --parents raw-migrations/a.sql .pronto/database/migrations/b.sql ./\nCOPY .bayt/Taskfile.yml .bayt/bayt.database.json ./.bayt/\n"
+	let generated = {|text, arg|
+		$text | save -f ($dir | path join Dockerfile.database)
+		do $compose $"docker-image://($base)" | from yaml | insert services.database.build.args {BAYT_DIR: $arg} | to yaml | render database-base
+	}
+	assert equal (do $generated $bayt "") $ok "Bayt's migration and task copies stay in /monorepo"
+	assert equal (do $with $bayt $"docker-image://($base)") null "no explicit BAYT_DIR"
+	assert equal (do $generated $bayt "../usr/lib") null "a build argument can move the workspace"
+	assert equal (do $generated ($bayt | str replace '/monorepo' '/usr/lib') "") null "the workspace root matters"
+	assert equal (do $generated ($bayt | str replace 'b.sql ./' 'b.sql ../') "") null "a copy outside the workspace"
+	assert equal (do $generated ($bayt + "WORKDIR /usr/lib\nCOPY --parents raw-migrations/a.sql ./\n") "") null "a later WORKDIR ends the exception"
+	assert equal (do $generated ($bayt + "COPY --parents x.so ./\n") "") null "only migration sources"
+	assert equal (do $generated ($bayt + "COPY x.so ./\n") "") null "an unrelated relative copy"
 	assert ((do $with $"($head)WORKDIR /usr/lib/postgresql/17/lib\nCOPY vector.so .\n" $"docker-image://($base)") | is-empty) "a relative COPY after a WORKDIR into postgres's lib"
 	assert ((do $with $"($head)WORKDIR /usr/share/postgresql/17/extension\nCOPY vector.control ./\n" $"docker-image://($base)") | is-empty) "a relative COPY with a trailing ./ after a WORKDIR into postgres's share"
 	assert ((do $with $"($head)WORKDIR /monorepo\nCOPY x.sql .\n" $"docker-image://($base)") | is-empty) "a relative COPY after any other WORKDIR is not known to be harmless"

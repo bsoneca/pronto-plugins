@@ -266,9 +266,16 @@ export def database-base [--within: string = ""]: string -> any {
 	if not ($ctx | str starts-with "docker-image://") or not ($ctx | str contains "@sha256:") { return null }
 	# The stage's WORKDIR so far ("" before any): a relative COPY destination lands there.
 	mut workdir = ""
+	# Bayt keeps a second copy of the migrations and its task files under /monorepo.
+	# Only the generated preamble with an explicitly empty build argument fixes that location.
+	let bayt = (($body | first 3) == ["ARG BAYT_DIR" "WORKDIR /monorepo" 'WORKDIR ./${BAYT_DIR}'] and ($build | get -o args.BAYT_DIR) == "")
+	mut bayt_dir = false
 	for line in $body {
 		let op = ($line | split row " " | first)
-		if ($op =~ '(?i)^WORKDIR$') { $workdir = ($line | split row " " | where $it != "" | skip 1 | str join " " | str trim --right --char "/") }
+		if ($op =~ '(?i)^WORKDIR$') {
+			$bayt_dir = ($bayt and $workdir == "/monorepo" and $line == 'WORKDIR ./${BAYT_DIR}')
+			$workdir = ($line | split row " " | where $it != "" | skip 1 | str join " " | str trim --right --char "/")
+		}
 		# An ENV the base lacks would change what postgres reads, so it disqualifies like a RUN.
 		if not ($op =~ '(?i)^(ARG|WORKDIR|ENTRYPOINT|CMD|HEALTHCHECK|EXPOSE|LABEL|USER|STOPSIGNAL|COPY)$') { return null }
 		if ($op =~ '(?i)^COPY$') {
@@ -277,7 +284,8 @@ export def database-base [--within: string = ""]: string -> any {
 			# Files land where the schema Jobs replay them (initdb.d) or, for a relative destination, in the stage's working folder,
 			# which is the image's root until a WORKDIR moves it: a file placed in postgres's own folders (an extension's library or
 			# control file), by an absolute destination or by a relative one after a WORKDIR into them, is something the base lacks.
-			# A relative destination is allowed only while no WORKDIR is set, or the WORKDIR is initdb.d itself.
+			# In Bayt's workspace accept only its two generated copies.
+			if $bayt_dir and ($line =~ '^COPY --parents ((raw-migrations|\.pronto/database/migrations)/[A-Za-z0-9_-]+\.sql )+\./$' or $line =~ '^COPY (\.bayt/[A-Za-z0-9_-][A-Za-z0-9._-]* )+\./\.bayt/$') { continue }
 			let dest = ($line | split row " " | where $it != "" | last)
 			# Only a plain token is read: a variable (`$D/`, `${D}`), a quote, the JSON form or any other character may spell a place this does not see, so the
 			# full image is kept; and no `..` segment, absolute or relative, which climbs out of the folder the rest of the rule names.
