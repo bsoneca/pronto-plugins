@@ -84,13 +84,16 @@ function cueEnv(dir: string, env = Deno.env.toObject()): Record<string, string> 
 // reads what it wrote. A build that failed is taken out, so the next call tries it again.
 const built = new Map<string, Promise<void>>();
 
-/** saytw finds mise on PATH before consulting its own pin. Remove the plugin launcher's tools and
- * settings before putting the app's pinned CUE back on PATH. */
+/** SAYT_VERSION overrides the app's sayt pin, and saytw finds mise on PATH before consulting its
+ * own mise pin. Keep the shared tool storage and download credentials, not the launcher's settings. */
 export function appEnv(dir: string): Record<string, string> {
   const env = Deno.env.toObject();
   const installs = `${miseData()}/installs/`;
   if (env.PATH) env.PATH = env.PATH.split(":").filter((p) => `${p}/mise` !== env.SAYT_MISE_BIN && !p.startsWith(installs)).join(":");
-  for (const k of Object.keys(env)) if (/^(SAYT_|MISE_|__MISE)/.test(k)) delete env[k];
+  for (const k of Object.keys(env)) {
+    if (["MISE_DATA_DIR", "MISE_CACHE_DIR", "MISE_GITHUB_TOKEN"].includes(k)) continue;
+    if (/^(SAYT_|MISE_|__MISE)/.test(k)) delete env[k];
+  }
   return cueEnv(dir, env) ?? env;
 }
 
