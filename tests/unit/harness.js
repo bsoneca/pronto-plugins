@@ -1,7 +1,68 @@
 // The harness's flake filing (harness/files/tests/scenarios/flakes.ts) on a fake board: one that
 // refuses, one that is missing, one that files. Each call is one filing into a fresh marks folder.
 import { fileFlake } from "../../harness/files/tests/scenarios/flakes.ts";
-import { casesKey, cueEnv, lockArgs } from "../../harness/files/tests/unit/select.js";
+import { casesKey, cueEnv, lockArgs, sha } from "../../harness/files/tests/unit/select.js";
+import { claim, observation } from "./shadow.js";
+import machine from "./shadow.json" with { type: "json" };
+export { merge as shadowMerge, verdict as shadowVerdict } from "./shadow.js";
+
+// Interleave owners of one real file. Time advances only at the calls named by the case.
+export function shadowClaims(events) {
+  const dir = Deno.makeTempDirSync();
+  const claims = {};
+  let now = 1, input = "original";
+  try {
+    return events.map(({ owner, expire, age, change, green, readonly, missing, observed }) => {
+      if (expire) now += machine.leaseMs;
+      if (age) now += machine.maxAgeMs;
+      if (change) input = change;
+      if (green !== undefined) return claims[owner].finish(green, missing ? null : observed ? { hash: sha(observed), names: {} } : claims[owner].snapshot);
+      const c = claim(dir, sha("suite"), !readonly, () => sha(input), () => now);
+      claims[owner] = { ...c, snapshot: { hash: sha(input), names: {} } };
+      return c.state;
+    });
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+}
+
+export function shadowPrivate(cmd, env, open) {
+  return observation("/app", { read: {}, stat: {}, dir: {}, tree: {}, cmd, env, open });
+}
+
+// Two independent copies of the runner. The fixture's unobserved switch simulates
+// a false prediction without changing the cases, modules or observed inputs.
+export async function shadowRuns(runs, cases) {
+  const root = await Deno.makeTempDir();
+  const shared = `${root}/shared`;
+  try {
+    await Deno.writeTextFile(`${root}/cases`, JSON.stringify({ c: cases, j: {} }));
+    for (const copy of ["a", "b"]) {
+      const cwd = `${root}/${copy}`;
+      await Deno.mkdir(`${cwd}/tests/unit`, { recursive: true });
+      for (const f of ["unit.ts", "unit/select.js", "unit/shadow.js", "unit/shadow.json", "unit/schema.cue"]) {
+        await Deno.writeFile(`${cwd}/tests/${f}`, await Deno.readFile(new URL(`../${f}`, import.meta.url)));
+      }
+      await Deno.writeTextFile(`${cwd}/tests/unit/registry.js`, `import { existsSync } from 'node:fs';
+export const registry = (_suite) => ({ sample: { check: () => Deno.readTextFileSync('input').length && Deno.env.get('TZ') && !existsSync('fail') } });`);
+    }
+    const results = [];
+    for (const { copy, all, reader, input, fail, scope, zone, lock } of runs) {
+      const cwd = `${root}/${copy}`;
+      await Deno.writeTextFile(`${cwd}/input`, input ?? "sample");
+      await Deno.writeTextFile(`${cwd}/mise.lock`, lock ?? "pin");
+      if (fail) await Deno.writeTextFile(`${cwd}/fail`, "");
+      const env = { CUE: Deno.env.get("CUE"), PATH: Deno.env.get("PATH"), TMPDIR: root, TZ: zone ?? "Etc/UTC",
+        UNIT_CASES_FROM: `${root}/cases`, UNIT_SHADOW_DIR: shared, UNIT_SHADOW_SCOPE: scope ?? "fixture", UNIT_SHADOW_WRITE: reader ? "0" : "1",
+        UNIT_ALL: all ? "1" : "", NO_COLOR: "1" };
+      const r = await new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "sample"], cwd, env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
+      const out = new TextDecoder().decode(r.stdout);
+      const m = /shadow prediction=(\w+) actual=(\w+) result=(\w+)/.exec(out);
+      if (!m) throw new Error(`no comparison: ${out} ${new TextDecoder().decode(r.stderr)}`);
+      results.push([m[1], m[2], m[3], r.code, /^sample > executes \.\.\. (ok|FAILED)/m.test(out)]);
+    }
+    const records = [...Deno.readDirSync(shared)].filter((f) => f.name.endsWith(".json")).map((f) => Deno.readTextFileSync(`${shared}/${f.name}`));
+    return { results, leaked: records.some((s) => /Etc\/UTC|sample|input|TMPDIR|fixture|TZ/.test(s) || s.includes(root)) };
+  } finally { await Deno.remove(root, { recursive: true }); }
+}
 
 // The unit runner's lock flags (UNIT_LOCK, PRONTO-973), and what deno does with them: `deno info` on a module importing one
 // served here on 127.0.0.1 (no registry, a fresh DENO_DIR), against a lock that names nothing, with the flags lockArgs

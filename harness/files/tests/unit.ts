@@ -9,8 +9,8 @@
 // list fails the run.
 // A suite the app gives jobs (suites.cue) runs its cases over that many processes at once, each
 // every n-th case ("-- <suite> <k>/<n>" runs the k-th share alone).
-// Every app's copy of this file, tests/unit/select.js and tests/unit/schema.cue is the same; what
-// an app's cases call is its own tests/unit/registry.js, and its suites its tests/unit/suites.cue.
+// Every app shares this file and tests/unit/{select.js,shadow.js,shadow.json,schema.cue}.
+// An app owns tests/unit/registry.js and tests/unit/suites.cue.
 import { called, casesKey, chunk, cueEnv, holds, imports, key, lockArgs, needed, reach, sha, slotOf, treeSkips } from "./unit/select.js";
 import { dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -44,7 +44,8 @@ if (!Deno.env.get("CUE")) {
   } else Deno.env.set("CUE", real);
 }
 
-const all = Deno.args.includes("--all") || !!Deno.env.get("UNIT_ALL");
+const shadowDir = Deno.env.get("UNIT_SHADOW_DIR");
+const all = Deno.args.includes("--all") || !!Deno.env.get("UNIT_ALL") || !!shadowDir;
 const [suite, share] = Deno.args.filter((a) => a !== "--all");
 if (!suite) throw new Error("name the suite (tests/unit/suites.cue)");
 // UNIT_SUITES: a suite outside the named chunk says so and exits green, before anything runs.
@@ -272,6 +273,35 @@ function persist(path: string, content: string | null, prune = false, keep = 0) 
   });
 }
 
+// Shadowing can only force execution. Only the parent opens the optional backend;
+// a bad snapshot or an unavailable cache cannot decide the test process's exit.
+async function predict(base: string[] | null) {
+  if (!shadowDir || !base || share) return;
+  const { claim, observation, replay } = await import("./unit/shadow.js");
+  const scope = Deno.env.get("UNIT_SHADOW_SCOPE");
+  if (!scope) throw new Error("missing shadow scope");
+  const write = Deno.env.get("UNIT_SHADOW_WRITE") === "1";
+  const slotFor = (inputs: string[] | null) => {
+    const cue = cueHash();
+    if (!inputs || !cue) return null;
+    return slotOf([...inputs, `scope ${sha(scope)}`, `platform ${Deno.build.target}`, `cue ${cue}`,
+      `deno-bin ${hashOf(Deno.execPath())}`, `cue-env ${sha(JSON.stringify(cueEnv(Deno.env.toObject())))}`,
+      ...[".mise.toml", "tests/unit/shadow.js", "tests/unit/shadow.json"].map((f) => `file ${f} ${hashOf(app + f)}`)]);
+  };
+  const slot = slotFor(base);
+  if (!slot) return;
+  const sources = () => key([...fs.readDirSync(dir)].filter((e) => e.name.endsWith(".cue")).map((e) => `${e.name} ${hashOf(dir + e.name)}`));
+  const before = sources();
+  const { state, finish } = claim(shadowDir, slot, write, (names: object) => replay(app, names, () => filesUnder(app), valueOf));
+  console.log(`${suite}: shadow prediction=${state} mode=${write ? "writer" : "reader"}`);
+  return (green: boolean, seen: Seen | null) => {
+    const candidate = finish && green && seen ? observation(app, seen) : null;
+    const observed = candidate && before === sources() && slotFor(fixed()) === slot ? candidate : null;
+    const result = finish ? finish(green, observed) : state;
+    console.log(`${suite}: shadow prediction=${state} actual=${green ? "pass" : "fail"} result=${result}`);
+  };
+}
+
 // The cases run in a child `deno test` of this file, its output this one's: the record is kept
 // only when that child exits green, so a case failing after its last step (a leaked timer, an
 // uncaught rejection) never leaves a green record. The child says what it saw in `observedTo`.
@@ -298,6 +328,7 @@ if (!observedTo) {
     console.log(`${suite}: runs, its inputs changed: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? `, and ${changed.length - 5} more` : ""}`);
   } else if (base) console.log(`${suite}: runs, ${all ? "every suite asked for" : "no green run kept"}`);
   else console.log(`${suite}: runs, its module graph could not be read (deno info)`);
+  const compare = await predict(base).catch(() => { console.warn(`${suite}: shadow unavailable`); });
   // A run forgets the last green one until it is green itself.
   // Its own scratch, in the temp dir: no other job's run shares a name with it.
   const pending = `${resolve(tmpdir())}/unit-${suite}-${crypto.randomUUID()}.pending`;
@@ -325,6 +356,7 @@ if (!observedTo) {
     codes.push(o.success ? 0 : (o.code || 1));
   }
   const code = codes.find((c) => c !== 0) ?? 0;
+  let observed: Seen | null = null;
   if (code === 0 && base) {
     // Each share's snapshot; when one kept none, the run keeps none.
     const each = pendings.map((to): Seen | null => { try { return JSON.parse(Deno.readTextFileSync(to)); } catch { return null; } });
@@ -335,15 +367,22 @@ if (!observedTo) {
     if (got?.open) console.log(`${suite}: green, not kept: ${got.open}`);
     else if (got) {
       const lines = [...base, ...linesOf(got)];
+      // Two shares may have seen different versions of the same dependency.
+      if (compare && (shares === 1 || key(linesOf(got)) === key((each as Seen[]).flatMap(linesOf)))) observed = got;
       await persist(record!, JSON.stringify({ key: key(lines), at: new Date().toISOString(), ms: Date.now() - start, observed: got, lines }, null, 1), true);
     }
   }
+  try { if (compare) compare(code === 0, observed); }
+  catch { console.warn(`${suite}: shadow comparison unavailable`); }
   await Promise.all([...pendings, casesFile].map((to) => persist(to, null)));
   Deno.exit(code);
 }
 
 // --- The child: what the run reads, writes and spawns, seen through Deno from here on. ---
-const temp = [resolve(tmpdir()), resolve(app, ".task")];
+const temp = resolve(tmpdir());
+const task = resolve(app, ".task");
+// Nested runners do not inherit the outer suite's store.
+if (shadowDir) for (const name of ["UNIT_SHADOW_DIR", "UNIT_SHADOW_WRITE", "UNIT_SHADOW_SCOPE"]) Deno.env.delete(name);
 const seen: Seen = { read: {}, dir: {}, stat: {}, env: {}, tree: {}, cmd: [] };
 const wrote = new Set<string>();
 const envSet = new Set<string>();
@@ -414,7 +453,13 @@ globalThis.WebSocket = class extends WebSocketOf {
     super(url, protocols);
   }
 };
-const ours = (p: string) => temp.some((t) => p === t || p.startsWith(t + "/")) || [...wrote].some((w) => p === w || p.startsWith(w + "/"));
+// A checkout can itself live under TMPDIR. Its inputs are not scratch. During a
+// shadow run even a write by this process must not hide an input it read first.
+const ours = (p: string) => {
+  if (p === task || p.startsWith(task + "/")) return true;
+  if (shadowDir && (p + "/").startsWith(app)) return false;
+  return p === temp || p.startsWith(temp + "/") || [...wrote].some((w) => p === w || p.startsWith(w + "/"));
+};
 // What it saw, less its own scratch; a file that changed while it ran keeps nothing.
 function snapshot(): Seen {
   const s: Seen = { read: {}, dir: {}, stat: {}, env: { ...seen.env }, tree: {}, cmd: [...new Set(seen.cmd)].sort(), open: seen.open };
