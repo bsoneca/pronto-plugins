@@ -73,9 +73,16 @@ const loading: Record<string, Promise<void>> = {};
 function ensureImage(n: string, h: Host) {
   return loading[n] ??= (async () => {
     if ((await ssh(h, `podman image exists ${local}`)).ok) return;
-    const pull = new Deno.Command("./saytw", { args: ["--script", "tools.nu", "mise", "exec", "--", "crane", "pull", "--platform", "linux/amd64", image, "/dev/stdout"], cwd: here, stdout: "piped", stderr: "null" }).spawn();
-    const load = await ssh(h, `t=$(podman load -q | sed -n 's/^Loaded image: //p' | head -1) && [ -n "$t" ] && podman tag "$t" ${local} && podman rmi "$t" >/dev/null`, pull.stdout);
-    if (!(await pull.status).success || !load.ok) throw new Error(`image to ${n}: ${load.err || "crane pull failed"}`);
+    // crane writes a file (sayt prints its own lines on stdout, so the tarball cannot come through it), streamed in.
+    const tar = await Deno.makeTempFile({ prefix: "fleet-image-", suffix: ".tar" });
+    try {
+      const pull = await run(`${here}../saytw`, ["--script", "tools.nu", "mise", "exec", "--", "crane", "pull", "--platform", "linux/amd64", image, tar]);
+      if (!pull.ok) throw new Error(`crane pull: ${pull.err}`);
+      const load = await ssh(h, `t=$(podman load -q | sed -n 's/^Loaded image: //p' | head -1) && [ -n "$t" ] && podman tag "$t" ${local} && podman rmi "$t" >/dev/null`, (await Deno.open(tar)).readable);
+      if (!load.ok) throw new Error(`image to ${n}: ${load.err}`);
+    } finally {
+      await Deno.remove(tar);
+    }
     log(`${n}: loaded ${image} as ${local}`);
   })().finally(() => delete loading[n]);
 }
