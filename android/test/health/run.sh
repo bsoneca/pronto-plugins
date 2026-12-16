@@ -15,7 +15,7 @@ type=${PRONTO_ANDROID_BUILD:-debug}
 Type=$(printf %s "$type" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')
 mkdir -p "$app"
 cp -R "$here/android/test/health/reader/." "$app/"
-"$here/bin/pronto-android" "$app" healthreader Health
+"$here/bin/pronto-android" "$app" healthreader Health https://health.invalid
 (cd "$here/android/test/health/writer" && gradle --console=plain :app:assembleDebug)
 (cd "$app" && deno run -A --no-lock android/terminal/bundle.ts "$omnishell")
 (cd "$app/android" && gradle --console=plain :app:testDebugUnitTest ":app:assemble$Type")

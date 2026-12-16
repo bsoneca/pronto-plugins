@@ -170,6 +170,9 @@ rehearsalBuild: strings.Contains(_gradleTerm, "create(\"rehearsal\")") & strings
 rehearsalDriverOn: strings.Contains(_gradleTerm, "resValue(\"string\", \"pronto_driver\", \"on\")") & true
 releaseDriverOff: strings.Contains(_gradleTerm, "resValue(\"string\", \"pronto_driver\", \"off\")") & true
 activityTakesTheGate: strings.Contains(_term.files["android/app/src/main/kotlin/dev/pronto/emit/MainActivity.kt"].text, "getString(R.string.pronto_driver) == \"on\"") & true
+scenarioProtected: strings.Contains(_term.files["android/app/src/debug/AndroidManifest.xml"].text, "android:permission=\"android.permission.DUMP\"") & true
+scenarioAbsentFromRelease: strings.Contains(_term.files["android/app/src/main/AndroidManifest.xml"].text, "ScenarioActivity") & false
+scenarioLaunch: strings.Contains(_term.surface.rules.launch.android.cmds[3].do, "dev.pronto.emit/.ScenarioActivity") & true
 versionFromProperties: strings.Contains(_gradleTerm, "findProperty(\"prontoVersionCode\")") & strings.Contains(_gradleTerm, "findProperty(\"prontoVersionName\")") & strings.Contains(_gradleVault, "findProperty(\"prontoVersionCode\")") & strings.Contains(_gradleVault, "findProperty(\"prontoVersionName\")") & true
 
 // Health Connect (Health.kt): asked for in android.json, the terminal gets the bridge, the read permissions of

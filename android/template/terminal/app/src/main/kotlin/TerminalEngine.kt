@@ -26,7 +26,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Date
 import java.util.Locale
@@ -36,6 +38,49 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.SecretKey
 
+object LaunchPolicy {
+    private val local = Regex("https://(localhost|127\\.0\\.0\\.1|10\\.0\\.2\\.2):([1-9][0-9]{0,4})")
+
+    fun base(configured: String, requested: String?): String? {
+        val value = requested?.removeSuffix("/") ?: return configured
+        if (value == configured) return configured
+        val match = local.matchEntire(value) ?: return null
+        return value.takeIf { match.groupValues[2].toInt() <= 65535 }
+    }
+
+    // File-safe and unambiguous, including for the adoption marker and software passkeys.
+    fun partition(base: String, actor: String): String {
+        val uri = URI(base)
+        val scheme = uri.scheme.lowercase()
+        val port = if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
+        val origin = "$scheme://${uri.host.lowercase()}:$port"
+        return digest("$origin\u0000$actor")
+    }
+
+    private fun digest(value: String) = MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    // A release has only ever used its packaged origin and actor "me". Pin that
+    // partition once so upgrades retain device tables, even after a later base change.
+    // Old scenario data has no trustworthy origin and is never adopted.
+    @Synchronized
+    fun storageActor(context: Context, base: String, actor: String): String {
+        val scoped = partition(base, actor)
+        if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 ||
+            context.getString(R.string.pronto_driver) == "on" || actor != "me" ||
+            base != context.getString(R.string.pronto_base).trimEnd('/')) return scoped
+        val prefs = context.getSharedPreferences("pronto-origin", Context.MODE_PRIVATE)
+        if (!prefs.contains("original")) check(prefs.edit().putString("original", scoped).commit())
+        return if (prefs.getString("original", null) == scoped) actor else scoped
+    }
+
+    fun adbPeer(uid: Int) = uid == 2000 || uid == 0
+
+    fun authorized(uid: Int, verifier: String, secret: String?): Boolean =
+        adbPeer(uid) && !secret.isNullOrEmpty() &&
+            MessageDigest.isEqual(digest(secret).toByteArray(), verifier.toByteArray())
+}
+
 // omnishell's engine contract (start, a UI tree flow, dispatch) with the bridges
 // a terminal owes the interpreter: fetch, timers, storage, Intl, the clock's zone.
 // One thread runs JS. Every bridge answers by a later evaluate on that thread,
@@ -44,7 +89,7 @@ class TerminalEngine(
     private val context: Context,
     private val base: String,
     private val start: String,
-    private val actor: String,
+    actorName: String,
     private val onReload: () -> Unit,
     private val onExit: () -> Unit,
     // A page of another origin: the host takes it to the system browser.
@@ -54,6 +99,7 @@ class TerminalEngine(
     // The app's own URL scheme, which __native_open may hand on besides https and mailto (OpenPolicy); none by default.
     private val ownScheme: String? = null,
 ) : AutoCloseable {
+    private val actor = LaunchPolicy.storageActor(context, base, actorName)
     private val js = Executors.newSingleThreadExecutor { Thread(null, it, "pronto-quickjs", 16L * 1024 * 1024).apply { isDaemon = true } }
     private val dispatcher = js.asCoroutineDispatcher()
     private val net = Executors.newCachedThreadPool { Thread(it, "pronto-net").apply { isDaemon = true } }

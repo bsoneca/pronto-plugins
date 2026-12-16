@@ -23,6 +23,34 @@ _sha: {
 }
 
 _cases: {
+	launch: {
+		verifier: "79041984310a08ce31c092224cdfab171a97f46c496b8c7452b290cb19ab98d9"
+		requests: [
+			{why: "a request without a secret is refused even from adb", uid: 2000, allowed: false},
+			{why: "a different run", uid: 2000, secret: "other", allowed: false},
+			{why: "an app is not adb", uid: 10042, secret: "scenario-test", allowed: false},
+			{why: "adb and this run", uid: 2000, secret: "scenario-test", allowed: true},
+		]
+		configured: "https://app.example"
+		bases: [
+			{requested: "https://app.example", allowed: true},
+			{requested: "https://localhost:33100", allowed: true},
+			{requested: "https://10.0.2.2:33100", allowed: true},
+			{requested: "https://other.example", allowed: false},
+			{requested: "https://localhost:33100@other.example", allowed: false},
+			{requested: "https://localhost:65536", allowed: false},
+			{requested: "http://localhost:33100", allowed: false},
+		]
+		actor: "one"
+		partitions: [
+			{base: "https://APP.example:443/", actor: "one", same: true},
+			{base: configured, actor: "two", same: false},
+			{base: "https://app.example:444", actor: "one", same: false},
+			{base: "https://other.example", actor: "one", same: false},
+			{base: "http://app.example:443", actor: "one", same: false},
+		]
+	}
+
 	// OpenPolicy.allows(url, own) (TerminalEngine.kt): where __native_open may hand an address; the one list is native/bridges.cue's.
 	open: native.open.cases
 

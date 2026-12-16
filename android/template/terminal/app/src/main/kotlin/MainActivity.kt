@@ -35,10 +35,9 @@ import com.yandex.div2.DivData
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-// The app's screen: the terminal draws here, and a gesture goes back to it. The
-// program is the app's assets; a debug build may be pointed elsewhere by its
-// starter (`base`, `path`, `actor`), for a scenario against a local stack.
-class MainActivity : AppCompatActivity() {
+// Only the permission-protected debug/rehearsal subclass accepts scenario options.
+open class MainActivity : AppCompatActivity() {
+    open val scenario = false
     private lateinit var divView: Div2View
     private var engine: TerminalEngine? = null
     private val shown = HashMap<String, String>()
@@ -69,11 +68,13 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // The debug build is debuggable; the rehearsal build, the release's code, says it answers the driver (build.gradle.kts).
         val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 || getString(R.string.pronto_driver) == "on"
-        base = (intent.getStringExtra("base").takeIf { debug } ?: getString(R.string.pronto_base)).trimEnd('/')
-        standIn = debug && intent.getStringExtra("browser") == "standin"
+        val options = intent.takeIf { debug && scenario }
+        val configured = getString(R.string.pronto_base).trimEnd('/')
+        base = LaunchPolicy.base(configured, options?.getStringExtra("base")) ?: run { finish(); return }
+        standIn = options?.getStringExtra("browser") == "standin"
         // Opened by a link to the app's own origin (an App Link), it starts where the link points.
-        val path = ownPath(intent.data) ?: intent.getStringExtra("path").takeIf { debug } ?: "/"
-        val actor = intent.getStringExtra("actor").takeIf { debug } ?: "me"
+        val path = ownPath(intent.data) ?: options?.getStringExtra("path") ?: "/"
+        val actor = options?.getStringExtra("actor") ?: "me"
 
         val configuration = DivConfiguration.Builder(GlideDivImageLoader(this))
             .divVariableController(fields)
@@ -131,7 +132,7 @@ class MainActivity : AppCompatActivity() {
         started.start()
         sendViewport()
         onBackPressedDispatcher.addCallback(this) { started.back() }
-        Driver.attach(this, started, divView)
+        if (scenario) Driver.attach(this, started, divView)
     }
 
     private fun sendViewport() {
@@ -234,7 +235,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        Driver.detach()
+        if (scenario) Driver.detach()
         engine?.close()
         engine = null
         super.onDestroy()

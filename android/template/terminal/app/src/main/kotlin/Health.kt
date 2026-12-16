@@ -2,7 +2,6 @@ package __APPLICATION_ID__
 
 import android.app.Activity
 import android.content.Context
-import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.util.Log
 import android.widget.TextView
@@ -61,10 +60,9 @@ object Health {
     }
 
     private fun origins(context: Context): Set<DataOrigin> {
-        // As MainActivity gates its base: a debug or rehearsal build takes its starter's, a release never.
-        val driven = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 || context.getString(R.string.pronto_driver) == "on"
-        val extra = (context as? Activity)?.intent?.getStringExtra("health_origins")
-        return HealthJson.origins(packages, extra, driven).map(::DataOrigin).toSet()
+        val scenario = (context as? MainActivity)?.takeIf { it.scenario }
+        val extra = scenario?.intent?.getStringExtra("health_origins")
+        return HealthJson.origins(packages, extra, scenario != null).map(::DataOrigin).toSet()
     }
 
     private fun status(context: Context) = when (HealthConnectClient.getSdkStatus(context)) {
