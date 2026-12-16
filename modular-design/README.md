@@ -82,6 +82,8 @@ module that creates it), all sorted, so the same inputs give the same bytes. Onc
 
 Release integration tests use the same ownership rule as unit chunks, but the release engine owns their grouping. For example, [the node suite](../node/engine/release_test.nu) runs release code against simulated infrastructure. A change to the lease lifecycle can affect rollback even when no app module changes.
 
+Every node group currently imports the whole engine through `release.nu`, so changing any engine file invalidates every group's cache entry.
+
 Use this contract when splitting a release suite:
 
 - Declare each case once in CUE under the machine whose transition it checks. Give a flow spanning machines one owner and record all the machines it reads. A lease change selects both lease cases and flows that depend on leases.
