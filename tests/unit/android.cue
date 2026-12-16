@@ -5,6 +5,18 @@
 package unit
 
 cases: {
+	"a bar takes its percentage of the chart content height": {suite: "android", steps: [
+		{call: "android.render", args: [#"<div><div style="height:25%"></div><div style="height:0%"></div></div>"#, "body > div { display: flex; align-items: flex-end; height: 140px; padding: 10px; box-sizing: border-box } div div { flex: 1; min-height: 2px; background: blue }"]},
+		{pick: ["items.0.items.0.height", "items.0.items.0.alignment_vertical", "items.0.items.1.height", "whats"], expect: [{type: "fixed", value: 30}, "bottom", {type: "fixed", value: 2}, []]},
+		{call: "android.render", args: [#"<div><p style="height:25%">x</p></div>"#, "div { min-height: 120px }"]},
+		{get: "whats", expect: ["height: 25%"], why: "a minimum alone is not a definite height"},
+	]}
+
+	"a figure leaves the label the space beside an intrinsic trailing column": {suite: "android", steps: [
+		{call: "android.render", args: ["<dl><dt>Twenty-eight day training load</dt><dd>18</dd></dl>", "dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px } dd { margin: 0; text-align: right }", {width: 360}]},
+		{pick: ["items.0.items.0.items.0.width.type", "items.0.items.0.items.0.margins.right", "items.0.items.0.items.1.width.type", "items.0.items.0.items.1.text", "whats"], expect: ["match_parent", 16, "wrap_content", "18", []], why: "only the label stretches; the two digits occupy their own width instead of half the row"},
+	]}
+
 	"what is hidden, closed or inert is not drawn": {suite: "android", steps: [
 		{call: "android.render", args: [#"""
 			<p>shown</p><p hidden>a</p><p style="display:none">b</p><p class="gone">c</p><p style="visibility:hidden">d</p>
