@@ -15,6 +15,7 @@ def --wrapped cue-in [...args: string]: nothing -> record {
 def main [] {
 	print "Running node schema tests...\n"
 	test_cases_hold
+	test_release_groups
 	test_a_clean_render_passes
 	test_an_unserved_kind_is_refused
 	test_an_operator_nobody_looked_at_is_refused
@@ -41,6 +42,51 @@ def main [] {
 	test_a_tenant_release_writes_only_what_its_publisher_may
 	test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_release
 	print "\nAll node schema tests passed."
+}
+
+def test_release_groups [] {
+	print "test release groups cover the definitions exactly and include the harness's transitive imports..."
+	let cases = (cue-in export ./node/engine/tests -e releaseGroups | get stdout | from json)
+	let dir = (mktemp -d -t node-groups.XXXXXX | str trim | path expand)
+	^cp -RL $"($engine_dir)/." $dir
+	^git init -q $dir
+	touch ($dir | path join $cases.unknown)
+	let runner = ($dir | path join release_test.nu)
+	let inventory = ($dir | path join release_groups.cue)
+	# Change only the module reached through preflight, not the test or its inventory.
+	^git -C $dir add -- $cases.edit.module
+	"\n# changed\n" | save -a ($dir | path join $cases.edit.module)
+	let changed = (^git -C $dir diff --name-only | lines | each {|f| $"node/engine/($f)" })
+	let plan = (^$nu.current-exe -n $runner --plan | from json)
+	let selected = ($plan | where {|g| $changed | any {|f| $f in $g.paths } } | get name)
+	assert ($cases.edit.group in $selected) $"($changed) missed ($cases.edit.group)"
+	# Check a superset of the entire use/source closure independently of Git
+	# and the inventory: every module, even one reached only indirectly.
+	let modules = (glob $"($dir)/**/*.nu" | each {|f| $f | path relative-to $dir })
+	assert not equal $plan []
+	for g in $plan {
+		for file in ($cases.shared | append $modules | uniq) {
+			assert ($"node/engine/($file)" in $g.paths) $"($g.name) omits ($file)"
+		}
+	}
+	let source = (open --raw $runner)
+	let ownership = (open --raw $inventory)
+	for c in $cases.refused {
+		$source + "\n" + ($c.definition? | default "") | save -f $runner
+		$ownership + "\n" + ($c.inventory? | default "") | save -f $inventory
+		let r = (^$nu.current-exe -n $runner ...$c.args | complete)
+		assert ($r.exit_code != 0 and ($r.stderr | str contains $c.error)) $"($c): ($r.stderr)"
+	}
+	# Nu can load an ignored import, but Git will not include it in the plan.
+	$source | save -f $runner
+	$ownership | save -f $inventory
+	let edge = $cases.untrackedImport
+	$edge.module | save -f ($dir | path join .gitignore)
+	"export const example = 1" | save ($dir | path join $edge.module)
+	$"\nuse ($edge.module)\n" | save -a ($dir | path join $edge.from)
+	let refused = (^$nu.current-exe -n $runner --plan | complete)
+	assert ($refused.exit_code != 0 and ($refused.stderr | str contains $edge.error)) $refused.stderr
+	rm -rf $dir
 }
 
 def test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_release [] {
