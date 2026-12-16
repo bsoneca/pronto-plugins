@@ -5,7 +5,7 @@
 name: fleet-image
 on:
   push:
-    branches: [main]
+    branches: [main, 'fleet-image/**']
     paths: ['fleet/fleet.cue', 'fleet/runner/**', '.github/workflows/fleet-image.yml']
   workflow_dispatch:
 permissions:
@@ -27,6 +27,7 @@ jobs:
       - name: build and push
         shell: bash
         env:
+          # As publish-identity: the run's token, once the package grants this repository's Actions write; until then GHCR_TOKEN.
           TOKEN: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
           OWNER: ${{ github.repository_owner }}
           SHA: ${{ github.sha }}
