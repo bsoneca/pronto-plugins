@@ -8,6 +8,7 @@ many runners, each under its machine's `tests/slot.ts` budget.
 What the pool is is written once in [`fleet.cue`](fleet.cue): the runner image's pins (its Dockerfile is emitted from
 them), what a request may ask, and each setup's hosts and replicas. [`plan.js`](plan.js) holds the rules the client
 and the controller follow; their cases are [`tests/unit/fleet.cue`](../tests/unit/fleet.cue), suite `fleet`.
+Why it is built this way, and what was rejected: [`docs/fleet-design.md`](../docs/fleet-design.md).
 
 ## In an app
 

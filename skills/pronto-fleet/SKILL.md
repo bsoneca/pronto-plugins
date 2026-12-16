@@ -5,7 +5,9 @@ description: "Run a pronto app's tool verbs (test, lint) on the fleet pool of Gi
 
 # pronto-fleet
 
-The plugin's folder is `${CLAUDE_PLUGIN_ROOT}/fleet`; its [README.md](../../fleet/README.md) is the reference.
+The plugin's folder is `${CLAUDE_PLUGIN_ROOT}/fleet`; its [README.md](../../fleet/README.md) is the reference,
+and [docs/fleet-design.md](../../docs/fleet-design.md) records the design and the rejected alternatives.
+A change that reverses one of those decisions updates that doc in the same pull request.
 The model stays in the session; only an app's own verbs run on the pool, queued by GitHub as any runner job.
 
 ## Running a verb on the pool
