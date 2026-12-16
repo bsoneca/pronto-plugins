@@ -118,7 +118,7 @@ function transaction(dir, slot, write, change, pruneAt) {
   } finally { if (lock) lock.close(); }
 }
 
-export function claim(dir, slot, write, read, clock = Date.now) {
+export function claim(dir, slot, write, read, clock = Date.now, leaseMs = machine.leaseMs) {
   return transaction(dir, slot, write, (entry) => {
     const now = clock();
     const hit = digest(entry.hash) && entry.at <= now && now - entry.at < machine.maxAgeMs && read(entry.names) === entry.hash;
@@ -137,6 +137,6 @@ export function claim(dir, slot, write, read, clock = Date.now) {
       if (result === "publish") return [result, { at, hash: observed.hash, names: observed.names }];
       return [result, { at, blocked: result === "quarantine" }];
     });
-    return [{ state, finish }, { token, until: now + machine.leaseMs }];
+    return [{ state, finish }, { token, until: now + leaseMs }];
   }, clock);
 }

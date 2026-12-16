@@ -84,7 +84,27 @@ resolve hashed dependency names locally and recheck their aggregate SHA. Command
 unresolved paths and nonempty variables outside the machine's allowlist prevent publication.
 Never share `.task/unit`: those local records can include command arguments and absolute paths.
 
-In this repository the intents step restores a GitHub Actions cache snapshot. PRs only read.
+This repository restores one GitHub Actions snapshot before host vetting. PRs only read.
+For commands with subprocesses, `.github/scripts/check-shadow.cue` declares the source trees
+and shared inputs. `check-shadow.js` fingerprints their names, modes, links and contents before
+and after the command, including the workflow, tool pins and runner image version. The three
+declared unit suites also fingerprint the exported cases. Other suites still use observed inputs.
+The machine suite includes the local `devflow/schema.cue`. Its `flakeBoardPin` case also
+fetches `origin/main` and compares that remote schema with the pinned commit. That live
+comparison sits outside the fingerprint and must always run, even on a predicted hit.
+
+With `node/engine/release_groups.cue` present, `release_test.nu --plan` supplies each group's
+name and exact paths. CI relies on the engine to reject empty groups and check that each
+test definition has exactly one owner. CI runs every group with `--group` and includes the
+entrypoint, inventory and unassigned engine files in every fingerprint. A missing or invalid plan, a failed
+planner or a path outside the engine inventory sends CI through the original full command.
+
+Keep setup outside a verdict: installs, runtime links, case generation and cache warming must
+run even if a future selector skips a check. The engine contracts each have a slot. The scratch
+rehearsal timeout test has its own, separate from host CUE checks and machine-dependent probes.
+Each command reports its measured seconds as potential savings on a hit. Actual skips and
+seconds skipped stay zero. A prediction alone is never permission to skip a mandatory check.
+
 Main checks run in parallel and upload their verdicts, even on test failure. Only the publisher
 queues: it merges those verdicts into the latest snapshot by workflow run number and attempt.
 Quarantine wins in either order. Its seven days start when it is set; seeing it again does not
