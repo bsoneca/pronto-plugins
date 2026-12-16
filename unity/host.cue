@@ -93,7 +93,7 @@ import (
 
 // The host the app's check runs on, a mise tool (private: mise needs GITHUB_TOKEN to fetch it), released from
 // github.com/bsoneca/pronto-csharp by tools/release.sh.
-#Tools: {"github:bsoneca/pronto-csharp": "0.1.0"}
+#Tools: {"github:bsoneca/pronto-csharp": "0.3.0"}
 
 #Host: H={
 	// The app's CUE package, which unity_surface.cue joins.
@@ -183,7 +183,8 @@ import (
 			merge: true
 			text:  json.Indent(json.Marshal({say: {self: verbs: ["unity"], for verb, r in H.rules {(verb): rulemap: {builtin: null, for k, v in r {(k): v}}}}}), "", "  ") + "\n"
 		}
-		".config/mise/conf.d/unity.toml": {seed: false, text: H.miseConf}
+		// After opt-in the app owns its host version, just as it owns its sheets.
+		".config/mise/conf.d/unity.toml": {seed: true, text: H.miseConf}
 		"unity_surface.cue": {
 			seed: false
 			text: """

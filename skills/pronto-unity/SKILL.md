@@ -18,7 +18,7 @@ Unity file and the host stages nothing of it.
 | `unity/unity.json` | regenerated: the same declaration as JSON, the only thing the host reads |
 | `unity/hatches/<hatch>/binding.json` | regenerated from the app's `binding.cue` (a `generated` key marks it): never edited |
 | `.say.json` (merged) | the `unity` verb: `say.self.verbs` and the rule `unity.local`; keys of other hosts are kept |
-| `.config/mise/conf.d/unity.toml` | regenerated: the pinned host, mise tool `github:bsoneca/pronto-csharp` |
+| `.config/mise/conf.d/unity.toml` | seeded once: the app keeps its `github:bsoneca/pronto-csharp` pin on refresh |
 | `unity/screens/<screen>.uss`, each `shared` sheet | seeded once, then the app's: the Unity look, USS over the same markup the web draws (`data-x="v"` is class `x--v`) |
 
 What the declaration says:
