@@ -1,0 +1,7 @@
+[settings]
+lockfile = true
+
+[tools]
+# The pool's image is pulled here by digest and streamed to its hosts (launch.ts): crane, no Docker. Only the pool's
+# controller reads this folder's tools, so no job of the repository's ci installs it.
+"github:google/go-containerregistry" = "0.22.1"

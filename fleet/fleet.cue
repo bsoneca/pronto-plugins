@@ -30,8 +30,8 @@ image: {
 	runner: {version: "2.338.2", sha256: "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40"}
 	gh: {version: "2.106.0", sha256: "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033"}
 	deno: {version: "2.9.9", sha256: "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909"}
-	// What the pool runs: a digest fleet-image.yml pushed (its summary prints it), never a tag. All zeros until the first build.
-	pin: =~"^sha256:[0-9a-f]{64}$" & "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	// What the pool runs: a digest fleet-image.yml pushed (its summary prints it), never a tag. Built by fleet-image.yml from 1cec80fb.
+	pin: =~"^sha256:[0-9a-f]{64}$" & "sha256:a6c3c6f149c7263e88678440467ddfac2b1296b048c8be9c87a3b53366147e7a"
 	ref: "\(repo)@\(pin)"
 }
 
