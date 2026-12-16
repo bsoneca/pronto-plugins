@@ -33,17 +33,18 @@ export async function buildRuns({ modules = false, calls = 1, fail = null } = {}
   }
   return { calls: logged, value, error };
 }
-/** The environment the app's launcher gets when devflow itself runs under a launcher that exported its own SAYT_VERSION
- * (pronto-plugins' saytw does): that variable is dropped, the rest kept. Returns what the app would see. */
-export async function appEnvUnder({ sayt = 'v0.44.1' } = {}) {
+/** What the app's launcher sees under the plugin's launcher. */
+export async function appEnvUnder(vars) {
   const dir = await Deno.makeTempDir({ prefix: 'pronto-flags-env-' });
-  const before = Deno.env.get('SAYT_VERSION');
-  Deno.env.set('SAYT_VERSION', sayt);
+  const before = Deno.env.toObject();
   try {
+    for (const [key, value] of Object.entries(vars)) Deno.env.set(key, value);
     const env = appEnv(dir);
-    return { saytVersion: env.SAYT_VERSION ?? null, home: env.HOME === Deno.env.get('HOME') };
+    return { home: env.HOME === before.HOME, ...Object.fromEntries(Object.keys(vars).map(k => [k, env[k] ?? null])) };
   } finally {
-    if (before === undefined) Deno.env.delete('SAYT_VERSION'); else Deno.env.set('SAYT_VERSION', before);
+    for (const k of Object.keys(vars)) {
+      if (before[k] === undefined) Deno.env.delete(k); else Deno.env.set(k, before[k]);
+    }
     await Deno.remove(dir, { recursive: true });
   }
 }

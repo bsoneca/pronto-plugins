@@ -64,16 +64,17 @@ async function cloneAt(repo: string, run: Run): Promise<string> {
   return dir;
 }
 
+const miseData = () => Deno.env.get("MISE_DATA_DIR") ?? `${Deno.env.get("XDG_DATA_HOME") ?? `${Deno.env.get("HOME") ?? "."}/.local/share`}/mise`;
+
 /** The environment a cue runs in under an app: the CUE the app pins (`cue-lang/cue` in its .mise.toml, as mise installed it) first
  * on the PATH, ahead of the budget wrapper's search, since an app's language version may be newer than the plugins' pin. Undefined
  * (the caller's own environment) when the app pins none or it is not installed. */
-function cueEnv(dir: string): Record<string, string> | undefined {
+function cueEnv(dir: string, env = Deno.env.toObject()): Record<string, string> | undefined {
   try {
     const pin = /cue-lang\/cue['"]\s*=\s*['"]([^'"]+)/.exec(Deno.readTextFileSync(`${dir}/.mise.toml`))?.[1];
-    const data = Deno.env.get("MISE_DATA_DIR") ?? `${Deno.env.get("XDG_DATA_HOME") ?? `${Deno.env.get("HOME") ?? "."}/.local/share`}/mise`;
-    const bin = `${data}/installs/github-cue-lang-cue/${pin}`;
+    const bin = `${miseData()}/installs/github-cue-lang-cue/${pin}`;
     if (!pin || !Deno.statSync(`${bin}/cue`).isFile) return undefined;
-    return { ...Deno.env.toObject(), PATH: `${bin}:${Deno.env.get("PATH") ?? ""}` };
+    return { ...env, PATH: `${bin}:${env.PATH ?? ""}` };
   } catch {
     return undefined;
   }
@@ -83,13 +84,14 @@ function cueEnv(dir: string): Record<string, string> | undefined {
 // reads what it wrote. A build that failed is taken out, so the next call tries it again.
 const built = new Map<string, Promise<void>>();
 
-/** The environment the app's own launcher runs in: cue's, without the SAYT_* variables of the launcher devflow itself runs
- * under (pronto-plugins' saytw exports its own SAYT_VERSION, which the app's saytw would take over its own pin, and then
- * refuse for want of that release's digest). */
+/** saytw finds mise on PATH before consulting its own pin. Remove the plugin launcher's tools and
+ * settings before putting the app's pinned CUE back on PATH. */
 export function appEnv(dir: string): Record<string, string> {
-  const env = { ...(cueEnv(dir) ?? Deno.env.toObject()) };
-  for (const k of Object.keys(env)) if (k.startsWith("SAYT_")) delete env[k];
-  return env;
+  const env = Deno.env.toObject();
+  const installs = `${miseData()}/installs/`;
+  if (env.PATH) env.PATH = env.PATH.split(":").filter((p) => `${p}/mise` !== env.SAYT_MISE_BIN && !p.startsWith(installs)).join(":");
+  for (const k of Object.keys(env)) if (/^(SAYT_|MISE_|__MISE)/.test(k)) delete env[k];
+  return cueEnv(dir, env) ?? env;
 }
 
 /** A modular app's `modules/build.nu`, which copies each module's exports (gitignored, and read by every CUE the app
