@@ -7,7 +7,10 @@ const assertMatch = (s: string, re: RegExp, why?: string) => assert.match(s, re,
 
 const wrapper = new URL("../cue", import.meta.url).pathname;
 const runtime = wrapper.replace(/\/cue$/, "");
-const deno = Deno.execPath().replace(/\/deno$/, "");
+// Keep tools installed beside deno (especially cue) off the fixtures' PATH.
+const deno = await Deno.makeTempDir();
+await Deno.symlink(Deno.execPath(), `${deno}/deno`);
+addEventListener("unload", () => Deno.removeSync(deno, { recursive: true }));
 
 // A fake cue that says what it was asked, echoes its stdin for `export -`, holds `mb` MB (as RSS: it
 // becomes a deno that fills a buffer, one process as cue is) or sleeps `sleep` s, noting a TERM.
@@ -629,7 +632,7 @@ PATH="${runtime}:${dir}/bin:${deno}:/usr/bin:/bin:/usr/sbin:/sbin" exec "$@"
 `);
   for (const f of [`${dir}/mise/shims/cue`, `${dir}/stub/mise`]) await Deno.chmod(f, 0o755);
   const r = await run(dir, ["export", "./spec"], { PATH: `${runtime}:${dir}/mise/shims:${dir}/stub:${deno}:/usr/bin:/bin:/usr/sbin:/sbin`, CUE_UNKNOWN_GB: "1" });
-  assertEquals(r.code, 0);
+  assertEquals(r.code, 0, r.stderr);
   assertMatch(r.stdout, /^real cue export \.\/spec/);
   assertEquals((await Deno.readTextFile(`${dir}/mise-calls`)).trim(), "1", "one mise exec, marked");
   // With the marker already set, a mise that did not help is not asked again.
