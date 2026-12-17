@@ -513,7 +513,7 @@ jobs:
           engine cluster
           cache=$(mktemp -d "$RUNNER_TEMP/release-cue.XXXXXXXX")
           if digest=$(CUE_CACHE_DIR="$cache" bash .github/scripts/release-inputs.sh); then
-            RELEASE_BENCHMARK=1 CUE_CACHE_DIR="$cache" CUE_REGISTRY=none RELEASE_INPUTS="$digest" engine release
+            RELEASE_BENCHMARK=2 CUE_CACHE_DIR="$cache" CUE_REGISTRY=none RELEASE_INPUTS="$digest" engine release
           else
             echo '::warning::Cannot fingerprint installed inputs. Running all release groups.'
             RELEASE_REUSE=0 engine release
