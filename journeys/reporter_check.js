@@ -115,6 +115,8 @@ const bundle = await thrown(withStack("render failed on attempt 123", ["render12
 check("ordinary text and short numbers stay", bundle.message === "render failed on attempt 123");
 check("a numeric code in a hash leaves no partial hash or function code, and coordinates stay", bundle.frame === "render<number> (/app.js:12345:67890)");
 check("an unaffected hash and its coordinates stay", bundle.stack.endsWith("load (/chunk.a1b2c3.mjs:1234:5678)"));
+const hashed = await thrown(withStack("render failed", ["render (/assets/index.4f3a9012e.js:1:12345)"]), { detail: true });
+check("four digits inside a build hash remove the whole hash before the frame leaves", hashed.frame === "render (/assets/index.js:1:12345)" && hashed.stack === hashed.frame);
 const grouped = await thrown({ message: "err １２３-４５６", stack: "load@/12/34/chunk.123456.mjs:1234:2" }, expanded);
 check("object detail uses the same code and hash scrub and keeps masking its own coordinates", grouped.message === "err <number>" && grouped.frame === "load@/<number>/chunk.mjs:<number>:2");
 for (const saved of ["8/8/8/8/8/8/8/8", "e2e4"]) {
@@ -190,6 +192,30 @@ check("a token is cut and keyJson.js is kept without a lookbehind", jwt.message 
 // The message: redacted in the page.
 const message = await thrown(withStack("failed for ana@example.com at https://x.example/p?q=1", ["f (/a.js:1:2)"]), { detail: true });
 check("a message loses its address and url", message.message === "failed for <email> at <url>");
+
+const capped = await thrown(withStack("１２３４５６７８９０" + "ok ".repeat(63) + "!TAIL", [
+	`f (/${"%31".repeat(7)}/${"ok/".repeat(59)}TAIL.js:1:2)`,
+]), { detail: true });
+check("a shorter mask cannot reveal the message tail", capped.message === "<number>" + "ok ".repeat(63) + "!");
+check("a shorter path cannot reveal the frame tail", !capped.frame.includes("TAIL") && !capped.stack.includes("TAIL"));
+const wide = `load (/${"ok/".repeat(42)}index.4f3a9012e.js:1:2)`;
+const budget = await thrown(withStack("failed", [wide, wide, wide, wide, "TAIL (/app.js:1:2)"]), { detail: true });
+check("shorter frames cannot buy another stack line", budget.stack.split("\n").length === 4 && !budget.stack.includes("TAIL"));
+
+// Ten different keys still fill the page, even when the transmitted errors look identical.
+await load();
+beacons.length = 0;
+for (const text of ["1000", "1001"]) {
+	for (let n = 1000; n < 1005; n++) {
+		const error = withStack(`err ${text}`, [`f (/${n}/a.js:1:2)`]);
+		listeners.error({ error });
+		listeners.error({ error });
+	}
+}
+listeners.error({ error: new Error("eleventh") });
+documentListeners.visibilitychange();
+const admitted = beacons.filter((e) => e.type === "error");
+check("dedupe and the page cap use the original message and frame", admitted.length === 10 && admitted.every((e) => e.message === "err <number>" && e.frame === "f (/<number>/a.js:1:2)"));
 
 // The tag.
 userAgent = "Mozilla/5.0 (iPhone) Instagram 457.0.0.34.70 (iPhone14,5)";

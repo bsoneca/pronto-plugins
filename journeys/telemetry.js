@@ -130,6 +130,9 @@ if (!globalThis.__prontoJourneys) {
 	const FEN = /(?:[pnbrqkPNBRQK1-8]+\/){3,}[pnbrqkPNBRQK1-8]+/;
 	const MOVE = /\b(?:[a-h][1-8]){2}[qrbn]?\b|\b[KQRBN][a-h]?[1-8]?x?[a-h][1-8]\b|\b[a-h]x?[a-h]?[1-8]\b|\bO-O(?:-O)?\b/;
 	const hideCodes = (text) => text.replace(/\p{Nd}(?:[.\-/\s]*\p{Nd}){3,}|\d[\d.\-/ ]{6,}\d/gu, "<number>");
+	// Only the pre-redaction form determines which events and how much text the page admits.
+	const objectCodes = (text, expanded) => expanded ? text.replace(/\d{4,}/g, "<number>") : text;
+	const longNumbers = (text) => text.replace(/\d[\d.\-/ ]{6,}\d/g, "<number>");
 	const scrub = (text) =>
 		String(text ?? "")
 			.replace(/https?:\/\/\S*/gi, "<url>")
@@ -143,7 +146,7 @@ if (!globalThis.__prontoJourneys) {
 	// A path is scrubbed a segment at a time, each as it reads once decoded (ana%40gmail.com is an address): a
 	// segment that holds something is replaced by its scrubbed form, any other is kept as written, so a long
 	// legitimate path (/shell/hatches/journeys/telemetry.js) is not taken for a token.
-	const scrubPath = (path) =>
+	const scrubPath = (path, mask) =>
 		path
 			.split("/")
 			.map((segment) => {
@@ -164,11 +167,7 @@ if (!globalThis.__prontoJourneys) {
 					read = next;
 				}
 				if (/%[0-9A-Fa-f]{2}/.test(read)) return `<undecodable>${ending}`;
-				// A partial hash with a marker in it would escape the collector's build-hash strip.
-				const file = scrub(read);
-				const masked = hideCodes(file);
-				const hash = file.match(/\.[0-9a-fA-F]{6,}\.m?js$/);
-				const clean = hash && !masked.endsWith(hash[0]) ? hideCodes(file.slice(0, hash.index)) + ending : masked;
+				const clean = mask(scrub(read));
 				if (clean === read) return segment;
 				// What goes out is escaped again, so a decoded newline or ")" cannot reshape the frame or the stack.
 				// encodeURIComponent throws on a lone surrogate: that segment is the marker too, never a lost beacon.
@@ -183,7 +182,13 @@ if (!globalThis.__prontoJourneys) {
 				return ending && !out.endsWith(ending) ? out + ending : out;
 			})
 			.join("/");
-	const clean = (text) => (FEN.test(text) || MOVE.test(text) ? "" : hideCodes(scrub(text)).slice(0, ERROR_TEXT));
+	const maskFile = (file) => {
+		// A partial hash with a marker in it would escape the collector's build-hash strip.
+		const masked = hideCodes(file);
+		const hash = file.match(/\.[0-9a-fA-F]{6,}(\.m?js)$/);
+		return hash && !masked.endsWith(hash[0]) ? hideCodes(file.slice(0, hash.index)) + hash[1] : masked;
+	};
+	const clean = (text) => (FEN.test(text) || MOVE.test(text) ? "" : longNumbers(scrub(text)));
 	// A rejection can be a plain object or an error from another window. Never serialize the
 	// whole value: it can contain a request, a saved row or a cycle. Only summarize diagnostic fields.
 	const detailOf = (x) => {
@@ -214,10 +219,12 @@ if (!globalThis.__prontoJourneys) {
 	const CHROME = /^at (?:async )?(?:((?:new )?[\w$.<>[\]]+(?: \[as [\w$]+\])?) \()?((?:https?:\/\/[^\s()?#]+|\/[^\s()?#]*)\.m?js)(?:[?#]\S*?)?:(\d+):(\d+)\)?$/;
 	const GECKO = /^([\w$.<>/-]*)@((?:https?:\/\/[^\s?#]+|\/[^\s?#]*)\.m?js)(?:[?#]\S*?)?:(\d+):(\d+)$/;
 	const framesOf = (x, expanded) => {
-		if (typeof x.stack !== "string") return [];
+		const frames = [];
+		let first = "";
+		let remaining = STACK_TEXT;
+		if (typeof x.stack !== "string") return { frames, first };
 		const head = `${x.name}: ${x.message}`;
 		const body = x.stack.startsWith(head) ? x.stack.slice(head.length) : x.stack;
-		const out = [];
 		for (const line of body.split("\n")) {
 			const l = line.trim();
 			const c = CHROME.exec(l);
@@ -225,16 +232,27 @@ if (!globalThis.__prontoJourneys) {
 			const m = c ?? g;
 			if (!m) continue;
 			// The path is scrubbed too: a valid script path can hold an address or a token (/users/ana@x.com/app.js).
-			const path = scrubPath(m[2].replace(/^https?:\/\/[^/]*/, ""));
-			const fn = hideCodes(m[1] ?? "");
-			// A plain object's coordinates, unlike a native Error's, were already masked.
+			const path = m[2].replace(/^https?:\/\/[^/]*/, "");
+			const fn = m[1] ?? "";
 			const coordinates = `:${m[3]}:${m[4]}`;
-			const at = hideCodes(path) + (expanded ? hideCodes(coordinates) : coordinates);
-			const frame = c ? (fn ? `${fn} (${at})` : at) : `${fn}@${at}`;
-			out.push(frame.slice(0, ERROR_TEXT));
-			if (out.length === STACK_FRAMES) break;
+			const format = (name, at) => c ? (name ? `${name} (${at})` : at) : `${name}@${at}`;
+			const original = scrubPath(path, (file) => objectCodes(longNumbers(file), expanded));
+			const before = objectCodes(format(fn, original + coordinates), expanded);
+			if (!frames.length) first = before.slice(0, ERROR_TEXT);
+			const frame = format(hideCodes(fn), hideCodes(scrubPath(path, maskFile)) + objectCodes(coordinates, expanded));
+			// Charge the original frame and newline. If it was clipped, only its unchanged prefix
+			// is safe: a shorter encoded segment could otherwise pull in text past the cut.
+			let limit = Math.min(remaining, ERROR_TEXT);
+			if (before.length > limit && before !== frame) {
+				let i = 0;
+				while (i < limit && before[i] === frame[i]) i++;
+				limit = i;
+			}
+			frames.push(frame.slice(0, limit));
+			remaining -= Math.min(before.length, ERROR_TEXT) + 1;
+			if (frames.length === STACK_FRAMES || remaining <= 0) break;
 		}
-		return out;
+		return { frames, first };
 	};
 	// The browser the page runs in, as a tag from a fixed list, never the user agent itself: an
 	// in-app browser (Instagram, Facebook's FBAN/FBAV) or a WebView ("wv"), else "other".
@@ -252,10 +270,11 @@ if (!globalThis.__prontoJourneys) {
 		const error = thrown instanceof Error;
 		const expanded = globalThis.__prontoObjectErrorDetail === true && !error && thrown !== null && typeof thrown === "object";
 		const detail = expanded ? detailOf(thrown) : error ? thrown : { message: typeof thrown === "string" ? thrown : "" };
-		const message = clean(detail.message) || (expanded ? "" : clean(fallback));
-		const frames = framesOf(detail, expanded);
+		const text = clean(detail.message) || (expanded ? "" : clean(fallback));
+		const message = hideCodes(text.slice(0, ERROR_TEXT)).slice(0, ERROR_TEXT);
+		const { frames, first } = framesOf(detail, expanded);
 		const event = { type: "error", kind, name: nameOf(thrown), message, frame: frames[0] ?? "", stack: frames.join("\n").slice(0, STACK_TEXT), browser: browserOf(), screen: current };
-		const key = `${event.name} ${event.message} ${event.frame}`;
+		const key = `${event.name} ${objectCodes(text, expanded).slice(0, ERROR_TEXT)} ${first}`;
 		if (reported.has(key) || reported.size >= ERRORS_PER_PAGE) return;
 		reported.add(key);
 		emit(event);

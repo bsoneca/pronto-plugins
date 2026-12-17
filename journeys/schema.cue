@@ -756,8 +756,8 @@ _journeysHours: {
 				fields: match: ["session", "t", "kind", "name", "message"]
 			}
 			errors_clean: {
-				// Count decimal digits, not separators. Keep the old long-run rule too.
-				let codes = #"\p{Nd}(?:[.\-/\s]*\p{Nd}){3,}|\d[\d.\-/ ]{6,}\d"#
+				// Keep the original long-run scrub before the cut. Count decimal digits, not separators, after it.
+				let codes = #"\p{Nd}(?:[.\-/\s]*\p{Nd}){3,}"#
 				// Only exempt script coordinates short enough to have survived the old scrub.
 				let frameCodes = #"(?m)(?P<location>\.m?js:[0-9]{1,7}:[0-9]{1,7}\)?$)|\#(codes)"#
 				type:   "remap"
@@ -771,6 +771,8 @@ _journeysHours: {
 					message = replace(message, r'[?#&][^\s?#&=]*=\S*', "")
 					message = replace(message, r'[A-Za-z0-9_+/=-]{24,}', "<token>")
 					message = replace(message, r'(\+\d{1,3}[\s.\-]?)?\(\d{2,4}\)[\s.\-]?\d[\d\s.\-]{4,}\d', "<number>")
+					message = replace(message, r'\d[\d.\-/ ]{6,}\d', "<number>")
+					message = slice(message, 0, 200) ?? ""
 					message = replace(message, r'\#(codes)', "<number>")
 					message = slice(message, 0, 200) ?? ""
 					frame = string(.frame) ?? ""
@@ -782,6 +784,8 @@ _journeysHours: {
 					frame = replace(frame, r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+', "<email>")
 					frame = replace(frame, r'(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*', "${1}<token>")
 					frame = replace(frame, r'[A-Za-z0-9_+=-]{24,}', "<token>")
+					frame = replace(frame, r'\d[\d.\-/ ]{6,}\d', "<number>")
+					frame = slice(frame, 0, 200) ?? ""
 					frame = replace_with(frame, r'\#(frameCodes)') -> |m| { string(m.location) ?? "<number>" }
 					frame = slice(frame, 0, 200) ?? ""
 					stack = replace(string(.stack) ?? "", r'(?i)https?://[^/\s)]*', "")
@@ -792,6 +796,8 @@ _journeysHours: {
 					stack = replace(stack, r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+', "<email>")
 					stack = replace(stack, r'(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*', "${1}<token>")
 					stack = replace(stack, r'[A-Za-z0-9_+=-]{24,}', "<token>")
+					stack = replace(stack, r'\d[\d.\-/ ]{6,}\d', "<number>")
+					stack = slice(stack, 0, 600) ?? ""
 					stack = replace_with(stack, r'\#(frameCodes)') -> |m| { string(m.location) ?? "<number>" }
 					stack = slice(stack, 0, 600) ?? ""
 					browser = string(.browser) ?? ""
@@ -1094,6 +1100,20 @@ _journeysHours: {
 				in:   {name: "Error", message: "err 1234,12345,123456,1234567,123 456,123-456,１２３４５６,١٢-٣٤; attempt 123"}
 				check: #"""
 					.message == "frontend Error: err <number>,<number>,<number>,<number>,<number>,<number>,<number>,<number>; attempt 123"
+					"""#
+			},
+			{
+				name: "shorter masks cannot expose text beyond message, frame or stack budgets"
+				in:   {name: "Error", message: strings.Repeat("1\t", 100) + "TAIL", frame: strings.Repeat("2\t", 100) + "TAIL", stack: strings.Repeat("3\t", 300) + "TAIL"}
+				check: #"""
+					.message == "frontend Error: <number>\t" && .fingerprint == "Error <number>\t" && .stack_trace == "    at <number>\t"
+					"""#
+			},
+			{
+				name: "a raw build hash with four consecutive digits and its reporter form share a fingerprint"
+				in:   {name: "Error", frame: "render (/assets/index.4f3a9012e.js:1:12345)", stack: "render (/assets/index.4f3a9012e.js:1:12345)\nrender (/assets/index.js:1:12345)"}
+				check: #"""
+					.fingerprint == "Error render (/assets/index.js)" && .stack_trace == "    at render (/assets/index.js:1:12345)\n    at render (/assets/index.js:1:12345)"
 					"""#
 			},
 			{
