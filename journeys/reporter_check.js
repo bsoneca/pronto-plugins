@@ -67,6 +67,13 @@ const cyclic = { reason: "failed for user@example.com" };
 cyclic.data = cyclic;
 const reason = await thrown(cyclic, { detail: true, rejection: true });
 check("a cyclic object's summary is redacted", reason.message === '{"reason":"failed for <email>"}');
+for (const [what, value] of [
+	["throwing getter", { get message() { throw new Error("x"); } }],
+	["throwing proxy", new Proxy({}, { get() { throw 1; } })],
+]) {
+	const event = await thrown(value, { detail: true, rejection: true });
+	check(`a ${what} sends one rejection with an empty message`, beacons.length === 1 && event?.kind === "rejection" && event.message === "");
+}
 const move = await thrown({ message: "illegal e2e4" }, { detail: true });
 check("a suppressed object message stays suppressed despite the browser fallback", move.message === "");
 
