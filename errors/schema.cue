@@ -122,13 +122,17 @@ import "strings"
 					}
 				}
 				if E.flag == "" {
+					// The driver expands {run} in HTTP checks, but compiles sent as a literal JS pattern.
+					// Only a source map's debug_id may carry a UUID in the envelope.
+					let noUUID = #"^(?!.*(?<!"debug_id":")[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})"#
+					let redacted = "\"value\":\"scenario-throw-:id\""
 					"error_reports": {
 						accepts: E.scenarios.accepts
 						actors: eli: name: "Eli"
 						steps: [
 							{by: "eli", open: "/?probe={run}"},
-							{by: "eli", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, matches: "\"id\"", sent: "\"release\":\"[0-9a-f]{12}\".*\"request\":\\{\"url\":\"https?://[^\"?#]+\"\\}", when: {throw: "scenario-throw-{run}"}}, why: "the uncaught error is one envelope to the door's own address, carrying its release and the page's path alone"},
-							{http: {path: "\(E.prefix)/api/events", anon: true, expect: {status: 200, has: ["scenario-throw-{run}", "\"type\":\"Error\"", "\"platform\":\"javascript\"", "\"level\":\"error\""], lacks: ["probe={run}", "\"user\"", "\"release\":\"unknown\""]}}, poll: true, why: "what the stand-in kept: the error's type and message, no query of the page's address, no user"},
+							{by: "eli", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, matches: "\"id\"", sent: "\(noUUID).*\"release\":\"[0-9a-f]{12}\".*\(redacted).*\"request\":\\{\"url\":\"https?://[^\"?#]+\"\\}", when: {throw: "scenario-throw-{run}"}}, why: "the envelope carries the redacted error, its release and the page's path alone"},
+							{http: {path: "\(E.prefix)/api/events", anon: true, expect: {status: 200, has: [redacted, "\"type\":\"Error\"", "\"platform\":\"javascript\"", "\"level\":\"error\""], lacks: ["{run}", "\"user\"", "\"release\":\"unknown\""]}}, poll: true, why: "the stand-in kept the redacted message, no raw run UUID and no user"},
 							{by: "eli", never: E._upstreamHost, why: "no address of another host was asked for: the reports go to the page's own origin"},
 						]
 					}

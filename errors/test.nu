@@ -115,6 +115,18 @@ def main [] {
 		check "the step flag stays last" ($scenario.steps | all {|step| ($step | columns | last) == "flag" })
 	}
 
+	# Match the actual envelope format with the scenario driver's dot-all JavaScript regexp.
+	let steps = ^cue export ./errors -e _reports.error_reports.steps | from json
+	let matches = ^deno eval --no-config '
+		const sent = new RegExp(Deno.args[0], "s");
+		const id = crypto.randomUUID();
+		const body = (value, extra = {}) => "{}\n{}\n" + JSON.stringify({release: "abcdef123456", value, ...extra, request: {url: "https://example.com/"}});
+		const clean = "scenario-throw-:id";
+		console.log(JSON.stringify([body(clean, {debug_id: id}), body("unrelated"), body("scenario-throw-" + id), body(clean, {leak: id})].map(s => sent.test(s))));
+	' $steps.1.response.sent | from json
+	check "the POST matches only the redacted error, allowing source map IDs" ($matches == [true false false false])
+	check "the stand-in must keep the redacted message and no run UUID" ('"value":"scenario-throw-:id"' in $steps.2.http.expect.has and '{run}' in $steps.2.http.expect.lacks)
+
 	# The schema's rules, each by a spec that breaks it.
 	check "a key is 32 hex digits" (refused "package errors\nx: #Errors & {project: 1, key: \"abc\"}\n")
 	check "a project is not negative" (refused "package errors\nx: #Errors & {project: -1}\n")
