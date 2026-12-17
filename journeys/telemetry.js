@@ -271,12 +271,13 @@ if (!globalThis.__prontoJourneys) {
 		const expanded = globalThis.__prontoObjectErrorDetail === true && !error && thrown !== null && typeof thrown === "object";
 		const detail = expanded ? detailOf(thrown) : error ? thrown : { message: typeof thrown === "string" ? thrown : "" };
 		const text = clean(detail.message) || (expanded ? "" : clean(fallback));
-		const capped = text.slice(0, ERROR_TEXT);
+		const original = objectCodes(text, expanded);
+		const capped = original.slice(0, ERROR_TEXT);
 		// A cut inside a code must not turn its first few digits back into a short number.
-		const message = hideCodes(/\d/.test(text[ERROR_TEXT]) ? capped.replace(/\d+$/, "<number>") : capped).slice(0, ERROR_TEXT);
+		const message = hideCodes(/\d/.test(original[ERROR_TEXT]) ? capped.replace(/\d+$/, "<number>") : capped).slice(0, ERROR_TEXT);
 		const { frames, first } = framesOf(detail, expanded);
 		const event = { type: "error", kind, name: nameOf(thrown), message, frame: frames[0] ?? "", stack: frames.join("\n").slice(0, STACK_TEXT), browser: browserOf(), screen: current };
-		const key = `${event.name} ${objectCodes(text, expanded).slice(0, ERROR_TEXT)} ${first}`;
+		const key = `${event.name} ${capped} ${first}`;
 		if (reported.has(key) || reported.size >= ERRORS_PER_PAGE) return;
 		reported.add(key);
 		emit(event);

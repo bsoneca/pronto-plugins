@@ -197,6 +197,8 @@ const capped = await thrown(withStack("１２３４５６７８９０" + "ok ".r
 	`f (/${"%31".repeat(7)}/${"ok/".repeat(59)}TAIL.js:1:2)`,
 ]), { detail: true });
 check("a shorter mask cannot reveal the message tail", capped.message === "<number>" + "ok ".repeat(63) + "!");
+const repeated = await thrown({ message: "1234\t5678 secretword ".repeat(12) + "END" }, expanded);
+check("the original object masks consume the message budget before grouped codes are hidden", repeated.message === "<number>\t<number> secretword ".repeat(12).slice(0, 200));
 const split = await thrown({ message: "ok ".repeat(66) + "123456" }, expanded);
 check("the cut cannot expose a prefix of an already masked object code", split.message === "ok ".repeat(66) + "<n");
 check("a shorter path cannot reveal the frame tail", !capped.frame.includes("TAIL") && !capped.stack.includes("TAIL"));
