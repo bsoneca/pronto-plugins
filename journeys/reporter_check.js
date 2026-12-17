@@ -32,11 +32,12 @@ const check = (what, ok) => {
 };
 
 // An error thrown at the page's listener, as the browser would raise it, and the one error event it sends.
-const thrown = async (error, { detail }) => {
+const thrown = async (error, { detail, rejection = false }) => {
 	await load();
 	globalThis.__prontoErrorDetail = detail;
 	beacons.length = 0;
-	listeners.error({ error, message: error.message });
+	if (rejection) listeners.unhandledrejection({ reason: error });
+	else listeners.error({ error, message: error instanceof Error ? error.message : "Uncaught [object Object]" });
 	documentListeners.visibilitychange();
 	return beacons.find((e) => e.type === "error");
 };
@@ -50,6 +51,24 @@ const withStack = (message, frames, name = "Error") => {
 // Off: the name alone, and nothing else, whatever the page threw.
 const off = await thrown(withStack("secret ana@example.com", ["f (https://x.example/a.js:3:4)"]), { detail: false });
 check("off, an error is its type, kind and name alone", JSON.stringify(Object.keys(off).sort()) === JSON.stringify(["kind", "name", "session", "t", "type"]));
+
+const fault = { message: "failed for user@example.com", stack: "at save (https://x.example/app.js?key=private:7:8)", data: "private" };
+for (const rejection of [false, true]) {
+	const event = await thrown(fault, { detail: true, rejection });
+	check(`${event.kind}: an object keeps its redacted message and script frame`, event.message === "failed for <email>" && event.frame === "save (/app.js:7:8)" && event.stack === event.frame && !JSON.stringify(event).includes("private"));
+}
+const hidden = await thrown(fault, { detail: false, rejection: true });
+check("off, a rejected object sends no detail", hidden.name === "object" && !("message" in hidden) && !("stack" in hidden));
+const summary = await thrown({ status: 503, data: "private" }, { detail: true, rejection: true });
+check("a rejection without a message summarizes only its status", summary.message === '{"status":503}');
+const long = await thrown({ message: "bad ".repeat(60) }, { detail: true, rejection: true });
+check("an object's message has the same cap", long.message === "bad ".repeat(50));
+const cyclic = { reason: "failed for user@example.com" };
+cyclic.data = cyclic;
+const reason = await thrown(cyclic, { detail: true, rejection: true });
+check("a cyclic object's summary is redacted", reason.message === '{"reason":"failed for <email>"}');
+const move = await thrown({ message: "illegal e2e4" }, { detail: true });
+check("a suppressed object message stays suppressed despite the browser fallback", move.message === "");
 
 // On: the saved-game message is dropped whole.
 const game = await thrown(withStack("Illegal move in saved game: e2e4 in rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", ["f (/a.js:3:4)"]), { detail: true });

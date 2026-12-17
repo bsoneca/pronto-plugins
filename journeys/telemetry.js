@@ -180,7 +180,28 @@ if (!globalThis.__prontoJourneys) {
 			})
 			.join("/");
 	const clean = (text) => (FEN.test(text) || MOVE.test(text) ? "" : scrub(text).slice(0, ERROR_TEXT));
-	const messageOf = (x) => clean(x instanceof Error ? x.message : typeof x === "string" ? x : "");
+	// A rejection can be a plain object or an error from another window. Never serialize the
+	// whole value: it can contain a request, a saved row or a cycle. Only summarize diagnostic fields.
+	const detailOf = (x, fallback) => {
+		if (x instanceof Error) return x;
+		if (x == null || typeof x === "function") return { message: fallback };
+		if (typeof x !== "object") return { message: String(x) };
+		try {
+			const { message, stack, name } = x;
+			const detail = { name: typeof name === "string" ? name : "Error", stack };
+			if (typeof message === "string" && message) return { ...detail, message };
+			const summary = {};
+			for (const key of ["error", "reason", "code", "status"]) {
+				const value = x[key];
+				if (typeof value === "string") summary[key] = clean(value);
+				if (typeof value === "number") summary[key] = value;
+			}
+			return { ...detail, message: Object.keys(summary).length ? JSON.stringify(summary) : fallback || "{}" };
+		} catch {
+			// A throwing getter must not raise another uncaught error.
+			return { message: fallback };
+		}
+	};
 	// A frame is rebuilt from fields a strict shape validated, never copied: Chrome's "at fn (url:1:2)" or
 	// Gecko's and Safari's "fn@url:1:2", where url is a script (.js or .mjs) on http(s) or a path, with its
 	// origin, query and fragment left out (a ")" or ":" in them is no end of it: the line and column are read
@@ -189,7 +210,7 @@ if (!globalThis.__prontoJourneys) {
 	const CHROME = /^at (?:async )?(?:((?:new )?[\w$.<>[\]]+(?: \[as [\w$]+\])?) \()?((?:https?:\/\/[^\s()?#]+|\/[^\s()?#]*)\.m?js)(?:[?#]\S*?)?:(\d+):(\d+)\)?$/;
 	const GECKO = /^([\w$.<>/-]*)@((?:https?:\/\/[^\s?#]+|\/[^\s?#]*)\.m?js)(?:[?#]\S*?)?:(\d+):(\d+)$/;
 	const framesOf = (x) => {
-		if (!(x instanceof Error) || typeof x.stack !== "string") return [];
+		if (typeof x.stack !== "string") return [];
 		const head = `${x.name}: ${x.message}`;
 		const body = x.stack.startsWith(head) ? x.stack.slice(head.length) : x.stack;
 		const out = [];
@@ -206,9 +227,6 @@ if (!globalThis.__prontoJourneys) {
 		}
 		return out;
 	};
-	// The first frame.
-	const frameOf = (x) => framesOf(x)[0] ?? "";
-	const stackOf = (x) => framesOf(x).join("\n").slice(0, STACK_TEXT);
 	// The browser the page runs in, as a tag from a fixed list, never the user agent itself: an
 	// in-app browser (Instagram, Facebook's FBAN/FBAV) or a WebView ("wv"), else "other".
 	const browserOf = () => {
@@ -222,7 +240,9 @@ if (!globalThis.__prontoJourneys) {
 			emit({ type: "error", kind, name: nameOf(thrown) });
 			return;
 		}
-		const event = { type: "error", kind, name: nameOf(thrown), message: messageOf(thrown) || clean(fallback), frame: frameOf(thrown), stack: stackOf(thrown), browser: browserOf(), screen: current };
+		const detail = detailOf(thrown, fallback);
+		const frames = framesOf(detail);
+		const event = { type: "error", kind, name: nameOf(thrown), message: clean(detail.message || fallback), frame: frames[0] ?? "", stack: frames.join("\n").slice(0, STACK_TEXT), browser: browserOf(), screen: current };
 		const key = `${event.name} ${event.message} ${event.frame}`;
 		if (reported.has(key) || reported.size >= ERRORS_PER_PAGE) return;
 		reported.add(key);
