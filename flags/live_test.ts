@@ -10,7 +10,7 @@ const dec = new TextDecoder();
 // The one port flagd cannot be asked to pick: its OFREP port (FLAGD_OFREP_PORT=0 binds one, but flagd logs "listening at 0",
 // not the port it got). The kernel hands it out, never a guess: a fixed range drawn at random sits inside the one outgoing
 // connections take from. Between this listener closing and flagd binding it another process may take it, which flagd then reports
-// by exiting at once (`died`); nothing in flagd's interface closes that window. Its other ports (--port, --management-port,
+// by exiting (`died`); nothing in flagd's interface closes that window. Its other ports (--port, --management-port,
 // --sync-port) are 0 here: flagd binds any free one, and the tests read none of them.
 function freePort(): number {
   const l = Deno.listen({ hostname: "127.0.0.1", port: 0 });
@@ -31,8 +31,9 @@ function launch(bin: string, args: string[], env: Record<string, string>) {
     died: () => exit && new Error(`${bin} exited ${exit.code} before the test was done: ${err.slice(-2000)}`),
     async stop() {
       if (!exit) { try { proc.kill(); } catch { /* it exited since the check */ } }
-      await status;
+      const result = await status;
       await reading;
+      return result;
     },
   };
 }
@@ -174,13 +175,14 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
     .filter((l) => !l.startsWith("  # pronto-flags"));
   eq(route.some((l) => l.includes("forward_auth")), true, "the route asks the auth service");
   // The door listens on a unix socket in the temp folder (`bind unix/`), the auth stand-in on a port the system picks.
-  const ofrep = freePort();
   const door = `${dir}/door.sock`;
   const authServer = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, (req) => {
     const m = (req.headers.get("authorization") ?? "").match(/^Bearer tok-([a-z-]+)$/);
     return new Response(null, { status: 204, headers: m ? { "x-pronto-account": m[1] } : {} });
   });
   const auth = authServer.addr.port;
+  // Bind auth before picking OFREP so it cannot take the port freePort releases.
+  const ofrep = freePort();
   await Deno.writeTextFile(`${dir}/Caddyfile`, `{\n  admin off\n  auto_https off\n}\n:80 {\n  bind unix/${door}\n${route.join("\n")}\n  handle {\n    respond 404\n  }\n}\n`);
   const flagdProc = launch(flagd!, ["start", "--uri", `file:${dir}/flags.json`, "--port", "0", "--management-port", "0", "--sync-port", "0", "--ofrep-sse-enabled=false",
     "--context-from-header", "X-Pronto-Host=host", "--context-from-header", "X-Pronto-Account=targetingKey"],
@@ -192,19 +194,22 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
   // from the Host header, which fetch takes from the URL and not from a header of its own. (node:http's `socketPath` leaks a stream resource on Deno 2.5.0.)
   const client = Deno.createHttpClient({ proxy: { transport: "unix", path: door } });
   const through = async (host: string, path: string, init: RequestInit): Promise<[number, string]> => {
+    let reply: [number, string];
     try {
       const res = await fetch(`http://${host}${path}`, { ...init, client });
-      return [res.status, await res.text()];
+      reply = [res.status, await res.text()];
     } catch {
-      return [0, ""];
+      reply = [0, ""];
     }
+    const died = flagdProc.died() ?? caddyProc.died();
+    if (died) throw died;
+    return reply;
   };
   const ask = async (opts: { host?: string; key?: string; claim?: string; token?: string }): Promise<[number, unknown]> => {
     const body = JSON.stringify({ context: opts.key ? { targetingKey: opts.key } : {} });
     for (let i = 0; ; i++) {
       const [status, text] = await through(opts.host ?? "shop.example", "/ofrep/v1/evaluate/flags/premium", { method: "POST", body, headers: {
         "content-type": "application/json", ...(opts.claim ? { "x-pronto-account": opts.claim } : {}), ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}) } });
-      if (status === 0 || status === 502) { const d = flagdProc.died() ?? caddyProc.died(); if (d) throw d; }
       if ((status === 0 || status === 502) && i < 50) { await new Promise((r) => setTimeout(r, 100)); continue; }
       return [status, JSON.parse(text || "{}").value];
     }
@@ -213,12 +218,13 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
   const raw = async (path: string, headers: Record<string, string> = {}, body = "{}"): Promise<[number, Body]> => {
     for (let i = 0; ; i++) {
       const [status, text] = await through("shop.example", path, { method: "POST", body, headers: { "content-type": "application/json", ...headers } });
-      if (status === 0 || status === 502) { const d = flagdProc.died() ?? caddyProc.died(); if (d) throw d; }
       if ((status === 0 || status === 502) && i < 50) { await new Promise((r) => setTimeout(r, 100)); continue; }
       return [status, JSON.parse(text || "{}")];
     }
   };
+  let failure: unknown;
   try {
+    eq(ofrep !== auth, true, "flagd and auth listen on distinct ports");
     // PRONTO-1518: a page reads the flags marked client and nothing else, whatever selector it sends.
     const keys = (b: Body) => (b.flags ?? []).map((f) => f.key).sort();
     eq((await raw("/ofrep/v1/evaluate/flags/secret"))[0], 404, "a server-only flag is not found through the door");
@@ -244,12 +250,17 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
     eq(await ask({ key: "acct-me", token: "tok-acct-x" }), [200, false], "another account's session, naming the tester in the body");
     eq(await ask({}), [200, false], "a signed-out page still gets its flags");
     eq(await ask({ host: "localhost" }), [200, true], "the hosts at hand still read local");
-  } finally {
-    client.close();
-    await caddyProc.stop(); await flagdProc.stop();
-    await authServer.shutdown();
-    await Deno.remove(dir, { recursive: true });
+  } catch (e) {
+    failure = e;
   }
+  client.close();
+  await caddyProc.stop();
+  const result = await flagdProc.stop();
+  await authServer.shutdown();
+  await Deno.remove(dir, { recursive: true });
+  // A bind failure can finish shutting down after the other listener has already replied.
+  if (!result.success && !result.signal) throw flagdProc.died();
+  if (failure !== undefined) throw failure;
 } });
 
 // What the door depends on: flagd's context from a header wins over the body's targetingKey, but
