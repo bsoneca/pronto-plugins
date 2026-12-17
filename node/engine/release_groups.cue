@@ -1,7 +1,19 @@
-// A group owns the transition it tests. This is not an import boundary:
-// every group sources the harness, so even a direct test reads every machine
-// via release.nu. The plan includes the whole engine, not just these roots.
+// Each group sources tests/release/<name>.nu with its cases and private helpers.
+// Integration groups load helpers/flow.nu. Direct groups import their machine.
 required: ["release_test.nu", "release_groups.cue", "release.nu"]
+
+// Non-module reads: sandbox copies a whole app; cue export evaluates a
+// package, including tests/tenant.cue's import of tests/externalsecret.
+_game:    ["tenant", "tenant-release", "push", "release"]
+_package: ["cluster-rollout", "cross-machine", "registry-recovery"]
+readers: {
+	"^fixtures/game/":        _game
+	"^fixtures/fake-cue$":    _game
+	"^fixtures/aprende/":     [for name, _ in groups if name != "tenant" && name != "tenant-release" {name}]
+	"^tests/[^/]+[.]cue$":    _package
+	"^tests/externalsecret/": ["tenant", for name in _package {name}]
+	"^host[.]cue$":           ["cross-machine"]
+}
 
 groups: close({
 	[=~"^[a-zA-Z0-9_-]+$"]: {

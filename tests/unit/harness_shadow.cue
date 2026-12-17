@@ -12,14 +12,33 @@ _partialVerdict: {at: 10, hash: _completeVerdict.hash, names: {read: [], dir: []
 _checkFiles: ["node/engine/source", ".github/workflows/ci.yml", ".github/actions/install-sayt/action.yml", "mise.lock", "harness/files/tests/unit.ts"]
 _inventory: "node/engine/release_groups.cue"
 _releaseEntry: "node/engine/release_test.nu"
-_engineFiles: [_inventory, _releaseEntry, "node/engine/a", "node/engine/b", "node/engine/other", "mise.lock"]
+_leafA: "node/engine/tests/release/a.nu"
+_leafB: "node/engine/tests/release/b.nu"
+_cross: "node/engine/tests/release/cross.nu"
+_engineFiles: [_inventory, _releaseEntry, _leafA, _leafB, _cross, "node/engine/other", "mise.lock", ".github/other", "errors/test.nu", "unknown/file"]
 // Only one row names the entrypoint and inventory. Both still affect every group.
-_plan: [{name: "a", paths: ["node/engine/a", _releaseEntry, _inventory]}, {name: "b", paths: ["node/engine/b"]}, {name: "cross", paths: ["node/engine/a", "node/engine/b"]}]
+_plan: [{name: "a", paths: [_leafA, _releaseEntry, _inventory]}, {name: "b", paths: [_leafB]}, {name: "cross", paths: [_cross, _leafA, _leafB]}]
 _groups: ["--group a", "--group b", "--group cross"]
+_warm: {reuse: true, plan: _plan, pr: true}
+_mandatory: [{off: true}, {force: true}, {scenarios: true}, {rehearsal: true}, {runtime: "new"}, {noInputs: true}, {change: ".github/other"}, {change: "unknown/file"}, {change: "node/engine/other"}]
 cases: {
+	"only PR groups green on these inputs skip, and a failed reader still fails CI": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
+			_warm, {reuse: true, plan: _plan}, _warm & {change: "errors/test.nu"},
+			_warm & {change: _leafA, outcome: "fail"},
+			for run in _mandatory {_warm & run},
+			_warm & {planExit: 1}, {reuse: true, pr: true, plan: [_plan[0]]},
+			{reuse: true, plan: _plan},
+		]], expect: [
+			[_groups, [], 0], [_groups, [], 0], [[], ["a", "b", "cross"], 0],
+			[["--group a", "--group cross"], ["b"], 7],
+			for _ in _mandatory {[_groups, [], 0]},
+			[[""], [], 0], [[""], [], 0], [_groups, [], 0],
+		]},
+	]}
 	"release groups always share the entrypoint, inventory, unowned files and pins": {suite: "harness", steps: [
 		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
-			{plan: _plan}, {plan: _plan, pr: true, change: "node/engine/a"},
+			{plan: _plan}, {plan: _plan, pr: true, change: _leafA},
 			{plan: _plan, pr: true, change: _releaseEntry}, {plan: _plan, pr: true, change: _inventory},
 			{plan: _plan, pr: true, change: "node/engine/other"}, {plan: _plan, pr: true, change: "mise.lock"},
 			{plan: _plan, pr: true, outcome: "fail"},
@@ -33,7 +52,7 @@ cases: {
 	"without inventory the planner never runs; empty, incomplete or unsafe plans explain the full run": {suite: "harness", steps: [
 		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
 			{plan: _plan, omit: _inventory, fallback: "no inventory"},
-			{plan: _plan, external: "node/engine/a", fallback: "path outside the repository"},
+			{plan: _plan, external: _leafA, fallback: "path outside the repository"},
 			{plan: [{name: "empty", paths: []}], fallback: "missing group inputs"},
 			// The engine refuses incomplete case coverage even if stdout looks like a plan.
 			{plan: [_plan[0]], planExit: 1, fallback: "planner exited 1"},

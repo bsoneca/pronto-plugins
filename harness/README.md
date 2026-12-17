@@ -104,17 +104,21 @@ The machine suite includes the local `devflow/schema.cue`. Its `flakeBoardPin` c
 fetches `origin/main` and compares that remote schema with the pinned commit. That live
 comparison sits outside the fingerprint and must always run, even on a predicted hit.
 
-With `node/engine/release_groups.cue` present, `release_test.nu --plan` supplies each group's
-name and exact paths. CI relies on the engine to reject empty groups and check that each
-test definition has exactly one owner. CI runs every group with `--group` and includes the
-entrypoint, inventory and unassigned engine files in every fingerprint. A missing or invalid plan, a failed
-planner or a path outside the engine inventory sends CI through the original full command.
+Only the node release groups can reuse a green main verdict on a pull request. Set the
+repository variable `NODE_RELEASE_REUSE` to `off` to force execution. Main, `UNIT_ALL`,
+`SCENARIOS_ALL` and release rehearsals always run everything. Other checks, including
+the engine contracts, still run on a hit.
 
-Keep setup outside a verdict: installs, runtime links, case generation and cache warming must
-run even if a future selector skips a check. The engine contracts each have a slot. The scratch
-rehearsal timeout test has its own, separate from host CUE checks and machine-dependent probes.
-Each command reports its measured seconds as potential savings on a hit. Actual skips and
-seconds skipped stay zero. A prediction alone is never permission to skip a mandatory check.
+`release_test.nu --plan` checks each case has one owner and reports each group's inputs.
+A change inside `node/engine/tests/release/` reruns the groups that load that file. Only
+the independent plugin directories in `check-shadow.cue` can otherwise change without
+forcing every group. An unknown base, a shared helper, engine or workflow change, or a
+failed input check forces execution. An invalid plan runs the original full command.
+
+CI installs the tools and resolves fixture modules before comparing any group. It hashes
+the installed tools, runtimes and CUE cache, then runs against that cache offline. The
+release summary reports actual skips and wall time including planning. Compare it with
+a full run on the same inputs. `potential_seconds` measures executed hits only.
 
 Main checks run in parallel and upload their verdicts, even on test failure. Only the publisher
 queues: it merges those verdicts into the latest snapshot by workflow run number and attempt.

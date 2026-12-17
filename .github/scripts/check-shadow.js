@@ -1,4 +1,4 @@
-// Shadow a verdict, never its setup. Use the unit store and publisher, but
+// Cache a verdict, never its setup. Use the unit store and publisher, but
 // replay the declared inputs on both sides of the command, not a syscall log.
 import { claim, observation } from "../../tests/unit/shadow.js";
 import { key, sha } from "../../tests/unit/select.js";
@@ -32,7 +32,7 @@ function releasePlan([program, ...args]) {
     const groups = JSON.parse(text(plan.stdout));
     if (!Array.isArray(groups) || !groups.length) return fallback("missing groups");
     reason = "invalid or unreadable inputs";
-    const names = new Set(), covered = new Set();
+    const names = new Set();
     const engine = new Set(inputs(["node/engine"]));
     for (const file of engine) {
       if (!Deno.realPathSync(file).startsWith(`${Deno.cwd()}/`)) return fallback("path outside the repository");
@@ -44,18 +44,35 @@ function releasePlan([program, ...args]) {
       if (!Array.isArray(paths) || !paths.length) return fallback("missing group inputs");
       for (const path of paths) {
         if (!engine.has(path)) return fallback("path outside the engine inventory");
-        covered.add(path);
       }
     }
-    return groups.map(({ name, paths }) => ({
-      name, files: () => [...paths, ...inputs(["node/engine"]).filter((p) => !covered.has(p))],
-    }));
+    const leaves = new Set([...engine].filter((p) => p.startsWith("node/engine/tests/release/")));
+    if (leaves.size !== groups.length || groups.some(({ name, paths }) =>
+      !paths.includes(`node/engine/tests/release/${name}.nu`))) return fallback("incomplete case files");
+    return groups;
   } catch { return fallback(reason); }
+}
+
+function reusable(groups) {
+  if (env("RELEASE_REUSE") !== "1" || env("GITHUB_EVENT_NAME") !== "pull_request" ||
+    env("UNIT_ALL") || env("SCENARIOS_ALL") || env("STACK_PRIORITY") === "release" ||
+    !/^[a-f0-9]{64}$/.test(env("RELEASE_INPUTS")) || !/^[a-f0-9]{40}$/.test(env("RELEASE_BASE")) ||
+    !env("ImageOS") || !env("ImageVersion") || !env("CHECK_NODE_VERSION") || !env("GITHUB_REPOSITORY_ID")) return false;
+  try {
+    const { independent } = JSON.parse(Deno.readTextFileSync(`${env("RUNNER_TEMP")}/check-shadow.json`));
+    const diff = new Deno.Command("git", {
+      args: ["diff", "--no-renames", "--name-only", "-z", env("RELEASE_BASE"), "HEAD", "--"],
+    }).outputSync();
+    if (!diff.success) return false;
+    const leaves = new Set(groups.map(({ name }) => `node/engine/tests/release/${name}.nu`));
+    return text(diff.stdout).split("\0").filter(Boolean).every((p) =>
+      leaves.has(p) || independent.some((dir) => p.startsWith(`${dir}/`)));
+  } catch { return false; }
 }
 
 function snapshot(root, paths, command, exact) {
   const lines = [];
-  for (const name of [...inputs(paths), ...exact()]) {
+  for (const name of new Set([...inputs(paths), ...exact])) {
     const path = join(root, name);
     const stat = Deno.lstatSync(path);
     if (stat.isSymlink && !Deno.realPathSync(path).startsWith(`${root}/`)) return null;
@@ -64,6 +81,7 @@ function snapshot(root, paths, command, exact) {
   }
   if (!lines.length) throw new Error("empty check inputs");
   lines.push(JSON.stringify([command, Deno.version, Deno.build, env("CHECK_NODE_VERSION"), env("CONTRACT_PIN"), env("ImageOS"), env("ImageVersion")]));
+  if (env("RELEASE_INPUTS")) lines.push(env("RELEASE_INPUTS"));
   if (env("UNIT_CASES_FROM")) lines.push(sha(Deno.readFileSync(env("UNIT_CASES_FROM"))));
   // Replay enumerates the whole declaration again, so only its tree digest travels.
   return observation(root, { read: {}, dir: {}, stat: {}, tree: { [root]: key(lines) }, env: {}, cmd: [] });
@@ -96,12 +114,16 @@ function report(line) {
   catch { console.warn("shadow summary unavailable"); }
 }
 
-async function run(name, command, exact = () => []) {
+async function run(name, command, exact = [], reuse = false) {
   let state = "unavailable", result = state, finish;
   try {
     ({ state, finish } = predict(env("RUNNER_TEMP"), name, command, exact));
   } catch { console.warn(`${name}: shadow unavailable`); }
 
+  if (reuse && state === "hit") {
+    report(`${name}: prediction=hit actual=skipped result=cached seconds=0 skips=1`);
+    return { code: 0, seconds: 0, potential: 0, skipped: true };
+  }
   const start = performance.now();
   const [program, ...args] = command;
   const status = await new Deno.Command(program, { args }).spawn().status;
@@ -116,17 +138,22 @@ async function run(name, command, exact = () => []) {
 if (import.meta.main) {
   const [name, ...command] = Deno.args;
   if (!command.length) command.push("bash", "-e", "-c", await new Response(Deno.stdin.readable).text());
+  const start = performance.now();
   const groups = name === "engine:release" && releasePlan(command);
   if (!groups) {
     Deno.exit((await run(name, command)).code);
   }
-  let seconds = 0, potential = 0, code = 0;
+  const reuse = reusable(groups);
+  if (!reuse) report("Release reuse disabled or inputs require a full run");
+  let seconds = 0, potential = 0, code = 0, skips = 0;
   for (const group of groups) {
-    const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.files);
+    const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse);
+    if (result.skipped) skips++;
     seconds += result.seconds;
     potential += result.potential;
     code ||= result.code;
   }
-  report(`Release groups total: seconds=${seconds.toFixed(2)} potential_seconds=${potential.toFixed(2)} skips=0 skipped_seconds=0`);
+  const wall = (performance.now() - start) / 1000;
+  report(`Release groups total: seconds=${seconds.toFixed(2)} potential_seconds=${potential.toFixed(2)} skips=${skips} wall_seconds=${wall.toFixed(2)}`);
   Deno.exit(code);
 }

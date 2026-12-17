@@ -13,13 +13,18 @@ common: [".github/workflows/ci.yml", ".github/actions/install-sayt", ".github/sc
 // well as the cases and the files each suite's subprocesses open themselves.
 _unit: ["tests", "*.js", "*.ts", "*.json", "vault/deno.lock"]
 _engineShared: ["common", "gcp/engine", "identity", "bin"]
+// Only independent plugin trees may change without rechecking the release.
+// Unknown roots, CI, the harness and shared tools are never exempt.
+independent: ["ads", "alerts", "analytics", "android", "api", "assetlinks", "billing", "devflow", "docs", "errors", "examples", "factory", "firebase", "flags", "fleet", "graph", "infra", "ios", "ir-md", "journeys", "migrations", "modular-design", "native", "perf", "probe", "prod-watch", "release-notes", "runners", "skills", "status", "unity", "usage", "vault"]
 inputs: {
 	packages: ["native", "android", "assetlinks", "ios", "firebase", "gcp", "common", "journeys", "perf", "analytics", "errors", "identity", "migrations", "devflow", "factory", "graph", "release-cron"]
 	services: ["prod-watch", "status", "alerts", "common", "probe", "release-notes", "runners", "fleet"]
 	infra: ["unity", "assetlinks", "infra", "examples/infra"]
 	hung: ["release-cron"]
 	engine: list.Concat([_engineShared, ["node/engine"]])
-	group: list.Concat([_engineShared, ["node/engine/release_test.nu", "node/engine/release_groups.cue"]])
+	// The restored snapshot may predate the PR base. Include unknown and
+	// shared paths even on a PR whose own diff is entirely independent.
+	group: [".", ":!node/engine/tests/release", for dir in independent {":!\(dir)"}]
 	wrapper: ["machine", "bin/pronto-machine"]
 	devflow: ["."] // workflow quotes also read documentation and skills
 	machine: list.Concat([_unit, ["machine", "gcp/engine", "bin", "devflow/schema.cue"]])
