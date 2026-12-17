@@ -14,14 +14,18 @@ const deno = Deno.execPath().replace(/\/deno$/, "");
 const fake = async (dir: string, mb = 0, sleep = 0) => {
   await Deno.mkdir(`${dir}/bin`, { recursive: true });
   await Deno.writeTextFile(`${dir}/bin/cue`, `#!/bin/sh
-echo "s $* $(date +%s)" >> "${dir}/times"
+echo "s $*" >> "${dir}/times"
+if [ "$FAKE_HOLD" ]; then
+  echo 'fake cue started' >&2
+  read -r release || :
+fi
 echo "real cue $*"
 [ "$CUE_BUDGET_WRAPPED" ] && echo wrapped
 [ "$GOMAXPROCS" ] && echo "gomaxprocs $GOMAXPROCS"
 [ "$2" = - ] && cat
 [ ${mb} -gt 0 ] && exec "${deno}/deno" eval 'const a = new Uint8Array(${mb} * 2 ** 20); a.fill(1); await new Promise((r) => setTimeout(r, 1500)); console.log(a[7])'
 [ ${sleep} -gt 0 ] && { trap 'echo got TERM >> "${dir}/signals"; exit 143' TERM; sleep ${sleep} & wait; }
-echo "e $* $(date +%s)" >> "${dir}/times"
+echo "e $*" >> "${dir}/times"
 exit 0
 `);
   await Deno.chmod(`${dir}/bin/cue`, 0o755);
@@ -423,11 +427,34 @@ const poolEnv = { STACK_BUDGET: "6" };
 const envOf = (dir: string, more: Record<string, string> = {}) =>
   ({ PATH: `${runtime}:${dir}/bin:${deno}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, STACK_POOL: `${dir}/pool`, CUE_MIN_FREE_PCT: "0", CUE_MEM_GB: "64", ...more });
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
-// The wrapper started, not waited for: its output is read when it ends.
-const start = (dir: string, args: string[], more: Record<string, string> = {}) => {
-  const child = new Deno.Command(wrapper, { args, cwd: dir, env: envOf(dir, more), clearEnv: true, stdin: "null", stdout: "piped", stderr: "piped" }).spawn();
-  const done = child.output().then((o) => ({ code: o.code, stdout: text(o.stdout), stderr: text(o.stderr) }));
-  return { child, done };
+// Read stderr as it arrives: a ticket alone doesn't mean slot has decided to wait.
+const start = (dir: string, args: string[], more: Record<string, string> = {}, command = wrapper) => {
+  const child = new Deno.Command(command, { args, cwd: dir, env: envOf(dir, more), clearEnv: true, stdin: more.FAKE_HOLD ? "piped" : "null", stdout: "piped", stderr: "piped" }).spawn();
+  let stderr = "";
+  let notify = () => {};
+  const drain = async () => {
+    for await (const chunk of child.stderr.pipeThrough(new TextDecoderStream())) {
+      stderr += chunk;
+      notify();
+    }
+  };
+  const done = Promise.all([child.status, new Response(child.stdout).text(), drain()]).then(([{ code }, stdout]) => ({ code, stdout, stderr }));
+  const observed = async (reason: RegExp) => {
+    const matched = new Promise<void>((resolve) => {
+      notify = () => { if (reason.test(stderr)) resolve(); };
+      notify();
+    });
+    await within(Promise.race([matched, done]), 20_000);
+    assertMatch(stderr, reason);
+  };
+  return { child, done, observed };
+};
+// Only the measured holder blocks on stdin. Priming and queued contenders run straight through.
+const heldCue = (dir: string, arg: string, env: Record<string, string>) => {
+  const p = start(dir, ["export", arg], { ...env, FAKE_HOLD: "1" });
+  let closed: Promise<void> | undefined;
+  const release = () => closed ??= p.child.stdin.close();
+  return { ...p, release, [Symbol.asyncDispose]: release };
 };
 // What the pool's jobs hold now: their weight records, "<pid> <weight>[ cue][ in=<holder>]".
 const jobs = async (dir: string) => {
@@ -472,10 +499,12 @@ const hold = async (dir: string, weight: number) => {
 
 Deno.test("a learned evaluation claims cue memory and cores, weight 0 in the pool, its parallelism capped by GOMAXPROCS", async () => {
   const dir = await Deno.makeTempDir();
-  await fake(dir, 0, 3);
+  await fake(dir);
   await prime(dir, ["export", "./spec"], 4);
-  const w = start(dir, ["export", "./spec"], poolEnv);
-  const [record] = await until(async () => { const j = await jobs(dir); return j.length ? j : undefined; }, "the claim's record");
+  await using w = heldCue(dir, "./spec", poolEnv);
+  await w.observed(/fake cue started/);
+  const [record] = await jobs(dir);
+  await w.release();
   assertMatch(record, /^[0-9]+ 0 cue mem=2\.5 cores=4$/);
   const r = await w.done;
   assertEquals(r.code, 0);
@@ -503,7 +532,7 @@ Deno.test("GOMAXPROCS is the cap whatever is learned; a set GOMAXPROCS stays", a
 
 Deno.test("an evaluation is admitted while the pool's weight is full, and waits only for cue memory", async () => {
   const dir = await Deno.makeTempDir();
-  await fake(dir, 0, 3);
+  await fake(dir);
   await prime(dir, ["export", "./spec"], 3);
   // A holder of the whole budget (a runner job, admitted outside it, or a gate) does not block the cue.
   const holder = await hold(dir, 6);
@@ -519,26 +548,32 @@ Deno.test("an evaluation is admitted while the pool's weight is full, and waits 
   // Two evaluations of 2.5 GB each beside a 4 GB budget: the second waits for the first, holding nothing.
   await prime(dir, ["export", "./one"], 3);
   await prime(dir, ["export", "./two"], 3);
-  await fake(dir, 0, 8);
-  const small = { ...poolEnv, CUE_MEM_GB: "4" };
-  const first = start(dir, ["export", "./one"], small);
-  await until(async () => (await jobs(dir)).some((j) => / cue mem=/.test(j)) ? true : undefined, "the first holds its memory");
+  await Deno.remove(`${dir}/times`);
+  const small = { ...cueEnv, CUE_MEM_GB: "4" };
+  await using first = heldCue(dir, "./one", small);
+  await first.observed(/fake cue started/);
   const second = start(dir, ["export", "./two"], small);
-  await until(async () => (await names(`${dir}/pool/cue-queue`)).length ? true : undefined, "the second waits in the cue line");
+  await blockedAgain(dir, second, /waiting: .*cue memory: 2\.5 of 4 GB held/);
+  assertEquals((await names(`${dir}/pool/cue-queue`)).length, 1, "the second waits in the cue line");
   assertEquals((await jobs(dir)).filter((j) => / cue mem=/.test(j)).length, 1, "it holds nothing while it waits");
+  await first.release();
   const [a, b] = await Promise.all([first.done, second.done]);
   assertEquals([a.code, b.code], [0, 0]);
-  assertMatch(b.stderr, /waiting: .*cue memory: 2\.5 of 4 GB held/);
+  const t = await times(dir);
+  assert.ok(t["export ./two"].s! > t["export ./one"].e!, "the second started after the first released its memory");
 });
 
 Deno.test("an evaluation inside a holder weighs none, and adds none to the pool", async () => {
   const dir = await Deno.makeTempDir();
-  await fake(dir, 0, 3);
+  await fake(dir);
   await prime(dir, ["export", "./spec"], 4);
   const holder = await hold(dir, 3);
   try {
-    const w = start(dir, ["export", "./spec"], { ...poolEnv, STACK_JOB: String(holder.pid) });
-    const both = await until(async () => { const j = await jobs(dir); return j.length === 2 ? j : undefined; }, "both records");
+    await using w = heldCue(dir, "./spec", { ...poolEnv, STACK_JOB: String(holder.pid) });
+    await w.observed(/fake cue started/);
+    const both = await jobs(dir);
+    await w.release();
+    assertEquals(both.length, 2);
     const total = both.reduce((n, r) => n + Number(r.split(" ")[1]), 0);
     assertEquals(total, 3, "the pool's weight stays the holder's");
     assert.ok(both.some((r) => / 0 cue mem=2\.5 cores=4 in=/.test(r) && r.endsWith(` in=${holder.pid}`)), both.join("; "));
@@ -677,18 +712,22 @@ const names = async (d: string) => { try { return (await Array.fromAsync(Deno.re
 
 Deno.test("queued top-level cues wait in the cue line only, reserving no cores in the pool's line", async () => {
   const dir = await Deno.makeTempDir();
-  await fake(dir, 0, 6);
+  await fake(dir);
   for (const k of ["a", "b", "c"]) await prime(dir, ["export", `./${k}`], 7);
-  const env = { STACK_BUDGET: "8" };
-  const procs: { child: Deno.ChildProcess; done: Promise<{ code: number; stdout: string; stderr: string }> }[] = [];
+  const env = { STACK_BUDGET: "8", CUE_CORES: "10", STACK_WAIT_MINUTES: "1" };
+  await using a = heldCue(dir, "./a", env);
+  await a.observed(/fake cue started/);
+  const queued = ["b", "c"].map((k) => start(dir, ["export", `./${k}`], env));
+  const procs = [a, ...queued];
   try {
-    for (const k of ["a", "b", "c"]) { procs.push(start(dir, ["export", `./${k}`], env)); await new Promise((r) => setTimeout(r, 300)); }
-    await until(async () => (await names(`${dir}/pool/cue-queue`)).length >= 1 ? true : undefined, "a cue waiting in the cue line");
+    await Promise.all(queued.map((p) => p.observed(/waiting: .*cue cores:/)));
+    assertEquals((await names(`${dir}/pool/cue-queue`)).length, 2);
     assertEquals(await names(`${dir}/pool/queue`), [], "no cue reserves cores");
     // A job beside them is not held back by the cues: the pool's weight is its own.
     const job = await new Deno.Command(`${deno}/deno`, { args: ["run", "-A", "--no-config", "--no-lock", slotPath, "--weight", "8", "--what", "job", "--", "true"], cwd: dir, env: envOf(dir, env), clearEnv: true, stdout: "piped", stderr: "piped" }).output();
     assertEquals(job.code, 0);
     assert.ok(!/waiting:/.test(text(job.stderr)), text(job.stderr));
+    await a.release();
     const results = await Promise.all(procs.map((p) => p.done));
     assertEquals(results.map((r) => r.code), [0, 0, 0]);
   } finally {
@@ -747,13 +786,11 @@ Deno.test("a partial vet does not teach its key's cores", async () => {
 });
 
 // The cue memory budget (PRONTO-870): several evaluations at once while their claims fit, strictly first come first
-// served, and a record or ticket from before the budget claims all of it. The fake cue notes `s <args> <epoch>` and
-// `e <args> <epoch>` in <dir>/times; a case reads when each began and ended.
+// served, and a record or ticket from before the budget claims all of it. Compare append order, even within one second.
 const times = async (dir: string) => {
   const t: Record<string, { s?: number; e?: number }> = {};
-  for (const l of (await Deno.readTextFile(`${dir}/times`).catch(() => "")).split("\n").filter(Boolean)) {
+  for (const [at, l] of (await Deno.readTextFile(`${dir}/times`)).trim().split("\n").entries()) {
     const [k, ...rest] = l.split(" ");
-    const at = Number(rest.pop());
     const id = rest.join(" ");
     (t[id] ??= {})[k as "s" | "e"] = at;
   }
@@ -770,11 +807,14 @@ const cueEnv = { ...poolEnv, CUE_CORES: "10" };
 
 Deno.test("two 3 GB evaluations overlap", async () => {
   const dir = await Deno.makeTempDir();
-  await fake(dir, 0, 8);
+  await fake(dir);
   await prime(dir, ["export", "./a"], 2, 3);
   await prime(dir, ["export", "./b"], 2, 3);
-  const a = start(dir, ["export", "./a"], cueEnv);
-  const b = start(dir, ["export", "./b"], cueEnv);
+  await Deno.remove(`${dir}/times`);
+  await using a = heldCue(dir, "./a", cueEnv);
+  await using b = heldCue(dir, "./b", cueEnv);
+  await Promise.all([a.observed(/fake cue started/), b.observed(/fake cue started/)]);
+  await Promise.all([a.release(), b.release()]);
   const [ra, rb] = await Promise.all([a.done, b.done]);
   assertEquals([ra.code, rb.code], [0, 0]);
   assert.ok(!/waiting:/.test(ra.stderr + rb.stderr), "neither waited");
@@ -783,108 +823,134 @@ Deno.test("two 3 GB evaluations overlap", async () => {
   assert.ok(sa < eb && sb < ea, `their runs interleave: a ${sa}-${ea}, b ${sb}-${eb}`);
 });
 
-Deno.test("a 20 GB claim waits beside a 20 GB holder under CUE_MEM_GB=30", async () => {
+// slot reports only changes. After the original wait, move the claim back one place without
+// reserving anything. A new position with the same reason proves another poll denied admission.
+const blockedAgain = async (dir: string, w: ReturnType<typeof start>, reason: RegExp, position = "2nd") => {
+  await w.observed(reason);
+  const probe = `${dir}/pool/cue-queue/000000000000002-${Deno.pid}`;
+  await Deno.writeTextFile(`${dir}/probe`, "0 mem=0 cores=0 prio=normal probe");
+  await Deno.rename(`${dir}/probe`, probe);
+  try {
+    await w.observed(new RegExp(reason.source.replace("waiting: ", `waiting: ${position} in line`)));
+  } finally {
+    await Deno.remove(probe);
+  }
+};
+
+const memoryWait = /waiting: .*cue memory: 20 of 30 GB held/;
+const checkMemoryWait = async (command: string) => {
   const dir = await Deno.makeTempDir();
-  await fake(dir, 0, 5);
+  await fake(dir);
   await prime(dir, ["export", "./a"], 2, 16);
   await prime(dir, ["export", "./b"], 2, 16);
+  await Deno.remove(`${dir}/times`);
   const env = { ...cueEnv, CUE_MEM_GB: "30" };
-  const a = start(dir, ["export", "./a"], env);
-  await until(async () => (await live(dir)).length ? true : undefined, "the first holds 20 GB");
-  const b = start(dir, ["export", "./b"], env);
-  await until(async () => (await names(`${dir}/pool/cue-queue`)).length ? true : undefined, "the second waits");
+  await using a = heldCue(dir, "./a", env);
+  await a.observed(/fake cue started/);
+  const b = start(dir, ["export", "./b"], env, command);
+  try {
+    await blockedAgain(dir, b, memoryWait);
+    assertEquals((await names(`${dir}/pool/cue-queue`)).length, 1);
+  } finally {
+    await a.release();
+    await a.done;
+  }
   const [ra, rb] = await Promise.all([a.done, b.done]);
   assertEquals([ra.code, rb.code], [0, 0]);
-  assertMatch(rb.stderr, /waiting: .*cue memory: 20 of 30 GB held/);
   const t = await times(dir);
   assert.ok(t["export ./b"].s! >= t["export ./a"].e!, "it began when the first ended");
+};
+
+Deno.test("a 20 GB claim waits beside a 20 GB holder under CUE_MEM_GB=30", () => checkMemoryWait(wrapper));
+
+Deno.test("the contention check rejects a wrapper that ignores the memory limit", async () => {
+  const broken = `${await Deno.makeTempDir()}/cue`;
+  await Deno.writeTextFile(broken, `#!/bin/sh\nCUE_MEM_GB=64 exec "${wrapper}" "$@"\n`, { mode: 0o755 });
+  await assert.rejects(checkMemoryWait(broken), (e) =>
+    e instanceof assert.AssertionError && e.expected === memoryWait && /weight 0 of 6 \(cue memory 20 GB/.test(String(e.actual)));
 });
 
 Deno.test("a small claim waits behind a reserved large one", async () => {
   const dir = await Deno.makeTempDir();
-  await fake(dir, 0, 5);
+  await fake(dir);
   await prime(dir, ["export", "./a"], 2, 16);
   await prime(dir, ["export", "./b"], 2, 16);
   await prime(dir, ["export", "./c"], 2, 2);
+  await Deno.remove(`${dir}/times`);
   const env = { ...cueEnv, CUE_MEM_GB: "30" };
-  const a = start(dir, ["export", "./a"], env);
-  await until(async () => (await live(dir)).length ? true : undefined, "A holds 20 GB");
+  await using a = heldCue(dir, "./a", env);
+  await a.observed(/fake cue started/);
   const b = start(dir, ["export", "./b"], env);
-  await until(async () => (await names(`${dir}/pool/cue-queue`)).length >= 1 ? true : undefined, "B waits for the memory");
+  await b.observed(memoryWait);
   // C's 2.5 GB would fit beside A's 20 GB, but B ahead of it reserves 20: it waits, whatever its size.
   const c = start(dir, ["export", "./c"], env);
-  await until(async () => (await names(`${dir}/pool/cue-queue`)).length >= 2 ? true : undefined, "C waits behind B");
+  await blockedAgain(dir, c, /waiting: .*cue memory: 20 of 30 GB held, 20 reserved by those ahead/, "3rd");
+  assertEquals((await names(`${dir}/pool/cue-queue`)).length, 2);
+  await a.release();
   const [ra, rb, rc] = await Promise.all([a.done, b.done, c.done]);
   assertEquals([ra.code, rb.code, rc.code], [0, 0, 0]);
-  assertMatch(rc.stderr, /waiting: .*cue memory: 20 of 30 GB held, 20 reserved by those ahead/);
   const t = await times(dir);
+  assert.ok(t["export ./b"].s! > t["export ./a"].e!, "B waited for A");
   assert.ok(t["export ./c"].s! >= t["export ./a"].e!, "C did not pass B while A held its memory");
 });
 
-Deno.test("a legacy holder record or ticket blocks like the lock", async () => {
-  const dir = await Deno.makeTempDir();
-  await fake(dir, 0, 1);
-  await prime(dir, ["export", "./a"], 2, 2);
-  // A record of a slot.ts from before the budget, `cue` alone: it holds the whole budget.
-  const holder = await holdRecord(dir, "0 cue");
-  try {
-    const w = start(dir, ["export", "./a"], cueEnv);
-    await until(async () => (await names(`${dir}/pool/cue-queue`)).length ? true : undefined, "it waits behind the legacy holder");
-    await new Promise((r) => setTimeout(r, 1500));
-    assertEquals((await live(dir)).length, 0, "it is not admitted beside the legacy holder");
-    await holder.release();
-    const r = await w.done;
-    assertEquals(r.code, 0);
-    assertMatch(r.stderr, /waiting: .*cue memory: 64 of 64 GB held/);
-  } finally {
-    await holder.release();
-  }
-  // A ticket without mem= reserves the whole budget, too. (The run above measured its peak again: set to 2 GB again.)
-  await Deno.writeTextFile(`${dir}/.cache/pronto/cue-mem/${await learnedName(dir)}`, "2 cue export ./a\n");
-  const owner = await hold(dir, 0);
-  try {
-    await Deno.mkdir(`${dir}/pool/cue-queue`, { recursive: true });
-    await Deno.writeTextFile(`${dir}/pool/cue-queue/000000000000001-${owner.pid}`, "0 cue waiting");
-    const w = start(dir, ["export", "./a"], cueEnv);
-    await until(async () => (await names(`${dir}/pool/cue-queue`)).length >= 2 ? true : undefined, "it waits behind the legacy ticket");
-    await new Promise((r) => setTimeout(r, 1500));
-    assertEquals((await live(dir)).length, 0, "it is not admitted ahead of the legacy ticket");
-    await owner.release();
-    const r = await w.done;
-    assertEquals(r.code, 0);
-    assertMatch(r.stderr, /waiting: .*64 reserved by those ahead/);
-  } finally {
-    await owner.release();
-  }
-});
-
-Deno.test("a dead holder frees its memory", async () => {
+const blockedUntilRelease = async (reason: RegExp, blocker: { record: string } | { ticket: string }, env = cueEnv) => {
   const dir = await Deno.makeTempDir();
   await fake(dir);
   await prime(dir, ["export", "./a"], 2, 2);
-  const holder = await holdRecord(dir, "0 cue mem=64 cores=2");
-  const w = start(dir, ["export", "./a"], cueEnv);
-  await until(async () => (await names(`${dir}/pool/cue-queue`)).length ? true : undefined, "it waits for the holder's 64 GB");
-  await new Promise((r) => setTimeout(r, 2000));
-  await holder.release();
-  const r = await w.done;
-  assertEquals(r.code, 0);
-  assertMatch(r.stderr, /waiting: .*cue memory: 64 of 64 GB held/);
+  await Deno.remove(`${dir}/times`);
+  const owner = "record" in blocker ? await holdRecord(dir, blocker.record) : await hold(dir, 0);
+  try {
+    const queue = `${dir}/pool/cue-queue`;
+    if ("ticket" in blocker) {
+      await Deno.mkdir(queue, { recursive: true });
+      await Deno.writeTextFile(`${queue}/000000000000001-${owner.pid}`, blocker.ticket);
+    }
+    const w = start(dir, ["export", "./a"], env);
+    await blockedAgain(dir, w, reason, "ticket" in blocker ? "3rd" : "2nd");
+    assertEquals((await names(queue)).length, "ticket" in blocker ? 2 : 1);
+    assertEquals((await live(dir)).filter((j) => !j.startsWith(`${owner.pid} `)), [], "no other claim was admitted");
+    await Deno.writeTextFile(`${dir}/times`, "e blocker\n", { append: true });
+    await owner.release();
+    const r = await w.done;
+    assertEquals(r.code, 0);
+    const t = await times(dir);
+    assert.ok(t["export ./a"].s! > t.blocker.e!, "cue started after release");
+    return r;
+  } finally {
+    await owner.release();
+  }
+};
+
+Deno.test("a legacy holder record or ticket blocks like the lock", async (t) => {
+  await t.step("legacy record", async () => {
+    await blockedUntilRelease(/waiting: .*cue memory: 64 of 64 GB held/, { record: "0 cue" });
+  });
+  await t.step("legacy ticket", async () => {
+    await blockedUntilRelease(/waiting: .*64 reserved by those ahead/, { ticket: "0 cue waiting" });
+  });
+});
+
+Deno.test("a dead holder frees its memory", async () => {
+  const r = await blockedUntilRelease(/waiting: .*cue memory: 64 of 64 GB held/, { record: "0 cue mem=64 cores=2" });
   assertMatch(r.stderr, /weight 0 of 6 \(cue memory 2\.5 GB/, "admitted once the holder was dead");
 });
 
 Deno.test("the cores of the claims add up too", async () => {
   const dir = await Deno.makeTempDir();
-  await fake(dir, 0, 4);
+  await fake(dir);
   await prime(dir, ["export", "./a"], 4, 2);
   await prime(dir, ["export", "./b"], 4, 2);
   const env = { ...cueEnv, CUE_CORES: "6" };
-  const a = start(dir, ["export", "./a"], env);
-  await until(async () => (await live(dir)).length ? true : undefined, "A claims 4 of 6 cores");
+  await using a = heldCue(dir, "./a", env);
+  await a.observed(/fake cue started/);
   const b = start(dir, ["export", "./b"], env);
+  await b.observed(/waiting: .*cue cores: 4 of 6 claimed/);
+  // Elapsed time is the input here: the log must account for at least three seconds of contention.
+  await new Promise((r) => setTimeout(r, 3000));
+  await a.release();
   const [ra, rb] = await Promise.all([a.done, b.done]);
   assertEquals([ra.code, rb.code], [0, 0]);
-  assertMatch(rb.stderr, /waiting: .*cue cores: 4 of 6 claimed/);
   // The cache log's 7th column is the seconds waited: B's wait, inside its seconds taken (the 5th).
   const lines = (await Deno.readTextFile(`${dir}/.cache/pronto/cue-cache.log`)).split("\n").filter(Boolean).map((l) => l.split("\t"));
   assert.ok(lines.length >= 4, "the two primings and the two runs");
@@ -956,24 +1022,7 @@ Deno.test("an unknown id in a folder that only ran tiny evaluations still claims
 });
 
 Deno.test("a ticket with an empty mem= reserves the whole budget, not nothing", async () => {
-  const dir = await Deno.makeTempDir();
-  await fake(dir, 0, 1);
-  await prime(dir, ["export", "./a"], 2, 2);
-  const owner = await hold(dir, 0);
-  try {
-    await Deno.mkdir(`${dir}/pool/cue-queue`, { recursive: true });
-    await Deno.writeTextFile(`${dir}/pool/cue-queue/000000000000001-${owner.pid}`, "0 mem= cores=0 broken");
-    const w = start(dir, ["export", "./a"], cueEnv);
-    await until(async () => (await names(`${dir}/pool/cue-queue`)).length >= 2 ? true : undefined, "it waits behind the ticket");
-    await new Promise((r) => setTimeout(r, 1500));
-    assertEquals((await live(dir)).length, 0, "it is not admitted ahead of a ticket whose mem= is empty");
-    await owner.release();
-    const r = await w.done;
-    assertEquals(r.code, 0);
-    assertMatch(r.stderr, /64 reserved by those ahead/);
-  } finally {
-    await owner.release();
-  }
+  await blockedUntilRelease(/waiting: .*64 reserved by those ahead/, { ticket: "0 mem= cores=0 broken" });
 });
 
 Deno.test("CUE_MIN_FREE_PCT vetoes a second claim beside a cue holder, and spares the head of an empty pool", async () => {
@@ -986,21 +1035,8 @@ Deno.test("CUE_MIN_FREE_PCT vetoes a second claim beside a cue holder, and spare
   const lone = await run(dir, ["export", "./a"], veto);
   assertEquals(lone.code, 0, lone.stderr);
   assert.ok(!/waiting:/.test(lone.stderr), "the head of an empty pool did not wait");
-  await Deno.writeTextFile(`${dir}/.cache/pronto/cue-mem/${await learnedName(dir)}`, "2 cue export ./a\n");
   // With a cue holder, the memory fits but the veto holds the claim until the holder ends.
-  const holder = await holdRecord(dir, "0 cue mem=1 cores=1");
-  try {
-    const w = start(dir, ["export", "./a"], veto);
-    await until(async () => (await names(`${dir}/pool/cue-queue`)).length ? true : undefined, "it waits in the cue line");
-    await new Promise((r) => setTimeout(r, 1500));
-    assertEquals((await live(dir)).filter((j) => !j.includes(" mem=1 ")).length, 0, "it is not admitted beside the holder");
-    await holder.release();
-    const r = await w.done;
-    assertEquals(r.code, 0);
-    assertMatch(r.stderr, /waiting: .*of its memory free, under 101%/);
-  } finally {
-    await holder.release();
-  }
+  await blockedUntilRelease(/waiting: .*of its memory free, under 101%/, { record: "0 cue mem=1 cores=1" }, veto);
 });
 
 Deno.test("PRONTO-894 review: a ticket's priority is a field of its own, no label can stand in it", async () => {
