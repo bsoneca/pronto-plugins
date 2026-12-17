@@ -66,23 +66,26 @@ def test_check_on_a_missing_namespace_asks_in_default [] {
 	rm -rf $w.dir
 }
 
-# brawl-chess-metrics-export, 2026-12-03: an older client-side apply left `rollingUpdate` on a Deployment the render makes Recreate, and a
-# forced server-side apply keeps it (another manager's), so the apiserver refused the release's apply.
-def test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply [] {
-	print "test a Recreate Deployment that still carries an older rollingUpdate is patched to Recreate alone, as a dry run under --check..."
-	let w = (sandbox)
-	# metrics-export is the Recreate Deployment production carried the older rollingUpdate on
+# Find the Recreate Deployment in the fixture's render without first checking the entire release.
+def seed-rolling [w: record]: nothing -> string {
 	with-services $w
-	let probe = (in-world $w $release_nu --app $w.app --check)
+	let probe = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts (pushed-json flagd notifier rclone-s3 imgproxy) ''\) '' | to json --raw"))
 	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
-	let rec = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Deployment
+	let rec = ($probe.stdout | from json | where kind == Deployment
 		| where {|o| ($o | get -o spec.strategy.type) == "Recreate" } | get metadata.name | uniq)
 	assert ($rec | is-not-empty) "the fixture renders a Recreate Deployment"
 	let name = ($rec | first)
 	mkdir ($w.state | path join rolling)
 	"" | save -f ($w.state | path join rolling $name)
 	"1" | save -f ($w.state | path join revision $name)
-	rm -f ($w.state | path join calls.jsonl)
+	$name
+}
+
+# An older client-side apply left rollingUpdate on a Recreate Deployment. A forced server-side apply keeps another manager's field.
+def test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply [] {
+	print "test a Recreate Deployment that still carries an older rollingUpdate is patched to Recreate alone, as a dry run under --check..."
+	let w = (sandbox)
+	let name = (seed-rolling $w)
 	# a check asks the patch as a server dry run and the strategy stays
 	let c = (in-world $w $release_nu --app $w.app --check)
 	assert equal $c.exit_code 0 $"($c.stdout)\n($c.stderr)"
@@ -127,15 +130,7 @@ def test_a_database_changing_image_and_parameters_gets_two_applies_in_order [] {
 def test_a_release_patches_a_recreate_strategy_before_its_apply [] {
 	print "test a release patches an older rollingUpdate off a Recreate Deployment before it applies it..."
 	let w = (sandbox)
-	with-services $w
-	let probe = (in-world $w $release_nu --app $w.app --check)
-	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
-	let name = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Deployment
-		| where {|o| ($o | get -o spec.strategy.type) == "Recreate" } | get metadata.name | first)
-	mkdir ($w.state | path join rolling)
-	"" | save -f ($w.state | path join rolling $name)
-	"1" | save -f ($w.state | path join revision $name)
-	rm -f ($w.state | path join calls.jsonl) ($w.state | path join all_objects.jsonl)
+	let name = (seed-rolling $w)
 	let r = (release-of $w flagd notifier rclone-s3 imgproxy)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let log = (calls $w | enumerate)
@@ -851,6 +846,7 @@ def test_the_door_must_not_answer_the_dapr_api [] {
 	assert (($guard_at | length) > 0 and ($caddy_at | length) > 0) $"both are applied: ($log | str join '; ')"
 	assert (($guard_at | first) < ($caddy_at | first)) "the guard Configuration comes before the caddy Deployment"
 	# the probes dial the node's ingress through a port-forward to the Gateway's Envoy Service, plain HTTP, the public Host
+	assert ($w.dir | path join door_curl.log | path exists) "release-app skipped the door probes"
 	let door_log = ($w.dir | path join door_curl.log | open --raw | lines)
 	assert (($door_log | length) == 14) $"fourteen probes, the three upper-case spellings among them: ($door_log | length)"
 	assert ($door_log | all {|l| ($l | str contains "http://127.0.0.1:") and ($l | str contains "-H Host: ")}) ($door_log | str join "\n")
@@ -910,24 +906,37 @@ def test_the_door_must_not_answer_the_dapr_api [] {
 	for upper in ["/CRUD/v1.0/metadata" "/Img/v1.0-alpha1/metadata" "/BLOBS/v1.0/metadata"] {
 		assert (($w.dir | path join door_curl.log | open --raw | lines | where {|l| $l | str contains $upper } | length) >= 1) $"the ($upper) probe is asked"
 	}
-	for case in [[file text]; [img_500 "answered 500"] [blobs_alpha_proxied "not the door's own 404"] [upper_img_proxied "not the door's own 404"]] {
-		rm -f ($w.dir | path join metadata_open)
+	rm -f ($w.dir | path join metadata_open)
+	for case in [[file text]; [img_500 "answered 500"] [blobs_alpha_proxied "not the door's own 404"]] {
+		rm -f ($w.state | path join calls.jsonl)
 		"" | save -f ($w.dir | path join $case.file)
 		let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
 		assert ($r.exit_code != 0) $"($case.file) fails the release"
 		assert (has $r.stderr $case.text) $"($case.file): ($r.stderr)"
+		assert ((calls $w) | any {|c| $c | str starts-with "rollout undo" }) $"($case.file): no rollback"
 		rm -f ($w.dir | path join $case.file)
 	}
-	# each other leak fails the release too, naming the path
-	for leak in [[file path]; [invoke_by_path "/crud/v1.0/invoke/caddy/method/health"] [dotdot_open "/crud/x/../v1.0/invoke/caddy/method/health"] [img_open "/img/v1.0/metadata"] [upper_open "/CRUD/v1.0/metadata"]] {
-		rm -f ($w.dir | path join metadata_open)
-		"" | save -f ($w.dir | path join $leak.file)
-		let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
-		assert ($r.exit_code != 0) $"($leak.file) fails the release"
-		assert (has $r.stderr "the door reaches the Dapr API") $"($leak.file): ($r.stderr)"
-		rm -f ($w.dir | path join $leak.file)
-	}
 	rm -rf $w.dir
+	# blobs_alpha_proxied covers the guard refusal through release-app; metadata_open covers the four Dapr leaks.
+	let dapr = "the door reaches the Dapr API"
+	for leak in [
+		[file path reason];
+		[upper_img_proxied "/Img/v1.0-alpha1/metadata" "not the door's own 404"]
+		[invoke_by_path "/crud/v1.0/invoke/caddy/method/health" $dapr]
+		[dotdot_open "/crud/x/../v1.0/invoke/caddy/method/health" $dapr]
+		[img_open "/img/v1.0/metadata" $dapr]
+		[upper_open "/CRUD/v1.0/metadata" $dapr]
+	] {
+		let w = (sandbox)
+		"" | save -f ($w.dir | path join $leak.file)
+		let r = (in-world $w -c (script $w $"(inputs $w) check-door $node aprende-gateway"))
+		assert ($r.exit_code != 0) $"($leak.file) fails the door check"
+		assert (has $r.stderr $leak.reason) $"($leak.file): ($r.stderr)"
+		assert (has $r.stderr $leak.path) $r.stderr
+		assert equal (writes $w) [] $leak.file
+		assert (not ($w.state | path join portforward.pid | path exists)) $"($leak.file): the port-forward is killed"
+		rm -rf $w.dir
+	}
 }
 
 def test_a_lease_that_stays_does_not_turn_a_live_release_into_a_failure [] {
