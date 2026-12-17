@@ -366,7 +366,7 @@ def test_a_tenants_own_nodemanifests_cannot_write_what_its_publisher_may_not [] 
 	let failures = ($cases | par-each --threads $workers --keep-order {|c|
 		try {
 			let w = (tenant-world)
-			try {
+			let failure = (try {
 				own-manifests $w $c.objects
 				let r = (tenant-release $w)
 				assert ($r.exit_code != 0) $"was not refused: ($r.stdout)"
@@ -374,7 +374,10 @@ def test_a_tenants_own_nodemanifests_cannot_write_what_its_publisher_may_not [] 
 				# before anything was applied or asked of the server
 				assert equal (calls $w | where {|x| ($x | str starts-with "apply") or (($x | str starts-with "create -f") and not ($x | str contains "Lease/")) }) [] "the server was asked"
 				assert equal (writes $w) []
-			} finally { rm -rf $w.dir }
+				null
+			} catch {|e| $"($c.why): ($e.rendered)" })
+			rm -rf $w.dir
+			$failure
 		} catch {|e| $"($c.why): ($e.rendered)" }
 	})
 	if ($failures | is-not-empty) { error make {msg: ($failures | str join (char nl))} }
