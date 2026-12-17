@@ -105,6 +105,20 @@ const game = await thrown(withStack("Illegal move in saved game: e2e4 in rnbqkbn
 check("a message holding a position or a move is dropped", game.message === "");
 check("on, the event carries a browser tag from the fixed list", ["instagram", "facebook", "wv", "other"].includes(game.browser));
 
+for (const code of ["1234", "12345", "123456", "1234567", "123 456", "123-456", "１２３４５６", "١٢-٣٤"]) {
+	const e = await thrown(withStack(`err ${code}`, [`f (/user/${code.replace(" ", "%20")}/a.js:9:2)`, `g (/${encodeURIComponent(code)}.js:3:4)`]), { detail: true });
+	check(`Error message hides ${code}`, e.message === "err <number>");
+	check(`Error frame hides ${code}`, e.frame === "f (/user/<number>/a.js:9:2)");
+	check(`Error stack hides ${code}`, e.stack === "f (/user/<number>/a.js:9:2)\ng (/<number>.js:3:4)");
+}
+const bundle = await thrown(withStack("render failed on attempt 123", ["render1234 (/app.ab123456cd.js:12345:67890)", "load (/chunk.a1b2c3.mjs:1234:5678)"]), { detail: true });
+check("ordinary text and short numbers stay", bundle.message === "render failed on attempt 123");
+check("a numeric code in a hash leaves no partial hash or function code, and coordinates stay", bundle.frame === "render<number> (/app.js:12345:67890)");
+check("an unaffected hash and its coordinates stay", bundle.stack.endsWith("load (/chunk.a1b2c3.mjs:1234:5678)"));
+for (const saved of ["8/8/8/8/8/8/8/8", "e2e4"]) {
+	check(`a code does not rescue ${saved}`, (await thrown(new Error(`err 123456 ${saved}`), { detail: true })).message === "");
+}
+
 // The exception header never rides the stack, even ending in a location.
 const header = await thrown(withStack("contact user@example.com:12:34", ["f (https://x.example/a.js:3:4)"]), { detail: true });
 check("a header that ends in a location is no frame", !JSON.stringify(header).includes("user@") && header.frame === "f (/a.js:3:4)");

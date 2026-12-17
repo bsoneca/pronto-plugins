@@ -756,6 +756,9 @@ _journeysHours: {
 				fields: match: ["session", "t", "kind", "name", "message"]
 			}
 			errors_clean: {
+				// Count decimal digits, not separators. Keep the old long-run rule too.
+				let codes = #"\p{Nd}(?:[.\-/\s]*\p{Nd}){3,}|\d[\d.\-/ ]{6,}\d"#
+				let frameCodes = #"(?m)(?P<location>\.m?js:[0-9]+:[0-9]+\)?$)|\#(codes)"#
 				type:   "remap"
 				inputs: ["errors_once"]
 				source: #"""
@@ -767,7 +770,7 @@ _journeysHours: {
 					message = replace(message, r'[?#&][^\s?#&=]*=\S*', "")
 					message = replace(message, r'[A-Za-z0-9_+/=-]{24,}', "<token>")
 					message = replace(message, r'(\+\d{1,3}[\s.\-]?)?\(\d{2,4}\)[\s.\-]?\d[\d\s.\-]{4,}\d', "<number>")
-					message = replace(message, r'\d[\d.\-/ ]{6,}\d', "<number>")
+					message = replace(message, r'\#(codes)', "<number>")
 					message = slice(message, 0, 200) ?? ""
 					frame = string(.frame) ?? ""
 					frame = replace(frame, r'(?i)https?://[^/\s)]*', "")
@@ -778,7 +781,7 @@ _journeysHours: {
 					frame = replace(frame, r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+', "<email>")
 					frame = replace(frame, r'(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*', "${1}<token>")
 					frame = replace(frame, r'[A-Za-z0-9_+=-]{24,}', "<token>")
-					frame = replace(frame, r'\d[\d.\-/ ]{6,}\d', "<number>")
+					frame = replace_with(frame, r'\#(frameCodes)') -> |m| { string(m.location) ?? "<number>" }
 					frame = slice(frame, 0, 200) ?? ""
 					stack = replace(string(.stack) ?? "", r'(?i)https?://[^/\s)]*', "")
 					stack = replace(stack, r'[?#]\S*?(:\d+:\d+\)?)(\n|$)', "${1}${2}")
@@ -788,7 +791,7 @@ _journeysHours: {
 					stack = replace(stack, r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+', "<email>")
 					stack = replace(stack, r'(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*', "${1}<token>")
 					stack = replace(stack, r'[A-Za-z0-9_+=-]{24,}', "<token>")
-					stack = replace(stack, r'\d[\d.\-/ ]{6,}\d', "<number>")
+					stack = replace_with(stack, r'\#(frameCodes)') -> |m| { string(m.location) ?? "<number>" }
 					stack = slice(stack, 0, 600) ?? ""
 					browser = string(.browser) ?? ""
 					if !includes(["instagram", "facebook", "wv", "other"], browser) { browser = "" }
@@ -1083,6 +1086,27 @@ _journeysHours: {
 				in:   {name: "Error", message: "bad ana@example.com at https://x.example/p?q=1 token abcdefghijklmnopqrstuvwxyz0123 doc 123.456.789-09"}
 				check: #"""
 					.message == "frontend Error: bad <email> at <url> token <token> doc <number>"
+					"""#
+			},
+			{
+				name: "short and grouped decimal codes leave the error message"
+				in:   {name: "Error", message: "err 1234,12345,123456,1234567,123 456,123-456,１２３４５６,١٢-٣٤; attempt 123"}
+				check: #"""
+					.message == "frontend Error: err <number>,<number>,<number>,<number>,<number>,<number>,<number>,<number>; attempt 123"
+					"""#
+			},
+			{
+				name: "short codes leave the frame without splitting a bundle fingerprint"
+				in:   {name: "Error", frame: "f1234 (/12345/x123456/y1234567/z123 456/w123-456/u１２３４５６/app.ab123456cd.js:12345:67890)"}
+				check: #"""
+					.fingerprint == "Error f<number> (/<number>/x<number>/y<number>/z<number>/w<number>/u<number>/app.js)" && .stack_trace == "    at f<number> (/<number>/x<number>/y<number>/z<number>/w<number>/u<number>/app.js:12345:67890)"
+					"""#
+			},
+			{
+				name: "each stack line keeps script coordinates only"
+				in:   {name: "Error", stack: "f1234 (/12345/x123456/y1234567/a.123456.js:12345:67890)\ng (/123 456/x123-456/u１２３４５６/b.mjs:4567:1234)\nerr:1234:5678"}
+				check: #"""
+					.stack_trace == "    at f<number> (/<number>/x<number>/y<number>/a.js:12345:67890)\n    at g (/<number>/x<number>/u<number>/b.mjs:4567:1234)\n    at err:<number>:<number>"
 					"""#
 			},
 			{
