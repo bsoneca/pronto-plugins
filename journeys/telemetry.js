@@ -129,6 +129,7 @@ if (!globalThis.__prontoJourneys) {
 	// text must never leave the page).
 	const FEN = /(?:[pnbrqkPNBRQK1-8]+\/){3,}[pnbrqkPNBRQK1-8]+/;
 	const MOVE = /\b(?:[a-h][1-8]){2}[qrbn]?\b|\b[KQRBN][a-h]?[1-8]?x?[a-h][1-8]\b|\b[a-h]x?[a-h]?[1-8]\b|\bO-O(?:-O)?\b/;
+	const hideCodes = (text) => text.replace(/\p{Nd}(?:[.\-/\s]*\p{Nd}){3,}|\d[\d.\-/ ]{6,}\d/gu, "<number>");
 	const scrub = (text) =>
 		String(text ?? "")
 			.replace(/https?:\/\/\S*/gi, "<url>")
@@ -138,12 +139,11 @@ if (!globalThis.__prontoJourneys) {
 			.replace(/[A-Za-z0-9_+/=-]{24,}/g, "<token>")
 			// A phone with a parenthesized area code ("(212) 555-0123", "+1 (212) 555-0123"): the ")" splits its digits
 			// into runs too short for the rule below, so it has a rule of its own, first.
-			.replace(/(?:\+\d{1,3}[\s.-]?)?\(\d{2,4}\)[\s.-]?\d[\d\s.-]{4,}\d/g, "<number>")
-			.replace(/\d[\d.\-/ ]{6,}\d/g, "<number>");
+			.replace(/(?:\+\d{1,3}[\s.-]?)?\(\d{2,4}\)[\s.-]?\d[\d\s.-]{4,}\d/g, "<number>");
 	// A path is scrubbed a segment at a time, each as it reads once decoded (ana%40gmail.com is an address): a
 	// segment that holds something is replaced by its scrubbed form, any other is kept as written, so a long
 	// legitimate path (/shell/hatches/journeys/telemetry.js) is not taken for a token.
-	const scrubPath = (path, expanded) =>
+	const scrubPath = (path) =>
 		path
 			.split("/")
 			.map((segment) => {
@@ -164,7 +164,11 @@ if (!globalThis.__prontoJourneys) {
 					read = next;
 				}
 				if (/%[0-9A-Fa-f]{2}/.test(read)) return `<undecodable>${ending}`;
-				const clean = hideCodes(scrub(read), expanded);
+				// A partial hash with a marker in it would escape the collector's build-hash strip.
+				const file = scrub(read);
+				const masked = hideCodes(file);
+				const hash = file.match(/\.[0-9a-fA-F]{6,}\.m?js$/);
+				const clean = hash && !masked.endsWith(hash[0]) ? hideCodes(file.slice(0, hash.index)) + ending : masked;
 				if (clean === read) return segment;
 				// What goes out is escaped again, so a decoded newline or ")" cannot reshape the frame or the stack.
 				// encodeURIComponent throws on a lone surrogate: that segment is the marker too, never a lost beacon.
@@ -179,9 +183,7 @@ if (!globalThis.__prontoJourneys) {
 				return ending && !out.endsWith(ending) ? out + ending : out;
 			})
 			.join("/");
-	// An object's text and even its script coordinates can contain short verification codes.
-	const hideCodes = (text, expanded) => expanded ? text.replace(/\d{4,}/g, "<number>") : text;
-	const clean = (text, expanded) => (FEN.test(text) || MOVE.test(text) ? "" : hideCodes(scrub(text), expanded).slice(0, ERROR_TEXT));
+	const clean = (text) => (FEN.test(text) || MOVE.test(text) ? "" : hideCodes(scrub(text)).slice(0, ERROR_TEXT));
 	// A rejection can be a plain object or an error from another window. Never serialize the
 	// whole value: it can contain a request, a saved row or a cycle. Only summarize diagnostic fields.
 	const detailOf = (x) => {
@@ -223,9 +225,13 @@ if (!globalThis.__prontoJourneys) {
 			const m = c ?? g;
 			if (!m) continue;
 			// The path is scrubbed too: a valid script path can hold an address or a token (/users/ana@x.com/app.js).
-			const path = scrubPath(m[2].replace(/^https?:\/\/[^/]*/, ""), expanded);
-			const frame = c ? `${m[1] ? `${m[1]} (` : ""}${path}:${m[3]}:${m[4]}${m[1] ? ")" : ""}` : `${m[1]}@${path}:${m[3]}:${m[4]}`;
-			out.push(hideCodes(frame, expanded).slice(0, ERROR_TEXT));
+			const path = scrubPath(m[2].replace(/^https?:\/\/[^/]*/, ""));
+			const fn = hideCodes(m[1] ?? "");
+			// A plain object's coordinates, unlike a native Error's, were already masked.
+			const coordinates = `:${m[3]}:${m[4]}`;
+			const at = hideCodes(path) + (expanded ? hideCodes(coordinates) : coordinates);
+			const frame = c ? (fn ? `${fn} (${at})` : at) : `${fn}@${at}`;
+			out.push(frame.slice(0, ERROR_TEXT));
 			if (out.length === STACK_FRAMES) break;
 		}
 		return out;
@@ -246,7 +252,7 @@ if (!globalThis.__prontoJourneys) {
 		const error = thrown instanceof Error;
 		const expanded = globalThis.__prontoObjectErrorDetail === true && !error && thrown !== null && typeof thrown === "object";
 		const detail = expanded ? detailOf(thrown) : error ? thrown : { message: typeof thrown === "string" ? thrown : "" };
-		const message = clean(detail.message, expanded) || (expanded ? "" : clean(fallback));
+		const message = clean(detail.message) || (expanded ? "" : clean(fallback));
 		const frames = framesOf(detail, expanded);
 		const event = { type: "error", kind, name: nameOf(thrown), message, frame: frames[0] ?? "", stack: frames.join("\n").slice(0, STACK_TEXT), browser: browserOf(), screen: current };
 		const key = `${event.name} ${event.message} ${event.frame}`;

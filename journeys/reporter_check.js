@@ -115,6 +115,8 @@ const bundle = await thrown(withStack("render failed on attempt 123", ["render12
 check("ordinary text and short numbers stay", bundle.message === "render failed on attempt 123");
 check("a numeric code in a hash leaves no partial hash or function code, and coordinates stay", bundle.frame === "render<number> (/app.js:12345:67890)");
 check("an unaffected hash and its coordinates stay", bundle.stack.endsWith("load (/chunk.a1b2c3.mjs:1234:5678)"));
+const grouped = await thrown({ message: "err １２３-４５６", stack: "load@/12/34/chunk.123456.mjs:1234:2" }, expanded);
+check("object detail uses the same code and hash scrub and keeps masking its own coordinates", grouped.message === "err <number>" && grouped.frame === "load@/<number>/chunk.mjs:<number>:2");
 for (const saved of ["8/8/8/8/8/8/8/8", "e2e4"]) {
 	check(`a code does not rescue ${saved}`, (await thrown(new Error(`err 123456 ${saved}`), { detail: true })).message === "");
 }

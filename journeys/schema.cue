@@ -758,7 +758,8 @@ _journeysHours: {
 			errors_clean: {
 				// Count decimal digits, not separators. Keep the old long-run rule too.
 				let codes = #"\p{Nd}(?:[.\-/\s]*\p{Nd}){3,}|\d[\d.\-/ ]{6,}\d"#
-				let frameCodes = #"(?m)(?P<location>\.m?js:[0-9]+:[0-9]+\)?$)|\#(codes)"#
+				// Only exempt script coordinates short enough to have survived the old scrub.
+				let frameCodes = #"(?m)(?P<location>\.m?js:[0-9]{1,7}:[0-9]{1,7}\)?$)|\#(codes)"#
 				type:   "remap"
 				inputs: ["errors_once"]
 				source: #"""
@@ -1107,6 +1108,13 @@ _journeysHours: {
 				in:   {name: "Error", stack: "f1234 (/12345/x123456/y1234567/a.123456.js:12345:67890)\ng (/123 456/x123-456/u１２３４５６/b.mjs:4567:1234)\nerr:1234:5678"}
 				check: #"""
 					.stack_trace == "    at f<number> (/<number>/x<number>/y<number>/a.js:12345:67890)\n    at g (/<number>/x<number>/u<number>/b.mjs:4567:1234)\n    at err:<number>:<number>"
+					"""#
+			},
+			{
+				name: "long numbers already hidden in coordinates stay hidden"
+				in:   {name: "Error", frame: "f (/a.js:12345678:1)"}
+				check: #"""
+					.stack_trace == "    at f (/a.js:<number>:1)"
 					"""#
 			},
 			{
