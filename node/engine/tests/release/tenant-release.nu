@@ -360,8 +360,9 @@ def test_a_tenants_own_nodemanifests_cannot_write_what_its_publisher_may_not [] 
 		{why: "a kind the publisher's Role lacks", says: "is not a kind a tenant's publisher writes", objects: $"[{apiVersion: \"rbac.authorization.k8s.io/v1\", kind: \"RoleBinding\", metadata: {name: \"x\", namespace: \"($ns)\"}}]"}
 	]
 	# Keep CI serial unless the runner has budget for concurrent tenant worlds.
-	let workers = ($env.TENANT_RELEASE_WORKERS? | default 1 | into int)
-	assert ($workers in 1..3) "TENANT_RELEASE_WORKERS must be 1, 2 or 3"
+	let raw = ($env.TENANT_RELEASE_WORKERS? | default "1" | into string)
+	assert ($raw in ["1" "2" "3"]) $"TENANT_RELEASE_WORKERS must be 1, 2 or 3, not ($raw | to nuon)"
+	let workers = ($raw | into int)
 	# Return failures as data so every sibling finishes and cleans up before the test fails.
 	let failures = ($cases | par-each --threads $workers --keep-order {|c|
 		try {
@@ -379,7 +380,7 @@ def test_a_tenants_own_nodemanifests_cannot_write_what_its_publisher_may_not [] 
 			rm -rf $w.dir
 			$failure
 		} catch {|e| $"($c.why): ($e.rendered)" }
-	})
+	} | compact)
 	if ($failures | is-not-empty) { error make {msg: ($failures | str join (char nl))} }
 }
 
