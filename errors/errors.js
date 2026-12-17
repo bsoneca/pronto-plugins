@@ -33,7 +33,11 @@ const text = (value) => String(value ?? "").slice(0, MAX_TEXT);
 // digit or a % in it, or a run of twenty (a nanoid with no digit), once its ";params" and its ".ext" are set aside. A segment
 // that is one is ":id", so /player/<id> and an avatar's file reach the operator without the id. Words are kept.
 const ID_CORE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+|[0-9a-f]{8,}|(?=[^/]*[\d%])[A-Za-z0-9_%.-]{6,}|[A-Za-z0-9_-]{20,})$/i;
-const scrub = (segment) => (ID_CORE.test(segment.split(";")[0].replace(/\.[a-z0-9]{1,5}$/i, "")) ? ":id" : segment);
+const scrub = (segment) => {
+	// A bundle's content hash identifies its source map, not a player.
+	if (/^_immutable-[0-9a-f]{64}-/.test(segment)) return segment;
+	return ID_CORE.test(segment.split(";")[0].replace(/\.[a-z0-9]{1,5}$/i, "")) ? ":id" : segment;
+};
 export const route = (pathname) => String(pathname).split("/").map(scrub).join("/");
 // A UUID inside a message (an error that names a game) is ":id" too, so one issue is not made for each. Not for a debug ID, a UUID GlitchTip needs.
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
