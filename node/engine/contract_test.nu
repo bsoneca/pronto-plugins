@@ -223,10 +223,14 @@ def leaves [prefix: string = ""]: any -> list<string> {
 	}
 }
 
-def differences [a: any, b: any]: nothing -> string {
+# Only walk the trees again for the leaf-by-leaf diagnostic on a mismatch.
+def assert-contract [a: any, b: any, context: string = ""] {
+	let actual = ($a | canon | to json)
+	let expected = ($b | canon | to json)
+	if $actual == $expected { return }
 	let la = ($a | leaves)
 	let lb = ($b | leaves)
-	$"only in the engine: ($la | where {|l| $l not-in $lb } | str join '; ')\nonly in upstream: ($lb | where {|l| $l not-in $la } | str join '; ')"
+	assert equal $actual $expected $"($context)only in the engine: ($la | where {|l| $l not-in $lb } | str join '; ')\nonly in upstream: ($lb | where {|l| $l not-in $la } | str join '; ')"
 }
 
 # The command of the engine's wait for the database (node.cue's #TuneJobWait), here as the declared patch: the same text, so a change to it is a change here.
@@ -248,13 +252,15 @@ def restore-job-wait [o: record]: nothing -> record {
 
 def main [] {
 	print $"Running node contract tests against upstream pronto (pronto-pin)...\n"
-	test_upstreams_own_release_test_passes
 	test_the_pin_is_validated
 	test_only_the_declared_wait_is_undone
-	for fx in (fixture-apps) {
+	# Stay on one runtime and mecha link until both workers finish. Upstream uses its own
+	# scratch cache and each fixture builds fresh worlds, so neither needs the other's output.
+	let fixtures = (fixture-apps | each {|fx| {||
 		test_objects_change_only_as_declared $fx
 		test_data_and_order_match_upstreams_main $fx
-	}
+	} })
+	$fixtures | prepend {|| test_upstreams_own_release_test_passes } | par-each --threads 2 {|run| do $run } | ignore
 	print "\nAll node contract tests passed."
 }
 
@@ -278,6 +284,8 @@ def test_only_the_declared_wait_is_undone [] {
 	] {
 		let o = (do $job [$drift])
 		assert equal (restore-job-wait $o) $o $"a drifted wait stays: ($drift | to json --raw)"
+		let rendered = ([$o] | undeclared [])
+		assert error { assert-contract $rendered [$bare] } "a broken engine wait must fail the manifest contract"
 	}
 }
 
@@ -298,6 +306,7 @@ def test_upstreams_own_release_test_passes [] {
 	print "test upstream's own k8s/release_test.nu passes at the pin..."
 	let r = (do { cd (runtime-dir | path join k8s); ^$nu.current-exe --no-config-file release_test.nu } | complete)
 	assert equal $r.exit_code 0 $"($r.stdout | lines | last 15 | str join (char nl))\n($r.stderr)"
+	print "upstream's k8s/release_test.nu passed."
 }
 
 # The door's Deployment as upstream renders it: the engine's patch, `dapr.io/config` pointed at the door's own Configuration, undone
@@ -548,7 +557,7 @@ def test_objects_change_only_as_declared [fx: record] {
 		let theirs = (if ($rehomed | is-empty) { $theirs } else { $theirs | without-preview-yield })
 		let mine = ($mine | without-crud-pool | without-resiliency-policy)
 		let theirs = ($theirs | without-crud-pool | without-resiliency-policy | with-dapr-drain)
-		assert equal ($mine | canon | to json) ($theirs | canon | to json) $"variant ($variant | str trim): (differences $mine $theirs)"
+		assert-contract $mine $theirs $"($fx.name) variant ($variant | str trim): "
 		if $tuned != false and ($tuned.scaled? | default false) {
 			# the tunings themselves: the numbers the fixture's release.cue names, in production and in the preview
 			let crud = ($both.engine | where {|o| $o.kind == "Deployment" and $o.metadata.name == $"($fx.name)-crud" } | first)
@@ -628,7 +637,7 @@ def test_data_and_order_match_upstreams_main [fx: record] {
 		assert equal $mine.App.migrate.env.PRONTO_DEPLOYMENT "k8s"
 		$upstream_data | update App.migrate.env.PRONTO_DEPLOYMENT "k8s"
 	} else { $upstream_data }
-	assert equal ($mine | canon | to json) ($upstream_data | canon | to json) (differences $mine $upstream_data)
+	assert-contract $mine $upstream_data $"($fx.name): "
 	# 3. order, but for the engine's own Namespace and record
 	let want = (writes $up)
 	let got = (writes $en ($fx.tuned?.logins? | default []) ($fx.tuned?.own? | default []) $fx.name)
