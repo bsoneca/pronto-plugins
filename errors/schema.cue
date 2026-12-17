@@ -55,6 +55,8 @@ import "strings"
 	// pronto-journeys' reporter send an error's message, frames, stack and browser tag. Unnamed or off, an
 	// error leaves as its name alone. It has scenarios of its own, beside the reporter's, once named.
 	detailFlag: *"" | (=~"^[a-z][a-z0-9_-]{0,63}$" & !=E._reportName)
+	// A second decision for plain objects. It never enables detail on its own.
+	objectDetailFlag: *"" | (=~"^[a-z][a-z0-9_-]{0,63}$" & !=E._reportName & !=E.detailFlag)
 	// Where the journeys reporter's batches go on the page's own origin.
 	detailBeacon: *"/telemetry" | =~"^/[a-z0-9_/-]+$"
 
@@ -91,7 +93,10 @@ import "strings"
 	// The files the generate step writes: the reporter's settings, beside its module, and what the
 	// upload of the maps reads.
 	out: {
-		"errors.loader.json":     {project: E.project, key: E.key, prefix: E.prefix, flag: E.flag, detailFlag: E.detailFlag}
+		"errors.loader.json": {
+			project: E.project, key: E.key, prefix: E.prefix, flag: E.flag, detailFlag: E.detailFlag
+			if E.objectDetailFlag != "" {objectDetailFlag: E.objectDetailFlag}
+		}
 		"errors.sourcemaps.json": {upstream: E.upstream, org: E.org, slug: E.slug, files: E.sourcemaps.files, build: E.sourcemaps.build, token: E.sourcemaps.token}
 		if E.project != 0 && E.key != "" {
 			"errors.scenarios.json": {

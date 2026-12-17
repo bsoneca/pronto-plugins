@@ -60,6 +60,10 @@ const pending = await thrown(fault, { detail: true, rejection: true });
 check("until object detail is on, a rejection keeps the old empty detail", pending.message === "" && pending.frame === "" && pending.stack === "");
 const disabled = await thrown(fault, { detail: true, objectDetail: false });
 check("object detail off keeps the browser fallback", disabled.message === "Uncaught [object Object]" && disabled.stack === "");
+for (const objectDetail of ["true", 1]) {
+	const event = await thrown(fault, { ...expanded, objectDetail });
+	check(`a ${typeof objectDetail} cannot enable object detail`, event.message === "" && event.stack === "");
+}
 for (const rejection of [false, true]) {
 	const event = await thrown(fault, { ...expanded, rejection });
 	check(`${event.kind}: an object keeps its redacted message and script frame`, event.message === "failed for <email>" && event.frame === "save (/app.js:7:8)" && event.stack === event.frame && !JSON.stringify(event).includes("private"));
@@ -68,8 +72,14 @@ const hidden = await thrown(fault, { ...expanded, detail: false });
 check("off, a rejected object sends no detail", hidden.name === "object" && !("message" in hidden) && !("stack" in hidden));
 const summary = await thrown({ code: "123456", error: "private", reason: 123456, status: 503, data: "private" }, expanded);
 // A random session id or timestamp can coincidentally contain the six digits.
-const payload = JSON.stringify(beacons, (key, value) => key === "session" || key === "t" ? undefined : value);
-check("only diagnostic field names and HTTP status leave the page", summary.message === '{"error":true,"reason":true,"code":true,"status":503}' && !/123456|private/.test(payload));
+const payload = () => JSON.stringify(beacons, (key, value) => key === "session" || key === "t" ? undefined : value);
+check("only diagnostic field names and HTTP status leave the page", summary.message === '{"error":true,"reason":true,"code":true,"status":503}' && !/123456|private/.test(payload()));
+const code = await thrown({ message: "code 123456" }, expanded);
+check("a short code in an object message stays private", code.message === "code <number>" && !payload().includes("123456"));
+const numeric = await thrown(Object.assign(Object.create({ message: "code 1234" }), {
+	stack: "at 123456 (/app/987654.js:654321:1)\nload@/app/%31%32%33%34.js:123:4567",
+}), expanded);
+check("inherited messages and object frames hide four digits or more", numeric.message === "code <number>" && numeric.frame === "<number> (/app/<number>.js:<number>:1)" && numeric.stack.endsWith("load@/app/<number>.js:123:<number>") && !/\d{4}/.test(payload()));
 for (const status of ["private", 123456, 200.5]) {
 	const invalid = await thrown({ status }, expanded);
 	check(`status ${status} contributes only its field name`, invalid.message === '{"status":true}');

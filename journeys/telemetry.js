@@ -143,7 +143,7 @@ if (!globalThis.__prontoJourneys) {
 	// A path is scrubbed a segment at a time, each as it reads once decoded (ana%40gmail.com is an address): a
 	// segment that holds something is replaced by its scrubbed form, any other is kept as written, so a long
 	// legitimate path (/shell/hatches/journeys/telemetry.js) is not taken for a token.
-	const scrubPath = (path) =>
+	const scrubPath = (path, expanded) =>
 		path
 			.split("/")
 			.map((segment) => {
@@ -164,7 +164,7 @@ if (!globalThis.__prontoJourneys) {
 					read = next;
 				}
 				if (/%[0-9A-Fa-f]{2}/.test(read)) return `<undecodable>${ending}`;
-				const clean = scrub(read);
+				const clean = hideCodes(scrub(read), expanded);
 				if (clean === read) return segment;
 				// What goes out is escaped again, so a decoded newline or ")" cannot reshape the frame or the stack.
 				// encodeURIComponent throws on a lone surrogate: that segment is the marker too, never a lost beacon.
@@ -179,7 +179,9 @@ if (!globalThis.__prontoJourneys) {
 				return ending && !out.endsWith(ending) ? out + ending : out;
 			})
 			.join("/");
-	const clean = (text) => (FEN.test(text) || MOVE.test(text) ? "" : scrub(text).slice(0, ERROR_TEXT));
+	// An object's text and even its script coordinates can contain short verification codes.
+	const hideCodes = (text, expanded) => expanded ? text.replace(/\d{4,}/g, "<number>") : text;
+	const clean = (text, expanded) => (FEN.test(text) || MOVE.test(text) ? "" : hideCodes(scrub(text), expanded).slice(0, ERROR_TEXT));
 	// A rejection can be a plain object or an error from another window. Never serialize the
 	// whole value: it can contain a request, a saved row or a cycle. Only summarize diagnostic fields.
 	const detailOf = (x) => {
@@ -209,7 +211,7 @@ if (!globalThis.__prontoJourneys) {
 	// first lines are the message's, so they are cut off before the lines are read, too.
 	const CHROME = /^at (?:async )?(?:((?:new )?[\w$.<>[\]]+(?: \[as [\w$]+\])?) \()?((?:https?:\/\/[^\s()?#]+|\/[^\s()?#]*)\.m?js)(?:[?#]\S*?)?:(\d+):(\d+)\)?$/;
 	const GECKO = /^([\w$.<>/-]*)@((?:https?:\/\/[^\s?#]+|\/[^\s?#]*)\.m?js)(?:[?#]\S*?)?:(\d+):(\d+)$/;
-	const framesOf = (x) => {
+	const framesOf = (x, expanded) => {
 		if (typeof x.stack !== "string") return [];
 		const head = `${x.name}: ${x.message}`;
 		const body = x.stack.startsWith(head) ? x.stack.slice(head.length) : x.stack;
@@ -221,8 +223,9 @@ if (!globalThis.__prontoJourneys) {
 			const m = c ?? g;
 			if (!m) continue;
 			// The path is scrubbed too: a valid script path can hold an address or a token (/users/ana@x.com/app.js).
-			const path = scrubPath(m[2].replace(/^https?:\/\/[^/]*/, ""));
-			out.push((c ? `${m[1] ? `${m[1]} (` : ""}${path}:${m[3]}:${m[4]}${m[1] ? ")" : ""}` : `${m[1]}@${path}:${m[3]}:${m[4]}`).slice(0, ERROR_TEXT));
+			const path = scrubPath(m[2].replace(/^https?:\/\/[^/]*/, ""), expanded);
+			const frame = c ? `${m[1] ? `${m[1]} (` : ""}${path}:${m[3]}:${m[4]}${m[1] ? ")" : ""}` : `${m[1]}@${path}:${m[3]}:${m[4]}`;
+			out.push(hideCodes(frame, expanded).slice(0, ERROR_TEXT));
 			if (out.length === STACK_FRAMES) break;
 		}
 		return out;
@@ -243,8 +246,8 @@ if (!globalThis.__prontoJourneys) {
 		const error = thrown instanceof Error;
 		const expanded = globalThis.__prontoObjectErrorDetail === true && !error && thrown !== null && typeof thrown === "object";
 		const detail = expanded ? detailOf(thrown) : error ? thrown : { message: typeof thrown === "string" ? thrown : "" };
-		const message = clean(detail.message) || (expanded ? "" : clean(fallback));
-		const frames = framesOf(detail);
+		const message = clean(detail.message, expanded) || (expanded ? "" : clean(fallback));
+		const frames = framesOf(detail, expanded);
 		const event = { type: "error", kind, name: nameOf(thrown), message, frame: frames[0] ?? "", stack: frames.join("\n").slice(0, STACK_TEXT), browser: browserOf(), screen: current };
 		const key = `${event.name} ${event.message} ${event.frame}`;
 		if (reported.has(key) || reported.size >= ERRORS_PER_PAGE) return;
