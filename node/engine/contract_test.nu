@@ -271,17 +271,25 @@ def main [] {
 
 def test_only_the_declared_wait_is_undone [] {
 	print "test the engine's wait for the database is undone only where it is exactly the declared one, and a drifted one shows as undeclared..."
-	let main = {name: "migrate", image: "m@sha256:1", env: [{name: "PGHOST", value: "database"}]}
+	let main = {
+		name: "migrate", image: "m@sha256:1", imagePullPolicy: "IfNotPresent"
+		env: [{name: "PGHOST", value: "database"}], envFrom: [{secretRef: {name: "s"}}]
+		volumeMounts: [{name: "v", mountPath: "/v"}], securityContext: {runAsNonRoot: true}
+		resources: {limits: {cpu: "1"}}, args: ["migrate"]
+	}
 	let job = {|init| {kind: "Job", metadata: {name: "app-migrate"}, spec: {template: {spec: ({containers: [$main]} | if ($init | is-empty) { $in } else { $in | insert initContainers $init })}}} }
 	let bare = (do $job [])
-	# The upstream fixtures may render only initdb. Exercise the real migrate patch against the independent contract above.
-	let expr = ('(#TuneJobWait & {in: ' + ($bare | to json --raw) + '}).out')
-	let rendered = (^cue export ($engine_dir | path join schema node.cue) -e $expr | from json)
+	let prior = {name: "prior", image: "p"}
+	let upstream = (do $job [$prior])
+	# The fixtures may render only initdb. Render the migrate patch here; job_wait_command and restore-job-wait stay independent of CUE.
+	let expr = ('(#TuneJobWait & {in: ' + ($upstream | to json --raw) + '}).out')
+	let r = (^cue export ($engine_dir | path join schema node.cue) -e $expr | complete)
+	assert equal $r.exit_code 0 $"test_only_the_declared_wait_is_undone: ($r.stderr)"
+	let rendered = ($r.stdout | from json)
+	assert equal (restore-job-wait $rendered) $upstream "the wait comes first and the upstream init container stays"
 	let wait = $rendered.spec.template.spec.initContainers.0
 	assert equal (restore-job-wait $bare) $bare "no init containers: returned as it is"
-	assert equal (restore-job-wait $rendered) $bare "the declared wait is taken out, and the key with it"
-	let prior = {name: "prior", image: "p"}
-	assert equal ((restore-job-wait (do $job [$wait $prior])).spec.template.spec.initContainers) [$prior] "an init container upstream has stays"
+	assert equal (restore-job-wait (do $job [$wait])) $bare "the declared wait is taken out, and the key with it"
 	for drift in [
 		($wait | update image "other@sha256:2")
 		($wait | update command ["sh" "-c" "exit 0"])
