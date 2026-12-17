@@ -18,6 +18,8 @@ A host-DOM hatch on every screen ([`telemetry.js`](telemetry.js)) reports each g
 
 It also reports the page's errors (`error`, `unhandledrejection`): the name alone, and while the error-detail flag is on (`globalThis.__prontoErrorDetail`: the errors hatch asks the app's `detailFlag` and sets it; an app without that flag stays name-only) the name, a message cut to 200 characters and redacted in the page (urls, emails, tokens, digit runs; dropped whole if it holds a chess position or move), the top stack frame, the top five frames (600 characters at most), the screen and a browser tag (`instagram`, `facebook`, `wv` or `other`, parsed from the user agent, which never leaves the page). The collector redacts them (emails, urls, token-like strings, long digit runs), caps them (5 per session and 20 per error, per minute) and writes each as one JSON `ERROR` line on stdout (`frontend <Name>: <message>`, `stack_trace`, `screen`, `browser`, `revision`), which Cloud Logging keeps and [prod-watch](../prod-watch/README.md) fingerprints like a server's error. A bundle's build hash is taken off the frame so one bug stays one fingerprint across releases.
 
+To report non-Error objects, the app must also set `globalThis.__prontoObjectErrorDetail` to `true` from a separate flag. Until both decisions are on, the reporter leaves object fields unread. When enabled, it scrubs the object's message and validates its script frames. Without a message, it reports only the presence of `error`, `reason`, `code` and `status`, plus the numeric HTTP status if valid.
+
 ## Use
 
 From a pronto app:

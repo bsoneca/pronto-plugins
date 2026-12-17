@@ -182,24 +182,24 @@ if (!globalThis.__prontoJourneys) {
 	const clean = (text) => (FEN.test(text) || MOVE.test(text) ? "" : scrub(text).slice(0, ERROR_TEXT));
 	// A rejection can be a plain object or an error from another window. Never serialize the
 	// whole value: it can contain a request, a saved row or a cycle. Only summarize diagnostic fields.
-	const detailOf = (x, fallback) => {
-		if (x instanceof Error) return x;
-		if (x == null || typeof x === "function") return { message: fallback };
-		if (typeof x !== "object") return { message: String(x) };
+	const detailOf = (x) => {
 		try {
 			const { message, stack, name } = x;
 			const detail = { name: typeof name === "string" ? name : "Error", stack };
 			if (typeof message === "string" && message) return { ...detail, message };
+			// Even a short numeric code can be a secret. Only an HTTP status may carry its value.
 			const summary = {};
 			for (const key of ["error", "reason", "code", "status"]) {
-				const value = x[key];
-				if (typeof value === "string") summary[key] = clean(value);
-				if (typeof value === "number") summary[key] = value;
+				if (Object.prototype.hasOwnProperty.call(x, key)) summary[key] = true;
 			}
-			return { ...detail, message: Object.keys(summary).length ? JSON.stringify(summary) : fallback || "{}" };
+			if (summary.status) {
+				const status = x.status;
+				if (Number.isInteger(status) && status >= 100 && status <= 599) summary.status = status;
+			}
+			return { ...detail, message: JSON.stringify(summary) };
 		} catch {
 			// A throwing getter must not raise another uncaught error.
-			return { message: fallback };
+			return { message: "" };
 		}
 	};
 	// A frame is rebuilt from fields a strict shape validated, never copied: Chrome's "at fn (url:1:2)" or
@@ -240,9 +240,12 @@ if (!globalThis.__prontoJourneys) {
 			emit({ type: "error", kind, name: nameOf(thrown) });
 			return;
 		}
-		const detail = detailOf(thrown, fallback);
+		const error = thrown instanceof Error;
+		const expanded = globalThis.__prontoObjectErrorDetail === true && !error && thrown !== null && typeof thrown === "object";
+		const detail = expanded ? detailOf(thrown) : error ? thrown : { message: typeof thrown === "string" ? thrown : "" };
+		const message = clean(detail.message) || (expanded ? "" : clean(fallback));
 		const frames = framesOf(detail);
-		const event = { type: "error", kind, name: nameOf(thrown), message: clean(detail.message || fallback), frame: frames[0] ?? "", stack: frames.join("\n").slice(0, STACK_TEXT), browser: browserOf(), screen: current };
+		const event = { type: "error", kind, name: nameOf(thrown), message, frame: frames[0] ?? "", stack: frames.join("\n").slice(0, STACK_TEXT), browser: browserOf(), screen: current };
 		const key = `${event.name} ${event.message} ${event.frame}`;
 		if (reported.has(key) || reported.size >= ERRORS_PER_PAGE) return;
 		reported.add(key);
