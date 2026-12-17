@@ -9,8 +9,8 @@ const dec = new TextDecoder();
 
 // The one port flagd cannot be asked to pick: its OFREP port (FLAGD_OFREP_PORT=0 binds one, but flagd logs "listening at 0",
 // not the port it got). The kernel hands it out, never a guess: a fixed range drawn at random sits inside the one outgoing
-// connections take from. Between this listener closing and flagd binding it another process may take it, which flagd then reports
-// by exiting (`died`); nothing in flagd's interface closes that window. Its other ports (--port, --management-port,
+// connections take from. Another process can take the port before flagd binds it. On macOS a loopback listener can even
+// coexist with flagd's wildcard bind, so the door test checks who answers. Its other ports (--port, --management-port,
 // --sync-port) are 0 here: flagd binds any free one, and the tests read none of them.
 function freePort(): number {
   const l = Deno.listen({ hostname: "127.0.0.1", port: 0 });
@@ -28,7 +28,7 @@ function launch(bin: string, args: string[], env: Record<string, string>) {
   const reading = (async () => { for await (const c of proc.stderr) err += dec.decode(c, { stream: true }); })();
   const status = proc.status.then((s) => exit = s);
   return {
-    died: () => exit && new Error(`${bin} exited ${exit.code} before the test was done: ${err.slice(-2000)}`),
+    died: () => exit && new Error(`${bin} exited ${exit.code}: ${err.slice(-2000)}`),
     async stop() {
       if (!exit) { try { proc.kill(); } catch { /* it exited since the check */ } }
       const result = await status;
@@ -225,6 +225,27 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
   let failure: unknown;
   try {
     eq(ofrep !== auth, true, "flagd and auth listen on distinct ports");
+    // Wait for a listener, but never retry a reply from the wrong service.
+    const signal = AbortSignal.timeout(5000);
+    for (let i = 0; ; i++) {
+      let res: Response;
+      try {
+        res = await fetch(`http://127.0.0.1:${ofrep}/ofrep/v1/evaluate/flags/missing`, {
+          method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal,
+        });
+      } catch (e) {
+        const died = flagdProc.died();
+        if (died) throw died;
+        if (signal.aborted || i >= 50) throw e;
+        await new Promise((r) => setTimeout(r, 100));
+        continue;
+      }
+      const body = await res.json().catch(() => null);
+      const died = flagdProc.died();
+      if (died) throw died;
+      if (res.status !== 404 || body?.errorCode !== "FLAG_NOT_FOUND") throw new Error(`port ${ofrep} answers, but not as flagd`);
+      break;
+    }
     // PRONTO-1518: a page reads the flags marked client and nothing else, whatever selector it sends.
     const keys = (b: Body) => (b.flags ?? []).map((f) => f.key).sort();
     eq((await raw("/ofrep/v1/evaluate/flags/secret"))[0], 404, "a server-only flag is not found through the door");
@@ -259,7 +280,11 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
   await authServer.shutdown();
   await Deno.remove(dir, { recursive: true });
   // A bind failure can finish shutting down after the other listener has already replied.
-  if (!result.success && !result.signal) throw flagdProc.died();
+  if (!result.success && !result.signal) {
+    const died = flagdProc.died();
+    if (failure !== undefined) throw new AggregateError([failure, died], "Door test and flagd both failed");
+    throw died;
+  }
   if (failure !== undefined) throw failure;
 } });
 
