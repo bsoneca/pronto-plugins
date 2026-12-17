@@ -257,8 +257,13 @@ def main [] {
 	# Stay on one runtime and mecha link until both workers finish. Upstream uses its own
 	# scratch cache and each fixture builds fresh worlds, so neither needs the other's output.
 	let fixtures = (fixture-apps | each {|fx| {||
-		test_objects_change_only_as_declared $fx
-		test_data_and_order_match_upstreams_main $fx
+		try {
+			test_objects_change_only_as_declared $fx
+			test_data_and_order_match_upstreams_main $fx
+		} catch {|e|
+			print -e $"node contract failed for fixture ($fx.name)"
+			$e.raw
+		}
 	} })
 	$fixtures | prepend {|| test_upstreams_own_release_test_passes } | par-each --threads 2 {|run| do $run } | ignore
 	print "\nAll node contract tests passed."
