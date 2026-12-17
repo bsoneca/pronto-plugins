@@ -88,6 +88,22 @@ def main [] {
 	mkdir shell
 	cp $"($plugin)/errors/errors.js" shell/errors.js
 	"export default {};\n" | save shell/config.js
+	let flags = ^deno eval --no-config '
+		import config from "./shell/config.js";
+		Object.assign(config, { project: 1, key: "test", flag: "tracking", detailFlag: "detail" });
+		globalThis.document = { documentElement: { dataset: {} }, getElementById: () => null };
+		const results = [];
+		for (const value of [true, false, "true", 1, null]) {
+			config.objectDetailFlag = value === null ? "" : "objects";
+			globalThis.fetch = async url => ({ ok: true, json: async () => ({ value: url === "/ofrep/v1/evaluate/flags/objects" ? value : false }) });
+			const { default: mount } = await import(`./shell/errors.js?page=${results.length}`);
+			const decision = new Promise(resolve => Object.defineProperty(globalThis, "__prontoObjectErrorDetail", { configurable: true, set: resolve }));
+			mount();
+			results.push(await decision);
+		}
+		console.log(JSON.stringify(results));
+	' | from json
+	check "only a named object flag answering true enables object detail" ($flags == [true false false false false])
 	let script = "import { frames, debugImages } from './shell/errors.js'; const chrome = frames('Error: boom\\n    at inner (https://h/a.js?x=1#y:10:5)\\n    at async outer (https://h/b.js:20:7)\\n    at https://h/c.js:3:1'); const gecko = frames('inner@https://h/a.js:10:5\\nouter@https://h/b.js:20:7\\n@https://h/c.js:3:1\\nnative@[native code]'); const images = debugImages(chrome, {'Error\\n    at https://h/a.js:900:1\\n    at https://h/a.js:900:9': 'id-a', 'Error\\n    at https://h/z.js:1:1': 'id-z'}); console.log(JSON.stringify({chrome, gecko, images}));"
 	$script | save parse.js
 	let parsed = ^deno run --no-config --allow-read parse.js | from json
@@ -151,6 +167,7 @@ def main [] {
 	check "a project is not negative" (refused "package errors\nx: #Errors & {project: -1}\n")
 	check "an upstream is https" (refused "package errors\nx: #Errors & {upstream: \"http://errors.example.com\"}\n")
 	check "the detail flag is not the reporter's" (refused "package errors\nx: #Errors & {detailFlag: \"error_tracking\"}\n")
+	check "object detail needs a separate flag" (refused "package errors\nx: #Errors & {detailFlag: \"detail\", objectDetailFlag: \"detail\"}\n")
 	check "the prefix is a path" (refused "package errors\nx: #Errors & {prefix: \"e\"}\n")
 	check "a spec of a project and a key is fine" (not (refused "package errors\nx: #Errors & {project: 1, key: \"921d1ab3ed184f91867663937ab0002f\", upstream: \"https://errors.example.com\"}\n"))
 }

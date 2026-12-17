@@ -32,9 +32,10 @@ const check = (what, ok) => {
 };
 
 // An error thrown at the page's listener, as the browser would raise it, and the one error event it sends.
-const thrown = async (error, { detail, rejection = false }) => {
+const thrown = async (error, { detail, rejection = false, objectDetail }) => {
 	await load();
 	globalThis.__prontoErrorDetail = detail;
+	globalThis.__prontoObjectErrorDetail = objectDetail;
 	beacons.length = 0;
 	if (rejection) listeners.unhandledrejection({ reason: error });
 	else listeners.error({ error, message: error instanceof Error ? error.message : "Uncaught [object Object]" });
@@ -53,28 +54,50 @@ const off = await thrown(withStack("secret ana@example.com", ["f (https://x.exam
 check("off, an error is its type, kind and name alone", JSON.stringify(Object.keys(off).sort()) === JSON.stringify(["kind", "name", "session", "t", "type"]));
 
 const fault = { message: "failed for user@example.com", stack: "at save (https://x.example/app.js?key=private:7:8)", data: "private" };
+const expanded = { detail: true, objectDetail: true, rejection: true };
+check("object detail never promotes a bare number to a message", (await thrown(123456, expanded)).message === "");
+const pending = await thrown(fault, { detail: true, rejection: true });
+check("until object detail is on, a rejection keeps the old empty detail", pending.message === "" && pending.frame === "" && pending.stack === "");
+const disabled = await thrown(fault, { detail: true, objectDetail: false });
+check("object detail off keeps the browser fallback", disabled.message === "Uncaught [object Object]" && disabled.stack === "");
+for (const objectDetail of ["true", 1]) {
+	const event = await thrown(fault, { ...expanded, objectDetail });
+	check(`a ${typeof objectDetail} cannot enable object detail`, event.message === "" && event.stack === "");
+}
 for (const rejection of [false, true]) {
-	const event = await thrown(fault, { detail: true, rejection });
+	const event = await thrown(fault, { ...expanded, rejection });
 	check(`${event.kind}: an object keeps its redacted message and script frame`, event.message === "failed for <email>" && event.frame === "save (/app.js:7:8)" && event.stack === event.frame && !JSON.stringify(event).includes("private"));
 }
-const hidden = await thrown(fault, { detail: false, rejection: true });
+const hidden = await thrown(fault, { ...expanded, detail: false });
 check("off, a rejected object sends no detail", hidden.name === "object" && !("message" in hidden) && !("stack" in hidden));
-const summary = await thrown({ status: 503, data: "private" }, { detail: true, rejection: true });
-check("a rejection without a message summarizes only its status", summary.message === '{"status":503}');
-const long = await thrown({ message: "bad ".repeat(60) }, { detail: true, rejection: true });
+const summary = await thrown({ code: "123456", error: "private", reason: 123456, status: 503, data: "private" }, expanded);
+// A random session id or timestamp can coincidentally contain the six digits.
+const payload = () => JSON.stringify(beacons, (key, value) => key === "session" || key === "t" ? undefined : value);
+check("only diagnostic field names and HTTP status leave the page", summary.message === '{"error":true,"reason":true,"code":true,"status":503}' && !/123456|private/.test(payload()));
+const code = await thrown({ message: "code 123456" }, expanded);
+check("a short code in an object message stays private", code.message === "code <number>" && !payload().includes("123456"));
+const numeric = await thrown(Object.assign(Object.create({ message: "code 1234" }), {
+	stack: "at 123456 (/app/987654.js:654321:1)\nload@/app/%31%32%33%34.js:123:4567",
+}), expanded);
+check("inherited messages and object frames hide four digits or more", numeric.message === "code <number>" && numeric.frame === "<number> (/app/<number>.js:<number>:1)" && numeric.stack.endsWith("load@/app/<number>.js:123:<number>") && !/\d{4}/.test(payload()));
+for (const status of ["private", 123456, 200.5]) {
+	const invalid = await thrown({ status }, expanded);
+	check(`status ${status} contributes only its field name`, invalid.message === '{"status":true}');
+}
+const long = await thrown({ message: "bad ".repeat(60) }, expanded);
 check("an object's message has the same cap", long.message === "bad ".repeat(50));
 const cyclic = { reason: "failed for user@example.com" };
 cyclic.data = cyclic;
-const reason = await thrown(cyclic, { detail: true, rejection: true });
-check("a cyclic object's summary is redacted", reason.message === '{"reason":"failed for <email>"}');
+const reason = await thrown(cyclic, expanded);
+check("a cyclic object's summary omits the reason value", reason.message === '{"reason":true}');
 for (const [what, value] of [
 	["throwing getter", { get message() { throw new Error("x"); } }],
 	["throwing proxy", new Proxy({}, { get() { throw 1; } })],
 ]) {
-	const event = await thrown(value, { detail: true, rejection: true });
+	const event = await thrown(value, expanded);
 	check(`a ${what} sends one rejection with an empty message`, beacons.length === 1 && event?.kind === "rejection" && event.message === "");
 }
-const move = await thrown({ message: "illegal e2e4" }, { detail: true });
+const move = await thrown({ message: "illegal e2e4" }, { ...expanded, rejection: false });
 check("a suppressed object message stays suppressed despite the browser fallback", move.message === "");
 
 // On: the saved-game message is dropped whole.

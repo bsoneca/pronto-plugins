@@ -120,6 +120,11 @@ detailNamed:     list.SortStrings([for k, _ in _d.out["errors.scenarios.json"] {
 reporterDetail:  strings.Contains(_reporter, "flagOn(config.detailFlag).then((detail) => {") & strings.Contains(_reporter, "globalThis.__prontoErrorDetail = detail;") & true
 reporterDetailReady: strings.Contains(_reporter, "document.documentElement.dataset.errorDetail = detail ? \"on\" : \"off\";") & true
 
+_objects: _d & {objectDetailFlag: "object_error_detail"}
+objectDetailLoader: _objects.out["errors.loader.json"].objectDetailFlag & "object_error_detail"
+objectDetailUnnamed: _d.out["errors.loader.json"].objectDetailFlag == _|_ & true
+reporterObjectDetail: strings.Contains(_reporter, "flagOn(config.objectDetailFlag)") & strings.Contains(_reporter, "globalThis.__prontoObjectErrorDetail = detail;") & true
+
 // The door's Caddyfile is read through pronto/layout.nu, which sits beside exports.nu in the app: the step's import is rewritten from the source's path to the app's.
 layoutShipped: strings.Contains(_h.files["pronto/layout.nu"].text, "export def caddyfile [") & true
 layoutImported: strings.Contains(_h.files["errors/errors.nu"].text, "use ../pronto/layout.nu\n") & true

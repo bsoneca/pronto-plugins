@@ -186,6 +186,9 @@ export default function mount() {
 		// check that throws to see the detail waits for it, never a sleep. Unnamed, it settles "off" at once.
 		document.documentElement.dataset.errorDetail = detail ? "on" : "off";
 	});
+	flagOn(config.objectDetailFlag).then((detail) => {
+		globalThis.__prontoObjectErrorDetail = detail;
+	});
 	Promise.all([config.flag === "" || flagOn(config.flag), releaseOf()]).then(([on, id]) => {
 		release = id;
 		settle(on ? "on" : "off");
