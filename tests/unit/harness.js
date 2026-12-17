@@ -53,6 +53,7 @@ export async function checkRuns(name, files, runs) {
         if [ "$1" = --plan ]; then touch .git/planned; echo "$PLAN"; exit "$PLAN_EXIT"; fi
         echo "ran:$UNIT_ALL"
         echo "args:$*"
+        if [ "$OUTCOME" = fail-a ] && [ "$2" = a ]; then exit 7; fi
         case "$OUTCOME" in fail) exit 7;; drift) echo edit >> node/engine/source;; esac`;
       const r = await new Deno.Command(Deno.execPath(), { cwd, env, clearEnv: true,
         args: ["run", "--no-config", "-A", `${scripts}check-shadow.js`, name, "sh", "-c", command, "check"],
@@ -65,7 +66,7 @@ export async function checkRuns(name, files, runs) {
           const summary = await Deno.readTextFile(env.GITHUB_STEP_SUMMARY);
           if (!summary.includes(run.summary)) throw new Error(summary);
         }
-        results.push([args, skipped, r.code]);
+        results.push([args.sort(), skipped.sort(), r.code]);
         continue;
       }
       const m = /prediction=(\w+) actual=\w+ result=(\w+) seconds=([\d.]+) potential_seconds=([\d.]+) skips=0 skipped_seconds=0/.exec(out);
@@ -76,8 +77,9 @@ export async function checkRuns(name, files, runs) {
         results.push([planned, summary.includes(`Release plan: ${run.fallback};`), out.includes("args:\n"), r.code]);
       } else if (run.plan) {
         const args = [...out.matchAll(/^args:(.*)$/gm)].map((a) => a[1]);
-        const predictions = [...out.matchAll(/shadow prediction=(\w+)/g)].map((p) => p[1]);
-        results.push([args, predictions, r.code]);
+        const predictions = [...out.matchAll(/group:([\w-]+): shadow prediction=(\w+)/g)]
+          .sort((a, b) => a[1].localeCompare(b[1])).map((p) => p[2]);
+        results.push([args.sort(), predictions, r.code]);
       } else results.push([m[1], m[2], r.code]);
     }
     return results;

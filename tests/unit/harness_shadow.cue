@@ -44,7 +44,7 @@ cases: {
 	"only PR groups green on these inputs skip, and a failed reader still fails CI": {suite: "harness", steps: [
 		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
 			_warm, {reuse: true, plan: _plan}, _warm & {change: "errors/test.nu"},
-			_warm & {change: _leafA, outcome: "fail"},
+			_warm & {change: _leafA, outcome: "fail-a"},
 			for run in _mandatory {_warm & run},
 			_warm & {planExit: 1}, {reuse: true, pr: true, plan: [_plan[0]]},
 			{reuse: true, plan: _plan},
