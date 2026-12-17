@@ -359,17 +359,25 @@ def test_a_tenants_own_nodemanifests_cannot_write_what_its_publisher_may_not [] 
 		{why: "another namespace", says: "is in namespace kube-system", objects: $"[{apiVersion: \"v1\", kind: \"ConfigMap\", metadata: {name: \"x\", namespace: \"kube-system\"}}]"}
 		{why: "a kind the publisher's Role lacks", says: "is not a kind a tenant's publisher writes", objects: $"[{apiVersion: \"rbac.authorization.k8s.io/v1\", kind: \"RoleBinding\", metadata: {name: \"x\", namespace: \"($ns)\"}}]"}
 	]
-	for c in $cases {
-		let w = (tenant-world)
-		own-manifests $w $c.objects
-		let r = (tenant-release $w)
-		assert ($r.exit_code != 0) $"($c.why): was not refused: ($r.stdout)"
-		assert (has $r.stderr ($c.says | str replace '($ns)' $ns)) $"($c.why): ($r.stderr)"
-		# before anything was applied or asked of the server
-		assert equal (calls $w | where {|x| ($x | str starts-with "apply") or (($x | str starts-with "create -f") and not ($x | str contains "Lease/")) }) [] $"($c.why): the server was asked"
-		assert equal (writes $w) [] $c.why
-		rm -rf $w.dir
-	}
+	# Keep CI serial unless the runner has budget for concurrent tenant worlds.
+	let workers = ($env.TENANT_RELEASE_WORKERS? | default 1 | into int)
+	assert ($workers in 1..3) "TENANT_RELEASE_WORKERS must be 1, 2 or 3"
+	# Return failures as data so every sibling finishes and cleans up before the test fails.
+	let failures = ($cases | par-each --threads $workers --keep-order {|c|
+		try {
+			let w = (tenant-world)
+			try {
+				own-manifests $w $c.objects
+				let r = (tenant-release $w)
+				assert ($r.exit_code != 0) $"was not refused: ($r.stdout)"
+				assert (has $r.stderr ($c.says | str replace '($ns)' $ns)) $r.stderr
+				# before anything was applied or asked of the server
+				assert equal (calls $w | where {|x| ($x | str starts-with "apply") or (($x | str starts-with "create -f") and not ($x | str contains "Lease/")) }) [] "the server was asked"
+				assert equal (writes $w) []
+			} finally { rm -rf $w.dir }
+		} catch {|e| $"($c.why): ($e.rendered)" }
+	})
+	if ($failures | is-not-empty) { error make {msg: ($failures | str join (char nl))} }
 }
 
 def test_a_tenants_compose_files_name_nothing_outside_the_app [] {
