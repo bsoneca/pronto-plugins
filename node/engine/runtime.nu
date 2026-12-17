@@ -85,7 +85,12 @@ const exports = {
 # 1.38.1 to 1.48.1 (checked: module v1.48.1, tool 1.48.0; 1.39 to 1.47 were not checked: never pin them): upstream's k8s/ changed in two places the engine
 # takes as they are. `auth-provider-environment` refuses a compose auth service that sets AUTH_PASSKEYS (the passkeys mode is the deployment's, as
 # OIDC_PROVIDERS already was): a generated 1.48 app sets neither. #BuildManifests runs RisingWave standalone, its state on an emptyDir; no app runs it.
-export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3", "1.29.0", "1.29.1", "1.30.0", "1.31.0", "1.31.1", "1.31.2", "1.32.0", "1.32.1", "1.34.0", "1.34.1", "1.36.0", "1.36.1", "1.37.0", "1.37.1", "1.38.0", "1.38.1", "1.48.0", "1.48.1"]
+# 1.48.1 to 1.50.1 (checked: module v1.50.1, tool 1.50.0). 1.49.x was not checked and is not pinned; module v1.50.0 names tool 1.49.0: never pin it, pin v1.50.1.
+# Mecha 0.65 gives brokered sign-ins `requested_provider` without `provider` or `hd` and rewrites old sessions that way on renewal, so admission rules requiring either field refuse them.
+# The schedule seed restates `suspended` and `cron` on each release whose initdb set changed, undoing a manual suspension. Neither affects a node app today.
+# Upstream's initdb replay list adds
+# 800_schedule.sql and 801_schedule_seed.sql before 802_signals.sql. #TuneInitdb preserves that list. The release helpers are unchanged.
+export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3", "1.29.0", "1.29.1", "1.30.0", "1.31.0", "1.31.1", "1.31.2", "1.32.0", "1.32.1", "1.34.0", "1.34.1", "1.36.0", "1.36.1", "1.37.0", "1.37.1", "1.38.0", "1.38.1", "1.48.0", "1.48.1", "1.50.0", "1.50.1"]
 
 # The pronto runtime's directory: PRONTO_RUNTIME (the app's release rule sets it from mise), else mise's.
 export def dir []: nothing -> string {
