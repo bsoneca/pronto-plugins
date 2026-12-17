@@ -53,26 +53,32 @@ function releasePlan([program, ...args]) {
   } catch { return fallback(reason); }
 }
 
+function independent(spec, path) {
+  return spec.independentTests.includes(path) || spec.independent.some((dir) => path.startsWith(`${dir}/`));
+}
+
 function reusable(groups) {
   if (env("RELEASE_REUSE") !== "1" || env("GITHUB_EVENT_NAME") !== "pull_request" ||
     env("UNIT_ALL") || env("SCENARIOS_ALL") || env("STACK_PRIORITY") === "release" ||
     !/^[a-f0-9]{64}$/.test(env("RELEASE_INPUTS")) || !/^[a-f0-9]{40}$/.test(env("RELEASE_BASE")) ||
     !env("ImageOS") || !env("ImageVersion") || !env("CHECK_NODE_VERSION") || !env("GITHUB_REPOSITORY_ID")) return false;
   try {
-    const { independent } = JSON.parse(Deno.readTextFileSync(`${env("RUNNER_TEMP")}/check-shadow.json`));
+    const spec = JSON.parse(Deno.readTextFileSync(`${env("RUNNER_TEMP")}/check-shadow.json`));
     const diff = new Deno.Command("git", {
       args: ["diff", "--no-renames", "--name-only", "-z", env("RELEASE_BASE"), "HEAD", "--"],
     }).outputSync();
     if (!diff.success) return false;
     const leaves = new Set(groups.map(({ name }) => `node/engine/tests/release/${name}.nu`));
     return text(diff.stdout).split("\0").filter(Boolean).every((p) =>
-      leaves.has(p) || independent.some((dir) => p.startsWith(`${dir}/`)));
+      leaves.has(p) || independent(spec, p));
   } catch { return false; }
 }
 
-function snapshot(root, paths, command, exact) {
+function snapshot(root, spec, check, command, exact) {
+  const paths = [...spec.common, ...spec.inputs[check]];
   const lines = [];
   for (const name of new Set([...inputs(paths), ...exact])) {
+    if (check === "group" && independent(spec, name)) continue;
     const path = join(root, name);
     const stat = Deno.lstatSync(path);
     if (stat.isSymlink && !Deno.realPathSync(path).startsWith(`${root}/`)) return null;
@@ -83,24 +89,31 @@ function snapshot(root, paths, command, exact) {
   lines.push(JSON.stringify([command, Deno.version, Deno.build, env("CHECK_NODE_VERSION"), env("CONTRACT_PIN"), env("ImageOS"), env("ImageVersion")]));
   if (env("RELEASE_INPUTS")) lines.push(env("RELEASE_INPUTS"));
   if (env("UNIT_CASES_FROM")) lines.push(sha(Deno.readFileSync(env("UNIT_CASES_FROM"))));
-  // Replay enumerates the whole declaration again, so only its tree digest travels.
-  return observation(root, { read: {}, dir: {}, stat: {}, tree: { [root]: key(lines) }, env: {}, cmd: [] });
+  // Distinguish reusable group verdicts from older shadow-only observations
+  // without changing slots (a quarantine must still apply).
+  const tree = check === "group" && env("RELEASE_INPUTS") ? join(root, "node/engine") : root;
+  return observation(root, { read: {}, dir: {}, stat: {}, tree: { [tree]: key(lines) }, env: {}, cmd: [] });
 }
 
 function predict(tmp, name, command, exact) {
   const spec = JSON.parse(Deno.readTextFileSync(`${tmp}/check-shadow.json`));
   const write = env("GITHUB_EVENT_NAME") === "push" && env("GITHUB_REF") === "refs/heads/main";
-  const paths = [...spec.common, ...spec.inputs[name.split(":")[0]]];
+  const check = name.split(":")[0];
   const slot = sha(JSON.stringify(["ci-command", env("GITHUB_REPOSITORY_ID"), name]));
   const read = () => {
-    try { return snapshot(Deno.cwd(), paths, command, exact); }
+    try { return snapshot(Deno.cwd(), spec, check, command, exact); }
     catch { return null; }
   };
   const before = read();
   let current = before;
-  const prediction = claim(`${tmp}/unit-shadow`, slot, write, () => current?.hash, Date.now, spec.leaseMs);
+  let reason = before ? "cold" : "unavailable";
+  const prediction = claim(`${tmp}/unit-shadow`, slot, write, (names) => {
+    if (before && names?.tree?.[0] === before.names.tree[0]) reason = "invalidated";
+    return current?.hash;
+  }, Date.now, spec.leaseMs);
   return {
     state: prediction.state,
+    reason,
     finish(green) {
       current = read();
       return prediction.finish?.(green, before) ?? prediction.state;
@@ -115,15 +128,16 @@ function report(line) {
 }
 
 async function run(name, command, exact = [], reuse = false) {
-  let state = "unavailable", result = state, finish;
+  let state = "unavailable", result = state, finish, reason;
   try {
-    ({ state, finish } = predict(env("RUNNER_TEMP"), name, command, exact));
+    ({ state, finish, reason } = predict(env("RUNNER_TEMP"), name, command, exact));
   } catch { console.warn(`${name}: shadow unavailable`); }
 
   if (reuse && state === "hit") {
     report(`${name}: prediction=hit actual=skipped result=cached seconds=0 skips=1`);
     return { code: 0, seconds: 0, potential: 0, skipped: true };
   }
+  if (reuse && state === "miss") report(`${name}: reason=${reason}`);
   const start = performance.now();
   const [program, ...args] = command;
   const status = await new Deno.Command(program, { args }).spawn().status;

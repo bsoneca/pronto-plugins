@@ -111,13 +111,17 @@ the engine contracts, still run on a hit.
 
 `release_test.nu --plan` checks each case has one owner and reports each group's inputs.
 A change inside `node/engine/tests/release/` reruns the groups that load that file. Only
-the independent plugin directories in `check-shadow.cue` can otherwise change without
-forcing every group. An unknown base, a shared helper, engine or workflow change, or a
+the independent plugin directories and exact unit test paths in `check-shadow.cue` can
+otherwise change without forcing every group. The planner exports `release_groups.cue`
+alone. The later unit step still vets the whole unit package and runs devflow. A new
+test path, an unknown base, a shared helper, engine or workflow change, or a
 failed input check forces execution. An invalid plan runs the original full command.
 
 CI installs the tools and resolves fixture modules before comparing any group. It hashes
 the installed tools, runtimes and CUE cache, then runs against that cache offline. The
-release summary reports actual skips and wall time including planning. Compare it with
+release summary reports actual skips and wall time including planning. On eligible PRs,
+`cold` means there was no fresh green for this group in the reusable format, even if a
+cache restored. `invalidated` means a fresh green had different inputs. Compare with
 a full run on the same inputs. `potential_seconds` measures executed hits only.
 
 Main checks run in parallel and upload their verdicts, even on test failure. Only the publisher

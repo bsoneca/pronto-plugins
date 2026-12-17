@@ -24,7 +24,7 @@ export async function checkRuns(name, files, runs) {
         if (run.omit === path) continue;
         await Deno.mkdir(`${cwd}/${path.slice(0, path.lastIndexOf("/") + 1)}`, { recursive: true });
         if (run.external === path) await Deno.symlink(`${tmp}/check-shadow.json`, `${cwd}/${path}`);
-        else await Deno.writeTextFile(`${cwd}/${path}`, !run.reuse && path === run.change ? "changed" : "original");
+        else await Deno.writeTextFile(`${cwd}/${path}`, path === run.baseChange || (!run.reuse && path === run.change) ? "changed" : "original");
       }
       const git = async (...args) => {
         const r = await new Deno.Command("git", { cwd, args }).output();
@@ -35,7 +35,8 @@ export async function checkRuns(name, files, runs) {
       if (run.reuse) {
         await git("add", ".");
         base = await git("write-tree");
-        if (run.change) await Deno.writeTextFile(`${cwd}/${run.change}`, "changed");
+        for (const path of [run.change, ...(run.also ?? [])].filter(Boolean)) await Deno.writeTextFile(`${cwd}/${path}`, "changed");
+        await git("add", ".");
         await git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qam", "head");
       }
       const env = {
@@ -60,6 +61,10 @@ export async function checkRuns(name, files, runs) {
       if (run.reuse) {
         const args = [...out.matchAll(/^args:(.*)$/gm)].map((a) => a[1]);
         const skipped = [...out.matchAll(/group:([\w-]+): prediction=hit actual=skipped/g)].map((a) => a[1]);
+        if (run.summary) {
+          const summary = await Deno.readTextFile(env.GITHUB_STEP_SUMMARY);
+          if (!summary.includes(run.summary)) throw new Error(summary);
+        }
         results.push([args, skipped, r.code]);
         continue;
       }

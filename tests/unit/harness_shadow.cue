@@ -20,8 +20,27 @@ _engineFiles: [_inventory, _releaseEntry, _leafA, _leafB, _cross, "node/engine/o
 _plan: [{name: "a", paths: [_leafA, _releaseEntry, _inventory]}, {name: "b", paths: [_leafB]}, {name: "cross", paths: [_cross, _leafA, _leafB]}]
 _groups: ["--group a", "--group b", "--group cross"]
 _warm: {reuse: true, plan: _plan, pr: true}
+_flags: "tests/unit/devflow_flags.cue"
+_plugin: ["devflow/flags.ts", "tests/unit/devflow_flags.js"]
+_shared: ["tests/unit/schema.cue", "tests/unit.ts", "tests/unit/select.js", "tests/unit/registry.js", "tests/unit/devflow_new.cue"]
 _mandatory: [{off: true}, {force: true}, {scenarios: true}, {rehearsal: true}, {runtime: "new"}, {noInputs: true}, {change: ".github/other"}, {change: "unknown/file"}, {change: "node/engine/other"}]
 cases: {
+	"only named devflow leaves are independent, even when main moved since publication": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, _flags, for f in _plugin {f}, for f in _shared {f}], [
+			_warm & {change: _flags, summary: "reason=cold"}, {reuse: true, plan: _plan, noInputs: true},
+			_warm & {change: _flags, summary: "reason=cold"}, {reuse: true, plan: _plan},
+			_warm & {change: _flags}, _warm & {change: _flags, also: _plugin},
+			_warm & {change: "tests/unit/devflow_new.cue", omit: "tests/unit/devflow_new.cue", summary: "full run"},
+			for f in _shared {_warm & {change: _flags, also: [f], summary: "full run"}},
+			for f in _shared {_warm & {change: _flags, baseChange: f, summary: "reason=invalidated"}},
+			_warm & {change: _flags, baseChange: _leafA, outcome: "fail"},
+		]], expect: [
+			[_groups, [], 0], [_groups, [], 0], [_groups, [], 0], [_groups, [], 0],
+			[[], ["a", "b", "cross"], 0], [[], ["a", "b", "cross"], 0], [_groups, [], 0],
+			for _ in _shared {[_groups, [], 0]}, for _ in _shared {[_groups, [], 0]},
+			[["--group a", "--group cross"], ["b"], 7],
+		]},
+	]}
 	"only PR groups green on these inputs skip, and a failed reader still fails CI": {suite: "harness", steps: [
 		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
 			_warm, {reuse: true, plan: _plan}, _warm & {change: "errors/test.nu"},
