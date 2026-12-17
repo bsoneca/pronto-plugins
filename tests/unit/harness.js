@@ -769,13 +769,17 @@ export async function cachedRunExits() {
     const from = (p) => new URL(`../../harness/files/tests/${p}`, import.meta.url);
     await Deno.mkdir(`${dir}/tests/unit`, { recursive: true });
     for (const f of ["unit.ts", "unit/select.js", "unit/schema.cue"]) await Deno.writeFile(`${dir}/tests/${f}`, await Deno.readFile(from(f))); // read, so the run records the sources as inputs
-    await Deno.writeTextFile(`${dir}/tests/unit/registry.js`, "export const registry = (_suite) => ({ one: { plus: (a, b) => a + b } });\n");
+    // deno test can lose pre-test output on exit. Mark execution in the case itself instead.
+    await Deno.writeTextFile(`${dir}/tests/unit/registry.js`, `export const registry = (_suite) => ({
+      one: { plus: (a, b) => { Deno.writeTextFileSync("marker", "ran"); return a + b; } },
+    });\n`);
     await Deno.writeTextFile(`${dir}/tests/unit/a.cue`, 'package unit\ncases: "adds": {suite: "a", steps: [{call: "one.plus", args: [1, 2], expect: 3}]}\n');
     const env = { ...Deno.env.toObject() };
     for (const k of ["UNIT_ALL", "UNIT_SUITES", "UNIT_CASES_FROM", "UNIT_OBSERVED_TO", "UNIT_LOCK"]) delete env[k];
     const run = async () => {
+      await Deno.writeTextFile(`${dir}/marker`, "pending");
       const r = await new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "a"], cwd: dir, env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
-      return { code: r.code, cached: new TextDecoder().decode(r.stdout).includes("a: cached, its 1 cases were green") };
+      return { code: r.code, cached: r.success && await Deno.readTextFile(`${dir}/marker`) === "pending" };
     };
     const first = await run();
     const second = await run();
