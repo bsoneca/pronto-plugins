@@ -16,6 +16,15 @@ _engineShared: ["common", "gcp/engine", "identity", "bin"]
 // Only independent plugin trees may change without rechecking the release.
 // Unknown roots, CI, the harness and shared tools are never exempt.
 independent: ["ads", "alerts", "analytics", "android", "api", "assetlinks", "billing", "devflow", "docs", "errors", "examples", "factory", "firebase", "flags", "fleet", "graph", "infra", "ios", "ir-md", "journeys", "migrations", "modular-design", "native", "perf", "probe", "prod-watch", "release-notes", "runners", "skills", "status", "unity", "usage", "vault"]
+// Only the later unit step exports these cases and loads their registry.
+// New siblings need review, even if they have the same prefix.
+independentTests: [for file in [
+	"devflow.cue", "devflow.js", "devflow_alerts.cue", "devflow_alerts_workflow.cue",
+	"devflow_buzz.cue", "devflow_buzz.js", "devflow_events.cue", "devflow_flags.cue",
+	"devflow_flags.js", "devflow_inbox.cue", "devflow_mcp.cue", "devflow_notify.cue",
+	"devflow_queue.cue", "devflow_release.cue", "devflow_route.cue", "devflow_stats.cue",
+	"devflow_usage.cue", "devflow_whatif.cue", "devflow_why.cue", "devflow_workflow.cue",
+] {"tests/unit/\(file)"}]
 inputs: {
 	packages: ["native", "android", "assetlinks", "ios", "firebase", "gcp", "common", "journeys", "perf", "analytics", "errors", "identity", "migrations", "devflow", "factory", "graph", "release-cron"]
 	services: ["prod-watch", "status", "alerts", "common", "probe", "release-notes", "runners", "fleet"]
@@ -24,7 +33,7 @@ inputs: {
 	engine: list.Concat([_engineShared, ["node/engine"]])
 	// The restored snapshot may predate the PR base. Include unknown and
 	// shared paths even on a PR whose own diff is entirely independent.
-	group: [".", ":!node/engine/tests/release", for dir in independent {":!\(dir)"}]
+	group: [".", ":!node/engine/tests/release"]
 	wrapper: ["machine", "bin/pronto-machine"]
 	devflow: ["."] // workflow quotes also read documentation and skills
 	machine: list.Concat([_unit, ["machine", "gcp/engine", "bin", "devflow/schema.cue"]])
