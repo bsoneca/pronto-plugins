@@ -159,15 +159,47 @@ if (import.meta.main) {
   }
   const reuse = reusable(groups);
   if (!reuse) report("Release reuse disabled or inputs require a full run");
-  let seconds = 0, potential = 0, code = 0, skips = 0;
-  for (const group of groups) {
-    const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse);
-    if (result.skipped) skips++;
-    seconds += result.seconds;
-    potential += result.potential;
-    code ||= result.code;
+  const width = Number(env("RELEASE_BENCHMARK") || 1);
+  const stop = env("RELEASE_BENCHMARK") && measure(width);
+  let code = 0, seconds = 0, potential = 0, skips = 0, failures = 0;
+  const pending = groups.values();
+  async function worker() {
+    for (const group of pending) {
+      const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse);
+      if (result.skipped) skips++;
+      if (result.code) failures++;
+      seconds += result.seconds;
+      potential += result.potential;
+      code ||= result.code;
+    }
   }
+  await Promise.all(Array.from({ length: width }, worker));
+  if (stop) stop(failures);
   const wall = (performance.now() - start) / 1000;
   report(`Release groups total: seconds=${seconds.toFixed(2)} potential_seconds=${potential.toFixed(2)} skips=${skips} wall_seconds=${wall.toFixed(2)}`);
   Deno.exit(code);
+}
+
+function measure(width) {
+  report(`Benchmark: workers=${width}`);
+  const cpu = () => Deno.readTextFileSync("/proc/stat").split("\n")[0].trim().split(/\s+/).slice(1, 9).map(Number);
+  const swaps = () => Deno.readTextFileSync("/proc/vmstat").match(/^pswp(?:in|out) \d+/gm).map(line => Number(line.split(" ")[1]));
+  const initial = cpu(), pages = swaps();
+  let peak = 0, swap = 0;
+  function sample() {
+    const mem = Deno.readTextFileSync("/proc/meminfo");
+    const kib = key => Number(mem.match(new RegExp(`^${key}:\\s+(\\d+)`, "m"))[1]);
+    peak = Math.max(peak, kib("MemTotal") - kib("MemAvailable"));
+    swap = Math.max(swap, kib("SwapTotal") - kib("SwapFree"));
+  }
+  sample();
+  const timer = setInterval(sample, 1000);
+  return failures => {
+    clearInterval(timer);
+    sample();
+    const delta = cpu().map((n, i) => n - initial[i]);
+    const busy = 1 - (delta[3] + delta[4]) / delta.reduce((a, b) => a + b);
+    const [ins, outs] = swaps().map((n, i) => n - pages[i]);
+    report(`Benchmark: workers=${width} cpu_busy_pct=${(100 * busy).toFixed(2)} peak_used_kib=${peak} peak_swap_kib=${swap} swap_in_pages=${ins} swap_out_pages=${outs} failures=${failures}`);
+  };
 }
