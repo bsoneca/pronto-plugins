@@ -3,6 +3,20 @@ source ../helpers/flow.nu
 source ../helpers/database.nu
 source ../helpers/namespace.nu
 
+# Only the rendered parameters seed the live Cluster. A full --check would also
+# open a tunnel and dry-run the whole app before each independent release.
+def database-world [--instances: int = 1, --image-only]: nothing -> record {
+	let w = (sandbox)
+	if $instances > 1 { $"\nNode: database: instances: ($instances)\n" | save --append ($w.app | path join release.cue) }
+	let r = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts (pushed-json) ''\) '' | where kind == Cluster | first | get spec.postgresql.parameters | to json --raw"))
+	assert equal $r.exit_code 0 $r.stderr
+	let params = ($r.stdout | from json)
+	let live = if $image_only { $params } else { $params | upsert max_wal_senders "1" }
+	$live | to json --raw | save -f ($w.state | path join cluster_params)
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	$w
+}
+
 # Per pod counts (unreadable, pending, stale) that the fake spends one a read, after the Cluster's first real apply.
 def seed-pod [w: record, what: string, pod: string, n: int] {
 	mkdir ($w.state | path join $what)
@@ -21,9 +35,7 @@ def assert-never-settles [w: record, says: string] {
 
 def test_a_database_changing_only_its_image_gets_one_apply [] {
 	print "test a database whose parameters are unchanged gets its new image in one apply, with no wait between..."
-	let w = (sandbox)
-	seed-cluster-params $w {|p| $p }
-	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	let w = (database-world --image-only)
 	let r = (release-of $w)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let real = (cluster-applies $w | where not dry)
@@ -35,7 +47,7 @@ def test_a_database_changing_only_its_image_gets_one_apply [] {
 
 def test_a_database_whose_restart_stays_pending_keeps_its_image [] {
 	print "test a configuration step whose restart stays pending fails before the image is applied, naming it..."
-	let w = (two-step-world)
+	let w = (database-world)
 	seed-pod $w pending db-1 1000
 	assert-never-settles $w "db-1 pending a restart"
 	rm -rf $w.dir
@@ -43,7 +55,7 @@ def test_a_database_whose_restart_stays_pending_keeps_its_image [] {
 
 def test_a_database_on_its_old_configuration_keeps_its_image [] {
 	print "test a configuration step whose instance keeps its old configuration fails before the image is applied, naming it..."
-	let w = (two-step-world)
+	let w = (database-world)
 	seed-pod $w stale db-1 1000
 	assert-never-settles $w "db-1 still on its old configuration"
 	rm -rf $w.dir
@@ -51,7 +63,7 @@ def test_a_database_on_its_old_configuration_keeps_its_image [] {
 
 def test_a_database_not_healthy_keeps_its_image [] {
 	print "test a configuration step whose Cluster never reports healthy fails before the image is applied, naming the phase..."
-	let w = (two-step-world)
+	let w = (database-world)
 	"Applying configuration" | save -f ($w.state | path join cluster_phase)
 	assert-never-settles $w "phase 'Applying configuration'"
 	rm -rf $w.dir
@@ -59,7 +71,7 @@ def test_a_database_not_healthy_keeps_its_image [] {
 
 def test_a_database_short_of_ready_instances_keeps_its_image [] {
 	print "test a configuration step with fewer ready instances than the Cluster's fails before the image is applied, naming the count..."
-	let w = (two-step-world --instances 3)
+	let w = (database-world --instances 3)
 	"2" | save -f ($w.state | path join cluster_instances_ready)
 	assert-never-settles $w "2 of 3 instances ready"
 	rm -rf $w.dir
@@ -67,7 +79,7 @@ def test_a_database_short_of_ready_instances_keeps_its_image [] {
 
 def test_a_database_settles_past_a_pending_restart_and_an_unreadable_status [] {
 	print "test a configuration step waits through a pending restart and a status that cannot be read for a while, then applies the image..."
-	let w = (two-step-world)
+	let w = (database-world)
 	seed-pod $w unreadable db-1 2
 	seed-pod $w pending db-1 1
 	let r = (release-of $w)
@@ -80,7 +92,7 @@ def test_a_database_settles_past_a_pending_restart_and_an_unreadable_status [] {
 
 def test_a_database_instance_under_a_new_name_is_on_the_new_configuration [] {
 	print "test an instance the configuration step replaced under a new name counts as on the new configuration..."
-	let w = (two-step-world)
+	let w = (database-world)
 	"db-4" | save -f ($w.state | path join instance_names_after)
 	let r = (release-of $w)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
@@ -91,7 +103,7 @@ def test_a_database_instance_under_a_new_name_is_on_the_new_configuration [] {
 def test_a_database_whose_configuration_cannot_be_read_is_not_touched [] {
 	print "test an unreadable instance status, or one with no configuration hash, stops a two-step release before anything is written..."
 	for row in [{file: status_fail, says: "reading the status of db-1 (cluster/aprende-db) failed, so the database's configuration change cannot be waited for: Error from server (ServiceUnavailable)"} {file: empty_hash, says: "this CloudNativePG reports no loadedConfigurationHash"}] {
-		let w = (two-step-world)
+		let w = (database-world)
 		"" | save -f ($w.state | path join $row.file)
 		let r = (release-of $w)
 		assert ($r.exit_code != 0) $row.file
@@ -120,12 +132,8 @@ def test_a_database_that_never_comes_up_gets_its_old_image_back [] {
 
 def test_a_database_of_standbys_is_waited_for_whole [] {
 	print "test a release of a database with standbys waits for every instance, and fails when one is missing..."
-	let w = (sandbox)
-	"\nNode: database: instances: 3\n" | save --append ($w.app | path join release.cue)
-	# the node's parameters are the render's: only the image changes, in one apply
-	seed-cluster-params $w {|p| $p }
+	let w = (database-world --instances 3 --image-only)
 	"2" | save -f ($w.state | path join cluster_instances_ready)
-	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
 	let body = (with-node $w "upsert waits.standbys 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
 	let short = (in-world $w -c (script $w $body))
 	assert ($short.exit_code != 0)
@@ -324,13 +332,21 @@ def test_the_lease_is_renewed_before_the_database_image_is_put_back [] {
 	rm -rf $w.dir
 }
 
+def preview-copy [w: record, --direct]: nothing -> record {
+	let body = if $direct {
+		"copy-schema aprende aprende aprende-rc"
+	} else {
+		$"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende"
+	}
+	in-world $w -c (script $w $body)
+}
+
 def test_schema_from_copies_the_live_schema_once_and_reads_only [] {
 	print "test --schema-from copies the live schema (roles, schema, pgroll rows) into the preview in one transaction before the Jobs, and a second release copies nothing..."
 	let w = (sandbox)
 	mkdir ($w.state | path join namespaces)
 	"{}" | save -f ($w.state | path join namespaces aprende)
-	let run = {|| in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende") }
-	let r = (do $run)
+	let r = (preview-copy $w)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let db = (db-calls $w)
 	# the live namespace is only read: pg_dump, and psql reading roles and the pgroll schema's name, never a transaction of writes
@@ -363,7 +379,7 @@ def test_schema_from_copies_the_live_schema_once_and_reads_only [] {
 	assert ($copied < $first_job) "the schema is copied before the schema Jobs"
 	# a second release of the same preview: the Cluster says it was copied, nothing is dumped or applied
 	let before = ($db | length)
-	let again = (do $run)
+	let again = (preview-copy $w)
 	assert equal $again.exit_code 0 $"($again.stdout)\n($again.stderr)"
 	# only the comment is looked at again (the preview's, and the live one's where the preview has none): nothing is dumped or applied, and nothing is written
 	let later = (db-calls $w | skip $before)
@@ -376,12 +392,12 @@ def test_schema_from_copies_the_live_schema_once_and_reads_only [] {
 
 def test_schema_from_carries_the_live_database_comment [] {
 	print "test --schema-from carries the live database's comment into the copy (a comment `pronto initdb` tells upstream's initdb Job the schema is built), and adds none where the live one has none..."
-	let copy = {|comment|
+	let copy = {|comment, direct|
 		let w = (sandbox)
 		mkdir ($w.state | path join namespaces)
 		"{}" | save -f ($w.state | path join namespaces aprende)
 		if ($comment | is-not-empty) { mkdir ($w.state | path join db_comment); $comment | save -f ($w.state | path join db_comment aprende) }
-		let r = (in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende"))
+		let r = (preview-copy $w --direct=$direct)
 		assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 		let into = (db-calls $w | where ns == "aprende-rc" | where {|c| $c.stdin | str starts-with "BEGIN;" })
 		assert equal ($into | length) 1
@@ -391,15 +407,16 @@ def test_schema_from_carries_the_live_database_comment [] {
 		rm -rf $w.dir
 		$stdin
 	}
-	let with = (do $copy "pronto initdb")
+	# The quoted and multiline comments vary only the SQL quoting of the first release's comment.
+	let with = (do $copy "pronto initdb" false)
 	assert ($with | str contains "COMMENT ON DATABASE \"app\" IS 'pronto initdb';") $with
 	assert (($with | str index-of "COMMENT ON DATABASE") < ($with | str index-of "ALTER DATABASE")) "the comment comes before the marking, in the same transaction"
-	let quoted = (do $copy "it's built")
+	let quoted = (do $copy "it's built" true)
 	assert ($quoted | str contains "IS 'it''s built';") "a quote in the comment is doubled"
-	let without = (do $copy "")
+	let without = (do $copy "" false)
 	assert (not ($without | str contains "COMMENT ON DATABASE")) "a live database with no comment gets none in the copy"
 	# a backslash is literal in the quoted comment and a newline stays in it
-	let odd = (do $copy "a\\b\nline two")
+	let odd = (do $copy "a\\b\nline two" true)
 	assert ($odd | str contains "IS 'a\\b\nline two';") $odd
 }
 
@@ -408,16 +425,15 @@ def test_a_preview_copied_without_the_comment_is_given_it_once_on_a_later_releas
 	let w = (sandbox)
 	mkdir ($w.state | path join namespaces)
 	"{}" | save -f ($w.state | path join namespaces aprende)
-	let run = {|| in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende") }
 	# the first release copies from a live database that has no comment yet
-	let first = (do $run)
+	let first = (preview-copy $w)
 	assert equal $first.exit_code 0 $"($first.stdout)\n($first.stderr)"
 	let commented = {|| db-calls $w | where {|c| $c.stdin | str contains "COMMENT ON DATABASE" } }
 	assert equal (do $commented | length) 0
 	# the live database is marked later; the next release finds the preview annotated and gives it the comment, on the preview only, once
 	mkdir ($w.state | path join db_comment)
 	"pronto initdb" | save -f ($w.state | path join db_comment aprende)
-	let second = (do $run)
+	let second = (preview-copy $w)
 	assert equal $second.exit_code 0 $"($second.stdout)\n($second.stderr)"
 	let writes_now = (do $commented)
 	assert equal ($writes_now | length) 1 ($writes_now | to json)
@@ -425,46 +441,47 @@ def test_a_preview_copied_without_the_comment_is_given_it_once_on_a_later_releas
 	assert ($writes_now.0.stdin | str contains "COMMENT ON DATABASE \"app\" IS 'pronto initdb';")
 	assert (not ($writes_now.0.cmd | str contains "pg_dump"))
 	# and a third finds it there: nothing more is written
-	let third = (do $run)
+	let third = (preview-copy $w)
 	assert equal $third.exit_code 0 $"($third.stdout)\n($third.stderr)"
 	assert equal (do $commented | length) 1 "the comment is given once"
 	rm -rf $w.dir
 }
 
+def dump-case [switch: string, count: int, --direct]: nothing -> record {
+	let w = (sandbox)
+	mkdir ($w.state | path join namespaces)
+	"{}" | save -f ($w.state | path join namespaces aprende)
+	$count | into string | save -f ($w.state | path join $switch)
+	let r = (preview-copy $w --direct=$direct)
+	let db = (db-calls $w)
+	let into = ($db | where {|c| $c.stdin | str starts-with "BEGIN;" })
+	let dumps = ($db | where {|c| $c.cmd | str starts-with "pg_dump " } | length)
+	rm -rf $w.dir
+	{r: $r, written: ($into | length), dumps: $dumps, stdin: ($into | get -o 0.stdin | default "")}
+}
+
 def test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_keeps_losing_it [] {
 	print "test a read in a database pod whose output kubectl exec cut short (no closing line) is read again, up to three times, and refused loudly after that: it is never taken as whole..."
-	let run = {|switch, count|
-		let w = (sandbox)
-		mkdir ($w.state | path join namespaces)
-		"{}" | save -f ($w.state | path join namespaces aprende)
-		$count | into string | save -f ($w.state | path join $switch)
-		let r = (in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende"))
-		let into = (db-calls $w | where {|c| $c.stdin | str starts-with "BEGIN;" })
-		let dumps = (db-calls $w | where {|c| $c.cmd | str starts-with "pg_dump " } | length)
-		let out = {r: $r, written: ($into | length), dumps: $dumps, stdin: ($into | get -o 0.stdin | default "")}
-		rm -rf $w.dir
-		$out
-	}
 	# the first two reads of the database lose their end (the roles and the schema dump are each read once more): the copy is whole
-	let twice = (do $run exec_short 2)
+	let twice = (dump-case exec_short 2)
 	assert equal $twice.r.exit_code 0 $"($twice.r.stdout)\n($twice.r.stderr)"
 	assert (has $twice.r.stderr "gave a short output") $twice.r.stderr
 	assert equal $twice.written 1
 	assert (not ($twice.stdin | str contains "pronto-db-exec-done")) "the closing line is removed from what is copied"
 	assert ($twice.stdin | str contains "CREATE TABLE public.game") "the schema is in the copy"
 	# only the dumps lose their end, twice: the schema dump is read again twice, so four dumps where a whole read makes two, and the copy is whole
-	let dumped = (do $run exec_short_dump 2)
+	let dumped = (dump-case exec_short_dump 2)
 	assert equal $dumped.r.exit_code 0 $"($dumped.r.stdout)\n($dumped.r.stderr)"
 	assert equal $dumped.dumps 4 "a short dump is dumped again: 4 dumps where a whole read makes 2"
 	assert equal $dumped.written 1
 	assert ($dumped.stdin | str contains "pgroll.migrations")
 	# every read loses its end, three times over: refused, and nothing is written to the preview
-	let always = (do $run exec_short 100)
+	let always = (dump-case exec_short 100)
 	assert ($always.r.exit_code != 0)
 	assert (has $always.r.stderr "gave a short output three times") $always.r.stderr
 	assert equal $always.written 0
 	# a dump that is always short: read three times, then refused, and nothing is written
-	let dump_always = (do $run exec_short_dump 100)
+	let dump_always = (dump-case exec_short_dump 100)
 	assert ($dump_always.r.exit_code != 0)
 	assert (has $dump_always.r.stderr "was read three times and not whole") $dump_always.r.stderr
 	assert equal $dump_always.dumps 3 "the schema dump is read three times and the release stops there"
@@ -473,74 +490,56 @@ def test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_kee
 
 def test_a_dump_that_arrives_damaged_is_read_again_and_refused_saying_how [] {
 	print "test a dump whose closing line arrived but whose payload is a character off, cut on a base64 boundary, or not base64 is read again, and refused after three saying which, with nothing written..."
-	let run = {|switch, count|
-		let w = (sandbox)
-		mkdir ($w.state | path join namespaces)
-		"{}" | save -f ($w.state | path join namespaces aprende)
-		$count | into string | save -f ($w.state | path join $switch)
-		let r = (in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende"))
-		let into = (db-calls $w | where {|c| $c.stdin | str starts-with "BEGIN;" })
-		let dumps = (db-calls $w | where {|c| $c.cmd | str starts-with "pg_dump " } | length)
-		let out = {r: $r, written: ($into | length), dumps: $dumps, stdin: ($into | get -o 0.stdin | default "")}
-		rm -rf $w.dir
-		$out
-	}
+	# pack_flip covers both gzip recovery and refusal through release-app. pack_text fails at base64 instead.
 	# each way a payload is damaged: read again twice, the copy whole (4 dumps where a whole read makes 2), and the reason said
 	for case in [
 		{switch: "pack_flip", says: "gzip refused it"}
 		{switch: "pack_cut", says: "gzip refused it"}
 		{switch: "pack_text", says: "not base64"}
 	] {
-		let twice = (do $run $case.switch 2)
+		let direct = ($case.switch == "pack_cut")
+		let twice = (dump-case $case.switch 2 --direct=$direct)
 		assert equal $twice.r.exit_code 0 $"($case.switch): ($twice.r.stdout)\n($twice.r.stderr)"
 		assert (has $twice.r.stderr $case.says) $"($case.switch): ($twice.r.stderr)"
 		assert (has $twice.r.stderr "its output was damaged") $twice.r.stderr
+		assert equal $twice.written 1 $case.switch
 		assert equal $twice.dumps 4 $"($case.switch): two damaged dumps are dumped again"
 		assert ($twice.stdin | str contains "CREATE TABLE public.game") "the schema is in the copy, unpacked"
 		assert ($twice.stdin | str contains "pgroll.migrations") "the pgroll rows are in the copy, unpacked"
-		let always = (do $run $case.switch 100)
+		let always = (dump-case $case.switch 100 --direct=$direct)
 		assert ($always.r.exit_code != 0) $case.switch
 		assert (has $always.r.stderr "was read three times and not whole") $always.r.stderr
 		assert (has $always.r.stderr $case.says) $always.r.stderr
+		assert equal $always.dumps 3 $case.switch
 		assert equal $always.written 0
 	}
 }
 
 def test_a_dump_the_connection_dropped_is_read_again_and_a_command_failure_is_not [] {
 	print "test a dump whose kubectl exec exits nonzero without a closing line is read again, and one whose command failed (a closing line with its status) is refused at once..."
-	let run = {|switch, count|
-		let w = (sandbox)
-		mkdir ($w.state | path join namespaces)
-		"{}" | save -f ($w.state | path join namespaces aprende)
-		$count | into string | save -f ($w.state | path join $switch)
-		let r = (in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende"))
-		let dumps = (db-calls $w | where {|c| $c.cmd | str starts-with "pg_dump " } | length)
-		rm -rf $w.dir
-		{r: $r, dumps: $dumps}
-	}
 	# the connection drops twice mid-dump (kubectl exits 1): read again twice, the copy whole (4 dumps where a whole read makes 2)
-	let twice = (do $run exec_drop_dump 2)
+	let twice = (dump-case exec_drop_dump 2)
 	assert equal $twice.r.exit_code 0 $"($twice.r.stdout)\n($twice.r.stderr)"
 	assert (has $twice.r.stderr "no closing line, kubectl exited 1") $twice.r.stderr
 	assert equal $twice.dumps 4
 	# it always drops: three reads, then refused, saying kubectl's own error
-	let always = (do $run exec_drop_dump 100)
+	let always = (dump-case exec_drop_dump 100)
 	assert ($always.r.exit_code != 0)
 	assert (has $always.r.stderr "was read three times and not whole") $always.r.stderr
 	assert (has $always.r.stderr "connection lost") $always.r.stderr
 	assert equal $always.dumps 3
 	# pg_dump itself fails (a closing line with status 1): refused on the first read, never read again
-	let failed = (do $run dump_fail 100)
+	let failed = (dump-case dump_fail 100)
 	assert ($failed.r.exit_code != 0)
 	assert (has $failed.r.stderr "failed with status 1") $failed.r.stderr
 	assert equal $failed.dumps 1
 	# a dump whose bytes are not UTF-8 is refused saying so (not handed on as binary under a string's name), and not read again
-	let binary = (do $run dump_binary 100)
+	let binary = (dump-case dump_binary 100)
 	assert ($binary.r.exit_code != 0)
 	assert (has $binary.r.stderr "not valid UTF-8") $binary.r.stderr
 	assert equal $binary.dumps 1
 	# kubectl exits 1 after the whole dump arrived: read again, and said as that, not as a missing closing line
-	let late = (do $run exit_late 1)
+	let late = (dump-case exit_late 1)
 	assert equal $late.r.exit_code 0 $"($late.r.stdout)\n($late.r.stderr)"
 	assert (has $late.r.stderr "kubectl exited 1 after a complete dump") $late.r.stderr
 	assert (not (has $late.r.stderr "no closing line")) $late.r.stderr
