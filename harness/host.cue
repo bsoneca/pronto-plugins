@@ -10,6 +10,9 @@ import "encoding/json"
 
 _slot:       _ @embed(file="files/tests/slot.ts", type=text)
 _unit:       _ @embed(file="files/tests/unit.ts", type=text)
+_impact:     _ @embed(file="files/tests/impact.js", type=text)
+_unitImpact: _ @embed(file="files/tests/unit/impact.js", type=text)
+_scenImpact: _ @embed(file="files/tests/scenarios/impact.js", type=text)
 _select:     _ @embed(file="files/tests/unit/select.js", type=text)
 _shadow:     _ @embed(file="files/tests/unit/shadow.js", type=text)
 _pick:       _ @embed(file="files/tests/unit/pick.ts", type=text)
@@ -43,6 +46,8 @@ _say: _ @embed(file="files/.say.cue", type=text)
 		".say.cue": {seed: false, text: _say}
 		"tests/slot.ts": {seed: false, text: _slot}
 		"tests/unit.ts": {seed: false, text: _unit}
+		"tests/impact.js": {seed: false, text: _impact}
+		"tests/unit/impact.js": {seed: false, text: _unitImpact}
 		"tests/unit/select.js": {seed: false, text: _select}
 		"tests/unit/shadow.js": {seed: false, text: _shadow}
 		"tests/unit/shadow.json": {seed: false, text: json.Marshal(shadow) + "\n"}
@@ -51,6 +56,7 @@ _say: _ @embed(file="files/.say.cue", type=text)
 		"tests/lint.ts": {seed: false, text: _lint}
 		"tests/gate/upgrade-from-released.ts": {seed: false, text: _upgrade}
 		if H.scenarios {
+			"tests/scenarios/impact.js": {seed: false, text: _scenImpact}
 			"tests/unit/pick.ts": {seed: false, text: _pick}
 			"tests/scenarios.ts": {seed: false, text: _runner}
 			"tests/scenarios/schema.cue": {seed: false, text: _scenSchema}
