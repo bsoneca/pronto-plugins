@@ -72,15 +72,17 @@ to that merge and run `bin/pronto-harness` on every app, in one pull request.
 CI checks this repository's `tests/unit.ts` and `tests/unit/{select.js,shadow.js,shadow.json,schema.cue}`
 against the harness installed in an app.
 
-## Compare the impact graph against real executions
+## Run affected suites or verify the selection
 
 Use two disposable, generated app checkouts with no `.task/unit` records, the same toolchain and the app's pinned CUE on PATH. From pronto-plugins:
 
 ```sh
-deno run --no-config -A harness/impact.js /path/to/base /path/to/head
+deno run --no-config -A harness/impact.js --select /path/to/base /path/to/head
 ```
 
-The command vets and exports each tree, runs the base, prints the predicted run and skip lists, then forces the head and compares exits and observations. Append suite names to limit **both** runs to a sample. CI exercises a sample when the experiment changes. A miss, changed trace, unknown outcome or failed execution exits nonzero. The CLI reports selection milliseconds separately from per-suite execution. Neither run skips tests, so these timings do not measure a faster gate.
+The command vets and exports each tree, runs the base and executes only affected suites on the head. Append suite names to limit both trees to a sample. CI uses this mode for the early four-suite check on impact changes. The later full unit gate runs independently. The fresh base run costs time too, so head skips alone do not measure total savings.
+
+Omit `--select` or set `UNIT_ALL=1` to force the head and compare exits and observations. A miss, changed trace, unknown outcome or failed execution exits nonzero. A failed baseline or planner forces the entire head sample and fails the check in either mode.
 
 `tests/unit/impact.js` builds the [reverse graph](../docs/test-impact-graph.md) from registry imports, each suite's evaluated cases, and local observations. The runner treats a subprocess or an unresolved input as a reason to run. Never upload the local records. `tests/scenarios/impact.js` takes the rehearsal planner's input and additionally checks shared asset digests against the recorded checkout. It can only add to the existing plan. Neither adapter changes the required gate or release plan.
 

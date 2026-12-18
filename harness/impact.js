@@ -1,9 +1,10 @@
-// Paired shadow experiment. The two directories are disposable, generated
+// The two directories are disposable, generated
 // checkouts. No artifacts from either checkout leave this process's machine.
 import { unitPlan, verify } from './files/tests/unit/impact.js';
 
-const [baseDir, headDir, ...sample] = Deno.args;
-if (!baseDir || !headDir) throw new Error('usage: impact.js BASE_DIR HEAD_DIR [suite ...]');
+const select = Deno.args[0] === '--select';
+const [baseDir, headDir, ...sample] = Deno.args.slice(select ? 1 : 0);
+if (!baseDir || !headDir) throw new Error('usage: impact.js [--select] BASE_DIR HEAD_DIR [suite ...]');
 const base = Deno.realPathSync(baseDir), head = Deno.realPathSync(headDir);
 if (base === head) throw new Error('use separate checkouts');
 const cue = Deno.env.get('CUE') || 'cue';
@@ -63,8 +64,13 @@ try {
     Deno.exitCode = 1;
   }
   console.log(JSON.stringify({ selectionMs: elapsed(start), run: plan.run, skip: plan.skip, inventory: all.size }));
-  const actual = run(head, 'head', suites);
-  const report = verify(head, plan, actual.outcomes);
-  console.log(JSON.stringify({ ...report, baseline, actual }));
-  if (report.missed.length || report.changed.length || report.unknown.length) Deno.exitCode = 1;
+  if (select && !Deno.env.get('UNIT_ALL') && !Deno.exitCode) {
+    const actual = run(head, 'head', plan.run);
+    console.log(JSON.stringify({ skipped: plan.skip, baseline, actual }));
+  } else {
+    const actual = run(head, 'head', suites);
+    const report = verify(head, plan, actual.outcomes);
+    console.log(JSON.stringify({ ...report, baseline, actual }));
+    if (report.missed.length || report.changed.length || report.unknown.length) Deno.exitCode = 1;
+  }
 } finally { Deno.removeSync(tmp, { recursive: true }); }

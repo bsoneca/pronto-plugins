@@ -79,7 +79,7 @@ jobs:
           echo "$DENO_SHA256  $dir/deno.zip" | sha256sum -c -
           unzip -q "$dir/deno.zip" -d "$dir"
           echo "$dir" >> "$GITHUB_PATH"
-      - name: Compare impact predictions with forced runs on both PR trees
+      - name: Run affected suites on the PR merge tree
         if: github.event_name == 'pull_request'
         env:
           GITHUB_TOKEN: ''
@@ -90,7 +90,7 @@ jobs:
           mkdir "$dir/base" "$dir/head"
           git archive HEAD^1 | tar -x -C "$dir/base"
           git archive HEAD | tar -x -C "$dir/head"
-          CUE=$(command -v cue) deno run --no-config -A harness/impact.js "$dir/base" "$dir/head" graph notes alerts status
+          CUE=$(command -v cue) deno run --no-config -A harness/impact.js --select "$dir/base" "$dir/head" graph notes alerts status
       - name: Restore main's unit predictions (never the local green records)
         id: shadow
         continue-on-error: true

@@ -1,4 +1,4 @@
-// Shadow only. Edges point from a consumer to its inputs. A verified output
+// Edges point from a consumer to its inputs. A verified output
 // cuts only the path through that output, never a direct read of its source.
 export function impact(before, now, tests, mandatory = []) {
   const reverse = new Map();
