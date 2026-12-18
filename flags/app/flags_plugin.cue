@@ -184,8 +184,8 @@ flagd: migration: [if flagsMigration != _|_ {flagsMigration & _flagsMigrationFor
 // The flags in the app's database too, for what the database decides by them (a feature's writes
 // refused while its flag is off): generate writes this to flags/flags.sql, which an app with a database
 // lists among its raw migrations, so every release replays it. It adds only. pronto_flags.flag_on(flag,
-// player) reads the flag the way flagd answers it, from the document `pronto-flags push` wrote there
-// (flagsLive.database) and the host that document is served at: its default, its local value at hand,
+// player) reads the flag the way flagd answers it, from the document seeded on first release or written
+// by `pronto-flags push` and the host that document is served at: its default, its local value at hand,
 // and its accounts. A flag the document lacks, or no document, is off.
 // A test database (one holding the marker pronto_flags.at_hand, which only the app's fixture inserts)
 // holds the flags baked into the image instead, at hand's host, refreshed at every replay.
@@ -195,13 +195,21 @@ flagd: sql: """
 	SET statement_timeout = '60s';
 	CREATE SCHEMA IF NOT EXISTS pronto_flags;
 	GRANT USAGE ON SCHEMA pronto_flags TO PUBLIC;
-	-- The document flagd serves, and the host it is evaluated for: one row, written by put() alone.
+	-- The document flagd serves, and the host it is evaluated for: one row.
 	CREATE TABLE IF NOT EXISTS pronto_flags.live (
 	  one boolean PRIMARY KEY DEFAULT true CHECK (one),
 	  doc jsonb NOT NULL,
 	  host text NOT NULL,
 	  at timestamptz NOT NULL DEFAULT now()
 	);
+	-- Rows predating this marker belong to the operator. Only a migration can mark a row as seeded.
+	-- Check before ALTER TABLE so ordinary replays do not take an exclusive lock on flag readers.
+	DO $a$ BEGIN
+	  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+	                 WHERE attrelid = 'pronto_flags.live'::regclass AND attname = 'seeded' AND NOT attisdropped) THEN
+	    ALTER TABLE pronto_flags.live ADD COLUMN seeded boolean NOT NULL DEFAULT false;
+	  END IF;
+	END $a$;
 	-- A test database's marker, which only the app's fixture inserts: a release's database never has it.
 	CREATE TABLE IF NOT EXISTS pronto_flags.at_hand (one boolean PRIMARY KEY DEFAULT true CHECK (one));
 	REVOKE ALL ON pronto_flags.live, pronto_flags.at_hand FROM PUBLIC;
@@ -381,23 +389,41 @@ flagd: sql: """
 	-- Written by `pronto-flags push`, its restore and rollback (flagsLive.database), and by fill_local().
 	CREATE OR REPLACE FUNCTION pronto_flags.put(doc jsonb, host text) RETURNS void
 	LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
-	  INSERT INTO pronto_flags.live (one, doc, host, at) VALUES (true, doc, host, now())
-	  ON CONFLICT (one) DO UPDATE SET doc = excluded.doc, host = excluded.host, at = excluded.at
+	  INSERT INTO pronto_flags.live (one, doc, host, at, seeded) VALUES (true, doc, host, now(), false)
+	  ON CONFLICT (one) DO UPDATE SET doc = excluded.doc, host = excluded.host, at = excluded.at, seeded = false
 	$f$;
 	REVOKE EXECUTE ON FUNCTION pronto_flags.put(jsonb, text) FROM PUBLIC;
 
-	-- A test database holds the flags baked into the image, at hand's host; any other database, nothing here.
+	-- Refresh a test database on every replay and a live database only until the first push.
+	-- Run `pronto-flags push` after the first release with flagsLive.database: SQL cannot see
+	-- an existing bucket's overrides, so the baked document may enable a flag the bucket disables.
 	CREATE OR REPLACE FUNCTION pronto_flags.fill_local() RETURNS void
 	LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
+	DECLARE baked jsonb := '\(_flagsDocQuoted)'::jsonb;
 	BEGIN
 	  IF EXISTS (SELECT 1 FROM pronto_flags.at_hand) THEN
-	    PERFORM pronto_flags.put('\(_flagsDocQuoted)'::jsonb, '\(_flagsLocal[0])');
+	    PERFORM pronto_flags.put(baked, '\(_flagsLocal[0])');\(_flagsSeed)
 	  END IF;
 	END $f$;
 	REVOKE EXECUTE ON FUNCTION pronto_flags.fill_local() FROM PUBLIC;
 	SELECT pronto_flags.fill_local();
 	\(_flagsShimTools)
 	"""
+
+// Match live.nu's db-host: the site's hostname without its port, or empty when no site is set.
+_flagsSeed: *"" | string
+if flagsLive.database != _|_ {
+	_flagsHost: [if flagsLive.url != _|_ {strings.Split(strings.TrimPrefix(flagsLive.url, "https://"), ":")[0]}, ""][0]
+	_flagsSeed: """
+
+	  ELSE
+	    INSERT INTO pronto_flags.live (doc, host, seeded) VALUES (baked, '\(_flagsHost)', true)
+	    ON CONFLICT (one) DO UPDATE SET doc = excluded.doc, host = excluded.host, at = excluded.at
+	    WHERE pronto_flags.live.seeded
+	      AND (pronto_flags.live.doc, pronto_flags.live.host) IS DISTINCT FROM (excluded.doc, excluded.host);
+	"""
+}
+
 // The document as an SQL string literal's body: its quotes doubled, and a dollar sign written as JSON's own escape of it, so
 // no value can hold the delimiter of the function body it sits in.
 _flagsDocQuoted: strings.Replace(strings.Replace(json.Marshal(flagd.document), "'", "''", -1), "$", "\\u0024", -1)

@@ -33,6 +33,8 @@ From a pronto app:
 ./saytw generate && ./saytw lint
 ```
 
+Run `pronto-flags push <app-dir>` immediately after the first release with `flagsLive.database`, before accepting traffic. Until that push, the database follows each release's baked `flags/flags.json`. SQL cannot read the bucket, so if the bucket already holds overrides, the database may allow a write that the live flags disable. After a push, migrations leave the pushed document alone.
+
 Live flags, run as the operator's own gcloud login:
 
 ```sh
