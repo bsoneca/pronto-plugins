@@ -11,7 +11,7 @@
 // Apple reports ends the entitlement; a transaction bought for another account (appAccountToken is the account's
 // uuid, which the iOS host sets at purchase) is refused.
 //
-// What it keeps: per tenant, account and plan, the time Apple said the subscription runs to, so that a Stripe
+// What it keeps: per tenant, account and plan, the time Apple said each subscription runs to, so that a Stripe
 // event for the same account does not lapse what the App Store holds (main.ts merges the two), and which
 // transactions and notifications were taken (store.ts).
 //
@@ -468,10 +468,16 @@ export function appstore(p: { config: AppStoreConfig; store: Store; fetcher: typ
     now,
     /** What the App Store holds for an account's plan, as last read, or null where it has said nothing. */
     async heldBy(t: string, account: string, plan: string): Promise<{ active: boolean; through: number } | null> {
-      const text = await p.store.recall("appstore held", keyOf(t, account, plan));
-      if (text === null) return null;
-      const through = Number(JSON.parse(text).through);
-      return { active: through * 1000 > now(), through: through * 1000 > now() ? through : 0 };
+      const key = keyOf(t, account, plan);
+      const values = await p.store.recallAll(`appstore held ${key}`);
+      // The old aggregate has no subscription id. Use it only until the first per-subscription refresh.
+      if (!values.length) {
+        const legacy = await p.store.recall("appstore held", key);
+        if (legacy === null) return null;
+        values.push(legacy);
+      }
+      const through = values.reduce((end, value) => Math.max(end, JSON.parse(value).through), 0);
+      return through * 1000 > now() ? { active: true, through } : { active: false, through: 0 };
     },
     /** Reads the subscription again from Apple and keeps what it holds for the account's plan. A transaction bought
      * for another account is refused: it is the account the app named at purchase that gets the plan. */
@@ -481,9 +487,14 @@ export function appstore(p: { config: AppStoreConfig; store: Store; fetcher: typ
       const txs = await statusOf({
         config: p.config, app, originalTransactionId: tx.originalTransactionId, environment: tx.environment as "Production" | "Sandbox", fetcher: p.fetcher, now: at,
       });
-      const held = heldOf(txs, app, account, plan, at);
-      await p.store.remember("appstore held", keyOf(app.tenant, account, plan), (held.active ? held.through * 1000 - at : 0) + AFTER_END_MS, JSON.stringify({ through: held.through }));
-      return held;
+      const key = keyOf(app.tenant, account, plan);
+      // A sibling in this answer may already have been revoked by its own refresh.
+      const group = txs.filter((last) => last.originalTransactionId === tx.originalTransactionId);
+      const requested = heldOf(group, app, account, plan, at);
+      const ttl = Math.max(0, requested.through * 1000 - at) + AFTER_END_MS;
+      await p.store.remember(`appstore held ${key}`, tx.originalTransactionId, ttl, JSON.stringify({ through: requested.through }));
+      await p.store.forget("appstore held", key);
+      return requested;
     },
   };
 }
