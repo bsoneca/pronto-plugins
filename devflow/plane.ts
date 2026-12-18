@@ -14,7 +14,7 @@ const timeoutMs = () => Number(Deno.env.get("PLANE_TIMEOUT_MS") ?? "") || 30_000
 // (a token file each, held only while a fetch runs), a breaker (down-until) that stops new calls
 // while Plane is answering 502, 503, 504 or nothing, and each process has a budget of retries.
 export const callsDir = () => Deno.env.get("PLANE_CALLS_DIR") || `${Deno.env.get("HOME") ?? "/tmp"}/.cache/pronto/devflow/plane-calls`;
-const concurrency = () => Number(Deno.env.get("PLANE_CONCURRENCY") ?? "") || 4;
+const concurrency = () => Number(Deno.env.get("PLANE_CONCURRENCY") ?? "") || 8;
 const retryBudget = () => Number(Deno.env.get("PLANE_RETRY_BUDGET") ?? "") || 6;
 let retriesSpent = 0;
 
