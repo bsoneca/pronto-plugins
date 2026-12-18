@@ -431,6 +431,7 @@ export function service(s: Settings) {
         return grantsError === null ? json(200, { ok: true }) : json(503, { error: "grants not written" });
       }
       // Ask the broker to select its real transport without calling Stripe or reading an account.
+      // A production scenario asserts {door: true, transport: "door"} once everyone uses the door.
       if (req.method === "GET" && path === "/billing/route") {
         if (s.doorMode !== "always" && !s.doorFlag) return json(404, { error: "not found" });
         // The limiter comes first: an anonymous probe is metered before it reaches flagd or the broker.
@@ -498,19 +499,23 @@ export function service(s: Settings) {
   return Object.assign(handler, { grant, attempt });
 }
 
+export function doorModeFrom(env: (key: string) => string | undefined) {
+  const mode = env("BILLING_DOOR_MODE") ?? "flag";
+  if (mode !== "flag" && mode !== "always") throw new Error("BILLING_DOOR_MODE must be flag or always");
+  return mode;
+}
+
 if (import.meta.main) {
   const env = (k: string) => {
     const v = Deno.env.get(k);
     if (!v) throw new Error(`${k} is required`);
     return v;
   };
-  const doorMode = Deno.env.get("BILLING_DOOR") ?? "flag";
-  if (doorMode !== "flag" && doorMode !== "always") throw new Error("BILLING_DOOR must be flag or always");
   const billing = service({
     origin: env("ORIGIN"), broker: env("BILLING_BROKER"), brokerInternal: Deno.env.get("BILLING_BROKER_INTERNAL"),
     crud: env("CRUD_URL"), serviceJwt: env("SERVICE_JWT"), document: env("BILLING_DOCUMENT"), grants: Deno.env.get("BILLING_GRANTS"),
     flags: Deno.env.get("BILLING_FLAGS") || undefined, trialFlag: Deno.env.get("BILLING_TRIAL_FLAG") || undefined,
-    doorMode, doorFlag: Deno.env.get("BILLING_DOOR_FLAG") || undefined, strictFlag: Deno.env.get("BILLING_STRICT_FLAG") || undefined,
+    doorMode: doorModeFrom(Deno.env.get), doorFlag: Deno.env.get("BILLING_DOOR_FLAG") || undefined, strictFlag: Deno.env.get("BILLING_STRICT_FLAG") || undefined,
   });
   Deno.serve({ port: Number(Deno.env.get("BILLING_PORT") ?? 8688) }, billing);
   // Until the gateway serves billing_grant, as it does once it has reloaded its schema; with

@@ -428,7 +428,7 @@ cluster: surface: targets: billing: {
 			BILLING_DOCUMENT:        _billingDocument
 			BILLING_GRANTS:          _billingGrants
 			if _billingTrialFlag != "" {BILLING_TRIAL_FLAG: _billingTrialFlag}
-			if _billingDoor == "always" {BILLING_DOOR: _billingDoor}
+			if _billingDoor == "always" {BILLING_DOOR_MODE: _billingDoor}
 			if _billingDoor == "flag" && _billingDoorFlag != "" {BILLING_DOOR_FLAG: _billingDoorFlag}
 			if _billingStrictFlag != "" {BILLING_STRICT_FLAG: _billingStrictFlag}
 			if !_billingFlagsPeer {BILLING_FLAGS: _billingFlags}
