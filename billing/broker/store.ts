@@ -61,6 +61,8 @@ export interface Store {
   remember(kind: string, id: string, ttlMs: number, value?: string): Promise<void>;
   /** The value (kind, id) was remembered with, or null: none was given, it is not remembered, or it is forgotten. */
   recall(kind: string, id: string): Promise<string | null>;
+  /** All unexpired values remembered under this exact kind, across ids. */
+  recallAll(kind: string): Promise<string[]>;
   /** Take (kind, id) for `leaseMs`, for one caller of all the replicas: claimed (with the token of this claim),
    * busy (another holds it, its lease not yet ended) or done (finished: `complete`, or `remember`). The state
    * is kept beside the expiry, never read off the time left: expiry only decides when a claim may be taken
@@ -162,6 +164,13 @@ export class MemoryStore implements Store {
   }
   recall(kind: string, id: string): Promise<string | null> {
     return Promise.resolve(this.#live(`${kind}\u0000${id}`)?.value ?? null);
+  }
+  recallAll(kind: string): Promise<string[]> {
+    const prefix = `${kind}\u0000`, now = this.now(), values: string[] = [];
+    for (const [key, row] of this.#seen) {
+      if (key.startsWith(prefix) && row.until > now && row.value !== undefined) values.push(row.value);
+    }
+    return Promise.resolve(values);
   }
   claim(kind: string, id: string, leaseMs: number): Promise<Claim> {
     this.#sweep();
@@ -270,6 +279,7 @@ export const SQL = {
     ON CONFLICT (kind, id) DO UPDATE SET expires = EXCLUDED.expires, state = '${target("claim", "absent")}', value = NULL WHERE billing_seen.expires <= now()
     RETURNING expires::text AS token`,
   recall: `SELECT value FROM billing_seen WHERE kind = $1 AND id = $2 AND expires > now()`,
+  recallAll: `SELECT value FROM billing_seen WHERE kind = $1 AND expires > now() AND value IS NOT NULL`,
   claimed: `SELECT state = '${DONE}' AS done FROM billing_seen WHERE kind = $1 AND id = $2 AND expires > now()`,
   complete: `UPDATE billing_seen SET expires = now() + make_interval(secs => $4::double precision / 1000), state = '${target("complete", "claimed")}'
     WHERE kind = $1 AND id = $2 AND state = '${CLAIMED}' AND expires > now() AND expires::text = $3::text RETURNING 1 AS completed`,
@@ -367,6 +377,10 @@ export class PostgresStore implements Store {
   async recall(kind: string, id: string): Promise<string | null> {
     const [row] = await this.sql.unsafe(SQL.recall, [kind, id]);
     return typeof row?.value === "string" ? row.value : null;
+  }
+  async recallAll(kind: string): Promise<string[]> {
+    const rows = await this.sql.unsafe(SQL.recallAll, [kind]);
+    return rows.map((row) => row.value as string);
   }
   async claim(kind: string, id: string, leaseMs: number): Promise<Claim> {
     // Rows whose time ended are reclaimed here as they are on a remember: a bounded few a call.
