@@ -299,7 +299,15 @@ async function predict(base: string[] | null) {
   const baseline = Deno.env.get("UNIT_BASELINE_DIR");
   // The child observes Deno I/O, not Node's filesystem or subprocess APIs.
   // Only content-hashed modules and these runtime-pinned builtins qualify.
-  const opaque = base.some((line) => line.startsWith("module ") && !/^module node:(crypto|path)$/.test(line) && !/ [a-f0-9]{64}$/.test(line));
+  // deno info lists no module a computed import( loads, so such a reached file is opaque too.
+  const computed = (path: string) => {
+    try {
+      return new TextDecoder().decode(fs.readFileSync(path)).split("\n").some((l) => !/^\s*(\/\/|\/?\*)/.test(l) &&
+        /(?<![\w.$\\])import\s*\(\s*(?!(['"])[^'"\\\n]*\1\s*[,)])(?!`[^`$\\]*`\s*[,)])/.test(l));
+    } catch { return true; }
+  };
+  const opaque = base.some((line) => line.startsWith("module ") && (!/^module node:(crypto|path)$/.test(line) && !/ [a-f0-9]{64}$/.test(line) ||
+    !line.slice(7).includes(":") && computed(resolve(app, line.slice(7, line.lastIndexOf(" "))))));
   if (state === "hit" && baseline && !write && !forced && Deno.env.get("GITHUB_EVENT_NAME") === "pull_request" &&
       !opaque && claim(baseline, slot, false, read).state === "hit") {
     await Deno.stdout.write(new TextEncoder().encode(`${suite}: main prediction=hit actual=skipped result=cached cases=${mine.length}\n`));
@@ -429,6 +437,21 @@ for (const n of ["makeTempDir", "makeTempDirSync", "makeTempFile", "makeTempFile
 const env = Deno.env as unknown as Record<string, (...a: string[]) => unknown>;
 for (const n of ["get", "has"]) { const f = env[n].bind(Deno.env); env[n] = (name: string) => { if (!envSet.has(name)) note("env", name); return f(name); }; }
 for (const n of ["set", "delete"]) { const f = env[n].bind(Deno.env); env[n] = (name: string, ...rest: string[]) => { if (!(name in seen.env)) envSet.add(name); return f(name, ...rest); }; }
+// A copy reads its source. The destination is the suite's own.
+for (const n of ["copyFile", "copyFileSync"]) watch(n, (a) => { note("read", pathOf(a[0])); wrote.add(pathOf(a[1])); });
+// These reach files or the whole environment around the observer: a shared result keeps nothing.
+if (shadowDir) {
+  const unseen = (what: string) => { seen.open ??= `it used ${what}`; };
+  const toObject = env.toObject.bind(Deno.env);
+  env.toObject = () => (unseen("Deno.env.toObject"), toObject());
+  // deno-lint-ignore no-explicit-any
+  const proc = (globalThis as any).process;
+  if (proc) {
+    const procEnv = proc.env, builtin = proc.getBuiltinModule?.bind(proc);
+    Object.defineProperty(proc, "env", { get: () => (unseen("process.env"), procEnv), configurable: true });
+    if (builtin) proc.getBuiltinModule = (name: string) => (unseen("process.getBuiltinModule"), builtin(name));
+  }
+}
 const local = (host: string) => ["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0"].includes(host);
 // What another machine answers is not an input it can hash: the suite keeps no record.
 const remote = (what: string) => { seen.open ??= `it reached ${what}`; };

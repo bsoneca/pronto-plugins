@@ -119,8 +119,10 @@ export async function shadowRuns(runs, cases, node = true) {
       for (const f of ["unit.ts", "unit/select.js", "unit/shadow.js", "unit/shadow.json", "unit/schema.cue"]) {
         await Deno.writeFile(`${cwd}/tests/${f}`, await Deno.readFile(new URL(`../${f}`, import.meta.url)));
       }
-      await Deno.writeTextFile(`${cwd}/tests/unit/registry.js`, `${node ? "import { existsSync } from 'node:fs';" : ""}
-export const registry = (_suite) => ({ sample: { check: () => Deno.readTextFileSync('input').length > 0 && !!Deno.env.get('TZ')${node ? " && !existsSync('fail')" : ""} } });`);
+      // node: true imports node:fs, "builtin" fetches it at run time, which deno info cannot list.
+      const exists = node === "builtin" ? "process.getBuiltinModule('node:fs').existsSync" : "existsSync";
+      await Deno.writeTextFile(`${cwd}/tests/unit/registry.js`, `${node === true ? "import { existsSync } from 'node:fs';" : ""}
+export const registry = (_suite) => ({ sample: { check: () => Deno.readTextFileSync('input').length > 0 && !!Deno.env.get('TZ')${node ? ` && !${exists}('fail')` : ""} } });`);
     }
     const results = [];
     for (const { copy, all, reader, input, fail, scope, zone, lock, publish, baseline, event, release } of runs) {

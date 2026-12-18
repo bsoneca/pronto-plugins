@@ -56,7 +56,7 @@ After a real pass, atomically replace the test's observations only if its inputs
 
 First compare against the existing selector using exactly the same observations. A normalized reverse index alone should give the same decisions as checking each record. Measure that control before adding output-level cutoffs. This separates faster lookup from fewer invalidations.
 
-Then exercise a modular app and an app without chunks. Make predictions before reading the candidate results. Run the full inventory on the same revision, including suites the normal chunk plan would omit. Keep `UNIT_ALL=1`, `SCENARIOS_ALL=1`, forced runs and full release coverage intact. The shadow plan never supplies the execution list, a gate stamp or a release verdict.
+Then exercise a modular app and an app without chunks. Make predictions before reading the candidate results. Run the full inventory on the same revision, including suites the normal chunk plan would omit. Keep `UNIT_ALL=1`, `SCENARIOS_ALL=1`, forced runs and full release coverage intact. Main and releases always run the full inventory. On a pull request into main, the ordinary unit step may skip a suite only when both the last successful main attempt's own verdicts and main's rolling snapshot match every input it observed; anything opaque or missing runs it (see the [harness README](../harness/README.md)). The graph's plan itself never supplies a gate stamp or a release verdict.
 
 | Challenge | Expected result |
 | --- | --- |
@@ -73,7 +73,7 @@ Report per app and change class: full inventory, selected tests, predicted skips
 
 Propose upstream review only after a predefined holdout of at least 30 full change pairs per app, with all challenge cases exercised. Require zero missed failures, zero unexplained disagreements, complete outcomes for predicted skips, selector overhead below 5% of full execution and at least 20% lower mean execution time with no p90 regression in each app. These are proposed acceptance criteria, not results. Publish cold and warm runs separately and include broad changes in the sample.
 
-Any miss blocks promotion. Quarantine the affected records, restore the broader edge and add the counterexample to the shared harness cases. Repeat on fresh holdout changes. If the graph costs more than it saves, keep the existing selectors. Disabling the experiment discards its index without changing any required check. Enabling skips in a required gate would need a separate decision.
+Any miss blocks promotion. Quarantine the affected records, restore the broader edge and add the counterexample to the shared harness cases. Repeat on fresh holdout changes. If the graph costs more than it saves, keep the existing selectors. Disabling the experiment discards its index without changing any required check. The required PR unit step's reuse of main's verified results is that separate decision, made by the owner; `UNIT_REUSE=off` turns it off.
 
 ## Why not rely on coverage alone?
 

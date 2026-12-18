@@ -95,7 +95,9 @@ the artifact alone cannot see later quarantines. Neither is enough on its own.
 
 Missing evidence runs the suite. A new runner, image, toolchain or changed input also runs it.
 Node filesystem calls bypass the Deno observer, so only content-hashed modules and the pinned
-`node:path` and `node:crypto` builtins qualify. Main always runs in full. Set the repository
+`node:path` and `node:crypto` builtins qualify. A reached file with a computed `import(` runs too,
+and a run that uses `process.env`, `process.getBuiltinModule` or `Deno.env.toObject` publishes
+nothing. Main always runs in full. Set the repository
 variable `UNIT_REUSE=off` to force the full PR unit step without changing the workflow.
 The separate paired graph check above still verifies predictions when the planner changes.
 
@@ -110,17 +112,20 @@ UNIT_ALL=1 UNIT_SHADOW_DIR="$HOME/.cache/pronto/unit-shadow" UNIT_SHADOW_SCOPE=p
 ```
 
 `prediction=hit actual=pass result=verified` means the reader ran every case and reproduced the
-writer's inputs. Shadow mode forces execution even without `UNIT_ALL`. A writer quarantines a hit
+writer's inputs. Without `UNIT_BASELINE_DIR`, shadow mode forces execution even without `UNIT_ALL`.
+With it, a PR skips only as the section above says. A writer quarantines a hit
 that fails or observes different stable inputs. A green run without stable observations is discarded.
 A reader reports `disagree` without changing trusted state. Writers prune records after seven days.
-Busy or expired leases never authorize publication. A missing or broken store leaves the real exit in charge.
+Busy or expired leases never authorize publication. A missing or broken store or baseline runs the suite,
+so the real exit stays in charge.
 
 The static slot adds scope, target and tool fingerprints to the local selector's inputs. Readers
 resolve hashed dependency names locally and recheck their aggregate SHA. Commands, remote access,
 unresolved paths and nonempty variables outside the machine's allowlist prevent publication.
 Never share `.task/unit`: those local records can include command arguments and absolute paths.
 
-This repository restores one GitHub Actions snapshot before host vetting. PRs only read.
+This repository restores one GitHub Actions snapshot before host vetting. PRs only read, and reuse it
+only when its key exists on main: a PR's own cache scope can hold a key with the same prefix.
 For commands with subprocesses, `.github/scripts/check-shadow.cue` declares the source trees
 and shared inputs. `check-shadow.js` fingerprints their names, modes, links and contents before
 and after the command, including the workflow, tool pins and runner image version. The three

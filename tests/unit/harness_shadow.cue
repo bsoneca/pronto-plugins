@@ -145,6 +145,14 @@ cases: {
 			["hit", "fail", "quarantine", 1, true], ["quarantined", "pass", "quarantined", 0, true],
 		], leaked: false}},
 	]}
+	"node:fs fetched at run time keeps main from publishing, so the PR runs and fails": {suite: "harness", steps: [
+		{call: "harness.shadowRuns", args: [[
+			{copy: "a", event: "push", all: true, publish: "green"},
+			{copy: "b", reader: true, baseline: "green", fail: true},
+		], _sample, "builtin"], expect: {results: [
+			["miss", "pass", "discard", 0, true], ["miss", "fail", "readonly", 1, true],
+		], leaked: false}},
+	]}
 	"a hit executes in a fresh checkout, under UNIT_ALL and over a warm local green": {suite: "harness", steps: [
 		{call: "harness.shadowRuns", args: [[
 			{copy: "a"}, {copy: "b", reader: true, all: true}, {copy: "b"},
