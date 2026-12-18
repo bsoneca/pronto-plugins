@@ -44,7 +44,7 @@ export async function checkRuns(name, files, runs) {
         ImageOS: run.os ?? "ubuntu", ImageVersion: run.image ?? "one", GITHUB_STEP_SUMMARY: `${tmp}/summary-${i}`,
         PLAN: run.invalid ? "{" : JSON.stringify(run.plan ?? []), PLAN_EXIT: String(run.planExit ?? 0),
         GITHUB_EVENT_NAME: run.pr ? "pull_request" : "push", GITHUB_REF: "refs/heads/main",
-        RELEASE_REUSE: run.reuse && !run.off ? "1" : "0", RELEASE_BASE: base ?? "",
+        GITHUB_SHA: base ?? "", RELEASE_REUSE: run.reuse && !run.off ? "1" : "0", RELEASE_BASE: base ?? "",
         RELEASE_INPUTS: run.noInputs ? "" : sha(run.runtime ?? "pinned"),
         SCENARIOS_ALL: run.scenarios ? "1" : "", STACK_PRIORITY: run.rehearsal ? "release" : "",
         CHECK_NODE_VERSION: run.node ?? "one", UNIT_ALL: run.force ? "1" : "", OUTCOME: run.outcome ?? "pass",

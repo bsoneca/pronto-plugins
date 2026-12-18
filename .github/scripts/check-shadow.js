@@ -49,6 +49,10 @@ function releasePlan([program, ...args]) {
     const leaves = new Set([...engine].filter((p) => p.startsWith("node/engine/tests/release/")));
     if (leaves.size !== groups.length || groups.some(({ name, paths }) =>
       !paths.includes(`node/engine/tests/release/${name}.nu`))) return fallback("incomplete case files");
+    const covered = new Set(groups.flatMap(({ paths }) => paths));
+    if (covered.size !== engine.size) return fallback("incomplete engine inputs");
+    if (groups.some(({ paths }) => !paths.includes("node/engine/release_groups.cue") ||
+      !paths.includes("node/engine/release_test.nu"))) return fallback("missing shared inputs");
     return groups;
   } catch { return fallback(reason); }
 }
@@ -61,17 +65,23 @@ function reusable(groups) {
   if (env("RELEASE_REUSE") !== "1" || env("GITHUB_EVENT_NAME") !== "pull_request" ||
     env("UNIT_ALL") || env("SCENARIOS_ALL") || env("STACK_PRIORITY") === "release" ||
     !/^[a-f0-9]{64}$/.test(env("RELEASE_INPUTS")) || !/^[a-f0-9]{40}$/.test(env("RELEASE_BASE")) ||
-    !env("ImageOS") || !env("ImageVersion") || !env("CHECK_NODE_VERSION") || !env("GITHUB_REPOSITORY_ID")) return false;
+    !env("ImageOS") || !env("ImageVersion") || !env("CHECK_NODE_VERSION") || !env("GITHUB_REPOSITORY_ID")) return new Set();
   try {
     const spec = JSON.parse(Deno.readTextFileSync(`${env("RUNNER_TEMP")}/check-shadow.json`));
     const diff = new Deno.Command("git", {
       args: ["diff", "--no-renames", "--name-only", "-z", env("RELEASE_BASE"), "HEAD", "--"],
     }).outputSync();
-    if (!diff.success) return false;
-    const leaves = new Set(groups.map(({ name }) => `node/engine/tests/release/${name}.nu`));
-    return text(diff.stdout).split("\0").filter(Boolean).every((p) =>
-      leaves.has(p) || independent(spec, p));
-  } catch { return false; }
+    if (!diff.success) return new Set();
+    const eligible = new Set(groups);
+    for (const path of text(diff.stdout).split("\0")) {
+      if (!path || independent(spec, path)) continue;
+      const readers = groups.filter((group) => group.paths.includes(path));
+      // An unknown path (including a deletion absent from HEAD) has no proof of independence.
+      if (!readers.length) return new Set();
+      for (const group of readers) eligible.delete(group);
+    }
+    return eligible;
+  } catch { return new Set(); }
 }
 
 function snapshot(root, spec, check, command, exact) {
@@ -88,6 +98,9 @@ function snapshot(root, spec, check, command, exact) {
   if (!lines.length) throw new Error("empty check inputs");
   lines.push(JSON.stringify([command, Deno.version, Deno.build, env("CHECK_NODE_VERSION"), env("CONTRACT_PIN"), env("ImageOS"), env("ImageVersion")]));
   if (env("RELEASE_INPUTS")) lines.push(env("RELEASE_INPUTS"));
+  // The publisher merges slots from different runs. Bind each pass to the
+  // exact main commit, not just the cache containing it.
+  if (check === "group") lines.push(`base:${env("GITHUB_EVENT_NAME") === "pull_request" ? env("RELEASE_BASE") : env("GITHUB_SHA")}`);
   if (env("UNIT_CASES_FROM")) lines.push(sha(Deno.readFileSync(env("UNIT_CASES_FROM"))));
   // Distinguish reusable group verdicts from older shadow-only observations
   // without changing slots (a quarantine must still apply).
@@ -158,10 +171,10 @@ if (import.meta.main) {
     Deno.exit((await run(name, command)).code);
   }
   const reuse = reusable(groups);
-  if (!reuse) report("Release reuse disabled or inputs require a full run");
+  if (!reuse.size) report("Release reuse disabled or inputs require a full run");
   let seconds = 0, potential = 0, code = 0, skips = 0;
   for (const group of groups) {
-    const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse);
+    const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse.has(group));
     if (result.skipped) skips++;
     seconds += result.seconds;
     potential += result.potential;

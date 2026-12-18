@@ -1,12 +1,14 @@
 // Each group sources tests/release/<name>.nu with its cases and private helpers.
 // Integration groups load helpers/flow.nu. Direct groups import their machine.
-required: ["release_test.nu", "release_groups.cue", "release.nu"]
+required: ["release_test.nu", "release_groups.cue", "release.nu", "fixtures/fake-kubectl", "schema/node.cue"]
 
 // Non-module reads: sandbox copies a whole app; cue export evaluates a
 // package, including tests/tenant.cue's import of tests/externalsecret.
 _game:    ["tenant", "tenant-release", "push", "release"]
 _package: ["cluster-rollout", "cross-machine", "registry-recovery"]
 readers: {
+	// Subprocesses import engine code dynamically, beyond Nu's view files.
+	"^[^/]+[.]nu$":          [for name, _ in groups {name}]
 	"^fixtures/game/":        _game
 	"^fixtures/fake-cue$":    _game
 	"^fixtures/aprende/":     [for name, _ in groups if name != "tenant" && name != "tenant-release" {name}]
