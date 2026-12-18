@@ -489,7 +489,8 @@ substrate: #Substrate & {
 		profile:   "factory-spike"
 		vmType:    "vz"
 		arch:      "aarch64"
-		cpu:       4
+		// 8, not 4: build 11's full Bonk Chess pass starved on 4 (load 33, kube-scheduler restarted, 7 non-drawn scenarios failed) (PRONTO-3814).
+		cpu:       8
 		memoryGiB: 24
 		disk:      60
 		runtime:   "docker"
@@ -600,8 +601,8 @@ substrate: #Substrate & {
 	}
 
 	controllerJob: {
-		image:                   "localhost:30500/pronto-factory-controller@sha256:a441c3bdf4cfed143a95b52c8c00e9b23a55161ff94954908b3671511438c930"
-		sourceHash:              "22583652c4e949c5d1a6d82bcc5863f8ec1fbb52cdbc67101e624f1d66c3d9f2"
+		image:                   "localhost:30500/pronto-factory-controller@sha256:2cd1fa7ba4e23c0547c8e223a4d77571182eab0b401c261c1cd63bd2a23d5e20"
+		sourceHash:              "97d331a886d69bef2db49cf25670b3bd9334333c785b10ff21710570822321e7"
 		namePrefix:              "factory"
 		serviceAccount:          "factory-controller"
 		role:                    "controller"
@@ -670,7 +671,7 @@ substrate: #Substrate & {
 	}
 
 	workerImage: "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"
-	actorImage:  "localhost:30500/pronto-factory-actor@sha256:d79e59ccf0efc69d40faa1312e67d58595ccaa8b169ed1db0aade8cddd8b9078"
+	actorImage:  "localhost:30500/pronto-factory-actor@sha256:93bb2a24696f1ca1d6497e04eb6fc94d639846e93cce3d5d324914e80523fd44"
 	actorSayt:   "v0.51.1"
 
 	workerPools: {
@@ -686,7 +687,7 @@ substrate: #Substrate & {
 			requestsCpu:         "250m"
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
-			limitsCpu:           "2"
+			limitsCpu:           "4"
 			limitsMemory:        "10240Mi"
 			poolMemoryLimitsMiB: 10240
 		}
@@ -702,7 +703,7 @@ substrate: #Substrate & {
 			requestsCpu:         "250m"
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
-			limitsCpu:           "2"
+			limitsCpu:           "4"
 			limitsMemory:        "10240Mi"
 			poolMemoryLimitsMiB: 10240
 		}
@@ -730,7 +731,8 @@ substrate: #Substrate & {
 		wakeupTimeoutSeconds: 30
 		// Owner's decision of 2026-12-13: 24 h (86400 s), kept until real runs are measured; the $10 per-attempt cap stays and a hung step holds a worker (PRONTO-3787).
 		maxProcessMin:        1440
-		cpuMillicores:        2000
+		// The VM's 8 (PRONTO-3814): the verify actor runs Bonk Chess integrate@host; limits, not requests, so two actors may share the VM.
+		cpuMillicores:        4000
 		actorMemoryBytes:     10200547328 // 9728 MiB = 10240 MiB - 512 MiB (strictly <= (10240 - 64) MiB). PRONTO-3764: brawl-chess lint's one `cue vet -c ./...` holds ~7 GiB even under GOMEMLIMIT=3GiB (measured 7.58 GB cgroup peak in 8 GiB; OOM without the limit), so 8 GiB left Claude no room. Two 10240 MiB pools + systemReserveMiB fill the 24 GiB VM exactly.
 		preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
 		goldenSnapshotMode:   "GOLDEN_SNAPSHOT_MODE_DISABLED"

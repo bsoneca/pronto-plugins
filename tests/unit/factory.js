@@ -804,6 +804,37 @@ export function actorInitView() {
   };
 }
 
+/** The actor image's host tier for `./saytw integrate@host` (PRONTO-3814), read from the image's Dockerfile and build script. The image has no
+ * separate build script (the build command is in factory/README.md; `pronto-context.sh` only exports the context), so the script is read when
+ * one appears and empty until then. Split at the `RUN --network=none` step: what is before it is the warm build (network on), what is after is
+ * the offline proof. */
+export function actorHostTierView() {
+  const read = (rel) => {
+    try { return Deno.readTextFileSync(new URL(`../../factory/sandbox/actor/${rel}`, import.meta.url).pathname); } catch { return ''; }
+  };
+  const text = read('Dockerfile');
+  const [asRoot] = text.split(/\nUSER dev\n/);
+  const [warm, ...offline] = text.split(/RUN --network=none/);
+  const proof = offline.join('\n');
+  const hostBins = /HOST_BINS="([^"]+)"/.exec(warm)?.[1] ?? '';
+  const from = proof.indexOf('"$HOME/.cache/pronto/stacks"');
+  const to = from < 0 ? -1 : proof.indexOf('/tmp/bayt-host-*', from);
+  const cleanup = to < 0 ? '' : proof.slice(from, to);
+  return {
+    // As root, before the dev user exists: `install-deps` is an apt call and the dev user cannot run one.
+    installDepsChromiumAsRoot: /deno run -A ["']?npm:playwright@[^"'\s]*["']? install-deps chromium/.test(asRoot),
+    warmRunsIntegrateHost:
+      /MISE_ENV=host mise install/.test(warm) &&
+      /MISE_ENV=host mise which/.test(warm) &&
+      ['process-compose', 'postgres', 'postgrest', 'hydra', 'flagd', 'caddy', 'redis-server'].every((t) => hostBins.split(/\s+/).includes(t)) &&
+      /INTEGRATE_LOCAL_DRIVERS=all SCENARIOS_ALL=1 MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 \.\/saytw integrate@host/.test(warm),
+    // The offline proof runs no integrate@host: with only loopback Chromium is offline and omnishell's shell never adopts a served page (PRONTO-3814 build 12).
+    offlineProofSkipsIntegrate: !/memstep integrate /.test(proof),
+    // The warm pass's green scenario records ship (a trial runs only what its change touches, PRONTO-3883); the premium records and the host's /tmp folders do not.
+    keepsScenarioRecords: cleanup !== '' && cleanup.includes('.cache/pronto/premium') && !cleanup.includes('.cache/pronto/scenarios'),
+  };
+}
+
 /** `withLease` over a run that takes a lease and leaves by `how`: "return" (0), "refuse" (an early `return 3`), "throw", or "never-taken" (refused before it took one).
  * What comes back is the result and how many times the lease was released. */
 export async function leaseHeldThrough(how) {

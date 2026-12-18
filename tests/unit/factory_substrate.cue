@@ -90,10 +90,34 @@ _subVerifyLive: _subActor & {_run: _subRunId, _role: "verify", _nm: "fb-pronto-1
 _subImplLive2:  _subActor & {_run: _subRunId2, _role: "implement", _nm: "fa-pronto-2-66666666"}
 // Pools a case changes (a second implement worker, both roles on one node) are spelled out: a committed value cannot be overridden.
 // The WorkerPools as `kubectl get workerpools -o json` prints them when the cluster is as configured.
+// Resources come from the configured pool of the same name, as the API server prints them back (`4000m` would read `4`).
+_subPoolByName: {for _, v in fy.substrate.workerPools {(v.name): v}}
 _subLivePool: {
 	_p: _
+	_c: _subPoolByName[_p.name]
 	metadata: name: _p.name
-	spec: {replicas: _p.replicas, template: {labels: _p.labels, nodeSelector: {"kubernetes.io/hostname": _p.nodeName}}}
+	spec: {replicas: _p.replicas, template: {
+		labels: _p.labels
+		nodeSelector: {"kubernetes.io/hostname": _p.nodeName}
+		resources: {requests: {cpu: _c.requestsCpu, memory: _c.requestsMemory}, limits: {cpu: _c.limitsCpu, memory: _c.limitsMemory}}
+	}}
+}
+// The verify pool as the VM still had it before PRONTO-3814 (limits.cpu 2), and the same pool with its amounts in another unit.
+_subOldVerifyPool: {
+	metadata: name: "factory-worker-b"
+	spec: {replicas: 1, template: {
+		labels: fy.substrate.workerPools.verify.labels
+		nodeSelector: {"kubernetes.io/hostname": fy.substrate.workerPools.verify.nodeName}
+		resources: {requests: {cpu: "250m", memory: "2Gi"}, limits: {cpu: "2", memory: "10240Mi"}}
+	}}
+}
+_subSameVerifyPoolOtherUnits: {
+	metadata: name: "factory-worker-b"
+	spec: {replicas: 1, template: {
+		labels: fy.substrate.workerPools.verify.labels
+		nodeSelector: {"kubernetes.io/hostname": fy.substrate.workerPools.verify.nodeName}
+		resources: {requests: {cpu: "0.25", memory: "2048Mi"}, limits: {cpu: "4000m", memory: "10Gi"}}
+	}}
 }
 _subLivePools: {items: [
 	_subLivePool & {_p: fy.substrate.workerPools.implement},
@@ -158,6 +182,18 @@ _subProntoTargets: {
 		{path: "tools/factory", admitted: true, fromRoot: true, verbs: ["cue vet -c ./tools/factory", "cue export ./tools/factory -e targetConfig --out json | diff - tools/factory/config.json", "deno lint --no-config --ignore=tools/factory/tests/unit.ts,tools/factory/tests/unit/select.js tools/factory", "deno check --no-config tools/factory/*.ts", "(cd tools/factory && UNIT_ALL=1 deno test --no-config --allow-read --allow-write --allow-env --allow-run tests/unit.ts -- target)", "(cd tools/factory && UNIT_ALL=1 deno test --no-config --allow-read --allow-write --allow-env --allow-run tests/unit.ts -- cli)"]},
 		{path: "apps/brawl-chess", admitted: true, verbs: ["(cd apps/brawl-chess && mkdir -p join && trap 'rm -rf join' EXIT && cue-0.18 export ./modules/analytics -e analytics --out json > join/analytics.json && cue-0.18 vet -c .)"]},
 		{path: "tools/machine", admitted: true, verbs: ["(cd tools/machine && cue vet -c .)", "deno lint --no-config tools/machine/*.ts"]},
+	]
+}
+// A target with verify-only verbs beside its own (PRONTO-3814): brawl-chess's host integration suite, which the verify actor runs after the
+// normal verbs and the implementer never does.
+_subVerifyTargets: {
+	admittedTargets: [
+		{path: "apps/brawl-chess", admitted: true, timeoutSec: 1800, env: {SCENARIOS_ALL: "1"}, verbs: ["cue-0.18 export ./modules/analytics -e analytics --out json"], verifyVerbs: ["INTEGRATE_LOCAL_DRIVERS=all MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host"]},
+	]
+}
+_subNoVerifyTargets: {
+	admittedTargets: [
+		{path: "tools/machine", admitted: true, verbs: ["cue vet -c ."]},
 	]
 }
 _subAllBlocked: {
@@ -235,7 +271,7 @@ cases: {
 					nodeSelector: {"kubernetes.io/hostname": "kind-worker"}
 					resources: {
 						requests: {cpu: "250m", memory: "2Gi"}
-						limits: {cpu: "2", memory: "10240Mi"}
+						limits: {cpu: "4", memory: "10240Mi"}
 					}
 				}
 			}
@@ -265,7 +301,7 @@ cases: {
 				preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY"
 				goldenSnapshotConfig: {mode: "GOLDEN_SNAPSHOT_MODE_DISABLED"}
 			}
-			resources: limits: {cpuMillicores: 2000, memoryBytes: 10200547328}
+			resources: limits: {cpuMillicores: 4000, memoryBytes: 10200547328}
 			volumes: [{
 				name: "system-info"
 				systemInfo: dataSources: [{
@@ -460,6 +496,9 @@ cases: {
 			_subLivePool & {_p: fy.substrate.workerPools.verify},
 		]}, []], expect: ["WorkerPool factory-worker-a: replicas 3, want 1"]},
 		{call: "factoryrun.clusterConfigDrift", args: [{items: [_subLivePool & {_p: fy.substrate.workerPools.verify}]}, []], expect: ["WorkerPool factory-worker-a does not exist"]},
+		{call: "factoryrun.clusterConfigDrift", args: [{items: [_subLivePool & {_p: fy.substrate.workerPools.implement}, _subOldVerifyPool]}, []], expect: ["WorkerPool factory-worker-b: limits.cpu 2, want 4"], why: "a pool applied before the verify actor got 4 CPUs: substrate up must run, or verify silently gets 2"},
+		{call: "factoryrun.clusterConfigDrift", args: [{items: [_subLivePool & {_p: fy.substrate.workerPools.implement}, _subSameVerifyPoolOtherUnits]}, []], expect: [], why: "the same amounts in another unit are no drift"},
+		{call: "factoryrun.clusterConfigDrift", args: [{items: [_subLivePool & {_p: fy.substrate.workerPools.implement}, {metadata: name: "factory-worker-b", spec: {replicas: 1, template: {labels: fy.substrate.workerPools.verify.labels, nodeSelector: {"kubernetes.io/hostname": fy.substrate.workerPools.verify.nodeName}}}}]}, []], expect: ["WorkerPool factory-worker-b: requests.cpu undefined, want 250m", "WorkerPool factory-worker-b: requests.memory undefined, want 2Gi", "WorkerPool factory-worker-b: limits.cpu undefined, want 4", "WorkerPool factory-worker-b: limits.memory undefined, want 10240Mi"], why: "a pool with no resources is drift, never ok"},
 		{call: "factoryrun.clusterConfigDrift", args: [{}, []], expect: ["WorkerPool factory-worker-a does not exist", "WorkerPool factory-worker-b does not exist"], why: "nothing readable is drift, never ok"},
 	]}
 	"factory substrate: a resumed actor must be on its role's pool and node, and a missing answer fails closed": {suite: "factory", steps: [
@@ -837,6 +876,32 @@ cases: {
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/factory"], targetConfig: {admittedTargets: [{path: "tools/factory", admitted: false, verbs: ["x"]}, {path: "tools/machine", admitted: true, verbs: ["y"]}]}}], throws: "unsupported or excluded pronto target", why: "an entry not admitted is refused"},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/factory"]}], throws: "missing trusted tools/factory/config.json", why: "without the trusted base config nothing is guessed"},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["unknown-repo"], throws: "unsupported repoKind"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/brawl-chess"], targetConfig: _subVerifyTargets}], holds: {
+			commands: [
+				"(cd apps/brawl-chess && cue-0.18 export ./modules/analytics -e analytics --out json)",
+				"(cd apps/brawl-chess && INTEGRATE_LOCAL_DRIVERS=all MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip STACK_CLAIM_WEIGHT=2 ./saytw integrate@host)",
+			]
+		}, why: "PRONTO-3814: a target's verifyVerbs run after its own verbs, in the target's folder"},
+		{keep: "wf"},
+		{use: "wf"},
+		{get: "steps.1.timeoutMs", expect: 1800000, why: "the target's own timeoutSec, as its verbs get"},
+		{use: "wf"},
+		{get: "steps.1.env.SCENARIOS_ALL", expect: "1", why: "the target's own env, as its verbs get"},
+		{use: "wf"},
+		{get: "steps.1.verifyOnly", expect: true, why: "flagged for the brief: the bar, not the implementer's run list"},
+		{use: "wf"},
+		{get: "steps.0.verifyOnly", matches: "^undefined$", why: "a target with no verifyVerbs carries no flag at all, and its steps are exactly the ones they were"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/machine"], targetConfig: _subNoVerifyTargets}], holds: {
+			steps: [
+				{cmd: "(cd tools/machine && cue vet -c .)", timeoutMs: 600000, env: {}},
+			]
+		}, why: "no verifyVerbs: the steps are byte for byte the ones this target made before"},
+		{call: "factoryrun.actorHostTierView", args: [], expect: {
+			installDepsChromiumAsRoot: true
+			warmRunsIntegrateHost: true
+			offlineProofSkipsIntegrate: true
+			keepsScenarioRecords: true
+		}, why: "PRONTO-3814: the actor image bakes what the verify-only integrate@host needs (Chromium's libraries as root, the host tools, and one warm run of the whole suite with network on, drawn scenarios left out and the menu time reported); the offline proof runs no integrate@host, and the image keeps the warm run's scenario records but none of its other run state"},
 		{call: "factoryrun.evaluateWorkflowRun", args: [[
 			{name: "cue vet", ok: true, code: 0},
 			{name: "deno lint", ok: true, code: 0},

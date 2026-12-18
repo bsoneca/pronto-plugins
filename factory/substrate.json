@@ -3,7 +3,7 @@
         "profile": "factory-spike",
         "vmType": "vz",
         "arch": "aarch64",
-        "cpu": 4,
+        "cpu": 8,
         "memoryGiB": 24,
         "disk": 60,
         "runtime": "docker",
@@ -128,8 +128,8 @@
         }
     },
     "controllerJob": {
-        "image": "localhost:30500/pronto-factory-controller@sha256:a441c3bdf4cfed143a95b52c8c00e9b23a55161ff94954908b3671511438c930",
-        "sourceHash": "22583652c4e949c5d1a6d82bcc5863f8ec1fbb52cdbc67101e624f1d66c3d9f2",
+        "image": "localhost:30500/pronto-factory-controller@sha256:2cd1fa7ba4e23c0547c8e223a4d77571182eab0b401c261c1cd63bd2a23d5e20",
+        "sourceHash": "97d331a886d69bef2db49cf25670b3bd9334333c785b10ff21710570822321e7",
         "namePrefix": "factory",
         "serviceAccount": "factory-controller",
         "role": "controller",
@@ -311,11 +311,11 @@
         }
     },
     "workerImage": "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
-    "actorImage": "localhost:30500/pronto-factory-actor@sha256:d79e59ccf0efc69d40faa1312e67d58595ccaa8b169ed1db0aade8cddd8b9078",
+    "actorImage": "localhost:30500/pronto-factory-actor@sha256:93bb2a24696f1ca1d6497e04eb6fc94d639846e93cce3d5d324914e80523fd44",
     "registryPins": [
-        "localhost:30500/pronto-factory-actor@sha256:d79e59ccf0efc69d40faa1312e67d58595ccaa8b169ed1db0aade8cddd8b9078",
+        "localhost:30500/pronto-factory-actor@sha256:93bb2a24696f1ca1d6497e04eb6fc94d639846e93cce3d5d324914e80523fd44",
         "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
-        "localhost:30500/pronto-factory-controller@sha256:a441c3bdf4cfed143a95b52c8c00e9b23a55161ff94954908b3671511438c930",
+        "localhost:30500/pronto-factory-controller@sha256:2cd1fa7ba4e23c0547c8e223a4d77571182eab0b401c261c1cd63bd2a23d5e20",
         "localhost:30500/pronto-factory-meter@sha256:08fd55c1a7b8cf4a27ac98a01023b48ff9c3028672bf75fa931917b97d272b0f"
     ],
     "actorSayt": "v0.51.1",
@@ -334,7 +334,7 @@
             "requestsCpu": "250m",
             "requestsMemory": "2Gi",
             "requestsGiB": 2,
-            "limitsCpu": "2",
+            "limitsCpu": "4",
             "limitsMemory": "10240Mi",
             "poolMemoryLimitsMiB": 10240
         },
@@ -352,7 +352,7 @@
             "requestsCpu": "250m",
             "requestsMemory": "2Gi",
             "requestsGiB": 2,
-            "limitsCpu": "2",
+            "limitsCpu": "4",
             "limitsMemory": "10240Mi",
             "poolMemoryLimitsMiB": 10240
         }
@@ -378,7 +378,7 @@
         "wakeupPath": "/readyz",
         "wakeupTimeoutSeconds": 30,
         "maxProcessMin": 1440,
-        "cpuMillicores": 2000,
+        "cpuMillicores": 4000,
         "actorMemoryBytes": 10200547328,
         "preferredFidelity": "SNAPSHOT_FIDELITY_MEMORY",
         "goldenSnapshotMode": "GOLDEN_SNAPSHOT_MODE_DISABLED",

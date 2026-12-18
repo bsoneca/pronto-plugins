@@ -397,21 +397,28 @@ const isNoDiffStep = (st) => /git status --porcelain/.test(String(st?.cmd));
 /** Builds the implementation brief handed to `claude -p` inside the job container.
  * Claude runs the verifier's steps with the full-suite switch (`UNIT_ALL`, `--all`) taken off: a plain `./saytw test` reports a suite whose
  * inputs are unchanged since its last green run as cached, while the full run costs most of the time budget (PRONTO-3628); the verifier
- * runs the full gate afterwards, offline. The verifier's own steps are listed as the bar only when they differ from Claude's. */
+ * runs the full gate afterwards, offline. The verifier's own steps are listed as the bar only when they differ from Claude's. A step flagged
+ * `verifyOnly` (PRONTO-3814: a target's `verifyVerbs`, the host integration suite) is never in Claude's list, only in the bar; when one of them is
+ * `./saytw integrate@host`, Claude is told it may check a single scenario with `ONLY=<scenario id>` and must not run the whole suite. */
 export function buildBrief(issue, rulesText = "", gateSteps = []) {
   const steps = (gateSteps ?? []).filter((st) => st?.cmd);
+  // A `verifyOnly` step (PRONTO-3814) is one the verify actor runs and the implementer never does: it stays in the bar, out of the run list.
+  const runSteps = steps.filter((st) => st.verifyOnly !== true);
   const noSwitch = "Never set UNIT_ALL or pass --all when you test: the verifier runs the full gate afterwards, offline, and a failure there is a failed run.";
   const cachedNote = "In a fresh actor your first plain test runs every suite (the green-run records are not seeded, PRONTO-3630); repeats run only the suites your edits touched.";
+  const hostNote = "To check one scenario you changed, run `ONLY=<scenario id> MENU_TIME=report SCENARIOS_SOFTWARE_GL=skip ./saytw integrate@host` from the app's folder (this machine is slower than the phone profile and has no GPU, as the verify actor's); never run the whole suite — the verify actor runs it.";
   let verify;
   if (steps.length > 0) {
-    const mine = [...new Set(steps.filter((st) => !isNoDiffStep(st)).map((st) => stepText(plainStep(st))))];
+    const mine = [...new Set(runSteps.filter((st) => !isNoDiffStep(st)).map((st) => stepText(plainStep(st))))];
     const bar = [...new Set(steps.map((st) => stepText({ cmd: String(st.cmd), env: st.env ?? {} })))];
     const differs = mine.join("\n") !== bar.join("\n");
-    const generates = steps.some((st) => /\bgenerate\b/.test(String(st.cmd)));
-    const tests = steps.some((st) => /\btest\b/.test(String(st.cmd)));
+    const generates = runSteps.some((st) => /\bgenerate\b/.test(String(st.cmd)));
+    const tests = runSteps.some((st) => /\btest\b/.test(String(st.cmd)));
+    const hostVerify = steps.some((st) => st.verifyOnly === true && /integrate@host/.test(String(st.cmd)));
     verify = [
       `Before you commit, run these, in this order, from the repository root, and fix what fails${generates ? " (the verifier fails on a generated file you did not stage, so `git add` what generate wrote)" : ""}:\n${mine.map((g) => `- ${g}`).join("\n")}`,
       tests ? cachedNote : "",
+      hostVerify ? hostNote : "",
       differs ? `${noSwitch} For the bar only (not commands to copy), the verifier runs:\n${bar.map((g) => `- ${g}`).join("\n")}` : "",
     ].filter(Boolean).join("\n\n");
   } else {

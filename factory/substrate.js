@@ -787,9 +787,11 @@ const STEP_ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
 const SECRET_IN_ENV = /sk-ant-|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_/;
 
 /** Builds deterministic Sayt/gate workflow commands for a target repository, as `commands` and as `steps` (`{cmd, timeoutMs, env}`:
- * a target's optional `timeoutSec`, default 600, and `env`, names `^[A-Z_][A-Z0-9_]*$` and values with no token in them).
+ * a target's optional `timeoutSec`, default 600, and `env`, names `^[A-Z_][A-Z0-9_]*$` and values with no token in them). A target's optional
+ * `verifyVerbs` (PRONTO-3814) are its verify-only verbs: appended after `verbs` as steps flagged `verifyOnly: true`, so `buildBrief` lists
+ * them for the bar and not for the implementer to run.
  * @param {string} repoKind
- * @param {{ includeBrawlChess?: boolean, targets?: string[], targetConfig?: { admittedTargets?: Array<{ path: string, admitted?: boolean, fromRoot?: boolean, verbs?: string[], timeoutSec?: number, env?: Record<string, string> }> } }} [opts]
+ * @param {{ includeBrawlChess?: boolean, targets?: string[], targetConfig?: { admittedTargets?: Array<{ path: string, admitted?: boolean, fromRoot?: boolean, verbs?: string[], verifyVerbs?: string[], timeoutSec?: number, env?: Record<string, string> }> } }} [opts]
  */
 export function buildProntoWorkflowCommands(repoKind, opts = {}) {
   const norm = String(repoKind ?? "").replace(/^bsoneca\//, "");
@@ -837,11 +839,17 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
         if (typeof value !== "string" || SECRET_IN_ENV.test(value)) throw new Error(`invalid env value for ${t.path}: ${name}`);
         env[name] = value;
       }
-      for (const v of Array.isArray(t.verbs) ? t.verbs : []) {
+      // `verifyVerbs` are the target's verify-only verbs (PRONTO-3814): appended after `verbs`, same placement, timeout and env, flagged
+      // `verifyOnly` so the brief keeps them out of what the implementer runs (they belong to the bar, the verify actor, which runs them offline).
+      const verbs = [
+        ...(Array.isArray(t.verbs) ? t.verbs : []).map((v) => ({ v, verifyOnly: false })),
+        ...(Array.isArray(t.verifyVerbs) ? t.verifyVerbs : []).map((v) => ({ v, verifyOnly: true })),
+      ];
+      for (const { v, verifyOnly } of verbs) {
         // The same placement rule as pronto's tools/factory/target.js buildTargetGateCommands.
         const cmd = t.fromRoot || v.startsWith("(") || v.includes(t.path) ? v : `(cd ${t.path} && ${v})`;
         cmds.push(cmd);
-        steps.push({ cmd, timeoutMs: timeoutSec * 1000, env: { ...env } });
+        steps.push(verifyOnly ? { cmd, timeoutMs: timeoutSec * 1000, env: { ...env }, verifyOnly: true } : { cmd, timeoutMs: timeoutSec * 1000, env: { ...env } });
       }
     }
     return {
@@ -1321,8 +1329,10 @@ export function resumeStep(stderr, waitedMs, cfg = substrate.admission) {
   return { action: "wait", why: "no worker has room yet" };
 }
 
-/** What differs between the cluster's WorkerPools and templates and what this version of the config would apply: each pool's replicas, template labels and
- * nodeSelector (the role label and the node), a pool that is missing, and a global template an earlier version left. Empty when the cluster is as configured.
+/** What differs between the cluster's WorkerPools and templates and what this version of the config would apply: each pool's replicas, template labels,
+ * nodeSelector (the role label and the node) and resources (the CPU and memory an actor gets: a pool applied with an older limit would hand a run less than
+ * the config says, PRONTO-3814), a pool that is missing, and a global template an earlier version left. Empty when the cluster is as configured.
+ * Resources compare by amount, so the API server's normal form (`4000m` read back as `4`) is no drift.
  * @param {any} poolsJson `kubectl get workerpools -o json`, parsed
  * @param {string[]} templateNames the atespace's ActorTemplates
  * @param {any} [cfg] substrate */
@@ -1330,6 +1340,11 @@ export function clusterConfigDrift(poolsJson, templateNames, cfg = substrate) {
   const out = [];
   const items = Array.isArray(poolsJson?.items) ? poolsJson.items : [];
   const same = (a, b) => JSON.stringify(Object.entries(a ?? {}).sort()) === JSON.stringify(Object.entries(b ?? {}).sort());
+  const units = { m: 1e-3, k: 1e3, M: 1e6, G: 1e9, T: 1e12, Ki: 2 ** 10, Mi: 2 ** 20, Gi: 2 ** 30, Ti: 2 ** 40 };
+  const amount = (q) => {
+    const m = /^([0-9.]+)(m|k|M|G|T|Ki|Mi|Gi|Ti)?$/.exec(String(q ?? "").trim());
+    return m ? Number(m[1]) * (m[2] ? units[m[2]] : 1) : NaN;
+  };
   for (const pool of Object.values(cfg.workerPools ?? {})) {
     const live = items.find((i) => i?.metadata?.name === pool.name);
     if (!live) {
@@ -1339,6 +1354,13 @@ export function clusterConfigDrift(poolsJson, templateNames, cfg = substrate) {
     const want = workerPoolManifest(pool, cfg.workerImage);
     if (!same(live.spec?.template?.labels, want.spec.template.labels)) out.push(`WorkerPool ${pool.name}: template labels differ (want ${JSON.stringify(want.spec.template.labels)})`);
     if (!same(live.spec?.template?.nodeSelector, want.spec.template.nodeSelector)) out.push(`WorkerPool ${pool.name}: nodeSelector differs (want ${JSON.stringify(want.spec.template.nodeSelector)})`);
+    for (const kind of ["requests", "limits"]) {
+      for (const res of ["cpu", "memory"]) {
+        const got = live.spec?.template?.resources?.[kind]?.[res];
+        const wanted = want.spec.template.resources[kind][res];
+        if (!(amount(got) === amount(wanted))) out.push(`WorkerPool ${pool.name}: ${kind}.${res} ${String(got)}, want ${wanted}`);
+      }
+    }
     if (Number(live.spec?.replicas) !== want.spec.replicas) out.push(`WorkerPool ${pool.name}: replicas ${String(live.spec?.replicas)}, want ${want.spec.replicas}`);
   }
   for (const name of cfg.actorTemplates?.legacy ?? []) {
