@@ -120,6 +120,31 @@ cases: {
 		{call: "harness.shadowVerdict", args: [{at: 10, hash: "invalid"}], expect: null},
 		{call: "harness.shadowVerdict", args: [{at: 10, blocked: true, extra: "private"}], expect: {at: 10, blocked: true}},
 	]}
+	"only a PR matching both the successful main artifact and the live cache skips": {suite: "harness", steps: [
+		{call: "harness.shadowRuns", args: [[
+			{copy: "a", event: "push", all: true, publish: "green"},
+			for change in [{}, {all: true}, {release: true}, {event: "push"}, {lock: "changed"}, {input: "changed"}] {
+				{copy: "b", reader: true, baseline: "green", change}
+			},
+			{copy: "b", reader: true, baseline: "missing"},
+			{copy: "b", reader: true, baseline: "green", input: ""},
+		], _sample, false], expect: {results: [
+			["miss", "pass", "publish", 0, true], ["hit", "skipped", "cached", 0, false],
+			for _ in [1, 2, 3] {["hit", "pass", "verified", 0, true]},
+			["miss", "pass", "readonly", 0, true], ["miss", "pass", "readonly", 0, true],
+			["hit", "pass", "verified", 0, true], ["miss", "fail", "readonly", 1, true],
+		], leaked: false}},
+	]}
+	"a Node filesystem read escapes the Deno trace, so a matching PR still catches the failure": {suite: "harness", steps: [
+		{call: "harness.shadowRuns", args: [[
+			{copy: "a", event: "push", all: true, publish: "green"},
+			{copy: "b", reader: true, baseline: "green", fail: true},
+			{copy: "b", fail: true}, {copy: "a", reader: true, baseline: "green"},
+		], _sample], expect: {results: [
+			["miss", "pass", "publish", 0, true], ["hit", "fail", "disagree", 1, true],
+			["hit", "fail", "quarantine", 1, true], ["quarantined", "pass", "quarantined", 0, true],
+		], leaked: false}},
+	]}
 	"a hit executes in a fresh checkout, under UNIT_ALL and over a warm local green": {suite: "harness", steps: [
 		{call: "harness.shadowRuns", args: [[
 			{copy: "a"}, {copy: "b", reader: true, all: true}, {copy: "b"},

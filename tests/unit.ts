@@ -45,7 +45,8 @@ if (!Deno.env.get("CUE")) {
 }
 
 const shadowDir = Deno.env.get("UNIT_SHADOW_DIR");
-const all = Deno.args.includes("--all") || !!Deno.env.get("UNIT_ALL") || !!shadowDir;
+const forced = Deno.args.includes("--all") || !!Deno.env.get("UNIT_ALL") || !!Deno.env.get("SCENARIOS_ALL") || Deno.env.get("STACK_PRIORITY") === "release";
+const all = forced || !!shadowDir;
 const [suite, share] = Deno.args.filter((a) => a !== "--all");
 if (!suite) throw new Error("name the suite (tests/unit/suites.cue)");
 // UNIT_SUITES: a suite outside the named chunk says so and exits green, before anything runs.
@@ -182,6 +183,7 @@ function modules(): string[] | null {
   // deno-lint-ignore no-explicit-any
   const byUrl: Record<string, any> = {};
   for (const m of ms) {
+    if (shadowDir && (m.error || m.dependencies?.some((d: { code?: { error?: string } }) => d.code?.error))) return null;
     byUrl[m.specifier] = m;
     // deno-lint-ignore no-explicit-any
     graph[m.specifier] = (m.dependencies ?? []).map((d: any) => d.code?.specifier).filter(Boolean).map(to);
@@ -273,8 +275,8 @@ function persist(path: string, content: string | null, prune = false, keep = 0) 
   });
 }
 
-// Shadowing can only force execution. Only the parent opens the optional backend;
-// a bad snapshot or an unavailable cache cannot decide the test process's exit.
+// A rolling hit alone is a prediction. Only a PR with the successful main
+// attempt's own artifact can reuse it. Both stores must independently match.
 async function predict(base: string[] | null) {
   if (!shadowDir || !base || share) return;
   const { claim, observation, replay } = await import("./unit/shadow.js");
@@ -292,7 +294,17 @@ async function predict(base: string[] | null) {
   if (!slot) return;
   const sources = () => key([...fs.readDirSync(dir)].filter((e) => e.name.endsWith(".cue")).map((e) => `${e.name} ${hashOf(dir + e.name)}`));
   const before = sources();
-  const { state, finish } = claim(shadowDir, slot, write, (names: object) => replay(app, names, () => filesUnder(app), valueOf));
+  const read = (names: object) => replay(app, names, () => filesUnder(app), valueOf);
+  const { state, finish } = claim(shadowDir, slot, write, read);
+  const baseline = Deno.env.get("UNIT_BASELINE_DIR");
+  // The child observes Deno I/O, not Node's filesystem or subprocess APIs.
+  // Only content-hashed modules and these runtime-pinned builtins qualify.
+  const opaque = base.some((line) => line.startsWith("module ") && !/^module node:(crypto|path)$/.test(line) && !/ [a-f0-9]{64}$/.test(line));
+  if (state === "hit" && baseline && !write && !forced && Deno.env.get("GITHUB_EVENT_NAME") === "pull_request" &&
+      !opaque && claim(baseline, slot, false, read).state === "hit") {
+    await Deno.stdout.write(new TextEncoder().encode(`${suite}: main prediction=hit actual=skipped result=cached cases=${mine.length}\n`));
+    Deno.exit(0);
+  }
   console.log(`${suite}: shadow prediction=${state} mode=${write ? "writer" : "reader"}`);
   return (green: boolean, seen: Seen | null) => {
     const candidate = finish && green && seen ? observation(app, seen) : null;
@@ -308,6 +320,7 @@ async function predict(base: string[] | null) {
 const observedTo = Deno.env.get("UNIT_OBSERVED_TO");
 if (!observedTo) {
   const base = fixed();
+  const compare = await predict(base).catch(() => { console.warn(`${suite}: shadow unavailable`); });
   // deno-lint-ignore no-explicit-any
   let last: any = null;
   const record = base ? recordIn(base) : null;
@@ -328,7 +341,6 @@ if (!observedTo) {
     console.log(`${suite}: runs, its inputs changed: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? `, and ${changed.length - 5} more` : ""}`);
   } else if (base) console.log(`${suite}: runs, ${all ? "every suite asked for" : "no green run kept"}`);
   else console.log(`${suite}: runs, its module graph could not be read (deno info)`);
-  const compare = await predict(base).catch(() => { console.warn(`${suite}: shadow unavailable`); });
   // A run forgets the last green one until it is green itself.
   // Its own scratch, in the temp dir: no other job's run shares a name with it.
   const pending = `${resolve(tmpdir())}/unit-${suite}-${crypto.randomUUID()}.pending`;
@@ -382,7 +394,7 @@ if (!observedTo) {
 const temp = resolve(tmpdir());
 const task = resolve(app, ".task");
 // Nested runners do not inherit the outer suite's store.
-if (shadowDir) for (const name of ["UNIT_SHADOW_DIR", "UNIT_SHADOW_WRITE", "UNIT_SHADOW_SCOPE"]) Deno.env.delete(name);
+if (shadowDir) for (const name of ["UNIT_SHADOW_DIR", "UNIT_SHADOW_WRITE", "UNIT_SHADOW_SCOPE", "UNIT_BASELINE_DIR"]) Deno.env.delete(name);
 const seen: Seen = { read: {}, dir: {}, stat: {}, env: {}, tree: {}, cmd: [] };
 const wrote = new Set<string>();
 const envSet = new Set<string>();

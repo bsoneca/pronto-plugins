@@ -108,7 +108,7 @@ export function shadowPrivate(cmd, env, open) {
 
 // Two independent copies of the runner. The fixture's unobserved switch simulates
 // a false prediction without changing the cases, modules or observed inputs.
-export async function shadowRuns(runs, cases) {
+export async function shadowRuns(runs, cases, node = true) {
   const root = await Deno.makeTempDir();
   const shared = `${root}/shared`;
   try {
@@ -119,21 +119,26 @@ export async function shadowRuns(runs, cases) {
       for (const f of ["unit.ts", "unit/select.js", "unit/shadow.js", "unit/shadow.json", "unit/schema.cue"]) {
         await Deno.writeFile(`${cwd}/tests/${f}`, await Deno.readFile(new URL(`../${f}`, import.meta.url)));
       }
-      await Deno.writeTextFile(`${cwd}/tests/unit/registry.js`, `import { existsSync } from 'node:fs';
-export const registry = (_suite) => ({ sample: { check: () => Deno.readTextFileSync('input').length && Deno.env.get('TZ') && !existsSync('fail') } });`);
+      await Deno.writeTextFile(`${cwd}/tests/unit/registry.js`, `${node ? "import { existsSync } from 'node:fs';" : ""}
+export const registry = (_suite) => ({ sample: { check: () => Deno.readTextFileSync('input').length > 0 && !!Deno.env.get('TZ')${node ? " && !existsSync('fail')" : ""} } });`);
     }
     const results = [];
-    for (const { copy, all, reader, input, fail, scope, zone, lock } of runs) {
+    for (const { copy, all, reader, input, fail, scope, zone, lock, publish, baseline, event, release } of runs) {
       const cwd = `${root}/${copy}`;
       await Deno.writeTextFile(`${cwd}/input`, input ?? "sample");
       await Deno.writeTextFile(`${cwd}/mise.lock`, lock ?? "pin");
       if (fail) await Deno.writeTextFile(`${cwd}/fail`, "");
       const env = { CUE: Deno.env.get("CUE"), PATH: Deno.env.get("PATH"), TMPDIR: root, TZ: zone ?? "Etc/UTC",
         UNIT_CASES_FROM: `${root}/cases`, UNIT_SHADOW_DIR: shared, UNIT_SHADOW_SCOPE: scope ?? "fixture", UNIT_SHADOW_WRITE: reader ? "0" : "1",
+        UNIT_BASELINE_DIR: baseline ? `${root}/${baseline}` : "", GITHUB_EVENT_NAME: event ?? "pull_request", STACK_PRIORITY: release ? "release" : "",
         UNIT_ALL: all ? "1" : "", NO_COLOR: "1" };
       const r = await new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "sample"], cwd, env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
+      if (publish && r.success) {
+        await Deno.mkdir(`${root}/${publish}`);
+        for (const f of Deno.readDirSync(shared)) if (f.name.endsWith(".json")) await Deno.copyFile(`${shared}/${f.name}`, `${root}/${publish}/${f.name}`);
+      }
       const out = new TextDecoder().decode(r.stdout);
-      const m = /shadow prediction=(\w+) actual=(\w+) result=(\w+)/.exec(out);
+      const m = /(?:shadow|main) prediction=(\w+) actual=(\w+) result=(\w+)/.exec(out);
       if (!m) throw new Error(`no comparison: ${out} ${new TextDecoder().decode(r.stderr)}`);
       results.push([m[1], m[2], m[3], r.code, /^sample > executes \.\.\. (ok|FAILED)/m.test(out)]);
     }

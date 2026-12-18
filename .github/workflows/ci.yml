@@ -17,6 +17,9 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       verdicts: ${{ steps.verdicts.outputs.artifact-id }}
     # mise asks GitHub's API for the tools' releases and attestations: with the run's read-only
@@ -573,17 +576,35 @@ jobs:
       # bin/pronto-ios generates, placeholders filled, sourced as sayt runs it. Every other script is parsed as it stands.
       - name: Parse each nushell script
         run: sayt --script tools.nu nu -c 'let bad = (glob **/*.nu | where {|f| not ($f | str contains "/ios/template/") } | where {|f| not (nu-check $f) }); if ($bad | is-not-empty) { print $bad; exit 1 }'
+      # The rolling cache includes partial and failed runs. Only the exact successful
+      # main attempt's own verdicts can authorize reuse. No older fallback on error.
+      - name: Read the last successful main unit results
+        id: baseline
+        if: github.event_name == 'pull_request' && github.base_ref == 'main' && vars.UNIT_REUSE != 'off' && steps.shadow.outputs.cache-matched-key != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" |
+            jq -er --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[0] | select(.head_repository.full_name == $repo and .head_branch == "main" and .event == "push" and .conclusion == "success") | [.id, .run_attempt] | @tsv')
+          read -r id attempt <<< "$run"
+          dir=$(mktemp -d)
+          gh run download "$id" -n "unit-verdicts-$attempt" -D "$dir"
+          echo "Using main run $id, attempt $attempt"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
       # The cases' CUE is evaluated once here, from this tree, and handed to every suite (UNIT_CASES_FROM, tests/unit.ts), which otherwise vets and exports all of
       # tests/unit/*.cue again before its first case. The same commands, so the same gate: a vet or export failure fails the step, and a missing or empty export
       # fails the suite that reads it (no cases ran), never a pass with zero cases. The file is removed first, so no earlier one is read, and made read-only. The list
       # is the one tests/unit.ts reads: every name ending in .cue, a dot file too (dotglob).
       - name: Test the intents (tests/unit/*.cue)
         env:
-          UNIT_ALL: '1'
+          UNIT_BASELINE_DIR: ${{ steps.baseline.outputs.dir }}
           UNIT_SHADOW_DIR: ${{ runner.temp }}/unit-shadow
           UNIT_SHADOW_SCOPE: ${{ github.repository_id }}/main/ubuntu-24.04
           UNIT_SHADOW_WRITE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
         run: |
+          if [ -z "$UNIT_BASELINE_DIR" ]; then export UNIT_ALL=1; fi
+          export UNIT_SHADOW_SCOPE="$UNIT_SHADOW_SCOPE/$ImageOS/$ImageVersion"
           cases="$RUNNER_TEMP/unit-cases.json"
           rm -f "$cases"
           shopt -s dotglob
@@ -606,9 +627,9 @@ jobs:
           deno check --no-config --lock=vault/deno.lock --frozen vault/vault.ts vault/emit.ts
           for s in $suites; do
             runner=()
-            # These subprocess suites have declared inputs. Compare once, with UNIT_ALL still set.
+            # These subprocess suites have declared inputs and still run in full.
             case "$s" in
-              devflow|machine|registries) runner=(env -u UNIT_SHADOW_DIR -u UNIT_SHADOW_WRITE -u UNIT_SHADOW_SCOPE deno run --no-config -A .github/scripts/check-shadow.js "$s") ;;
+              devflow|machine|registries) runner=(env -u UNIT_SHADOW_DIR -u UNIT_SHADOW_WRITE -u UNIT_SHADOW_SCOPE -u UNIT_BASELINE_DIR UNIT_ALL=1 deno run --no-config -A .github/scripts/check-shadow.js "$s") ;;
             esac
             "${runner[@]}" deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1
           done
@@ -626,7 +647,7 @@ jobs:
         with:
           name: unit-verdicts-${{ github.run_attempt }}
           path: ${{ runner.temp }}/verdicts/*.json
-          retention-days: 1
+          retention-days: 7
       # pronto-api (api/, tests/unit/api_generate.cue): its views run on PGlite, its door in caddy,
       # the version pronto's doors run (caddy:2.11.7-alpine), checked against its release's digest.
       - name: Test pronto-api (caddy 2.11.7)

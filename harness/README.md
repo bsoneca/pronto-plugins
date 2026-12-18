@@ -84,7 +84,20 @@ The command vets and exports each tree, runs the base, prints the predicted run 
 
 `tests/unit/impact.js` builds the [reverse graph](../docs/test-impact-graph.md) from registry imports, each suite's evaluated cases, and local observations. The runner treats a subprocess or an unresolved input as a reason to run. Never upload the local records. `tests/scenarios/impact.js` takes the rehearsal planner's input and additionally checks shared asset digests against the recorded checkout. It can only add to the existing plan. Neither adapter changes the required gate or release plan.
 
-## Shared predictions never skip tests
+## PRs reuse the last successful main run
+
+For a pull request into main, CI downloads the unit verdicts from the latest successful
+`ci.yml` push to main, by run ID and attempt. It never runs the base to build this baseline.
+The ordinary unit step vets and exports all cases and checks the entire inventory. A suite
+prints `actual=skipped result=cached` only when both the artifact and the rolling snapshot
+match the current inputs. The snapshot alone can contain results from failed workflows;
+the artifact alone cannot see later quarantines. Neither is enough on its own.
+
+Missing evidence runs the suite. A new runner, image, toolchain or changed input also runs it.
+Node filesystem calls bypass the Deno observer, so only content-hashed modules and the pinned
+`node:path` and `node:crypto` builtins qualify. Main always runs in full. Set the repository
+variable `UNIT_REUSE=off` to force the full PR unit step without changing the workflow.
+The separate paired graph check above still verifies predictions when the planner changes.
 
 Set `UNIT_SHADOW_DIR` to a dedicated directory outside the checkout and `UNIT_SHADOW_SCOPE` to
 the same repository, app and trust domain in both checkouts. Give only trusted producers write
@@ -116,7 +129,7 @@ The machine suite includes the local `devflow/schema.cue`. Its `flakeBoardPin` c
 fetches `origin/main` and compares that remote schema with the pinned commit. That live
 comparison sits outside the fingerprint and must always run, even on a predicted hit.
 
-Only the node release groups can reuse a green main verdict on a pull request. Set the
+The node release groups have a separate reuse policy. Set the
 repository variable `NODE_RELEASE_REUSE` to `off` to force execution. Main, `UNIT_ALL`,
 `SCENARIOS_ALL` and release rehearsals always run everything. Other checks, including
 the engine contracts, still run on a hit.
@@ -141,7 +154,7 @@ queues: it merges those verdicts into the latest snapshot by workflow run number
 Quarantine wins in either order. Its seven days start when it is set; seeing it again does not
 refresh the timestamp. If restore misses, the publisher seeds only after the caches API confirms
 there are no matching main snapshots. Eviction (seven days unused or cache capacity pressure) can
-erase quarantines as well as greens. That costs prediction history only: every suite still runs.
+erase quarantines as well as greens. Without a restored snapshot, PRs run all unit suites.
 Refresh the machine here with
 `cue export ./harness/export -e files | jq -j '.["tests/unit/shadow.json"].text' > tests/unit/shadow.json`.
 
