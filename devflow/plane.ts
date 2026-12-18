@@ -14,7 +14,7 @@ const timeoutMs = () => Number(Deno.env.get("PLANE_TIMEOUT_MS") ?? "") || 30_000
 // (a token file each, held only while a fetch runs), a breaker (down-until) that stops new calls
 // while Plane is answering 502, 503, 504 or nothing, and each process has a budget of retries.
 export const callsDir = () => Deno.env.get("PLANE_CALLS_DIR") || `${Deno.env.get("HOME") ?? "/tmp"}/.cache/pronto/devflow/plane-calls`;
-const concurrency = () => Number(Deno.env.get("PLANE_CONCURRENCY") ?? "") || 4;
+const concurrency = () => Math.max(1, Number(Deno.env.get("PLANE_CONCURRENCY")) || 4);
 const retryBudget = () => Number(Deno.env.get("PLANE_RETRY_BUDGET") ?? "") || 6;
 let retriesSpent = 0;
 
@@ -30,32 +30,70 @@ export async function downUntil(dir: string): Promise<number | null> {
   }
 }
 
-/** Takes one of the machine's request slots, or throws when none is free by `deadline`. A token file
- * holds its owner's nonce and is older than the call's own timeout (+ 5 s) only when its process was
- * killed: it is then moved aside (a rename, which one process wins) and the slot taken. */
-async function takeToken(dir: string, deadline: number): Promise<{ path: string; nonce: string }> {
+// A module scan can submit dozens of reads at once. Queue them here before starting
+// the shared-slot timeout, so the next page cannot jump ahead of a waiting module.
+let active = 0;
+const waiting: (() => void)[] = [];
+async function enter() {
+  if (active < concurrency()) active++;
+  else await new Promise<void>((resolve) => waiting.push(resolve));
+}
+function leave() {
+  const next = waiting.shift();
+  if (next) next();
+  else active--;
+}
+
+// A process finishing a page can otherwise reclaim its slot while other processes
+// sleep. Reserve openings for older waiters. Only createNew grants a slot.
+async function takeToken(dir: string, deadline: number) {
   await Deno.mkdir(dir, { recursive: true });
-  const nonce = crypto.randomUUID();
-  for (;;) {
-    for (let i = 0; i < concurrency(); i++) {
-      const path = `${dir}/call-${i}`;
-      try {
-        const f = await Deno.open(path, { write: true, createNew: true });
-        await f.write(new TextEncoder().encode(nonce));
-        f.close();
-        return { path, nonce };
-      } catch (e) {
-        if (!(e instanceof Deno.errors.AlreadyExists)) throw e;
-        try {
-          if (Date.now() - ((await Deno.stat(path)).mtime?.getTime() ?? Date.now()) > timeoutMs() + 5000) {
-            await Deno.rename(path, `${path}.stale-${nonce}`);
-            await Deno.remove(`${path}.stale-${nonce}`);
-          }
-        } catch { /* released or taken over by another process meanwhile */ }
+  const ticket = `wait-${Date.now()}-${deadline}-${crypto.randomUUID()}`;
+  await Deno.writeTextFile(`${dir}/${ticket}`, "", { createNew: true });
+  try {
+    for (;;) {
+      let earlier = 0;
+      const held = new Set<string>();
+      for await (const { name } of Deno.readDir(dir)) {
+        if (name.startsWith("call-")) held.add(name);
+        const wait = /^wait-\d+-(\d+)-[\da-f-]+$/.exec(name);
+        if (!wait || name === ticket) continue;
+        if (Number(wait[1]) <= Date.now()) await Deno.remove(`${dir}/${name}`).catch(() => {});
+        else if (name < ticket) earlier++;
       }
+      const nonce = crypto.randomUUID();
+      const oldest = earlier === 0;
+      for (let i = 0; i < concurrency(); i++) {
+        const slot = `call-${i}`;
+        const path = `${dir}/${slot}`;
+        if (held.has(slot)) {
+          // Only the oldest waiter reaps tokens left behind by killed calls.
+          if (oldest) {
+            try {
+              if (Date.now() - ((await Deno.stat(path)).mtime?.getTime() ?? Date.now()) > timeoutMs() + 5000) {
+                await Deno.rename(path, `${path}.stale-${nonce}`);
+                await Deno.remove(`${path}.stale-${nonce}`);
+              }
+            } catch { /* released meanwhile */ }
+          }
+          continue;
+        }
+        if (earlier > 0) {
+          earlier--;
+          continue;
+        }
+        try {
+          await Deno.writeTextFile(path, nonce, { createNew: true });
+          return { path, nonce };
+        } catch (e) {
+          if (!(e instanceof Deno.errors.AlreadyExists)) throw e;
+        }
+      }
+      if (Date.now() >= deadline) throw new Error(`plane: no request slot free in ${timeoutMs() / 1000} s (${concurrency()} in flight on this machine, ${dir})`);
+      await sleep(50 + Math.random() * 100);
     }
-    if (Date.now() >= deadline) throw new Error(`plane: no request slot free in ${timeoutMs() / 1000} s (${concurrency()} in flight on this machine, ${dir})`);
-    await sleep(50 + Math.random() * 100);
+  } finally {
+    await Deno.remove(`${dir}/${ticket}`).catch(() => {});
   }
 }
 
@@ -81,16 +119,23 @@ export class Plane implements Board {
   private async call(method: string, path: string, body?: unknown): Promise<any> {
     const url = path.startsWith("http") ? path : `${this.origin}/api/v1${path}`;
     const dir = callsDir();
+    const checkBreaker = async () => {
+      const until = await downUntil(dir);
+      if (until !== null && breakerOpen(until, Date.now())) throw new Error(`plane unavailable until ${brt(until)} BRT (${method} ${path})`);
+    };
     for (let attempt = 0; ; attempt++) {
-      // The breaker is read before a call is first made, never between its retries (they are already
-      // backing off), and it expires on its own.
-      if (attempt === 0) {
-        const until = await downUntil(dir);
-        if (until !== null && breakerOpen(until, Date.now())) throw new Error(`plane unavailable until ${brt(until)} BRT (${method} ${path})`);
+      await enter();
+      let token;
+      try {
+        // Another process can open the breaker during the wait. Retries already back off.
+        if (attempt === 0) await checkBreaker();
+        token = await takeToken(dir, Date.now() + timeoutMs());
+        if (attempt === 0) await checkBreaker();
+      } catch (e) {
+        if (token) await giveToken(token);
+        leave();
+        throw e;
       }
-      // Waiting for a slot has its own timeout; the fetch gets the whole of PLANE_TIMEOUT_MS once it holds one,
-      // so a busy machine never reads as a slow Plane (and never trips the breaker).
-      const token = await takeToken(dir, Date.now() + timeoutMs());
       // Each call waits PLANE_TIMEOUT_MS at most (30 s): one that never answers held a verb for ever
       // (PRONTO-341). flow.js askAgain says which failures are asked again: a 429 (Plane limits a
       // token's calls a minute, env.api_key_rate_limit), and a timeout, a lost connection or a 5xx of
@@ -114,10 +159,13 @@ export class Plane implements Board {
       } catch (e) {
         failure = e instanceof DOMException && (e.name === "TimeoutError" || e.name === "AbortError") ? "timeout" : "network";
         text = String(e);
+      }
+      try {
+        await tripBreaker(dir, failure, retryAfter);
       } finally {
         await giveToken(token);
+        leave();
       }
-      await tripBreaker(dir, failure, retryAfter);
       if (ok) {
         if (!text) return null;
         try {

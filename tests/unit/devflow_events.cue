@@ -997,6 +997,11 @@ cases: {
 	"events: a Plane call that gets a 429 writes the shared breaker and goes on after Retry-After": {suite: "devflow", steps: [
 		{call: "queue.plane429", expect: {fetches: 2, ok: true, wrote: true}},
 	]}
+	"events: Plane gives waiting reads a turn before the next page and releases a failed request": {suite: "devflow", steps: [
+		{call: "queue.planeQueue", args: [200], expect: {order: ["projects", "states", "labels", "next"], results: ["fulfilled", "fulfilled", "fulfilled"], slots: 0}},
+		{call: "queue.planeQueue", args: [400], expect: {order: ["projects", "states", "labels"], results: ["rejected", "fulfilled", "fulfilled"], slots: 0}},
+		{call: "queue.planeTickets", expect: {during: ["call-1", "live"], after: ["live"]}},
+	]}
 	"events: the events of every replay fixture pass cue vet against #IssueEvent and #ReleaseEvent, so the JS shape check cannot drift": {suite: "devflow", steps: [
 		{call: "queue.issueReplayOf", args: [_issueTour, _issueRoles]},
 		{get: "events"},
