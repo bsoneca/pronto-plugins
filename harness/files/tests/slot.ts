@@ -1809,7 +1809,8 @@ const taskScript = (taskfile: string, name: string): string[] => {
   const missing = (what: string) => new Error(`.bayt/${name} has no ${what}: regenerate it (./saytw generate)`);
   if (!block) throw missing("default task command");
   const cmd = block[1].split("\n").map((l) => l.slice(6)).join("\n");
-  const nu = /^nu -c "([\s\S]*)"\s*$/.exec(cmd);
+  // bayt 0.86 wraps the script in its cache run (`{{.BAYTW}} nu -c "..."`): the slot runs the script itself.
+  const nu = /^(?:\{\{\.BAYTW\}\} )?nu -c "([\s\S]*)"\s*$/.exec(cmd);
   if (!nu) throw missing("nu -c command");
   return nu[1].replace(/\\([$`"\\\n])/g, "$1").split("\n");
 };

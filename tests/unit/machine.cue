@@ -1297,3 +1297,25 @@ cases: "the flake filer's pinned board.ts reads the devflow schema main has": {
 		{get: "current", expect: [true], why: "the pinned commit's devflow/schema.cue is origin/main's: after a pull request changes devflow/schema.cue, move the pin to its merge"},
 	]
 }
+_taskfileHead: "tasks:\n  default:\n    cmds:\n    - |-\n"
+cases: "the slot reads integrate's script from a Taskfile bayt wrote before 0.86": {
+	suite: "machine"
+	steps: [
+		{call: "machine.integratingOf", args: [{taskfile: _taskfileHead + "      nu -c \"let a = 1\n      print \\$a\"\n    deps:\n    - \"::bayt:launch\"\n"}]},
+		{get: "script", expect: "let a = 1\nprint $a", why: "the nu script, unescaped"},
+	]
+}
+cases: "the slot reads integrate's script from a Taskfile bayt 0.86 wraps in its cache run": {
+	suite: "machine"
+	steps: [
+		{call: "machine.integratingOf", args: [{taskfile: _taskfileHead + "      {{.BAYTW}} nu -c \"let a = 1\n      print \\$a\"\n    - defer: \"{{if not .EXIT_CODE}}mise x -- bayt fingerprint{{end}}\"\n"}]},
+		{get: "script", expect: "let a = 1\nprint $a", why: "the same script: the slot runs it without bayt's wrapper, and the defer line is not part of it"},
+	]
+}
+cases: "the slot refuses an integrate Taskfile whose command is not a nu script": {
+	suite: "machine"
+	steps: [
+		{call: "machine.integratingOf", args: [{taskfile: _taskfileHead + "      sh -c \"echo a\"\n"}]},
+		{get: "error", expect: ".bayt/Taskfile.integrate.yaml has no nu -c command: regenerate it (./saytw generate)"},
+	]
+}
