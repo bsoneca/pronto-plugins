@@ -84,7 +84,9 @@ The command vets and exports each tree, runs the base, prints the predicted run 
 
 `tests/unit/impact.js` builds the [reverse graph](../docs/test-impact-graph.md) from registry imports, each suite's evaluated cases, and local observations. The runner treats a subprocess or an unresolved input as a reason to run. Never upload the local records.
 
-The local integration gate uses the asset graph in `tests/impact.js` before queuing scenarios. It checks each recorded asset path once against the running stack, even when the checkout matches. Changed or unavailable bytes put their consumers back in the queue. A graph hit cannot cancel a run required by the existing diff, SQL or environment checks. `SCENARIOS_ALL=1` bypasses reuse. The rehearsal adapter in `tests/scenarios/impact.js` remains advisory and does not change release policy.
+The local integration gate (`INTEGRATE_LOCAL_DRIVERS=all ./saytw integrate@local`) uses `tests/impact.js` before queuing scenarios. It checks each recorded asset path once against the running stack, even when the checkout matches. Changed or unavailable bytes put their consumers back in the queue.
+
+Each local pass also records a digest of the backend and of the SQL files reachable from its requests. That catches changes since the last pass even when the diff against main is empty. Unattributed backend changes run all candidates. Opaque routes, direct database steps and computed queries depend on all SQL. A graph hit cannot cancel a run required by the diff or environment checks. `SCENARIOS_ALL=1` bypasses reuse. The rehearsal adapter in `tests/scenarios/impact.js` remains advisory and does not change release policy.
 
 ## PRs reuse the last successful main run
 
@@ -194,7 +196,7 @@ Exits 0 when clean (and with no chunks.json), else 1 with a line a violation on 
 
 `--suggest` prints the `modules.<X>.reads += <m>` that would fix each violation instead, and exits 0.
 
-By hand (`INTEGRATE_LOCAL_DRIVERS=all`), `tests/scenarios/select.ts` keeps only the scenarios whose module's reach was touched (counting uncommitted changes) and logs each other as `skipped, module <m> untouched`; a scenario with no `module`, `SCENARIOS_ALL` and a rehearsal run every one. The scenario's `module?` field is in `tests/scenarios/schema.cue`.
+By hand (`INTEGRATE_LOCAL_DRIVERS=all`), `tests/scenarios/select.ts` reports when the existing rules select a scenario even though its module was untouched. A module label alone never permits reuse. The scenario's `module?` field is in `tests/scenarios/schema.cue`.
 
 The cases for `touched()`, `reachOf()` and `UNIT_SUITES=-` are in `tests/unit/harness_select.cue` (suite `harness`).
 

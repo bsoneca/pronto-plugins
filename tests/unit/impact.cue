@@ -21,8 +21,16 @@ _assetRun: {
 	now: "2026-01-01T11:00:00Z"
 	greenRehearsals: ["green"]
 }
+_localGraph: {INTEGRATE_LOCAL_DRIVERS: "all", SCENARIOS_BASE: "HEAD"}
 cases: {
+	"impact: a green from a previous main still sees its old SQL edges and opaque routes": {suite: "graph", steps: [
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, change: "fn.sql", text: "-- removed"}]},
+		{get: "run", expect: ["a", "c"]},
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, change: "handler.ts", text: "v2"}]},
+		{get: "run", expect: ["a", "b", "c"]},
+	]}
 	"impact: the local queue checks a shared asset once even on the same tree": {suite: "graph", steps: [
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, missing: true}], expect: {fetched: ["/x.js"], run: ["a"], cached: ["b", "c"]}},
 		{call: "harness.ledgerRun", args: [{INTEGRATE_LOCAL_DRIVERS: "all"}, ["a", "b", "c"], [], {assets: {"/x.js": "h2"}}], expect: {fetched: ["/x.js"], run: ["a", "b"], cached: ["c"]}},
 		{call: "harness.ledgerRun", args: [{INTEGRATE_LOCAL_DRIVERS: "all"}, ["a", "b", "c"], [], {assets: {}}], expect: {fetched: ["/x.js"], run: ["a", "b"], cached: ["c"]}},
 		{call: "harness.ledgerRun", args: [{INTEGRATE_LOCAL_DRIVERS: "all"}, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}}], expect: {fetched: ["/x.js"], run: [], cached: ["a", "b", "c"]}},

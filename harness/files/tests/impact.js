@@ -42,13 +42,21 @@ export function impact(before, now, tests, mandatory = []) {
 
 // Local records can come from different runs. Share an asset node only for
 // the same baseline, and compare every baseline against today's served bytes.
-export function assetImpact({ scenarios, records, steps, assetsNow }, mandatory = []) {
+export function scenarioInputs({ scenarios, records, steps, assetsNow, backendNow, sqlNow }, mandatory = []) {
   const before = Object.create(null), now = Object.create(null);
   const ids = scenarios.map(s => s.id);
   for (const id of ids) {
     const record = records[id];
     if (!record) continue;
     const inputs = [];
+    if (sqlNow) {
+      for (const [kind, previous, current] of [['backend', record.backend, backendNow], ['SQL', record.sql, sqlNow[id]]]) {
+        const key = `${kind} ${JSON.stringify([previous, current])}`;
+        inputs.push(key);
+        before[key] = { hash: previous };
+        now[key] = { hash: current };
+      }
+    }
     for (const [path, hash] of Object.entries(record.assets ?? {})) {
       const key = `asset ${JSON.stringify([record.commit ?? hash, path])}`;
       inputs.push(key);
