@@ -1278,16 +1278,20 @@ export async function planeQueue(status) {
   }
 }
 
-/** An older process waits for the first opening. A dead waiter's ticket has expired. */
+/** Only the live waiter reserves a slot. The killed waiter stopped updating its ticket before its deadline. */
 export async function planeTickets() {
   const dir = Deno.makeTempDirSync();
   const keep = { PLANE_CALLS_DIR: Deno.env.get('PLANE_CALLS_DIR'), PLANE_CONCURRENCY: Deno.env.get('PLANE_CONCURRENCY') };
   const fetch = globalThis.fetch;
   try {
     Deno.env.set('PLANE_CALLS_DIR', dir);
-    Deno.env.set('PLANE_CONCURRENCY', '2');
+    Deno.env.set('PLANE_CONCURRENCY', '3');
     const live = `wait-1000000000000-${Date.now() + 60000}-abcd`;
     Deno.writeTextFileSync(`${dir}/${live}`, '');
+    const killed = `${dir}/wait-1000000000000-${Date.now() + 60000}-dead`;
+    Deno.writeTextFileSync(killed, '');
+    const stopped = new Date(Date.now() - 3000);
+    Deno.utimeSync(killed, stopped, stopped);
     Deno.writeTextFileSync(`${dir}/wait-1000000000000-1000000000100-dead`, '');
     const files = () => [...Deno.readDirSync(dir)].map((f) => f.name === live ? 'live' : f.name).sort();
     globalThis.fetch = () => Promise.resolve(Response.json(files()));

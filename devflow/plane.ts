@@ -49,17 +49,25 @@ function leave() {
 async function takeToken(dir: string, deadline: number) {
   await Deno.mkdir(dir, { recursive: true });
   const ticket = `wait-${Date.now()}-${deadline}-${crypto.randomUUID()}`;
-  await Deno.writeTextFile(`${dir}/${ticket}`, "", { createNew: true });
   try {
     for (;;) {
+      // Refresh the wait ticket every poll. A killed process cannot run finally;
+      // a paused one can recreate its ticket without touching an active call.
+      await Deno.writeTextFile(`${dir}/${ticket}`, "");
       let earlier = 0;
       const held = new Set<string>();
       for await (const { name } of Deno.readDir(dir)) {
         if (name.startsWith("call-")) held.add(name);
         const wait = /^wait-\d+-(\d+)-[\da-f-]+$/.exec(name);
         if (!wait || name === ticket) continue;
-        if (Number(wait[1]) <= Date.now()) await Deno.remove(`${dir}/${name}`).catch(() => {});
-        else if (name < ticket) earlier++;
+        try {
+          const { mtime } = await Deno.stat(`${dir}/${name}`);
+          if (Number(wait[1]) <= Date.now() || (mtime && Date.now() - mtime.getTime() > 2000)) {
+            await Deno.remove(`${dir}/${name}`);
+          } else if (name < ticket) earlier++;
+        } catch (e) {
+          if (!(e instanceof Deno.errors.NotFound)) throw e;
+        }
       }
       const nonce = crypto.randomUUID();
       const oldest = earlier === 0;
