@@ -1585,7 +1585,7 @@ try {
   if (own && !dry && !beside) step(cron.steps.rehearse);
   // Exit 3 is the rehearsal's "no verdict" (a verdict or record it could not read or write, the checkout changed): nothing
   // is released, and the bisect never takes it up (noVerdictRun), since it says nothing of a commit.
-  if (noVerdict) { const f = failureOf("noVerdict", { code: gate.code, downFailed }); end(outcomes.failed, f.why, 1, f.cause); }
+  if (noVerdict) { const f = failureOf("noVerdict", { code: gate.code, downFailed, lines: outputTail }); end(outcomes.failed, f.why, 1, f.cause); }
   if (gate.code !== 0) { const f = failureOf("rehearsalFailed", { code: gate.code, downFailed }); end(outcomes.failed, f.why, 1, f.cause); }
 
   // 2a. The android step (releaseCron.android): the app's phone scenarios on an emulator, on a Mac, once the rehearsal

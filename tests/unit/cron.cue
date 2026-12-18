@@ -248,6 +248,12 @@ cases: {
 		{call: "cron.failureOf", args: ["beforeSlot", {noVerdict: true, command: "verify@local", code: 3, downFailed: ""}], expect: {why: "\(_causes.noVerdict): verify@local \(_causes.endedBeforeSlot) (exit 3): nothing released", cause: "noVerdict"}},
 		{call: "cron.failureOf", args: ["beforeSlot", {noVerdict: false, command: "verify@local", code: 1, downFailed: "; removing the preview x"}], expect: {why: "verify@local \(_causes.endedBeforeSlot) (exit 1): nothing released; removing the preview x", cause: "endedBeforeSlot"}},
 		{call: "cron.failureOf", args: ["noVerdict", {code: 124, downFailed: ""}], expect: {why: "\(_causes.noVerdict) (exit 124): nothing released", cause: "noVerdict"}},
+		{call: "cron.failureOf", args: ["noVerdict", {code: 3, downFailed: "", lines: [
+			"slot: verify@local: no verdict: memory (the machine fell to 2% free while it ran)",
+			"  slot: verify@local: no verdict: memory (the machine fell to 4% free while it ran; a process it started was likely killed by the kernel)  ",
+			"scenario shop: ok",
+		]}], expect: {why: "\(_causes.noVerdict) (exit 3; slot: verify@local: no verdict: memory (the machine fell to 4% free while it ran; a process it started was likely killed by the kernel)): nothing released", cause: "noVerdict"}, why: "PRONTO-1761: the newest memory line is quoted, trimmed, and the cause is unchanged"},
+		{call: "cron.failureOf", args: ["noVerdict", {code: 3, downFailed: "; removing the preview x", lines: ["no verdict: memory is only words here", "verdict: memory"]}], expect: {why: "\(_causes.noVerdict) (exit 3): nothing released; removing the preview x", cause: "noVerdict"}, why: "a line that is not slot's own memory line is not quoted"},
 		{call: "cron.failureOf", args: ["rehearsalFailed", {code: 1, downFailed: ""}], expect: {why: "\(_causes.rehearsalFailed) (exit 1): nothing released", cause: "rehearsalFailed"}},
 		{call: "cron.failureOf", args: ["previewFailed", {bad: ["home /: 502", "x"], stopped: false}], expect: {why: "\(_causes.previewFailed): home /: 502; x: nothing released", cause: "previewFailed"}, why: "the after and first paths"},
 		{call: "cron.failureOf", args: ["preRelease", {code: 3}], expect: {why: "\(_causes.preReleaseRefused) (exit 3): nothing released", cause: "preReleaseRefused"}, why: "PRONTO-933: Studio's apt snapshot check past 14 days"},
