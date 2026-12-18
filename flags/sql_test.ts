@@ -69,19 +69,32 @@ Deno.test("released: each flag's default, and its accounts' local value", async 
   await pg.close();
 });
 
-Deno.test("at hand: a test database holds the baked flags at hand's host; another holds none", async () => {
-  const sql = await exported(SPEC, "flagd.sql");
+Deno.test("a live database starts with flagd's document and preserves a push on replay", async () => {
+  const { sql, document } = await exported(`${SPEC}\nflagsLive: {database: "psql", url: "https://shop.example:8443"}`, "flagd");
+  const pg = await db(sql, false);
+  eq((await pg.query("SELECT host, doc = $1::jsonb AS matches FROM pronto_flags.live", [JSON.stringify(document)])).rows,
+    [{ host: "shop.example", matches: true }], "first release, before a push");
+  eq(await on(pg, "ads"), true, "released default, not local");
+  await put(pg, { flags: {} }, "pushed.example");
+  const live = async () => (await pg.query("SELECT doc, host, at::text FROM pronto_flags.live")).rows;
+  const pushed = await live();
+  await pg.exec(sql);
+  eq(await live(), pushed, "replay leaves the pushed row untouched");
+  await pg.close();
+});
+
+Deno.test("at hand: a test database holds the baked flags at hand's host even with a live database configured", async () => {
+  const sql = await exported(`${SPEC}\nflagsLive: database: "psql"`, "flagd.sql");
   const pg = await db(sql, true);
   eq(await on(pg, "premium"), true, "premium's local value");
   eq(await on(pg, "ads"), false, "ads' local value");
   eq(await value(pg, "banner"), "on", "a string flag's local value");
-  // A replay (every release replays the raw migrations) keeps the test database's copy, and still fills none elsewhere.
+  await put(pg, { flags: {} }, "pushed.example");
   await pg.exec(sql);
   eq(await on(pg, "premium"), true, "after a replay");
   await pg.close();
   const rel = await db(sql, false);
-  await rel.exec(sql);
-  eq((await rel.query<{ n: number }>("SELECT count(*)::int AS n FROM pronto_flags.live")).rows[0].n, 0, "a release's database holds nothing");
+  eq((await rel.query("SELECT host FROM pronto_flags.live")).rows, [{ host: "" }], "no site: empty host as on push");
   await rel.close();
 });
 
