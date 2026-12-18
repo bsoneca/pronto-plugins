@@ -451,7 +451,14 @@ if (shadowDir) {
     Object.defineProperty(proc, "env", { get: () => (unseen("process.env"), procEnv), configurable: true });
     if (builtin) proc.getBuiltinModule = (name: string) => (unseen("process.getBuiltinModule"), builtin(name));
   }
+  // A worker loads its module at run time and reads in another isolate this observer never patches.
+  const WorkerOf = globalThis.Worker;
+  globalThis.Worker = class extends WorkerOf {
+    constructor(...args: ConstructorParameters<typeof Worker>) { unseen("a Worker"); super(...args); }
+  };
 }
+// Resolving a link depends on where it points.
+for (const n of ["readLink", "readLinkSync", "realPath", "realPathSync"]) watch(n, (a) => note("stat", pathOf(a[0])));
 const local = (host: string) => ["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0"].includes(host);
 // What another machine answers is not an input it can hash: the suite keeps no record.
 const remote = (what: string) => { seen.open ??= `it reached ${what}`; };

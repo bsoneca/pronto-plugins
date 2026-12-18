@@ -120,9 +120,15 @@ export async function shadowRuns(runs, cases, node = true) {
         await Deno.writeFile(`${cwd}/tests/${f}`, await Deno.readFile(new URL(`../${f}`, import.meta.url)));
       }
       // node: true imports node:fs, "builtin" fetches it at run time, which deno info cannot list.
+      // "worker" reads the switch in a Worker's isolate, which the runner's patches never reach.
       const exists = node === "builtin" ? "process.getBuiltinModule('node:fs').existsSync" : "existsSync";
+      const base = "Deno.readTextFileSync('input').length > 0 && !!Deno.env.get('TZ')";
+      await Deno.writeTextFile(`${cwd}/tests/unit/worker.js`, "self.onmessage = () => { let ok = false; try { Deno.statSync('fail'); } catch { ok = true; } self.postMessage(ok); };");
+      const check = node === "worker"
+        ? `() => new Promise((done) => { const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); w.onmessage = (e) => { w.terminate(); done(${base} && e.data); }; w.postMessage(0); })`
+        : `() => ${base}${node ? ` && !${exists}('fail')` : ""}`;
       await Deno.writeTextFile(`${cwd}/tests/unit/registry.js`, `${node === true ? "import { existsSync } from 'node:fs';" : ""}
-export const registry = (_suite) => ({ sample: { check: () => Deno.readTextFileSync('input').length > 0 && !!Deno.env.get('TZ')${node ? ` && !${exists}('fail')` : ""} } });`);
+export const registry = (_suite) => ({ sample: { check: ${check} } });`);
     }
     const results = [];
     for (const { copy, all, reader, input, fail, scope, zone, lock, publish, baseline, event, release } of runs) {

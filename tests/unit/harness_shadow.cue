@@ -153,6 +153,14 @@ cases: {
 			["miss", "pass", "discard", 0, true], ["miss", "fail", "readonly", 1, true],
 		], leaked: false}},
 	]}
+	"a Worker's reads are unseen, so main publishes nothing and the PR runs and fails": {suite: "harness", steps: [
+		{call: "harness.shadowRuns", args: [[
+			{copy: "a", event: "push", all: true, publish: "green"},
+			{copy: "b", reader: true, baseline: "green", fail: true},
+		], _sample, "worker"], expect: {results: [
+			["miss", "pass", "discard", 0, true], ["miss", "fail", "readonly", 1, true],
+		], leaked: false}},
+	]}
 	"a hit executes in a fresh checkout, under UNIT_ALL and over a warm local green": {suite: "harness", steps: [
 		{call: "harness.shadowRuns", args: [[
 			{copy: "a"}, {copy: "b", reader: true, all: true}, {copy: "b"},
