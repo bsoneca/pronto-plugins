@@ -734,7 +734,14 @@ export async function ledgerRun(env, ran, failed, opts = {}) {
     try {
       sel = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, [], opts.more ?? {});
       sel.observe("a", "GET", "/x.js", "h1");
+      if (opts.assets) sel.observe("b", "GET", "/x.js", "h1");
       sel.commit(ran, failed);
+      if (opts.assets) {
+        const fetched = [];
+        const next = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios);
+        await next.verify(async (path) => { fetched.push(path); return opts.assets[path] ?? null; });
+        return { fetched, run: next.run.map(s => s.id), cached: next.cached.map(s => s.id) };
+      }
     } finally { console.log = log; }
     const list = (d) => { try { return [...Deno.readDirSync(d)].map((e) => e.name).sort(); } catch { return []; } };
     const rec = await Deno.readTextFile(`${dir}/ledger/a.json`).then((t) => JSON.parse(t), () => null);

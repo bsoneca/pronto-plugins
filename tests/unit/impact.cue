@@ -22,6 +22,12 @@ _assetRun: {
 	greenRehearsals: ["green"]
 }
 cases: {
+	"impact: the local queue checks a shared asset once even on the same tree": {suite: "graph", steps: [
+		{call: "harness.ledgerRun", args: [{INTEGRATE_LOCAL_DRIVERS: "all"}, ["a", "b", "c"], [], {assets: {"/x.js": "h2"}}], expect: {fetched: ["/x.js"], run: ["a", "b"], cached: ["c"]}},
+		{call: "harness.ledgerRun", args: [{INTEGRATE_LOCAL_DRIVERS: "all"}, ["a", "b", "c"], [], {assets: {}}], expect: {fetched: ["/x.js"], run: ["a", "b"], cached: ["c"]}},
+		{call: "harness.ledgerRun", args: [{INTEGRATE_LOCAL_DRIVERS: "all"}, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}}], expect: {fetched: ["/x.js"], run: [], cached: ["a", "b", "c"]}},
+		{call: "harness.ledgerRun", args: [{INTEGRATE_LOCAL_DRIVERS: "all", SCENARIOS_ALL: "1"}, ["a", "b", "c"], [], {assets: {}}], expect: {fetched: [], run: ["a", "b", "c"], cached: []}},
+	]}
 	"impact: an equal export cuts only its own path, not the raw reader": {suite: "graph", steps: [
 		{call: "graph.impact", args: [_impactA, _impactB, _impactInventory], expect: {run: ["raw"], skip: ["shop", "board", "isolated"], why: {raw: ["source", "raw"]}}},
 	]}

@@ -82,7 +82,9 @@ deno run --no-config -A harness/impact.js /path/to/base /path/to/head
 
 The command vets and exports each tree, runs the base, prints the predicted run and skip lists, then forces the head and compares exits and observations. Append suite names to limit **both** runs to a sample. CI exercises a sample when the experiment changes. A miss, changed trace, unknown outcome or failed execution exits nonzero. The CLI reports selection milliseconds separately from per-suite execution. Neither run skips tests, so these timings do not measure a faster gate.
 
-`tests/unit/impact.js` builds the [reverse graph](../docs/test-impact-graph.md) from registry imports, each suite's evaluated cases, and local observations. The runner treats a subprocess or an unresolved input as a reason to run. Never upload the local records. `tests/scenarios/impact.js` takes the rehearsal planner's input and additionally checks shared asset digests against the recorded checkout. It can only add to the existing plan. Neither adapter changes the required gate or release plan.
+`tests/unit/impact.js` builds the [reverse graph](../docs/test-impact-graph.md) from registry imports, each suite's evaluated cases, and local observations. The runner treats a subprocess or an unresolved input as a reason to run. Never upload the local records.
+
+The local integration gate uses the asset graph in `tests/impact.js` before queuing scenarios. It checks each recorded asset path once against the running stack, even when the checkout matches. Changed or unavailable bytes put their consumers back in the queue. A graph hit cannot cancel a run required by the existing diff, SQL or environment checks. `SCENARIOS_ALL=1` bypasses reuse. The rehearsal adapter in `tests/scenarios/impact.js` remains advisory and does not change release policy.
 
 ## PRs reuse the last successful main run
 

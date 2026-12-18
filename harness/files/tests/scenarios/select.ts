@@ -53,6 +53,7 @@
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative } from "node:path";
 import { reachOf, touchedNow } from "../unit/select.js";
+import { assetImpact } from "../impact.js";
 
 type Keyed = { id: string };
 type Record_ = { key: string; at: string; steps?: string; env?: string; declared?: string; served?: string[]; assets?: Record<string, string> };
@@ -452,6 +453,7 @@ export function sharedOf(runner: string): string | null {
 }
 export function envHash(runner: string, shared: string): string {
   const own = [fileURLToPath(runner), join(dirname(fileURLToPath(runner)), "scenarios", "select.ts"), join(dirname(fileURLToPath(runner)), "scenarios", "schema.cue"), join(dirname(fileURLToPath(runner)), "slow.ts")];
+  own.push(join(dirname(fileURLToPath(runner)), "impact.js"));
   return sha([`deno ${Deno.version.deno}`, `slow ${Deno.env.get("SLOW") ?? ""}${Deno.env.get("SLOW_GATE") ? " gate" : ""}`, `shared ${shared}`, ...own.map(hashOf)].join("\n"));
 }
 export { treeKey };
@@ -569,39 +571,38 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
   // never drops a scenario they select, so one of an untouched module is only noted. A release's rehearsal and
   // SCENARIOS_ALL run every one, and so does anything git or the records cannot say.
   const untouched = byHand && !all && !reuse ? untouchedModules(appDir, scenarios) : new Map<string, string>();
-  const kept = scenarios;
-  const pending: { s: S; assets: Record<string, string>; byBytes: boolean }[] = [];
+  const pending: S[] = [];
+  const records: Record<string, Record_> = Object.create(null);
   const diff = all || reuse ? null : changedFiles(root);
   const envNow = env();
   const declaredNow = declaredOf(declared());
-  for (const s of kept) {
+  for (const s of scenarios) {
     const l = byHand ? last(s) : null;
-    if (!all && l?.key === keyOf(s)) {
+    const exact = !all && l?.key === keyOf(s);
+    if (reuse && exact) {
       cached.push(s);
       console.log(`- ${s.id}: cached, it was green on these inputs at ${l.at} (SCENARIOS_ALL=1 runs it)`);
       continue;
     }
-    const verdict = all || reuse ? "" : !diff ? "git cannot say what changed since main" : !l ? "it has no record of a green run" : skippable(l, s, diff);
-    if (verdict === true || (typeof verdict === "object")) pending.push({ s, assets: l!.assets ?? {}, byBytes: typeof verdict === "object" });
+    const verdict = exact ? true : all || reuse ? "" : !diff ? "git cannot say what changed since main" : !l ? "it has no record of a green run" : skippable(l, s, diff);
+    if (verdict === true && l) { pending.push(s); records[s.id] = l; }
     else { run.push(s); if (!all && diff) console.log(`- ${s.id}: runs, ${verdict}${untouched.has(s.id) ? ` (module ${untouched.get(s.id)} untouched, but the existing rules select it)` : ""}`); }
   }
 
-  // true: no changed file concerns the scenario; {…}: only client sources do, judged by bytes.
-  function skippable(l: Record_, s: S, files: string[]): true | { client: string[] } | string {
+  // true: the asset graph may decide. A string names a mandatory run.
+  function skippable(l: Record_, s: S, files: string[]): true | string {
     if (l.env !== envNow) return "its record is of another runner, schema, SLOW, Deno or shared scenario CUE";
     if (l.steps !== stepsOf(s)) return "its steps changed";
     const moved = siblingsMoved(l.declared, declaredNow);
     if (moved) return moved;
     const ctx: Concern = { reads: more.outside, live: more.live, inert: more.inert, client, derived: more.derived, sql: sqlFiles };
-    const clientFiles: string[] = [];
     for (const f of files) {
       const c = fileConcern(f, l.served ?? [], ctx);
       if (c === null) continue;
       if (typeof c === "string") return c;
-      clientFiles.push(c.client);
+      if (!Object.keys(l.assets ?? {}).length) return `${c.client} is a client source and it recorded no asset`;
     }
-    if (!clientFiles.length) return true;
-    return Object.keys(l.assets ?? {}).length ? { client: clientFiles } : `${clientFiles[0]} is a client source and it recorded no asset`;
+    return true;
   }
 
   return {
@@ -613,24 +614,25 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
       o.served.add(`${method} ${path}`);
       if (method === "GET" && body && staticAsset.test(path.split("?")[0])) o.assets.set(path.split("?")[0], body);
     },
-    // Judges the client sources by bytes: `get` answers a path's body hash on the live stack (null
-    // where it does not answer). A scenario whose recorded assets are all as served is skipped, any
-    // other runs. Call it once, before the queue is made; it moves scenarios into `run`.
+    // Only candidates for reuse enter the graph. Even on the same tree the
+    // local stack can serve different bytes. Never follow a ledger path off this door.
     async verify(get: (path: string) => Promise<string | null>) {
-      const fetched = new Map<string, string | null>();
-      for (const { s, assets, byBytes } of pending) {
-        let why = "";
-        if (byBytes) {
-          for (const [p, h] of Object.entries(assets)) {
-            if (!fetched.has(p)) fetched.set(p, await get(p).catch(() => null));
-            if (fetched.get(p) !== h) { why = `${p} is not as served at its last green run`; break; }
-          }
+      if (!pending.length) return;
+      const assetsNow: Record<string, string | null> = Object.create(null);
+      const steps = Object.fromEntries(pending.map(s => [s.id, stepsOf(s)]));
+      for (const record of Object.values(records)) {
+        for (const path of Object.keys(record.assets ?? {})) {
+          if (Object.hasOwn(assetsNow, path)) continue;
+          const asset = URL.parse(path, url);
+          assetsNow[path] = asset?.origin === new URL(url).origin && asset.pathname === path && staticAsset.test(path)
+            ? await get(path).catch(() => null) : null;
         }
-        if (why) { run.push(s); console.log(`- ${s.id}: runs, ${why}`); }
-        else {
-          cached.push(s);
-          console.log(`- ${s.id}: skipped, ${byBytes ? "the client assets it loaded are as at its last green run and no other changed file concerns it" : "no file changed since main concerns it"} (SCENARIOS_ALL=1 runs it)`);
-        }
+      }
+      const plan = assetImpact({ scenarios: pending, records, steps, assetsNow });
+      for (const s of pending) {
+        const why = plan.why[s.id];
+        if (why) { run.push(s); console.log(`- ${s.id}: runs, impact graph: ${why.join(" → ")}`); }
+        else { cached.push(s); console.log(`- ${s.id}: cached, impact graph verified its inputs (SCENARIOS_ALL=1 runs it)`); }
       }
       pending.length = 0;
     },
