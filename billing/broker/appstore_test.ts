@@ -200,6 +200,9 @@ Deno.test("one subscription expiring leaves another for the same plan until its 
   hold(a, 5, first);
   assertEquals((await note(notification({ type: "REVOKE", uuid: "end-a", signedTransactionInfo: await chain.sign(first) }))).status, 200);
   assertEquals([got.length, got[4].active, got[4].through], [5, false, 0]);
+  // B's stale answer still lists A as active. It cannot undo A's own revocation.
+  assertEquals((await note(notification({ type: "EXPIRED", uuid: "late-b", signedTransactionInfo: await chain.sign(second) }))).status, 200);
+  assertEquals([got.length, got[5].active, got[5].through], [6, false, 0]);
 });
 
 Deno.test("Apple's notifications renew, expire, refund and revoke, each read again from Apple", async () => {

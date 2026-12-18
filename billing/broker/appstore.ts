@@ -488,17 +488,11 @@ export function appstore(p: { config: AppStoreConfig; store: Store; fetcher: typ
         config: p.config, app, originalTransactionId: tx.originalTransactionId, environment: tx.environment as "Production" | "Sandbox", fetcher: p.fetcher, now: at,
       });
       const key = keyOf(app.tenant, account, plan);
-      // Apple may include other groups. Keep each signed original separate, and clear the requested
-      // subscription even when Apple no longer lists it. An omitted sibling is not a revocation.
-      const groups = Map.groupBy(txs.filter((last) => last.appAccountToken === account && app.products[last.productId] === plan), (last) => last.originalTransactionId);
-      if (!groups.has(tx.originalTransactionId)) groups.set(tx.originalTransactionId, []);
-      let requested = { active: false, through: 0 };
-      for (const [id, group] of groups) {
-        const held = heldOf(group, app, account, plan, at);
-        if (id === tx.originalTransactionId) requested = held;
-        const { through } = held;
-        await p.store.remember(`appstore held ${key}`, id, Math.max(0, through * 1000 - at) + AFTER_END_MS, JSON.stringify({ through }));
-      }
+      // A sibling in this answer may already have been revoked by its own refresh.
+      const group = txs.filter((last) => last.originalTransactionId === tx.originalTransactionId);
+      const requested = heldOf(group, app, account, plan, at);
+      const ttl = Math.max(0, requested.through * 1000 - at) + AFTER_END_MS;
+      await p.store.remember(`appstore held ${key}`, tx.originalTransactionId, ttl, JSON.stringify({ through: requested.through }));
       await p.store.forget("appstore held", key);
       return requested;
     },
