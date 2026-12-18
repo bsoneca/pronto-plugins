@@ -97,7 +97,7 @@ async function takeToken(dir: string, deadline: number) {
           if (!(e instanceof Deno.errors.AlreadyExists)) throw e;
         }
       }
-      if (Date.now() >= deadline) throw new Error(`plane: no request slot free in ${timeoutMs() / 1000} s (${concurrency()} in flight on this machine, ${dir})`);
+      if (Date.now() >= deadline) return null;
       await sleep(50 + Math.random() * 100);
     }
   } finally {
@@ -115,18 +115,31 @@ async function giveToken(t: { path: string; nonce: string }) {
 /** Opens the shared breaker for a failure that says Plane is down (30 s) or that the key is limited (a 429: what Plane's Retry-After says, else a minute, at most 2): new calls wait it out instead of asking again at once. It never shortens a breaker already open. */
 export async function tripBreaker(dir: string, failure: number | "timeout" | "network", retryAfter: number | null, now = Date.now()) {
   const ms = tripsBreaker(failure) ? 30_000 : failure === 429 ? Math.min(retryAfter ?? 60_000, 120_000) : 0;
-  if (!ms) return;
+  if (!ms) return null;
   const open = await downUntil(dir);
-  await Deno.writeTextFile(`${dir}/down-until`, String(Math.max(now + ms, Number.isFinite(open) ? open! : 0))).catch(() => {});
+  const until = Math.max(now + ms, Number.isFinite(open) ? open! : 0);
+  return Deno.writeTextFile(`${dir}/down-until`, String(until)).then(() => until, () => null);
+}
+
+// Plane routes alternate resource names and IDs. Only known resource names can reach stderr.
+const resources = new Set(["workspaces", "projects", "members", "states", "labels", "modules", "module-issues", "cycles", "cycle-issues", "issues", "activities", "comments", "links"]);
+function operation(path: string) {
+  const route = path.split("?", 1)[0];
+  if (route === "/users/me/") return route;
+  return route.split("/").map((part, i) => !part || (i % 2 && resources.has(part)) ? part : ":id").join("/");
 }
 
 export class Plane implements Board {
   constructor(readonly origin: string, readonly workspace: string, private readonly token: string) {}
 
   // deno-lint-ignore no-explicit-any
-  private async call(method: string, path: string, body?: unknown): Promise<any> {
+  private async call(method: string, path: string, body?: unknown, page = 1): Promise<any> {
     const url = path.startsWith("http") ? path : `${this.origin}/api/v1${path}`;
     const dir = callsDir();
+    const report = (kind: string, start: number, until: number | null) => {
+      const breaker = until === null ? "no-trip" : `open until=${until}`;
+      console.error(`plane: ${kind} elapsed=${Math.round(performance.now() - start)}ms ${method} ${operation(path)} page=${page} breaker=${breaker}`);
+    };
     const checkBreaker = async () => {
       const until = await downUntil(dir);
       if (until !== null && breakerOpen(until, Date.now())) throw new Error(`plane unavailable until ${brt(until)} BRT (${method} ${path})`);
@@ -137,7 +150,12 @@ export class Plane implements Board {
       try {
         // Another process can open the breaker during the wait. Retries already back off.
         if (attempt === 0) await checkBreaker();
+        const waitingSince = performance.now();
         token = await takeToken(dir, Date.now() + timeoutMs());
+        if (!token) {
+          report("local-slot", waitingSince, null);
+          throw new Error(`plane: no request slot free in ${timeoutMs() / 1000} s (${concurrency()} in flight on this machine, ${dir})`);
+        }
         if (attempt === 0) await checkBreaker();
       } catch (e) {
         if (token) await giveToken(token);
@@ -152,6 +170,7 @@ export class Plane implements Board {
       let text = "";
       let ok = false;
       let retryAfter: number | null = null;
+      const started = performance.now();
       try {
         const r = await fetch(url, {
           method,
@@ -169,7 +188,10 @@ export class Plane implements Board {
         text = String(e);
       }
       try {
-        await tripBreaker(dir, failure, retryAfter);
+        if (!ok) {
+          const until = await tripBreaker(dir, failure, retryAfter);
+          report(typeof failure === "number" ? `http ${failure}` : failure === "network" ? "transport" : "timeout", started, until);
+        }
       } finally {
         await giveToken(token);
         leave();
@@ -179,6 +201,7 @@ export class Plane implements Board {
         try {
           return JSON.parse(text);
         } catch {
+          report(`http ${failure}`, started, null);
           throw new Error(`${method} ${path}: bad JSON (${failure})`);
         }
       }
@@ -196,9 +219,9 @@ export class Plane implements Board {
   private async all<T>(path: string): Promise<T[]> {
     const out: T[] = [];
     let cursor = "";
-    for (;;) {
+    for (let number = 1; ; number++) {
       const sep = path.includes("?") ? "&" : "?";
-      const page = await this.call("GET", `${path}${sep}per_page=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
+      const page = await this.call("GET", `${path}${sep}per_page=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, undefined, number);
       if (Array.isArray(page)) return page as T[];
       out.push(...(page.results ?? []));
       if (!page.next_page_results || !page.next_cursor) return out;

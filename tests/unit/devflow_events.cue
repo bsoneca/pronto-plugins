@@ -997,6 +997,24 @@ cases: {
 	"events: a Plane call that gets a 429 writes the shared breaker and goes on after Retry-After": {suite: "devflow", steps: [
 		{call: "queue.plane429", expect: {fetches: 2, ok: true, wrote: true}},
 	]}
+	"Plane diagnostic: HTTP 503": {suite: "devflow", steps: [
+		{call: "queue.planeDiagnostic", args: [503], expect: {lines: ["plane: http 503 elapsed=Nms POST /workspaces/:id/projects/:id/issues/:id/comments/ page=1 breaker=open until=1000000030000"], fetches: 1, status: "rejected", duration: 30000}},
+	]}
+	"Plane diagnostic: HTTP 500 does not trip": {suite: "devflow", steps: [
+		{call: "queue.planeDiagnostic", args: [500], expect: {lines: ["plane: http 500 elapsed=Nms POST /workspaces/:id/projects/:id/issues/:id/comments/ page=1 breaker=no-trip"], fetches: 1, status: "rejected", duration: null}},
+	]}
+	"Plane diagnostic: HTTP 429 retries page two after Retry-After": {suite: "devflow", steps: [
+		{call: "queue.planeDiagnostic", args: [429], expect: {lines: ["plane: http 429 elapsed=Nms GET /workspaces/:id/projects/:id/issues/ page=2 breaker=open until=1000000000020"], fetches: 3, status: "fulfilled", duration: 20}},
+	]}
+	"Plane diagnostic: timeout": {suite: "devflow", steps: [
+		{call: "queue.planeDiagnostic", args: ["timeout"], expect: {lines: ["plane: timeout elapsed=Nms POST /workspaces/:id/projects/:id/issues/:id/comments/ page=1 breaker=open until=1000000030000"], fetches: 1, status: "rejected", duration: 30000}},
+	]}
+	"Plane diagnostic: transport": {suite: "devflow", steps: [
+		{call: "queue.planeDiagnostic", args: ["network"], expect: {lines: ["plane: transport elapsed=Nms POST /workspaces/:id/projects/:id/issues/:id/comments/ page=1 breaker=no-trip"], fetches: 1, status: "rejected", duration: null}},
+	]}
+	"Plane diagnostic: local-slot": {suite: "devflow", steps: [
+		{call: "queue.planeDiagnostic", args: ["slot"], expect: {lines: ["plane: local-slot elapsed=Nms POST /workspaces/:id/projects/:id/issues/:id/comments/ page=1 breaker=no-trip"], fetches: 0, status: "rejected", duration: null}},
+	]}
 	"events: Plane gives waiting reads a turn before the next page and releases a failed request": {suite: "devflow", steps: [
 		{call: "queue.planeQueue", args: [200], expect: {order: ["projects", "states", "labels", "next"], results: ["fulfilled", "fulfilled", "fulfilled"], slots: 0}},
 		{call: "queue.planeQueue", args: [400], expect: {order: ["projects", "states", "labels"], results: ["rejected", "fulfilled", "fulfilled"], slots: 0}},
