@@ -13,7 +13,9 @@ Deno.test("an app gets billing in its own package, and keeps its spec", async ()
   const plugin = await Deno.readTextFile(`${app}/billing_plugin.cue`);
   eq(plugin.split("\n")[1], "package shop", "the program's package");
   eq(plugin.includes("__PACKAGE__"), false, "no placeholder left");
-  eq(plugin.includes("if _billingDoorFlag != \"\" {BILLING_DOOR_FLAG: _billingDoorFlag}"), true, "the door flag reaches the billing service's environment");
+  eq(plugin.includes(`_billingDoor: *"flag" | "always"`), true, "existing tenants keep flag mode");
+  eq(plugin.includes(`if _billingDoor == "flag" && _billingDoorFlag != "" {BILLING_DOOR_FLAG: _billingDoorFlag}`), true, "only flag mode passes the flag");
+  eq(plugin.includes(`if _billingDoor == "always" {BILLING_DOOR: _billingDoor}`), true, "always mode reaches the service");
   const spec = await Deno.readTextFile(`${app}/billing_spec.cue`);
   eq(spec.includes(`owner:  "${"o".repeat(43)}"`), true, "the owner");
   eq(spec.includes(`_billingTrialMigration: "billing_03"`), true, "the trial's migration is named");

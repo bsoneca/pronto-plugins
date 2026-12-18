@@ -38,6 +38,9 @@ _billingTrialTicketMigration: "billing_04"
 // The flag that sends the broker's Stripe calls through the airlock's door per reader (needs
 // _billingFlags); empty, nothing is asked:
 // _billingDoorFlag: "stripe_door"
+// After rollout, replace the flag with this setting to always request the door without a lookup.
+// The broker must accept the tenant's route choice. Set BILLING_DOOR=always in standalone releases too.
+// _billingDoor: "always"
 // The flag that turns the service's stricter handling on (needs _billingFlags); empty, the service behaves
 // as it did before:
 // _billingStrictFlag: "billing_strict"

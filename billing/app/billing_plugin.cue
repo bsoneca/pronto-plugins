@@ -83,7 +83,10 @@ if _billingFlags != "" {
 // on wherever the document has one.
 _billingTrialFlag: *"" | string
 
-// The flag that sends the broker's Stripe calls through the airlock's door, per reader (the service
+// Once every reader uses the door, request it even when flagd is unavailable.
+_billingDoor: *"flag" | "always"
+
+// In flag mode, the flag that sends the broker's Stripe calls through the airlock's door, per reader (the service
 // asks it as it asks the trial's, through _billingFlags, and tells the broker `door`; PRONTO-218).
 // Empty, the service asks nothing and says nothing. Only a lookup that succeeds with true uses the door: one that
 // fails, or does not answer in 300 ms, takes the direct route (the released one) and logs
@@ -425,7 +428,8 @@ cluster: surface: targets: billing: {
 			BILLING_DOCUMENT:        _billingDocument
 			BILLING_GRANTS:          _billingGrants
 			if _billingTrialFlag != "" {BILLING_TRIAL_FLAG: _billingTrialFlag}
-			if _billingDoorFlag != "" {BILLING_DOOR_FLAG: _billingDoorFlag}
+			if _billingDoor == "always" {BILLING_DOOR: _billingDoor}
+			if _billingDoor == "flag" && _billingDoorFlag != "" {BILLING_DOOR_FLAG: _billingDoorFlag}
 			if _billingStrictFlag != "" {BILLING_STRICT_FLAG: _billingStrictFlag}
 			if !_billingFlagsPeer {BILLING_FLAGS: _billingFlags}
 			SERVICE_JWT:             "${SERVICE_JWT:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZSIsInN1YiI6IjAwMDAwMDAwLTAwMDAtMDAwMC0wMDAwLTAwMDAwMDAwMDAwMCIsImV4cCI6MTk4ODE1MDQwMH0.dGYz_sMSnOvZy0eANh7spJbgyr2fEzeynOERIqW7gd4}"
