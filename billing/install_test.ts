@@ -1,5 +1,7 @@
 // The installer writes an app's billing files in its own package, regenerates
 // the host's on every run, and leaves the app's spec alone once written.
+import { doorModeFrom } from "./service.ts";
+
 const eq = (a: unknown, b: unknown, m: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); };
 const install = async (app: string, ...args: string[]) => {
   const out = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "--allow-read", "--allow-write", new URL("./install.ts", import.meta.url).pathname, app, ...args] }).output();
@@ -13,7 +15,9 @@ Deno.test("an app gets billing in its own package, and keeps its spec", async ()
   const plugin = await Deno.readTextFile(`${app}/billing_plugin.cue`);
   eq(plugin.split("\n")[1], "package shop", "the program's package");
   eq(plugin.includes("__PACKAGE__"), false, "no placeholder left");
-  eq(plugin.includes("if _billingDoorFlag != \"\" {BILLING_DOOR_FLAG: _billingDoorFlag}"), true, "the door flag reaches the billing service's environment");
+  eq(plugin.includes(`_billingDoor: *"flag" | "always"`), true, "existing tenants keep flag mode");
+  eq(plugin.includes(`if _billingDoor == "flag" && _billingDoorFlag != "" {BILLING_DOOR_FLAG: _billingDoorFlag}`), true, "only flag mode passes the flag");
+  eq(plugin.includes(`if _billingDoor == "always" {BILLING_DOOR_MODE: _billingDoor}`), true, "always mode leaves BILLING_DOOR for the app's address");
   const spec = await Deno.readTextFile(`${app}/billing_spec.cue`);
   eq(spec.includes(`owner:  "${"o".repeat(43)}"`), true, "the owner");
   eq(spec.includes(`_billingTrialMigration: "billing_03"`), true, "the trial's migration is named");
@@ -42,12 +46,25 @@ Deno.test("an app gets billing in its own package, and keeps its spec", async ()
   eq(driver.isFile && !driver.isSymlink && driver.size > 0, true, "the postgres driver is a real file in the app");
   eq(plugin.includes(`{srcs: ["billing/broker/vendor/postgres.js"], dst: "/app/billing/broker/vendor/"}`), true, "the driver is in the broker image's copy list");
   eq(plugin.includes(`"billing/broker/vendor/*.js"`), true, "the driver is in the broker target's srcs");
-  await Deno.writeTextFile(`${app}/billing_spec.cue`, spec + "// the app's own\n");
+  const always = spec + '\n_billingDoor: "always"\n';
+  await Deno.writeTextFile(`${app}/billing_spec.cue`, always);
   await Deno.writeTextFile(`${app}/billing_plugin.cue`, "edited\n");
   await install(app);
-  eq((await Deno.readTextFile(`${app}/billing_spec.cue`)).endsWith("// the app's own\n"), true, "the spec is the app's");
+  eq(await Deno.readTextFile(`${app}/billing_spec.cue`), always, "the tenant's door mode survives a refresh");
   eq(await Deno.readTextFile(`${app}/billing_plugin.cue`), plugin, "the host's file regenerated");
   await Deno.remove(app, { recursive: true });
+});
+
+Deno.test("the app's door address supplies ORIGIN independently of the Stripe door mode", async () => {
+  const plugin = await Deno.readTextFile(new URL("./app/billing_plugin.cue", import.meta.url));
+  const origin = JSON.parse(plugin.match(/^_billingOrigin: (.+)$/m)![1]);
+  const address = { BILLING_DOOR: "caddy:8443" };
+  for (const mode of ["flag", "always"]) {
+    const env: Record<string, string> = mode === "always" ? { ...address, BILLING_DOOR_MODE: mode } : address;
+    const out = await new Deno.Command("sh", { args: ["-c", `${origin}printf %s "$ORIGIN"`], clearEnv: true, env }).output();
+    eq(new TextDecoder().decode(out.stdout), "https://localhost:8443", "the app's origin uses the address");
+    eq(doorModeFrom((key) => env[key]), mode, "the Stripe mode ignores the address");
+  }
 });
 
 Deno.test("the installer writes the state lists as a spec package, never the broker's schema into the app, and removes the one an earlier install wrote", async () => {
