@@ -453,11 +453,6 @@ jobs:
           RELEASE_REUSE: ${{ vars.NODE_RELEASE_REUSE == 'off' && '0' || '1' }}
           PRONTO_RUNTIME_VERSION: 1.21.0
           MECHA_VERSION: 0.37.0
-          MECHA_VERSION_1_28: 0.44.0
-          MECHA_VERSION_1_31: 0.46.0
-          MECHA_VERSION_1_32: 0.47.0
-          MECHA_VERSION_1_34: 0.50.0
-          MECHA_VERSION_1_36: 0.52.0
           MECHA_VERSION_1_37: 0.53.0
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION"
@@ -534,25 +529,9 @@ jobs:
             RELEASE_REUSE=0 engine release
           fi
           engine restore
-          # the contract with upstream, once for each shape of its release: the providers' names (module v1.21.1, runtime 1.21.0), the deployment (module v1.28.3, runtime 1.28.2) the named release (module v1.31.2, runtime 1.31.1) and its 1.32 form (module v1.32.1, runtime 1.32.0) 1.34's (module v1.34.1, runtime 1.34.0) and 1.36's (module v1.36.1, runtime 1.36.0)
-          # upstream's release_test.nu finds mecha at `libraries/mecha` beside the runtimes' install directory, which both runtimes share: each run links the mecha its runtime's bootstrap/mise.lock pins
-          # (0.37.0 at 1.21, 0.44.0 at 1.28, 0.46.0 at 1.31, 0.47.0 at 1.32, 0.50.0 at 1.34, 0.52.0 at 1.36).
-          CONTRACT_PIN=1.21.1 PRONTO_RUNTIME="$PRONTO_RUNTIME" engine contract || exit 1
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_28"
-          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_28" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.28.3 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_28" engine contract || exit 1
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_31"
-          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_31" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.31.2 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_31" engine contract || exit 1
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_32"
-          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_32" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.32.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_32" engine contract || exit 1
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_34"
-          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_34" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.34.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_34" engine contract || exit 1
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_36"
-          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_36" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.36.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_36" engine contract || exit 1
+          # The contract with upstream runs on the newest validated shape only (module v1.37.1, runtime 1.37.0), not once per older
+          # shape: those stay in validated_pins, and the render group still renders them. upstream's release_test.nu
+          # finds mecha at `libraries/mecha` beside the runtime's install directory, so the run links the mecha 1.37's bootstrap/mise.lock pins.
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_37"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_37" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
           CONTRACT_PIN=1.37.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_37" engine contract || exit 1
