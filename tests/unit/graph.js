@@ -1,6 +1,8 @@
 // The graph plugin's pure core (graph/graph.js) on a fixture of {path: text}: the cases name its
 // files and read what it makes of them.
 import { affected, closure, extract, extractLink, keyInputs, link, stripComments, unowned } from "../../graph/graph.js";
+export { impact, compare } from "../../harness/files/tests/impact.js";
+export { scenarioImpact } from "../../harness/files/tests/scenarios/impact.js";
 
 // `links` are the paths of the fixture that are symlinks: their text is what they point at.
 const graphOf = (files, apps, links = []) => {
