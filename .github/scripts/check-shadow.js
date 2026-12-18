@@ -160,13 +160,19 @@ if (import.meta.main) {
   const reuse = reusable(groups);
   if (!reuse) report("Release reuse disabled or inputs require a full run");
   let seconds = 0, potential = 0, code = 0, skips = 0;
-  for (const group of groups) {
-    const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse);
-    if (result.skipped) skips++;
-    seconds += result.seconds;
-    potential += result.potential;
-    code ||= result.code;
-  }
+  const pending = groups.values();
+  const worker = async () => {
+    for (const group of pending) {
+      const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse);
+      if (result.skipped) skips++;
+      seconds += result.seconds;
+      potential += result.potential;
+      code ||= result.code;
+    }
+  };
+  // Only the fingerprinted run has a prefilled, offline module cache.
+  if (env("RELEASE_INPUTS") && env("STACK_PRIORITY") !== "release") await Promise.all([worker(), worker()]);
+  else await worker();
   const wall = (performance.now() - start) / 1000;
   report(`Release groups total: seconds=${seconds.toFixed(2)} potential_seconds=${potential.toFixed(2)} skips=${skips} wall_seconds=${wall.toFixed(2)}`);
   Deno.exit(code);
