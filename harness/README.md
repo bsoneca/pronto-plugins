@@ -84,7 +84,22 @@ The command vets and exports each tree, runs the base, prints the predicted run 
 
 `tests/unit/impact.js` builds the [reverse graph](../docs/test-impact-graph.md) from registry imports, each suite's evaluated cases, and local observations. The runner treats a subprocess or an unresolved input as a reason to run. Never upload the local records. `tests/scenarios/impact.js` takes the rehearsal planner's input and additionally checks shared asset digests against the recorded checkout. It can only add to the existing plan. Neither adapter changes the required gate or release plan.
 
-## Shared predictions never skip tests
+## PRs reuse the last successful main run
+
+For a pull request into main, CI downloads the unit verdicts from the latest successful
+`ci.yml` push to main, by run ID and attempt. It never runs the base to build this baseline.
+The ordinary unit step vets and exports all cases and checks the entire inventory. A suite
+prints `actual=skipped result=cached` only when both the artifact and the rolling snapshot
+match the current inputs. The snapshot alone can contain results from failed workflows;
+the artifact alone cannot see later quarantines. Neither is enough on its own.
+
+Missing evidence runs the suite. A new runner, image, toolchain or changed input also runs it.
+Node filesystem calls bypass the Deno observer, so only content-hashed modules and the pinned
+`node:path` and `node:crypto` builtins qualify. A reached file with a computed `import(` runs too,
+and a run that uses `process.env`, `process.getBuiltinModule` or `Deno.env.toObject` publishes
+nothing. Main always runs in full. Set the repository
+variable `UNIT_REUSE=off` to force the full PR unit step without changing the workflow.
+The separate paired graph check above still verifies predictions when the planner changes.
 
 Set `UNIT_SHADOW_DIR` to a dedicated directory outside the checkout and `UNIT_SHADOW_SCOPE` to
 the same repository, app and trust domain in both checkouts. Give only trusted producers write
@@ -97,17 +112,20 @@ UNIT_ALL=1 UNIT_SHADOW_DIR="$HOME/.cache/pronto/unit-shadow" UNIT_SHADOW_SCOPE=p
 ```
 
 `prediction=hit actual=pass result=verified` means the reader ran every case and reproduced the
-writer's inputs. Shadow mode forces execution even without `UNIT_ALL`. A writer quarantines a hit
+writer's inputs. Without `UNIT_BASELINE_DIR`, shadow mode forces execution even without `UNIT_ALL`.
+With it, a PR skips only as the section above says. A writer quarantines a hit
 that fails or observes different stable inputs. A green run without stable observations is discarded.
 A reader reports `disagree` without changing trusted state. Writers prune records after seven days.
-Busy or expired leases never authorize publication. A missing or broken store leaves the real exit in charge.
+Busy or expired leases never authorize publication. A missing or broken store or baseline runs the suite,
+so the real exit stays in charge.
 
 The static slot adds scope, target and tool fingerprints to the local selector's inputs. Readers
 resolve hashed dependency names locally and recheck their aggregate SHA. Commands, remote access,
 unresolved paths and nonempty variables outside the machine's allowlist prevent publication.
 Never share `.task/unit`: those local records can include command arguments and absolute paths.
 
-This repository restores one GitHub Actions snapshot before host vetting. PRs only read.
+This repository restores one GitHub Actions snapshot before host vetting. PRs only read, and reuse it
+only when its key exists on main: a PR's own cache scope can hold a key with the same prefix.
 For commands with subprocesses, `.github/scripts/check-shadow.cue` declares the source trees
 and shared inputs. `check-shadow.js` fingerprints their names, modes, links and contents before
 and after the command, including the workflow, tool pins and runner image version. The three
@@ -116,7 +134,7 @@ The machine suite includes the local `devflow/schema.cue`. Its `flakeBoardPin` c
 fetches `origin/main` and compares that remote schema with the pinned commit. That live
 comparison sits outside the fingerprint and must always run, even on a predicted hit.
 
-Only the node release groups can reuse a green main verdict on a pull request. Set the
+The node release groups have a separate reuse policy. Set the
 repository variable `NODE_RELEASE_REUSE` to `off` to force execution. Main, `UNIT_ALL`,
 `SCENARIOS_ALL` and release rehearsals always run everything. Other checks, including
 the engine contracts, still run on a hit.
@@ -141,7 +159,7 @@ queues: it merges those verdicts into the latest snapshot by workflow run number
 Quarantine wins in either order. Its seven days start when it is set; seeing it again does not
 refresh the timestamp. If restore misses, the publisher seeds only after the caches API confirms
 there are no matching main snapshots. Eviction (seven days unused or cache capacity pressure) can
-erase quarantines as well as greens. That costs prediction history only: every suite still runs.
+erase quarantines as well as greens. Without a restored snapshot, PRs run all unit suites.
 Refresh the machine here with
 `cue export ./harness/export -e files | jq -j '.["tests/unit/shadow.json"].text' > tests/unit/shadow.json`.
 
