@@ -77,11 +77,14 @@ Deno.test("a live database follows flagd's baked document until the first push",
   eq((await pg.query("SELECT host, doc = $1::jsonb AS matches FROM pronto_flags.live", [JSON.stringify(document)])).rows,
     [{ host: "shop.example", matches: true }], "first release, before a push");
   eq(await on(pg, "ads"), true, "released default, not local");
+  const live = async () => (await pg.query("SELECT doc, host, at::text FROM pronto_flags.live")).rows;
+  const seeded = await live();
+  await pg.exec(sql);
+  eq(await live(), seeded, "identical replay preserves the seed timestamp");
   await pg.exec(await exported(LIVE.replace("quiet: {default: false}", "quiet: {default: true}").replace("shop.example", "new.example"), "flagd.sql"));
   eq(await on(pg, "quiet"), true, "a second release before any push changes the default");
   eq((await pg.query("SELECT host FROM pronto_flags.live")).rows, [{ host: "new.example" }], "the seed host follows too");
   await put(pg, { flags: {} }, "pushed.example");
-  const live = async () => (await pg.query("SELECT doc, host, at::text FROM pronto_flags.live")).rows;
   const pushed = await live();
   await pg.exec(sql);
   eq(await live(), pushed, "replay leaves the pushed row untouched");

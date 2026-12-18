@@ -203,7 +203,13 @@ flagd: sql: """
 	  at timestamptz NOT NULL DEFAULT now()
 	);
 	-- Rows predating this marker belong to the operator. Only a migration can mark a row as seeded.
-	ALTER TABLE pronto_flags.live ADD COLUMN IF NOT EXISTS seeded boolean NOT NULL DEFAULT false;
+	-- Check before ALTER TABLE so ordinary replays do not take an exclusive lock on flag readers.
+	DO $a$ BEGIN
+	  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+	                 WHERE attrelid = 'pronto_flags.live'::regclass AND attname = 'seeded' AND NOT attisdropped) THEN
+	    ALTER TABLE pronto_flags.live ADD COLUMN seeded boolean NOT NULL DEFAULT false;
+	  END IF;
+	END $a$;
 	-- A test database's marker, which only the app's fixture inserts: a release's database never has it.
 	CREATE TABLE IF NOT EXISTS pronto_flags.at_hand (one boolean PRIMARY KEY DEFAULT true CHECK (one));
 	REVOKE ALL ON pronto_flags.live, pronto_flags.at_hand FROM PUBLIC;
