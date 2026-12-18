@@ -50,6 +50,7 @@ const put = (pg: PGlite, doc: unknown, host: string) => pg.query("SELECT pronto_
 
 Deno.test("a database without a document, or without the flag, reads every flag as off", async () => {
   const pg = await db(await exported(SPEC, "flagd.sql"), false);
+  eq((await pg.query("SELECT host FROM pronto_flags.live")).rows, [], "no flagsLive.database: no seed");
   eq(await on(pg, "ads"), false, "no document: a flag on by default is off");
   eq(await value(pg, "banner"), null, "no document: no value");
   await put(pg, await exported(SPEC, "flagd.document"), "bonk.example");
@@ -69,17 +70,32 @@ Deno.test("released: each flag's default, and its accounts' local value", async 
   await pg.close();
 });
 
-Deno.test("a live database starts with flagd's document and preserves a push on replay", async () => {
-  const { sql, document } = await exported(`${SPEC}\nflagsLive: {database: "psql", url: "https://shop.example:8443"}`, "flagd");
+const LIVE = `${SPEC}\nflagsLive: {database: "psql", url: "https://shop.example:8443"}`;
+Deno.test("a live database follows flagd's baked document until the first push", async () => {
+  const { sql, document } = await exported(LIVE, "flagd");
   const pg = await db(sql, false);
   eq((await pg.query("SELECT host, doc = $1::jsonb AS matches FROM pronto_flags.live", [JSON.stringify(document)])).rows,
     [{ host: "shop.example", matches: true }], "first release, before a push");
   eq(await on(pg, "ads"), true, "released default, not local");
+  await pg.exec(await exported(LIVE.replace("quiet: {default: false}", "quiet: {default: true}").replace("shop.example", "new.example"), "flagd.sql"));
+  eq(await on(pg, "quiet"), true, "a second release before any push changes the default");
+  eq((await pg.query("SELECT host FROM pronto_flags.live")).rows, [{ host: "new.example" }], "the seed host follows too");
   await put(pg, { flags: {} }, "pushed.example");
   const live = async () => (await pg.query("SELECT doc, host, at::text FROM pronto_flags.live")).rows;
   const pushed = await live();
   await pg.exec(sql);
   eq(await live(), pushed, "replay leaves the pushed row untouched");
+  await pg.close();
+});
+
+Deno.test("a row from before the seed marker belongs to the operator", async () => {
+  const pg = new PGlite();
+  await pg.exec(`CREATE SCHEMA pronto_flags;
+    CREATE TABLE pronto_flags.live (one boolean PRIMARY KEY DEFAULT true CHECK (one), doc jsonb NOT NULL, host text NOT NULL, at timestamptz NOT NULL DEFAULT now());
+    INSERT INTO pronto_flags.live (doc, host, at) VALUES ('{"flags":{}}', 'old.example', '2000-01-01 UTC')`);
+  await pg.exec(await exported(LIVE, "flagd.sql"));
+  eq((await pg.query("SELECT doc, host, at = '2000-01-01 UTC' AS preserved, seeded FROM pronto_flags.live")).rows,
+    [{ doc: { flags: {} }, host: "old.example", preserved: true, seeded: false }], "upgrade preserves the existing row");
   await pg.close();
 });
 
@@ -622,6 +638,20 @@ for (const flavor of FLAVORS) {
     eq(up, live, `${what}: the readers answer alike on either store`);
     return live;
   };
+
+  Deno.test(label("a baked seed cannot switch stores until put_both pins it, then survives replay"), async () => {
+    const sql = await cued(`${LIVE}\nflagsUpstream: true`, "flagd.sql") as string;
+    const pg = new PGlite();
+    await pg.exec(ROLES);
+    await pg.exec(sql);
+    await upstreamSeed(pg, flavor);
+    eq((await refused(pg, "SELECT pronto_flags.use_store('upstream', '{}')")).includes("not pinned"), true, "the seed is not a push");
+    await both(pg, await withDefault("quiet", true));
+    await use(pg, "upstream");
+    await pg.exec(sql);
+    eq((await same(pg, "after replay")).quiet, true, "both stores keep the push");
+    await pg.close();
+  });
 
   Deno.test(label("put_both: a flip on and off reaches both stores, whichever the switch says, and a flag is pinned even where it reads its declared default"), async () => {
     const pg = await opted();

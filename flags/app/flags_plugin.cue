@@ -202,6 +202,8 @@ flagd: sql: """
 	  host text NOT NULL,
 	  at timestamptz NOT NULL DEFAULT now()
 	);
+	-- Rows predating this marker belong to the operator. Only a migration can mark a row as seeded.
+	ALTER TABLE pronto_flags.live ADD COLUMN IF NOT EXISTS seeded boolean NOT NULL DEFAULT false;
 	-- A test database's marker, which only the app's fixture inserts: a release's database never has it.
 	CREATE TABLE IF NOT EXISTS pronto_flags.at_hand (one boolean PRIMARY KEY DEFAULT true CHECK (one));
 	REVOKE ALL ON pronto_flags.live, pronto_flags.at_hand FROM PUBLIC;
@@ -381,12 +383,14 @@ flagd: sql: """
 	-- Written by `pronto-flags push`, its restore and rollback (flagsLive.database), and by fill_local().
 	CREATE OR REPLACE FUNCTION pronto_flags.put(doc jsonb, host text) RETURNS void
 	LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
-	  INSERT INTO pronto_flags.live (one, doc, host, at) VALUES (true, doc, host, now())
-	  ON CONFLICT (one) DO UPDATE SET doc = excluded.doc, host = excluded.host, at = excluded.at
+	  INSERT INTO pronto_flags.live (one, doc, host, at, seeded) VALUES (true, doc, host, now(), false)
+	  ON CONFLICT (one) DO UPDATE SET doc = excluded.doc, host = excluded.host, at = excluded.at, seeded = false
 	$f$;
 	REVOKE EXECUTE ON FUNCTION pronto_flags.put(jsonb, text) FROM PUBLIC;
 
-	-- Refresh a test database on every replay. Seed a live database only until its first document.
+	-- Refresh a test database on every replay and a live database only until the first push.
+	-- Run `pronto-flags push` after the first release with flagsLive.database: SQL cannot see
+	-- an existing bucket's overrides, so the baked document may enable a flag the bucket disables.
 	CREATE OR REPLACE FUNCTION pronto_flags.fill_local() RETURNS void
 	LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 	DECLARE baked jsonb := '\(_flagsDocQuoted)'::jsonb;
@@ -407,8 +411,10 @@ if flagsLive.database != _|_ {
 	_flagsSeed: """
 
 	  ELSE
-	    INSERT INTO pronto_flags.live (doc, host) VALUES (baked, '\(_flagsHost)')
-	    ON CONFLICT (one) DO NOTHING;
+	    INSERT INTO pronto_flags.live (doc, host, seeded) VALUES (baked, '\(_flagsHost)', true)
+	    ON CONFLICT (one) DO UPDATE SET doc = excluded.doc, host = excluded.host, at = excluded.at
+	    WHERE pronto_flags.live.seeded
+	      AND (pronto_flags.live.doc, pronto_flags.live.host) IS DISTINCT FROM (excluded.doc, excluded.host);
 	"""
 }
 
