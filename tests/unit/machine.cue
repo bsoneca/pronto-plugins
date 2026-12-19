@@ -699,6 +699,12 @@ cases: "two owned runs begun at once in one process keep ledger entries of their
 		{get: "codes", expect: "0,0", why: "neither run fails removing the other's pending file (PRONTO-1199)"},
 	]
 }
+cases: "two Linux runs owned by one supervisor reap only their own orphan trees": {
+	suite: "machine"
+	steps: [
+		{call: "machine.concurrentMembers", expect: [[11, 12], [21, 22]], why: "each marker identifies one orphan and its unmarked child, even after both roots exit"},
+	]
+}
 cases: "a holder's unreadable pid file is an error, only a missing one is nobody": {
 	suite: "machine"
 	steps: [
