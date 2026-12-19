@@ -742,6 +742,18 @@ import (
 	haSlots: bool | *(instances > 1)
 	// CloudNativePG's own PodDisruptionBudgets (on by default; with one instance a budget blocks a drain).
 	enablePDB: bool | *true
+	// The timings, in seconds, of the primary's Lease (CloudNativePG's spec.primaryLease): the primary renews it every
+	// `retryPeriodSeconds` and gives up after `renewDeadlineSeconds`; a replica takes it over after `leaseDurationSeconds`
+	// unchanged. Not named: nothing is written and CloudNativePG's own (15, 10 and 2) stay, so the render is the same as
+	// before this field. Named, all three together, so that CloudNativePG's checks (lease > renew deadline > 1.2 x retry)
+	// hold on what is written, not on a mix with its defaults. Longer values tolerate a slow API server and renew less
+	// often, but a primary lost without releasing its Lease is replaced later. A primary reads them when it acquires the
+	// Lease, so a running one takes them after its pod next restarts.
+	primaryLease?: {
+		leaseDurationSeconds: int & >=1
+		renewDeadlineSeconds: int & >=1
+		retryPeriodSeconds:   int & >=1
+	}
 	// Logins of the app's own (a service's `database.login`): each a LOGIN role, a member of the roles the app's
 	// migrations made, its password generated in the namespace (Secret `<app>-<login, dashes>-db`, which
 	// also carries the `url` a service reads) and set by the operator.
@@ -1642,6 +1654,9 @@ import (
 		}],
 		[if release.database != _|_ for k, v in release.database.parameters if k == "max_connections" if !regexp.Match("^([0-9]+)$", v) {
 			"database.parameters.max_connections is \(v): the engine reads a whole number"
+		}],
+		[if release.database != _|_ if release.database.primaryLease != _|_ let p = release.database.primaryLease if p.leaseDurationSeconds <= p.renewDeadlineSeconds || p.renewDeadlineSeconds*5 <= p.retryPeriodSeconds*6 {
+			"database.primaryLease \(p.leaseDurationSeconds), \(p.renewDeadlineSeconds) and \(p.retryPeriodSeconds) s: CloudNativePG needs leaseDurationSeconds > renewDeadlineSeconds > 1.2 x retryPeriodSeconds"
 		}],
 		[if _hasCrud let r = _crudReplicas[0] let surge = div(r+3, 4) let total = r + surge if release.crudPool * total * 4 > _crudMax[0] * 3 {
 			"crudPool \(release.crudPool) x \(total) crud pods (\(r) and \(surge) in a rollout) exceeds three quarters of max_connections (\(_crudMax[0]))"
@@ -3074,6 +3089,7 @@ import (
 			}
 			if n > 1 || db.haSlots {replicationSlots: highAvailability: enabled: db.haSlots}
 			if n > 1 || !db.enablePDB {enablePDB: db.enablePDB}
+			if db.primaryLease != _|_ {primaryLease: db.primaryLease}
 
 			// A stop is bounded: a smart shutdown for `smartShutdown` seconds, a fast one after, the pod killed at
 			// stopDelay. Written only where named or with standbys; else CloudNativePG's defaults stay.
