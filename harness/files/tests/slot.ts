@@ -2168,7 +2168,7 @@ export type PidRow = { pid: number; errno?: number; uid?: number; start?: number
 // One read of the machine's processes: `listError` when the list itself failed; a row per listed pid, with the errno
 // of what could not be read of it (start in µs: since the epoch on macOS, since boot on Linux).
 export type PidTable = { os: "darwin" | "linux"; uid: number; listError?: string; rows: PidRow[] };
-export type RunRecord = { rootpid: number; rootstart: number; superpid: number; superstart: number; uid: number; what: string; state: "running" | "done"; run?: string; runner?: string; left?: string[] };
+export type RunRecord = { rootpid: number; rootstart: number; superpid: number; superstart: number; marker?: string; uid: number; what: string; state: "running" | "done"; run?: string; runner?: string; left?: string[] };
 export type Member = { pid: number; start: number; age?: number };
 export type Plan = { members: Member[]; skipped: { pid: number; why: string }[]; failed: string[] };
 const descendants = (rows: readonly PidRow[], tops: readonly number[]): Set<number> => {
@@ -2190,7 +2190,8 @@ export function planReap(table: PidTable, record: RunRecord, now: number): Plan 
   if (table.listError !== undefined) { plan.failed.push(`the process list could not be read: ${table.listError}`); return plan; }
   const root = table.rows.find((r) => r.pid === record.rootpid);
   const holder = root && root.errno === undefined && root.start !== undefined && root.start !== record.rootstart ? root.start : undefined;
-  const runId = `${record.superpid}-${record.superstart}`;
+  // Older ledger entries predate per-run markers and their children carry only the supervisor's identity.
+  const runId = record.marker ?? `${record.superpid}-${record.superstart}`;
   const orphans = table.os === "linux" ? table.rows.filter((r) => r.errno === undefined && r.pid !== record.rootpid && r.pid !== record.superpid && r.marker === runId).map((r) => r.pid) : [];
   // The root's own subtree only while the root is the one the record names (a reused pid's children are not the run's).
   const rootIsOurs = root !== undefined && root.errno === undefined && root.start === record.rootstart;
@@ -2822,12 +2823,13 @@ export async function ownRun(cmd: string[], opts: OwnOpts = {}): Promise<OwnResu
   try {
     const me = sys.row(Deno.pid);
     if (me.errno !== undefined || me.start === undefined) throw new Error(`slot: this process could not be read (errno ${me.errno}): a run cannot be owned`);
-    const base = { superpid: Deno.pid, superstart: me.start, uid: sys.uid, what, state: "running" as const, run: env.GITHUB_RUN_ID, runner: env.RUNNER_NAME };
+    const marker = `${Deno.pid}-${me.start}-${++ownedBegun}`;
+    const base = { superpid: Deno.pid, superstart: me.start, marker, uid: sys.uid, what, state: "running" as const, run: env.GITHUB_RUN_ID, runner: env.RUNNER_NAME };
     // The record exists before the root does, so a claim the root makes at once finds the run it is inside.
-    pending = `${runsDir()}/pending-${Deno.pid}-${me.start}-${++ownedBegun}`;
+    pending = `${runsDir()}/pending-${marker}`;
     writeRecord(pending, { ...base, rootpid: 0, rootstart: 0 });
     // PRONTO_RUN marks what this run starts, for the Linux members that re-parent to this process.
-    root = await sys.root(cmd, { ...env, PRONTO_RUN: `${Deno.pid}-${me.start}` }, opts.cwd, { pgroup: opts.pgroup });
+    root = await sys.root(cmd, { ...env, PRONTO_RUN: marker }, opts.cwd, { pgroup: opts.pgroup });
     const r = sys.row(root.pid);
     if (r.errno !== undefined || r.start === undefined) throw new Error(`slot: the root ${root.pid} could not be read (errno ${r.errno}): the run is not owned`);
     record = { ...base, rootpid: root.pid, rootstart: r.start };
