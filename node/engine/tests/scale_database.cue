@@ -423,6 +423,33 @@ cases: {
 		_got:  {pdb: _c.spec.enablePDB, slots: _c.spec.replicationSlots.highAvailability.enabled, smart: _c.spec.smartShutdownTimeout, durability: _c.spec.postgresql.synchronous.dataDurability}
 		_want: {pdb: false, slots: false, smart: 30, durability: "required"}
 	}
+	"the primary Lease's timings are written only where named, and a Cluster that names none renders without the field": {
+		_bare:  (_tuned & {release: database: {instances: 3}}).cluster
+		_named: (_tuned & {release: database: {instances: 3, primaryLease: {leaseDurationSeconds: 30, renewDeadlineSeconds: 20, retryPeriodSeconds: 5}}}).cluster
+		_got: {
+			bare:  _bare.spec.primaryLease != _|_
+			named: _named.spec.primaryLease
+			// everything else is the bare database's, so naming the timings moves nothing else
+			rest: {for k, v in _named.spec if k != "primaryLease" {(k): v}} == {for k, v in _bare.spec {(k): v}}
+		}
+		_want: {
+			bare:  false
+			named: {leaseDurationSeconds: 30, renewDeadlineSeconds: 20, retryPeriodSeconds: 5}
+			rest:  true
+		}
+	}
+	"primaryLease timings CloudNativePG would refuse are refused at render": {
+		_got: [
+			(_tuned & {release: database: primaryLease: {leaseDurationSeconds: 20, renewDeadlineSeconds: 20, retryPeriodSeconds: 5}}).violations,
+			(_tuned & {release: database: primaryLease: {leaseDurationSeconds: 30, renewDeadlineSeconds: 6, retryPeriodSeconds: 5}}).violations,
+			(_tuned & {release: database: primaryLease: {leaseDurationSeconds: 30, renewDeadlineSeconds: 7, retryPeriodSeconds: 5}}).violations,
+		]
+		_want: [
+			["database.primaryLease 20, 20 and 5 s: CloudNativePG needs leaseDurationSeconds > renewDeadlineSeconds > 1.2 x retryPeriodSeconds"],
+			["database.primaryLease 30, 6 and 5 s: CloudNativePG needs leaseDurationSeconds > renewDeadlineSeconds > 1.2 x retryPeriodSeconds"],
+			[],
+		]
+	}
 	"postgres's resources go to the Cluster, and without a database set they are refused": {
 		_got: {
 			resources: (_tuned & {release: {database: {}, containerResources: postgres: {requests: cpu: "500m"}}}).cluster.spec.resources
