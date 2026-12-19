@@ -338,7 +338,7 @@ def test_a_tenants_database_image_is_put_back_only_where_the_engine_approves_it 
 def test_a_tenants_externalsecret_reads_no_store [] {
 	print "test a tenant's ExternalSecret that names a store (a ClusterSecretStore, a SecretStore, data, extract, find or a sourceRef store) is refused as tests/externalsecret says, and a Password generator's value, upstream's db-postgres shape included, passes (PRONTO-2146)..."
 	let w = (tenant-world)
-	let cases = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests/externalsecret -e '(#Cases & {ns: "ns"})' --out json } | complete)
+	let cases = (test-data '(#Cases & {ns: "ns"})' --external)
 	assert equal $cases.exit_code 0 $cases.stderr
 	let cases = ($cases.stdout | from json)
 	let kinds = "[external-secrets.io/v1beta1/ExternalSecret]"

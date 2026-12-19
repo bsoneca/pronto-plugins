@@ -50,7 +50,7 @@ def test_a_lease_is_deleted_over_a_new_tunnel_when_the_tunnel_died [] {
 
 def test_settling_the_maintenance_frees_only_what_the_prune_may_free [] {
 	print "test settle-maintenance deletes the release's lease, records the outcome, frees the collector's lock after a failed prune, and leaves a lock another holds or one the prune kept (tests/prune_bookkeeping.cue)..."
-	let r = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests -e settle --out json } | complete)
+	let r = (test-data settle)
 	assert equal $r.exit_code 0 $r.stderr
 	mut failed = []
 	for c in ($r.stdout | from json | transpose name spec) {

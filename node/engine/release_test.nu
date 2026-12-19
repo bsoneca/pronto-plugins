@@ -21,12 +21,30 @@ def runtime-dir []: nothing -> string {
 	if ($env.PRONTO_RUNTIME? | is-not-empty) { $env.PRONTO_RUNTIME } else { ^mise where $"github:bonisoft3/pronto@($runtime_pin)" | str trim }
 }
 
+# Check dynamic reads where they happen, including calls through shared helpers.
+def release-input [file: string, --members: string] {
+	let path = ($engine_dir | path join $file)
+	let files = if $members == null { [$path] } else { glob $"($path)/($members)" --no-dir }
+	for f in $files {
+		let relative = ($f | path relative-to $engine_dir)
+		assert ($env.RELEASE_EXCLUDED | all {|pattern| $relative !~ $pattern }) $"undeclared release input: ($relative)"
+	}
+	$path
+}
+
+def test-data [expression: string, --external] {
+	# The tests package imports externalsecret too.
+	let cases = (release-input tests/externalsecret --members '*.cue')
+	let package = if $external { $cases } else { release-input tests --members '*.cue' }
+	do { cd $package; ^cue export . -e $expression --out json } | complete
+}
+
 # A scratch world: the fake tools, their state, and the fixture app with the engine's schema written
 # into it as the engine writes it into an app.
 def sandbox [--fixture: string = "aprende"]: nothing -> record {
 	let d = (mktemp -d -t node-test.XXXXXX | str trim)
 	for p in [bin state state/revision $fixture] { mkdir ($d | path join $p) }
-	^cp -R ($engine_dir | path join fixtures $"($fixture)/.") ($d | path join $fixture)
+	^cp -R (release-input $"fixtures/($fixture)/." --members '**/*') ($d | path join $fixture)
 	# the build's context is the app as git sees it
 	do { cd ($d | path join $fixture); ^git init -q . } | ignore
 	let mod = ($d | path join $fixture cue.mod module.cue)
@@ -310,12 +328,16 @@ def main [
 			assert ($f in $paths) $"missing engine input: ($f)"
 		}
 		let rules = ($inventory.readers | transpose pattern readers)
-		let data = ($paths | where {|p| $p not-in $imports } | each {|p|
+		for name in ($rules.readers | flatten | uniq) {
+			assert ($name in $groups.name) $"unknown release reader: ($name)"
+		}
+		# A dynamic read can add readers even to a statically imported file.
+		let data = ($paths | each {|p|
 			let readers = ($rules | where {|r| $p =~ $r.pattern } | get readers | flatten)
-			{file: $p, readers: $readers}
+			if ($readers | is-not-empty) or $p not-in $imports { {file: $p, readers: $readers} }
 		})
 		return ($checked | each {|g|
-			let reads = ($data | where {|d| ($d.readers | is-empty) or $g.name in $d.readers } | get file)
+			let reads = ($data | where {|d| ($d.readers | is-empty) or $g.name in $d.readers } | get file | append $inventory.required)
 			let files = ($reads | append $g.modules | uniq | sort | each {|f| $"node/engine/($f)" })
 			{name: $g.name, paths: $files}
 		} | to json --raw)
@@ -326,7 +348,8 @@ def main [
 		let calls = ($g.spec.cases | each {|t| $"($t); print 'PASS ($t)'" } | str join (char nl))
 		let start = (date now)
 		let file = ($engine_dir | path join tests release $"($g.name).nu")
-		^$nu.current-exe -n -c $"source ($file | to nuon); ($calls)"
+		let excluded = ($inventory.readers | transpose pattern readers | where {|r| $g.name not-in $r.readers } | get pattern)
+		^$nu.current-exe -n -c $"source ($file | to nuon); $env.RELEASE_EXCLUDED = ($excluded | to nuon); ($calls)"
 		print $"Group ($g.name): ($g.spec.cases | length) passed in ((date now) - $start)"
 	}
 	if $group == null { print "All node release tests passed." }
@@ -480,6 +503,6 @@ def tenant-world [--upstream]: nothing -> record {
 	let w = (sandbox --fixture game)
 	for f in [publisher.kubeconfig push.kubeconfig] { "" | save -f ($w.dir | path join $f) }
 	# the render as PRONTO-2066 leaves it (fixtures/fake-cue), unless `--upstream`: upstream 1.18's, which a tenant's release refuses
-	if not $upstream { cp ($engine_dir | path join fixtures fake-cue) ($w.dir | path join bin cue) }
+	if not $upstream { cp (release-input fixtures/fake-cue) ($w.dir | path join bin cue) }
 	$w | insert publisher ($w.dir | path join publisher.kubeconfig) | insert pusher ($w.dir | path join push.kubeconfig)
 }
