@@ -650,6 +650,16 @@ export def cluster-steps [rendered: any, live: any]: nothing -> list {
 	[($rendered | upsert spec.imageName $live_image) $rendered]
 }
 
+# Whether applying the rendered Cluster over the live one restarts Postgres: a new image, or a parameter the render names that differs (parameters count as
+# restart-needing, as in cluster-steps). No live Cluster (a first release) has nothing to restart.
+export def restarts-database [rendered: any, live: any]: nothing -> bool {
+	if $rendered == null or $live == null { return false }
+	let live_image = ($live | get -o spec.imageName)
+	let want = ($rendered | get -o spec.postgresql.parameters | default {})
+	let have = ($live | get -o spec.postgresql.parameters | default {})
+	($live_image != null and ($rendered | get -o spec.imageName) != $live_image) or ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
+}
+
 # One instance's own status, as CloudNativePG's instance manager reports it (`kubectl cnpg status` reads the same, through the API server's pod proxy):
 # `pendingRestart` and `loadedConfigurationHash` (CloudNativePG 1.30.1, read on the node 2026-12-03). {status, error}: a failed read answers its
 # trimmed stderr as `error` and a null status.
@@ -1555,7 +1565,13 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let live_cluster = if ($cluster_read.stdout | str trim | is-empty) { null } else { $cluster_read.stdout | from json }
 	let cluster_steps = (cluster-steps (of-kind $objects Cluster | get -o 0) $live_cluster)
 	if $tenant and ($cluster_steps | length) > 1 { tenant check-proxy-right $ns }
-	let config_before = if ($cluster_steps | length) > 1 { config-hashes $app $ns } else { {} }
+	# PRONTO-4323: `database.stopElectric` stops Electric around a restart of the database. A restart that changes no image has no new image to wait for
+	# (the old primary is already "ready" on it), so there Electric is put back only once the instances run the new configuration: its hashes are read now too.
+	let stops_electric = ($node | get -o database.stopElectric | default false)
+	let electric = $"($app)-electric"
+	let electric_restart = $stops_electric and (restarts-database (of-kind $objects Cluster | get -o 0) $live_cluster)
+	let config_only = $electric_restart and ($live_cluster | get -o spec.imageName) == (of-kind $objects Cluster | first | get spec.imageName)
+	let config_before = if ($cluster_steps | length) > 1 or $config_only { config-hashes $app $ns } else { {} }
 	# One release of a namespace at a time (nslease.nu): the Lease is taken before the first write, so a second release is refused with nothing written.
 	# A namespace that does not exist yet has none to take: its Namespace is applied (it is idempotent) and the Lease taken then. A tenant's Role that
 	# cannot hold the Lease releases without it (the Role is the provisioner's).
@@ -1571,7 +1587,9 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# unquiesce puts back replicas an earlier release scaled down, and the Namespace apply is create-or-adopt of the namespace itself;
 		# the invalidation waits for the server's word on the render, so a render it refuses leaves a record that is still true.)
 		let quiescing = ($node.quiesce.deployments | is-not-empty)
-		if $quiescing and (unquiesce $ns --only $node.quiesce.deployments | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
+		# PRONTO-4323: Electric, which `database.stopElectric` stops around a restart of the database, is put back the same way.
+		let held_names = ($node.quiesce.deployments | append (if $stops_electric { [$electric] } else { [] }))
+		if ($held_names | is-not-empty) and (unquiesce $ns --only $held_names | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
 		# 8b. quiesce.when is asked before the first write (the Namespace, the invalidated record, the secrets, the objects), so `busy` stops the
 		# release with nothing written; `skip` goes on without scaling. Never under --check, which returned above.
 		let word = if $quiescing { quiesce-ask $node.quiesce.when $app_info.dir $node.context $ns $app } else { "skip" }
@@ -1614,6 +1632,13 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 				patch-switchover-delay $app $ns $delay_first
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
+			# PRONTO-4323: a fast shutdown waits for Electric's logical walsender for as long as Electric stays connected, so Electric goes first.
+			# It is put back once the database is ready (below), or by the failure path.
+			let electric_stopped = if $electric_restart {
+				print $"node: (stamp) ($electric): stopped while the database restarts: its walsender would hold the fast shutdown"
+				quiesce-stop [$electric] $ns $node.quiesce.seconds
+			} else { [] }
+			if $ns_lease != "" { nslease renew $ns $ns_lease }
 			if ($cluster_steps | length) > 1 {
 				# 8a. the database's parameters first, on its live image; its image only once every instance runs them (cluster-steps)
 				print $"node: (stamp) cluster/($app)-db changes both its image and its parameters: the parameters first, on ($previous_image)"
@@ -1673,6 +1698,10 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 				error make {msg: $"($waited.msg)($after_put)"}
 			}
 			if $ns_lease != "" { nslease renew $ns $ns_lease }
+			# PRONTO-4323: the primary is up on its new image: Electric comes back, before the standbys are waited for (it dials the primary, and the
+			# instances still restarting hold no walsender of Electric's). Step 12 applies its Deployment at the render's replicas again.
+			if $config_only { wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys); if $ns_lease != "" { nslease renew $ns $ns_lease } }
+			if ($electric_stopped | is-not-empty) { unquiesce-retry $ns $electric_stopped | ignore }
 			if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys; if $ns_lease != "" { nslease renew $ns $ns_lease } }
 			if ($schema_from | is-not-empty) { copy-schema $app $schema_from $ns; if $ns_lease != "" { nslease renew $ns $ns_lease } }
 			# 8c. on `quiesce` (asked before the first write) the writers stop, their replicas recorded; 8d the hooks that move the data
@@ -1747,7 +1776,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			if $verdict == "taken" { print -e $"node: (stamp) another release holds the pronto-release Lease of ($ns): nothing is rolled back" }
 			if $verdict == "unknown" { print -e $"node: (stamp) could not read the pronto-release Lease of ($ns): nothing is rolled back" }
 			# the writers come back first, so they return even if the undo throws
-			let unheld = if $quiescing and $ours { try { unquiesce-retry $ns $node.quiesce.deployments | ignore; "" } catch {|q| $"; the quiesced Deployments were not put back: ($q.msg)" } } else { "" }
+			let unheld = if ($held_names | is-not-empty) and $ours { try { unquiesce-retry $ns $held_names | ignore; "" } catch {|q| $"; the quiesced Deployments were not put back: ($q.msg)" } } else { "" }
 			let back = if not $ours { {undone: [], failed: []} } else { try { rollback undo $before $ns } catch {|r| {undone: [], failed: [{name: "(all)", why: $r.msg}]} } }
 			if ($migrated | is-not-empty) { print -e $"node: (stamp) the database cluster\(s\) ($migrated | str join ', ') stay off the postgres superuser: a Deployment or Job that connects as postgres cannot log in again, publish again to roll out workloads on the app login" }
 			error make {msg: ($e.msg + $lost + $unheld + (if ($back.undone | is-not-empty) { $"; rolled back ($back.undone | str join ', ')" } else { "" }) + (if ($back.failed | is-not-empty) { $"; could not roll back ($back.failed | each {|f| $'($f.name): ($f.why)' } | str join '; ')" } else { "" }))}

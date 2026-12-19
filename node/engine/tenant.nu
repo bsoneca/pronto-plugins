@@ -998,6 +998,9 @@ export def tenant-refusals [app_dir: string, node: record] {
 	if ($node.quiesce.deployments | is-not-empty) {
 		error make {msg: "a tenant's release quiesces nothing: Node.quiesce would run the release.cue's command and scale Deployments with its publisher's credentials"}
 	}
+	if ($node | get -o database.stopElectric | default false) {
+		error make {msg: "a tenant's release stops no Electric: database.stopElectric would scale a Deployment with its publisher's credentials"}
+	}
 }
 
 # `kubectl auth can-i`'s word: yes or no, never a failure of the question itself.

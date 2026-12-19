@@ -544,3 +544,129 @@ def test_a_dump_the_connection_dropped_is_read_again_and_a_command_failure_is_no
 	assert (has $late.r.stderr "kubectl exited 1 after a complete dump") $late.r.stderr
 	assert (not (has $late.r.stderr "no closing line")) $late.r.stderr
 }
+
+# PRONTO-4323: `database.stopElectric`. Electric (one replica here) is scaled to 0 before the first write that restarts the database, put back
+# once the primary is ready, and never touched where the database does not restart or the field is not named.
+def electric-release [w: record, --opt-in = true, --waits: int = 0, --replicas: string = "1"]: nothing -> record {
+	mkdir ($w.state | path join replicas)
+	$replicas | save -f ($w.state | path join replicas aprende-electric)
+	"5" | save -f ($w.state | path join revision aprende-electric)
+	let change = $"upsert database.stopElectric ($opt_in)(if $waits > 0 { $' | upsert waits.primary ($waits)' } else { '' })"
+	in-world $w -c (script $w (with-node $w $change $"release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+}
+
+# The index of the first write of the database Cluster (a server dry run is not one).
+def first-cluster-write [log: list<string>]: nothing -> int {
+	let hit = ($log | enumerate | where {|e| $e.item =~ '^apply' and $e.item =~ 'Cluster/aprende-db' and not ($e.item | str contains '--dry-run') } | get index)
+	if ($hit | is-empty) { -1 } else { $hit | first }
+}
+
+const electric_off = 'patch deployment aprende-electric -n aprende --type merge -p {"metadata":{"annotations":{"pronto.dev/quiesced-replicas":"1"}},"spec":{"replicas":0}}'
+const electric_back = 'patch deployment aprende-electric -n aprende --type merge -p {"metadata":{"annotations":{"pronto.dev/quiesced-replicas":null}},"spec":{"replicas":1}}'
+
+def test_electric_is_stopped_before_a_restart_of_the_database_and_put_back_when_it_is_ready [] {
+	print "test with stopElectric, a new database image scales Electric to 0 and waits for its pods before the Cluster is written, and puts it back once the primary is ready, before the Jobs..."
+	let w = (database-world --image-only)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let off = ($log | enumerate | where {|e| $e.item == $electric_off } | get index)
+	let back = ($log | enumerate | where {|e| $e.item == $electric_back } | get index)
+	assert equal ($off | length) 1 ($log | to nuon)
+	assert equal ($back | length) 1 ($log | to nuon)
+	let waited = (at $log '^get pods -n aprende -l fake-quiesce=aprende-electric')
+	let write = (first-cluster-write $log)
+	let primary = (at $log 'cnpg.io/instanceRole=primary')
+	let job = (at $log '<- Job/aprende-initdb$|^delete job aprende-initdb')
+	assert ($off.0 >= 0 and $off.0 < $waited and $waited < $write) $"Electric is stopped and gone before the Cluster is written: ($log | to nuon)"
+	assert ($write < $primary and $primary < $back.0 and $back.0 < $job) "put back after the primary is ready and before the Jobs"
+	assert (not (held-by $w electric)) "no record is left"
+	assert equal (replicas-of $w electric) "1"
+	assert (has $r.stdout "aprende-electric: stopped while the database restarts") $r.stdout
+	rm -rf $w.dir
+}
+
+def test_electric_is_stopped_once_for_a_database_whose_parameters_and_image_both_change [] {
+	print "test a database applied in two steps stops Electric before the first and puts it back after the image's..."
+	let w = (database-world)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let writes = ($log | enumerate | where {|e| $e.item =~ '^apply' and $e.item =~ 'Cluster/aprende-db' and not ($e.item | str contains '--dry-run') } | get index)
+	assert equal ($writes | length) 2 ($log | to nuon)
+	assert equal ($log | where {|c| $c == $electric_off } | length) 1 "stopped once"
+	let off = (at $log '^patch deployment aprende-electric .*"replicas":0')
+	let back = (at $log '^patch deployment aprende-electric .*"replicas":1')
+	assert ($off < $writes.0 and $writes.1 < $back) $"stopped before the parameters, put back after the image: ($log | to nuon)"
+	assert equal (replicas-of $w electric) "1"
+	rm -rf $w.dir
+}
+
+def test_electric_is_left_alone_where_the_database_does_not_restart_or_the_field_is_not_named [] {
+	print "test Electric is not touched when the database image and parameters are unchanged, nor when stopElectric is not named..."
+	let same = (database-world --image-only)
+	rm -f ($same.state | path join previous_image)
+	let r = (electric-release $same)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (patches $same) [] "no restart, no stop"
+	rm -rf $same.dir
+	let off = (database-world --image-only)
+	let r = (electric-release $off --opt-in false)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (patches $off) [] "not named, not touched"
+	assert equal (replicas-of $off electric) "1"
+	rm -rf $off.dir
+}
+
+def test_electric_is_put_back_when_the_database_never_comes_up [] {
+	print "test a release that fails on the database leaves Electric at its replicas, with no record..."
+	let w = (database-world --image-only)
+	"" | save -f ($w.state | path join noprimary)
+	let r = (electric-release $w --waits 1)
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "has no ready primary on") $r.stderr
+	let log = (calls $w)
+	assert ($electric_off in $log) $"stopped first: ($log | to nuon)"
+	assert ($electric_back in $log) $"put back by the failure path: ($log | to nuon)"
+	assert equal (replicas-of $w electric) "1"
+	assert (not (held-by $w electric)) "no record is left"
+	rm -rf $w.dir
+}
+
+def test_electric_an_earlier_release_left_stopped_is_put_back_before_anything_is_written [] {
+	print "test an Electric a dead release left at 0 is put back by the next release before its first write..."
+	let w = (database-world --image-only)
+	rm -f ($w.state | path join previous_image)
+	mkdir ($w.state | path join quiesced)
+	"1" | save -f ($w.state | path join quiesced aprende-electric)
+	let r = (electric-release $w --replicas "0")
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let back = (at $log ('^' + ($electric_back | str replace -a '+' '\\+')))
+	assert ($back >= 0 and $back < (at $log '^apply --server-side --force-conflicts --field-manager=pronto-release -f - <- Namespace/aprende')) $"put back before the first write: ($log | to nuon)"
+	assert equal (replicas-of $w electric) "1"
+	assert (not (held-by $w electric)) "no record is left"
+	rm -rf $w.dir
+}
+
+def test_electric_stays_stopped_through_a_restart_that_changes_only_a_parameter [] {
+	print "test a restart that changes a parameter and no image puts Electric back only once the instance runs the new configuration (the old primary is ready on the unchanged image from the start)..."
+	let w = (database-world)
+	# the live Cluster already runs the rendered image: only the parameter differs
+	let img = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts (pushed-json) ''\) '' | where kind == Cluster | first | get spec.imageName"))
+	assert equal $img.exit_code 0 $img.stderr
+	$img.stdout | str trim | save -f ($w.state | path join previous_image)
+	seed-pod $w pending db-1 2
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	assert equal (cluster-applies $w | where not dry | length) 1 "one apply: the image is unchanged"
+	let write = (first-cluster-write $log)
+	let back = (at $log ('^' + ($electric_back | str replace -a '+' '\+')))
+	let reads = ($log | enumerate | where {|e| $e.item =~ '/proxy/pg/status' and $e.index > $write } | get index)
+	assert ((at $log '^patch deployment aprende-electric .*"replicas":0') < $write) $"stopped before the write: ($log | to nuon)"
+	assert (($reads | length) >= 3) $"the instance is read again after the apply, one pending then two settled: ($reads)"
+	assert ($back > ($reads | math max)) $"put back only after the configuration took effect: ($log | to nuon)"
+	assert equal (replicas-of $w electric) "1"
+	rm -rf $w.dir
+}

@@ -9,6 +9,9 @@ def test_a_tenant_runs_no_beforejobs_hook_and_quiesces_nothing [] {
 	assert (has $hook "a tenant's release runs no hooks") $hook
 	let q = (try { tenant tenant-refusals $d ($node | upsert hooks.beforeJobs [] | upsert quiesce.deployments ["a-crud"]); "no" } catch {|e| $e.msg })
 	assert (has $q "a tenant's release quiesces nothing") $q
+	let electric = (try { tenant tenant-refusals $d ($node | upsert hooks.beforeJobs [] | upsert database {stopElectric: true}); "no" } catch {|e| $e.msg })
+	assert (has $electric "a tenant's release stops no Electric") $electric
+	assert equal (try { tenant tenant-refusals $d ($node | upsert hooks.beforeJobs [] | upsert database {stopElectric: false}); "ok" } catch {|e| $e.msg }) "ok"
 	rm -rf $d
 }
 

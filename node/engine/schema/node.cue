@@ -742,6 +742,20 @@ import (
 	haSlots: bool | *(instances > 1)
 	// CloudNativePG's own PodDisruptionBudgets (on by default; with one instance a budget blocks a drain).
 	enablePDB: bool | *true
+	// Stop Electric before a release restarts the database (a new image, or a parameter that differs). A fast shutdown waits for
+	// every walsender, and the logical one Electric holds does not finish while Electric stays connected: the stop lasts as long
+	// as the Pod's grace (CloudNativePG's stopDelay: 1800 s, or 120 s where smartShutdown is named or there are standbys), then ends in an immediate shutdown and
+	// a crash recovery. CloudNativePG has no hook that ends a walsender first; the release has: it scales `<name>-electric` to 0
+	// (its replicas recorded in pronto.dev/quiesced-replicas, its pods waited for), applies the Cluster, and puts Electric back
+	// once the database is ready. After an in-place restart Electric keeps its slot and resumes from it (after a switchover the
+	// logical slot is on the old primary unless failover-slot sync is on). Not named: the release does not touch Electric.
+	// Not covered: a restart CloudNativePG starts on its own (a node drain, an operator upgrade), and a change that rolls the pods
+	// with no new image and no parameter that differs (resources, stopDelay or smartShutdown, affinity, priorityClassName, a
+	// removed parameter): Electric stays up for those and the stop can hang as before. Where no image changes, Electric comes back
+	// once every instance runs the new configuration, so an unhealthy cluster fails that release (Electric back, parameters applied).
+	// A release killed part-way leaves Electric at 0 until the next release or --unquiesce, and its slot keeps WAL meanwhile: name
+	// `storage` or `slotWalKeepMB` with this, or max_slot_wal_keep_size is unbounded. A tenant's release refuses it.
+	stopElectric: bool | *false
 	// The timings, in seconds, of the primary's Lease (CloudNativePG's spec.primaryLease): the primary renews it every
 	// `retryPeriodSeconds` and gives up after `renewDeadlineSeconds`; a replica takes it over after `leaseDurationSeconds`
 	// unchanged. Not named: nothing is written and CloudNativePG's own (15, 10 and 2) stay, so the render is the same as
