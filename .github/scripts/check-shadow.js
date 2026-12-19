@@ -62,7 +62,7 @@ function independent(spec, path) {
 }
 
 function reusable(groups) {
-  if (env("RELEASE_REUSE") !== "1" || env("GITHUB_EVENT_NAME") !== "pull_request" ||
+  if (env("RELEASE_REUSE") !== "1" || env("GITHUB_EVENT_NAME") !== "pull_request" || !env("UNIT_BASELINE_DIR") ||
     env("UNIT_ALL") || env("SCENARIOS_ALL") || env("STACK_PRIORITY") === "release" ||
     !/^[a-f0-9]{64}$/.test(env("RELEASE_INPUTS")) || !/^[a-f0-9]{40}$/.test(env("RELEASE_BASE")) ||
     !env("ImageOS") || !env("ImageVersion") || !env("CHECK_NODE_VERSION") || !env("GITHUB_REPOSITORY_ID")) return new Set();
@@ -98,9 +98,6 @@ function snapshot(root, spec, check, command, exact) {
   if (!lines.length) throw new Error("empty check inputs");
   lines.push(JSON.stringify([command, Deno.version, Deno.build, env("CHECK_NODE_VERSION"), env("CONTRACT_PIN"), env("ImageOS"), env("ImageVersion")]));
   if (env("RELEASE_INPUTS")) lines.push(env("RELEASE_INPUTS"));
-  // The publisher merges slots from different runs. Bind each pass to the
-  // exact main commit, not just the cache containing it.
-  if (check === "group") lines.push(`base:${env("GITHUB_EVENT_NAME") === "pull_request" ? env("RELEASE_BASE") : env("GITHUB_SHA")}`);
   if (env("UNIT_CASES_FROM")) lines.push(sha(Deno.readFileSync(env("UNIT_CASES_FROM"))));
   // Distinguish reusable group verdicts from older shadow-only observations
   // without changing slots (a quarantine must still apply).
@@ -108,7 +105,7 @@ function snapshot(root, spec, check, command, exact) {
   return observation(root, { read: {}, dir: {}, stat: {}, tree: { [tree]: key(lines) }, env: {}, cmd: [] });
 }
 
-function predict(tmp, name, command, exact) {
+function predict(tmp, name, command, exact, reuse) {
   const spec = JSON.parse(Deno.readTextFileSync(`${tmp}/check-shadow.json`));
   const write = env("GITHUB_EVENT_NAME") === "push" && env("GITHUB_REF") === "refs/heads/main";
   const check = name.split(":")[0];
@@ -124,6 +121,10 @@ function predict(tmp, name, command, exact) {
     if (before && names?.tree?.[0] === before.names.tree[0]) reason = "invalidated";
     return current?.hash;
   }, Date.now, spec.leaseMs);
+  // As in tests/unit.ts, a rolling hit also needs the successful run's own pass.
+  if (reuse && prediction.state === "hit" && claim(env("UNIT_BASELINE_DIR"), slot, false, () => before.hash).state !== "hit") {
+    return { state: "miss", reason: "no matching main verdict" };
+  }
   return {
     state: prediction.state,
     reason,
@@ -143,7 +144,7 @@ function report(line) {
 async function run(name, command, exact = [], reuse = false) {
   let state = "unavailable", result = state, finish, reason;
   try {
-    ({ state, finish, reason } = predict(env("RUNNER_TEMP"), name, command, exact));
+    ({ state, finish, reason } = predict(env("RUNNER_TEMP"), name, command, exact, reuse));
   } catch { console.warn(`${name}: shadow unavailable`); }
 
   if (reuse && state === "hit") {

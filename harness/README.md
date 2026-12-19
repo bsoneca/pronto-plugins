@@ -147,8 +147,12 @@ test package exports and host reads behind `release-input` so a new reader missi
 from the inventory fails its group. Shared engine code and unassigned files belong
 to every group. An invalid plan runs the original full command.
 
-Each PR compares against passes from its exact main base. A stale snapshot, a
-workflow, tool or inventory change, or an unknown path forces a full run. Outside
+Before the engine runs, CI checks the restored key belongs to a main push of this
+repository's CI workflow. Each skip needs matching inputs in both that cache and
+the latest successful main run's artifact. An independent change can advance the
+base without losing passes. A failed main rerun on the same inputs quarantines the
+group even while the artifact is green. Missing provenance, a workflow, tool or
+inventory change, or an unknown path forces a full run. Outside
 the engine, only the directories and exact paths reviewed in `check-shadow.cue`
 can change without invalidating every group. The harness templates are independent;
 the selector and store that CI imports from `tests/unit` remain shared.

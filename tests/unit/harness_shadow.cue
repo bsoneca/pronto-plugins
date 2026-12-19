@@ -29,7 +29,7 @@ _shared: ["tests/unit/schema.cue", "tests/unit.ts", "tests/unit/select.js", "tes
 _mandatory: [{off: true}, {force: true}, {scenarios: true}, {rehearsal: true}, {runtime: "new"}, {noInputs: true}, {change: ".github/other"}, {change: "unknown/file"}, {change: "node/engine/other"}, {change: _inventory}, {change: "mise.lock"}]
 _driverFiles: ["harness/files/tests/scenarios.ts", "docs/selection.md", "tests/unit/harness.js", "tests/unit/impact.cue", "release-cron/typecheck_test.sh"]
 cases: {
-	"only fixture readers rerun, driver edits have no readers and a stale main pass never skips": {suite: "harness", steps: [
+	"only fixture readers rerun and independent edits can advance the base": {suite: "harness", steps: [
 		{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, for f in _driverFiles {f}], [
 			{reuse: true, plan: _plan}, _warm & {also: _driverFiles},
 			_warm & {change: _fixture, also: _driverFiles, outcome: "fail"},
@@ -37,7 +37,17 @@ cases: {
 		]], expect: [
 			[_groups, [], 0], [[], ["a", "b", "cross"], 0],
 			[["--group b", "--group cross"], ["a"], 7],
-			[_groups, [], 0], [[], ["a", "b", "cross"], 0],
+			[[], ["a", "b", "cross"], 0], [[], ["a", "b", "cross"], 0],
+		]},
+	]}
+	"groups need a verified baseline and a failed main hit overrides its last successful pass": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
+			{reuse: true, plan: _plan}, _warm & {unverified: true}, _warm & {empty: true},
+			{reuse: true, plan: _plan, baseChange: "errors/test.nu", failGroup: "b", summary: "prediction=hit actual=fail result=quarantine"},
+			_warm & {baseChange: "errors/test.nu", summary: "group:b: shadow prediction=quarantined"},
+		]], expect: [
+			[_groups, [], 0], [_groups, [], 0], [_groups, [], 0], [_groups, [], 7],
+			[["--group b"], ["a", "cross"], 0],
 		]},
 	]}
 	"only named devflow leaves are independent, even when main moved since publication": {suite: "harness", steps: [
@@ -53,7 +63,7 @@ cases: {
 			[_groups, [], 0], [_groups, [], 0], [_groups, [], 0], [_groups, [], 0],
 			[[], ["a", "b", "cross"], 0], [[], ["a", "b", "cross"], 0], [_groups, [], 0],
 			for _ in _shared {[_groups, [], 0]}, for _ in _shared {[_groups, [], 0]},
-			[_groups, [], 7],
+			[["--group a", "--group cross"], ["b"], 7],
 		]},
 	]}
 	"only PR groups green on these inputs skip, and a failed reader still fails CI": {suite: "harness", steps: [
