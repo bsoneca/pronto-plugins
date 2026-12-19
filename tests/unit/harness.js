@@ -617,6 +617,24 @@ export const layoutMoved = (compose, n) => Object.fromEntries(slotLayout(compose
 export const layoutText = (compose, n) => slotLayout(compose, n, slotDoorOf(n, 33000)).text;
 export const layoutFixed = (compose, n) => slotLayout(compose, n, slotDoorOf(n, 33000)).fixed;
 import { fixedHeld, listeningOn } from "../../harness/files/tests/slot.ts";
+import { stageApp } from "../../harness/files/tests/slot.ts";
+// A slot's copy of a stand-in app: what each path is there (a folder, a link or absent), whether pronto's gate's walk
+// to its report folder (deno-gate.ts: each step a folder, never a link) passes, and the text read through a link.
+export async function stagedKinds() {
+  const root = await Deno.makeTempDir(), app = `${root}/app`, copy = `${root}/copy`;
+  try {
+    for (const [path, text] of [[".pronto/a.json", "a"], [".pronto/development/r.json", "r"], ["tests/t.ts", "t"], [".bayt/process-compose.yaml", "pc"], [".bayt/b.json", "b"]]) {
+      await Deno.mkdir(`${app}/${path.replace(/\/[^/]*$/, "")}`, { recursive: true });
+      await Deno.writeTextFile(`${app}/${path}`, text);
+    }
+    await stageApp(app, copy);
+    const kind = async (path) => { try { const s = await Deno.lstat(`${copy}/${path}`); return s.isSymlink ? "link" : s.isDirectory ? "folder" : "file"; } catch { return "absent"; } };
+    const paths = [".pronto", ".pronto/development", ".pronto/development/batteries", ".pronto/a.json", ".pronto/development/r.json", "tests", ".bayt", ".bayt/b.json", ".bayt/process-compose.yaml"];
+    let walk = ".", walks = true;
+    for (const step of [".pronto", "development", "batteries"]) { walk += `/${step}`; if (!(await Deno.lstat(`${copy}/${walk}`)).isDirectory) walks = false; }
+    return { kinds: Object.fromEntries(await Promise.all(paths.map(async (p) => [p, await kind(p)]))), walks, through: await Deno.readTextFile(`${copy}/.pronto/development/r.json`) };
+  } finally { await Deno.remove(root, { recursive: true }); }
+}
 // Whether the holder lookup by exact port names the one port asked, whatever else listens (lsof and ps may be missing: then it is the port alone).
 export async function holderByPort() {
   const up = Deno.listen({ hostname: "127.0.0.1", port: 0 });

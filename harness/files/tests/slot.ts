@@ -411,6 +411,24 @@ const alive = async (pid: number) => {
 // Where a stack's and a gate's run folders live: not $TMPDIR, whose files older than 3 days macOS's
 // dirhelper deletes at 03:35, and a running stack's served tree (copied keeping old mtimes) lost its
 // static files that way (PRONTO-851). The names stay short: a unix-socket path has a length limit.
+// A slot's copy of the app: a link to each of the checkout's entries, but .bayt, whose process-compose.yaml the slot
+// writes, and the folders pronto's gate (deno-gate.ts) writes its reports into, .pronto/development/batteries: it
+// refuses a link on that way, so each is a folder of links here (made when the checkout has none).
+export async function stageApp(app: string, copy: string): Promise<void> {
+  const folders = [".bayt", ".pronto", ".pronto/development", ".pronto/development/batteries"];
+  for (const rel of folders) {
+    await Deno.mkdir(`${copy}/${rel}`, { recursive: true });
+    let entries: Deno.DirEntry[] = [];
+    try { entries = await Array.fromAsync(Deno.readDir(`${app}/${rel}`)); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
+    for (const e of entries) {
+      const path = `${rel}/${e.name}`;
+      if (folders.includes(path) || path === ".bayt/process-compose.yaml") continue;
+      await Deno.symlink(`${app}/${path}`, `${copy}/${path}`);
+    }
+  }
+  for await (const e of Deno.readDir(app)) if (!folders.includes(e.name)) await Deno.symlink(`${app}/${e.name}`, `${copy}/${e.name}`);
+}
+
 export async function runDir(prefix: string): Promise<string> {
   const base = runsBase();
   await Deno.mkdir(base, { recursive: true });
@@ -1740,11 +1758,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       // The slot's copy of the app: links to the checkout, but its process-compose.
       const copy = `${dir}/app`;
       await Deno.remove(copy, { recursive: true }).catch(() => {});
-      await Deno.mkdir(`${copy}/.bayt`, { recursive: true });
-      for await (const e of Deno.readDir(app)) if (e.name !== ".bayt") await Deno.symlink(`${app}/${e.name}`, `${copy}/${e.name}`);
-      for await (const e of Deno.readDir(`${app}/.bayt`)) {
-        if (e.name !== "process-compose.yaml") await Deno.symlink(`${app}/.bayt/${e.name}`, `${copy}/.bayt/${e.name}`);
-      }
+      await stageApp(app, copy);
       await Deno.writeTextFile(`${copy}/.bayt/process-compose.yaml`, text);
       const url = `https://localhost:${door}`;
       say(`slot ${n}: ${url}, ports ${door}-${door + 99}, weight ${weight} of ${budget}${tail}, from ${copy}`);
