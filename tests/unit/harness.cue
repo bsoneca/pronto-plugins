@@ -721,6 +721,22 @@ cases: "a migration a release carries inline is read as data: the guard sees an 
 		{call: "harness.editedBodies", args: [{"34_army_table": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1;\"}}]}", "35_trophies": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 2;\"}}]}"}, {"34_army_table": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1; SELECT 9;\"}}]}", "35_trophies": "{\"operations\": [ {\"sql\": {\"up\": \"SELECT 2;\"}} ]}"}], expect: ["34_army_table"], why: "an edited body is found, the same JSON spaced differently is not"},
 	]
 }
+cases: "a reordered key is no edit at any depth, a changed value is": {
+	suite: "harness"
+	steps: [
+		{call: "harness.editedKeys", args: [{"34_a": "{\"b\":1,\"a\":{\"y\":[{\"q\":1,\"p\":2}],\"x\":0}}"}, {"34_a": "{\"a\":{\"x\":0,\"y\":[{\"p\":2,\"q\":1}]},\"b\":1}"}], expect: [], why: "the same object with every key reordered, nested ones and those inside an array too"},
+		{call: "harness.editedKeys", args: [{"34_a": "{\"b\":1,\"a\":{\"y\":[{\"q\":1,\"p\":2}]}}"}, {"34_a": "{\"a\":{\"y\":[{\"p\":2,\"q\":3}]},\"b\":1}"}], expect: ["34_a"], why: "reordered and one nested value changed is still an edit"},
+		{call: "harness.editedKeys", args: [{"34_a": "[{\"a\":1},{\"b\":2}]"}, {"34_a": "[{\"b\":2},{\"a\":1}]"}], expect: ["34_a"], why: "an array's order is data: only an object's keys are unordered"},
+	]
+}
+cases: "a migration name already applied is not read again from a live commit": {
+	suite: "harness"
+	steps: [
+		{call: "harness.bytesRead", args: ["COPY AGENTS.md /pgroll/10_a.json\nCOPY README.md /pgroll/11_b.json\n", []], expect: ["10_a", "11_b"], why: "with nothing applied both are read"},
+		{call: "harness.bytesRead", args: ["COPY AGENTS.md /pgroll/10_a.json\nCOPY README.md /pgroll/11_b.json\n", ["10_a"]], expect: ["11_b"], why: "10_a is in applied: its file exists and is not read"},
+		{call: "harness.bytesRead", args: ["COPY <<'P' /pgroll/12_c.json\n{}\nP\nCOPY <<'P' /pgroll/13_d.json\n{}\nP\n", ["12_c"]], expect: ["13_d"], why: "an inline body already applied is left out too"},
+	]
+}
 
 // PRONTO-740: a known gap excuses only the failure it names (its step, the text of its error); it is honoured at hand only; a pass of it fails and is
 // never run again for the flake report; a page error still blocks; a gap that names no step or says nothing fails the load.

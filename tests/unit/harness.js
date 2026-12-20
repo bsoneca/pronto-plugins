@@ -545,6 +545,11 @@ export const editedApplied = (released, current) => edited(new Map(Object.entrie
 import { inline } from "../../harness/files/tests/lint.ts";
 export const inlineBodies = (dockerfile) => [...inline(dockerfile)];
 export const editedBodies = (released, current) => edited(new Map(Object.entries(released)), new Map(Object.entries(current)));
+// A key's order is no edit, a changed value is, at any depth.
+export const editedKeys = (released, current) => edited(new Map(Object.entries(released)), new Map(Object.entries(current)));
+// The names migrationBytes reads from the tree (cwd is the repo root), less those in `skip`: an applied name costs no read.
+import { migrationBytes } from "../../harness/files/tests/lint.ts";
+export const bytesRead = async (dockerfile, skip) => [...await migrationBytes(dockerfile, null, new Set(skip))].map(([n]) => n);
 
 // A known gap (scenarios/gap.ts): which failures it excuses, what a pass of it does, where it is honoured, and what blocks a run beside it.
 import { checkGap, flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "../../harness/files/tests/scenarios/gap.ts";
