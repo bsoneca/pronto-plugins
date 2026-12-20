@@ -617,12 +617,25 @@ export def guard-switchover [rendered: any, live: any] {
 	}
 }
 
-# A Cluster that is not healthy is not rolled by its operator (its status says "Cluster cannot proceed to reconciliation" after a plugin error, or reports a replica
-# that is not ready), so a new image or a restart-needing parameter written onto it never reached a pod: the release waited `waits.primary` for nothing, put the
-# old image back and said only "no ready primary". A render that changes the image or a parameter (the same changes cluster-steps counts as restarting)
-# is refused over a live Cluster whose phase is not "Cluster in healthy state" or whose readyInstances are fewer than its instances, before any write.
-# A render that changes neither is no rollout and passes whatever the Cluster's state. A check that built nothing (`--check`) renders placeholder digests, so its
-# image is taken as changing: it asks whether a release could roll the database now.
+# The phases a CloudNativePG Cluster does not leave by itself: its operator stopped on an error (a plugin it cannot reach, objects it cannot create) or on a full disk.
+# Every other phase that is not healthy (a switchover, a failover, a replica being created, a configuration or an upgrade being applied) clears in time, and a single
+# read of one must not refuse a release that would pass.
+const stuck_phases = ["Cluster cannot proceed to reconciliation" "Unable to" "Not enough disk space"]
+
+# Whether the render's plugins differ from the live Cluster's: another count, or a rendered field another than the live one's (the live object carries defaults the render
+# does not write, such as `enabled`, so only the rendered fields are compared, as the parameters are).
+def plugins-change [rendered: any, live: any]: nothing -> bool {
+	let want = ($rendered | get -o spec.plugins | default [])
+	let have = ($live | get -o spec.plugins | default [])
+	if ($want | length) != ($have | length) { return true }
+	$want | any {|w| let h = ($have | where name == $w.name | get -o 0); $h == null or ($w | columns | any {|k| ($h | get -o $k) != ($w | get $k) }) }
+}
+
+# A Cluster in one of those phases is not rolled by its operator, so a new image or a restart-needing parameter written onto it never reached a pod: the release waited
+# `waits.primary` for nothing, put the old image back and said only "no ready primary". A render that changes the image or a parameter (the same changes cluster-steps
+# counts as restarting) is refused over such a live Cluster, before any write. The ready count is in the message and is waited for after the primary (wait-standbys), not
+# judged by one read. A render that changes neither passes whatever the Cluster's state, and so does one that changes `spec.plugins`: that can be the repair of the
+# plugin fault itself. A check that built nothing (`--check`) renders placeholder digests, so its image is taken as changing: it asks whether a release could roll the database now.
 export def guard-cluster-healthy [rendered: any, live: any] {
 	if $rendered == null or $live == null { return }
 	let image_changes = ($live | get -o spec.imageName) != null and ($rendered | get -o spec.imageName) != ($live | get -o spec.imageName)
@@ -630,12 +643,13 @@ export def guard-cluster-healthy [rendered: any, live: any] {
 	let have = ($live | get -o spec.postgresql.parameters | default {})
 	let params_change = ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
 	if not ($image_changes or $params_change) { return }
+	if (plugins-change $rendered $live) { return }
 	let phase = ($live | get -o status.phase | default "")
+	if not ($stuck_phases | any {|p| $phase | str starts-with $p }) { return }
 	let instances = ($live | get -o spec.instances | default 1)
 	let ready = ($live | get -o status.readyInstances | default 0)
-	if $phase == "Cluster in healthy state" and $ready >= $instances { return }
 	let name = ($live | get -o metadata.name | default "")
-	error make {msg: $"cluster/($name) is not healthy \(phase '($phase)', ($ready) of ($instances) instances ready\), and this release changes its (if $image_changes { 'image' } else { 'parameters' }): its operator does not roll a Cluster in that state, so the change would never reach a pod. Nothing was written. Repair the database first \(kubectl describe cluster/($name), its instance pods), then release again"}
+	error make {msg: $"cluster/($name) is stuck \(phase '($phase)', ($ready) of ($instances) instances ready\), and this release changes its (if $image_changes { 'image' } else { 'parameters' }): its operator does not roll a Cluster in that state, so the change would never reach a pod. Nothing was written. Repair the database first \(kubectl describe cluster/($name), its instance pods), then release again"}
 }
 
 # PRONTO-2918: the switchoverDelay to set before anything else, or null. When the live multi-instance Cluster holds one past the guard, the render lowers it,

@@ -52,7 +52,7 @@ def reported [c: record, phase: string, ready: int]: nothing -> record {
 }
 
 def test_a_database_change_over_a_cluster_that_cannot_roll_is_refused_before_any_write [] {
-	print "test a render that changes the database image or a restarting parameter is refused over a Cluster that is not healthy, and one that changes neither is not..."
+	print "test a render that changes the database image or a restarting parameter is refused over a Cluster whose operator is stuck, and one over a Cluster that is only busy, or that changes nothing, is not..."
 	let healthy = "Cluster in healthy state"
 	let plugin_error = "Cluster cannot proceed to reconciliation due to an error while interacting with plugins"
 	let live = (reported (switchover-cluster {switchoverDelay: 120}) $healthy 3)
@@ -64,9 +64,17 @@ def test_a_database_change_over_a_cluster_that_cannot_roll_is_refused_before_any
 	assert ($e | str contains $"phase '($plugin_error)', 3 of 3 instances ready") $e
 	assert ($e | str contains "changes its image") $e
 	assert ($e | str contains "Nothing was written") $e
-	# a healthy phase with a replica not ready is refused too
-	let e2 = (try { cluster-steps $render (reported $live $healthy 1); "" } catch {|e| $e.msg })
-	assert ($e2 | str contains "phase 'Cluster in healthy state', 1 of 3 instances ready") $e2
+	# the other phases that do not clear by themselves
+	for phase in ["Unable to create required cluster objects" "Not enough disk space"] {
+		let s = (try { cluster-steps $render (reported $live $phase 1); "" } catch {|e| $e.msg })
+		assert ($s | str contains $"phase '($phase)', 1 of 3 instances ready") $s
+	}
+	# a phase that clears in time passes, whatever the count: one read must not refuse a release that would pass
+	for phase in ["Switchover in progress" "Failing over" "Creating a new replica" "Applying configuration" "Upgrading cluster" "Waiting for the instances to become active"] {
+		assert equal (cluster-steps $render (reported $live $phase 1)) [$render] $phase
+	}
+	# a healthy phase with a replica not yet ready passes: wait-standbys waits for it after the primary
+	assert equal (cluster-steps $render (reported $live $healthy 1)) [$render]
 	# a restarting parameter counts as the image does
 	let params = (switchover-cluster {switchoverDelay: 120, postgresql: {parameters: {max_connections: "300"}}})
 	let e3 = (try { cluster-steps $params (reported $live $plugin_error 3); "" } catch {|e| $e.msg })
@@ -76,10 +84,28 @@ def test_a_database_change_over_a_cluster_that_cannot_roll_is_refused_before_any
 	assert equal (cluster-steps $same (reported $live $plugin_error 1)) [$same]
 	assert equal (cluster-steps $render null) [$render]
 	guard-cluster-healthy null (reported $live $plugin_error 1)
-	# a single instance is held to the same: one not ready is no rollout either
-	let one = (reported (switchover-cluster {instances: 1}) $healthy 0)
+	# a single instance in a stuck phase is refused too
+	let one = (reported (switchover-cluster {instances: 1}) $plugin_error 0)
 	let e4 = (try { cluster-steps (switchover-cluster {instances: 1, imageName: "reg/db:new"}) $one; "" } catch {|e| $e.msg })
 	assert ($e4 | str contains "0 of 1 instances ready") $e4
+}
+
+def test_a_render_that_changes_the_plugins_may_repair_a_stuck_cluster [] {
+	print "test a render whose plugins differ from the Cluster's passes over a stuck phase, and the defaults the live object adds are not a difference..."
+	let plugin_error = "Cluster cannot proceed to reconciliation due to an error while interacting with plugins"
+	let barman = {name: "barman-cloud.cloudnative-pg.io", isWALArchiver: true, parameters: {barmanObjectName: "aprende-backup"}}
+	# the live object carries `enabled: true`, which the render does not write
+	let live = (reported (switchover-cluster {switchoverDelay: 120, plugins: [($barman | upsert enabled true)]}) $plugin_error 3)
+	let render = (switchover-cluster {switchoverDelay: 120, imageName: "reg/db:new", plugins: [$barman]})
+	let e = (try { cluster-steps $render $live; "" } catch {|e| $e.msg })
+	assert ($e | str contains "is stuck") "the same plugins, with the live defaults, are no repair"
+	# another object store, another plugin, or none: the release is the repair
+	let other = ($render | upsert spec.plugins [($barman | upsert parameters {barmanObjectName: "aprende-backup-2"})])
+	assert equal (cluster-steps $other $live) [$other]
+	let added = ($render | upsert spec.plugins [$barman {name: "other.cloudnative-pg.io"}])
+	assert equal (cluster-steps $added $live) [$added]
+	let dropped = ($render | upsert spec.plugins [])
+	assert equal (cluster-steps $dropped $live) [$dropped]
 }
 
 def test_a_wait_for_the_primary_that_gives_up_says_what_the_cluster_reports [] {

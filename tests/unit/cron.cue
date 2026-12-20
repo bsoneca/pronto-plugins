@@ -262,6 +262,7 @@ cases: {
 		]], expect: "cluster/aprende-db has no ready primary on reg/db:new (cluster phase 'Cluster cannot proceed to reconciliation due to an error while interacting with plugins', Ready=False ClusterIsNotReady, 1 of 2 instances ready); the database is back on reg/db:old", why: "the engine's last word on the failure, whole, with what it did after (the put-back)"},
 		{call: "cron.releaseWhy", args: [["node: [+0:01] applying manifests for aprende", "Error: nu::shell::error", "the release failed: "]], expect: null, why: "an empty word is none"},
 		{call: "cron.releaseWhy", args: [["node: [+0:01] applying manifests for aprende", "the release did not fail here"]], expect: null, why: "no line of the engine's: the run says its exit alone, as before"},
+		{call: "cron.releaseWhy", args: [["node: [+0:09] the release failed: pushing to https://u:tok@registry.example/v2/app failed"]], expect: "pushing to https://registry.example/v2/app failed", why: "a credential in a URL never reaches the CI log or runs.jsonl"},
 		{call: "cron.releaseWhy", args: [null], expect: null},
 		{call: "cron.failureOf", args: ["rehearsalFailed", {code: 1, downFailed: ""}], expect: {why: "\(_causes.rehearsalFailed) (exit 1): nothing released", cause: "rehearsalFailed"}},
 		{call: "cron.failureOf", args: ["previewFailed", {bad: ["home /: 502", "x"], stopped: false}], expect: {why: "\(_causes.previewFailed): home /: 502; x: nothing released", cause: "previewFailed"}, why: "the after and first paths"},
