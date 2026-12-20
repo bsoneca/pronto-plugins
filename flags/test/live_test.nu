@@ -1034,11 +1034,12 @@ let left = (^ps -axo command | lines | where {|l| ($l | str contains "sleep 777"
 check ($r_fast.exit_code == 0 and (rjournal | last).record == "pr" and $took < 10sec and ($left | is-empty)) "record: a generate that succeeds returns at once and leaves no watcher sleep behind"
 
 # A mirror (flagsLive.mirrors): each write of the object is applied to a node's ConfigMap over ssh;
-# a failing mirror warns, unless it is required. ssh is a stand-in that keeps what it was sent.
+# a failing mirror warns, unless it is required. ssh is a stand-in that keeps what it was sent, and answers the read of the node's
+# flagd Deployments (the check before a push writes) with one that mounts the mirror's ConfigMap (fake_deployments.py).
 let bin = $"($dir)/bin"
 mkdir $bin
 let sent = $"($dir)/ssh-sent"
-$"#!/bin/sh\necho \"$@\" >> ($sent).args\nif [ -n \"$SSH_FAIL\" ]; then echo refused >&2; exit 255; fi\ncat > ($sent)\n" | save -f $"($bin)/ssh"
+$"#!/bin/sh\ncase \"$*\" in *\"get deployments\"*) exec python3 ($here)/fake_deployments.py \"$*\" ;; esac\necho \"$@\" >> ($sent).args\nif [ -n \"$SSH_FAIL\" ]; then echo refused >&2; exit 255; fi\ncat > ($sent)\n" | save -f $"($bin)/ssh"
 ^chmod +x $"($bin)/ssh"
 full-spec false "light"
 "flagsLive: mirrors: [{ssh: \"ops@node.example\", namespace: \"shop\", configMap: \"shop-flags\"}]\n" | save -a $"($app)/flags_spec.cue"
@@ -1060,7 +1061,7 @@ check ($r.exit_code != 0 and ($r.stderr | str contains "the mirror at ops@node.e
 # identity; nothing goes over ssh, and a flip waits for the site's /ofrep/ (the identity has no pods/portforward).
 let spec_ssh = (open --raw $"($app)/flags_spec.cue")
 let kcsent = $"($dir)/kubectl-sent"
-$"#!/bin/sh\necho \"$@\" >> ($kcsent).args\nif [ -n \"$KUBECTL_FAIL\" ]; then echo forbidden >&2; exit 1; fi\ncat > ($kcsent)\n" | save -f $"($bin)/kubectl"
+$"#!/bin/sh\ncase \"$*\" in *\"get deployments\"*) exec python3 ($here)/fake_deployments.py \"$*\" ;; esac\necho \"$@\" >> ($kcsent).args\nif [ -n \"$KUBECTL_FAIL\" ]; then echo forbidden >&2; exit 1; fi\ncat > ($kcsent)\n" | save -f $"($bin)/kubectl"
 ^chmod +x $"($bin)/kubectl"
 let ssh_before = (open --raw $"($sent).args" | lines | length)
 full-spec false "light"
