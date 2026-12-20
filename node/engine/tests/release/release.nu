@@ -13,7 +13,8 @@ def test_a_previews_priority_class_is_below_every_pod_and_never_preempts [] {
 
 # PRONTO-2918: an image switchover waited out CloudNativePG's default switchoverDelay (3600 s).
 def switchover-cluster [fields: record]: nothing -> record {
-	{metadata: {name: "aprende-db"}, spec: ({instances: 3, primaryUpdateMethod: "switchover", imageName: "reg/db:old", postgresql: {parameters: {max_connections: "200"}}} | merge $fields)}
+	let spec = ({instances: 3, primaryUpdateMethod: "switchover", imageName: "reg/db:old", postgresql: {parameters: {max_connections: "200"}}} | merge $fields)
+	{metadata: {name: "aprende-db"}, spec: $spec, status: {phase: "Cluster in healthy state", readyInstances: $spec.instances}}
 }
 
 def test_a_multi_instance_image_change_over_a_long_switchover_delay_is_refused [] {
@@ -43,6 +44,52 @@ def test_a_multi_instance_image_change_over_a_long_switchover_delay_is_refused [
 	# scaling to one instance restarts in place: no switchover, so no guard, and the render has no delay to lower
 	let one = (switchover-cluster {instances: 1, imageName: "reg/db:new"} | reject spec.primaryUpdateMethod)
 	assert equal (cluster-steps $one $live) [$one]
+}
+
+# A live Cluster as its operator reports it: the phase and how many instances are ready.
+def reported [c: record, phase: string, ready: int]: nothing -> record {
+	$c | upsert status {phase: $phase, readyInstances: $ready, conditions: [{type: "Ready", status: (if $phase == "Cluster in healthy state" { "True" } else { "False" }), reason: "ClusterIsNotReady"}]}
+}
+
+def test_a_database_change_over_a_cluster_that_cannot_roll_is_refused_before_any_write [] {
+	print "test a render that changes the database image or a restarting parameter is refused over a Cluster that is not healthy, and one that changes neither is not..."
+	let healthy = "Cluster in healthy state"
+	let plugin_error = "Cluster cannot proceed to reconciliation due to an error while interacting with plugins"
+	let live = (reported (switchover-cluster {switchoverDelay: 120}) $healthy 3)
+	let render = (switchover-cluster {switchoverDelay: 120, imageName: "reg/db:new"})
+	# a healthy Cluster with every instance ready rolls: the render is applied as before
+	assert equal (cluster-steps $render $live) [$render]
+	# a plugin error holds the operator back with every instance still ready: refused, with the phase and the count
+	let e = (try { cluster-steps $render (reported $live $plugin_error 3); "" } catch {|e| $e.msg })
+	assert ($e | str contains $"phase '($plugin_error)', 3 of 3 instances ready") $e
+	assert ($e | str contains "changes its image") $e
+	assert ($e | str contains "Nothing was written") $e
+	# a healthy phase with a replica not ready is refused too
+	let e2 = (try { cluster-steps $render (reported $live $healthy 1); "" } catch {|e| $e.msg })
+	assert ($e2 | str contains "phase 'Cluster in healthy state', 1 of 3 instances ready") $e2
+	# a restarting parameter counts as the image does
+	let params = (switchover-cluster {switchoverDelay: 120, postgresql: {parameters: {max_connections: "300"}}})
+	let e3 = (try { cluster-steps $params (reported $live $plugin_error 3); "" } catch {|e| $e.msg })
+	assert ($e3 | str contains "changes its parameters") $e3
+	# a render that changes neither is no rollout: it passes whatever the Cluster says, and so does a first release
+	let same = (switchover-cluster {switchoverDelay: 120})
+	assert equal (cluster-steps $same (reported $live $plugin_error 1)) [$same]
+	assert equal (cluster-steps $render null) [$render]
+	guard-cluster-healthy null (reported $live $plugin_error 1)
+	# a single instance is held to the same: one not ready is no rollout either
+	let one = (reported (switchover-cluster {instances: 1}) $healthy 0)
+	let e4 = (try { cluster-steps (switchover-cluster {instances: 1, imageName: "reg/db:new"}) $one; "" } catch {|e| $e.msg })
+	assert ($e4 | str contains "0 of 1 instances ready") $e4
+}
+
+def test_a_wait_for_the_primary_that_gives_up_says_what_the_cluster_reports [] {
+	print "test the message of a primary that never came up carries the Cluster's phase, its Ready condition and its ready count..."
+	let c = (reported (switchover-cluster {instances: 2}) "Cluster cannot proceed to reconciliation due to an error while interacting with plugins" 1)
+	let m = (cluster-state $c)
+	assert equal $m " (cluster phase 'Cluster cannot proceed to reconciliation due to an error while interacting with plugins', Ready=False ClusterIsNotReady, 1 of 2 instances ready)"
+	assert equal (cluster-state ($c | reject status.conditions)) " (cluster phase 'Cluster cannot proceed to reconciliation due to an error while interacting with plugins', no Ready condition, 1 of 2 instances ready)"
+	# a Cluster that cannot be read adds nothing
+	assert equal (cluster-state null) ""
 }
 
 def test_operators_that_differ_are_refused_before_any_write [] {

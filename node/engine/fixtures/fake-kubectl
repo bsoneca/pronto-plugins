@@ -657,7 +657,9 @@ if verb == "get":
         cluster["spec"]["instances"] = n
         # instance_names_after: the instances' names once the Cluster was applied (a pod replaced under a new name)
         names = read("instance_names_after").split() if exists("cluster_applied") and exists("instance_names_after") else ["db-%d" % i for i in range(1, n + 1)]
-        cluster["status"].update({"phase": read("cluster_phase", "Cluster in healthy state"), "readyInstances": int(read("cluster_instances_ready", str(n))), "instanceNames": names})
+        # cluster_phase and cluster_instances_ready are what the Cluster reports once a release has applied it: the one read before that is a Cluster that was healthy (the release refuses to roll one that is not)
+        applied = exists("cluster_applied")
+        cluster["status"].update({"phase": read("cluster_phase", "Cluster in healthy state") if applied else "Cluster in healthy state", "readyInstances": int(read("cluster_instances_ready", str(n))) if applied else n, "instanceNames": names})
         if exists("pg_major/" + (ns or "")):
             cluster["status"]["pgDataImageInfo"] = {"majorVersion": int(read("pg_major/" + ns).strip())}
         if exists("no_cluster/" + (ns or "")):

@@ -549,6 +549,14 @@ export def secret-digests [namespace: string, deployments: list, objects: list, 
 # "stuck" an old pod still stopping 30 s after its grace ended (not a failed image). A lease lost during the wait is not an
 # outcome: `nslease renew` throws. The first wait's throw ends the release; the put-back's wait is called inside a try, which makes
 # it {outcome: "error"} and says that it is unknown whether the database came back.
+# What the Cluster itself says, for the message of a wait that gave up: its phase, its Ready condition and how many of its instances are ready. "" when it cannot be read.
+export def cluster-state [c: any]: nothing -> string {
+	if $c == null { return "" }
+	let ready = ($c | get -o status.conditions | default [] | where type == "Ready" | get -o 0)
+	let cond = if $ready == null { "no Ready condition" } else { $"Ready=($ready.status) ($ready.reason? | default '')" | str trim }
+	$" \(cluster phase '($c | get -o status.phase | default '')', ($cond), ($c | get -o status.readyInstances | default 0) of ($c | get -o spec.instances | default 1) instances ready\)"
+}
+
 def wait-primary [app: string, namespace: string, image: string, seconds: int, ns_lease: string = ""] {
 	print $"node: (stamp) waiting for CloudNativePG cluster ($app)-db in ($namespace) on ($image)"
 	mut deadline = ((date now) + ($seconds * 1sec))
@@ -570,7 +578,8 @@ def wait-primary [app: string, namespace: string, image: string, seconds: int, n
 			if $ns_lease != "" { nslease renew $namespace $ns_lease }
 			$deadline = ((date now) + ($seconds * 1sec))
 		} else if (date now) > $deadline {
-			return {outcome: "timeout", msg: $"cluster/($app)-db has no ready primary on ($image)"}
+			let c = (try { kubectl-json get $"cluster.postgresql.cnpg.io/($app)-db" -n $namespace } catch { null })
+			return {outcome: "timeout", msg: $"cluster/($app)-db has no ready primary on ($image)(cluster-state $c)"}
 		}
 		sleep 3sec
 	}
@@ -608,6 +617,27 @@ export def guard-switchover [rendered: any, live: any] {
 	}
 }
 
+# A Cluster that is not healthy is not rolled by its operator (its status says "Cluster cannot proceed to reconciliation" after a plugin error, or reports a replica
+# that is not ready), so a new image or a restart-needing parameter written onto it never reached a pod: the release waited `waits.primary` for nothing, put the
+# old image back and said only "no ready primary". A render that changes the image or a parameter (the same changes cluster-steps counts as restarting)
+# is refused over a live Cluster whose phase is not "Cluster in healthy state" or whose readyInstances are fewer than its instances, before any write.
+# A render that changes neither is no rollout and passes whatever the Cluster's state. A check that built nothing (`--check`) renders placeholder digests, so its
+# image is taken as changing: it asks whether a release could roll the database now.
+export def guard-cluster-healthy [rendered: any, live: any] {
+	if $rendered == null or $live == null { return }
+	let image_changes = ($live | get -o spec.imageName) != null and ($rendered | get -o spec.imageName) != ($live | get -o spec.imageName)
+	let want = ($rendered | get -o spec.postgresql.parameters | default {})
+	let have = ($live | get -o spec.postgresql.parameters | default {})
+	let params_change = ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
+	if not ($image_changes or $params_change) { return }
+	let phase = ($live | get -o status.phase | default "")
+	let instances = ($live | get -o spec.instances | default 1)
+	let ready = ($live | get -o status.readyInstances | default 0)
+	if $phase == "Cluster in healthy state" and $ready >= $instances { return }
+	let name = ($live | get -o metadata.name | default "")
+	error make {msg: $"cluster/($name) is not healthy \(phase '($phase)', ($ready) of ($instances) instances ready\), and this release changes its (if $image_changes { 'image' } else { 'parameters' }): its operator does not roll a Cluster in that state, so the change would never reach a pod. Nothing was written. Repair the database first \(kubectl describe cluster/($name), its instance pods), then release again"}
+}
+
 # PRONTO-2918: the switchoverDelay to set before anything else, or null. When the live multi-instance Cluster holds one past the guard, the render lowers it,
 # and the render also changes the image or a parameter, the switchover must not run under the old delay: the release patches that one field first
 # (patch-switchover-delay), with no wait, since a switchoverDelay is read when a switchover starts and nothing restarts for it. cluster-steps then judges the
@@ -642,6 +672,7 @@ export def cluster-steps [rendered: any, live: any]: nothing -> list {
 	# PRONTO-2918: the render's switchoverDelay is patched first, on its own (delay-step), so the live Cluster is judged as having it.
 	let live = if (delay-step $rendered $live) != null { $live | upsert spec.switchoverDelay ($rendered | get spec.switchoverDelay) } else { $live }
 	guard-switchover $rendered $live
+	guard-cluster-healthy $rendered $live
 	let live_image = ($live | get -o spec.imageName)
 	let want = ($rendered | get -o spec.postgresql.parameters | default {})
 	let have = ($live | get -o spec.postgresql.parameters | default {})
@@ -2162,6 +2193,8 @@ def main [
 					# maintenance failed" (status 3). A body that failed (nothing is live) says its lease too.
 					let lease_failure = if $lease != "" and not ($live and $body_failure == null) { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease (error-text $e) } } else { null }
 					if $body_failure != null {
+						# one line, whole, for the driver that reads the output (release-cron): nu wraps an error's own text at the terminal's width
+						print -e $"node: (stamp) the release failed: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })"
 						error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 					}
 					if $lease_failure != null {
