@@ -419,6 +419,11 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 			// A quiet series stays exported across the budget window, so a
 			// burn reads it rather than a gap.
 			flush_period_secs: P_days * 86400
+			// Without its last-update stamp: Vector stamps each sample with
+			// the series' last update, and Google Managed Prometheus drops a
+			// point stamped over about 25h back (4392), so a kept series is
+			// read at the scrape's time instead.
+			suppress_timestamp: true
 		}
 	}
 

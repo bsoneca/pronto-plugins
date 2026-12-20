@@ -38,6 +38,8 @@ metricsShaped: _p.collector.transforms.counters & {type: "log_to_metric", all_me
 familiesOnly: strings.Contains(_p.collector.transforms.reports.source, "d.gpu = if includes([\"apple\",\"adreno\",\"mali\",\"powervr\",\"intel\",\"nvidia\",\"amd\",\"software\",\"none\",\"other\"], .gpu)") & true
 wholeBody: _p.collector.sources.perf.framing.method & "bytes"
 seriesKept: _p.collector.sinks.metrics.flush_period_secs & 2419200
+// A series kept that long is exposed without its last-update stamp: Google Managed Prometheus rejects a point stamped over about 25h back, so an idle series is read at the scrape's time (4392).
+noStaleStamp: _p.collector.sinks.metrics.suppress_timestamp & true
 throttleExported: list.Contains(_p.collector.sinks.metrics.inputs, "throttled_named") & true
 // The sidecar dates counters by process_start_time_seconds, which Vector does not export.
 startExported: list.Contains(_p.collector.sinks.metrics.inputs, "process_start") & true
