@@ -78,6 +78,7 @@ function trialStage(o: { strict?: () => Response; flag?: () => Response; status?
       const fn = url.slice("http://crud/rpc/".length);
       calls.push({ fn, args: body });
       if (fn === "billing_me") return Promise.resolve(Response.json({ account: ANA_ID, guest: false }));
+      if (fn === "billing_manage") return Promise.resolve(Response.json("subscription"));
       if (fn === "billing_trial_status") return Promise.resolve(Response.json(status));
       if (fn === "billing_trial_ask") return Promise.resolve(Response.json("t".repeat(32)));
       if (fn === "billing_trial_take") return Promise.resolve(Response.json(o.consent ?? null));
@@ -94,8 +95,9 @@ function trialStage(o: { strict?: () => Response; flag?: () => Response; status?
       doorAsks.push({ auth: h.get("authorization"), account: h.get("x-pronto-account"), body });
       return Promise.resolve(o.door ? o.door() : Response.json({ value: true }));
     }
-    if (url === "https://b.example/probe") {
-      broker.push({ path: "/probe", body });
+    if (["/probe", "/checkout", "/portal", "/resync"].some((path) => url === `https://b.example${path}`)) {
+      broker.push({ path: new URL(url).pathname, body });
+      if (url.endsWith("/resync")) return Promise.resolve(Response.json({ error: "unavailable" }, { status: 503 }));
       return Promise.resolve(Response.json({ ok: true }));
     }
     if (url === "https://b.example/route") {
@@ -319,6 +321,34 @@ Deno.test("asked directly, flagd is told the account and the host; through the m
   await (await door.ask(door.make({ flags: "origin" }), "/billing/trial/consent", { account: ANA_ID, ticket: "t".repeat(32) })).body?.cancel();
   eq(door.flagAsks.map((a) => [a.url, a.headers["x-pronto-account"], a.headers["x-pronto-host"]]),
     [["https://a.example/ofrep/v1/evaluate/flags/free_trial", undefined, undefined]], "the door says both itself: the page's headers would be stripped");
+});
+
+Deno.test("always requests the same transport as a true door flag on every broker path, without asking the flag", async () => {
+  const on = trialStage();
+  const always = trialStage({ door: () => new Response(null, { status: 503 }) });
+  for (const t of [on, always]) {
+    const svc = t.make({ doorFlag: "stripe_door", doorMode: t === on ? "flag" : "always" });
+    for (const path of ["/checkout", "/portal", "/resync", "/trial", "/trial/checkout"]) {
+      const res = await t.ask(svc, `/billing${path}`, path === "/trial/checkout" ? CONSENT : { door: false });
+      eq(res.status, path === "/resync" ? 503 : 200, path);
+      await res.body?.cancel();
+    }
+    const probe = await svc(new Request("https://a.example/billing/probe", { headers: { authorization: "Bearer reader" } }));
+    eq(probe.status, 200, "signed in");
+    await probe.body?.cancel();
+    const route = await svc(new Request("https://a.example/billing/route"));
+    eq(await route.json(), { ok: true, door: true, transport: "door" }, "anonymous");
+  }
+  eq(on.doorAsks.length, 7, "one lookup per request in flag mode");
+  eq(always.doorAsks, [], "even a leftover flag is ignored");
+  eq(always.broker, on.broker, "same broker requests");
+  eq(always.broker.map((b) => b.body.door), [true, true, true, true, true, true, true], "no direct fallback");
+});
+
+Deno.test("always serves the route without a configured flag or flag service", async () => {
+  const svc = trialStage().make({ doorMode: "always", flags: undefined });
+  const res = await svc(new Request("https://a.example/billing/route"));
+  eq([res.status, await res.json()], [200, { ok: true, door: true, transport: "door" }], "no flag needed");
 });
 
 Deno.test("the door flag is read for the reader and told to the broker; a lookup that fails or is slow takes the direct route", async () => {

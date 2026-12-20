@@ -29,7 +29,7 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/scenarios/select.ts` | which scenarios the runner runs: their inputs as at their last green run |
 | `tests/scenarios/early.ts` | a promise the runner starts before the step that awaits it, marked handled |
 | `tests/scenarios/gate.ts` | whether a step runs here (`placeOf`: only localhost, `*.localhost`, `127.0.0.1` and `[::1]` are at hand, everything else deployed; the database step asks it too, PRONTO-987. Cost: a Docker check-online run at a bare name skips `on: "local"` steps and stand-in scenarios, and uses the deployed lane count): its place, a read-only blob plane (`blobs: "write"` steps are skipped where `SCENARIO_BLOBS=read`) and kept value are asked before its flags (`unless`, `flag`, and `with`, a second flag the step needs on) |
-| `tests/scenarios/flakes.ts` | files a flake on the board; a board that refuses is warned, never the run's failure |
+| `tests/scenarios/flakes.ts` | files a flake on the board, its body naming the failing step, who ran beside it, the host's load and swap and the stack's restarts since the pass began (PRONTO-2416); a board that refuses is warned, never the run's failure |
 | `tests/scenarios/verdict.ts` | a run's verdict as data (`SCENARIOS_VERDICT=<file>`): the counts a caller reads instead of the summary line; `runShared`, the runner's scheduler: scenarios that share a name (`shares`, schema.cue) never run at once (PRONTO-1290); and `lanesWithin`, how many may run at once under the weight the run's slot claimed (`STACK_CLAIM_WEIGHT`, set by `tests/slot.ts`'s claim; PRONTO-3015) |
 | `tests/scenarios/load.ts` | the scenarios as CUE exports them (`loadScenarios(dir, {signal, timeoutMs})`): the one place that finds, exports and parses them, for the runner and for a caller that plans from the same set |
 | `tests/scenarios/gap.ts` | a scenario's `knownGap`: which failure it excuses (its step, its text), that a pass of it fails, where it is honoured (at hand only), and what blocks a run beside it |
@@ -82,7 +82,11 @@ deno run --no-config -A harness/impact.js /path/to/base /path/to/head
 
 The command vets and exports each tree, runs the base, prints the predicted run and skip lists, then forces the head and compares exits and observations. Append suite names to limit **both** runs to a sample. CI exercises a sample when the experiment changes. A miss, changed trace, unknown outcome or failed execution exits nonzero. The CLI reports selection milliseconds separately from per-suite execution. Neither run skips tests, so these timings do not measure a faster gate.
 
-`tests/unit/impact.js` builds the [reverse graph](../docs/test-impact-graph.md) from registry imports, each suite's evaluated cases, and local observations. The runner treats a subprocess or an unresolved input as a reason to run. Never upload the local records. `tests/scenarios/impact.js` takes the rehearsal planner's input and additionally checks shared asset digests against the recorded checkout. It can only add to the existing plan. Neither adapter changes the required gate or release plan.
+`tests/unit/impact.js` builds the [reverse graph](../docs/test-impact-graph.md) from registry imports, each suite's evaluated cases, and local observations. The runner treats a subprocess or an unresolved input as a reason to run. Never upload the local records.
+
+The local integration gate (`INTEGRATE_LOCAL_DRIVERS=all ./saytw integrate@local`) uses `tests/impact.js` before queuing scenarios. It checks each recorded asset path once against the running stack, even when the checkout matches. Changed or unavailable bytes put their consumers back in the queue.
+
+Each local pass also records a digest of the backend and of the SQL files reachable from its requests. That catches changes since the last pass even when the diff against main is empty. Unattributed backend changes run all candidates. Opaque routes, direct database steps and computed queries depend on all SQL. A graph hit cannot cancel a run required by the diff or environment checks. `SCENARIOS_ALL=1` bypasses reuse. The rehearsal adapter in `tests/scenarios/impact.js` remains advisory and does not change release policy.
 
 ## PRs reuse the last successful main run
 
@@ -192,7 +196,7 @@ Exits 0 when clean (and with no chunks.json), else 1 with a line a violation on 
 
 `--suggest` prints the `modules.<X>.reads += <m>` that would fix each violation instead, and exits 0.
 
-By hand (`INTEGRATE_LOCAL_DRIVERS=all`), `tests/scenarios/select.ts` keeps only the scenarios whose module's reach was touched (counting uncommitted changes) and logs each other as `skipped, module <m> untouched`; a scenario with no `module`, `SCENARIOS_ALL` and a rehearsal run every one. The scenario's `module?` field is in `tests/scenarios/schema.cue`.
+By hand (`INTEGRATE_LOCAL_DRIVERS=all`), `tests/scenarios/select.ts` reports when the existing rules select a scenario even though its module was untouched. A module label alone never permits reuse. The scenario's `module?` field is in `tests/scenarios/schema.cue`.
 
 The cases for `touched()`, `reachOf()` and `UNIT_SUITES=-` are in `tests/unit/harness_select.cue` (suite `harness`).
 

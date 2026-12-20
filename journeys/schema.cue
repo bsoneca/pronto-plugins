@@ -960,6 +960,11 @@ _journeysHours: {
 			// would read a quiet journey's counters as gaps across its budget
 			// window: keep them as long as the window itself.
 			flush_period_secs: J_days * 86400
+			// Without its last-update stamp: Vector stamps each sample with the
+			// series' last update, and Google Managed Prometheus drops a point
+			// stamped over about 25h back (4392), so a quiet journey's series
+			// is read at the scrape's time instead.
+			suppress_timestamp: true
 			// The latency SLIs' boundaries among a general spread, so each `le`
 			// a rule reads is a bucket that exists.
 			// Floats throughout: list.Contains holds an int 1 apart from a parsed

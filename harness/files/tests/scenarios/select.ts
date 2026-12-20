@@ -46,16 +46,18 @@
 //   - otherwise unattributable, and every scenario runs. So is a file outside the app that is not
 //     documentation or in a sibling app (a tool pin, the root's files, pronto/), a scenario with no record,
 //     and a git that cannot say.
-// The diff trusts main: it assumes a scenario was green on main, which the merge gate keeps true.
+// 3. Before local reuse, compare the recorded assets, backend and SQL closure with the current
+// stack. A clean diff against main can still differ from the last green run on this machine.
 //
 // A green run is recorded under ~/.cache/pronto/scenarios/<app>/<scenario>, once the run is over and
 // the tree is still the one it started from; a scenario that fails loses its record.
 import { createHash } from "node:crypto";
 import { basename, dirname, join, relative } from "node:path";
 import { reachOf, touchedNow } from "../unit/select.js";
+import { scenarioInputs } from "../impact.js";
 
 type Keyed = { id: string };
-type Record_ = { key: string; at: string; steps?: string; env?: string; declared?: string; served?: string[]; assets?: Record<string, string> };
+type Record_ = { key: string; at: string; steps: string; env: string; declared?: string; served: string[]; assets: Record<string, string>; backend: string; sql: string | null };
 export const sha = (b: string | Uint8Array) => createHash("sha256").update(b).digest("hex");
 const apart = [".git", "node_modules", ".task", "dist", ".certs", ".omc", ".claude", ".probe", ".DS_Store"];
 const apartPrefix = ["tests/unit/", "tests/unit.ts"];
@@ -157,7 +159,11 @@ export function touched(served: string[]): { names: string[]; wild: boolean } {
       // A shape names its table on the request that starts it (`?table=public.chess_match_seat`, recorded by the
       // runner); the ones that follow it (`handle=`, `offset=`) name none and continue that shape.
       const t = full.match(/[?&]table=([^&]+)/)?.[1];
-      if (t) { shapeNamed = true; names.add(decodeURIComponent(t).replace(/"/g, "").split(".").pop()!.toLowerCase()); } else shapeBare = true;
+      if (t) {
+        try { names.add(decodeURIComponent(t).replace(/"/g, "").split(".").pop()!.toLowerCase()); }
+        catch { return { names: [], wild: true }; }
+        shapeNamed = true;
+      } else shapeBare = true;
     }
     const m = path.match(/^\/crud\/(?:rpc\/)?([A-Za-z0-9_]+)/);
     if (m) names.add(m[1].toLowerCase());
@@ -387,18 +393,24 @@ const git = (root: string, ...args: string[]) => {
 // The app's files as git lists them (tracked and untracked, not ignored: what the local gate's
 // ledger keys, pronto's gcp/local-gate-key.nu), each with its content, as they are now; null where
 // git cannot list them, and then nothing is cached.
-function treeKey(root: string): string | null {
+function treeKey(root: string, observe?: (path: string, digest: string) => void): string | null {
   const listed = new Deno.Command("git", { args: ["-C", root, "ls-files", "-co", "--exclude-standard", "-z"], stdout: "piped", stderr: "null" }).outputSync();
   if (!listed.success) return null;
   const lines: string[] = [];
   for (const rel of new TextDecoder().decode(listed.stdout).split("\0").filter(Boolean).sort()) {
     if (rel.split("/").some((n) => apart.includes(n)) || apartPrefix.some((x) => rel === x || rel.startsWith(x)) || history.test(rel)) continue;
     if (rel.startsWith("tests/scenarios/") && rel.endsWith(".cue")) continue;
-    lines.push(`${rel} ${hashOf(join(root, rel))}`);
+    const digest = hashOf(join(root, rel));
+    lines.push(`${rel} ${digest}`);
+    observe?.(rel, digest);
   }
   // The pins of the directories above the app, up to the repository's top.
   for (let d = dirname(root); ; d = dirname(d)) {
-    for (const f of pins) lines.push(`above ${relative(root, join(d, f))} ${hashOf(join(d, f))}`);
+    for (const f of pins) {
+      const path = relative(root, join(d, f)), digest = hashOf(join(d, f));
+      lines.push(`above ${path} ${digest}`);
+      observe?.(path, digest);
+    }
     try { Deno.statSync(join(d, ".git")); break; } catch { /* higher */ }
     if (dirname(d) === d) break;
   }
@@ -452,11 +464,12 @@ export function sharedOf(runner: string): string | null {
 }
 export function envHash(runner: string, shared: string): string {
   const own = [fileURLToPath(runner), join(dirname(fileURLToPath(runner)), "scenarios", "select.ts"), join(dirname(fileURLToPath(runner)), "scenarios", "schema.cue"), join(dirname(fileURLToPath(runner)), "slow.ts")];
+  own.push(join(dirname(fileURLToPath(runner)), "impact.js"));
   return sha([`deno ${Deno.version.deno}`, `slow ${Deno.env.get("SLOW") ?? ""}${Deno.env.get("SLOW_GATE") ? " gate" : ""}`, `shared ${shared}`, ...own.map(hashOf)].join("\n"));
 }
 export { treeKey };
-export function fullTreeKey(root: string, env: string, more: { outside?: string[] } = {}): string | null {
-  const t = treeKey(root);
+export function fullTreeKey(root: string, env: string, more: { outside?: string[] } = {}, observe?: (path: string, digest: string) => void): string | null {
+  const t = treeKey(root, observe);
   // An app that reads its siblings (`more.outside`) is keyed by every sibling file its patterns name, as HEAD holds it.
   let d: string[] | null = [];
   if (more.outside?.length) { const files = siblingFiles(root); d = files === null ? null : declaredKeys(files, more.outside); }
@@ -542,66 +555,103 @@ function build<S extends Keyed>(runner: string, url: string, scenarios: S[], cli
   // The sibling files the app reads, as they are now, digested: kept in a green run's record and compared by `skippable`,
   // so a sibling that moved on main re-runs the scenario on the diff path too, whose diff against main is then empty.
   const declaredOf = (d: string[] | null) => d === null ? null : d.length ? sha(d.join("\n")) : "";
-  const tree = () => fullTreeKey(root, env(), more);
-  const before = tree();
+  // A clean diff against main does not mean the last passing checkout was
+  // this main. Capture the backend and SQL inputs during the existing walk.
+  const backend: string[][] = [], sqlHashes = new Map<string, string>();
+  const ctx: Concern = { ...more, client, sql: () => null };
+  const before = fullTreeKey(root, env(), more, byHand ? (path, digest) => {
+    if (path.endsWith(".sql")) sqlHashes.set(path, digest);
+    else if (path.startsWith("../") || typeof fileConcern(path, [], ctx) === "string") backend.push([path, digest]);
+  } : undefined);
   if (!before) return none;
+  const backendNow = sha(JSON.stringify(backend));
   const stepsOf = (s: S) => stepsHash(s);
   const keyOf = (s: S) => sha(before + JSON.stringify(s));
   // One record per scenario and per runner/toolchain (`env`): a gate of another checkout, ci's, a rehearsal's, each
-// with its own runner file, would overwrite one shared record and make every other's miss ("another runner").
-const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
-  const last = (s: S) => { try { return JSON.parse(Deno.readTextFileSync(recordOf(s.id))) as Record_; } catch { return null; } };
+  // with its own runner file, would overwrite one shared record and make every other's miss ("another runner").
+  const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
+  const last = (s: S) => {
+    try {
+      const r: Record_ = JSON.parse(Deno.readTextFileSync(recordOf(s.id)));
+      if (!Array.isArray(r.served) || !r.served.every(v => typeof v === "string")) return null;
+      if (!r.assets || typeof r.assets !== "object" || Array.isArray(r.assets)) return null;
+      for (const request of r.served) {
+        if (!request.startsWith("GET ")) continue;
+        const path = request.slice(4).split("?")[0];
+        if (staticAsset.test(path) && !path.startsWith("/img/") && !Object.hasOwn(r.assets, path)) return null;
+      }
+      return r;
+    } catch { return null; }
+  };
   const observed = new Map<string, { served: Set<string>; assets: Map<string, string> }>();
   const seen = (id: string) => { let o = observed.get(id); if (!o) observed.set(id, o = { served: new Set(), assets: new Map() }); return o; };
 
-  // The app's SQL files, read once, when a changed one is judged; null where they cannot be listed.
+  // Keep the old closure's digest: a removed function no longer appears in
+  // today's traversal. Opaque endpoints and direct database steps need all SQL.
   let sqlRead: Record<string, string> | null | undefined;
   const sqlFiles = () => {
     if (sqlRead !== undefined) return sqlRead;
-    const listed = git(root, "ls-files", "-co", "--exclude-standard", "*.sql");
-    if (listed === null) return sqlRead = null;
-    sqlRead = {};
-    for (const rel of listed.split("\n").filter(Boolean)) if (!rel.split("/").some((n) => apart.includes(n))) try { sqlRead[rel] = Deno.readTextFileSync(join(root, rel)); } catch { /* removed */ }
-    return sqlRead;
+    const files: Record<string, string> = Object.create(null);
+    for (const path of sqlHashes.keys()) {
+      try { files[path] = Deno.readTextFileSync(join(root, path)); } catch { return sqlRead = null; }
+    }
+    return sqlRead = files;
+  };
+  const closures = new Map<string, string>();
+  const sqlKey = (served: string[]) => {
+    const { names, wild } = touched(served);
+    const opaque = wild || !names.length || served.some(r => {
+      const path = r.slice(r.indexOf(" ") + 1).split("?")[0];
+      return !staticAsset.test(path) && !path.startsWith("/crud/") && !path.startsWith("/electric/");
+    });
+    const key = opaque ? "*" : JSON.stringify(names);
+    if (closures.has(key)) return closures.get(key)!;
+    const sql = sqlFiles();
+    if (!sql) return null;
+    let files = hotSql(sql, names, opaque);
+    // A computed query can read a table whose name never occurs in the function.
+    if (!opaque && files.some(f => /\bexecute\s+(?!function\b|procedure\b)/i.test(sql[f]))) files = Object.keys(sql).sort();
+    const hash = sha(JSON.stringify(files.map(f => [f, sqlHashes.get(f)])));
+    closures.set(key, hash);
+    return hash;
   };
   const cached: S[] = [], run: S[] = [];
   // A scenario runs when its module's reach was touched (PRONTO-3760) or when the existing rules select it: the module
   // never drops a scenario they select, so one of an untouched module is only noted. A release's rehearsal and
   // SCENARIOS_ALL run every one, and so does anything git or the records cannot say.
   const untouched = byHand && !all && !reuse ? untouchedModules(appDir, scenarios) : new Map<string, string>();
-  const kept = scenarios;
-  const pending: { s: S; assets: Record<string, string>; byBytes: boolean }[] = [];
+  const pending: S[] = [];
+  const records: Record<string, Record_> = Object.create(null);
   const diff = all || reuse ? null : changedFiles(root);
   const envNow = env();
   const declaredNow = declaredOf(declared());
-  for (const s of kept) {
+  for (const s of scenarios) {
     const l = byHand ? last(s) : null;
-    if (!all && l?.key === keyOf(s)) {
+    const exact = !all && l?.key === keyOf(s);
+    if (reuse && exact) {
       cached.push(s);
       console.log(`- ${s.id}: cached, it was green on these inputs at ${l.at} (SCENARIOS_ALL=1 runs it)`);
       continue;
     }
-    const verdict = all || reuse ? "" : !diff ? "git cannot say what changed since main" : !l ? "it has no record of a green run" : skippable(l, s, diff);
-    if (verdict === true || (typeof verdict === "object")) pending.push({ s, assets: l!.assets ?? {}, byBytes: typeof verdict === "object" });
+    const verdict = exact ? true : all || reuse ? "" : !diff ? "git cannot say what changed since main" : !l ? "it has no record of a green run" : skippable(l, s, diff);
+    if (verdict === true && l) { pending.push(s); records[s.id] = l; }
     else { run.push(s); if (!all && diff) console.log(`- ${s.id}: runs, ${verdict}${untouched.has(s.id) ? ` (module ${untouched.get(s.id)} untouched, but the existing rules select it)` : ""}`); }
   }
 
-  // true: no changed file concerns the scenario; {…}: only client sources do, judged by bytes.
-  function skippable(l: Record_, s: S, files: string[]): true | { client: string[] } | string {
+  // true: the asset graph may decide. A string names a mandatory run.
+  function skippable(l: Record_, s: S, files: string[]): true | string {
     if (l.env !== envNow) return "its record is of another runner, schema, SLOW, Deno or shared scenario CUE";
     if (l.steps !== stepsOf(s)) return "its steps changed";
     const moved = siblingsMoved(l.declared, declaredNow);
     if (moved) return moved;
     const ctx: Concern = { reads: more.outside, live: more.live, inert: more.inert, client, derived: more.derived, sql: sqlFiles };
-    const clientFiles: string[] = [];
     for (const f of files) {
       const c = fileConcern(f, l.served ?? [], ctx);
       if (c === null) continue;
       if (typeof c === "string") return c;
-      clientFiles.push(c.client);
+      if (!Object.keys(l.assets ?? {}).length) return `${c.client} is a client source and it recorded no asset`;
     }
-    if (!clientFiles.length) return true;
-    return Object.keys(l.assets ?? {}).length ? { client: clientFiles } : `${clientFiles[0]} is a client source and it recorded no asset`;
+    return true;
   }
 
   return {
@@ -613,24 +663,30 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
       o.served.add(`${method} ${path}`);
       if (method === "GET" && body && staticAsset.test(path.split("?")[0])) o.assets.set(path.split("?")[0], body);
     },
-    // Judges the client sources by bytes: `get` answers a path's body hash on the live stack (null
-    // where it does not answer). A scenario whose recorded assets are all as served is skipped, any
-    // other runs. Call it once, before the queue is made; it moves scenarios into `run`.
+    // Only candidates for reuse enter the graph. Even on the same tree the
+    // local stack can serve different bytes. Never follow a ledger path off this door.
     async verify(get: (path: string) => Promise<string | null>) {
-      const fetched = new Map<string, string | null>();
-      for (const { s, assets, byBytes } of pending) {
-        let why = "";
-        if (byBytes) {
-          for (const [p, h] of Object.entries(assets)) {
-            if (!fetched.has(p)) fetched.set(p, await get(p).catch(() => null));
-            if (fetched.get(p) !== h) { why = `${p} is not as served at its last green run`; break; }
-          }
+      if (!pending.length) return;
+      const assetsNow: Record<string, string | null> = Object.create(null);
+      const steps = Object.fromEntries(pending.map(s => [s.id, stepsOf(s)]));
+      for (const record of Object.values(records)) {
+        for (const path of Object.keys(record.assets ?? {})) {
+          if (Object.hasOwn(assetsNow, path)) continue;
+          const asset = URL.parse(path, url);
+          assetsNow[path] = asset?.origin === new URL(url).origin && asset.pathname === path && staticAsset.test(path)
+            ? await get(path).catch(() => null) : null;
         }
-        if (why) { run.push(s); console.log(`- ${s.id}: runs, ${why}`); }
-        else {
-          cached.push(s);
-          console.log(`- ${s.id}: skipped, ${byBytes ? "the client assets it loaded are as at its last green run and no other changed file concerns it" : "no file changed since main concerns it"} (SCENARIOS_ALL=1 runs it)`);
+      }
+      const sqlNow = Object.fromEntries(pending.map(s => [s.id, sqlKey(records[s.id].served)]));
+      const plan = scenarioInputs({ scenarios: pending, records, steps, assetsNow, backendNow, sqlNow });
+      for (const s of pending) {
+        const why = plan.why[s.id];
+        if (why) {
+          run.push(s);
+          const cause = why[0].startsWith("asset ") ? JSON.parse(why[0].slice(6))[1] : why[0].split(" ")[0];
+          console.log(`- ${s.id}: runs, impact graph: ${cause} → ${s.id}`);
         }
+        else { cached.push(s); console.log(`- ${s.id}: cached, impact graph verified its inputs (SCENARIOS_ALL=1 runs it)`); }
       }
       pending.length = 0;
     },
@@ -645,6 +701,7 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
       const dir = Deno.env.get("SCENARIOS_LEDGER");
       // By hand the tree is read as ever; in ledger mode a failure to read it is nothing recorded green.
       let treeSame = false;
+      const tree = () => fullTreeKey(root, env(), more);
       if (byHand) treeSame = tree() === before; else soft(() => { treeSame = tree() === before; });
       let plan: ReturnType<typeof ledgerDecision> | null = null;
       if (dir) soft(() => {
@@ -654,10 +711,15 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
       });
       if (!treeSame) { console.log("scenarios: the tree changed during the run: no scenario is recorded green"); return; }
       if (byHand) Deno.mkdirSync(ledger, { recursive: true });
-      for (const s of byHand ? scenarios.filter((x) => ran.includes(x.id)) : []) {
+      for (const s of byHand ? scenarios.filter((x) => ran.includes(x.id) && !failed.includes(x.id)) : []) {
         const o = seen(s.id);
-        const rec: Record_ = { key: keyOf(s), at: new Date().toISOString(), steps: stepsOf(s), env: envNow, ...(declaredNow ? { declared: declaredNow } : {}), served: [...o.served].sort(), assets: Object.fromEntries([...o.assets].sort()) };
-        Deno.writeTextFileSync(recordOf(s.id), JSON.stringify(rec));
+        const served = [...o.served].sort();
+        const rec: Record_ = { key: keyOf(s), at: new Date().toISOString(), steps: stepsOf(s), env: envNow, ...(declaredNow ? { declared: declaredNow } : {}), served, assets: Object.fromEntries([...o.assets].sort()), backend: backendNow, sql: sqlKey(served) };
+        const path = recordOf(s.id), tmp = `${path}.${crypto.randomUUID()}.tmp`;
+        try {
+          Deno.writeTextFileSync(tmp, JSON.stringify(rec), { createNew: true });
+          Deno.renameSync(tmp, path);
+        } catch (e) { try { Deno.removeSync(tmp); } catch { /* none left */ } throw e; }
       }
       const wrote = plan as ReturnType<typeof ledgerDecision> | null;
       if (dir && wrote && wrote.write.length) soft(() => {

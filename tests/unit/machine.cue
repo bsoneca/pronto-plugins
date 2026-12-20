@@ -699,6 +699,12 @@ cases: "two owned runs begun at once in one process keep ledger entries of their
 		{get: "codes", expect: "0,0", why: "neither run fails removing the other's pending file (PRONTO-1199)"},
 	]
 }
+cases: "two Linux runs owned by one supervisor reap only their own orphan trees": {
+	suite: "machine"
+	steps: [
+		{call: "machine.concurrentMembers", expect: [[11, 12], [21, 22]], why: "each marker identifies one orphan and its unmarked child, even after both roots exit"},
+	]
+}
 cases: "a holder's unreadable pid file is an error, only a missing one is nobody": {
 	suite: "machine"
 	steps: [
@@ -1317,5 +1323,43 @@ cases: "the slot refuses an integrate Taskfile whose command is not a nu script"
 	steps: [
 		{call: "machine.integratingOf", args: [{taskfile: _taskfileHead + "      sh -c \"echo a\"\n"}]},
 		{get: "error", expect: ".bayt/Taskfile.integrate.yaml has no nu -c command: regenerate it (./saytw generate)"},
+	]
+}
+cases: "slot.ts's job form reads a decimal comma in --mem, --cores-claim and --weight, and still refuses what is no number (PRONTO-4360)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.slotJobComma"},
+		{keep: "r"},
+		{get: "point", holds: {code: 0, ran: true}, why: "the claim with points, as before"},
+		{use: "r"},
+		{get: "comma", holds: {code: 0, ran: true}, why: "the wrapper's `--mem 1,5 --cores-claim 1,5` under pt_BR is the same claim: it was the usage error (exit 2)"},
+		{use: "r"},
+		{get: "weightComma", holds: {code: 0, ran: true}},
+		{use: "r"},
+		{get: "claimComma", holds: {code: 0, ran: true}},
+		{use: "r"},
+		{get: "garbage", holds: {code: 2, ran: false}, why: "two commas are no number"},
+		{use: "r"},
+		{get: "two", holds: {code: 2, ran: false}},
+	]
+}
+cases: "the cue wrapper under a decimal-comma locale claims and learns with points (PRONTO-4360)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.wrapperLocale"},
+		{keep: "r"},
+		{get: "first.code", expect: 0},
+		{use: "r"},
+		{get: "first.out", expect: "ran lc=:pt_BR.UTF-8", why: "the stand-in cue runs with the caller's locale: only the wrapper's awk is in C"},
+		{use: "r"},
+		{get: "second.code", expect: 0},
+		{use: "r"},
+		{get: "claims", expect: ["2.0 2.0", "10.5 1.5"], why: "LANG=pt_BR.UTF-8, LC_ALL unset: the claims were `--mem 2,0 --cores-claim 2,0` (slot.ts refused it: usage, exit 2) and `--mem 10,5 --cores-claim 1,5`"},
+		{use: "r"},
+		{get: "direct.code", expect: 0},
+		{use: "r"},
+		{get: "secs", matches: "^[0-9]+\\.[0-9]+$", why: "the unclaimed run learned its CPU seconds, with a point"},
+		{use: "r"},
+		{get: "commaFiles", expect: "0", why: "BSD time prints \"0,30 real\" under pt_BR: what is learned from it is written, and read back, with points"},
 	]
 }

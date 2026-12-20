@@ -716,7 +716,7 @@ export async function broker(p: {
 
   /** Reads Apple again for the account's plan, keeps what it holds, and pushes the entitlement (Stripe's beside it) to the tenant. */
   async function settleApp(t: string, account: string, plan: string, source: string, app: Parameters<NonNullable<typeof apps>["refresh"]>[0], tx: Parameters<NonNullable<typeof apps>["refresh"]>[1]): Promise<{ active: boolean; through: number } | Response> {
-    await apps!.refresh(app, tx, account, plan);
+    const subscription = await apps!.refresh(app, tx, account, plan);
     const { held, token } = await entitlement(t, account, plan);
     const r = await push(t, token);
     if (r.refused) {
@@ -727,7 +727,8 @@ export async function broker(p: {
       console.error(`billing: ${t}${EVENTS_PATH} ${r.why} for ${source}`);
       return json(502, { error: `tenant ${r.why}` });
     }
-    return held;
+    // The tenant gets the combined entitlement, but another purchase cannot confirm this claim.
+    return subscription.active ? held : subscription;
   }
 
   // Runs `work` under a claim of (kind, id), which every replica shares: finished once, and given back for another try when

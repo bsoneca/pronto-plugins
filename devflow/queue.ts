@@ -382,6 +382,41 @@ export async function wait(board: Board, ctx: Ctx, k: string, url: string, gh: G
     : `${k} holds no slot; its app's next release finishes it`];
 }
 
+/** What `restore` does with an issue (`role`, its role now): a Cancelled one goes back to the role it left when it was cancelled, `history` its own
+ * `issueReplay` events (replay.js), oldest first; else {refused: why}. This is the only way back to Done, Live or Merged from Cancelled, and its
+ * evidence is the issue's own history, never a free move. An issue that was Implementing is refused: a slot is `start`'s to give. It lives here, not in flow.js:
+ * flow.js is baked into the factory controller's image, and a change to it needs that image built and pinned again (factory/imagehash.ts). */
+function restorePlan(role: string | null, history: { from: string | null; to: string }[]): { to: string; refused?: undefined } | { refused: string; to?: undefined } {
+  if (role !== "cancelled") return { refused: `it is ${role ?? "in a state with no role in the flow"}, not cancelled` };
+  const to = [...history].reverse().find((e) => e.to === "cancelled")?.from ?? null;
+  if (!to) return { refused: "its history names no state before it was cancelled" };
+  if (to === "implementing") return { refused: "it was Implementing, and a slot is start's to give: move it Ready, then start it" };
+  return { to };
+}
+
+/** A Cancelled issue put back to the state it was in when it was cancelled (restorePlan), read from its own state moves, with a comment saying so
+ * (`why` is the owner's reason, if given). Done, Live and Merged are reachable this way, and only from the issue's own history. The replay is checked against the
+ * board's own record: the last move into the issue's state must say it left the role the replay picked, and the replay must end in that cancel, else the history
+ * lacks a move (lost, in a state with no role, or with a time that does not parse) and nothing is moved. The lines it say; a refusal throws. */
+export async function restore(board: Board, ctx: Ctx, k: string, why = ""): Promise<string[]> {
+  if (!board.stateMoves) throw new Error("this board gives no state moves");
+  const issue = await board.issue(k);
+  const moves = await movesOf(board, ctx, issue);
+  const { events } = issueReplay({ key: k, createdAt: issue.created_at ?? "", state: issue.state, moves }, (sid: string) => ctx.roleAt(sid));
+  const plan = restorePlan(ctx.roleAt(issue.state), events);
+  if (plan.refused) throw new Error(`${k} is not restored: ${plan.refused}`);
+  const cancel = moves.filter((m) => Number.isFinite(Date.parse(m.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).filter((m) => m.to === issue.state).pop();
+  if (events[events.length - 1]?.to !== "cancelled" || !cancel?.from || ctx.roleAt(cancel.from) !== plan.to) throw new Error(`${k} is not restored: its history disagrees with the board`);
+  const from = ctx.stateName(issue.state);
+  const to = nameOf(ctx.flow.roles, plan.to);
+  await board.moveIssue(ctx.project, issue.id, ctx.roleId(plan.to as Role));
+  const lines = [`${k} ${from} → ${to}`];
+  // The move landed: a rerun would refuse (it is no longer Cancelled), so a comment that fails is said, not thrown.
+  await board.comment(ctx.project, issue.id, `<p>${esc(from)} → ${esc(to)}: restored from its history${why ? `: ${esc(why)}` : ""}</p>`)
+    .catch((e) => lines.push(`warning: the comment was not written (${safe((e as Error).message).split("\n")[0]})`));
+  return lines;
+}
+
 export type ReadyStatus = {
   queue: Record<string, { key: string; title: string; age: string; readyAt: string | null; jump: boolean; priority: string | null; starving: boolean }[]>;
   starving: { key: string; age: string }[];

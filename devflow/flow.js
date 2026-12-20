@@ -54,7 +54,7 @@ export function moveTarget(roles, want, after = []) {
   if (!want || want.startsWith("--")) return { error: `needs a state after the key: move <repo> <KEY> <State> [--why <text>] (there is no --to); it sets ${list}` };
   const role = want in roles ? want : roleOf(roles, want);
   if (!role) return { error: `no state ${want}; it sets ${list}` };
-  if (!MOVABLE.includes(role)) return { error: `${want} is the hooks' to set (a pull request, a release, a flip); it sets ${list}` };
+  if (!MOVABLE.includes(role)) return { error: `${want} is the hooks' to set (a pull request, a release, a flip); an issue cancelled by mistake is put back by restore; it sets ${list}` };
   const only = "after the state only --why <text> and --if-claimed-by <session>";
   for (let i = 0; i < after.length; i++) {
     if (!after[i].startsWith("--")) return { error: `${after[i]} is no flag: ${only}` };

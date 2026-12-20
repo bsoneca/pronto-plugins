@@ -30,6 +30,8 @@ export interface Settings {
   /** The flag that turns the free trial on, evaluated per account at `flags`; none, and a
    * document with a trial is all it takes. */
   trialFlag?: string;
+  /** Always request the airlock's door, or use the tenant's existing per-reader flag policy. */
+  doorMode?: "flag" | "always";
   // The flag that sends this tenant's calls to Stripe through the operator's airlock (PRONTO-218):
   // asked for each request's own reader, its value told to the broker as `door`. Only a lookup that succeeds with
   // true sends the reader through the door; a lookup that fails or is slow goes direct, with a logged warning.
@@ -271,7 +273,7 @@ export function service(s: Settings) {
     return answer;
   };
 
-  // Whether the reader's calls to Stripe go through the airlock's door, as flagd evaluates the flag for them now:
+  // In flag mode, whether the reader's calls go through the airlock's door, as flagd evaluates the flag now:
   // through the door, with the reader's own session, which its OFREP route reads the account from; asked
   // directly, for the reader's account. Unset flag: no word, the broker's own way.
   //
@@ -282,6 +284,7 @@ export function service(s: Settings) {
   // carrying billing_alert=stripe_door_lookup_failed, the line an alert rule counts. `failOpen` false (the route
   // probe, a diagnostic and no payment path) throws instead, for the usual 502.
   async function doorOn(account: string | undefined, auth: string | null, failOpen = true): Promise<boolean | undefined> {
+    if (s.doorMode === "always") return true;
     if (!s.doorFlag) return undefined;
     if (!s.flags) throw new Error("BILLING_DOOR_FLAG needs BILLING_FLAGS: where to ask it");
     try {
@@ -427,14 +430,10 @@ export function service(s: Settings) {
       if (req.method === "GET" && path === "/billing/health") {
         return grantsError === null ? json(200, { ok: true }) : json(503, { error: "grants not written" });
       }
-      // The reader's own account read at Stripe through the broker, nothing written: what a flag's live
-      // check asks as the tester (PRONTO-218).
-      // Which way the broker would send a call to Stripe for the door flag as evaluated for no one: anonymous, no
-      // account, nothing read or written, and no call to Stripe (the broker's /route runs its real route selection
-      // and stops there). A production scenario asserts {door: true, transport: "door"} once the flag is on.
+      // Ask the broker to select its real transport without calling Stripe or reading an account.
+      // A production scenario asserts {door: true, transport: "door"} once everyone uses the door.
       if (req.method === "GET" && path === "/billing/route") {
-        // Off until its flag: absent (404) unless the door flag is configured and evaluates true for no one.
-        if (!s.doorFlag) return json(404, { error: "not found" });
+        if (s.doorMode !== "always" && !s.doorFlag) return json(404, { error: "not found" });
         // The limiter comes first: an anonymous probe is metered before it reaches flagd or the broker.
         if (!routeTaken(req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "")) return json(429, { error: "too many requests; try again in a minute" });
         // A diagnostic, no payment path: a lookup that fails is the usual 502, before the broker is asked.
@@ -500,6 +499,12 @@ export function service(s: Settings) {
   return Object.assign(handler, { grant, attempt });
 }
 
+export function doorModeFrom(env: (key: string) => string | undefined) {
+  const mode = env("BILLING_DOOR_MODE") ?? "flag";
+  if (mode !== "flag" && mode !== "always") throw new Error("BILLING_DOOR_MODE must be flag or always");
+  return mode;
+}
+
 if (import.meta.main) {
   const env = (k: string) => {
     const v = Deno.env.get(k);
@@ -510,7 +515,7 @@ if (import.meta.main) {
     origin: env("ORIGIN"), broker: env("BILLING_BROKER"), brokerInternal: Deno.env.get("BILLING_BROKER_INTERNAL"),
     crud: env("CRUD_URL"), serviceJwt: env("SERVICE_JWT"), document: env("BILLING_DOCUMENT"), grants: Deno.env.get("BILLING_GRANTS"),
     flags: Deno.env.get("BILLING_FLAGS") || undefined, trialFlag: Deno.env.get("BILLING_TRIAL_FLAG") || undefined,
-    doorFlag: Deno.env.get("BILLING_DOOR_FLAG") || undefined, strictFlag: Deno.env.get("BILLING_STRICT_FLAG") || undefined,
+    doorMode: doorModeFrom(Deno.env.get), doorFlag: Deno.env.get("BILLING_DOOR_FLAG") || undefined, strictFlag: Deno.env.get("BILLING_STRICT_FLAG") || undefined,
   });
   Deno.serve({ port: Number(Deno.env.get("BILLING_PORT") ?? 8688) }, billing);
   // Until the gateway serves billing_grant, as it does once it has reloaded its schema; with

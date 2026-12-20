@@ -32,6 +32,7 @@ groups: {
 	]
 	"database-rollout": cases: [
 		"test_a_database_changing_only_its_image_gets_one_apply",
+		"test_a_database_change_over_a_stuck_cluster_is_refused_before_any_write",
 		"test_a_database_whose_restart_stays_pending_keeps_its_image",
 		"test_a_database_on_its_old_configuration_keeps_its_image",
 		"test_a_database_not_healthy_keeps_its_image",
@@ -56,6 +57,12 @@ groups: {
 		"test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_keeps_losing_it",
 		"test_a_dump_that_arrives_damaged_is_read_again_and_refused_saying_how",
 		"test_a_dump_the_connection_dropped_is_read_again_and_a_command_failure_is_not",
+		"test_electric_is_stopped_before_a_restart_of_the_database_and_put_back_when_it_is_ready",
+		"test_electric_is_stopped_once_for_a_database_whose_parameters_and_image_both_change",
+		"test_electric_is_left_alone_where_the_database_does_not_restart_or_the_field_is_not_named",
+		"test_electric_is_put_back_when_the_database_never_comes_up",
+		"test_electric_an_earlier_release_left_stopped_is_put_back_before_anything_is_written",
+		"test_electric_stays_stopped_through_a_restart_that_changes_only_a_parameter",
 	]
 	"cross-machine": cases: [
 		"test_a_failed_read_is_never_taken_for_absent",
@@ -128,6 +135,9 @@ groups: {
 	"release": cases: [
 		"test_a_previews_priority_class_is_below_every_pod_and_never_preempts",
 		"test_a_multi_instance_image_change_over_a_long_switchover_delay_is_refused",
+		"test_a_database_change_over_a_cluster_that_cannot_roll_is_refused_before_any_write",
+		"test_a_render_that_changes_the_plugins_may_repair_a_stuck_cluster",
+		"test_a_wait_for_the_primary_that_gives_up_says_what_the_cluster_reports",
 		"test_operators_that_differ_are_refused_before_any_write",
 		"test_backups_need_their_secret",
 		"test_sops_secrets_go_to_the_namespace_of_the_preview",
