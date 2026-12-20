@@ -12,7 +12,19 @@ def --wrapped cue-in [...args: string]: nothing -> record {
 	do { cd ($engine_dir | path join ../..); ^cue ...$args } | complete
 }
 
+# The tests run under cue 0.18, as ci's contract step "install cue 0.18.0" does (.github/workflows/ci.yml, "schema_test.nu exports one case of tests/refused at a
+# time"): 0.16.1, the apps' pin, reports every case's error of a package, so an ok case fails and a refusal test passes on any error; and the fixture apps' module.cue
+# declare language v0.18.0, which 0.16.1 refuses.
+def require_cue_18 [] {
+	let v = (cue-in version | get stdout | lines | first)
+	let m = ($v | parse --regex 'v(?<major>\d+)\.(?<minor>\d+)')
+	if ($m | is-empty) or (($m.0.major | into int) == 0 and ($m.0.minor | into int) < 18) {
+		error make --unspanned {msg: $"node/engine's tests run under cue 0.18.0, as ci does, in the step of ci.yml that installs github:cue-lang/cue@0.18.0 before `engine schema`, not under ($v): cue 0.16.1 reports every case's error in a package, so a refusal test passes on any error, and the fixtures' module.cue declare language v0.18.0, which 0.16.1 refuses. Put cue 0.18.0 first on PATH."}
+	}
+}
+
 def main [] {
+	require_cue_18
 	print "Running node schema tests...\n"
 	test_cases_hold
 	test_release_groups
