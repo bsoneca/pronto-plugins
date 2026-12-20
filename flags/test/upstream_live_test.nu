@@ -30,7 +30,7 @@ let pgcmd = $"($deno) run --no-config --allow-read --allow-write --allow-env --a
 let bin = $"($dir)/bin"
 mkdir $bin
 let sent = $"($dir)/ssh-sent"
-$"#!/bin/sh\necho \"$@\" >> ($sent).args\ncat > ($sent)\n" | save -f $"($bin)/ssh"
+$"#!/bin/sh\ncase \"$*\" in *\"get deployments\"*) exec python3 ($here)/fake_deployments.py \"$*\" ;; esac\necho \"$@\" >> ($sent).args\ncat > ($sent)\n" | save -f $"($bin)/ssh"
 ^chmod +x $"($bin)/ssh"
 let ustore = $"(($up | path expand))/flagstore"
 let jfile = $"($dir)/journal.jsonl"
