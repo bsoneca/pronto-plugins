@@ -442,6 +442,7 @@ jobs:
           sayt --script tools.nu cue vet -c ./node/host/export
           sayt --script tools.nu nu node/host/host_test.nu
           sayt --script tools.nu nu node/host/kubelet_test.nu
+          sayt --script tools.nu nu node/host/k3s_apply_test.nu
           # The Dapr control plane's fixtures; dapr.nu's cases, on a fake node, are the dapr suite.
           sayt --script tools.nu cue vet -c ./node/host/dapr/fixtures
       # The node engine (node/README.md, "The node engine"): its CUE, and its tests against fakes of kubectl, docker, sops and crane. They render the fixture apps with
