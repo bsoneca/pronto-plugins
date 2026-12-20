@@ -125,17 +125,22 @@ setups: "bsoneca-mac": {
 
 // bsoneca's Ubuntu 24.04 machine (x64), for bsoneca/pronto's cd.yml release-plan and release jobs from main and
 // nothing else (README, "On Linux"): it holds production credentials. Both runners are one account's,
-// pronto-cd, which has no sudo of its own; the second says so (sharesAccount).
+// pronto-cd, which has no sudo of its own; the second says so (sharesAccount). Its slot pool (pronto's tests/slot.ts) is in
+// pronto-cd's own home: slot.ts's default, /tmp/pronto-stacks, belongs to whoever makes it first, and bruno's hand-started
+// `slot.ts launch` (2026-12-15) did, so slot.ts refused pronto-cd's claim in cd's production-scenarios step (PRONTO-4339). That step's
+// `env -i` passes STACK_POOL on (pronto's .github/cd/node.sh).
 setups: "bsoneca-lenovo": {
 	cluster: host: {os: "linux", arch: "x64"}
 	github: {owner: "bsoneca", kind: "user"}
 	accounts: "pronto-cd": role: "trusted"
 	hostRunners: "pronto-cd-linux-plan": {
 		repo: "pronto", user: "pronto-cd"
+		env: STACK_POOL: "/home/pronto-cd/.cache/pronto-stacks"
 		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"], jobs: ["release-plan"]}]
 	}
 	hostRunners: "pronto-cd-linux-release": {
 		repo: "pronto", user: "pronto-cd", sharesAccount: true
+		env: STACK_POOL: "/home/pronto-cd/.cache/pronto-stacks"
 		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"], jobs: ["release"]}]
 	}
 }
