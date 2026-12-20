@@ -423,6 +423,13 @@ export const hungTail = (lines, n = 40) => (lines ?? []).slice(-n).map((l) => l.
 export const noVerdictRun = (why, cause) =>
   cause ? ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused", "hung", "previewNotStarted"].includes(cause) : (why ?? "").startsWith(causes.noVerdict) || (why ?? "").startsWith(causes.hung) || (why ?? "").startsWith(causes.treeMoved) || (why ?? "").includes(`; ${causes.rehearsalStopped}`);
 
+// What the node engine said of why a release failed: the last `the release failed: <why>` line of the release's output (the engine prints it on one line,
+// whatever the terminal's width; the driver quotes it from its first character, up to 600, with any credential of a URL in it cut out), or null. The driver adds it to the run's reason, so the CI log and the run's record name the cause and not only the exit.
+export const releaseWhy = (lines) => {
+  const m = [...(lines ?? [])].reverse().map((l) => /\bthe release failed: (\S.*)$/.exec(l)).find((x) => x);
+  return m ? redactUrls(m[1].trim()).slice(0, 600) : null;
+};
+
 // A run's reason and its cause key, for the failures the driver names itself (releaseCron.causes): `beforeSlot` (the rehearsal
 // ended before its slot: `command` its text, `code` its exit, `noVerdict` whether that is no verdict), `noVerdict`, `rehearsalFailed`
 // (`code`), `preRelease` (`code`: the check run before the release refused: no verdict of the tree) and `previewFailed` (`bad` what the preview's checks found, `stopped` whether the beside rehearsal was stopped for it).

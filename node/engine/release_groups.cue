@@ -32,6 +32,7 @@ groups: {
 	]
 	"database-rollout": cases: [
 		"test_a_database_changing_only_its_image_gets_one_apply",
+		"test_a_database_change_over_a_stuck_cluster_is_refused_before_any_write",
 		"test_a_database_whose_restart_stays_pending_keeps_its_image",
 		"test_a_database_on_its_old_configuration_keeps_its_image",
 		"test_a_database_not_healthy_keeps_its_image",
@@ -128,6 +129,9 @@ groups: {
 	"release": cases: [
 		"test_a_previews_priority_class_is_below_every_pod_and_never_preempts",
 		"test_a_multi_instance_image_change_over_a_long_switchover_delay_is_refused",
+		"test_a_database_change_over_a_cluster_that_cannot_roll_is_refused_before_any_write",
+		"test_a_render_that_changes_the_plugins_may_repair_a_stuck_cluster",
+		"test_a_wait_for_the_primary_that_gives_up_says_what_the_cluster_reports",
 		"test_operators_that_differ_are_refused_before_any_write",
 		"test_backups_need_their_secret",
 		"test_sops_secrets_go_to_the_namespace_of_the_preview",

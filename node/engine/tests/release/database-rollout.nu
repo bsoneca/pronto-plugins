@@ -45,6 +45,24 @@ def test_a_database_changing_only_its_image_gets_one_apply [] {
 	rm -rf $w.dir
 }
 
+def test_a_database_change_over_a_stuck_cluster_is_refused_before_any_write [] {
+	print "test a release that changes the database image over a Cluster stuck before it is applied is refused with nothing written and no namespace Lease taken..."
+	let w = (database-world --image-only)
+	"Cluster cannot proceed to reconciliation due to an error while interacting with plugins" | save -f ($w.state | path join cluster_phase_before)
+	let r = (release-of $w)
+	assert ($r.exit_code != 0) $"the release passed: ($r.stdout)"
+	assert (has $r.stderr "is stuck (phase 'Cluster cannot proceed to reconciliation") $r.stderr
+	assert equal (writes $w) []
+	assert equal (calls $w | where {|c| $c | str contains "Lease/pronto-release" }) []
+	assert equal (cluster-applies $w) []
+	# the same release over a Cluster that is only busy goes on
+	let busy = (database-world --image-only)
+	"Applying configuration" | save -f ($busy.state | path join cluster_phase_before)
+	let ok = (release-of $busy)
+	assert equal $ok.exit_code 0 $"($ok.stdout)\n($ok.stderr)"
+	rm -rf $w.dir $busy.dir
+}
+
 def test_a_database_whose_restart_stays_pending_keeps_its_image [] {
 	print "test a configuration step whose restart stays pending fails before the image is applied, naming it..."
 	let w = (database-world)
