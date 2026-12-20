@@ -199,6 +199,8 @@ latencyLe: strings.Contains(_alert["journey-checkout/JourneyLatencyBurnFast"].ex
 _whole: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.first & {slo: latency: {percent: 95, under: "1s"}}}
 bucketsOnce: len([for b in _whole.collector.sinks.metrics.buckets if b == 1 {b}]) & 1
 seriesKept: _j.collector.sinks.metrics.flush_period_secs & 2419200
+// Kept that long, a series is exported without its last-update stamp: Google Managed Prometheus rejects a point stamped over about 25h back, so a quiet journey's series is read at the scrape's time (4392).
+noStaleStamp: _j.collector.sinks.metrics.suppress_timestamp & true
 
 // The collector: each moment marks its journey, step and whether it closes the
 // run; each journey reduces its own runs, abandoned after its idle.
