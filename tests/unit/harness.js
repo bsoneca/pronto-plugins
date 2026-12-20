@@ -1,6 +1,9 @@
 // The harness's flake filing (harness/files/tests/scenarios/flakes.ts) on a fake board: one that
 // refuses, one that is missing, one that files. Each call is one filing into a fresh marks folder.
-import { fileFlake } from "../../harness/files/tests/scenarios/flakes.ts";
+import * as flakes from "../../harness/files/tests/scenarios/flakes.ts";
+const { fileFlake } = flakes;
+// What a filing says of the run (flakes.ts fileFlake's `report`), without a failure's facts.
+const report = { ran: 4, commit: "abc1234", run: "a local run" };
 import { casesKey, cueEnv, lockArgs, sha } from "../../harness/files/tests/unit/select.js";
 import { claim, observation } from "./shadow.js";
 import machine from "./shadow.json" with { type: "json" };
@@ -204,7 +207,7 @@ async function filing(run, github = false) {
   const marks = await Deno.makeTempDir();
   const said = [];
   try {
-    const r = await fileFlake({ id: "demo", cmd: "board", args: [], marks, run, github, say: (l) => said.push(l) }).then((r) => ({ threw: false, filed: r.filed, error: null }), (e) => ({ threw: true, filed: null, error: e.message }));
+    const r = await fileFlake({ id: "demo", cmd: "board", args: [], marks, report, run, github, say: (l) => said.push(l) }).then((r) => ({ threw: false, filed: r.filed, error: null }), (e) => ({ threw: true, filed: null, error: e.message }));
     const marker = await Deno.readTextFile(`${marks}/demo`).catch(() => null);
     return { ...r, marker, said };
   } finally { await Deno.remove(marks, { recursive: true }); }
@@ -217,7 +220,7 @@ export async function unmarked() {
   const blocker = await Deno.makeTempFile();
   const said = [];
   try {
-    return await fileFlake({ id: "demo", cmd: "board", args: [], marks: `${blocker}/marks`, say: (l) => said.push(l), run: () => Promise.resolve({ success: true, stdout: "PRONTO-700\n", stderr: "" }) })
+    return await fileFlake({ id: "demo", cmd: "board", args: [], marks: `${blocker}/marks`, report, say: (l) => said.push(l), run: () => Promise.resolve({ success: true, stdout: "PRONTO-700\n", stderr: "" }) })
       .then((r) => ({ threw: false, filed: r.filed, said: said.length }), () => ({ threw: true, said: said.length }));
   } finally { await Deno.remove(blocker); }
 }
@@ -515,6 +518,51 @@ export async function sharedRun(scenarios, width) {
   return { overlaps: [...new Set(overlaps)].sort(), order, most };
 }
 export const lanes = (claimed, stack, perLane, asked) => lanesWithin(claimed, stack, perLane, asked);
+
+// PRONTO-2416: who runs beside a scenario when it asks. A scenario with `after` waits until those have asked (and ended), then asks `beside()`
+// and ends, so a case can make a neighbour start or end before a scenario asks. Returns what each saw, sorted.
+export async function besideWhenAsked(scenarios, width) {
+  const seen = {}, asked = {}, open = {};
+  for (const s of scenarios) asked[s.id] = new Promise((r) => { open[s.id] = r; });
+  const queue = scenarios.map((s) => ({ id: s.id, shares: s.shares }));
+  await runShared(queue, width, async (s, beside) => {
+    const after = scenarios.find((x) => x.id === s.id).after ?? [];
+    // One with nothing to wait for asks at once, before the scenarios behind it start; the others let those they wait for end first, so
+    // the neighbours are those still running when they ask.
+    if (after.length) { await Promise.all(after.map((id) => asked[id])); await new Promise((r) => setTimeout(r, 5)); }
+    seen[s.id] = beside().map((x) => x.id).sort();
+    open[s.id]();
+  });
+  return seen;
+}
+
+// PRONTO-2416: the body of the flake filed for a scenario that failed with `failure`, as the board is handed it (--title, --body), and what came before them.
+export async function flakeFiled(failure) {
+  const marks = await Deno.makeTempDir();
+  let args = [];
+  try {
+    await fileFlake({ id: "online", cmd: "board", args: ["REPO", "--app", "bc"], marks, report: { ...report, failure }, say: () => {}, run: (_c, a) => { args = a; return Promise.resolve({ success: true, stdout: "PRONTO-700\n", stderr: "" }); } });
+    const at = (flag) => args[args.indexOf(flag) + 1];
+    return { before: args.slice(0, args.indexOf("--title")), title: at("--title"), body: at("--body") };
+  } finally { await Deno.remove(marks, { recursive: true }); }
+}
+export const limitOf = (st) => flakes.stepLimit(st);
+// A read that nobody answers (a fake whose command waits for its signal), given 50 ms: what each reader says.
+const silent = (_c, _a, _e, signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+// The same, as Deno really ends an aborted command: it returns a failure with nothing said, it does not reject.
+const killed = (_c, _a, _e, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve({ success: false, stdout: "", stderr: "" })));
+export const unanswered = async () => {
+  const sock = (k) => k === "STACK_PC_SOCKET" ? "/nowhere.sock" : undefined, none = () => Promise.reject(new Error("no meminfo"));
+  return { restarts: await flakes.readRestarts(sock, silent, 50), swap: await flakes.readSwap(silent, none, 50), restartsKilled: await flakes.readRestarts(sock, killed, 50), swapKilled: await flakes.readSwap(killed, none, 50) };
+};
+export const refusedRead = () => flakes.readRestarts((k) => k === "STACK_PC_SOCKET" ? "/x.sock" : undefined, () => Promise.resolve({ success: false, stdout: "", stderr: "socket refused\n" }), 50);
+export async function spawnAborted() {
+  const at = Date.now();
+  const out = await flakes.spawn("sleep", ["30"], {}, AbortSignal.timeout(50)).then((o) => o, () => ({ success: true }));
+  return { ended: !out.success, killedQuickly: Date.now() - at < 5000 };
+}
+export const swapRead = (text) => flakes.parseSwap(text);
+export const restartsDuring = (before, now) => flakes.restartsSince(before, now);
 export async function sharedRunThrows() {
   // The scenario that rejects takes the run down at once; the other one still ends, and is waited for, so no timer outlives the case.
   let other;

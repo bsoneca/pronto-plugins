@@ -20,7 +20,7 @@ import { launch as launchBrowser } from "./browser.ts";
 import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
 import { databaseRefusal, openHref, placeOf, psqlEnv, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
-import { fileFlake as file } from "./scenarios/flakes.ts";
+import { fileFlake as file, readRestarts, readSwap, restartsSince, stepLimit, type Failure, type Restart } from "./scenarios/flakes.ts";
 import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
 import { gpuOutcome, gpuPolicy, PROBE, type GL } from "./scenarios/gpu.ts";
@@ -226,7 +226,12 @@ export class Run {
   stalled: Promise<never>;
   // Slowed as the rehearsal slows it (SLOW named: every scenario), or, in the local gate, only a scenario marked `slow`.
   readonly slowed: boolean;
-  constructor(readonly s: Scenario) {
+  // What the host and the scenarios beside it were at the failure (flakes.ts Failure), taken where it failed, for the flake filed if it passes alone.
+  failure?: Failure;
+  // The seconds the step that ran last was given (flakes.ts stepLimit; a fixed wait inside a step sets its own), which the failure's report names beside the time it took.
+  limit = 30;
+  // `beside` says who else is running when it is asked (runShared).
+  constructor(readonly s: Scenario, readonly beside: () => string[] = () => []) {
     this.slowed = !!slow && (!gate || !!s.slow);
     this.stalled = new Promise<never>((_, reject) => {
       this.crashed = (a) => { this.crash = true; this.silent.add(a.key); this.stuck ||= `${a.key}'s page crashed`; clearInterval(this.beat); reject(new Error(this.stuck)); };
@@ -373,6 +378,13 @@ export class Run {
     if (v && typeof v === "object") return Object.fromEntries(await Promise.all(Object.entries(v).map(async ([k, x]) => [k, await this.fillAll(x)])));
     return v;
   }
+  // The facts a flake report carries, asked now: the step that failed (none when every step passed), who runs beside, the host's load and swap, and the stack's restarts since the pass began.
+  async facts(step?: Failure["step"]): Promise<Failure> {
+    // Both reads are bounded (flakes.ts), side by side, so a stack or a host that does not answer holds the failure's report for 5 s at most.
+    const [now, swap] = await Promise.all([readRestarts(), readSwap()]);
+    const restarts = typeof now === "string" ? now : typeof restartsBefore === "string" ? restartsBefore : restartsSince(restartsBefore, now);
+    return { step, beside: this.beside(), load: Deno.loadavg(), swap, restarts };
+  }
   // Asked again until it holds, or the step's time runs out with what it last saw. A check that throws
   // `Settled` (a state the app says will not come right) ends it at once.
   async until(what: string, seconds: number, check: () => Promise<[boolean, unknown]>) {
@@ -438,6 +450,7 @@ export class Run {
       if (s && !s.guest && !(await ofrepAsk(st.flag, s.token))) throw new Error(`${st.flag} is off for the tester ${TESTER}, which this run tests`);
     }
     const t = st.timeout ?? 30, ms = t * 1000;
+    this.limit = stepLimit(st);
     if ("http" in st) { await this.heat(null); return this.http(st, st.by ? await this.actor(st.by) : null, t); }
     // Several actors' steps at one instant: each is sent before any is answered.
     if ("together" in st) { await Promise.all(st.together.map((x: Step) => this.step(x))); return; }
@@ -465,7 +478,7 @@ export class Run {
       const end = Date.now() + ms;
       for (;;) {
         try { return await this.step({ ...once, timeout: 3 }); } catch (e) {
-          if (Date.now() > end) throw e;
+          if (Date.now() > end) { this.limit = t; throw e; }
           await p.reload();
           await this.loaded(p);
         }
@@ -478,7 +491,7 @@ export class Run {
       const end = Date.now() + ms;
       for (let n = 0; ; n++) {
         try { return await this.step({ by: st.by, ...st.until, timeout: 0.25 }); } catch (e) {
-          if ((e as Error).name === "Settled" || n >= st.max || Date.now() > end) throw new Error(`after ${n} of at most ${st.max}: ${(e as Error).message.split("\n")[0]}`);
+          if ((e as Error).name === "Settled" || n >= st.max || Date.now() > end) { this.limit = t; throw new Error(`after ${n} of at most ${st.max}: ${(e as Error).message.split("\n")[0]}`); }
         }
         await this.step({ by: st.by, ...st.repeat, timeout: 5 }).catch(() => {});
       }
@@ -805,7 +818,7 @@ export class Run {
       // field (it may stay empty), and the go button after it makes the account and answers the device's dialog, the virtual authenticator here. Whichever
       // the strip draws first says which. Each press waits for its own element, in the step's time (a minute where it names none), and a failure names it.
       // One deadline for the whole sign-up, each wait taking what is left of it.
-      const end = Date.now() + (st.timeout !== undefined ? ms : 60000), left = () => Math.max(1000, end - Date.now());
+      const end = Date.now() + stepLimit(st) * 1000, left = () => Math.max(1000, end - Date.now());
       await p.locator("body > nav .shell-register, body > nav .shell-signin").first().waitFor({ state: "attached", timeout: left() });
       // The presses are repeated when a step is lost between them (stack.ts signUp: omnishell 0.40's commitGuest replaces the open panel).
       const at = (sel: string) => p.locator(sel).first();
@@ -868,6 +881,7 @@ export class Run {
       const signIn = async () => {
         await this.step({ by: st.by, click: how.open });
         await this.step({ by: st.by, click: how.passkey });
+        this.limit = 60;
         await this.until("the tester's session", 60, async () => { const s = await this.session(a).catch(() => null); return [!!s && !s.guest && (!TESTER || s.id === TESTER), s]; });
       };
       const cred = Deno.env.get("FLAGS_TESTER_CREDENTIAL");
@@ -900,6 +914,7 @@ export class Run {
       await link.evaluate((e: HTMLElement) => e.click());
       const person = p.locator(`a.go[href*="/fake/google/approve"][href$="who=${who}"]`);
       const broker = p.locator('a.go[href*="/login/continue"]');
+      this.limit = 60;
       return this.until(`a session as Google's ${who}`, 60, async () => {
         if (await person.isVisible()) await person.click();
         else if (await broker.isVisible()) await broker.click();
@@ -1052,6 +1067,9 @@ export class Run {
       } catch (e) {
         clearInterval(this.beat);
         const { why, ...what } = st;
+        // Taken first: the report below asks every page and takes seconds, and the host and its neighbours move meanwhile.
+        const wait = (e as Error).message.split("\n").filter((l) => /waiting for/.test(l)).at(-1)?.trim();
+        this.failure = await this.facts({ index: i + 1, text: JSON.stringify(what).slice(0, 300), waited: `${(e as Error).message.split("\n")[0]}${wait ? ` (${wait.replace(/^-\s*/, "")})` : ""}`, elapsed: (Date.now() - at) / 1000, timeout: this.limit });
         const stuck = await this.wedged();
         const lines = [`✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s) at step ${i + 1}${why ? ` (${why})` : ""}: ${JSON.stringify(what)}`, `  ${(e as Error).message.split("\n")[0]}`, ...(this.refused.length ? [`  ${this.wrote()}`] : []),
           // Why an action never happened, from Playwright's call log: what covered the element, or how it was
@@ -1197,6 +1215,9 @@ const shared = Deno.env.get("SCENARIOS_QUEUE");
 const take = (id: string) => { if (!shared) return true; try { Deno.mkdirSync(`${shared}/${id}`, { recursive: false }); return true; } catch (e) { if (e instanceof Deno.errors.AlreadyExists) return false; throw e; } };
 const ran: string[] = [];
 const failed: string[] = [];
+let restartsBefore: Restart[] | string = "the pass had not begun";
+// What each failed scenario's run saw when it failed (Run.failure), for the flake filed if it then passes alone.
+const failures = new Map<string, Failure>();
 // Scenarios left out because they need a GPU and the browser has none (PRONTO-3814).
 const noGpu: string[] = [];
 // The scenarios that name a `knownGap` and failed: said, kept failed in the record, never blocking (schema.cue knownGap).
@@ -1219,7 +1240,9 @@ const claimedWeight = Deno.env.get("STACK_CLAIM_WEIGHT") === undefined ? undefin
 const lanes = isDeployed ? spec.deployedParallel : lanesWithin(claimedWeight, 1, LANE_CORES, spec.parallel);
 if (lanes < spec.parallel && !isDeployed) console.log(`scenarios: ${lanes} at once, not ${spec.parallel}: the claim weighs ${claimedWeight}`);
 // Never two scenarios that share a name (`shares`) at once: they contend for something of the one stack (a clock a seek pairs at).
-await runShared(queue, Math.min(lanes, queue.length), async (s) => {
+// The stack's restart counts as the pass begins, so a flake's report tells the restarts during it (flakes.ts restartsSince).
+restartsBefore = await readRestarts();
+await runShared(queue, Math.min(lanes, queue.length), async (s, beside) => {
   // GPU gate (PRONTO-3814): a scenario that needs a GPU on a software-only browser is left out when the policy says skip. It
   // goes before the claim, so an id left out is never claimed in SCENARIOS_QUEUE: a pass would then hold a scenario no run
   // was left to run, and the other lanes would pass it over (PRONTO-3814).
@@ -1227,11 +1250,14 @@ await runShared(queue, Math.min(lanes, queue.length), async (s) => {
   if (gpu.kind === "skip") { console.log(`- ${s.id}: not run here: ${gpu.why}`); noGpu.push(s.id); return; }
   if (!take(s.id)) return;
   ran.push(s.id);
-  let r = new Run(s), f = await r.run();
+  const neighbours = () => beside().map((x) => x.id);
+  let r = new Run(s, neighbours), f = await r.run();
   // A throttled renderer's wedge is run again, twice at most, and said so. An unthrottled page that stopped
   // answering, one paused in the app's own loop, or a crashed renderer is never run again: it fails (AGENTS.md: a
   // flake is fixed at its cause; only a wedged browser is run again).
-  for (let again = 0; r.stuck && r.slowed && !r.looped && !r.crash && again < 2; again++) { console.log(`↻ ${s.id}: ${r.stuck} (a throttled renderer's wedge), run again`); r = new Run(s); f = await r.run(); }
+  for (let again = 0; r.stuck && r.slowed && !r.looped && !r.crash && again < 2; again++) { console.log(`↻ ${s.id}: ${r.stuck} (a throttled renderer's wedge), run again`); r = new Run(s, neighbours); f = await r.run(); }
+  // A failure after every step passed has no step to name: its facts are taken as it is reported.
+  if (f) failures.set(s.id, r.failure ?? await r.facts());
   if (r.crash || (r.silent.size > 0 && (!r.slowed || r.looped))) silentFails.add(s.id);
   // A known gap (scenarios/gap.ts) is honoured at hand only: a failure of the step it names, with the text it names, is said in full and does not block; any
   // other failure blocks, and a scenario that passes while naming one fails, so the line goes when the gap closes.
@@ -1307,9 +1333,9 @@ async function fileFlake(id: string) {
   // that is never filed is lost. The unwritten marker makes the next run try again.
   await file({
     id, cmd: cmd === "deno" ? Deno.execPath() : cmd, marks,
-    args: [...args, repo, "--app", app, "--bug", "true", "--priority", spec.flakes.priority,
-      "--title", `Flake: ${id} fails under load, passes alone`,
-      "--body", `Scenario ${id} failed in a pass of ${ran.length} beside others at ${commit} (${run}) and passed run alone right after, on the same head. A flake is a bug in the app or the harness, fixed at its cause (AGENTS.md); the runner's report is in that run's log.`],
+    // The title and the body, with what the failing run saw, are flakes.ts's.
+    args: [...args, repo, "--app", app, "--bug", "true", "--priority", spec.flakes.priority],
+    report: { ran: ran.length, commit, run, failure: failures.get(id) },
     env: { CLOUDSDK_ACTIVE_CONFIG_NAME: Deno.env.get("CLOUDSDK_ACTIVE_CONFIG_NAME") ?? "pronto" },
     github: !!Deno.env.get("GITHUB_ACTIONS"),
   });

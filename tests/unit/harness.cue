@@ -57,6 +57,106 @@ cases: "a filed flake whose marker cannot be written is thrown (the runner throw
 	]
 }
 
+// What a filed flake carries to tell contention from host load (PRONTO-2416): the failing step, how long it waited against its timeout, who ran beside it,
+// the host's load and swap, and the stack's restarts. Read from the title and the body fileFlake hands the board.
+_failure: {
+	step: {index: 7, text: "{\"click\":\"#seek\"}", waited: "text of #notice: still \"\" after 30s", elapsed: 31.2, timeout: 30}
+	beside: ["online_armies", "friends_share"]
+	load: [88.1, 70.2, 40]
+	swap: {usedMb: 59000, totalMb: 61440}
+	restarts: [{name: "api", restarts: 3}]
+}
+cases: "a filed flake's body names the failing step, what it waited for, and its time against its timeout": {
+	suite: "harness"
+	steps: [
+		{call: "harness.flakeFiled", args: [_failure]},
+		{keep: "f"},
+		{get: "before", expect: ["REPO", "--app", "bc"], why: "what the caller passed stays ahead of the title and body"},
+		{use: "f"},
+		{get: "title", expect: "Flake: online fails under load, passes alone"},
+		{use: "f"},
+		{get: "body", matches: "^Scenario online failed in a pass of 4 beside others at abc1234 \\(a local run\\) and passed run alone right after", why: "the sentence the board always had stays first"},
+		{use: "f"},
+		{get: "body", matches: "\n- failing step 7: \\{\"click\":\"#seek\"\\}\n", why: "the step's number as a person counts it (the 7th), not its index in the list, with its text"},
+		{use: "f"},
+		{get: "body", matches: "\n- waited for: text of #notice: still \"\" after 30s\n"},
+		{use: "f"},
+		{get: "body", matches: "\n- elapsed: 31.2s of a 30s timeout\n", why: "elapsed past the timeout is told as it is"},
+	]
+}
+cases: "a filed flake's body lists who ran beside it at the failure, and the host's load, swap used and the stack's restarts": {
+	suite: "harness"
+	steps: [
+		{call: "harness.flakeFiled", args: [_failure]},
+		{keep: "f"},
+		{get: "body", matches: "\n- running at that moment: online_armies, friends_share\n", why: "the neighbours, not the failing scenario itself"},
+		{use: "f"},
+		{get: "body", matches: "\n- host load average \\(1, 5, 15 min\\): 88.1, 70.2, 40.0\n", why: "three distinct numbers, so a swapped order shows"},
+		{use: "f"},
+		{get: "body", matches: "\n- swap used: 59000 of 61440 MB\n", why: "used, not free (2440)"},
+		{use: "f"},
+		{get: "body", matches: "\n- stack restarts since the pass began: api ×3$"},
+	]
+}
+cases: "a filed flake's body says what it could not read, never leaves a field out": {
+	suite: "harness"
+	steps: [
+		{call: "harness.flakeFiled", args: [{beside: [], load: [0.5, 0.4, 0.3], swap: "the host does not say", restarts: "no process-compose socket named (STACK_PC_SOCKET)"}]},
+		{keep: "f"},
+		{get: "body", matches: "\n- failing step: none, every step passed \\(it failed closing\\)\n"},
+		{use: "f"},
+		{get: "body", matches: "\n- running at that moment: nobody else\n"},
+		{use: "f"},
+		{get: "body", matches: "\n- swap used: not read \\(the host does not say\\)\n"},
+		{use: "f"},
+		{get: "body", matches: "\n- stack restarts since the pass began: not read \\(no process-compose socket named \\(STACK_PC_SOCKET\\)\\)$"},
+		{call: "harness.flakeFiled", args: [{beside: ["a"], load: [1, 1, 1], swap: {usedMb: 0, totalMb: 0}, restarts: []}]},
+		{keep: "g"},
+		{get: "body", matches: "\n- swap used: 0 of 0 MB\n", why: "a Mac with no swap file reads 0 of 0, which is a reading"},
+		{use: "g"},
+		{get: "body", matches: "\n- stack restarts since the pass began: none$", why: "read, and none"},
+	]
+}
+cases: "the swap a host reports is read as used and total in MB, from macOS's sysctl or Linux's meminfo": {
+	suite: "harness"
+	steps: [
+		{call: "harness.swapRead", args: ["total = 61440.00M  used = 59000.50M  free = 2439.50M  (encrypted)\n"], expect: {usedMb: 59000.5, totalMb: 61440}},
+		{call: "harness.swapRead", args: ["total = 1024,00M  used = 4,94M  free = 1019,06M  (encrypted)\n"], expect: {usedMb: 4.94, totalMb: 1024}, why: "a Mac in Portuguese writes a comma for the point (this Mac's own sysctl, 2026-12-20); read as 4.94, not 4 or 494"},
+		{call: "harness.swapRead", args: ["total = 2.00G  used = 1.50G  free = 0.50G\n"], expect: {usedMb: 1536, totalMb: 2048}, why: "a G is 1024 M"},
+		{call: "harness.swapRead", args: ["MemTotal:  1 kB\nSwapTotal:      2097152 kB\nSwapFree:        524288 kB\n"], expect: {usedMb: 1536, totalMb: 2048}, why: "Linux says free (512 MB), not used: 2048 less 512"},
+		{call: "harness.swapRead", args: ["nothing useful\n"], expect: null},
+	]
+}
+cases: "a stack's restarts during a run are each process's growth since the run began, none for one that held": {
+	suite: "harness"
+	steps: [
+		{call: "harness.restartsDuring", args: [[{name: "api", restarts: 2}, {name: "db", restarts: 4}], [{name: "api", restarts: 5}, {name: "db", restarts: 4}, {name: "web", restarts: 1}]], expect: [{name: "api", restarts: 3}, {name: "web", restarts: 1}], why: "api went 2 to 5 (3, not 5); db held; web is new and restarted once"},
+	]
+}
+cases: "a step's limit is the time it is given: its own timeout, else 30 s, or 60 s for a sign-up that names none": {
+	suite: "harness"
+	steps: [
+		{call: "harness.limitOf", args: [{click: "#seek", by: "a"}], expect: 30},
+		{call: "harness.limitOf", args: [{see: "#n", by: "a", timeout: 5}], expect: 5, why: "its own, below the default"},
+		{call: "harness.limitOf", args: [{signUp: true, by: "a"}], expect: 60, why: "a sign-up waits a minute where it names no timeout: 45 s into one is not past a 30 s limit"},
+		{call: "harness.limitOf", args: [{signUp: true, by: "a", timeout: 20}], expect: 20, why: "a sign-up that names one is held to it"},
+	]
+}
+cases: "a read the failure's report asks for waits 5 s at most and says it got no answer": {
+	suite: "harness"
+	steps: [
+		{call: "harness.unanswered", expect: {restarts: "no answer in 0.05 s", swap: "no answer in 0.05 s", restartsKilled: "no answer in 0.05 s", swapKilled: "no answer in 0.05 s"}, why: "a process-compose socket and a sysctl that never answer, each given 50 ms here, whether the command rejects or (as Deno does) returns a failure when aborted"},
+		{call: "harness.refusedRead", expect: "process-compose said: socket refused", why: "a refusal is told as itself, not as a silence"},
+		{call: "harness.spawnAborted", expect: {ended: true, killedQuickly: true}, why: "the real spawn: a 30 s command ended by its 50 ms signal, not waited out"},
+	]
+}
+cases: "a scenario asks who runs beside it and is told who runs then, not who ran when it started": {
+	suite: "harness"
+	steps: [
+		{call: "harness.besideWhenAsked", args: [[{id: "a", shares: ["x"]}, {id: "b", shares: ["x"], after: ["a"]}, {id: "c", after: ["b"]}, {id: "d", after: ["b", "c"]}], 3], expect: {a: [], b: ["c", "d"], c: ["d"], d: []}, why: "a starts alone (c and d start after it asked); b starts once a ends (they share x) beside c and d; c asks once b ended, beside d alone; d asks last, beside nobody. A list taken when each started would give c a, and d a and c"},
+	]
+}
+
 // The unit runner's lock (UNIT_LOCK, PRONTO-973): unset, its runs take no lock flag, so nothing changes; set, deno runs frozen to it.
 cases: "a suite with no UNIT_LOCK runs with no lock flag": {
 	suite: "harness"
