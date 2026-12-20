@@ -1975,6 +1975,44 @@ globalThis.fetch = (url) => {
   }
 }
 
+/** `board.ts move . PRONTO-1 <...args>` run as a process on a copy of this repository's flow and a fake Plane (one Implementing issue, claimed by session s1) that logs every write the process makes: its exit code, what it printed and the writes as
+ * `METHOD path body`. The arguments are passed to the process as given, so a state with a space in it reaches `move` as the one argument it is. */
+export function moveCli(args) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    Deno.mkdirSync(`${dir}/repo/devflow`, { recursive: true });
+    Deno.copyFileSync(new URL('../../devflow/devflow.cue', import.meta.url), `${dir}/repo/devflow/devflow.cue`);
+    const env = { ...Deno.env.toObject(), PLANE_TOKEN: 'test-token', XDG_CACHE_HOME: `${dir}/cache` };
+    Deno.writeTextFileSync(`${dir}/plane.js`, `
+const states = ['Backlog', 'Refine', 'Ready', 'Implementing', 'Review', 'Merged', 'Live', 'Done', 'Cancelled'].map((name) => ({ id: 's-' + name, name, group: 'started' }));
+const issue = { id: 'i-1', name: 'x', sequence_id: 1, state: 's-Implementing', priority: 'none', created_at: '2026-11-10T00:00:00Z', updated_at: '2026-11-16T10:00:00Z', labels: [] };
+const answers = {
+  '/workspaces/pronto/projects/': [{ id: 'p1', name: 'pronto', identifier: 'PRONTO' }],
+  '/workspaces/pronto/projects/p1/states/': states,
+  '/workspaces/pronto/issues/PRONTO-1/': issue,
+  '/workspaces/pronto/projects/p1/issues/i-1/comments/': [{ comment_html: '<p>Ready → Implementing (claim aaaaaaaa-0001 by s1)</p>', created_at: '2026-11-16T10:00:00Z' }],
+};
+globalThis.fetch = (url, init) => {
+  const method = init?.method ?? 'GET';
+  const path = new URL(String(url)).pathname.replace('/api/v1', '');
+  if (method !== 'GET') {
+    Deno.writeTextFileSync(${JSON.stringify(`${dir}/writes`)}, method + ' ' + path + ' ' + (init?.body ?? '') + '\\n', { append: true });
+    return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+  }
+  const a = answers[path];
+  return Promise.resolve(a === undefined ? new Response('{"detail":"not faked"}', { status: 404 }) : new Response(JSON.stringify(a), { status: 200 }));
+};
+`);
+    const r = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '-A', '--preload', `${dir}/plane.js`, new URL('../../devflow/board.ts', import.meta.url).pathname, 'move', `${dir}/repo`, 'PRONTO-1', ...args], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    const text = (b) => new TextDecoder().decode(b).replaceAll(dir, '<dir>');
+    let writes = [];
+    try { writes = Deno.readTextFileSync(`${dir}/writes`).split('\n').filter(Boolean); } catch { /* nothing was written */ }
+    return { code: r.code, stdout: text(r.stdout), stderr: text(r.stderr), writes };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
 /** One issue holding a slot, updated 2026-11-16 10:00 UTC, with `spec.links` `[{repo, n, kind}]` (kinds as `viewOf`, `unread`) and `spec.commit` (the newest commit of a branch naming its key, or none), why-ed by the three surfaces that say what is wrong with it:
  * the terminal (`board.ts why`, as a process, on bsoneca/pronto-plugins, which it prints as acme/app and PRONTO as ACME), the MCP server's `why` and `status`' stuck lines, all on the same clock. For each: its cause (status: its stuck line, or null), the exit code or failures,
  * and what gh (status: its probe) was asked of other/zzz, a repository outside the flow's. */

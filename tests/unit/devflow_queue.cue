@@ -555,3 +555,35 @@ cases: {
 		]}, "factory", 1]}, {pick: ["lines.0.0"], expect: ["factory: ACME-2 Retire flag y (Ready 1d): run bin/pronto-factory substrate submit ACME-2 from pronto-plugins"], why: "a flip waiting for its release holds no slot (as start counts it): the factory lane is not busy"},
 	]}
 }
+
+// `board.ts move <repo> <KEY> <State> [--why <text>]` (PRONTO-4365): an argument that is no state is a usage error (exit 2, nothing written, no stack trace) that names
+// the states `move` sets; Review and the others are the hooks'. `queue.moveCli` runs it as a process on a fake Plane that logs each write.
+cases: "move: a state is given after the key; there is no --to, and a stray or unknown word writes nothing": {suite: "devflow", steps: [
+	{call: "queue.moveCli", args: [["--to", "In Review"]], holds: {code: 2, stdout: "", writes: []}, why: "the report that began this: --to is no flag of move, and its value was taken for a second state"},
+	{get: "stderr", matches: "^move: needs a state after the key: move <repo> <KEY> <State> \\[--why <text>\\] \\(there is no --to\\); it sets Backlog, Refine, Ready or Cancelled\n$", why: "no stack trace: one line that says the syntax and the states"},
+	{call: "queue.moveCli", args: [["Ready", "In Review"]], holds: {code: 2, stdout: "", writes: []}, why: "a word after the state that is no flag's value is refused, as the intents' flags refuse it"},
+	{get: "stderr", matches: "^move: In Review is no flag: after the state only --why <text> and --if-claimed-by <session>\n$"},
+	{call: "queue.moveCli", args: [["Ready", "--to", "In Review"]], holds: {code: 2, stdout: "", writes: []}, why: "a flag move does not read is refused, not ignored: the state would have been set and the --to dropped without a word"},
+	{get: "stderr", matches: "^move: --to is no flag of move: after the state only --why <text> and --if-claimed-by <session>\\n$"},
+	{call: "queue.moveCli", args: [["In Review"]], holds: {code: 2, stdout: "", writes: []}, why: "a name no state has: Review is the board's name for the state, so this is unknown, not hooks'"},
+	{get: "stderr", matches: "^move: no state In Review; it sets Backlog, Refine, Ready or Cancelled\n$"},
+	{call: "queue.moveCli", args: [["In_Review"]], holds: {code: 2, stdout: "", writes: []}},
+	{get: "stderr", matches: "^move: no state In_Review; it sets Backlog, Refine, Ready or Cancelled\n$"},
+	{call: "queue.moveCli", args: [["In%20Review"]], holds: {code: 2, stdout: "", writes: []}},
+	{get: "stderr", matches: "^move: no state In%20Review; it sets Backlog, Refine, Ready or Cancelled\n$"},
+	{call: "queue.moveCli", args: [["Review"]], holds: {code: 2, stdout: "", writes: []}, why: "the state a pull request's opening sets: the hooks' to set, said so, with what move does set"},
+	{get: "stderr", matches: "^move: Review is the hooks' to set \\(a pull request, a release, a flip\\); it sets Backlog, Refine, Ready or Cancelled\n$"},
+	{call: "queue.moveCli", args: [["review"]], holds: {code: 2, stdout: "", writes: []}, why: "the role's name is the same refusal"},
+	{get: "stderr", matches: "^move: review is the hooks' to set \\(a pull request, a release, a flip\\); it sets Backlog, Refine, Ready or Cancelled\n$"},
+]}
+
+cases: "move: a state and a reason with a space in it reach the board whole": {suite: "devflow", steps: [
+	{call: "queue.moveCli", args: [["Ready", "--why", "two words"]], holds: {code: 0, stdout: "PRONTO-1 Implementing → Ready\n"}},
+	{get: "writes", expect: ["PATCH /workspaces/pronto/projects/p1/issues/i-1/ {\"state\":\"s-Ready\"}", "POST /workspaces/pronto/projects/p1/issues/i-1/comments/ {\"comment_html\":\"<p>Implementing → Ready: two words</p>\"}"], why: "the control: a state move does write, the state and the reason each one argument"},
+]}
+
+cases: "move: --if-claimed-by moves an issue still Implementing under that session and leaves one another session holds": {suite: "devflow", steps: [
+	{call: "queue.moveCli", args: [["Ready", "--if-claimed-by", "s1", "--why", "released"]], holds: {code: 0, stdout: "PRONTO-1 Implementing → Ready\n"}},
+	{get: "writes.0", expect: "PATCH /workspaces/pronto/projects/p1/issues/i-1/ {\"state\":\"s-Ready\"}", why: "the flag pull and the factory pass is accepted and the claim holds, so the issue moves"},
+	{call: "queue.moveCli", args: [["Ready", "--if-claimed-by", "s2"]], holds: {code: 0, stdout: "PRONTO-1 not moved: it is Implementing, claimed by s1, not Implementing under s2\n", writes: []}, why: "another session's claim: not moved, nothing written"},
+]}
