@@ -318,7 +318,7 @@ export class Run {
     a.asked = [];
     // Every address the page asked for, for a step that says one was never asked (`never`), and, of the app's,
     // for the diff selection (scenarios/select.ts): an electric shape by its table.
-    page.on("request", (r) => { const u = new URL(r.url()); a.asked.push(u.pathname); if (u.origin === new URL(URL_).origin) sel.observe(this.s.id, r.method(), u.pathname + (u.pathname.startsWith("/electric/") && u.searchParams.get("table") ? `?table=${u.searchParams.get("table")}` : "")); });
+    page.on("request", (r) => { const u = new URL(r.url()); a.asked.push(u.pathname); if (u.origin === new URL(URL_).origin) selection.observe(this.s.id, r.method(), u.pathname + (u.pathname.startsWith("/electric/") && u.searchParams.get("table") ? `?table=${u.searchParams.get("table")}` : "")); });
     // The bytes of each static asset it loads, for the diff selection (scenarios/select.ts).
     page.on("response", async (r) => {
       const u = new URL(r.url());
@@ -327,7 +327,7 @@ export class Run {
       // An answer that is not a 200, or a body that cannot be read, is recorded as that, so adding the
       // missing file later reruns the scenario that did without it.
       const body = r.status() === 200 ? await r.body().catch(() => null) : null;
-      sel.observe(this.s.id, "GET", u.pathname, r.status() !== 200 ? `status ${r.status()}` : body ? sha(body) : "unreadable");
+      selection.observe(this.s.id, "GET", u.pathname, r.status() !== 200 ? `status ${r.status()}` : body ? sha(body) : "unreadable");
     });
     // What the page did, each line at its UTC time (the cloud's request logs are in UTC): its loads, its
     // requests to the app (not the assets) and how each ended, so a failure shows whether a write left the
@@ -595,6 +595,7 @@ export class Run {
       // owner's login are the stack's own (.bayt/process-compose.yaml); the database is POSTGRES_DB, else the app's (`database`).
       const refused = databaseRefusal(URL_, onProduction);
       if (refused) throw new Error(refused);
+      selection.observe(this.s.id, "SQL", "direct");
       const port = Deno.env.get("DATABASE_PG_PORT");
       if (!port) throw new Error("a database step needs DATABASE_PG_PORT, which a slot's commands have");
       const db = Deno.env.get("POSTGRES_DB") ?? spec.database;
@@ -971,7 +972,7 @@ export class Run {
   }
   async http(st: Step, a: Actor | null, t: number) {
     const h = st.http, path = await this.fill(h.path);
-    sel.observe(this.s.id, h.method ?? "GET", String(h.path).split("?")[0]);
+    selection.observe(this.s.id, h.method ?? "GET", String(h.path).split("?")[0]);
     // A path on another origin than the app's door (a published game's address, read from a listing a maker wrote) is
     // a page another party controls (PRONTO-837). It is asked as no one, in a request context of its own (no session, no
     // cookie, no header, no body), follows no redirect (a 3xx is its answer, so it cannot send the runner to an address
@@ -1162,13 +1163,13 @@ const unsafe = runnable.filter((s) => !s.production).map((s) => s.id);
 if (onProduction && unsafe.length) throw new Error(`${URL_} is production: only scenarios marked production run there, not ${unsafe.join(", ")} (set ONLY)`);
 // In the local gate, the ones green on these very inputs are cached and not run (scenarios/select.ts), the
 // diff judging the app's client sources by the bytes of the assets they build (`select`).
-const sel = select(import.meta.url, URL_, runnable, spec.select.client, { derived: spec.select.derived, inert: spec.select.inert, live: spec.select.live, outside: spec.select.outside });
-await sel.verify(async (path) => {
-  const res = await anon.fetch(new URL(path, URL_).href, { failOnStatusCode: false });
-  return res.status() !== 200 ? `status ${res.status()}` : sha(await res.body());
+const selection = select(import.meta.url, URL_, runnable, spec.select.client, { derived: spec.select.derived, inert: spec.select.inert, live: spec.select.live, outside: spec.select.outside });
+await selection.verify(async (path) => {
+  const res = await anon.fetch(new URL(path, URL_).href, { failOnStatusCode: false, maxRedirects: 0 });
+  return res.status() !== 200 ? null : sha(await res.body());
 });
-const queue = [...sel.run].sort((x, y) => y.steps.length - x.steps.length);
-if (wanted.length && !queue.length && !sel.cached.length) { console.log("scenarios: every one skipped, so nothing was shown"); Deno.exit(1); }
+const queue = [...selection.run].sort((x, y) => y.steps.length - x.steps.length);
+if (wanted.length && !queue.length && !selection.cached.length) { console.log("scenarios: every one skipped, so nothing was shown"); Deno.exit(1); }
 // A local stack's test rows are the app's to give (hooks.stackReady), once, before the first scenario that runs: only against this machine's own stack
 // (scenarios/stack.ts), given its address, and a throw closes the browser first. Production and a deployed app are never given any.
 if (queue.length && hooks.stackReady) {
@@ -1305,7 +1306,7 @@ const browserHung = browserClosing.state !== "closed";
 // The failed set is settled before the record is written, and the record, the verdict and the summary all use it (verdict.ts settleRun):
 // a scenario whose page threw, and every scenario of a browser that did not close, counts as failed in all three, and its old green record goes.
 const { failedAll, green } = settleRun({ ran, failed, pageErrorIds: [...pageErrorIds], pageErrors, browser: browserClosing });
-sel.commit(green, [...failedAll]);
+selection.commit(green, [...failedAll]);
 // What blocks: every failure but the known gaps', which are said apart.
 const { blocking, knownGaps } = splitFailures(failedAll, gapped, pageErrorIds);
 // The verdict as data (scenarios/verdict.ts), for a caller that must not parse the line below.
@@ -1313,9 +1314,9 @@ const { blocking, knownGaps } = splitFailures(failedAll, gapped, pageErrorIds);
 // A verdict that cannot be written (a full disk) is said; a run that otherwise passed then exits 3, "no verdict",
 // never 1, so a bisect (rehearse.ts) cannot blame a healthy commit for it (PRONTO-683).
 let verdictUnwritten = false;
-if (verdictFile) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: sel.cached.length, byOtherLane: shared ? sel.run.length - ran.length - noGpu.length : 0, skipped: skipped.length + noGpu.length, failed: blocking.length, failedIds: blocking.sort(), knownGaps }); }
+if (verdictFile) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: selection.cached.length, byOtherLane: shared ? selection.run.length - ran.length - noGpu.length : 0, skipped: skipped.length + noGpu.length, failed: blocking.length, failedIds: blocking.sort(), knownGaps }); }
 catch (e) { verdictUnwritten = true; console.error(`scenarios: the verdict could not be written to ${verdictFile}: ${e}`); }
-console.log(`scenarios: ${ran.length - failedAll.size} passed (${sel.cached.length} cached${shared ? `, ${sel.run.length - ran.length - noGpu.length} run by another lane` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}${noGpu.length ? `, ${noGpu.length} not run here (need a GPU: ${noGpu.join(", ")})` : ""}), ${blocking.length} failed${knownGaps.length ? `, ${knownGaps.length} known gap${knownGaps.length > 1 ? "s" : ""} (${knownGaps.join(", ")})` : ""}, in ${Math.round((Date.now() - t0) / 1000)}s`);
+console.log(`scenarios: ${ran.length - failedAll.size} passed (${selection.cached.length} cached${shared ? `, ${selection.run.length - ran.length - noGpu.length} run by another lane` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}${noGpu.length ? `, ${noGpu.length} not run here (need a GPU: ${noGpu.join(", ")})` : ""}), ${blocking.length} failed${knownGaps.length ? `, ${knownGaps.length} known gap${knownGaps.length > 1 ? "s" : ""} (${knownGaps.join(", ")})` : ""}, in ${Math.round((Date.now() - t0) / 1000)}s`);
 if (pageErrors.length) console.log(`page errors:\n${pageErrors.join("\n")}`);
 if (flaked.length) console.log(`flakes under load: ${flaked.join(", ")}`);
 if (unmarked.length) throw new AggregateError(unmarked, `flake filing threw (the board refused, a marker not written, or git): ${unmarked.map(String).join("; ")}`);

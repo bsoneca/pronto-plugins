@@ -7,7 +7,8 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/release-cron" "$T/tests"
 cp "$here/release-cron.ts" "$here/cron.js" "$here/causes.js" "$T/release-cron/"
 cp -R "$here/../harness/files/tests/scenarios" "$T/tests/scenarios"
-# the scenarios' selector reads the unit selector (touched, reachOf: PRONTO-3760), as in an app
+# Include both shared modules imported by the scenario selector.
+cp "$here/../harness/files/tests/impact.js" "$T/tests/"
 mkdir -p "$T/tests/unit" && cp "$here/../harness/files/tests/unit/select.js" "$T/tests/unit/select.js"
 cd "$T"
 deno check --no-config release-cron/release-cron.ts release-cron/cron.js release-cron/causes.js

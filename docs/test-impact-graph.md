@@ -1,6 +1,6 @@
 # Select tests by the inputs they consume
 
-**Proposal for pronto-plugins.** Predict which unit suites and browser scenarios need to run, then run them all to check the prediction. Keep the experiment here until it catches every observed regression and saves time across different apps. This document changes no gate.
+**Local integration uses the graph.** The [scenario gate](../harness/README.md) checks recorded assets, backend inputs and SQL dependencies before it reuses a passing result. The broader proposal below covers prediction and verification for additional gates. It does not change release policy.
 
 ## A shared file makes unrelated tests look related
 

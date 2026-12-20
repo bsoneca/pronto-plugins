@@ -791,6 +791,13 @@ export async function ledgerRun(env, ran, failed, opts = {}) {
     await Deno.writeTextFile(`${app}/tests/scenarios/schema.cue`, "package scenarios\n");
     await Deno.writeTextFile(`${app}/tests/scenarios/a.cue`, 'package scenarios\nx: 1\n');
     await Deno.writeTextFile(`${app}/tests/slow.ts`, "// slow\n");
+    if (opts.change) {
+      await Deno.writeTextFile(`${app}/handler.ts`, "v1");
+      await Deno.writeTextFile(`${app}/entry.sql`, "create view orders as select * from items;");
+      await Deno.writeTextFile(`${app}/trigger.sql`, "create trigger adjust after insert on items execute function recalc();");
+      await Deno.writeTextFile(`${app}/fn.sql`, "create function recalc() returns trigger language plpgsql as 'begin return new; end';");
+      await Deno.writeTextFile(`${app}/inbox.sql`, "create table inbox (id int);");
+    }
     await sh(app, "init", "-q"); await sh(app, "add", "-A");
     await sh(app, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x");
     const head = await sh(app, "rev-parse", "HEAD");
@@ -807,7 +814,24 @@ export async function ledgerRun(env, ran, failed, opts = {}) {
     try {
       sel = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, [], opts.more ?? {});
       sel.observe("a", "GET", "/x.js", "h1");
+      if (opts.assets) sel.observe("b", "GET", "/x.js", "h1");
+      if (opts.missing) sel.observe("a", "GET", "/missing.js");
+      if (opts.change) {
+        sel.observe("a", "GET", "/crud/orders");
+        sel.observe("b", "GET", "/crud/inbox");
+        sel.observe("c", "POST", "/custom");
+      }
       sel.commit(ran, failed);
+      if (opts.change) {
+        await Deno.writeTextFile(`${app}/${opts.change}`, opts.text);
+        await sh(app, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "next");
+      }
+      if (opts.assets) {
+        const fetched = [];
+        const next = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios);
+        await next.verify((path) => { fetched.push(path); return Promise.resolve(opts.assets[path] ?? null); });
+        return { fetched, run: next.run.map(s => s.id), cached: next.cached.map(s => s.id) };
+      }
     } finally { console.log = log; }
     const list = (d) => { try { return [...Deno.readDirSync(d)].map((e) => e.name).sort(); } catch { return []; } };
     const rec = await Deno.readTextFile(`${dir}/ledger/a.json`).then((t) => JSON.parse(t), () => null);
