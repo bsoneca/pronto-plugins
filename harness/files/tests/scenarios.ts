@@ -20,7 +20,7 @@ import { launch as launchBrowser } from "./browser.ts";
 import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
 import { databaseRefusal, openHref, placeOf, psqlEnv, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
-import { fileFlake as file, readRestarts, readSwap, restartsSince, stepLimit, type Failure, type Restart } from "./scenarios/flakes.ts";
+import { fileFlake as file, readRestarts, readSwap, restartsSince, loadWaits, ownLoadWait, readLoad, stepLimit, type Failure, type Restart } from "./scenarios/flakes.ts";
 import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
 import { gpuOutcome, gpuPolicy, PROBE, type GL } from "./scenarios/gpu.ts";
@@ -229,7 +229,7 @@ export class Run {
   // What the host and the scenarios beside it were at the failure (flakes.ts Failure), taken where it failed, for the flake filed if it passes alone.
   failure?: Failure;
   // The seconds the step that ran last was given (flakes.ts stepLimit; a fixed wait inside a step sets its own), which the failure's report names beside the time it took.
-  limit = 30;
+  limit: number | string = 30;
   // `beside` says who else is running when it is asked (runShared).
   constructor(readonly s: Scenario, readonly beside: () => string[] = () => []) {
     this.slowed = !!slow && (!gate || !!s.slow);
@@ -380,10 +380,12 @@ export class Run {
   }
   // The facts a flake report carries, asked now: the step that failed (none when every step passed), who runs beside, the host's load and swap, and the stack's restarts since the pass began.
   async facts(step?: Failure["step"]): Promise<Failure> {
+    // What moves is taken first, so it describes the moment of failure; the reads that wait come after.
+    const beside = this.beside(), load = readLoad();
     // Both reads are bounded (flakes.ts), side by side, so a stack or a host that does not answer holds the failure's report for 5 s at most.
     const [now, swap] = await Promise.all([readRestarts(), readSwap()]);
     const restarts = typeof now === "string" ? now : typeof restartsBefore === "string" ? restartsBefore : restartsSince(restartsBefore, now);
-    return { step, beside: this.beside(), load: Deno.loadavg(), swap, restarts };
+    return { step, beside, load, swap, restarts };
   }
   // Asked again until it holds, or the step's time runs out with what it last saw. A check that throws
   // `Settled` (a state the app says will not come right) ends it at once.
@@ -401,12 +403,15 @@ export class Run {
   // A page loaded: the app's own wait where it has one (app.ts `loaded`), else the document's load, the
   // screen the terminal draws once it has drawn one (`loaded.screen`), the loader's script gone once the
   // terminal has booted, and, where pages are served first (`loaded.adopted`), the shell's taking it over.
+  // The limit a failure names is the wait it was in (flakes.ts loadWaits), not the step's: an `open` that fails in the screen wait has had 120 s, not 30.
   async loaded(p: Page) {
-    if (hooks.loaded) return hooks.loaded(this, p);
+    if (hooks.loaded) { this.limit = ownLoadWait; return hooks.loaded(this, p); }
+    const w = loadWaits(spec.loaded);
+    this.limit = w.load;
     await p.waitForLoadState("load");
-    if (spec.loaded.screen) await p.waitForSelector(spec.loaded.screen, { state: "attached", timeout: 120000 });
-    if (await p.locator("script[data-pronto-boot]").count()) await p.waitForSelector("script[data-pronto-boot]", { state: "detached", timeout: 60000 }).catch(() => {});
-    if (spec.loaded.adopted) await this.adopted(p, 120);
+    if (w.screen) { this.limit = w.screen; await p.waitForSelector(spec.loaded.screen!, { state: "attached", timeout: w.screen * 1000 }); }
+    if (await p.locator("script[data-pronto-boot]").count()) { this.limit = w.boot; await p.waitForSelector("script[data-pronto-boot]", { state: "detached", timeout: w.boot * 1000 }).catch(() => {}); }
+    if (w.adopted) { this.limit = w.adopted; await this.adopted(p, w.adopted); }
   }
   // No served screen left: until the shell takes a served screen over (omnishell drops its data-served
   // then), it is markup with no handlers, and a click on it is lost (a published game's first click, on a

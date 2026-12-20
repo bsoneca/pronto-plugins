@@ -546,6 +546,13 @@ export async function flakeFiled(failure) {
     return { before: args.slice(0, args.indexOf("--title")), title: at("--title"), body: at("--body") };
   } finally { await Deno.remove(marks, { recursive: true }); }
 }
+export const loadWaitsOf = (loaded) => flakes.loadWaits(loaded);
+// An `open` that failed in the screen wait of a page whose app names a screen: the limit it names is that wait's, from loadWaits, as scenarios.ts's loaded() sets it.
+export const screenWaitFailed = (loaded) => flakeFiled({ step: { index: 1, text: "{\"open\":\"/\"}", waited: "locator.waitFor: Timeout 120000ms exceeded", elapsed: 121, timeout: flakes.loadWaits(loaded).screen }, beside: [], load: [1, 1, 1], swap: "not asked", restarts: [] });
+// The load average as a runner without --allow-sys has it: the read throws.
+export const loadRead = (denied) => flakes.readLoad(denied ? () => { throw new Error("Requires sys access to \"loadavg\", run again with the --allow-sys flag\n    at loadavg"); } : () => [1, 2, 3]);
+// A sysctl that answers with text that is no swap, on a host with no /proc/meminfo.
+export const swapNotUnderstood = () => flakes.readSwap(() => Promise.resolve({ success: true, stdout: "garbage\n", stderr: "" }), () => Promise.reject(new Error("no meminfo")), 50);
 export const limitOf = (st) => flakes.stepLimit(st);
 // A read that nobody answers (a fake whose command waits for its signal), given 50 ms: what each reader says.
 const silent = (_c, _a, _e, signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));

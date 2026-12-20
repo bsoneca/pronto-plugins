@@ -142,6 +142,30 @@ cases: "a step's limit is the time it is given: its own timeout, else 30 s, or 6
 		{call: "harness.limitOf", args: [{signUp: true, by: "a", timeout: 20}], expect: 20, why: "a sign-up that names one is held to it"},
 	]
 }
+cases: "a failure in a page's load names the load wait it was in, not the step's 30 s": {
+	suite: "harness"
+	steps: [
+		{call: "harness.loadWaitsOf", args: [{screen: ".s", adopted: true}], expect: {load: 30, screen: 120, boot: 60, adopted: 120}, why: "the waits loaded() applies, in one place"},
+		{call: "harness.loadWaitsOf", args: [{adopted: false}], expect: {load: 30, boot: 60}, why: "no screen named and pages not served first: only those two"},
+		{call: "harness.screenWaitFailed", args: [{screen: ".s"}]},
+		{keep: "f"},
+		{get: "body", matches: "\n- elapsed: 121.0s of a 120s timeout\n", why: "an open that fails after 121 s of the screen wait is past 120 s, not 30"},
+		{call: "harness.flakeFiled", args: [{step: {index: 2, text: "{\"reload\":true}", waited: "the app's own hook said no", elapsed: 40, timeout: "the app's own load wait"}, beside: [], load: [1, 1, 1], swap: "not asked", restarts: []}]},
+		{keep: "g"},
+		{get: "body", matches: "\n- elapsed: 40.0s of the app's own load wait\n", why: "where the app waits its own way the limit is not known, and the report says so instead of a number"},
+	]
+}
+cases: "a load average or a swap that cannot be read says why": {
+	suite: "harness"
+	steps: [
+		{call: "harness.loadRead", args: [false], expect: [1, 2, 3]},
+		{call: "harness.loadRead", args: [true], expect: "Requires sys access to \"loadavg\", run again with the --allow-sys flag", why: "a runner without --allow-sys reports it, it does not throw inside the failure's report"},
+		{call: "harness.flakeFiled", args: [{beside: [], load: "Requires sys access to \"loadavg\"", swap: {usedMb: 1, totalMb: 2}, restarts: []}]},
+		{keep: "f"},
+		{get: "body", matches: "\n- host load average \\(1, 5, 15 min\\): not read \\(Requires sys access to \"loadavg\"\\)\n"},
+		{call: "harness.swapNotUnderstood", expect: "sysctl's vm.swapusage was not understood", why: "sysctl answered, so the host does say: its text is what failed, not the host's having none"},
+	]
+}
 cases: "a read the failure's report asks for waits 5 s at most and says it got no answer": {
 	suite: "harness"
 	steps: [
