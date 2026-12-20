@@ -383,7 +383,9 @@ export async function wait(board: Board, ctx: Ctx, k: string, url: string, gh: G
 }
 
 /** A Cancelled issue put back to the state it was in when it was cancelled (flow.js restorePlan), read from its own state moves, with a comment saying so
- * (`why` is the owner's reason, if given). Done, Live and Merged are reachable this way, and only from the issue's own history. The line it says; a refusal throws. */
+ * (`why` is the owner's reason, if given). Done, Live and Merged are reachable this way, and only from the issue's own history. The replay is checked against the
+ * board's own record: the last move into the issue's state must say it left the role the replay picked, and the replay must end in that cancel, else the history
+ * lacks a move (lost, in a state with no role, or with a time that does not parse) and nothing is moved. The lines it say; a refusal throws. */
 export async function restore(board: Board, ctx: Ctx, k: string, why = ""): Promise<string[]> {
   if (!board.stateMoves) throw new Error("this board gives no state moves");
   const issue = await board.issue(k);
@@ -391,11 +393,16 @@ export async function restore(board: Board, ctx: Ctx, k: string, why = ""): Prom
   const { events } = issueReplay({ key: k, createdAt: issue.created_at ?? "", state: issue.state, moves }, (sid: string) => ctx.roleAt(sid));
   const plan = restorePlan(ctx.roleAt(issue.state), events);
   if (plan.refused) throw new Error(`${k} is not restored: ${plan.refused}`);
+  const cancel = moves.filter((m) => Number.isFinite(Date.parse(m.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).filter((m) => m.to === issue.state).pop();
+  if (events[events.length - 1]?.to !== "cancelled" || !cancel?.from || ctx.roleAt(cancel.from) !== plan.to) throw new Error(`${k} is not restored: its history disagrees with the board`);
   const from = ctx.stateName(issue.state);
   const to = nameOf(ctx.flow.roles, plan.to);
   await board.moveIssue(ctx.project, issue.id, ctx.roleId(plan.to as Role));
-  await board.comment(ctx.project, issue.id, `<p>${esc(from)} → ${esc(to)}: restored from its history${why ? `: ${esc(why)}` : ""}</p>`);
-  return [`${k} ${from} → ${to}`];
+  const lines = [`${k} ${from} → ${to}`];
+  // The move landed: a rerun would refuse (it is no longer Cancelled), so a comment that fails is said, not thrown.
+  await board.comment(ctx.project, issue.id, `<p>${esc(from)} → ${esc(to)}: restored from its history${why ? `: ${esc(why)}` : ""}</p>`)
+    .catch((e) => lines.push(`warning: the comment was not written (${safe((e as Error).message).split("\n")[0]})`));
+  return lines;
 }
 
 export type ReadyStatus = {

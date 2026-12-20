@@ -453,6 +453,27 @@ cases: {
 		{call: "queue.restored", args: [{issues: [{seq: 4, name: "fix crash", state: "Cancelled", module: "aprende", created: "2026-11-01T10:00:00Z"}]}, "ACME-4"]}, {pick: ["state", "error", "writes"], expect: [
 			"Cancelled", "ACME-4 is not restored: its history names no state before it was cancelled", [],
 		], why: "filed Cancelled: there is no earlier state to put back"},
+		{call: "queue.restored", args: [{issues: [{seq: 4, name: "fix crash", state: "Cancelled", module: "aprende", created: "2026-11-01T10:00:00Z", moves: [
+			{state: "Merged", from: "Review", at: "2026-11-02T10:00:00Z"}, {state: "Done", from: "Merged", at: "2026-11-03T10:00:00Z"}, {state: "Cancelled", from: "Ready", at: "2026-11-05T10:00:00Z"},
+		]}]}, "ACME-4"]}, {pick: ["state", "error", "writes"], expect: [
+			"Cancelled", "ACME-4 is not restored: its history disagrees with the board", [],
+		], why: "a move was lost (Done to Ready is not in the history): the replay says Done, the cancel itself says it left Ready, so Done has no evidence"},
+		{call: "queue.restored", args: [{issues: [{seq: 4, name: "fix crash", state: "Cancelled", module: "aprende", created: "2026-11-01T10:00:00Z", moves: [
+			{state: "Done", from: "Merged", at: "2026-11-02T10:00:00Z"}, {state: "Triage", from: "Done", at: "2026-11-03T10:00:00Z"}, {state: "Cancelled", from: "Triage", at: "2026-11-04T10:00:00Z"},
+		]}]}, "ACME-4"]}, {pick: ["state", "error", "writes"], expect: [
+			"Cancelled", "ACME-4 is not restored: its history disagrees with the board", [],
+		], why: "the cancel left a state the flow names no role for: the replay skips it and says Done, the cancel's own from is not Done"},
+		{call: "queue.restored", args: [{issues: [{seq: 4, name: "fix crash", state: "Cancelled", module: "aprende", created: "2026-11-01T10:00:00Z", moves: [
+			{state: "Done", from: "Merged", at: "2026-11-02T10:00:00Z"}, {state: "Cancelled", from: "Done", at: "2026-11-03T10:00:00Z"},
+			{state: "Ready", from: "Cancelled", at: "2026-11-04T10:00:00Z"}, {state: "Cancelled", from: "Ready", at: "not a time"},
+		]}]}, "ACME-4"]}, {pick: ["state", "error", "writes"], expect: [
+			"Cancelled", "ACME-4 is not restored: its history disagrees with the board", [],
+		], why: "the last cancel's time does not parse, so the replay drops it and would restore the first cancel's Done"},
+		{call: "queue.restored", args: [{failOnce: "comment", issues: [{seq: 4, name: "fix crash", state: "Cancelled", module: "aprende", created: "2026-11-01T10:00:00Z", moves: [
+			{state: "Done", from: "Merged", at: "2026-11-02T10:00:00Z"}, {state: "Cancelled", from: "Done", at: "2026-11-03T10:00:00Z"},
+		]}]}, "ACME-4"]}, {pick: ["state", "error", "lines", "writes"], expect: [
+			"Done", null, ["ACME-4 Cancelled → Done", "warning: the comment was not written (comment failed once)"], ["moveIssue ACME-4 Done"],
+		], why: "the move landed and the comment did not: say so and exit well, a rerun would refuse (it is no longer Cancelled)"},
 	]}
 	"wait links the merged pull request and moves an Implementing flagless issue to Merged, and refuses what no release would finish (PRONTO-1175)": {suite: "devflow", steps: [
 		{call: "queue.waited", args: [{issues: [{seq: 4, name: "fix crash", state: "Implementing", module: "aprende"}]}, "ACME-4", "https://github.com/acme/repo/pull/9"]}, {pick: ["state", "links", "lines", "error", "said", "writes"], expect: [
