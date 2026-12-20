@@ -277,7 +277,7 @@ function persist(path: string, content: string | null, prune = false, keep = 0) 
 
 // A rolling hit alone is a prediction. Only a PR with the successful main
 // attempt's own artifact can reuse it. Both stores must independently match.
-async function predict(base: string[] | null) {
+async function predict(base: string[] | null): Promise<((green: boolean, seen: Seen | null) => void) | "skipped" | undefined> {
   if (!shadowDir || !base || share) return;
   const { claim, observation, replay } = await import("./unit/shadow.js");
   const scope = Deno.env.get("UNIT_SHADOW_SCOPE");
@@ -310,8 +310,8 @@ async function predict(base: string[] | null) {
     !line.slice(7).includes(":") && computed(resolve(app, line.slice(7, line.lastIndexOf(" "))))));
   if (state === "hit" && baseline && !write && !forced && Deno.env.get("GITHUB_EVENT_NAME") === "pull_request" &&
       !opaque && claim(baseline, slot, false, read).state === "hit") {
-    await Deno.stdout.write(new TextEncoder().encode(`${suite}: main prediction=hit actual=skipped result=cached cases=${mine.length}\n`));
-    Deno.exit(0);
+    console.log(`${suite}: main prediction=hit actual=skipped result=cached cases=${mine.length}`);
+    return "skipped";
   }
   console.log(`${suite}: shadow prediction=${state} mode=${write ? "writer" : "reader"}`);
   return (green: boolean, seen: Seen | null) => {
@@ -325,10 +325,16 @@ async function predict(base: string[] | null) {
 // The cases run in a child `deno test` of this file, its output this one's: the record is kept
 // only when that child exits green, so a case failing after its last step (a leaked timer, an
 // uncaught rejection) never leaves a green record. The child says what it saw in `observedTo`.
+//
+// A run that is over before its cases (a hit, a cached suite) ends by itself: `deno test` hands this module's
+// output to its reporter through a pipe, and a Deno.exit right after a write can beat that pipe, so the line
+// is lost and the run seems to have said nothing (PRONTO-4372, Deno 2.5.0, about 1 run in 250 under load).
+// The module registers no test then, and deno ends the run once its output is out.
 const observedTo = Deno.env.get("UNIT_OBSERVED_TO");
-if (!observedTo) {
+const ended = !observedTo && await (async () => {
   const base = fixed();
   const compare = await predict(base).catch(() => { console.warn(`${suite}: shadow unavailable`); });
+  if (compare === "skipped") return true;
   // deno-lint-ignore no-explicit-any
   let last: any = null;
   const record = base ? recordIn(base) : null;
@@ -337,10 +343,8 @@ if (!observedTo) {
   if (base && last && !all) {
     const now = [...base, ...linesNow(last.observed)];
     if (holds(last, now)) {
-      // The exit comes after an await, as the cache's cue calls once made it: this module has top-level awaits,
-      // and deno fails a test run (exit 1, "Cannot evaluate module") whose module exits before its first await resolves.
-      await Deno.stdout.write(new TextEncoder().encode(`${suite}: cached, its ${mine.length} cases were green on these inputs at ${last.at} (--all or UNIT_ALL=1 runs them)\n`));
-      Deno.exit(0);
+      console.log(`${suite}: cached, its ${mine.length} cases were green on these inputs at ${last.at} (--all or UNIT_ALL=1 runs them)`);
+      return true;
     }
     const before = new Set(last.lines ?? []);
     // A line is its kind, then the path or name it is about when it has one, then its value.
@@ -395,8 +399,10 @@ if (!observedTo) {
   try { if (compare) compare(code === 0, observed); }
   catch { console.warn(`${suite}: shadow comparison unavailable`); }
   await Promise.all([...pendings, casesFile].map((to) => persist(to, null)));
+  // A run that spawned its children exits with their code, which deno test takes from nothing else. Its lines
+  // were written before the persists above, each a process spawned and awaited, so the reporter has had them.
   Deno.exit(code);
-}
+})();
 
 // --- The child: what the run reads, writes and spawns, seen through Deno from here on. ---
 const temp = resolve(tmpdir());
@@ -515,10 +521,9 @@ function snapshot(): Seen {
   return s;
 }
 
-const { registry: registryOf } = await import("./unit/registry.js");
 type Step = Record<string, unknown>;
 // deno-lint-ignore no-explicit-any
-const registry: Record<string, any> = await registryOf(suite);
+const registry: Record<string, any> = ended ? {} : await (await import("./unit/registry.js")).registry(suite);
 
 // deno-lint-ignore no-explicit-any
 const fnOf = (name: string): (...a: any[]) => any => {
@@ -577,28 +582,30 @@ async function act(step: Step, now: unknown, kept: Map<string, unknown>): Promis
 }
 
 let green = 0;
-for (const [name, c] of mine) {
-  Deno.test(`${suite} > ${name}`, async () => {
-    let now: unknown = undefined;
-    const kept = new Map<string, unknown>();
-    for (const [i, step] of c.steps.entries()) {
-      now = await act(step, now, kept);
-      const why = `step ${i + 1}${step.why ? ` (${step.why})` : ""}`;
-      const want = resolveArg(step.expect, now, kept);
-      if ("expect" in step && !same(now, want)) throw new Error(`${why}: expected ${JSON.stringify(want)}, got ${JSON.stringify(now)}`);
-      if ("near" in step) {
-        const { value, within } = step.near as { value: number; within: number };
-        if (typeof now !== "number" || !Number.isFinite(now) || Math.abs(now - value) > (within ?? 0.05)) throw new Error(`${why}: expected ${value} ± ${within}, got ${now}`);
+if (!ended) {
+  for (const [name, c] of mine) {
+    Deno.test(`${suite} > ${name}`, async () => {
+      let now: unknown = undefined;
+      const kept = new Map<string, unknown>();
+      for (const [i, step] of c.steps.entries()) {
+        now = await act(step, now, kept);
+        const why = `step ${i + 1}${step.why ? ` (${step.why})` : ""}`;
+        const want = resolveArg(step.expect, now, kept);
+        if ("expect" in step && !same(now, want)) throw new Error(`${why}: expected ${JSON.stringify(want)}, got ${JSON.stringify(now)}`);
+        if ("near" in step) {
+          const { value, within } = step.near as { value: number; within: number };
+          if (typeof now !== "number" || !Number.isFinite(now) || Math.abs(now - value) > (within ?? 0.05)) throw new Error(`${why}: expected ${value} ± ${within}, got ${now}`);
+        }
+        const held = resolveArg(step.holds, now, kept);
+        if ("holds" in step && !same(named(now, held), held)) throw new Error(`${why}: expected ${JSON.stringify(held)} in ${JSON.stringify(now)}`);
+        // A missing value is matched as "undefined": a case may assert absence so (`matches: "^undefined$"`).
+        if ("matches" in step && !new RegExp(step.matches as string).test(String(now))) throw new Error(`${why}: expected /${step.matches}/, got ${JSON.stringify(now)}`);
       }
-      const held = resolveArg(step.holds, now, kept);
-      if ("holds" in step && !same(named(now, held), held)) throw new Error(`${why}: expected ${JSON.stringify(held)} in ${JSON.stringify(now)}`);
-      // A missing value is matched as "undefined": a case may assert absence so (`matches: "^undefined$"`).
-      if ("matches" in step && !new RegExp(step.matches as string).test(String(now))) throw new Error(`${why}: expected /${step.matches}/, got ${JSON.stringify(now)}`);
-    }
-    green++;
+      green++;
+    });
+  }
+  // Last, after every case: what the run saw, for the parent to keep if the run ends green.
+  Deno.test(`${suite} > its inputs kept when every case is green`, async () => {
+    if (green === mine.length) await persist(observedTo!, JSON.stringify(snapshot()));
   });
 }
-// Last, after every case: what the run saw, for the parent to keep if the run ends green.
-Deno.test(`${suite} > its inputs kept when every case is green`, async () => {
-  if (green === mine.length) await persist(observedTo!, JSON.stringify(snapshot()));
-});
