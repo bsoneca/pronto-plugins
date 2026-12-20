@@ -587,3 +587,12 @@ cases: "move: --if-claimed-by moves an issue still Implementing under that sessi
 	{get: "writes.0", expect: "PATCH /workspaces/pronto/projects/p1/issues/i-1/ {\"state\":\"s-Ready\"}", why: "the flag pull and the factory pass is accepted and the claim holds, so the issue moves"},
 	{call: "queue.moveCli", args: [["Ready", "--if-claimed-by", "s2"]], holds: {code: 0, stdout: "PRONTO-1 not moved: it is Implementing, claimed by s1, not Implementing under s2\n", writes: []}, why: "another session's claim: not moved, nothing written"},
 ]}
+
+cases: "move: a refused move needs no board token, so it says the usage line where there is none, and a state that is fine says there is no token": {suite: "devflow", steps: [
+	{call: "queue.moveCli", args: [["--to", "In Review"], {noToken: true}], holds: {code: 2, stdout: "", writes: []}, why: "PRONTO-4365 review: the check ran after the board's token was looked for, so with none the refusal was `no board token`"},
+	{get: "stderr", matches: "^move: needs a state after the key: .*it sets Backlog, Refine, Ready or Cancelled\n$"},
+	{call: "queue.moveCli", args: [["Review"], {noToken: true}], holds: {code: 2, stdout: "", writes: []}},
+	{get: "stderr", matches: "^move: Review is the hooks' to set .*it sets Backlog, Refine, Ready or Cancelled\n$"},
+	{call: "queue.moveCli", args: [["Ready"], {noToken: true}], holds: {code: 2, stdout: "", writes: []}, why: "the control: a good move does look for the token, and this process has none"},
+	{get: "stderr", matches: "^no board token: PLANE_TOKEN, or Secret Manager's"},
+]}

@@ -136,6 +136,14 @@ if (!verb || !flow) {
   Deno.exit(2);
 }
 const id = flow.board.project.identifier;
+// `move` with a word that is no state, a state that is the hooks', or a stray argument is a usage error (exit 2) before the board's token is looked for or anything is read, not a stack trace.
+if (verb === "move") {
+  const t = moveTarget(flow.roles, rest[1], rest.slice(2));
+  if ("error" in t) {
+    console.error(`move: ${safe(t.error)}`);
+    Deno.exit(2);
+  }
+}
 if (verb === "usage") {
   const f = flagsOf(rest);
   const u = usageVerb(flow, f, new Date());
@@ -589,12 +597,6 @@ switch (verb) {
   case "pull": await pull(flagsOf(rest)); break;
   case "flow": await flowVerb(); break;
   case "move": {
-    // A word that is no state, a state that is the hooks', or a stray argument is a usage error before anything is read (exit 2), not a stack trace.
-    const t = moveTarget(flow.roles, rest[1], rest.slice(2));
-    if ("error" in t) {
-      console.error(`move: ${safe(t.error)}`);
-      Deno.exit(2);
-    }
     const mf = flagsOf(rest.slice(2));
     await move(rest[0], rest[1], mf.why ?? "", mf["if-claimed-by"] ?? "");
     break;

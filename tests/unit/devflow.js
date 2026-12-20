@@ -1976,13 +1976,19 @@ globalThis.fetch = (url) => {
 }
 
 /** `board.ts move . PRONTO-1 <...args>` run as a process on a copy of this repository's flow and a fake Plane (one Implementing issue, claimed by session s1) that logs every write the process makes: its exit code, what it printed and the writes as
- * `METHOD path body`. The arguments are passed to the process as given, so a state with a space in it reaches `move` as the one argument it is. */
-export function moveCli(args) {
+ * `METHOD path body` (`spec.noToken`: with no board token to be found). The arguments are passed to the process as given, so a state with a space in it reaches `move` as the one argument it is. */
+export function moveCli(args, spec = {}) {
   const dir = Deno.makeTempDirSync();
   try {
     Deno.mkdirSync(`${dir}/repo/devflow`, { recursive: true });
     Deno.copyFileSync(new URL('../../devflow/devflow.cue', import.meta.url), `${dir}/repo/devflow/devflow.cue`);
     const env = { ...Deno.env.toObject(), PLANE_TOKEN: 'test-token', XDG_CACHE_HOME: `${dir}/cache` };
+    // `spec.noToken`: no PLANE_TOKEN and a gcloud that cannot read Secret Manager, so a process that looks for the board's token finds none.
+    if (spec.noToken) {
+      Deno.mkdirSync(`${dir}/bin`);
+      Deno.writeTextFileSync(`${dir}/bin/gcloud`, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      Object.assign(env, { PLANE_TOKEN: '', PATH: `${dir}/bin:${Deno.env.get('PATH')}` });
+    }
     Deno.writeTextFileSync(`${dir}/plane.js`, `
 const states = ['Backlog', 'Refine', 'Ready', 'Implementing', 'Review', 'Merged', 'Live', 'Done', 'Cancelled'].map((name) => ({ id: 's-' + name, name, group: 'started' }));
 const issue = { id: 'i-1', name: 'x', sequence_id: 1, state: 's-Implementing', priority: 'none', created_at: '2026-11-10T00:00:00Z', updated_at: '2026-11-16T10:00:00Z', labels: [] };
