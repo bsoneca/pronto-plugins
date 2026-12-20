@@ -65,9 +65,11 @@ export const lanesWithin = (claimed: number | undefined, stack: number, perLane:
 // name in `shares`, a resource they contend for on the one stack (two seekers at one clock pair with each other's seeks, whoever
 // they meant to meet). A scenario whose names are taken waits, and the next in the queue that is free runs in its place, so the
 // width stays full while any scenario can run. `run` is called once per scenario, with the queue taken from as it goes; a
-// rejection of any run rejects this, as a Promise.all of workers did.
-export async function runShared<T extends { shares?: readonly string[] }>(queue: T[], width: number, run: (s: T) => Promise<void>): Promise<void> {
+// rejection of any run rejects this, as a Promise.all of workers did. A run is also given `beside`, which says who else is running at the moment it
+// is asked (PRONTO-2416: a flake's report names its neighbours when it failed, not when it started).
+export async function runShared<T extends { shares?: readonly string[] }>(queue: T[], width: number, run: (s: T, beside: () => T[]) => Promise<void>): Promise<void> {
   const busy = new Set<string>();
+  const running = new Set<T>();
   let active = 0;
   await new Promise<void>((done, fail) => {
     const pump = () => {
@@ -76,9 +78,11 @@ export async function runShared<T extends { shares?: readonly string[] }>(queue:
         if (at < 0) break;
         const [s] = queue.splice(at, 1);
         for (const x of s.shares ?? []) busy.add(x);
+        running.add(s);
         active++;
-        run(s).then(() => {}, fail).finally(() => {
+        run(s, () => [...running].filter((x) => x !== s)).then(() => {}, fail).finally(() => {
           for (const x of s.shares ?? []) busy.delete(x);
+          running.delete(s);
           active--;
           pump();
         });
