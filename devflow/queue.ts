@@ -6,7 +6,7 @@
 // first of its own. There are no sprints. board.ts parses the
 // arguments, prints and exits; the rules are flow.js's.
 import { type Board, esc, type Issue, type State } from "./board/board.ts";
-import { doneAt, flagOf, flipOf, restorePlan, waitPlan, featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, usageCap, usageLimit, usageLine, waitsRelease } from "./flow.js";
+import { doneAt, flagOf, flipOf, waitPlan, featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, usageCap, usageLimit, usageLine, waitsRelease } from "./flow.js";
 import type { Reading } from "./usage.ts";
 import type { DevFlow, Role } from "./spec.ts";
 import type { IssueEvent } from "./events.ts";
@@ -382,7 +382,19 @@ export async function wait(board: Board, ctx: Ctx, k: string, url: string, gh: G
     : `${k} holds no slot; its app's next release finishes it`];
 }
 
-/** A Cancelled issue put back to the state it was in when it was cancelled (flow.js restorePlan), read from its own state moves, with a comment saying so
+/** What `restore` does with an issue (`role`, its role now): a Cancelled one goes back to the role it left when it was cancelled, `history` its own
+ * `issueReplay` events (replay.js), oldest first; else {refused: why}. This is the only way back to Done, Live or Merged from Cancelled, and its
+ * evidence is the issue's own history, never a free move. An issue that was Implementing is refused: a slot is `start`'s to give. It lives here, not in flow.js:
+ * flow.js is baked into the factory controller's image, and a change to it needs that image built and pinned again (factory/imagehash.ts). */
+function restorePlan(role: string | null, history: { from: string | null; to: string }[]): { to: string; refused?: undefined } | { refused: string; to?: undefined } {
+  if (role !== "cancelled") return { refused: `it is ${role ?? "in a state with no role in the flow"}, not cancelled` };
+  const to = [...history].reverse().find((e) => e.to === "cancelled")?.from ?? null;
+  if (!to) return { refused: "its history names no state before it was cancelled" };
+  if (to === "implementing") return { refused: "it was Implementing, and a slot is start's to give: move it Ready, then start it" };
+  return { to };
+}
+
+/** A Cancelled issue put back to the state it was in when it was cancelled (restorePlan), read from its own state moves, with a comment saying so
  * (`why` is the owner's reason, if given). Done, Live and Merged are reachable this way, and only from the issue's own history. The replay is checked against the
  * board's own record: the last move into the issue's state must say it left the role the replay picked, and the replay must end in that cancel, else the history
  * lacks a move (lost, in a state with no role, or with a time that does not parse) and nothing is moved. The lines it say; a refusal throws. */

@@ -369,17 +369,6 @@ export function waitPlan({ key, role, flip, merged, openPr, done, modules, relea
   return { refused: role === "cancelled" ? "a cancelled issue is never moved" : rank(role) < 0 ? "its state plays no role in the flow" : `it is ${role} already` };
 }
 
-/** What `restore` does with an issue (`role`, its role now): a Cancelled one goes back to the role it left when it was cancelled, `history` its own
- * `issueReplay` events (replay.js), oldest first; else {refused: why}. This is the only way back to Done, Live or Merged from Cancelled, and its
- * evidence is the issue's own history, never a free move. An issue that was Implementing is refused: a slot is `start`'s to give. */
-export function restorePlan(role, history) {
-  if (role !== "cancelled") return { refused: `it is ${role ?? "in a state with no role in the flow"}, not cancelled` };
-  const to = [...(history ?? [])].reverse().find((e) => e.to === "cancelled")?.from ?? null;
-  if (!to) return { refused: "its history names no state before it was cancelled" };
-  if (to === "implementing") return { refused: "it was Implementing, and a slot is start's to give: move it Ready, then start it" };
-  return { to };
-}
-
 /** Whether a waiting issue's fix is released: `prs` are `{merged, held}` of its linked pull requests (held:
  * the released commit holds its merge). True when some merged and every merged one is held. */
 export function fixReleased(prs) {
