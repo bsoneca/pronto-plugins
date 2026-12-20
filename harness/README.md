@@ -144,8 +144,10 @@ Nu reports the modules each group loads, including transitive test helpers. For 
 read at runtime, `release_groups.cue` names the readers. For example, a game fixture
 edit reruns `tenant`, `tenant-release`, `push` and `release`. Keep fixture copies,
 test package exports and host reads behind `release-input` so a new reader missing
-from the inventory fails its group. Shared engine code and unassigned files belong
-to every group. An invalid plan runs the original full command.
+from the inventory fails its group, and `--plan` fails on a line of `release_test.nu`
+or the group and helper files that reads guarded data without `release-input`. Shared
+engine code, unassigned files and every root or nested engine module belong to every
+group. An invalid plan runs the original full command.
 
 Before the engine runs, CI checks the restored key belongs to a main push of this
 repository's CI workflow. Each skip needs matching inputs in both that cache and

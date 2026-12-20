@@ -7,14 +7,14 @@ required: ["release_test.nu", "release_groups.cue", "release.nu", "fixtures/fake
 _game:    ["tenant", "tenant-release", "push", "release"]
 _package: ["cluster-rollout", "cross-machine", "registry-recovery"]
 readers: {
-	// Subprocesses import engine code dynamically, beyond Nu's view files.
-	"^[^/]+[.]nu$":          [for name, _ in groups {name}]
-	"^fixtures/game/":        _game
-	"^fixtures/fake-cue$":    _game
-	"^fixtures/aprende/":     [for name, _ in groups if name != "tenant" && name != "tenant-release" {name}]
-	"^tests/[^/]+[.]cue$":    _package
-	"^tests/externalsecret/": ["tenant", for name in _package {name}]
-	"^host[.]cue$":           ["cross-machine"]
+	// Subprocesses import engine code dynamically, beyond Nu's view files, nested modules too.
+	"^(?!tests/|fixtures/).*[.]nu$": [for name, _ in groups {name}]
+	"^fixtures/game/":               _game
+	"^fixtures/fake-cue$":           _game
+	"^fixtures/aprende/":            [for name, _ in groups if name != "tenant" && name != "tenant-release" {name}]
+	"^tests/[^/]+[.]cue$":           _package
+	"^tests/externalsecret/":        ["tenant", for name in _package {name}]
+	"^host[.]cue$":                  ["cross-machine"]
 }
 
 groups: close({

@@ -51,7 +51,7 @@ def sandbox [--fixture: string = "aprende"]: nothing -> record {
 	open $mod | str replace -r 'pronto@v1": v: "[^"]+"' $'pronto@v1": v: "v($pin)"' | save -f $mod
 	mkdir ($d | path join $fixture node schema)
 	cp ($engine_dir | path join schema node.cue) ($d | path join $fixture node schema node.cue)
-	cp ($engine_dir | path join fixtures fake-kubectl) ($d | path join bin kubectl)
+	cp (release-input fixtures/fake-kubectl) ($d | path join bin kubectl)
 	r#'
 #!/bin/sh
 d="$(dirname "$0")/.."
@@ -320,6 +320,14 @@ def main [
 		{name: $g.name, modules: $modules}
 	})
 	if $plan {
+		# Only release-input checks a read of data the inventory guards. A read
+		# that skips it lets the group reuse a stale pass when that data changes.
+		let sources = (glob $"($engine_dir)/{release_test.nu,tests/release/*.nu,tests/helpers/*.nu}" --no-dir | sort)
+		# The brackets keep these patterns from matching their own lines.
+		let direct = ($sources | each {|f|
+			open --raw $f | lines | enumerate | where {|l| ($l.item =~ 'node/engine/tes[t]s|path[ ]join (fixtures|host[.]cue|tests)') and not ($l.item | str contains release-input) and not ($l.item =~ 'path[ ]join tests release ') } | each {|l| $"($f | path relative-to $engine_dir):($l.index + 1)" }
+		} | flatten)
+		assert ($direct | is-empty) $"release data read outside release-input: ($direct)"
 		# Unknown paths and shared data (including SQL) always invalidate all.
 		let paths = (do { cd $engine_dir; ^git ls-files -z --cached --others --exclude-standard -- . }
 			| split row (char nul) | compact --empty | sort)

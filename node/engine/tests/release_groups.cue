@@ -11,8 +11,15 @@ releaseGroups: {
 		{args: ["--plan"], inventory: "groups: extra: cases: [\"test_unknown\"]", error: "unknown [test_unknown]"},
 		{args: ["--plan"], inventory: "readers: missing: [\"absent\"]", error: "unknown release reader: absent"},
 		{args: ["--group", "lease"], inventory: "readers: \"^fixtures/aprende/.*\": [\"push\"]", error: "undeclared release input"},
+		// A read of data the inventory guards must go through release-input, or its group keeps a stale pass.
+		{args: ["--plan"], definition: "def direct [] { do { cd ../..; ^cue export ./node/engine/tests -e x --out json } }", error: "outside release-input"},
+		{args: ["--plan"], definition: "def direct [] { do { cd ../..; ^cue export ./node/engine/tests/externalsecret -e x --out json } }", error: "outside release-input"},
+		{args: ["--plan"], definition: "def direct [] { open --raw ($engine_dir | path join fixtures game code.cue) }", error: "outside release-input"},
+		{args: ["--plan"], definition: "def direct [] { open --raw ($engine_dir | path join host.cue) }", error: "outside release-input"},
 	]
 	edit:            {module: "push.nu", group: "release"}
+	// A module a few groups import statically is read by every group: the release's subprocesses load it.
+	nested:          {from: "release.nu", module: "lib/nested.nu"}
 	untrackedImport: {from: "push.nu", module: "unlisted.nu", error: "missing engine input: unlisted.nu"}
 	unknown:         "future-module.nu"
 	private:         "tests/release/database.nu"
