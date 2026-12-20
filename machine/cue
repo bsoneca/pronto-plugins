@@ -48,6 +48,10 @@
 # of the took column). The dashboard reads it (tools/machine). Best effort: it never changes an exit code or what is printed.
 
 self=$(cd "$(dirname "$0")" && pwd)
+# Every awk here writes or reads a number (a claim in GB, the cores, a peak learned in a file): in the
+# C locale, whose decimal is a point. Under pt_BR `printf "%.1f"` says "20,0", which slot.ts refused,
+# and "20.00" in a learned file read as 20. Only awk's: cue and the commands under it keep the caller's.
+awk() { LC_ALL=C command awk "$@"; }
 # Machine-wide CUE_MEM_GB file (~/.config/pronto/cue-mem-gb, e.g. lowered 64 -> 52 for the factory VM):
 # read when CUE_MEM_GB is not set in the caller's environment so launchd jobs, shells and runners share one value.
 if [ -z "${CUE_MEM_GB:-}" ]; then
@@ -299,7 +303,7 @@ if [ "$mem" = 0 ]; then
   wait "$pid"; code=$?
   while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
   # Its peak (GB) into the learned file, its CPU seconds beside it (<id>.secs), its seconds for the store.
-  measured=$(awk -v s="$scale" '/maximum resident set size/ { v = $1 } / real / { r = $1; c = $3 + $5 } /^[0-9]+ [0-9.]+ [0-9.]+ [0-9.]+$/ { v = $1; r = $2; c = $3 + $4 } END { if (v != "") printf "%.2f %.2f %.2f\n", v / s, r, c }' "$t" 2>/dev/null)
+  measured=$(awk -v s="$scale" '{ gsub(",", ".") } /maximum resident set size/ { v = $1 } / real / { r = $1; c = $3 + $5 } /^[0-9]+ [0-9.]+ [0-9.]+ [0-9.]+$/ { v = $1; r = $2; c = $3 + $4 } END { if (v != "") printf "%.2f %.2f %.2f\n", v / s, r, c }' "$t" 2>/dev/null)
   if [ -n "$measured" ] && [ "$learned" != /dev/null ]; then
     { printf '%s cue %s\n' "${measured%% *}" "$*" > "$learned.$$" && mv "$learned.$$" "$learned"
       printf '%s\n' "${measured##* }" > "$learned.secs.$$" && mv "$learned.secs.$$" "$learned.secs"; } 2>/dev/null
