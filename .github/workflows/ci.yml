@@ -453,7 +453,7 @@ jobs:
           RELEASE_REUSE: ${{ vars.NODE_RELEASE_REUSE == 'off' && '0' || '1' }}
           PRONTO_RUNTIME_VERSION: 1.21.0
           MECHA_VERSION: 0.37.0
-          MECHA_VERSION_1_37: 0.53.0
+          MECHA_VERSION_1_53: 0.70.0
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION"
           PRONTO_RUNTIME=$(sayt --script tools.nu mise where "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION" | tail -n 1)
@@ -502,6 +502,11 @@ jobs:
           PRONTO_RUNTIME_1_37=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.37.0 | tail -n 1)
           test -f "$PRONTO_RUNTIME_1_37/k8s/release.nu"
           export PRONTO_RUNTIME_1_37
+          # The newest validated pin, module v1.53.1 on runtime 1.53.0 (its k8s/ is 1.52.0's byte for byte; 1.38 to 1.52 moved it only in lines the engine takes as they are):
+          # the contract runs on it.
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/pronto@1.53.0
+          PRONTO_RUNTIME_1_53=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.53.0 | tail -n 1)
+          test -f "$PRONTO_RUNTIME_1_53/k8s/release.nu"
           # The fixture apps' module.cue declare CUE language v0.18.0, which the apps' pinned cue (0.16.1) refuses, and schema_test.nu exports one case of
           # tests/refused at a time, which only cue 0.18 evaluates alone (0.16.1 reports every case's error): the node engine's tests run under 0.18.
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:cue-lang/cue@0.18.0
@@ -529,12 +534,12 @@ jobs:
             RELEASE_REUSE=0 engine release
           fi
           engine restore
-          # The contract with upstream runs on the newest validated shape only (module v1.37.1, runtime 1.37.0), not once per older
+          # The contract with upstream runs on the newest validated pin only (module v1.53.1, runtime 1.53.0), not once per older
           # shape: those stay in validated_pins, and the render group still renders them. upstream's release_test.nu
-          # finds mecha at `libraries/mecha` beside the runtime's install directory, so the run links the mecha 1.37's bootstrap/mise.lock pins.
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_37"
-          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_37" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
-          CONTRACT_PIN=1.37.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_37" engine contract || exit 1
+          # finds mecha at `libraries/mecha` beside the runtime's install directory, so the run links the mecha 1.53's bootstrap/mise.lock pins.
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_53"
+          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_53" | tail -n 1)" "$PRONTO_RUNTIME_1_53/../../libraries/mecha"
+          CONTRACT_PIN=1.53.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_53" engine contract || exit 1
       - name: The machine's cue wrapper against a fake cue
         run: |
           sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine
