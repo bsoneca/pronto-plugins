@@ -63,6 +63,9 @@ setups: [Name=string]: #Setup & {name: Name}
 		// Pins its uid (and gid, which is the same number), for what must name it before the account exists: another
 		// account's pool uid in STACK_HOLD_POOLS. Unpinned, `apply` takes the first free one from 510.
 		uid?: int & >=510 & <1000
+		// Linux: the account keeps a systemd user manager with no login (loginctl enable-linger), which what its jobs run in the user's session needs, such as rootless podman's socket
+		// (/run/user/<uid>/podman/podman.sock). Every step that stops the account turns it off (the quiesce), so the apply turns it on again with the account's daemons.
+		linger?: bool
 		if role == "owner" {existing: true}
 		if existing {role: "owner"}
 		if !existing {group: Login}
@@ -178,6 +181,7 @@ setups: [Name=string]: #Setup & {name: Name}
 			hostService: "launchd"
 			// A launchd plist has no bind mounts.
 			hostRunners: [string]: bindReadOnly?: _|_
+			accounts: [string]: linger?: _|_
 		}
 	}
 

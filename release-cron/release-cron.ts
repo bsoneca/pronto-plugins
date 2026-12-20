@@ -147,6 +147,34 @@ const fetchOrigin = (repo: string, args: string[] = [], seconds = 300) => {
 const remote = (args: string[]) => Deno.env.get("GH_TOKEN")
   ? ["-c", "credential.https://github.com.helper=", "-c", 'credential.https://github.com.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f', ...args]
   : args;
+// The repository of the app's checkouts (PRONTO-4379): a bare one beside them, ~/pronto-release-cron/<app>/repo.git, fetched from origin's address. A checkout used to be
+// registered in the clone of whichever runner's job made it, so a job's checkout there (its token is in that clone's config while it runs) was read by git in the
+// rehearsal's checkout, and a runner whose folder went took the checkout with it. It is made once, from the clone this script is in (its objects linked, so nothing
+// is downloaded twice), through a name of its own and a rename, so a killed run leaves none half made; origin's address is what the clone's origin says.
+const ownRepo = `${share}/repo.git`;
+const sameDir = (a: string, b: string) => { try { return Deno.realPathSync(a) === Deno.realPathSync(b); } catch { return false; } };
+function ownRepository(): string {
+  if (exists(`${ownRepo}/HEAD`)) return ownRepo;
+  const from = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], here);
+  const url = must("git", ["--git-dir", from, "remote", "get-url", "origin"]);
+  const made = `${ownRepo}.${Deno.pid}.new`;
+  Deno.mkdirSync(share, { recursive: true });
+  try { Deno.removeSync(made, { recursive: true }); } catch { /* none */ }
+  must("git", ["clone", "-q", "--bare", "--", from, made], undefined, {}, 1800);
+  must("git", ["--git-dir", made, "remote", "set-url", "origin", url]);
+  try { Deno.removeSync(ownRepo, { recursive: true }); } catch { /* none, or a half-made one */ }
+  Deno.renameSync(made, ownRepo);
+  return ownRepo;
+}
+// A checkout registered in another repository (a runner's clone, where an earlier release-cron made it) is retired, to be made again in the app's own; one that holds this
+// script is kept (retireWorktree), and then its own repository is the one to use.
+const repoOfCheckout = (dir: string) => { const r = sh("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], dir, {}, 30); return r.ok && r.out ? r.out : ""; };
+function leaveOtherRepository(dir: string): string {
+  const found = repoOfCheckout(dir);
+  if (!found || sameDir(found, ownRepo)) return found;
+  retireWorktree(dir);
+  return exists(`${dir}/.git`) ? found : "";
+}
 
 // mise, as the shell finds it or sayt's own (which ./saytw installs): a shell or launchd without it on
 // the PATH still finds the app's tools through it. Where sayt installs its own is the platform's cache folder:
@@ -393,7 +421,8 @@ if (verb === "bisect") {
   // as it ends; any other live holder is a run this bisect yields to, one by hand's too.
   const runHolder = () => { try { return Number(Deno.readTextFileSync(`${state}/lock/pid`)); } catch { return 0; } };
   const starter = Number(Deno.env.get("RELEASE_CRON_BISECT_BY") ?? 0);
-  const repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], here);
+  const repo = ownRepository();
+  if (exists(`${bwt}/.git`)) leaveOtherRepository(bwt);
   // A bisect started by a cd run has no GitHub login it can read (the job's token is not handed on, and the login Keychain
   // is locked with the screen: -25308, PRONTO-888): it works on what the run that started it fetched into this same
   // repository (the app's own ref, refs/release-cron/<app>/main), which holds every commit between the green one and the failed one, and says so.
@@ -696,11 +725,11 @@ function worktree() {
   let repo = "";
   if (exists(`${wt}/.git`)) {
     const found = sh("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], wt, {}, 30);
-    if (found.ok && found.out) repo = found.out;
+    if (found.ok && found.out) repo = leaveOtherRepository(wt);
     else if (/not a git repository|invalid gitfile|not a valid/i.test(found.err)) { console.error(`release-cron: ${wt} has no repository behind it (${found.err}): made again`); retireWorktree(wt); }
     else throw new Error(`git rev-parse in ${wt}: ${found.err || found.out}`);
   } else if (exists(wt)) { console.error(`release-cron: ${wt} is no checkout (no .git): made again`); retireWorktree(wt); }
-  if (!repo) repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], here);
+  if (!repo) repo = ownRepository();
   // A RELEASE_CRON_REF that names no run: nothing runs, the lock goes and the state stays as it was (a failed run would write `last` with no commit).
   const refuseRef = (why: string) => { console.error(`${local(Date.now())} ${app}: RELEASE_CRON_REF ${why}: nothing run, the state as it was`); dropLock(); Deno.exit(1); };
   // A 7 to 39 character hex id is no commit for this run: it is a branch of origin of that name or it is refused.

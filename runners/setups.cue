@@ -129,8 +129,8 @@ setups: "bsoneca-mac": {
 // nothing else (README, "On Linux"): it holds production credentials. All its runners are one account's,
 // pronto-cd, which has no sudo of its own; every release runner after the plan runner says so (sharesAccount). Its slot pool (pronto's tests/slot.ts) is in
 // pronto-cd's own home, one for every runner: slot.ts's default, /tmp/pronto-stacks, belongs to whoever makes it first, and a hand-started
-// `slot.ts launch` did, so slot.ts refused pronto-cd's claim in cd's production-scenarios step (PRONTO-4339). That step's
-// `env -i` passes STACK_POOL on (pronto's .github/cd/node.sh).
+// `slot.ts launch` did, so slot.ts refused pronto-cd's claim in cd's production-scenarios step (PRONTO-4339). That step (pronto's
+// .github/cd/node.sh) runs under `env -i`, which does not pass STACK_POOL on: its claim is in slot.ts's default pool until it does (a follow-up).
 //
 // cd.yml's release job runs on one label for every app in the repo variable CD_LINUX_APPS, and holds one release per app at a time (its
 // concurrency group), so the apps release in parallel only if the label has a runner for each of them: one release runner per app below
@@ -140,7 +140,8 @@ setups: "bsoneca-mac": {
 setups: "bsoneca-lenovo": {
 	cluster: host: {os: "linux", arch: "x64"}
 	github: {owner: "bsoneca", kind: "user"}
-	accounts: "pronto-cd": role: "trusted"
+	// Lingering: cabana's and devmetrics' builds use the account's rootless podman (cd's builder.sh), whose socket is in its user manager.
+	accounts: "pronto-cd": {role: "trusted", linger: true}
 
 	// The apps cd.yml may release from this machine (CD_LINUX_APPS), one release runner each.
 	_releaseApps: ["brawl-chess", "studio", "aprende", "cabana", "devmetrics"]
@@ -149,13 +150,25 @@ setups: "bsoneca-lenovo": {
 	_account: "/home/pronto-cd"
 	// Where each runner's folder is (the schema's default `hookRoot` on Linux).
 	_runners: "/opt/pronto-runners"
-	// What the machine's jobs share (PRONTO-4353: the settings its release unit once had as hand-made drop-ins).
-	_pool: "\(_account)/.cache/pronto/stacks-pool"
+	// What every runner of the machine shares, the plan runner's too, since one slot pool is one budget (PRONTO-4353: the settings its release unit once had as hand-made drop-ins).
+	_slots: {
+		STACK_POOL: "\(_account)/.cache/pronto/stacks-pool"
+		// The machine's budget for heavy steps (tests/slot.ts), admitted by measured load, so a ceiling and not a commitment. Twelve, the machine's threads: with six, five runners
+		// would only move the queue from GitHub's to slot.ts's. The release lane stays at one rehearsal's weight, so a rehearsal never starves the node apps' steps (the pool
+		// for everything else is the budget less the lane). The ports start above Linux's ephemeral range (PRONTO-3844).
+		STACK_BUDGET:       "12"
+		STACK_RELEASE_LANE: "6"
+		STACK_PORT_BASE:    "61000"
+		STACK_SLOTS:        "45"
+		// bruno's own pool (uid 1000), whose holds a release counts.
+		STACK_HOLD_POOL: "/tmp/pronto-stacks"
+		STACK_HOLD_UID:  "1000"
+	}
 
 	hostRunners: "pronto-cd-linux-plan": {
 		repo: "pronto"
 		user: "pronto-cd"
-		env: STACK_POOL: _pool
+		env: _slots
 		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"], jobs: ["release-plan"]}]
 	}
 	for i, _ in _releaseApps {
@@ -167,16 +180,7 @@ setups: "bsoneca-lenovo": {
 			// One label for the pool: runs-on [self-hosted, Linux, X64, pronto-cd-linux-release] takes whichever is idle.
 			labels: ["pronto-cd-linux-release"]
 			admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"], jobs: ["release"]}]
-			env: {
-				STACK_POOL: _pool
-				// The machine's budget for heavy steps (tests/slot.ts): the release lane holds a rehearsal's weight, and the ports start above Linux's ephemeral range (PRONTO-3844).
-				STACK_BUDGET:       "6"
-				STACK_RELEASE_LANE: "6"
-				STACK_PORT_BASE:    "61000"
-				STACK_SLOTS:        "45"
-				// bruno's own pool (uid 1000), whose holds a release counts.
-				STACK_HOLD_POOL:          "/tmp/pronto-stacks"
-				STACK_HOLD_UID:           "1000"
+			env: _slots & {
 				PRONTO_CD_AGE_KEY_FILE:   "\(_account)/.config/pronto-cd/age.key"
 				PLAYWRIGHT_BROWSERS_PATH: "\(_account)/.cache/pronto-vulkan/1.65.1"
 				MISE_DISABLE_BACKENDS:    "asdf"

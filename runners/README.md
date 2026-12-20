@@ -247,7 +247,10 @@ deno run -A runners/runners.ts bsoneca-lenovo apply   # on the machine, as an ac
   (`source:target`, each an absolute path) adds `BindReadOnlyPaths=` lines: the way the account's own deno and mise
   appear on the root-owned PATH (`/usr/bin:/bin`), their targets files root made, empty. What the unit holds is
   the whole of it: a drop-in under `<unit>.service.d/` would override the declared unit, so the apply is not
-  the machine's setup while one exists.
+  the machine's setup while one exists. An account that says `linger: true` has `loginctl enable-linger` run
+  again with its daemons: every step that stops the account turns lingering off (it ends the user manager),
+  and what runs in it, rootless podman's socket, would be gone. Its crontab is removed the same way and is not
+  restored by the apply: save it before and put it back after.
 - **The folder** is `root:<group>`, folders 750 and files 640 or 750, but `_work` and `_diag` (the
   account's, 700). The lock refuses a mount point, a hard link, a link into `_work` or `_diag`, and any
   difference from the list of the checked tarball (`tree.list`, root's). It removes `svc.sh`.
@@ -261,9 +264,10 @@ deno run -A runners/runners.ts bsoneca-lenovo apply   # on the machine, as an ac
   `pronto-node-build` builder (made when missing, shared on purpose), mise's installs (a lock for each tool
   version) and deno's cache, and the age key (read, never written). What a runner keeps of its own is its `_work`
   (the job's checkout, `RUNNER_TEMP` and the gcloud config in it), its `_diag` and its hook. A release-cron
-  checkout is registered in whichever runner's clone made it; a run made again by another runner uses that
-  clone, and one whose clone is gone is made again.
-- **Order**: lock, hook, unit. A changed hook restarts only its own unit. The runners share an account,
+  checkout (and the bisect's) has a bare repository of its own beside it, `~/pronto-release-cron/<app>/repo.git`,
+  fetched from origin's address, never one registered in a runner's clone: that clone's config holds the job's
+  token while its checkout runs, and a runner's folder can go.
+- **Order**: lock, hook, unit, and every daemon of an account after all the account's other steps: a step that stops the account kills the processes of every runner of it, a job one took included, so no daemon starts before the last of them. A changed hook restarts only its own unit. The runners share an account,
   so a step that stops its processes waits until every runner of the account is idle, and starts the others again after.
 - **Before the first apply**, install the system's `gh`, `git`, `jq` and `curl` (nothing is pinned or
   copied on Linux: the trusted PATH is `/usr/bin:/bin`). `apply` creates the account (home 700, no

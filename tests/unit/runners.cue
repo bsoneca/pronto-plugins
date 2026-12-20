@@ -997,13 +997,15 @@ cases: {
 				"\nWorkingDirectory=/opt/pronto-runners/\(n)/runner\n",
 				"\nEnvironment=MISE_TRUSTED_CONFIG_PATHS=/opt/pronto-runners/\(n)/runner/_work/pronto/pronto/apps/brawl-chess:",
 				":/opt/pronto-runners/\(n)/runner/_work/pronto/pronto/apps/devmetrics:/home/pronto-cd/pronto-release-cron/brawl-chess/wt/apps/brawl-chess:/home/pronto-cd/pronto-release-cron/studio/wt/apps/studio\n",
-				"\nEnvironment=STACK_BUDGET=6\n",
+				"\nEnvironment=STACK_BUDGET=12\n",
+				"\nEnvironment=STACK_RELEASE_LANE=6\n",
 				"\nEnvironment=PRONTO_CD_AGE_KEY_FILE=/home/pronto-cd/.config/pronto-cd/age.key\n",
 				"\nBindReadOnlyPaths=/home/pronto-cd/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno\n",
 				"\nBindReadOnlyPaths=/home/pronto-cd/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise\n",
-			]], expect: [true, true, true, true, true, true, true]},
+			]], expect: [true, true, true, true, true, true, true, true]},
 		},
 		{call: "probe.holdsEach", args: [_rnLx["pronto-cd-linux-plan"].service.unit, ["\nBindReadOnlyPaths="]], expect: [false], why: "the plan runner runs no deno or mise of its own"},
+		{call: "probe.holdsEach", args: [_rnLx["pronto-cd-linux-plan"].service.unit, ["\nEnvironment=STACK_BUDGET=12\n", "\nEnvironment=STACK_RELEASE_LANE=6\n", "\nEnvironment=STACK_PORT_BASE=61000\n", "\nEnvironment=STACK_SLOTS=45\n"]], expect: [true, true, true, true], why: "the plan runner shares the release runners' pool, so it counts the same budget and the same ports"},
 	]}
 	"the Linux hooks are bash, root's, and name the repository, main and each admitted job": {suite: "runners", steps: [
 		for n, h in _rnLx {call: "probe.bashSyntax", args: [h.hook.text], expect: 0},
@@ -1088,7 +1090,7 @@ cases: {
 	"a Linux apply locks the folder before the hook, and the hook before the unit; a changed hook restarts only its own unit": {suite: "runners", steps: [
 		{call: "runners.hostSteps", args: [rn.plans["bsoneca-lenovo"], {}]},
 		{filter: "name"},
-		{map: {pick: ["do", "name"]}, expect: [for n in ["pronto-cd-linux-plan", "pronto-cd-linux-release", "pronto-cd-linux-release-2", "pronto-cd-linux-release-3", "pronto-cd-linux-release-4", "pronto-cd-linux-release-5"] for d in ["account", "install-as", "register-as", "lock", "hook", "daemon"] {[d, n]}]},
+		{map: {pick: ["do", "name"]}, expect: [for n in _rnLxNames for d in ["account", "install-as", "register-as", "lock", "hook"] {[d, n]}, for n in _rnLxNames {["daemon", n]}], why: "no daemon starts while a later step of the account may still kill the processes of every runner of it, a job one took included (PRONTO-4379)"},
 		{call: "runners.hostSteps", args: [rn.plans["bsoneca-lenovo"], {for n, _ in _rnLx {(n): _rnDone}} & {"pronto-cd-linux-release": {hook: false}}]},
 		{map: {pick: ["do", "name"]}, expect: [["hook", "pronto-cd-linux-release"], ["daemon", "pronto-cd-linux-release"]]},
 		{call: "runners.stepCommands", args: [rn.plans["bsoneca-lenovo"], "pronto-cd-linux-release", "daemon", {stage: "/s"}]},
@@ -1096,7 +1098,16 @@ cases: {
 		{keep: "unit"},
 		{call: "probe.includes", args: ["$unit", "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/systemctl restart actions.runner.bsoneca-pronto.pronto-cd-linux-release.service"], expect: true},
 		{use: "unit"},
-		{get: "1", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -m 644 -o root -g root /s/unit /etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release.service.new"},
+		{get: "2", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -m 644 -o root -g root /s/unit /etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release.service.new"},
+	]}
+	// The quiesce turns lingering off (it ends the user manager); the account that declares it has it back with its daemons, or cabana's and devmetrics' builds find no podman socket.
+	"a Linux daemon step turns lingering on first, for an account that declares it, and for no other": {suite: "runners", steps: [
+		{call: "runners.stepCommands", args: [rn.plans["bsoneca-lenovo"], "pronto-cd-linux-release", "daemon", {stage: "/s"}]},
+		{map: {call: "runners.shell", args: ["$"]}},
+		{get: "0", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/loginctl enable-linger pronto-cd"},
+		{call: "runners.stepCommands", args: [rn.plans["check-linux"], "shop-linux", "daemon", {stage: "/s"}]},
+		{map: {call: "runners.shell", args: ["$"]}},
+		{call: "probe.includes", args: ["$", "enable-linger"], expect: false},
 	]}
 	for s in ["account", "install-as", "register-as", "unregister-as", "unlock", "lock", "hook", "daemon", "remove-daemon"] {
 		"the Linux \(s) step's commands name no Mac thing and their scripts parse": {suite: "runners", steps: [
@@ -1122,6 +1133,7 @@ cases: {
 _rnLx:         rn.plans["bsoneca-lenovo"].host
 _rnLxRelease:  _rnLx["pronto-cd-linux-release"].hook.text
 _rnLxReleases: {for n, h in _rnLx if n != "pronto-cd-linux-plan" {(n): h}}
+_rnLxNames: ["pronto-cd-linux-plan", "pronto-cd-linux-release", "pronto-cd-linux-release-2", "pronto-cd-linux-release-3", "pronto-cd-linux-release-4", "pronto-cd-linux-release-5"]
 _rnLxEnv: {GITHUB_REPOSITORY: *"bsoneca/pronto" | string, GITHUB_REF: *"refs/heads/main" | string, GITHUB_WORKFLOW_REF: *"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main" | string, GITHUB_EVENT_NAME: *"workflow_run" | string, GITHUB_JOB: *"release" | string, GITHUB_RUN_ATTEMPT: *"1" | string, GITHUB_EVENT_PATH: *"@tmp/event.json" | string}
 _rnLxPush: "{\"workflow_run\":{\"event\":\"push\",\"head_repository\":{\"full_name\":\"bsoneca/pronto\"}}}"
 _rnLxNotPush: "the workflow run is not of a push to bsoneca/pronto$"

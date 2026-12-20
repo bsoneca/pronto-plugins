@@ -78,6 +78,8 @@ def main [] {
 	check "a bind mount is source:target, absolute, with no space or shell metacharacter" (refused $"($lx)hostRunners: h: {repo: \"r\", user: \"tr\", ($lxa), bindReadOnly: [\"/a b:/usr/bin/x\"]}")
 	check "a bind mount names its target" (refused $"($lx)hostRunners: h: {repo: \"r\", user: \"tr\", ($lxa), bindReadOnly: [\"/a/deno\"]}")
 	check "a Mac's launchd agent has no bind mounts" (refused "cluster: host: {}\nhostRunners: h: {repo: \"r\", bindReadOnly: [\"/a:/b\"]}")
+	check "a Linux account may keep a user manager with no login (linger)" (not (refused $"cluster: host: os: \"linux\"\naccounts: tr: {role: \"trusted\", linger: true}\nhostRunners: h: {repo: \"r\", user: \"tr\", ($lxa)}"))
+	check "a Mac's account has no linger" (refused "cluster: host: {}\naccounts: tr: {role: \"trusted\", linger: true}\nhostRunners: h: {repo: \"r\"}")
 	check "a Linux account's several release runners are fine" (not (refused $"($lx)hostRunners: {h: {repo: \"r\", user: \"tr\", ($lxa)}, i: {repo: \"r\", user: \"tr\", sharesAccount: true, ($lxa)}, j: {repo: \"r\", user: \"tr\", sharesAccount: true, ($lxa)}}"))
 	check "no Linux runner runs as the applier, without a hook" (refused "cluster: host: os: \"linux\"\nhostRunners: h: repo: \"r\"")
 
