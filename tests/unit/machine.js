@@ -543,6 +543,30 @@ async function inPool(pool, body, ms) {
   const c = new Deno.Command(Deno.execPath(), { args: ["eval", "--no-config", "--no-lock", code], env: { STACK_POOL: pool }, stdout: "piped", stderr: "null", signal: AbortSignal.timeout(ms) });
   try { return decode((await c.output()).stdout).trim().split("\n").pop(); } catch { return "hung"; }
 }
+// Capture the markers handed to simulated roots and the records written by ownRun. Use offsets from the supervisor to avoid pid collisions.
+export async function concurrentMembers() {
+  const tmp = await sh("mktemp -d");
+  try {
+    const body = `
+const uid = Deno.uid(), rows = [], records = new Map();
+const row = pid => ({ pid, uid, start: 100 });
+const sys = { os: "linux", uid, row, table: () => ({ os: "linux", uid, rows: [row(Deno.pid)] }),
+  root: ([cmd], env) => {
+    const pid = Number(cmd);
+    rows.push({ ...row(pid + 1), ppid: 1, marker: env.PRONTO_RUN }, { ...row(pid + 2), ppid: pid + 1 });
+    return { pid, cmd: pid, done: Promise.resolve({ code: 0 }), end() {} };
+  }
+};
+const roots = [Deno.pid + 10, Deno.pid + 20];
+await Promise.all(roots.map(pid => s.ownRun([String(pid)], { sys, onSpawn: () => {
+  records.set(pid, s.readRecords().find(r => r.rootpid === pid));
+} })));
+rows.sort((a, b) => a.pid - b.pid);
+console.log(JSON.stringify(roots.map(pid =>
+  s.planReap({ os: "linux", uid, rows }, records.get(pid), 200).members.map(m => m.pid - Deno.pid))));`;
+    return JSON.parse(await inPool(`${tmp}/pool`, body, 15_000));
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
 // A holder whose pid file is gone is 0; one whose file is there but cannot be read is an error, never a dead holder (PRONTO-1199, Codex P1).
 export async function holderRead() {
   const tmp = await sh("mktemp -d");
