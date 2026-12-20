@@ -97,6 +97,174 @@
       "path": "/opt/pronto-runners/pronto-cd-linux-release/runner/_work",
       "runner": "pronto-cd-linux-release",
       "what": "the jobs' checkouts"
+    },
+    {
+      "mode": "644",
+      "owner": "root:root",
+      "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-2.service",
+      "runner": "pronto-cd-linux-release-2",
+      "what": "the systemd unit"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-2",
+      "runner": "pronto-cd-linux-release-2",
+      "what": "the hook's folder"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-2/job-started.sh",
+      "runner": "pronto-cd-linux-release-2",
+      "what": "the job-started hook"
+    },
+    {
+      "mode": "750",
+      "owner": "root:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-2/runner",
+      "runner": "pronto-cd-linux-release-2",
+      "what": "the runner's folder, readable by its account's group alone"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-2/runner/_diag",
+      "runner": "pronto-cd-linux-release-2",
+      "what": "the runner's logs"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work",
+      "runner": "pronto-cd-linux-release-2",
+      "what": "the jobs' checkouts"
+    },
+    {
+      "mode": "644",
+      "owner": "root:root",
+      "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-3.service",
+      "runner": "pronto-cd-linux-release-3",
+      "what": "the systemd unit"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-3",
+      "runner": "pronto-cd-linux-release-3",
+      "what": "the hook's folder"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-3/job-started.sh",
+      "runner": "pronto-cd-linux-release-3",
+      "what": "the job-started hook"
+    },
+    {
+      "mode": "750",
+      "owner": "root:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-3/runner",
+      "runner": "pronto-cd-linux-release-3",
+      "what": "the runner's folder, readable by its account's group alone"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-3/runner/_diag",
+      "runner": "pronto-cd-linux-release-3",
+      "what": "the runner's logs"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work",
+      "runner": "pronto-cd-linux-release-3",
+      "what": "the jobs' checkouts"
+    },
+    {
+      "mode": "644",
+      "owner": "root:root",
+      "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-4.service",
+      "runner": "pronto-cd-linux-release-4",
+      "what": "the systemd unit"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-4",
+      "runner": "pronto-cd-linux-release-4",
+      "what": "the hook's folder"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-4/job-started.sh",
+      "runner": "pronto-cd-linux-release-4",
+      "what": "the job-started hook"
+    },
+    {
+      "mode": "750",
+      "owner": "root:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-4/runner",
+      "runner": "pronto-cd-linux-release-4",
+      "what": "the runner's folder, readable by its account's group alone"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-4/runner/_diag",
+      "runner": "pronto-cd-linux-release-4",
+      "what": "the runner's logs"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work",
+      "runner": "pronto-cd-linux-release-4",
+      "what": "the jobs' checkouts"
+    },
+    {
+      "mode": "644",
+      "owner": "root:root",
+      "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-5.service",
+      "runner": "pronto-cd-linux-release-5",
+      "what": "the systemd unit"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-5",
+      "runner": "pronto-cd-linux-release-5",
+      "what": "the hook's folder"
+    },
+    {
+      "mode": "755",
+      "owner": "root:root",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-5/job-started.sh",
+      "runner": "pronto-cd-linux-release-5",
+      "what": "the job-started hook"
+    },
+    {
+      "mode": "750",
+      "owner": "root:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-5/runner",
+      "runner": "pronto-cd-linux-release-5",
+      "what": "the runner's folder, readable by its account's group alone"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-5/runner/_diag",
+      "runner": "pronto-cd-linux-release-5",
+      "what": "the runner's logs"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd:pronto-cd",
+      "path": "/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work",
+      "runner": "pronto-cd-linux-release-5",
+      "what": "the jobs' checkouts"
     }
   ],
   "home": "/home/bruno",
@@ -162,8 +330,8 @@
       "service": {
         "label": "actions.runner.bsoneca-pronto.pronto-cd-linux-plan",
         "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-plan.service",
-        "sha256": "ac6688da4734b0d0bdedacbf306efdacdd9e2481ee05bc4182cc9a944ecc64d3",
-        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-plan)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-plan/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-plan/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto-stacks\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-plan/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-plan/runner/_work /opt/pronto-runners/pronto-cd-linux-plan/runner/_diag\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-plan/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
+        "sha256": "8618edde258a216ae71ffbcffcbc563c55665b6af5f3bbabd2a0fd8428324095",
+        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-plan)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-plan/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-plan/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto/stacks-pool\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-plan/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-plan/runner/_work /opt/pronto-runners/pronto-cd-linux-plan/runner/_diag\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-plan/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
       },
       "url": "https://github.com/bsoneca/pronto",
       "user": "pronto-cd",
@@ -230,8 +398,280 @@
       "service": {
         "label": "actions.runner.bsoneca-pronto.pronto-cd-linux-release",
         "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release.service",
-        "sha256": "7c91c416360e86ee58c70f1da1a421955bde15cd1bc29f9c4527221e67c33d92",
-        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-release)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-release/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-release/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto-stacks\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-release/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-release/runner/_work /opt/pronto-runners/pronto-cd-linux-release/runner/_diag\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-release/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
+        "sha256": "70e8099cc6b9f67da76027b4ac68f5b508abf31db387cb69dd3d327a5acd8db3",
+        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-release)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-release/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-release/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto/stacks-pool\nEnvironment=STACK_BUDGET=6\nEnvironment=STACK_RELEASE_LANE=6\nEnvironment=STACK_PORT_BASE=61000\nEnvironment=STACK_SLOTS=45\nEnvironment=STACK_HOLD_POOL=/tmp/pronto-stacks\nEnvironment=STACK_HOLD_UID=1000\nEnvironment=PRONTO_CD_AGE_KEY_FILE=/home/pronto-cd/.config/pronto-cd/age.key\nEnvironment=PLAYWRIGHT_BROWSERS_PATH=/home/pronto-cd/.cache/pronto-vulkan/1.65.1\nEnvironment=MISE_DISABLE_BACKENDS=asdf\nEnvironment=MISE_DISABLE_TOOLS=github:bsoneca/pronto-csharp\nEnvironment=MISE_TRUSTED_CONFIG_PATHS=/opt/pronto-runners/pronto-cd-linux-release/runner/_work/pronto/pronto/apps/brawl-chess:/opt/pronto-runners/pronto-cd-linux-release/runner/_work/pronto/pronto/apps/studio:/opt/pronto-runners/pronto-cd-linux-release/runner/_work/pronto/pronto/apps/aprende:/opt/pronto-runners/pronto-cd-linux-release/runner/_work/pronto/pronto/apps/cabana:/opt/pronto-runners/pronto-cd-linux-release/runner/_work/pronto/pronto/apps/devmetrics:/home/pronto-cd/pronto-release-cron/brawl-chess/wt/apps/brawl-chess:/home/pronto-cd/pronto-release-cron/studio/wt/apps/studio\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-release/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-release/runner/_work /opt/pronto-runners/pronto-cd-linux-release/runner/_diag\nBindReadOnlyPaths=/home/pronto-cd/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno\nBindReadOnlyPaths=/home/pronto-cd/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-release/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "user": "pronto-cd",
+      "work": "_work"
+    },
+    "pronto-cd-linux-release-2": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/opt/pronto-runners/pronto-cd-linux-release-2/runner",
+      "download": {
+        "sha256": "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz"
+      },
+      "files": [
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-2",
+          "what": "the hook's folder"
+        },
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-2/job-started.sh",
+          "what": "the job-started hook"
+        },
+        {
+          "mode": "644",
+          "owner": "root:root",
+          "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-2.service",
+          "what": "the systemd unit"
+        },
+        {
+          "mode": "750",
+          "owner": "root:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-2/runner",
+          "what": "the runner's folder, readable by its account's group alone"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work",
+          "what": "the jobs' checkouts"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-2/runner/_diag",
+          "what": "the runner's logs"
+        }
+      ],
+      "group": "pronto-cd",
+      "home": "/home/pronto-cd",
+      "hook": {
+        "mode": "755",
+        "owner": "root:root",
+        "path": "/opt/pronto-runners/pronto-cd-linux-release-2/job-started.sh",
+        "sha256": "291b0667dc030e567d7e712f9dc8aa827fb54364ed002c5b60ac08182b5158e1",
+        "text": "#!/bin/bash -p\n# Generated from the setup (pronto-plugins runners/host.cue), root:root 755: do not edit.\n# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its unit), and the\n# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV PS4 IFS\nunset BASHOPTS SHELLOPTS 2>/dev/null || true # readonly under some bashes, and SHELLOPTS when the runner starts the hook with -o pipefail\nset -u\nwant='pronto-cd'\nfail() { echo \"runner pronto-cd-linux-release-2 refuses: $*\" >&2; exit 1; }\n[ \"$(/usr/bin/id -un)\" = \"$want\" ] || fail \"wrong account\"\ncase \"${GITHUB_EVENT_NAME:-}\" in pull_request*) fail \"event $GITHUB_EVENT_NAME\";; esac\n[ \"${GITHUB_REPOSITORY:-}\" = \"bsoneca/pronto\" ] || fail \"repository ${GITHUB_REPOSITORY:-unset}\"\n[ \"${GITHUB_REF:-}\" = \"refs/heads/main\" ] || fail \"ref ${GITHUB_REF:-unset}\"\n[ \"${GITHUB_RUN_ATTEMPT:-}\" = \"1\" ] || fail \"run attempt ${GITHUB_RUN_ATTEMPT:-unset}\"\ncase \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}|${GITHUB_JOB:-}\" in\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_run|release\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|schedule|release\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_dispatch|release\") ;;\n  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-}) job ${GITHUB_JOB:-unset}\";;\nesac\nif [ \"$GITHUB_EVENT_NAME\" = \"workflow_run\" ]; then\n  push=$(/usr/bin/jq -r --arg repo \"bsoneca/pronto\" '.workflow_run.event == \"push\" and .workflow_run.head_repository.full_name == $repo' \"${GITHUB_EVENT_PATH:-}\" 2>/dev/null) || fail \"cannot read the event\"\n  [ \"$push\" = \"true\" ] || fail \"the workflow run is not of a push to bsoneca/pronto\"\nfi\n[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"\nrootuid=0\nfor t in gh git jq\ndo\n  p=$(PATH=\"$jobpath\" command -v \"$t\") || fail \"$t not found\"\n  [ \"$(/bin/ls -lnL \"$p\" | /usr/bin/awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"\ndone\nexit 0\n"
+      },
+      "labels": [
+        "pronto-cd-linux-release"
+      ],
+      "path": "/usr/bin:/bin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-cd-linux-release-2",
+        "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-2.service",
+        "sha256": "618c3aca76cc4d7950c0cc9ffb68daf6a525049d12465aa1246b87ef913263b5",
+        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-release-2)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-release-2/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-release-2/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto/stacks-pool\nEnvironment=STACK_BUDGET=6\nEnvironment=STACK_RELEASE_LANE=6\nEnvironment=STACK_PORT_BASE=61000\nEnvironment=STACK_SLOTS=45\nEnvironment=STACK_HOLD_POOL=/tmp/pronto-stacks\nEnvironment=STACK_HOLD_UID=1000\nEnvironment=PRONTO_CD_AGE_KEY_FILE=/home/pronto-cd/.config/pronto-cd/age.key\nEnvironment=PLAYWRIGHT_BROWSERS_PATH=/home/pronto-cd/.cache/pronto-vulkan/1.65.1\nEnvironment=MISE_DISABLE_BACKENDS=asdf\nEnvironment=MISE_DISABLE_TOOLS=github:bsoneca/pronto-csharp\nEnvironment=MISE_TRUSTED_CONFIG_PATHS=/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work/pronto/pronto/apps/brawl-chess:/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work/pronto/pronto/apps/studio:/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work/pronto/pronto/apps/aprende:/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work/pronto/pronto/apps/cabana:/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work/pronto/pronto/apps/devmetrics:/home/pronto-cd/pronto-release-cron/brawl-chess/wt/apps/brawl-chess:/home/pronto-cd/pronto-release-cron/studio/wt/apps/studio\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-release-2/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work /opt/pronto-runners/pronto-cd-linux-release-2/runner/_diag\nBindReadOnlyPaths=/home/pronto-cd/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno\nBindReadOnlyPaths=/home/pronto-cd/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-release-2/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "user": "pronto-cd",
+      "work": "_work"
+    },
+    "pronto-cd-linux-release-3": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/opt/pronto-runners/pronto-cd-linux-release-3/runner",
+      "download": {
+        "sha256": "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz"
+      },
+      "files": [
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-3",
+          "what": "the hook's folder"
+        },
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-3/job-started.sh",
+          "what": "the job-started hook"
+        },
+        {
+          "mode": "644",
+          "owner": "root:root",
+          "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-3.service",
+          "what": "the systemd unit"
+        },
+        {
+          "mode": "750",
+          "owner": "root:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-3/runner",
+          "what": "the runner's folder, readable by its account's group alone"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work",
+          "what": "the jobs' checkouts"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-3/runner/_diag",
+          "what": "the runner's logs"
+        }
+      ],
+      "group": "pronto-cd",
+      "home": "/home/pronto-cd",
+      "hook": {
+        "mode": "755",
+        "owner": "root:root",
+        "path": "/opt/pronto-runners/pronto-cd-linux-release-3/job-started.sh",
+        "sha256": "69e716e29367270ff4d71c1c875e3e4d0c76ae3601fb42608801acd42212f7ed",
+        "text": "#!/bin/bash -p\n# Generated from the setup (pronto-plugins runners/host.cue), root:root 755: do not edit.\n# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its unit), and the\n# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV PS4 IFS\nunset BASHOPTS SHELLOPTS 2>/dev/null || true # readonly under some bashes, and SHELLOPTS when the runner starts the hook with -o pipefail\nset -u\nwant='pronto-cd'\nfail() { echo \"runner pronto-cd-linux-release-3 refuses: $*\" >&2; exit 1; }\n[ \"$(/usr/bin/id -un)\" = \"$want\" ] || fail \"wrong account\"\ncase \"${GITHUB_EVENT_NAME:-}\" in pull_request*) fail \"event $GITHUB_EVENT_NAME\";; esac\n[ \"${GITHUB_REPOSITORY:-}\" = \"bsoneca/pronto\" ] || fail \"repository ${GITHUB_REPOSITORY:-unset}\"\n[ \"${GITHUB_REF:-}\" = \"refs/heads/main\" ] || fail \"ref ${GITHUB_REF:-unset}\"\n[ \"${GITHUB_RUN_ATTEMPT:-}\" = \"1\" ] || fail \"run attempt ${GITHUB_RUN_ATTEMPT:-unset}\"\ncase \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}|${GITHUB_JOB:-}\" in\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_run|release\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|schedule|release\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_dispatch|release\") ;;\n  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-}) job ${GITHUB_JOB:-unset}\";;\nesac\nif [ \"$GITHUB_EVENT_NAME\" = \"workflow_run\" ]; then\n  push=$(/usr/bin/jq -r --arg repo \"bsoneca/pronto\" '.workflow_run.event == \"push\" and .workflow_run.head_repository.full_name == $repo' \"${GITHUB_EVENT_PATH:-}\" 2>/dev/null) || fail \"cannot read the event\"\n  [ \"$push\" = \"true\" ] || fail \"the workflow run is not of a push to bsoneca/pronto\"\nfi\n[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"\nrootuid=0\nfor t in gh git jq\ndo\n  p=$(PATH=\"$jobpath\" command -v \"$t\") || fail \"$t not found\"\n  [ \"$(/bin/ls -lnL \"$p\" | /usr/bin/awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"\ndone\nexit 0\n"
+      },
+      "labels": [
+        "pronto-cd-linux-release"
+      ],
+      "path": "/usr/bin:/bin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-cd-linux-release-3",
+        "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-3.service",
+        "sha256": "0a6f368d9901a3f09a96c5345151f1cf3d323b1191df9018c25396680397a758",
+        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-release-3)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-release-3/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-release-3/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto/stacks-pool\nEnvironment=STACK_BUDGET=6\nEnvironment=STACK_RELEASE_LANE=6\nEnvironment=STACK_PORT_BASE=61000\nEnvironment=STACK_SLOTS=45\nEnvironment=STACK_HOLD_POOL=/tmp/pronto-stacks\nEnvironment=STACK_HOLD_UID=1000\nEnvironment=PRONTO_CD_AGE_KEY_FILE=/home/pronto-cd/.config/pronto-cd/age.key\nEnvironment=PLAYWRIGHT_BROWSERS_PATH=/home/pronto-cd/.cache/pronto-vulkan/1.65.1\nEnvironment=MISE_DISABLE_BACKENDS=asdf\nEnvironment=MISE_DISABLE_TOOLS=github:bsoneca/pronto-csharp\nEnvironment=MISE_TRUSTED_CONFIG_PATHS=/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work/pronto/pronto/apps/brawl-chess:/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work/pronto/pronto/apps/studio:/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work/pronto/pronto/apps/aprende:/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work/pronto/pronto/apps/cabana:/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work/pronto/pronto/apps/devmetrics:/home/pronto-cd/pronto-release-cron/brawl-chess/wt/apps/brawl-chess:/home/pronto-cd/pronto-release-cron/studio/wt/apps/studio\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-release-3/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work /opt/pronto-runners/pronto-cd-linux-release-3/runner/_diag\nBindReadOnlyPaths=/home/pronto-cd/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno\nBindReadOnlyPaths=/home/pronto-cd/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-release-3/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "user": "pronto-cd",
+      "work": "_work"
+    },
+    "pronto-cd-linux-release-4": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/opt/pronto-runners/pronto-cd-linux-release-4/runner",
+      "download": {
+        "sha256": "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz"
+      },
+      "files": [
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-4",
+          "what": "the hook's folder"
+        },
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-4/job-started.sh",
+          "what": "the job-started hook"
+        },
+        {
+          "mode": "644",
+          "owner": "root:root",
+          "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-4.service",
+          "what": "the systemd unit"
+        },
+        {
+          "mode": "750",
+          "owner": "root:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-4/runner",
+          "what": "the runner's folder, readable by its account's group alone"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work",
+          "what": "the jobs' checkouts"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-4/runner/_diag",
+          "what": "the runner's logs"
+        }
+      ],
+      "group": "pronto-cd",
+      "home": "/home/pronto-cd",
+      "hook": {
+        "mode": "755",
+        "owner": "root:root",
+        "path": "/opt/pronto-runners/pronto-cd-linux-release-4/job-started.sh",
+        "sha256": "a80b61f04c31d772ca248149a02fde5d16d82d044843de8c6ad07f3d2c7fa0c1",
+        "text": "#!/bin/bash -p\n# Generated from the setup (pronto-plugins runners/host.cue), root:root 755: do not edit.\n# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its unit), and the\n# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV PS4 IFS\nunset BASHOPTS SHELLOPTS 2>/dev/null || true # readonly under some bashes, and SHELLOPTS when the runner starts the hook with -o pipefail\nset -u\nwant='pronto-cd'\nfail() { echo \"runner pronto-cd-linux-release-4 refuses: $*\" >&2; exit 1; }\n[ \"$(/usr/bin/id -un)\" = \"$want\" ] || fail \"wrong account\"\ncase \"${GITHUB_EVENT_NAME:-}\" in pull_request*) fail \"event $GITHUB_EVENT_NAME\";; esac\n[ \"${GITHUB_REPOSITORY:-}\" = \"bsoneca/pronto\" ] || fail \"repository ${GITHUB_REPOSITORY:-unset}\"\n[ \"${GITHUB_REF:-}\" = \"refs/heads/main\" ] || fail \"ref ${GITHUB_REF:-unset}\"\n[ \"${GITHUB_RUN_ATTEMPT:-}\" = \"1\" ] || fail \"run attempt ${GITHUB_RUN_ATTEMPT:-unset}\"\ncase \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}|${GITHUB_JOB:-}\" in\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_run|release\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|schedule|release\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_dispatch|release\") ;;\n  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-}) job ${GITHUB_JOB:-unset}\";;\nesac\nif [ \"$GITHUB_EVENT_NAME\" = \"workflow_run\" ]; then\n  push=$(/usr/bin/jq -r --arg repo \"bsoneca/pronto\" '.workflow_run.event == \"push\" and .workflow_run.head_repository.full_name == $repo' \"${GITHUB_EVENT_PATH:-}\" 2>/dev/null) || fail \"cannot read the event\"\n  [ \"$push\" = \"true\" ] || fail \"the workflow run is not of a push to bsoneca/pronto\"\nfi\n[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"\nrootuid=0\nfor t in gh git jq\ndo\n  p=$(PATH=\"$jobpath\" command -v \"$t\") || fail \"$t not found\"\n  [ \"$(/bin/ls -lnL \"$p\" | /usr/bin/awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"\ndone\nexit 0\n"
+      },
+      "labels": [
+        "pronto-cd-linux-release"
+      ],
+      "path": "/usr/bin:/bin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-cd-linux-release-4",
+        "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-4.service",
+        "sha256": "d33cf3b70a8ca27dac184afd26981371f18f2b90d6ea46bd4880f2900dac7305",
+        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-release-4)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-release-4/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-release-4/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto/stacks-pool\nEnvironment=STACK_BUDGET=6\nEnvironment=STACK_RELEASE_LANE=6\nEnvironment=STACK_PORT_BASE=61000\nEnvironment=STACK_SLOTS=45\nEnvironment=STACK_HOLD_POOL=/tmp/pronto-stacks\nEnvironment=STACK_HOLD_UID=1000\nEnvironment=PRONTO_CD_AGE_KEY_FILE=/home/pronto-cd/.config/pronto-cd/age.key\nEnvironment=PLAYWRIGHT_BROWSERS_PATH=/home/pronto-cd/.cache/pronto-vulkan/1.65.1\nEnvironment=MISE_DISABLE_BACKENDS=asdf\nEnvironment=MISE_DISABLE_TOOLS=github:bsoneca/pronto-csharp\nEnvironment=MISE_TRUSTED_CONFIG_PATHS=/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work/pronto/pronto/apps/brawl-chess:/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work/pronto/pronto/apps/studio:/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work/pronto/pronto/apps/aprende:/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work/pronto/pronto/apps/cabana:/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work/pronto/pronto/apps/devmetrics:/home/pronto-cd/pronto-release-cron/brawl-chess/wt/apps/brawl-chess:/home/pronto-cd/pronto-release-cron/studio/wt/apps/studio\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-release-4/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work /opt/pronto-runners/pronto-cd-linux-release-4/runner/_diag\nBindReadOnlyPaths=/home/pronto-cd/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno\nBindReadOnlyPaths=/home/pronto-cd/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-release-4/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "user": "pronto-cd",
+      "work": "_work"
+    },
+    "pronto-cd-linux-release-5": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/opt/pronto-runners/pronto-cd-linux-release-5/runner",
+      "download": {
+        "sha256": "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz"
+      },
+      "files": [
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-5",
+          "what": "the hook's folder"
+        },
+        {
+          "mode": "755",
+          "owner": "root:root",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-5/job-started.sh",
+          "what": "the job-started hook"
+        },
+        {
+          "mode": "644",
+          "owner": "root:root",
+          "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-5.service",
+          "what": "the systemd unit"
+        },
+        {
+          "mode": "750",
+          "owner": "root:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-5/runner",
+          "what": "the runner's folder, readable by its account's group alone"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work",
+          "what": "the jobs' checkouts"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd:pronto-cd",
+          "path": "/opt/pronto-runners/pronto-cd-linux-release-5/runner/_diag",
+          "what": "the runner's logs"
+        }
+      ],
+      "group": "pronto-cd",
+      "home": "/home/pronto-cd",
+      "hook": {
+        "mode": "755",
+        "owner": "root:root",
+        "path": "/opt/pronto-runners/pronto-cd-linux-release-5/job-started.sh",
+        "sha256": "082c4cd1ba25d99aa2083a3491897c97eb7c23a92738cc31de2447b50d783f1b",
+        "text": "#!/bin/bash -p\n# Generated from the setup (pronto-plugins runners/host.cue), root:root 755: do not edit.\n# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its unit), and the\n# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV PS4 IFS\nunset BASHOPTS SHELLOPTS 2>/dev/null || true # readonly under some bashes, and SHELLOPTS when the runner starts the hook with -o pipefail\nset -u\nwant='pronto-cd'\nfail() { echo \"runner pronto-cd-linux-release-5 refuses: $*\" >&2; exit 1; }\n[ \"$(/usr/bin/id -un)\" = \"$want\" ] || fail \"wrong account\"\ncase \"${GITHUB_EVENT_NAME:-}\" in pull_request*) fail \"event $GITHUB_EVENT_NAME\";; esac\n[ \"${GITHUB_REPOSITORY:-}\" = \"bsoneca/pronto\" ] || fail \"repository ${GITHUB_REPOSITORY:-unset}\"\n[ \"${GITHUB_REF:-}\" = \"refs/heads/main\" ] || fail \"ref ${GITHUB_REF:-unset}\"\n[ \"${GITHUB_RUN_ATTEMPT:-}\" = \"1\" ] || fail \"run attempt ${GITHUB_RUN_ATTEMPT:-unset}\"\ncase \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}|${GITHUB_JOB:-}\" in\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_run|release\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|schedule|release\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_dispatch|release\") ;;\n  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-}) job ${GITHUB_JOB:-unset}\";;\nesac\nif [ \"$GITHUB_EVENT_NAME\" = \"workflow_run\" ]; then\n  push=$(/usr/bin/jq -r --arg repo \"bsoneca/pronto\" '.workflow_run.event == \"push\" and .workflow_run.head_repository.full_name == $repo' \"${GITHUB_EVENT_PATH:-}\" 2>/dev/null) || fail \"cannot read the event\"\n  [ \"$push\" = \"true\" ] || fail \"the workflow run is not of a push to bsoneca/pronto\"\nfi\n[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"\nrootuid=0\nfor t in gh git jq\ndo\n  p=$(PATH=\"$jobpath\" command -v \"$t\") || fail \"$t not found\"\n  [ \"$(/bin/ls -lnL \"$p\" | /usr/bin/awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"\ndone\nexit 0\n"
+      },
+      "labels": [
+        "pronto-cd-linux-release"
+      ],
+      "path": "/usr/bin:/bin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-cd-linux-release-5",
+        "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release-5.service",
+        "sha256": "e5660640e026a7bd29f1158757a314b5c9f60d8c09ae6ac660109813f2ab5da8",
+        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-release-5)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-release-5/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-release-5/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto/stacks-pool\nEnvironment=STACK_BUDGET=6\nEnvironment=STACK_RELEASE_LANE=6\nEnvironment=STACK_PORT_BASE=61000\nEnvironment=STACK_SLOTS=45\nEnvironment=STACK_HOLD_POOL=/tmp/pronto-stacks\nEnvironment=STACK_HOLD_UID=1000\nEnvironment=PRONTO_CD_AGE_KEY_FILE=/home/pronto-cd/.config/pronto-cd/age.key\nEnvironment=PLAYWRIGHT_BROWSERS_PATH=/home/pronto-cd/.cache/pronto-vulkan/1.65.1\nEnvironment=MISE_DISABLE_BACKENDS=asdf\nEnvironment=MISE_DISABLE_TOOLS=github:bsoneca/pronto-csharp\nEnvironment=MISE_TRUSTED_CONFIG_PATHS=/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work/pronto/pronto/apps/brawl-chess:/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work/pronto/pronto/apps/studio:/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work/pronto/pronto/apps/aprende:/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work/pronto/pronto/apps/cabana:/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work/pronto/pronto/apps/devmetrics:/home/pronto-cd/pronto-release-cron/brawl-chess/wt/apps/brawl-chess:/home/pronto-cd/pronto-release-cron/studio/wt/apps/studio\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-release-5/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work /opt/pronto-runners/pronto-cd-linux-release-5/runner/_diag\nBindReadOnlyPaths=/home/pronto-cd/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno\nBindReadOnlyPaths=/home/pronto-cd/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-release-5/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
       },
       "url": "https://github.com/bsoneca/pronto",
       "user": "pronto-cd",
@@ -291,7 +731,7 @@
         ],
         "dir": "actions-runners/pronto-cd-linux-plan",
         "env": {
-          "STACK_POOL": "/home/pronto-cd/.cache/pronto-stacks"
+          "STACK_POOL": "/home/pronto-cd/.cache/pronto/stacks-pool"
         },
         "labels": [
           "pronto-cd-linux-plan"
@@ -321,9 +761,212 @@
             "workflow": ".github/workflows/cd.yml"
           }
         ],
+        "bindReadOnly": [
+          "/home/pronto-cd/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno",
+          "/home/pronto-cd/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise"
+        ],
         "dir": "actions-runners/pronto-cd-linux-release",
         "env": {
-          "STACK_POOL": "/home/pronto-cd/.cache/pronto-stacks"
+          "MISE_DISABLE_BACKENDS": "asdf",
+          "MISE_DISABLE_TOOLS": "github:bsoneca/pronto-csharp",
+          "MISE_TRUSTED_CONFIG_PATHS": "/opt/pronto-runners/pronto-cd-linux-release/runner/_work/pronto/pronto/apps/brawl-chess:/opt/pronto-runners/pronto-cd-linux-release/runner/_work/pronto/pronto/apps/studio:/opt/pronto-runners/pronto-cd-linux-release/runner/_work/pronto/pronto/apps/aprende:/opt/pronto-runners/pronto-cd-linux-release/runner/_work/pronto/pronto/apps/cabana:/opt/pronto-runners/pronto-cd-linux-release/runner/_work/pronto/pronto/apps/devmetrics:/home/pronto-cd/pronto-release-cron/brawl-chess/wt/apps/brawl-chess:/home/pronto-cd/pronto-release-cron/studio/wt/apps/studio",
+          "PLAYWRIGHT_BROWSERS_PATH": "/home/pronto-cd/.cache/pronto-vulkan/1.65.1",
+          "PRONTO_CD_AGE_KEY_FILE": "/home/pronto-cd/.config/pronto-cd/age.key",
+          "STACK_BUDGET": "6",
+          "STACK_HOLD_POOL": "/tmp/pronto-stacks",
+          "STACK_HOLD_UID": "1000",
+          "STACK_POOL": "/home/pronto-cd/.cache/pronto/stacks-pool",
+          "STACK_PORT_BASE": "61000",
+          "STACK_RELEASE_LANE": "6",
+          "STACK_SLOTS": "45"
+        },
+        "labels": [
+          "pronto-cd-linux-release"
+        ],
+        "nice": 10,
+        "path": [
+          "/usr/bin",
+          "/bin"
+        ],
+        "repo": "pronto",
+        "sharesAccount": true,
+        "user": "pronto-cd",
+        "work": "_work"
+      },
+      "pronto-cd-linux-release-2": {
+        "admits": [
+          {
+            "events": [
+              "workflow_run",
+              "schedule",
+              "workflow_dispatch"
+            ],
+            "jobs": [
+              "release"
+            ],
+            "ref": "refs/heads/main",
+            "workflow": ".github/workflows/cd.yml"
+          }
+        ],
+        "bindReadOnly": [
+          "/home/pronto-cd/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno",
+          "/home/pronto-cd/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise"
+        ],
+        "dir": "actions-runners/pronto-cd-linux-release-2",
+        "env": {
+          "MISE_DISABLE_BACKENDS": "asdf",
+          "MISE_DISABLE_TOOLS": "github:bsoneca/pronto-csharp",
+          "MISE_TRUSTED_CONFIG_PATHS": "/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work/pronto/pronto/apps/brawl-chess:/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work/pronto/pronto/apps/studio:/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work/pronto/pronto/apps/aprende:/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work/pronto/pronto/apps/cabana:/opt/pronto-runners/pronto-cd-linux-release-2/runner/_work/pronto/pronto/apps/devmetrics:/home/pronto-cd/pronto-release-cron/brawl-chess/wt/apps/brawl-chess:/home/pronto-cd/pronto-release-cron/studio/wt/apps/studio",
+          "PLAYWRIGHT_BROWSERS_PATH": "/home/pronto-cd/.cache/pronto-vulkan/1.65.1",
+          "PRONTO_CD_AGE_KEY_FILE": "/home/pronto-cd/.config/pronto-cd/age.key",
+          "STACK_BUDGET": "6",
+          "STACK_HOLD_POOL": "/tmp/pronto-stacks",
+          "STACK_HOLD_UID": "1000",
+          "STACK_POOL": "/home/pronto-cd/.cache/pronto/stacks-pool",
+          "STACK_PORT_BASE": "61000",
+          "STACK_RELEASE_LANE": "6",
+          "STACK_SLOTS": "45"
+        },
+        "labels": [
+          "pronto-cd-linux-release"
+        ],
+        "nice": 10,
+        "path": [
+          "/usr/bin",
+          "/bin"
+        ],
+        "repo": "pronto",
+        "sharesAccount": true,
+        "user": "pronto-cd",
+        "work": "_work"
+      },
+      "pronto-cd-linux-release-3": {
+        "admits": [
+          {
+            "events": [
+              "workflow_run",
+              "schedule",
+              "workflow_dispatch"
+            ],
+            "jobs": [
+              "release"
+            ],
+            "ref": "refs/heads/main",
+            "workflow": ".github/workflows/cd.yml"
+          }
+        ],
+        "bindReadOnly": [
+          "/home/pronto-cd/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno",
+          "/home/pronto-cd/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise"
+        ],
+        "dir": "actions-runners/pronto-cd-linux-release-3",
+        "env": {
+          "MISE_DISABLE_BACKENDS": "asdf",
+          "MISE_DISABLE_TOOLS": "github:bsoneca/pronto-csharp",
+          "MISE_TRUSTED_CONFIG_PATHS": "/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work/pronto/pronto/apps/brawl-chess:/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work/pronto/pronto/apps/studio:/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work/pronto/pronto/apps/aprende:/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work/pronto/pronto/apps/cabana:/opt/pronto-runners/pronto-cd-linux-release-3/runner/_work/pronto/pronto/apps/devmetrics:/home/pronto-cd/pronto-release-cron/brawl-chess/wt/apps/brawl-chess:/home/pronto-cd/pronto-release-cron/studio/wt/apps/studio",
+          "PLAYWRIGHT_BROWSERS_PATH": "/home/pronto-cd/.cache/pronto-vulkan/1.65.1",
+          "PRONTO_CD_AGE_KEY_FILE": "/home/pronto-cd/.config/pronto-cd/age.key",
+          "STACK_BUDGET": "6",
+          "STACK_HOLD_POOL": "/tmp/pronto-stacks",
+          "STACK_HOLD_UID": "1000",
+          "STACK_POOL": "/home/pronto-cd/.cache/pronto/stacks-pool",
+          "STACK_PORT_BASE": "61000",
+          "STACK_RELEASE_LANE": "6",
+          "STACK_SLOTS": "45"
+        },
+        "labels": [
+          "pronto-cd-linux-release"
+        ],
+        "nice": 10,
+        "path": [
+          "/usr/bin",
+          "/bin"
+        ],
+        "repo": "pronto",
+        "sharesAccount": true,
+        "user": "pronto-cd",
+        "work": "_work"
+      },
+      "pronto-cd-linux-release-4": {
+        "admits": [
+          {
+            "events": [
+              "workflow_run",
+              "schedule",
+              "workflow_dispatch"
+            ],
+            "jobs": [
+              "release"
+            ],
+            "ref": "refs/heads/main",
+            "workflow": ".github/workflows/cd.yml"
+          }
+        ],
+        "bindReadOnly": [
+          "/home/pronto-cd/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno",
+          "/home/pronto-cd/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise"
+        ],
+        "dir": "actions-runners/pronto-cd-linux-release-4",
+        "env": {
+          "MISE_DISABLE_BACKENDS": "asdf",
+          "MISE_DISABLE_TOOLS": "github:bsoneca/pronto-csharp",
+          "MISE_TRUSTED_CONFIG_PATHS": "/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work/pronto/pronto/apps/brawl-chess:/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work/pronto/pronto/apps/studio:/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work/pronto/pronto/apps/aprende:/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work/pronto/pronto/apps/cabana:/opt/pronto-runners/pronto-cd-linux-release-4/runner/_work/pronto/pronto/apps/devmetrics:/home/pronto-cd/pronto-release-cron/brawl-chess/wt/apps/brawl-chess:/home/pronto-cd/pronto-release-cron/studio/wt/apps/studio",
+          "PLAYWRIGHT_BROWSERS_PATH": "/home/pronto-cd/.cache/pronto-vulkan/1.65.1",
+          "PRONTO_CD_AGE_KEY_FILE": "/home/pronto-cd/.config/pronto-cd/age.key",
+          "STACK_BUDGET": "6",
+          "STACK_HOLD_POOL": "/tmp/pronto-stacks",
+          "STACK_HOLD_UID": "1000",
+          "STACK_POOL": "/home/pronto-cd/.cache/pronto/stacks-pool",
+          "STACK_PORT_BASE": "61000",
+          "STACK_RELEASE_LANE": "6",
+          "STACK_SLOTS": "45"
+        },
+        "labels": [
+          "pronto-cd-linux-release"
+        ],
+        "nice": 10,
+        "path": [
+          "/usr/bin",
+          "/bin"
+        ],
+        "repo": "pronto",
+        "sharesAccount": true,
+        "user": "pronto-cd",
+        "work": "_work"
+      },
+      "pronto-cd-linux-release-5": {
+        "admits": [
+          {
+            "events": [
+              "workflow_run",
+              "schedule",
+              "workflow_dispatch"
+            ],
+            "jobs": [
+              "release"
+            ],
+            "ref": "refs/heads/main",
+            "workflow": ".github/workflows/cd.yml"
+          }
+        ],
+        "bindReadOnly": [
+          "/home/pronto-cd/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno",
+          "/home/pronto-cd/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise"
+        ],
+        "dir": "actions-runners/pronto-cd-linux-release-5",
+        "env": {
+          "MISE_DISABLE_BACKENDS": "asdf",
+          "MISE_DISABLE_TOOLS": "github:bsoneca/pronto-csharp",
+          "MISE_TRUSTED_CONFIG_PATHS": "/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work/pronto/pronto/apps/brawl-chess:/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work/pronto/pronto/apps/studio:/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work/pronto/pronto/apps/aprende:/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work/pronto/pronto/apps/cabana:/opt/pronto-runners/pronto-cd-linux-release-5/runner/_work/pronto/pronto/apps/devmetrics:/home/pronto-cd/pronto-release-cron/brawl-chess/wt/apps/brawl-chess:/home/pronto-cd/pronto-release-cron/studio/wt/apps/studio",
+          "PLAYWRIGHT_BROWSERS_PATH": "/home/pronto-cd/.cache/pronto-vulkan/1.65.1",
+          "PRONTO_CD_AGE_KEY_FILE": "/home/pronto-cd/.config/pronto-cd/age.key",
+          "STACK_BUDGET": "6",
+          "STACK_HOLD_POOL": "/tmp/pronto-stacks",
+          "STACK_HOLD_UID": "1000",
+          "STACK_POOL": "/home/pronto-cd/.cache/pronto/stacks-pool",
+          "STACK_PORT_BASE": "61000",
+          "STACK_RELEASE_LANE": "6",
+          "STACK_SLOTS": "45"
         },
         "labels": [
           "pronto-cd-linux-release"

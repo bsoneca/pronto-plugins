@@ -1,5 +1,7 @@
 package runners
 
+import "strings"
+
 // bsoneca's Mac Studio: GitHub's runner on the Mac itself, no VM and no docker, for bsoneca/pronto
 // (Bonk Chess's repository). Its jobs claim the machine's stack budget (pronto's tests/slot.ts).
 // Images build in Cloud Build. The `arc` Colima VM it ran first stays stopped.
@@ -124,24 +126,73 @@ setups: "bsoneca-mac": {
 }
 
 // bsoneca's Ubuntu 24.04 machine (x64), for bsoneca/pronto's cd.yml release-plan and release jobs from main and
-// nothing else (README, "On Linux"): it holds production credentials. Both runners are one account's,
-// pronto-cd, which has no sudo of its own; the second says so (sharesAccount). Its slot pool (pronto's tests/slot.ts) is in
-// pronto-cd's own home: slot.ts's default, /tmp/pronto-stacks, belongs to whoever makes it first, and bruno's hand-started
-// `slot.ts launch` (2026-12-15) did, so slot.ts refused pronto-cd's claim in cd's production-scenarios step (PRONTO-4339). That step's
+// nothing else (README, "On Linux"): it holds production credentials. All its runners are one account's,
+// pronto-cd, which has no sudo of its own; every release runner after the plan runner says so (sharesAccount). Its slot pool (pronto's tests/slot.ts) is in
+// pronto-cd's own home, one for every runner: slot.ts's default, /tmp/pronto-stacks, belongs to whoever makes it first, and a hand-started
+// `slot.ts launch` did, so slot.ts refused pronto-cd's claim in cd's production-scenarios step (PRONTO-4339). That step's
 // `env -i` passes STACK_POOL on (pronto's .github/cd/node.sh).
+//
+// cd.yml's release job runs on one label for every app in the repo variable CD_LINUX_APPS, and holds one release per app at a time (its
+// concurrency group), so the apps release in parallel only if the label has a runner for each of them: one release runner per app below
+// (PRONTO-4379). Adding an app to CD_LINUX_APPS means adding it to _releaseApps first. The runners are instances of one account's runner, so
+// what two apps' releases keep apart is the app's own: its folder under ~/.cache/pronto/release-cron and ~/pronto-release-cron, its
+// checkout in the runner's own work folder; what they share is the slot pool, which is for sharing, and the toolchains.
 setups: "bsoneca-lenovo": {
 	cluster: host: {os: "linux", arch: "x64"}
 	github: {owner: "bsoneca", kind: "user"}
 	accounts: "pronto-cd": role: "trusted"
+
+	// The apps cd.yml may release from this machine (CD_LINUX_APPS), one release runner each.
+	_releaseApps: ["brawl-chess", "studio", "aprende", "cabana", "devmetrics"]
+	// The apps whose release-cron runs keep a checkout of their own (release-cron's `wt`) beside the job's.
+	_releaseCronApps: ["brawl-chess", "studio"]
+	_account: "/home/pronto-cd"
+	// Where each runner's folder is (the schema's default `hookRoot` on Linux).
+	_runners: "/opt/pronto-runners"
+	// What the machine's jobs share (PRONTO-4353: the settings its release unit once had as hand-made drop-ins).
+	_pool: "\(_account)/.cache/pronto/stacks-pool"
+
 	hostRunners: "pronto-cd-linux-plan": {
-		repo: "pronto", user: "pronto-cd"
-		env: STACK_POOL: "/home/pronto-cd/.cache/pronto-stacks"
+		repo: "pronto"
+		user: "pronto-cd"
+		env: STACK_POOL: _pool
 		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"], jobs: ["release-plan"]}]
 	}
-	hostRunners: "pronto-cd-linux-release": {
-		repo: "pronto", user: "pronto-cd", sharesAccount: true
-		env: STACK_POOL: "/home/pronto-cd/.cache/pronto-stacks"
-		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"], jobs: ["release"]}]
+	for i, _ in _releaseApps {
+		let name = [if i == 0 {"pronto-cd-linux-release"}, "pronto-cd-linux-release-\(i+1)"][0]
+		hostRunners: (name): {
+			repo:          "pronto"
+			user:          "pronto-cd"
+			sharesAccount: true
+			// One label for the pool: runs-on [self-hosted, Linux, X64, pronto-cd-linux-release] takes whichever is idle.
+			labels: ["pronto-cd-linux-release"]
+			admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"], jobs: ["release"]}]
+			env: {
+				STACK_POOL: _pool
+				// The machine's budget for heavy steps (tests/slot.ts): the release lane holds a rehearsal's weight, and the ports start above Linux's ephemeral range (PRONTO-3844).
+				STACK_BUDGET:       "6"
+				STACK_RELEASE_LANE: "6"
+				STACK_PORT_BASE:    "61000"
+				STACK_SLOTS:        "45"
+				// bruno's own pool (uid 1000), whose holds a release counts.
+				STACK_HOLD_POOL:          "/tmp/pronto-stacks"
+				STACK_HOLD_UID:           "1000"
+				PRONTO_CD_AGE_KEY_FILE:   "\(_account)/.config/pronto-cd/age.key"
+				PLAYWRIGHT_BROWSERS_PATH: "\(_account)/.cache/pronto-vulkan/1.65.1"
+				MISE_DISABLE_BACKENDS:    "asdf"
+				MISE_DISABLE_TOOLS:       "github:bsoneca/pronto-csharp"
+				// mise runs a config only from a trusted path: the app's folder in this runner's own checkout and, for a release-cron app, in release-cron's.
+				MISE_TRUSTED_CONFIG_PATHS: strings.Join([
+					for a in _releaseApps {"\(_runners)/\(name)/runner/_work/pronto/pronto/apps/\(a)"},
+					for a in _releaseCronApps {"\(_account)/pronto-release-cron/\(a)/wt/apps/\(a)"},
+				], ":")
+			}
+			// The trusted PATH is /usr/bin:/bin, root's: deno and mise are the account's, shown there (/usr/bin/deno and /usr/bin/mise are empty files root made).
+			bindReadOnly: [
+				"\(_account)/.local/share/mise/installs/github-denoland-deno/2.9.7/deno:/usr/bin/deno",
+				"\(_account)/.cache/sayt/mise-v2026.12.0/mise:/usr/bin/mise",
+			]
+		}
 	}
 }
 

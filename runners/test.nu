@@ -72,6 +72,13 @@ def main [] {
 	check "a Linux runner is a systemd unit" (refused $"($lx)hostService: \"launchd\"\n($lxr)")
 	check "a cluster that emulates amd64 may say so" (not (refused "cluster: context: \"k\"\namd64: \"emulate\"\nbuildkit: emulate: [\"linux/amd64\"]\nscaleSets: s: repo: \"r\""))
 	check "a Linux host on arm64 is fine" (not (refused $"($lx)($lxr)"))
+	let lxa = "admits: [{workflow: \".github/workflows/cd.yml\", events: [\"schedule\"], jobs: [\"release\"]}]"
+	let lxb = "bindReadOnly: [\"/home/tr/.local/bin/deno:/usr/bin/deno\"]"
+	check "a Linux unit takes read-only bind mounts, one per entry" (not (refused $"($lx)hostRunners: h: {repo: \"r\", user: \"tr\", ($lxa), ($lxb)}"))
+	check "a bind mount is source:target, absolute, with no space or shell metacharacter" (refused $"($lx)hostRunners: h: {repo: \"r\", user: \"tr\", ($lxa), bindReadOnly: [\"/a b:/usr/bin/x\"]}")
+	check "a bind mount names its target" (refused $"($lx)hostRunners: h: {repo: \"r\", user: \"tr\", ($lxa), bindReadOnly: [\"/a/deno\"]}")
+	check "a Mac's launchd agent has no bind mounts" (refused "cluster: host: {}\nhostRunners: h: {repo: \"r\", bindReadOnly: [\"/a:/b\"]}")
+	check "a Linux account's several release runners are fine" (not (refused $"($lx)hostRunners: {h: {repo: \"r\", user: \"tr\", ($lxa)}, i: {repo: \"r\", user: \"tr\", sharesAccount: true, ($lxa)}, j: {repo: \"r\", user: \"tr\", sharesAccount: true, ($lxa)}}"))
 	check "no Linux runner runs as the applier, without a hook" (refused "cluster: host: os: \"linux\"\nhostRunners: h: repo: \"r\"")
 
 	# Accounts: a runner of an account that is not a `pr` account has no policy to run without.
@@ -101,7 +108,7 @@ def main [] {
 	check "no runner runs as an owner account" (refused $"($acc)accounts: me: {role: \"owner\", existing: true}\nhostRunners: h: {repo: \"r\", user: \"me\"}")
 	check "two runners never share an account" (refused $"($acc)hostRunners: {a: {repo: \"r\", user: \"pr\"}, b: {repo: \"r\", user: \"pr\"}}")
 	check "a runner that says sharesAccount needs another runner of that account" (refused $"($acc)hostRunners: {b: {repo: \"r\", user: \"pr\", sharesAccount: true}}")
-	check "two sharers of one account are refused" (refused $"($acc)hostRunners: {a: {repo: \"r\", user: \"pr\"}, b: {repo: \"r\", user: \"pr\", sharesAccount: true}, c: {repo: \"r\", user: \"pr\", sharesAccount: true}}")
+	check "several sharers of one account are fine" (not (refused $"($acc)hostRunners: {a: {repo: \"r\", user: \"pr\"}, b: {repo: \"r\", user: \"pr\", sharesAccount: true}, c: {repo: \"r\", user: \"pr\", sharesAccount: true}}"))
 	check "a sharer with no account is refused" (refused $"($acc)hostRunners: {a: {repo: \"r\", user: \"pr\"}, b: {repo: \"r\", sharesAccount: true}}")
 	check "two sharers and no runner of the account are refused" (refused $"($acc)hostRunners: {b: {repo: \"r\", user: \"pr\", sharesAccount: true}, c: {repo: \"r\", user: \"pr\", sharesAccount: true}}")
 	check "a sharer may follow the runner it shares an account with" (not (refused $"($acc)hostRunners: {a: {repo: \"r\", user: \"pr\"}, b: {repo: \"r\", user: \"pr\", sharesAccount: true}}"))

@@ -353,6 +353,7 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 							for k, v in r.env {"Environment=\(k)=\(v)"},
 							"ReadOnlyPaths=\(dir)",
 							"ReadWritePaths=\(dir)/\(work) \(dir)/_diag",
+							if r.bindReadOnly != _|_ for b in r.bindReadOnly {"BindReadOnlyPaths=\(b)"},
 							"NoNewPrivileges=yes",
 							// Last: of two Environment= lines for one name, systemd keeps the later.
 							"Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=\(_hookPath)",
