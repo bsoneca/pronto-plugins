@@ -24,10 +24,12 @@ function flagd({ name = 'aprende-flagd', configMap = 'aprende-flags', mountPath 
 
 /** Runs the check for a mirror of namespace `aprende` and ConfigMap `aprende-flags` over the Deployments the cluster holds.
  * `deployments`: what to build with flagd() (an empty list: a namespace with no flagd); `mirror`: more of the mirror
- * (`key`, `required`); `kubeconfig`: the mirror is by kubeconfig, not ssh; `unreadable`: the read fails.
- * Says whether it passed, its error, whether it warned that it could not read, how many reads and how many writes (`apply`) the
- * cluster was sent, and which stand-in was asked first. */
-export async function check({ deployments = [{}], mirror = {}, kubeconfig = false, unreadable = false }) {
+ * (`key`, `required`); `kubeconfig`: the mirror is by kubeconfig, not ssh; `unreadable`: the read fails; `others`: more
+ * mirrors after it, each its own `mirror`-style fields over ssh to another node and namespace (`stg`), which the same
+ * Deployments do not serve.
+ * Says whether it passed, its error, whether it warned that it could not read, whether it warned that a mirror is not served,
+ * how many reads and how many writes (`apply`) the cluster was sent, and which stand-in was asked first. */
+export async function check({ deployments = [{}], mirror = {}, kubeconfig = false, unreadable = false, others = [] }) {
   const dir = await Deno.makeTempDir({ prefix: 'pronto-flags-mirror-' });
   try {
     const log = `${dir}/calls`;
@@ -45,7 +47,7 @@ esac
 `);
       await Deno.chmod(`${dir}/${bin}`, 0o755);
     }
-    const at = { mirrors: [{ ...(kubeconfig ? { kubeconfig: '/run/kc.yaml', kubectl: 'kubectl' } : { ssh: 'ops@node.example', kubectl: 'sudo k3s kubectl' }), namespace: 'aprende', configMap: 'aprende-flags', key: 'flags.json', required: false, ...mirror }] };
+    const at = { mirrors: [{ ...(kubeconfig ? { kubeconfig: '/run/kc.yaml', kubectl: 'kubectl' } : { ssh: 'ops@node.example', kubectl: 'sudo k3s kubectl' }), namespace: 'aprende', configMap: 'aprende-flags', key: 'flags.json', required: false, ...mirror }, ...others.map((o) => ({ ssh: 'ops@staging.example', kubectl: 'sudo k3s kubectl', namespace: 'stg', configMap: 'stg-flags', key: 'flags.json', required: false, ...o }))] };
     const script = `use ${JSON.stringify(`${here}flags/live.nu`)} mirror-check
 let at = (${JSON.stringify(JSON.stringify(at))} | from json)
 let r = (try { mirror-check $at; {ok: true, err: ""} } catch {|e| {ok: false, err: $e.msg} })
@@ -56,6 +58,7 @@ $r | to json -r | print`;
     }).output();
     const reply = JSON.parse(dec.decode(out.stdout).trim().split('\n').pop());
     const calls = (await Deno.readTextFile(log)).split('\n').filter((l) => l !== '');
-    return { ok: reply.ok, err: reply.err, warned: dec.decode(out.stderr).includes('could not be read, so it is not checked'), reads: calls.filter((c) => c.includes('get deployments')).length, writes: calls.filter((c) => c.includes('apply')).length, via: calls[0]?.split(' ')[0] };
+    const said = dec.decode(out.stderr);
+    return { ok: reply.ok, err: reply.err, warned: said.includes('could not be read, so it is not checked'), unserved: said.includes('WARNING: release carrying the mirror not served'), reads: calls.filter((c) => c.includes('get deployments')).length, writes: calls.filter((c) => c.includes('apply')).length, via: calls[0]?.split(' ')[0] };
   } finally { await Deno.remove(dir, { recursive: true }); }
 }

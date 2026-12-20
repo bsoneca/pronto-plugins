@@ -1057,6 +1057,20 @@ open --raw $"($app)/flags_spec.cue" | str replace 'configMap: "shop-flags"}' 'co
 let r = (livex [push $app] {PATH: ([$bin] | append $env.PATH), SSH_FAIL: "1"})
 check ($r.exit_code != 0 and ($r.stderr | str contains "the mirror at ops@node.example's shop/shop-flags failed")) "a required mirror that fails fails the push"
 
+# A push checks the mirror's flagd before it writes anything (PRONTO-2258): against a flagd whose Deployment lacks the mount (a release
+# that was never served) it exits non-zero at once, the bucket holds the version it had, the node was sent no apply, and the journal
+# gained no line; with the mount in place the same push goes on.
+"flags: unmounted: {default: false, local: true}\n" | save -a $"($app)/flags_spec.cue"
+def applies [] { open --raw $"($sent).args" | lines | where {|l| $l | str contains "apply" } | length }
+let n_obj = (object | length)
+let n_apply = (applies)
+let n_jrn = (open --raw $"($dir)/journal.jsonl" | lines | length)
+let unmounted = (livex [push $app --untested "unmounted"] {PATH: ([$bin] | append $env.PATH), FAKE_NO_MOUNT: "1"})
+check ($unmounted.exit_code != 0 and ($unmounted.stderr | flat | str contains "release carrying the mirror not served")) "a push against a flagd without the mount fails with the mirror not served"
+check ((object | length) == $n_obj and (applies) == $n_apply and (open --raw $"($dir)/journal.jsonl" | lines | length) == $n_jrn) "a push against a flagd without the mount writes nothing: no bucket version, no apply, no journal line"
+let mounted = (livex [push $app --untested "mounted"] {PATH: ([$bin] | append $env.PATH)})
+check ($mounted.exit_code == 0 and (object | length) == $n_obj + 1 and (applies) == $n_apply + 1) "the same push with the mount in place writes the bucket and applies the mirror"
+
 # A mirror with a kubeconfig instead of ssh (Studio's builder): the ConfigMap is applied by a kubectl here, on that file's
 # identity; nothing goes over ssh, and a flip waits for the site's /ofrep/ (the identity has no pods/portforward).
 let spec_ssh = (open --raw $"($app)/flags_spec.cue")

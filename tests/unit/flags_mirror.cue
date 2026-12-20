@@ -65,9 +65,21 @@ cases: "the key is the mirror's: a flagd that reads flags.json does not serve a 
 cases: "a kubeconfig mirror is read through kubectl on its identity, and refused the same way": {
 	suite: "flags"
 	steps: [
-		{call: "flagsmirror.check", args: [{kubeconfig: true, deployments: [{configMap: null}]}], holds: {ok: false, reads: 1, writes: 0, via: "kubectl"}},
+		{call: "flagsmirror.check", args: [{kubeconfig: true, mirror: {required: true}, deployments: [{configMap: null}]}], holds: {ok: false, reads: 1, writes: 0, via: "kubectl"}, why: "no flip waits on a kubeconfig mirror (the site's /ofrep/ is asked), so only a required one refuses"},
 		{get: "err", matches: "release carrying the mirror not served"},
-		{call: "flagsmirror.check", args: [{kubeconfig: true, deployments: [{}]}], holds: {ok: true, reads: 1, writes: 0, via: "kubectl"}},
+		{call: "flagsmirror.check", args: [{kubeconfig: true, mirror: {required: true}, deployments: [{}]}], holds: {ok: true, reads: 1, writes: 0, via: "kubectl"}},
+		{call: "flagsmirror.check", args: [{kubeconfig: true, deployments: [{configMap: null}]}], holds: {ok: true, unserved: true, writes: 0}, why: "an optional kubeconfig mirror that is not served only warns"},
+	]
+}
+
+cases: "only the mirror the push waits on, or a required one, refuses: another optional mirror that is not served warns": {
+	suite: "flags"
+	steps: [
+		{call: "flagsmirror.check", args: [{others: [{}]}], holds: {ok: true, unserved: true, reads: 2, writes: 0}, why: "the first ssh mirror is served; a second optional one (a staging node) is not, and must not block the push"},
+		{call: "flagsmirror.check", args: [{others: [{required: true}]}], holds: {ok: false, writes: 0}, why: "the same mirror, required: the push depends on it"},
+		{get: "err", matches: "mounts the ConfigMap stg-flags"},
+		{call: "flagsmirror.check", args: [{deployments: [{configMap: "stg-flags"}], others: [{}]}], holds: {ok: false, writes: 0}, why: "the first ssh mirror is the one await-live asks: when it is not served the push refuses, whatever follows"},
+		{get: "err", matches: "mounts the ConfigMap aprende-flags"},
 	]
 }
 
