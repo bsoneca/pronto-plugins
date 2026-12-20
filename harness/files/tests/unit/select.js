@@ -164,16 +164,14 @@ export function namesFile(line, f) {
   return kind === "tree" && d !== "" && d !== "." && (f === d || f.startsWith(`${d}/`));
 }
 
-// Paths that are never test inputs: a suite's run reads none of them, so a change to one names no chunk.
-export const nonInputs = ["*.md", "tests/scenarios/*.cue", "journal/**", "docs/**", ".gitignore"];
-// "dir/**": anything under dir; "*.md": any .md; "dir/*.ext": one path segment under dir ending in .ext; else the path itself.
-const isNonInput = (f) => nonInputs.some((p) => {
-  if (p.endsWith("/**")) return f.startsWith(p.slice(0, -2));
-  if (p === "*.md") return f.endsWith(".md");
-  const m = /^(.+)\/\*(\.\w+)$/.exec(p);
-  if (m) return f.startsWith(`${m[1]}/`) && !f.slice(m[1].length + 1).includes("/") && f.endsWith(m[2]);
-  return p === f;
-});
+// Paths that are not inputs of a whole run: a change to one selects every chunk neither as an `everything` path nor as
+// an ownerless file. A suite that does read one (a probe reading a served Dockerfile) records the read, and the read
+// rule above still selects its chunk. Among them: the bundle's hash (its sources are the inputs), pronto's facts, and
+// the images' Dockerfiles, since a unit suite runs on the host and never in an image (PRONTO-4419).
+export const nonInputs = ["*.md", "tests/scenarios/*.cue", "journal/**", "docs/**", ".gitignore", "hatch-src/.bundle-sha", ".pronto/facts/**", ".bayt/Dockerfile*"];
+// "*.md": any .md; otherwise a glob of the app-relative path, "**" any run of characters and "*" any within one segment.
+const glob = (p) => new RegExp(`^${p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replaceAll("\0", ".*")}$`);
+const isNonInput = (f) => nonInputs.some((p) => p === "*.md" ? f.endsWith(".md") : glob(p).test(f));
 
 // What a changed file outside the app (`f` relative to the repository, `prefix` the app's own path in it, "" or "apps/x/") does:
 // the tool pins of the app or of a folder above it, and everything under .github/, change every chunk; anything else is ignored.
@@ -215,7 +213,7 @@ export function touched({ base, head, files, records, caseSuites, outside = [] }
   const names = Object.keys(head.chunks ?? {}).sort();
   const everyChunk = (reason) => ({ all: true, chunks: names, why: Object.fromEntries(names.map((c) => [c, reason])) });
   if (!base) return everyChunk("no chunks.json at the merge base");
-  const trigger = files.find(isEverything);
+  const trigger = files.find((f) => isEverything(f) && !isNonInput(f));
   if (trigger) return everyChunk(`${trigger} changes every chunk`);
   const { exports: _b, ...baseRest } = base;
   const { exports: _h, ...headRest } = head;
@@ -245,9 +243,10 @@ export function touched({ base, head, files, records, caseSuites, outside = [] }
     if (bare) why[X] = `suite ${bare} has no record`;
   }
   // An app file a child process imports, which no record names, must select every chunk, or the run stays green over an unrecorded input.
-  // A file is owned when moduleOf names a known module or chunk; any other app file is the tree's to judge.
+  // A file is owned when moduleOf names a known module or chunk; any other app file is the tree's to judge. modules/chunks.json
+  // was judged above: beyond its exports it selected every chunk, and an export that moved selected the chunks it reaches.
   const owned = (m) => m !== null && (Object.hasOwn(head.modules ?? {}, m) || Object.hasOwn(head.chunks ?? {}, m));
-  const ownerless = files.find((f) => !outside.includes(f) && !owned(moduleOf(f)) && !/^tests\/unit\/[^/]+\.cue$/.test(f) && !isNonInput(f) &&
+  const ownerless = files.find((f) => f !== "modules/chunks.json" && !outside.includes(f) && !owned(moduleOf(f)) && !/^tests\/unit\/[^/]+\.cue$/.test(f) && !isNonInput(f) &&
     !Object.values(head.chunks ?? {}).flat().some((s) => (records?.[s] ?? []).some((l) => namesFile(l, f))));
   if (ownerless) return everyChunk(`${ownerless} changed: no module owns it and no green record names it`);
   // A case file whose suite no chunk holds cannot be judged: run everything.
