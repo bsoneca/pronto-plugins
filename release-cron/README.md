@@ -323,6 +323,14 @@ it skips when `serving` already names main's head, releases with `release`, and 
 `serving` names the head and the probes answer. `ready` is not read. aprende, on Cloudflare Pages,
 uses it. An app without `target` is `{kind: "cloud-run"}` and runs exactly as before.
 
+Set `target.markVerified` to a command when the deployment keeps a separate verification record.
+`serving` then prints the serving commit followed by the verified commit (absent until verified).
+After all production probes pass, the driver appends the serving commit to `markVerified` in the
+app folder. The command must refuse a changed deployment. The driver reads both commits back.
+Missing probes, a failed probe, or an unconfirmed write fails the run and leaves the deployment
+in place. The next eligible run retries verification without deploying if the watched tree is
+unchanged. Targets without this record keep their existing confirmation loop.
+
 `servingAfterRelease` (default `false`) says that `serving` reads a ref the release command writes only after the
 release finished. Only then is a `release` that exits 255 (ssh's own failure, PRONTO-758) read as possibly landed: the
 run reads `serving` for about 15 min and goes on to confirm if it names the head. Otherwise 255 fails the release, as

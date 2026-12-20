@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { bisectUnit, previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, releaseWhy, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { bisectUnit, previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, releaseWhy, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, productionErrors, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -794,7 +794,7 @@ const enc = new TextEncoder();
 const say = (s: string) => { const l = `release-cron: ${Math.round((Date.now() - t0) / 1000)}s ${s}\n`; log(enc.encode(l)); Deno.stdout.writeSync(enc.encode(l)); };
 let head = "";
 let gcp: { name: string; service: string; project: string; region: string; domain?: string; rehearsal?: { job: string } } | undefined;
-type Command = { release: string[]; preRelease?: string[]; serving: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
+type Command = { release: string[]; preRelease?: string[]; serving: string[]; markVerified?: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
 let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string; ceiling?: number; select: "off" | "shadow" | "on" }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
 let before: string | null = null;
 const steps: Record<string, number> = {};
@@ -1394,23 +1394,48 @@ try {
   const servingNow = () => {
     for (let i = 1; ; i++) {
       const r = sh(target!.serving[0], target!.serving.slice(1), `${wt}/${appRel}`, Deno.env.toObject(), 120);
-      if (r.ok) return r.out.split(/\s+/)[0];
+      if (r.ok) return r.out.split(/\s+/);
       const why = `${target!.serving.join(" ")} failed (exit ${r.code}): ${r.err || r.out}`;
       if (i >= 3 || !servingRetryable(r.code)) throw Object.assign(new Error(why), { exit: r.code, permanent: !servingRetryable(r.code) });
       say(`serving unread (try ${i} of 3): ${why.split("\n").at(-1)}`); sh("sleep", ["20"], undefined, {}, 30);
     }
   };
-  before = target ? servingNow() : whole(JSON.parse(gcloud(["run", "services", "describe", gcp!.service])).status?.traffic);
+  // A deployment can outlive a failed confirm. Retry just the public checks and the
+  // conditional write for the served SHA, even when only unrelated files changed.
+  const verify = async (sha: string) => {
+    if (!target?.markVerified) return;
+    active("confirm");
+    const wrong = await productionErrors(target.origin, cron.probes, true);
+    if (!wrong.length) {
+      const [cmd, ...args] = target.markVerified;
+      const r = await child(cmd, [...args, sha], `${wt}/${appRel}`, Deno.env.toObject());
+      if (r.code !== 0) wrong.push(`markVerified failed (exit ${r.code})`);
+      else {
+        const [served, recorded] = servingNow();
+        if (served !== sha || recorded !== sha) wrong.push(`verification of ${sha} not recorded`);
+      }
+    }
+    step(cron.steps.confirm);
+    if (wrong.length) end(outcomes.failed, `deployed, production not verified: ${wrong.join("; ")}`, 1);
+    run.verified = sha;
+    say(`production verified ${sha}`);
+  };
+  const [serving, verified] = target ? servingNow() : [whole(JSON.parse(gcloud(["run", "services", "describe", gcp!.service])).status?.traffic)];
+  before = serving;
   const live = target ? (sh("git", ["cat-file", "-e", `${before}^{commit}`], wt).ok ? before : undefined) : base(jsonl(`${state}/runs.jsonl`, "runs"), before);
   step(cron.steps.prepare);
   if (live === head) {
+    if (mutates(dry) && verified !== live) await verify(live);
     if (mutates(dry)) run.flagsReleased = await flagsReleased(`${wt}/${appRel}`, true) ?? undefined;
     // The marker is written again here when an earlier write failed (flagsReleasedDue), without a deploy; a write that fails again is the job's nonzero exit.
     end(outcomes.skipped, `main ${head.slice(0, 8)} is serving as ${before}${mutates(dry) ? "" : "; flags not recorded (RELEASE_CRON_DRY)"}${flagsExit(run.flagsReleased as string | undefined) ? `; flags bookkeeping ${run.flagsReleased}` : ""}`, flagsExit(run.flagsReleased as string | undefined));
   }
   if (live) {
     const diff = sh("git", ["diff", "--name-only", "-z", live, head], wt);
-    if (diff.ok && !changed(nulPaths(diff.out), cron.watch).length) end(outcomes.skipped, `nothing under ${cron.watch.join(", ")} changed since ${live.slice(0, 8)}, released by a run and serving as ${before}`);
+    if (diff.ok && !changed(nulPaths(diff.out), cron.watch).length) {
+      if (mutates(dry) && verified !== live) await verify(live);
+      end(outcomes.skipped, `nothing under ${cron.watch.join(", ")} changed since ${live.slice(0, 8)}, released by a run and serving as ${before}`);
+    }
   }
   // RELEASE_CRON_DRY=android runs only the android step below, in place of the rehearsal and the preview.
   if (dry && dry !== "android") end(outcomes.dry, `would rehearse and release ${head.slice(0, 8)}: it differs from ${live?.slice(0, 8) ?? "an unknown commit"}, serving as ${before}`);
@@ -1659,7 +1684,7 @@ try {
     say("the release's ssh exited 255 (its own failure, not the release's): reading what the node serves");
     for (const t = Date.now(); Date.now() - t < 15 * 60_000; await new Promise((r) => setTimeout(r, 30_000))) {
       let now = "";
-      try { now = servingNow(); } catch (e) {
+      try { now = servingNow()[0]; } catch (e) {
         // A failure that is not ssh's own (the serving command ran and failed) says what is wrong at once: the run fails with that exit, not the ssh's.
         const x = e as Error & { exit?: number; permanent?: boolean };
         if (rescueReadStep(x.permanent ? x.exit : 255) === "fail") end(outcomes.failed, `serving (${target!.serving.join(" ")}) failed (exit ${x.exit}) after the release's ssh exited ${rel.code}: ${x.message.split("\n").at(-1)}`, 1);
@@ -1705,7 +1730,7 @@ try {
     // has happened, and a flake must not log it failed.
     if (target) {
       try {
-        const now = servingNow();
+        const now = servingNow()[0];
         run.revision = now;
         if (now !== head) wrong.push(`serving ${now.slice(0, 8)}, not ${head.slice(0, 8)}`);
       } catch (e) { wrong.push(`serving unread: ${(e as Error).message.split("\n")[0]}`); }
@@ -1723,19 +1748,15 @@ try {
         if (c?.status !== "True") wrong.push(`${svc} not ready`);
       } catch (e) { wrong.push(`${svc} unread: ${(e as Error).message.split("\n")[0]}`); }
     }
-    for (const [name, p] of Object.entries(cron.probes)) {
-      try {
-        const r = await fetch(`${origin}${p.path}`, { headers: p.agent ? { "User-Agent": p.agent } : {}, redirect: p.location ? "manual" : "follow", signal: AbortSignal.timeout(30_000) });
-        const v = probe(p, r.status, await r.text(), r.headers.get("location"));
-        if (v) wrong.push(`${name} ${v}`);
-      } catch (e) { wrong.push(`${name} ${p.path}: ${(e as Error).message}`); }
-    }
+    if (target?.markVerified) break;
+    wrong.push(...await productionErrors(origin, cron.probes, false));
     if (!wrong.length) break;
     if (Date.now() - said >= HEARTBEAT) { said = Date.now(); say(`confirm: still waiting on production: ${wrong.join("; ")}`); }
     await new Promise((r) => setTimeout(r, 15_000));
   }
-  step(cron.steps.confirm);
   if (wrong.length) end(outcomes.failed, `released, production not confirmed: ${wrong.join("; ")}`, 1);
+  if (target?.markVerified) await verify(head);
+  else step(cron.steps.confirm);
   // 5b. The flags the release reads (releaseCron.flagsReleased), now that production serves it.
   run.flagsReleased = await flagsReleased(`${wt}/${appRel}`, false) ?? undefined;
   // 6. The release's notes (release-notes/release-notes.ts), when the app has them and the revision is new: a GitHub Release
