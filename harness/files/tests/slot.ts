@@ -3198,14 +3198,16 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
   const cmd = split < 0 ? [] : Deno.args.slice(split + 1);
   warnPool();
   const opt = (name: string) => opts[opts.indexOf(name) + 1];
+  // A number as a wrapper's awk wrote it: under a decimal-comma locale (pt_BR) `printf "%.1f"` says "20,0", which is 20.
+  const num = (s: string | undefined) => Number(s?.replace(/^(\d+),(\d+)$/, "$1.$2"));
   // --mem-claim is --mem by its other name (the claim, in GB; either makes the job a cue claim).
-  const mem = opts.includes("--mem-claim") ? Number(opt("--mem-claim")) : opts.includes("--mem") ? Number(opt("--mem")) : 0;
-  const cores = opts.includes("--cores-claim") ? Number(opt("--cores-claim")) : 0;
+  const mem = opts.includes("--mem-claim") ? num(opt("--mem-claim")) : opts.includes("--mem") ? num(opt("--mem")) : 0;
+  const cores = opts.includes("--cores-claim") ? num(opt("--cores-claim")) : 0;
   const waitOut = opts.includes("--wait-out") ? opt("--wait-out") : undefined;
   const learn = opts.includes("--mem-learn") ? opt("--mem-learn") : undefined;
   const coresLearn = opts.includes("--cores-learn") ? opt("--cores-learn") : undefined;
   // Without --weight: STACK_WEIGHT, else a --mem job weighs no cores (the wrappers from before it did not name one).
-  const weight = Number(opts.includes("--weight") ? opt("--weight") : Deno.env.get("STACK_WEIGHT") ?? (mem > 0 ? 0 : weights.stack));
+  const weight = num(opts.includes("--weight") ? opt("--weight") : Deno.env.get("STACK_WEIGHT") ?? String(mem > 0 ? 0 : weights.stack));
   if (!cmd.length || !(mem >= 0) || !(cores >= 0) || !(weight > 0 || (weight === 0 && mem > 0))) {
     console.error('usage: deno run -A tests/slot.ts --weight <n> [--mem <GB>] [--cores-claim <n>] [--wait-out <file>] [--mem-learn <file>] --what "<label>" -- <command...>');
     Deno.exit(2);

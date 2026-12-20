@@ -1330,3 +1330,63 @@ export async function integratingOf({ taskfile }) {
   const slot = await import("../../harness/files/tests/slot.ts");
   try { return { script: slot.integrating(taskfile) }; } catch (e) { return { error: e.message }; }
 }
+// PRONTO-4360: a decimal-comma locale (pt_BR). slot.ts's job form (--mem, --cores-claim, --weight) reads a number a
+// wrapper's awk wrote as "20,0"; a value that is no number at all still ends in the usage (exit 2). Each run claims 1 GB
+// from a pool of its own.
+export async function slotJobComma() {
+  const tmp = await sh("mktemp -d");
+  try {
+    const run = async (...args) => {
+      const o = await new Deno.Command(Deno.execPath(), {
+        args: ["run", "-A", "--no-config", "--no-lock", slotUrl, ...args, "--what", "comma probe", "--", "echo", "ran"],
+        clearEnv: true, env: { PATH: Deno.env.get("PATH") ?? "", HOME: tmp, STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs`, CUE_MEM_GB: "8" }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(120_000),
+      }).output();
+      return { code: o.code, ran: decode(o.stdout).includes("ran") };
+    };
+    return {
+      point: await run("--mem", "1.5", "--cores-claim", "1.5"),
+      comma: await run("--mem", "1,5", "--cores-claim", "1,5"),
+      weightComma: await run("--weight", "0,5"),
+      claimComma: await run("--mem-claim", "1,5"),
+      garbage: await run("--mem", "1,5,5"),
+      two: await run("--mem", "x,y"),
+    };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// The wrapper (../../machine/cue) under LANG=pt_BR.UTF-8 with LC_NUMERIC set and LC_ALL unset, as a Mac in Brazil runs it,
+// its real cue a stand-in and slot.ts a stand-in that records the claim it was given and "learns" a peak of 8.40 GB and
+// 1.50 cores, as the real one writes them. The claims it was given are read as the first run (nothing learned: CUE_UNKNOWN_GB,
+// 2) and the second (8.40 GB a quarter more, 1.50 cores) make them; a claim with a comma, which slot.ts refused, would show.
+// The stand-in cue sees the caller's locale, not the awk's.
+export async function wrapperLocale() {
+  const tmp = await sh("mktemp -d");
+  const budget = new URL("../../machine/", import.meta.url).pathname;
+  try {
+    await sh(`mkdir '${tmp}/w' '${tmp}/home' && cp -L '${budget}cue' '${budget}vetted.ts' '${tmp}/w/'
+printf '#!/bin/sh\necho "ran lc=$LC_ALL:$LC_NUMERIC"\n' > '${tmp}/real-cue' && chmod +x '${tmp}/real-cue'
+printf 'package a\nx: 1\n' > '${tmp}/a.cue'`);
+    await Deno.writeTextFile(`${tmp}/w/slot.ts`, `const a = Deno.args, i = a.indexOf("--"), at = (n) => a[a.indexOf(n) + 1];
+Deno.writeTextFileSync(Deno.env.get("FAKE_CLAIMS"), a.slice(0, i).join(" ") + "\\n", { append: true });
+Deno.writeTextFileSync(at("--mem-learn"), "8.40 cue export a.cue\\n");
+Deno.writeTextFileSync(at("--cores-learn"), "1.50\\n");
+const o = new Deno.Command(a[i + 1], { args: a.slice(i + 2), stdout: "piped" }).outputSync();
+await Deno.stdout.write(o.stdout);
+Deno.exit(o.code);
+`);
+    const deno = Deno.execPath().replace(/\/[^/]*$/, "");
+    const env = { PATH: `${deno}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: `${tmp}/home`, TMPDIR: tmp, LANG: "pt_BR.UTF-8", LC_NUMERIC: "pt_BR.UTF-8", CUE_BUDGET_REAL: `${tmp}/real-cue`, STACK_BUDGET: "8", CUE_UNKNOWN_GB: "2", CUE_EXPORTED: "off", FAKE_CLAIMS: `${tmp}/claims` };
+    const run = async (more = {}) => {
+      const o = await new Deno.Command(`${tmp}/w/cue`, { args: ["export", "a.cue"], cwd: tmp, env: { ...env, ...more }, clearEnv: true, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(120_000) }).output();
+      return { code: o.code, out: decode(o.stdout).trim() };
+    };
+    const first = await run(), second = await run();
+    // The unclaimed path (CUE_UNKNOWN_GB=0) measures by time, which prints "0,30 real" under pt_BR: what it learned has points.
+    const direct = await run({ CUE_UNKNOWN_GB: "0", HOME: `${tmp}/home2` });
+    return {
+      first, second, direct,
+      claims: (await sh(`cat '${tmp}/claims'`)).split("\n").map((l) => /--mem (\S+) --cores-claim (\S+)/.exec(l)?.slice(1).join(" ")),
+      commaFiles: await sh(`grep -rl ',' '${tmp}/home2/.cache/pronto/cue-mem' 2>/dev/null | wc -l | tr -d ' '`),
+      secs: await sh(`cat '${tmp}'/home2/.cache/pronto/cue-mem/*.secs 2>/dev/null`),
+    };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
