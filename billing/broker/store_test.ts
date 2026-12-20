@@ -82,6 +82,10 @@ for (const [name, make] of stores) {
     assertEquals(await s.recall("appstore held", "k"), "{\"through\":2}", "remembered again, the value is replaced");
     await s.remember("appstore held", "plain", 60_000);
     assertEquals(await s.recall("appstore held", "plain"), null, "a remember with no value recalls none");
+    await s.remember("appstore held", "second", 60_000, "second");
+    await s.remember("appstore held", "expired", -1000, "expired");
+    await s.remember("appstore held other", "k", 60_000, "other");
+    assertEquals((await s.recallAll("appstore held")).sort(), ["second", "{\"through\":2}"], "only live values of the exact kind");
     await s.forget("appstore held", "k");
     assertEquals(await s.recall("appstore held", "k"), null, "forgotten");
     await s.remember("short", "k", 30, "v");

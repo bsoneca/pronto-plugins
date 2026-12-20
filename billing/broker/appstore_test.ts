@@ -6,7 +6,7 @@ import { Refused } from "../shared.ts";
 import { fakeStripe } from "./fake.ts";
 import { bodyLimitOf, endpointRefusal, stripe as stripeClient, withCappedBody } from "./stripe.ts";
 import { broker, twoModes } from "./main.ts";
-import { type AppStoreConfig, appstoreConfigFrom, checkSandboxApps, heldOf, importApiKey, merged, verifySigned } from "./appstore.ts";
+import { type AppStoreConfig, appstore, appstoreConfigFrom, checkSandboxApps, heldOf, importApiKey, merged, verifySigned } from "./appstore.ts";
 import { MemoryStore } from "./store.ts";
 import { apiKeyPem, type Chain, makeChain, notification, transaction } from "./appstore_fixture.ts";
 
@@ -69,7 +69,8 @@ async function setup(o: { sandbox?: boolean; off?: boolean } = {}) {
     }
     return new Response("", { status: 404 });
   }) as typeof fetch;
-  const handler = await broker({ issuer: ISSUER, secret: "s".repeat(32), stripe: door, webhookSecret: fake.webhookSecret, fetcher, cacheMs: 0, store: new MemoryStore(), ...(o.off ? {} : { appstore: config }) });
+  const store = new MemoryStore();
+  const handler = await broker({ issuer: ISSUER, secret: "s".repeat(32), stripe: door, webhookSecret: fake.webhookSecret, fetcher, cacheMs: 0, store, ...(o.off ? {} : { appstore: config }) });
   const keys = brokerKeys(ISSUER, fetcher, 0);
   const post = (path: string, body: unknown) => handler(new Request(`${ISSUER}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
   const claim = async (tx: Record<string, unknown>, over: Record<string, unknown> = {}, signer: Chain = chain) =>
@@ -77,7 +78,7 @@ async function setup(o: { sandbox?: boolean; off?: boolean } = {}) {
   const note = async (n: Record<string, unknown>, signer: Chain = chain) => post("/appstore", { signedPayload: await signer.sign(n) });
   // Apple holds a subscription: the transaction as its server answers it, and its status.
   const hold = (id: string, status: number, tx: Record<string, unknown>, extra: Partial<Held> = {}) => apple.held.set(id, [{ status, tx, ...extra }]);
-  return { config, apple, tenants, post, claim, note, hold, handler, fake, keys };
+  return { config, apple, tenants, post, claim, note, hold, handler, fake, keys, store, fetcher };
 }
 
 const live = (id: string, over: Partial<Parameters<typeof transaction>[0]> = {}) => transaction({ transactionId: id, appAccountToken: ANA, ...over });
@@ -123,6 +124,10 @@ Deno.test("a client's claim is only a pointer: what Apple does not confirm holds
   // Apple knowing nothing of it (a claim for a subscription it has no record of) holds nothing either.
   const unknown = await claim(live("2000000000000004"));
   assertEquals(unknown.status, 409);
+  const got = tenants.get(A)!.got;
+  assertEquals([got.length, got[2].active, got[2].through], [3, true, got[1].through], "the confirmed subscription still holds");
+  hold("2000000000000004", 1, tx);
+  assertEquals((await claim(live("2000000000000004"))).status, 409, "a different signed original cannot confirm the claim");
 });
 
 Deno.test("what is not Apple's, or not for this tenant, account or environment, is refused before Apple is asked", async () => {
@@ -162,6 +167,42 @@ Deno.test("a sandbox app counts sandbox purchases, and asks Apple's sandbox", as
   assertEquals((await claim(tx)).status, 200);
   assertEquals(apple.calls[0].host, "api.storekit-sandbox.itunes.apple.com");
   assertEquals(tenants.get(A)!.got.length, 1);
+});
+
+Deno.test("the old held value survives until a refresh, then cannot revive a lapsed plan", async () => {
+  const { store, config, fetcher, claim } = await setup();
+  const apps = appstore({ store, config, fetcher });
+  const through = Math.floor((Date.now() + 180 * DAY) / 1000);
+  await store.remember("appstore held", `${A} ${ANA} analysis`, 180 * DAY, JSON.stringify({ through }));
+  assertEquals(await apps.heldBy(A, ANA, "analysis"), { active: true, through });
+  assertEquals((await claim(live("2000000000000023"))).status, 409);
+  assertEquals(await apps.heldBy(A, ANA, "analysis"), { active: false, through: 0 });
+  assertEquals(await store.recall("appstore held", `${A} ${ANA} analysis`), null);
+});
+
+Deno.test("one subscription expiring leaves another for the same plan until its own revocation", async () => {
+  const { tenants, claim, note, hold, apple } = await setup();
+  const a = "2000000000000021", b = "2000000000000022";
+  const end = Date.now() + 30 * DAY;
+  const first = live(a, { expiresDate: end }), second = live(b, { expiresDate: end + DAY });
+  hold(a, 1, first);
+  hold(b, 1, second);
+  assertEquals((await claim(second)).status, 200);
+  assertEquals((await claim(first)).status, 200);
+  const got = tenants.get(A)!.got;
+  assertEquals(got[1].through, Math.floor((end + DAY) / 1000), "a shorter subscription cannot shorten the plan");
+  hold(b, 2, second);
+  assertEquals((await note(notification({ type: "EXPIRED", uuid: "end-b", signedTransactionInfo: await chain.sign(second) }))).status, 200);
+  assertEquals([got.length, got[2].active, got[2].through], [3, true, Math.floor(end / 1000)]);
+  // A response can name both subscriptions. Never cache the first's time under the second's id.
+  apple.held.get(b)!.push({ status: 1, tx: first });
+  assertEquals((await note(notification({ type: "EXPIRED", uuid: "again-b", signedTransactionInfo: await chain.sign(second) }))).status, 200);
+  hold(a, 5, first);
+  assertEquals((await note(notification({ type: "REVOKE", uuid: "end-a", signedTransactionInfo: await chain.sign(first) }))).status, 200);
+  assertEquals([got.length, got[4].active, got[4].through], [5, false, 0]);
+  // B's stale answer still lists A as active. It cannot undo A's own revocation.
+  assertEquals((await note(notification({ type: "EXPIRED", uuid: "late-b", signedTransactionInfo: await chain.sign(second) }))).status, 200);
+  assertEquals([got.length, got[5].active, got[5].through], [6, false, 0]);
 });
 
 Deno.test("Apple's notifications renew, expire, refund and revoke, each read again from Apple", async () => {
