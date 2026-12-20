@@ -1044,6 +1044,19 @@ _slotCompose: """
 	    environment:
 	    - PRONTO_UPSTREAM_EVENTS=127.0.0.1:8686
 	"""
+// PRONTO-740: pronto 1.53's gate writes its reports under .pronto/development/batteries and refuses a link on the way
+// (deno-gate.ts), so a slot's copy holds those as folders of links; Bonk Chess's mecha-native check failed on a linked .pronto.
+cases: "a slot's copy holds .pronto and its report folders as folders of links, and every other entry as a link": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stagedKinds", expect: {
+			kinds: {".pronto": "folder", ".pronto/development": "folder", ".pronto/development/batteries": "folder", ".pronto/a.json": "link", ".pronto/development/r.json": "link", "tests": "link", ".bayt": "folder", ".bayt/b.json": "link", ".bayt/process-compose.yaml": "absent"}
+			walks:   true
+			through: "r"
+		}, why: "the gate's walk meets no link, and what the checkout holds is still read through one"},
+	]
+}
+
 cases: "a slot moves a port a process reads, wherever it appears, and leaves a fixed port a service listens on as it is": {
 	suite: "harness"
 	steps: [

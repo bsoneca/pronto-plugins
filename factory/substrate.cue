@@ -600,8 +600,8 @@ substrate: #Substrate & {
 	}
 
 	controllerJob: {
-		image:                   "localhost:30500/pronto-factory-controller@sha256:a441c3bdf4cfed143a95b52c8c00e9b23a55161ff94954908b3671511438c930"
-		sourceHash:              "22583652c4e949c5d1a6d82bcc5863f8ec1fbb52cdbc67101e624f1d66c3d9f2"
+		image:                   "localhost:30500/pronto-factory-controller@sha256:bc9b4d45d74dbbc3fc110a5930d77273a0e2b1bb5580bea22fe6969797b19338"
+		sourceHash:              "71087481bd42b88a11c6bf2f3c02c4162b083dd3db0c39ee567bb5abcfab1d1c"
 		namePrefix:              "factory"
 		serviceAccount:          "factory-controller"
 		role:                    "controller"

@@ -162,8 +162,8 @@
       "service": {
         "label": "actions.runner.bsoneca-pronto.pronto-cd-linux-plan",
         "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-plan.service",
-        "sha256": "52ccaf133e4b550ebab425a83914ee101f3d743a4250a2aa7223edc1307cd1c9",
-        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-plan)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-plan/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-plan/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-plan/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-plan/runner/_work /opt/pronto-runners/pronto-cd-linux-plan/runner/_diag\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-plan/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
+        "sha256": "ac6688da4734b0d0bdedacbf306efdacdd9e2481ee05bc4182cc9a944ecc64d3",
+        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-plan)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-plan/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-plan/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto-stacks\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-plan/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-plan/runner/_work /opt/pronto-runners/pronto-cd-linux-plan/runner/_diag\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-plan/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
       },
       "url": "https://github.com/bsoneca/pronto",
       "user": "pronto-cd",
@@ -230,8 +230,8 @@
       "service": {
         "label": "actions.runner.bsoneca-pronto.pronto-cd-linux-release",
         "path": "/etc/systemd/system/actions.runner.bsoneca-pronto.pronto-cd-linux-release.service",
-        "sha256": "c200b80c41a8cd5b9ed35b799d28b17ea771a9e10b512003a3d8d7fe75417725",
-        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-release)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-release/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-release/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-release/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-release/runner/_work /opt/pronto-runners/pronto-cd-linux-release/runner/_diag\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-release/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
+        "sha256": "7c91c416360e86ee58c70f1da1a421955bde15cd1bc29f9c4527221e67c33d92",
+        "unit": "[Unit]\nDescription=GitHub Actions Runner (bsoneca/pronto.pronto-cd-linux-release)\nAfter=network.target\n\n[Service]\nExecStart=/bin/bash /opt/pronto-runners/pronto-cd-linux-release/runner/bin/runsvc.sh\nUser=pronto-cd\nGroup=pronto-cd\nWorkingDirectory=/opt/pronto-runners/pronto-cd-linux-release/runner\nKillMode=process\nKillSignal=SIGTERM\nTimeoutStopSec=5min\nNice=10\nEnvironment=ACTIONS_RUNNER_SVC=1\nEnvironment=HOME=/home/pronto-cd\nEnvironment=PRONTO_AMD64=cloud-build\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto-stacks\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-release/runner\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-release/runner/_work /opt/pronto-runners/pronto-cd-linux-release/runner/_diag\nNoNewPrivileges=yes\nEnvironment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/pronto-runners/pronto-cd-linux-release/job-started.sh\n\n[Install]\nWantedBy=multi-user.target\n"
       },
       "url": "https://github.com/bsoneca/pronto",
       "user": "pronto-cd",
@@ -290,7 +290,9 @@
           }
         ],
         "dir": "actions-runners/pronto-cd-linux-plan",
-        "env": {},
+        "env": {
+          "STACK_POOL": "/home/pronto-cd/.cache/pronto-stacks"
+        },
         "labels": [
           "pronto-cd-linux-plan"
         ],
@@ -320,7 +322,9 @@
           }
         ],
         "dir": "actions-runners/pronto-cd-linux-release",
-        "env": {},
+        "env": {
+          "STACK_POOL": "/home/pronto-cd/.cache/pronto-stacks"
+        },
         "labels": [
           "pronto-cd-linux-release"
         ],

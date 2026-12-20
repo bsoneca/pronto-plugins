@@ -1324,3 +1324,9 @@ export function flakeBoardPin() {
   };
   return { pins: shas.length, current: shas.map((s) => blob(s) === main) };
 }
+// The script integrate@local runs on a slot, read from a generated .bayt/Taskfile.integrate.yaml (slot.ts `integrating`):
+// its lines, or the refusal's message.
+export async function integratingOf({ taskfile }) {
+  const slot = await import("../../harness/files/tests/slot.ts");
+  try { return { script: slot.integrating(taskfile) }; } catch (e) { return { error: e.message }; }
+}

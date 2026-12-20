@@ -981,7 +981,9 @@ cases: {
 			"\nReadOnlyPaths=/opt/pronto-runners/pronto-cd-linux-release/runner\n",
 			"\nReadWritePaths=/opt/pronto-runners/pronto-cd-linux-release/runner/_work /opt/pronto-runners/pronto-cd-linux-release/runner/_diag\n",
 			"\nNoNewPrivileges=yes\n",
-		]], expect: [true, true, true, true, true]},
+			"\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto-stacks\n",
+		]], expect: [true, true, true, true, true, true]},
+		{call: "probe.holdsEach", args: [_rnLx["pronto-cd-linux-plan"].service.unit, ["\nEnvironment=STACK_POOL=/home/pronto-cd/.cache/pronto-stacks\n"]], expect: [true], why: "both lenovo runners run as pronto-cd and keep slot.ts out of /tmp/pronto-stacks, which whoever makes it first owns (PRONTO-4339)"},
 		{value: [for f in rn.plans["bsoneca-lenovo"].files if f.runner == "pronto-cd-linux-release" {f.owner + " " + f.mode}], expect: ["root:root 755", "root:root 755", "root:root 644", "root:pronto-cd 750", "pronto-cd:pronto-cd 700", "pronto-cd:pronto-cd 700"]},
 		{value: [for n, h in _rnLx {[h.labels, h.user, h.path]}], expect: [[["pronto-cd-linux-plan"], "pronto-cd", "/usr/bin:/bin"], [["pronto-cd-linux-release"], "pronto-cd", "/usr/bin:/bin"]]},
 	]}
