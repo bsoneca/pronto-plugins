@@ -1370,9 +1370,27 @@ export const browsersUnder = (procs: readonly Proc[], pid: number, uid: number):
   under.delete(pid);
   return procs.filter((p) => under.has(p.pid) && p.uid === uid && playwrightBrowser(p.command));
 };
-// The cache's browsers nobody owns (ppid 1), owned by `uid`, older than `minAgeMs` and not older than `maxAgeMs`.
-export const orphanBrowsers = (procs: readonly Proc[], uid: number, minAgeMs: number, maxAgeMs = Infinity): Proc[] =>
-  procs.filter((p) => p.ppid === 1 && p.uid === uid && playwrightBrowser(p.command) && p.age >= minAgeMs && p.age <= maxAgeMs);
+// The cache's browsers nobody owns, owned by `uid`, older than `minAgeMs` and not older than `maxAgeMs`: their parent is init (ppid 1)
+// or a live run's owner (`owners`, runOwners): on Linux the owner is a child subreaper, so what its run orphaned is its child, not init's.
+export const orphanBrowsers = (procs: readonly Proc[], uid: number, minAgeMs: number, maxAgeMs = Infinity, owners: readonly number[] = []): Proc[] =>
+  procs.filter((p) => (p.ppid === 1 || owners.includes(p.ppid)) && p.uid === uid && playwrightBrowser(p.command) && p.age >= minAgeMs && p.age <= maxAgeMs);
+// The supervisors of the live runs: a record that says "running" whose supervisor is still the process it named, by pid and start time
+// (`startOf`, as the ledger holds it). A stale record, whose pid another process now holds, names no one.
+export const runOwners = (records: readonly RunRecord[], startOf: (pid: number) => number | undefined): number[] =>
+  records.filter((r) => r.state === "running" && startOf(r.superpid) === r.superstart).map((r) => r.superpid);
+// A process's start time in µs since boot as ownSys's rows hold it (Linux; USER_HZ is 100 on every platform that runs this), undefined when it is gone or a zombie.
+const startOfLinux = (pid: number): number | undefined => {
+  try {
+    const text = Deno.readTextFileSync(`/proc/${pid}/stat`);
+    const f = text.slice(text.lastIndexOf(")") + 2).split(" ");
+    return f[0] === "Z" || f[0] === "X" ? undefined : Number(f[19]) * 1e6 / 100;
+  } catch { return undefined; }
+};
+// The live owners on this machine: none off Linux (launchd takes an orphan there: ppid 1), and none when the ledger cannot be read.
+const liveOwners = (): number[] => {
+  if (Deno.build.os !== "linux") return [];
+  try { return runOwners(readRecords(runsDir(), uidOf()), startOfLinux); } catch { return []; }
+};
 const killAll = (pids: readonly number[]) => { for (const pid of pids) try { Deno.kill(pid, "SIGKILL"); } catch { /* gone */ } };
 let uid: number | undefined;
 // This process's owner, from ps (a program every image holds: not `id`, and a `deno test` has --allow-run but not --allow-sys).
@@ -1395,7 +1413,7 @@ const cwdOf = async (pid: number) => {
     return new TextDecoder().decode(out.stdout).split("\n").find((l) => l.startsWith("n"))?.slice(1) ?? "?";
   } catch { return "?"; }
 };
-// The sweep: the cache's browsers whose owner is gone (ppid 1) and that are older than `minAgeMs`
+// The sweep: the cache's browsers whose owner is gone (ppid 1, or a live run's owner, which adopted them) and that are older than `minAgeMs`
 // (30 min), killed with what they started, each logged with its pid, age and cwd. Never one with a live
 // parent, never Google Chrome. Run at every claim, and alone: `deno run -A tests/slot.ts sweep-browsers`.
 // `since`: only browsers started after this time (ms since the epoch), for the orphans of a claim that died.
@@ -1403,7 +1421,7 @@ export async function sweepBrowsers(minAgeMs = 30 * 60_000, since = 0, procs?: r
   const table = procs ?? await processes();
   const now = Date.now();
   const swept: { pid: number; age: number; cwd: string }[] = [];
-  for (const p of orphanBrowsers(table, uidOf(), minAgeMs, since ? now - since : Infinity)) {
+  for (const p of orphanBrowsers(table, uidOf(), minAgeMs, since ? now - since : Infinity, liveOwners())) {
     const cwd = await cwdOf(p.pid);
     killAll(treeOf(table, p.pid));
     say(`swept an orphaned browser: pid ${p.pid}, age ${humanAge(p.age)}, cwd ${cwd}`);
@@ -2158,7 +2176,9 @@ const killedFor = (pid: number) => {
 //   itself as its responsible pid and every descendant inherits it; none can clear it. The members are the
 //   processes of this uid whose responsible pid (responsibility_get_pid_responsible_for_pid) is the root.
 //   Linux. This process is made a child subreaper (prctl PR_SET_CHILD_SUBREAPER), so every orphan re-parents to
-//   it: the members are its descendants in /proc.
+//   it: the members are its descendants in /proc. As init would, it reaps the orphans that die while the run lives
+//   (zombieChildren, below), by pid and never a wildcard: what it started itself is waited for by its own calls, and Deno waits
+//   for the Deno.Command children.
 //   The root's exit is waited for with waitid(WNOWAIT), so its zombie, and its pid, stay ours until the members
 //   are gone: no other process can carry the root's pid as its responsible pid meanwhile. The root is reaped last.
 //
@@ -2584,6 +2604,9 @@ export function ownSys(): RealSys {
     try { Deno.kill(pid, sig); return "sent"; } catch (e) { return e instanceof Deno.errors.NotFound ? "gone" : e instanceof Error ? e.message : String(e); }
   };
   const command = exeOf;
+  // The pids this module started with posix_spawn, until they are reaped: they are waited for by `exited` and `reap`, never by the
+  // reaper below. (Deno.Command children are waited for by Deno from the moment they start.)
+  const spawned = new Set<number>();
   const spawn: RealSys["spawn"] = (cmd, env, cwd, opts = {}) => {
     const path = find(cmd[0], env.PATH ?? "");
     const attr = new Uint8Array(512), fa = new Uint8Array(512), sigs = new Uint8Array(128), none = new Uint8Array(128), out = new Int32Array(1);
@@ -2613,6 +2636,7 @@ export function ownSys(): RealSys {
       // The strings argv and envp point into are read by the call: kept reachable until it has returned.
       if (Deno.UnsafePointer.of(arena) === null || addrs.length === 0) throw new Error("slot: spawn arena lost");
       if (r !== 0) throw new Error(`slot: could not start ${cmd[0]}: errno ${r}${r === 2 ? " (no such file)" : r === 13 ? " (permission denied)" : r === 8 ? " (exec format error: a script without #!)" : ""}`);
+      spawned.add(out[0]);
       return out[0];
     } finally { sym.posix_spawnattr_destroy(attr); sym.posix_spawn_file_actions_destroy(fa); }
   };
@@ -2627,7 +2651,29 @@ export function ownSys(): RealSys {
     for (let i = 0; i < 5; i++) if ((await sym.waitid_nb(1, pid, info, 4 | (linux ? 0x01000000 : 0x20)) as number) === 0) return siginfo(info);
     throw new Error(`slot: waitid on ${pid} failed`);
   };
-  const reap = (pid: number) => { sym.waitid(1, pid, new Uint8Array(128), 4 | 1); };
+  const reap = (pid: number) => { sym.waitid(1, pid, new Uint8Array(128), 4 | 1); spawned.delete(pid); };
+  // Linux: a subreaper reaps what it adopts, as init does. An orphan of the run that dies is a zombie child of this process
+  // until it is waited for, and a zombie still answers kill(pid, 0): a test or a cleanup of the run that probes for its
+  // processes that way reads it as alive for the whole run. The zombie children of this process that it did not start itself:
+  // not a `spawned` one, whose exit `exited` waits for (the keepers of this and any other run begun in this process), and not a
+  // Deno.Command child, which Deno waits for the moment it starts and which so is never a zombie across two reads, 200 ms apart,
+  // with an event loop turn between. What is left is an orphan nobody waits for. (/proc/<tid>/children lists what each thread
+  // of this process forked or adopted; a kernel without it reaps nothing here, and the run's end does.)
+  const zombieChildren = (): number[] => {
+    const out: number[] = [];
+    try {
+      for (const t of Deno.readDirSync("/proc/self/task")) {
+        let kids: string;
+        try { kids = Deno.readTextFileSync(`/proc/self/task/${t.name}/children`); } catch { continue; }
+        for (const w of kids.split(" ")) {
+          const pid = Number(w);
+          if (!(pid > 0) || spawned.has(pid)) continue;
+          try { const text = Deno.readTextFileSync(`/proc/${pid}/stat`); if (text[text.lastIndexOf(")") + 2] === "Z") out.push(pid); } catch { /* gone */ }
+        }
+      }
+    } catch { /* no /proc/self/task */ }
+    return out;
+  };
   const root: RealSys["root"] = async (cmd, env, cwd, opts = {}) => {
     // Orphans of the run re-parent to this process (Linux), and are found by their PRONTO_RUN while it lives and after it is gone.
     if (linux && sym.prctl(36, 1n, 0n, 0n, 0n) !== 0) throw new Error(`slot: prctl(PR_SET_CHILD_SUBREAPER) failed: errno ${errno()}`);
@@ -2636,6 +2682,12 @@ export function ownSys(): RealSys {
     Deno.mkdirSync(runsDir(), { recursive: true, mode: 0o755 });
     const dir = Deno.makeTempDirSync({ dir: runsDir(), prefix: "k-" });
     const pid = spawn([Deno.execPath(), ...keeperArgs(dir, import.meta.url, Deno.pid, row(Deno.pid).start, cmd)], env, cwd, { pgroup: opts.pgroup });
+    let seen = new Set<number>();
+    const reaper = linux ? setInterval(() => {
+      const now = zombieChildren();
+      for (const z of now) if (seen.has(z)) reap(z);
+      seen = new Set(now);
+    }, 200) : undefined;
     const read = (f: string) => { try { return Deno.readTextFileSync(`${dir}/${f}`).trim(); } catch { return undefined; } };
     const poll = async (f: string, ms: number) => {
       for (const end = Date.now() + ms; Date.now() < end;) {
@@ -2645,7 +2697,7 @@ export function ownSys(): RealSys {
       }
       return undefined;
     };
-    const gone = async (why: string) => { Deno.kill(pid, "SIGKILL"); await exited(pid).catch(() => {}); reap(pid); try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ } throw new Error(why); };
+    const gone = async (why: string) => { clearInterval(reaper); Deno.kill(pid, "SIGKILL"); await exited(pid).catch(() => {}); reap(pid); try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ } throw new Error(why); };
     const first = await poll("cmd", 60_000);
     if (!(Number(first) > 0)) return await gone(`slot: the keeper of the run did not start its command (said ${JSON.stringify(first ?? "nothing")})`);
     // The keeper ends before it says "done" only if something killed it.
@@ -2661,6 +2713,7 @@ export function ownSys(): RealSys {
     return {
       pid, cmd: Number(first), cmdStart: row(Number(first)).start, done,
       end: async () => {
+        clearInterval(reaper);
         Deno.writeTextFileSync(`${dir}/release`, "x");
         await exited(pid);
         reap(pid);
