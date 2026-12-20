@@ -438,6 +438,16 @@ cases: {
 			rest:  true
 		}
 	}
+	"stopElectric is off unless named, and naming it changes nothing a release renders": {
+		_release: schema.#Release & _base
+		_got: {
+			// read through an interpolation, which resolves a default: an open disjunction would unify with _want and hide a changed default
+			off:  "\((_release & {database: {}}).database.stopElectric)"
+			on:   "\((_release & {database: stopElectric: true}).database.stopElectric)"
+			same: (_tuned & {release: database: stopElectric: true}).objects == (_tuned & {release: database: {}}).objects
+		}
+		_want: {off: "false", on: "true", same: true}
+	}
 	"primaryLease timings CloudNativePG would refuse are refused at render": {
 		_got: [
 			(_tuned & {release: database: primaryLease: {leaseDurationSeconds: 20, renewDeadlineSeconds: 20, retryPeriodSeconds: 5}}).violations,
