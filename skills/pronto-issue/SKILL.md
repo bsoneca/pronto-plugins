@@ -117,4 +117,5 @@ other.
   it. The designer reads an approved one only with `pronto-devflow suggestion . SUGEST-<n>`; nobody reads
   an item through the Plane MCP server or the browser.
 - Cancelled is `pronto-devflow move . PRONTO-<n> Cancelled --why "<reason>"`.
+- An issue cancelled by mistake is put back with `pronto-devflow restore . PRONTO-<n> [--why "<reason>"]`: it returns to the state its own history says it left (Done included, since the history is the evidence); one that was Implementing is refused, so move it Ready and start it.
 - An engineer is never idle: finishing one issue means starting the next (5b), from the queue's front, refining one first when nothing is Ready. Being idle is still never a reason to file new work.

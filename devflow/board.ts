@@ -7,6 +7,7 @@
 //   board.ts pull <repo> [--lane engineer|SRE|architect|feature|factory] [--session <id>]  start the lane's first issue in the Ready queue (feature: an engineer's feature issue alone; the engineer lane's reserved slots take only those). factory (the devflow.cue `factory` block, `lanes` above 0): the factory's own submit starts a routed issue, so this never moves one — it names the head of the factory lane's Ready queue with its `bin/pronto-factory substrate submit <KEY>` command (`factory: ...`, exit 0), and the engineer pull takes a routed issue only once it starves (Ready past `queue.starvingDays`)
 //   board.ts flow <repo> [--days N] [--json] [--html <file>] [--from <snapshot.json>] [--dora <file>] [--runs <dir>] [--whatif fixFirst=off|on|gap=<min>|slots=[<lane>:]<n>|rounds=<n>|none[,...]]   how the flow ran over the last N days (7), against the N before: the verdict first (devflow/flow.js flowVerdict), then lead time, throughput, flow efficiency and each stage's time, work or wait, from the issues completed in the window (the summary line is kept for status), then the lead time from Ready split into Ready wait, work, PR states, release gap and release run, the bottlenecks (every state of the three machines ranked by its share of that lead time, waits apart from work: workflow.cue and workflow_pr.cue say which is which), the pull requests (time in each state, Codex rounds, red and its fix), the releases (outcomes by cause, time per step and state, from release-cron's runs.jsonl, --runs <dir> reads another state directory), the lanes' throughput and WIP, and this window against the last (`too few to compare` below 7 on either side), all computed from the event log (devflow/stats.cue); a source that cannot be read (the board, gh, runs.jsonl) is named, the rest is shown and the exit is 1. --json prints the snapshot (stats.cue #FlowSnapshot: titles and comments are never in it); --html writes the page from it (devflow/render.js flowHtml, in BRT, as one self-contained page); --html <file> --from <snapshot.json> renders a saved snapshot with no read at all (--from needs --html, else exit 2); --dora <file> sets a saved `tools/metrics/dashboard.ts --json-out` beside the lead time (three figures an app, nothing else of it); --whatif (change 4b, devflow/whatif.js) replays the events with one parameter changed, each on its own against today's policy: gap=<min> (the release loop's gap, 10 to 1440), slots=[<lane>:]<n> (a lane's slots, the lane engineer by default), rounds=<n>|none (a cap on Codex rounds) and fixFirst=off (a failed release's retry waits the gap and its fix-first issue does not jump the queue); it prints what moved (Ready to release, the gap stage, restore time, ...) with the assumptions counted, first checking that today's policy replayed gives the observed figures exactly: when it does not, the values are withheld, the figures named and the exit is 1; a bad value, or --whatif with --from, is exit 2; slots and fixFirst also read every issue of two windows from Plane (the same cap and cache), gap and rounds read nothing more
 //   board.ts move <repo> <KEY> <State> [--why <text>]   Refine, Ready, Backlog or Cancelled, by the repository's name for the state or its role (the others are the hooks')
+//   board.ts restore <repo> <KEY> [--why <text>]        a Cancelled issue put back to the state it was in when it was cancelled, read from its own history (a cancel by mistake): the one way back to Merged, Live or Done, and only from that history; one that was Implementing is refused (move it Ready, then start it), and so is one that is not Cancelled
 //   board.ts file <repo> --title <t> --app <app> [--bug] [--priority P0..P3] [--flag <f>] [--body <text>]
 //   board.ts wait <repo> <KEY> --pr <url>               the issue's fix merged under another issue's pull request: a flip issue in Implementing waits for the release holding it (PRONTO-666); any other moves as that merge would have moved it (Merged, or Done for infra, design and plugins), and the release or flip hook finishes it (PRONTO-1050). Neither holds a slot.
 //   board.ts approve <repo> <INBOX-n>                    an inbox item the owner moved to Refine, filed as an issue in the Backlog (a link to it, none of its text)
@@ -24,7 +25,7 @@ import { cmd, flagsOf } from "../intents/shell.ts";
 import { readUsage, usageVerb } from "./usage.ts";
 import { type Board, esc } from "./board/board.ts";
 import { claimOf, keyOf, nameOf, roleOf, usageLine } from "./flow.js";
-import { contextOf, file as fileIssue, type Gh, idleNow, issueEvents, pull as pullIssue, type ReadCache, start as startIssue, status, wait as waitIssue } from "./queue.ts";
+import { contextOf, file as fileIssue, type Gh, idleNow, issueEvents, pull as pullIssue, type ReadCache, restore as restoreIssue, start as startIssue, status, wait as waitIssue } from "./queue.ts";
 import { boardOf, devflowOf, type Role } from "./spec.ts";
 import { callerDirOf, repoDirOf } from "./caller.ts";
 import { alertLines, watchAlerts } from "./alerts.ts";
@@ -514,7 +515,7 @@ async function move(k: string, want: string, why: string, ifClaimedBy = "") {
   k = own(k);
   // A role (`ready`) or the repository's name for its state (`Ready`).
   const role = (want in flow!.roles ? want : roleOf(flow!.roles, want)) as Role | null;
-  if (!role || !["refine", "ready", "cancelled", "backlog"].includes(role)) throw new Error(`${want} is the hooks' to set (a pull request, a release, a flip)`);
+  if (!role || !["refine", "ready", "cancelled", "backlog"].includes(role)) throw new Error(`${want} is the hooks' to set (a pull request, a release, a flip); an issue cancelled by mistake is put back by restore`);
   const to = nameOf(flow!.roles, role);
   const states = await board.states(project);
   const stateName = (sid: string) => states.find((s) => s.id === sid)?.name ?? "?";
@@ -534,6 +535,12 @@ async function move(k: string, want: string, why: string, ifClaimedBy = "") {
   await board.moveIssue(project, issue.id, stateId);
   await board.comment(project, issue.id, `<p>${esc(from)} → ${esc(to)}${why ? `: ${esc(why)}` : ""}</p>`);
   console.log(`${k} ${from} → ${to}`);
+}
+
+/** A Cancelled issue back to the state its own history says it left (queue.ts restore); a refusal is the error. */
+async function restore(k: string, why: string) {
+  k = own(k);
+  for (const line of await restoreIssue(board, await contextOf(board, flow!, project), k, why)) console.log(line);
 }
 
 /** Adds a label to an issue (created grey if the project has none of that name); the verb `label <repo> <KEY> <name>`. */
@@ -595,6 +602,7 @@ switch (verb) {
     await move(rest[0], rest[1], mf.why ?? "", mf["if-claimed-by"] ?? "");
     break;
   }
+  case "restore": await restore(rest[0], flagsOf(rest.slice(1)).why ?? ""); break;
   case "label": await label(rest[0], rest[1]); break;
   case "file": await file(); break;
   case "wait": await wait(rest[0], flagsOf(rest.slice(1)).pr ?? ""); break;

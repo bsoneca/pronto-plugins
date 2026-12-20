@@ -6,7 +6,7 @@
 // first of its own. There are no sprints. board.ts parses the
 // arguments, prints and exits; the rules are flow.js's.
 import { type Board, esc, type Issue, type State } from "./board/board.ts";
-import { doneAt, flagOf, flipOf, waitPlan, featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, usageCap, usageLimit, usageLine, waitsRelease } from "./flow.js";
+import { doneAt, flagOf, flipOf, restorePlan, waitPlan, featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, usageCap, usageLimit, usageLine, waitsRelease } from "./flow.js";
 import type { Reading } from "./usage.ts";
 import type { DevFlow, Role } from "./spec.ts";
 import type { IssueEvent } from "./events.ts";
@@ -380,6 +380,22 @@ export async function wait(board: Board, ctx: Ctx, k: string, url: string, gh: G
   return [said, done === "flip"
     ? `${k} holds no slot; its flag's flip finishes it (if the flag is on for everyone already: hook.ts flipped <repo> <app> <flag>)`
     : `${k} holds no slot; its app's next release finishes it`];
+}
+
+/** A Cancelled issue put back to the state it was in when it was cancelled (flow.js restorePlan), read from its own state moves, with a comment saying so
+ * (`why` is the owner's reason, if given). Done, Live and Merged are reachable this way, and only from the issue's own history. The line it says; a refusal throws. */
+export async function restore(board: Board, ctx: Ctx, k: string, why = ""): Promise<string[]> {
+  if (!board.stateMoves) throw new Error("this board gives no state moves");
+  const issue = await board.issue(k);
+  const moves = await movesOf(board, ctx, issue);
+  const { events } = issueReplay({ key: k, createdAt: issue.created_at ?? "", state: issue.state, moves }, (sid: string) => ctx.roleAt(sid));
+  const plan = restorePlan(ctx.roleAt(issue.state), events);
+  if (plan.refused) throw new Error(`${k} is not restored: ${plan.refused}`);
+  const from = ctx.stateName(issue.state);
+  const to = nameOf(ctx.flow.roles, plan.to);
+  await board.moveIssue(ctx.project, issue.id, ctx.roleId(plan.to as Role));
+  await board.comment(ctx.project, issue.id, `<p>${esc(from)} → ${esc(to)}: restored from its history${why ? `: ${esc(why)}` : ""}</p>`);
+  return [`${k} ${from} → ${to}`];
 }
 
 export type ReadyStatus = {
