@@ -98,6 +98,8 @@ pronto-journeys' reporter send an error's message, top script frames, a browser 
 flags_spec.cue as `default: false, local: true`; the plugin writes its scenario and its production check, which look
 for the browser tag in the beacon `detailBeacon` names (default `/telemetry`, the journeys endpoint).
 
+`objectDetailFlag` optionally names a separate flag for plain-object throws and rejections. The loader publishes its decision as `globalThis.__prontoObjectErrorDetail`. Journeys reads object fields only when both detail flags answer true. Declare the flag off by default and on locally, with app cases for both decisions.
+
 ## Source maps
 
 An error in GlitchTip shows its original file, function and line, not the minified bundle's. Each

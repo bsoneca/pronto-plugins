@@ -49,6 +49,10 @@ function releasePlan([program, ...args]) {
     const leaves = new Set([...engine].filter((p) => p.startsWith("node/engine/tests/release/")));
     if (leaves.size !== groups.length || groups.some(({ name, paths }) =>
       !paths.includes(`node/engine/tests/release/${name}.nu`))) return fallback("incomplete case files");
+    const covered = new Set(groups.flatMap(({ paths }) => paths));
+    if (covered.size !== engine.size) return fallback("incomplete engine inputs");
+    if (groups.some(({ paths }) => !paths.includes("node/engine/release_groups.cue") ||
+      !paths.includes("node/engine/release_test.nu"))) return fallback("missing shared inputs");
     return groups;
   } catch { return fallback(reason); }
 }
@@ -58,20 +62,26 @@ function independent(spec, path) {
 }
 
 function reusable(groups) {
-  if (env("RELEASE_REUSE") !== "1" || env("GITHUB_EVENT_NAME") !== "pull_request" ||
+  if (env("RELEASE_REUSE") !== "1" || env("GITHUB_EVENT_NAME") !== "pull_request" || !env("UNIT_BASELINE_DIR") ||
     env("UNIT_ALL") || env("SCENARIOS_ALL") || env("STACK_PRIORITY") === "release" ||
     !/^[a-f0-9]{64}$/.test(env("RELEASE_INPUTS")) || !/^[a-f0-9]{40}$/.test(env("RELEASE_BASE")) ||
-    !env("ImageOS") || !env("ImageVersion") || !env("CHECK_NODE_VERSION") || !env("GITHUB_REPOSITORY_ID")) return false;
+    !env("ImageOS") || !env("ImageVersion") || !env("CHECK_NODE_VERSION") || !env("GITHUB_REPOSITORY_ID")) return new Set();
   try {
     const spec = JSON.parse(Deno.readTextFileSync(`${env("RUNNER_TEMP")}/check-shadow.json`));
     const diff = new Deno.Command("git", {
       args: ["diff", "--no-renames", "--name-only", "-z", env("RELEASE_BASE"), "HEAD", "--"],
     }).outputSync();
-    if (!diff.success) return false;
-    const leaves = new Set(groups.map(({ name }) => `node/engine/tests/release/${name}.nu`));
-    return text(diff.stdout).split("\0").filter(Boolean).every((p) =>
-      leaves.has(p) || independent(spec, p));
-  } catch { return false; }
+    if (!diff.success) return new Set();
+    const eligible = new Set(groups);
+    for (const path of text(diff.stdout).split("\0")) {
+      if (!path || independent(spec, path)) continue;
+      const readers = groups.filter((group) => group.paths.includes(path));
+      // An unknown path (including a deletion absent from HEAD) has no proof of independence.
+      if (!readers.length) return new Set();
+      for (const group of readers) eligible.delete(group);
+    }
+    return eligible;
+  } catch { return new Set(); }
 }
 
 function snapshot(root, spec, check, command, exact) {
@@ -95,7 +105,7 @@ function snapshot(root, spec, check, command, exact) {
   return observation(root, { read: {}, dir: {}, stat: {}, tree: { [tree]: key(lines) }, env: {}, cmd: [] });
 }
 
-function predict(tmp, name, command, exact) {
+function predict(tmp, name, command, exact, reuse) {
   const spec = JSON.parse(Deno.readTextFileSync(`${tmp}/check-shadow.json`));
   const write = env("GITHUB_EVENT_NAME") === "push" && env("GITHUB_REF") === "refs/heads/main";
   const check = name.split(":")[0];
@@ -111,6 +121,10 @@ function predict(tmp, name, command, exact) {
     if (before && names?.tree?.[0] === before.names.tree[0]) reason = "invalidated";
     return current?.hash;
   }, Date.now, spec.leaseMs);
+  // As in tests/unit.ts, a rolling hit also needs the successful run's own pass.
+  if (reuse && prediction.state === "hit" && claim(env("UNIT_BASELINE_DIR"), slot, false, () => before.hash).state !== "hit") {
+    return { state: "miss", reason: "no matching main verdict" };
+  }
   return {
     state: prediction.state,
     reason,
@@ -130,7 +144,7 @@ function report(line) {
 async function run(name, command, exact = [], reuse = false) {
   let state = "unavailable", result = state, finish, reason;
   try {
-    ({ state, finish, reason } = predict(env("RUNNER_TEMP"), name, command, exact));
+    ({ state, finish, reason } = predict(env("RUNNER_TEMP"), name, command, exact, reuse));
   } catch { console.warn(`${name}: shadow unavailable`); }
 
   if (reuse && state === "hit") {
@@ -158,12 +172,12 @@ if (import.meta.main) {
     Deno.exit((await run(name, command)).code);
   }
   const reuse = reusable(groups);
-  if (!reuse) report("Release reuse disabled or inputs require a full run");
+  if (!reuse.size) report("Release reuse disabled or inputs require a full run");
   let seconds = 0, potential = 0, code = 0, skips = 0;
   const pending = groups.values();
   const worker = async () => {
     for (const group of pending) {
-      const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse);
+      const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse.has(group));
       if (result.skipped) skips++;
       seconds += result.seconds;
       potential += result.potential;

@@ -87,9 +87,21 @@ def test_release_groups [] {
 		let r = (^$nu.current-exe -n $runner ...$c.args | complete)
 		assert ($r.exit_code != 0 and ($r.stderr | str contains $c.error)) $"($c): ($r.stderr)"
 	}
-	# Nu can load an ignored import, but Git will not include it in the plan.
 	$source | save -f $runner
 	$ownership | save -f $inventory
+	# A module some groups import is still read by all of them, through the release's subprocesses.
+	let nested = $cases.nested
+	mkdir ($dir | path join ($nested.module | path dirname))
+	"export const example = 1" | save ($dir | path join $nested.module)
+	let importer = ($dir | path join $nested.from)
+	let importer_text = (open --raw $importer)
+	$"\nuse ($nested.module)\n" | save -a $importer
+	for g in (^$nu.current-exe -n $runner --plan | from json) {
+		assert ($"node/engine/($nested.module)" in $g.paths) $"($g.name) omits ($nested.module)"
+	}
+	$importer_text | save -f $importer
+	rm -rf ($dir | path join ($nested.module | path dirname))
+	# Nu can load an ignored import, but Git will not include it in the plan.
 	let edge = $cases.untrackedImport
 	$edge.module | save -f ($dir | path join .gitignore)
 	"export const example = 1" | save ($dir | path join $edge.module)

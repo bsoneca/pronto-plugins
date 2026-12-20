@@ -430,7 +430,11 @@ export const noVerdictRun = (why, cause) =>
 export const failureOf = (kind, a) => {
   const down = a.downFailed ?? "";
   if (kind === "beforeSlot") return { why: `${a.noVerdict ? `${causes.noVerdict}: ` : ""}${a.command} ${causes.endedBeforeSlot} (exit ${a.code}): nothing released${down}`, cause: a.noVerdict ? "noVerdict" : "endedBeforeSlot" };
-  if (kind === "noVerdict") return { why: `${causes.noVerdict} (exit ${a.code}): nothing released${down}`, cause: "noVerdict" };
+  // `lines`, the rehearsal's last lines: slot.ts says why it gave none when the machine ran out of memory (PRONTO-1761).
+  if (kind === "noVerdict") {
+    const memory = [...(a.lines ?? [])].reverse().find((l) => /: no verdict: memory\b/.test(l))?.trim().slice(0, 200);
+    return { why: `${causes.noVerdict} (exit ${a.code}${memory ? `; ${memory}` : ""}): nothing released${down}`, cause: "noVerdict" };
+  }
   // A rehearsal the driver ended past its ceiling (`ranMin` minutes run after its slot, `ceilingMin` the ceiling): its tree gave no verdict.
   if (kind === "hung") return { why: `${causes.hung} (it ran ${a.ranMin} min after its slot, the ceiling is ${a.ceilingMin} min) and was ended: nothing released${down}`, cause: "hung" };
   if (kind === "rehearsalFailed") return { why: `${causes.rehearsalFailed} (exit ${a.code}): nothing released${down}`, cause: "rehearsalFailed" };

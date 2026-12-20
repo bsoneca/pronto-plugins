@@ -72,7 +72,34 @@ to that merge and run `bin/pronto-harness` on every app, in one pull request.
 CI checks this repository's `tests/unit.ts` and `tests/unit/{select.js,shadow.js,shadow.json,schema.cue}`
 against the harness installed in an app.
 
-## Shared predictions never skip tests
+## Compare the impact graph against real executions
+
+Use two disposable, generated app checkouts with no `.task/unit` records, the same toolchain and the app's pinned CUE on PATH. From pronto-plugins:
+
+```sh
+deno run --no-config -A harness/impact.js /path/to/base /path/to/head
+```
+
+The command vets and exports each tree, runs the base, prints the predicted run and skip lists, then forces the head and compares exits and observations. Append suite names to limit **both** runs to a sample. CI exercises a sample when the experiment changes. A miss, changed trace, unknown outcome or failed execution exits nonzero. The CLI reports selection milliseconds separately from per-suite execution. Neither run skips tests, so these timings do not measure a faster gate.
+
+`tests/unit/impact.js` builds the [reverse graph](../docs/test-impact-graph.md) from registry imports, each suite's evaluated cases, and local observations. The runner treats a subprocess or an unresolved input as a reason to run. Never upload the local records. `tests/scenarios/impact.js` takes the rehearsal planner's input and additionally checks shared asset digests against the recorded checkout. It can only add to the existing plan. Neither adapter changes the required gate or release plan.
+
+## PRs reuse the last successful main run
+
+For a pull request into main, CI downloads the unit verdicts from the latest successful
+`ci.yml` push to main, by run ID and attempt. It never runs the base to build this baseline.
+The ordinary unit step vets and exports all cases and checks the entire inventory. A suite
+prints `actual=skipped result=cached` only when both the artifact and the rolling snapshot
+match the current inputs. The snapshot alone can contain results from failed workflows;
+the artifact alone cannot see later quarantines. Neither is enough on its own.
+
+Missing evidence runs the suite. A new runner, image, toolchain or changed input also runs it.
+Node filesystem calls bypass the Deno observer, so only content-hashed modules and the pinned
+`node:path` and `node:crypto` builtins qualify. A reached file with a computed `import(` runs too,
+and a run that uses `process.env`, `process.getBuiltinModule` or `Deno.env.toObject` publishes
+nothing. Main always runs in full. Set the repository
+variable `UNIT_REUSE=off` to force the full PR unit step without changing the workflow.
+The separate paired graph check above still verifies predictions when the planner changes.
 
 Set `UNIT_SHADOW_DIR` to a dedicated directory outside the checkout and `UNIT_SHADOW_SCOPE` to
 the same repository, app and trust domain in both checkouts. Give only trusted producers write
@@ -85,17 +112,20 @@ UNIT_ALL=1 UNIT_SHADOW_DIR="$HOME/.cache/pronto/unit-shadow" UNIT_SHADOW_SCOPE=p
 ```
 
 `prediction=hit actual=pass result=verified` means the reader ran every case and reproduced the
-writer's inputs. Shadow mode forces execution even without `UNIT_ALL`. A writer quarantines a hit
+writer's inputs. Without `UNIT_BASELINE_DIR`, shadow mode forces execution even without `UNIT_ALL`.
+With it, a PR skips only as the section above says. A writer quarantines a hit
 that fails or observes different stable inputs. A green run without stable observations is discarded.
 A reader reports `disagree` without changing trusted state. Writers prune records after seven days.
-Busy or expired leases never authorize publication. A missing or broken store leaves the real exit in charge.
+Busy or expired leases never authorize publication. A missing or broken store or baseline runs the suite,
+so the real exit stays in charge.
 
 The static slot adds scope, target and tool fingerprints to the local selector's inputs. Readers
 resolve hashed dependency names locally and recheck their aggregate SHA. Commands, remote access,
 unresolved paths and nonempty variables outside the machine's allowlist prevent publication.
 Never share `.task/unit`: those local records can include command arguments and absolute paths.
 
-This repository restores one GitHub Actions snapshot before host vetting. PRs only read.
+This repository restores one GitHub Actions snapshot before host vetting. PRs only read, and reuse it
+only when its key exists on main: a PR's own cache scope can hold a key with the same prefix.
 For commands with subprocesses, `.github/scripts/check-shadow.cue` declares the source trees
 and shared inputs. `check-shadow.js` fingerprints their names, modes, links and contents before
 and after the command, including the workflow, tool pins and runner image version. The three
@@ -104,18 +134,30 @@ The machine suite includes the local `devflow/schema.cue`. Its `flakeBoardPin` c
 fetches `origin/main` and compares that remote schema with the pinned commit. That live
 comparison sits outside the fingerprint and must always run, even on a predicted hit.
 
-Only the node release groups can reuse a green main verdict on a pull request. Set the
+The node release groups have a separate reuse policy. Set the
 repository variable `NODE_RELEASE_REUSE` to `off` to force execution. Main, `UNIT_ALL`,
 `SCENARIOS_ALL` and release rehearsals always run everything. Other checks, including
 the engine contracts, still run on a hit.
 
 `release_test.nu --plan` checks each case has one owner and reports each group's inputs.
-A change inside `node/engine/tests/release/` reruns the groups that load that file. Only
-the independent plugin directories and exact unit test paths in `check-shadow.cue` can
-otherwise change without forcing every group. The planner exports `release_groups.cue`
-alone. The later unit step still vets the whole unit package and runs devflow. A new
-test path, an unknown base, a shared helper, engine or workflow change, or a
-failed input check forces execution. An invalid plan runs the original full command.
+Nu reports the modules each group loads, including transitive test helpers. For data
+read at runtime, `release_groups.cue` names the readers. For example, a game fixture
+edit reruns `tenant`, `tenant-release`, `push` and `release`. Keep fixture copies,
+test package exports and host reads behind `release-input` so a new reader missing
+from the inventory fails its group, and `--plan` fails on a line of `release_test.nu`
+or the group and helper files that reads guarded data without `release-input`. Shared
+engine code, unassigned files and every root or nested engine module belong to every
+group. An invalid plan runs the original full command.
+
+Before the engine runs, CI checks the restored key belongs to a main push of this
+repository's CI workflow. Each skip needs matching inputs in both that cache and
+the latest successful main run's artifact. An independent change can advance the
+base without losing passes. A failed main rerun on the same inputs quarantines the
+group even while the artifact is green. Missing provenance, a workflow, tool or
+inventory change, or an unknown path forces a full run. Outside
+the engine, only the directories and exact paths reviewed in `check-shadow.cue`
+can change without invalidating every group. The harness templates are independent;
+the selector and store that CI imports from `tests/unit` remain shared.
 
 CI installs the tools and resolves fixture modules before comparing any group. It hashes
 the installed tools, runtimes and CUE cache, then runs up to two groups at a time
@@ -131,7 +173,7 @@ queues: it merges those verdicts into the latest snapshot by workflow run number
 Quarantine wins in either order. Its seven days start when it is set; seeing it again does not
 refresh the timestamp. If restore misses, the publisher seeds only after the caches API confirms
 there are no matching main snapshots. Eviction (seven days unused or cache capacity pressure) can
-erase quarantines as well as greens. That costs prediction history only: every suite still runs.
+erase quarantines as well as greens. Without a restored snapshot, PRs run all unit suites.
 Refresh the machine here with
 `cue export ./harness/export -e files | jq -j '.["tests/unit/shadow.json"].text' > tests/unit/shadow.json`.
 

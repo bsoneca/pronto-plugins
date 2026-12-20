@@ -32,11 +32,13 @@ const check = (what, ok) => {
 };
 
 // An error thrown at the page's listener, as the browser would raise it, and the one error event it sends.
-const thrown = async (error, { detail }) => {
+const thrown = async (error, { detail, rejection = false, objectDetail }) => {
 	await load();
 	globalThis.__prontoErrorDetail = detail;
+	globalThis.__prontoObjectErrorDetail = objectDetail;
 	beacons.length = 0;
-	listeners.error({ error, message: error.message });
+	if (rejection) listeners.unhandledrejection({ reason: error });
+	else listeners.error({ error, message: error instanceof Error ? error.message : "Uncaught [object Object]" });
 	documentListeners.visibilitychange();
 	return beacons.find((e) => e.type === "error");
 };
@@ -51,10 +53,75 @@ const withStack = (message, frames, name = "Error") => {
 const off = await thrown(withStack("secret ana@example.com", ["f (https://x.example/a.js:3:4)"]), { detail: false });
 check("off, an error is its type, kind and name alone", JSON.stringify(Object.keys(off).sort()) === JSON.stringify(["kind", "name", "session", "t", "type"]));
 
+const fault = { message: "failed for user@example.com", stack: "at save (https://x.example/app.js?key=private:7:8)", data: "private" };
+const expanded = { detail: true, objectDetail: true, rejection: true };
+check("object detail never promotes a bare number to a message", (await thrown(123456, expanded)).message === "");
+const pending = await thrown(fault, { detail: true, rejection: true });
+check("until object detail is on, a rejection keeps the old empty detail", pending.message === "" && pending.frame === "" && pending.stack === "");
+const disabled = await thrown(fault, { detail: true, objectDetail: false });
+check("object detail off keeps the browser fallback", disabled.message === "Uncaught [object Object]" && disabled.stack === "");
+for (const objectDetail of ["true", 1]) {
+	const event = await thrown(fault, { ...expanded, objectDetail });
+	check(`a ${typeof objectDetail} cannot enable object detail`, event.message === "" && event.stack === "");
+}
+for (const rejection of [false, true]) {
+	const event = await thrown(fault, { ...expanded, rejection });
+	check(`${event.kind}: an object keeps its redacted message and script frame`, event.message === "failed for <email>" && event.frame === "save (/app.js:7:8)" && event.stack === event.frame && !JSON.stringify(event).includes("private"));
+}
+const hidden = await thrown(fault, { ...expanded, detail: false });
+check("off, a rejected object sends no detail", hidden.name === "object" && !("message" in hidden) && !("stack" in hidden));
+const summary = await thrown({ code: "123456", error: "private", reason: 123456, status: 503, data: "private" }, expanded);
+// A random session id or timestamp can coincidentally contain the six digits.
+const payload = () => JSON.stringify(beacons, (key, value) => key === "session" || key === "t" ? undefined : value);
+check("only diagnostic field names and HTTP status leave the page", summary.message === '{"error":true,"reason":true,"code":true,"status":503}' && !/123456|private/.test(payload()));
+const code = await thrown({ message: "code 123456" }, expanded);
+check("a short code in an object message stays private", code.message === "code <number>" && !payload().includes("123456"));
+const numeric = await thrown(Object.assign(Object.create({ message: "code 1234" }), {
+	stack: "at 123456 (/app/987654.js:654321:1)\nload@/app/%31%32%33%34.js:123:4567",
+}), expanded);
+check("inherited messages and object frames hide four digits or more", numeric.message === "code <number>" && numeric.frame === "<number> (/app/<number>.js:<number>:1)" && numeric.stack.endsWith("load@/app/<number>.js:123:<number>") && !/\d{4}/.test(payload()));
+for (const status of ["private", 123456, 200.5]) {
+	const invalid = await thrown({ status }, expanded);
+	check(`status ${status} contributes only its field name`, invalid.message === '{"status":true}');
+}
+const long = await thrown({ message: "bad ".repeat(60) }, expanded);
+check("an object's message has the same cap", long.message === "bad ".repeat(50));
+const cyclic = { reason: "failed for user@example.com" };
+cyclic.data = cyclic;
+const reason = await thrown(cyclic, expanded);
+check("a cyclic object's summary omits the reason value", reason.message === '{"reason":true}');
+for (const [what, value] of [
+	["throwing getter", { get message() { throw new Error("x"); } }],
+	["throwing proxy", new Proxy({}, { get() { throw 1; } })],
+]) {
+	const event = await thrown(value, expanded);
+	check(`a ${what} sends one rejection with an empty message`, beacons.length === 1 && event?.kind === "rejection" && event.message === "");
+}
+const move = await thrown({ message: "illegal e2e4" }, { ...expanded, rejection: false });
+check("a suppressed object message stays suppressed despite the browser fallback", move.message === "");
+
 // On: the saved-game message is dropped whole.
 const game = await thrown(withStack("Illegal move in saved game: e2e4 in rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", ["f (/a.js:3:4)"]), { detail: true });
 check("a message holding a position or a move is dropped", game.message === "");
 check("on, the event carries a browser tag from the fixed list", ["instagram", "facebook", "wv", "other"].includes(game.browser));
+
+for (const code of ["1234", "12345", "123456", "1234567", "123 456", "123-456", "１２３４５６", "١٢-٣٤"]) {
+	const e = await thrown(withStack(`err ${code}`, [`f (/user/${code.replace(" ", "%20")}/a.js:9:2)`, `g (/${encodeURIComponent(code)}.js:3:4)`]), { detail: true });
+	check(`Error message hides ${code}`, e.message === "err <number>");
+	check(`Error frame hides ${code}`, e.frame === "f (/user/<number>/a.js:9:2)");
+	check(`Error stack hides ${code}`, e.stack === "f (/user/<number>/a.js:9:2)\ng (/<number>.js:3:4)");
+}
+const bundle = await thrown(withStack("render failed on attempt 123", ["render1234 (/app.ab123456cd.js:12345:67890)", "load (/chunk.a1b2c3.mjs:1234:5678)"]), { detail: true });
+check("ordinary text and short numbers stay", bundle.message === "render failed on attempt 123");
+check("a numeric code in a hash leaves no partial hash or function code, and coordinates stay", bundle.frame === "render<number> (/app.js:12345:67890)");
+check("an unaffected hash and its coordinates stay", bundle.stack.endsWith("load (/chunk.a1b2c3.mjs:1234:5678)"));
+const hashed = await thrown(withStack("render failed", ["render (/assets/index.4f3a9012e.js:1:12345)"]), { detail: true });
+check("four digits inside a build hash remove the whole hash before the frame leaves", hashed.frame === "render (/assets/index.js:1:12345)" && hashed.stack === hashed.frame);
+const grouped = await thrown({ message: "err １２３-４５６", stack: "load@/12/34/chunk.123456.mjs:1234:2" }, expanded);
+check("object detail uses the same code and hash scrub and keeps masking its own coordinates", grouped.message === "err <number>" && grouped.frame === "load@/<number>/chunk.mjs:<number>:2");
+for (const saved of ["8/8/8/8/8/8/8/8", "e2e4"]) {
+	check(`a code does not rescue ${saved}`, (await thrown(new Error(`err 123456 ${saved}`), { detail: true })).message === "");
+}
 
 // The exception header never rides the stack, even ending in a location.
 const header = await thrown(withStack("contact user@example.com:12:34", ["f (https://x.example/a.js:3:4)"]), { detail: true });
@@ -125,6 +192,34 @@ check("a token is cut and keyJson.js is kept without a lookbehind", jwt.message 
 // The message: redacted in the page.
 const message = await thrown(withStack("failed for ana@example.com at https://x.example/p?q=1", ["f (/a.js:1:2)"]), { detail: true });
 check("a message loses its address and url", message.message === "failed for <email> at <url>");
+
+const capped = await thrown(withStack("１２３４５６７８９０" + "ok ".repeat(63) + "!TAIL", [
+	`f (/${"%31".repeat(7)}/${"ok/".repeat(59)}TAIL.js:1:2)`,
+]), { detail: true });
+check("a shorter mask cannot reveal the message tail", capped.message === "<number>" + "ok ".repeat(63) + "!");
+const repeated = await thrown({ message: "1234\t5678 secretword ".repeat(12) + "END" }, expanded);
+check("the original object masks consume the message budget before grouped codes are hidden", repeated.message === "<number>\t<number> secretword ".repeat(12).slice(0, 200));
+const split = await thrown({ message: "ok ".repeat(66) + "123456" }, expanded);
+check("the cut cannot expose a prefix of an already masked object code", split.message === "ok ".repeat(66) + "<n");
+check("a shorter path cannot reveal the frame tail", !capped.frame.includes("TAIL") && !capped.stack.includes("TAIL"));
+const wide = `load (/${"ok/".repeat(42)}index.4f3a9012e.js:1:2)`;
+const budget = await thrown(withStack("failed", [wide, wide, wide, wide, "TAIL (/app.js:1:2)"]), { detail: true });
+check("shorter frames cannot buy another stack line", budget.stack.split("\n").length === 4 && !budget.stack.includes("TAIL"));
+
+// Ten different keys still fill the page, even when the transmitted errors look identical.
+await load();
+beacons.length = 0;
+for (const text of ["1000", "1001"]) {
+	for (let n = 1000; n < 1005; n++) {
+		const error = withStack(`err ${text}`, [`f (/${n}/a.js:1:2)`]);
+		listeners.error({ error });
+		listeners.error({ error });
+	}
+}
+listeners.error({ error: new Error("eleventh") });
+documentListeners.visibilitychange();
+const admitted = beacons.filter((e) => e.type === "error");
+check("dedupe and the page cap use the original message and frame", admitted.length === 10 && admitted.every((e) => e.message === "err <number>" && e.frame === "f (/<number>/a.js:1:2)"));
 
 // The tag.
 userAgent = "Mozilla/5.0 (iPhone) Instagram 457.0.0.34.70 (iPhone14,5)";

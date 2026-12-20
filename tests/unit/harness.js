@@ -44,7 +44,9 @@ export async function checkRuns(name, files, runs) {
         ImageOS: run.os ?? "ubuntu", ImageVersion: run.image ?? "one", GITHUB_STEP_SUMMARY: `${tmp}/summary-${i}`,
         PLAN: run.invalid ? "{" : JSON.stringify(run.plan ?? []), PLAN_EXIT: String(run.planExit ?? 0),
         GITHUB_EVENT_NAME: run.pr ? "pull_request" : "push", GITHUB_REF: "refs/heads/main",
-        RELEASE_REUSE: run.reuse && !run.off ? "1" : "0", RELEASE_BASE: base ?? "",
+        GITHUB_SHA: base ?? "", RELEASE_REUSE: run.reuse && !run.off ? "1" : "0", RELEASE_BASE: base ?? "",
+        UNIT_BASELINE_DIR: run.unverified ? "" : `${tmp}/${run.empty ? "empty" : "baseline"}`,
+        FAIL_GROUP: run.failGroup ?? "",
         RELEASE_INPUTS: run.noInputs ? "" : sha(run.runtime ?? "pinned"),
         SCENARIOS_ALL: run.scenarios ? "1" : "", STACK_PRIORITY: run.rehearsal ? "release" : "",
         CHECK_NODE_VERSION: run.node ?? "one", UNIT_ALL: run.force ? "1" : "", OUTCOME: run.outcome ?? "pass",
@@ -53,13 +55,19 @@ export async function checkRuns(name, files, runs) {
         if [ "$1" = --plan ]; then touch .git/planned; echo "$PLAN"; exit "$PLAN_EXIT"; fi
         echo "ran:$UNIT_ALL"
         echo "args:$*"
-        if [ "$OUTCOME" = fail-a ] && [ "$2" = a ]; then exit 7; fi
+        if [ -n "$FAIL_GROUP" ] && [ "$2" = "$FAIL_GROUP" ]; then exit 7; fi
         case "$OUTCOME" in fail) exit 7;; drift) echo edit >> node/engine/source;; esac`;
       const r = await new Deno.Command(Deno.execPath(), { cwd, env, clearEnv: true,
         args: ["run", "--no-config", "-A", `${scripts}check-shadow.js`, name, "sh", "-c", command, "check"],
       }).output();
       const out = decode(r.stdout);
       if (run.reuse) {
+        if (!run.pr && r.success) {
+          await Deno.mkdir(`${tmp}/baseline`, { recursive: true });
+          for (const f of Deno.readDirSync(`${tmp}/unit-shadow`)) {
+            if (f.name.endsWith(".json")) await Deno.copyFile(`${tmp}/unit-shadow/${f.name}`, `${tmp}/baseline/${f.name}`);
+          }
+        }
         const args = [...out.matchAll(/^args:(.*)$/gm)].map((a) => a[1]);
         const skipped = [...out.matchAll(/group:([\w-]+): prediction=hit actual=skipped/g)].map((a) => a[1]);
         if (run.summary) {
@@ -110,7 +118,7 @@ export function shadowPrivate(cmd, env, open) {
 
 // Two independent copies of the runner. The fixture's unobserved switch simulates
 // a false prediction without changing the cases, modules or observed inputs.
-export async function shadowRuns(runs, cases) {
+export async function shadowRuns(runs, cases, node = true) {
   const root = await Deno.makeTempDir();
   const shared = `${root}/shared`;
   try {
@@ -121,21 +129,34 @@ export async function shadowRuns(runs, cases) {
       for (const f of ["unit.ts", "unit/select.js", "unit/shadow.js", "unit/shadow.json", "unit/schema.cue"]) {
         await Deno.writeFile(`${cwd}/tests/${f}`, await Deno.readFile(new URL(`../${f}`, import.meta.url)));
       }
-      await Deno.writeTextFile(`${cwd}/tests/unit/registry.js`, `import { existsSync } from 'node:fs';
-export const registry = (_suite) => ({ sample: { check: () => Deno.readTextFileSync('input').length && Deno.env.get('TZ') && !existsSync('fail') } });`);
+      // node: true imports node:fs, "builtin" fetches it at run time, which deno info cannot list.
+      // "worker" reads the switch in a Worker's isolate, which the runner's patches never reach.
+      const exists = node === "builtin" ? "process.getBuiltinModule('node:fs').existsSync" : "existsSync";
+      const base = "Deno.readTextFileSync('input').length > 0 && !!Deno.env.get('TZ')";
+      await Deno.writeTextFile(`${cwd}/tests/unit/worker.js`, "self.onmessage = () => { let ok = false; try { Deno.statSync('fail'); } catch { ok = true; } self.postMessage(ok); };");
+      const check = node === "worker"
+        ? `() => new Promise((done) => { const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }); w.onmessage = (e) => { w.terminate(); done(${base} && e.data); }; w.postMessage(0); })`
+        : `() => ${base}${node ? ` && !${exists}('fail')` : ""}`;
+      await Deno.writeTextFile(`${cwd}/tests/unit/registry.js`, `${node === true ? "import { existsSync } from 'node:fs';" : ""}
+export const registry = (_suite) => ({ sample: { check: ${check} } });`);
     }
     const results = [];
-    for (const { copy, all, reader, input, fail, scope, zone, lock } of runs) {
+    for (const { copy, all, reader, input, fail, scope, zone, lock, publish, baseline, event, release } of runs) {
       const cwd = `${root}/${copy}`;
       await Deno.writeTextFile(`${cwd}/input`, input ?? "sample");
       await Deno.writeTextFile(`${cwd}/mise.lock`, lock ?? "pin");
       if (fail) await Deno.writeTextFile(`${cwd}/fail`, "");
       const env = { CUE: Deno.env.get("CUE"), PATH: Deno.env.get("PATH"), TMPDIR: root, TZ: zone ?? "Etc/UTC",
         UNIT_CASES_FROM: `${root}/cases`, UNIT_SHADOW_DIR: shared, UNIT_SHADOW_SCOPE: scope ?? "fixture", UNIT_SHADOW_WRITE: reader ? "0" : "1",
+        UNIT_BASELINE_DIR: baseline ? `${root}/${baseline}` : "", GITHUB_EVENT_NAME: event ?? "pull_request", STACK_PRIORITY: release ? "release" : "",
         UNIT_ALL: all ? "1" : "", NO_COLOR: "1" };
       const r = await new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "sample"], cwd, env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
+      if (publish && r.success) {
+        await Deno.mkdir(`${root}/${publish}`);
+        for (const f of Deno.readDirSync(shared)) if (f.name.endsWith(".json")) await Deno.copyFile(`${shared}/${f.name}`, `${root}/${publish}/${f.name}`);
+      }
       const out = new TextDecoder().decode(r.stdout);
-      const m = /shadow prediction=(\w+) actual=(\w+) result=(\w+)/.exec(out);
+      const m = /(?:shadow|main) prediction=(\w+) actual=(\w+) result=(\w+)/.exec(out);
       if (!m) throw new Error(`no comparison: ${out} ${new TextDecoder().decode(r.stderr)}`);
       results.push([m[1], m[2], m[3], r.code, /^sample > executes \.\.\. (ok|FAILED)/m.test(out)]);
     }
