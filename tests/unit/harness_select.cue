@@ -246,6 +246,19 @@ _scenSelectApp: {
 cases: "a check that ships tests/scenarios/select.ts reports no image problem, though select.ts names the stack's process file, which the image does not hold": {suite: "harness", steps: [
 	{call: "harness.lintIn", args: ["image", _scenSelectApp], expect: {code: 0, out: "lint image: ok", err: ""}, why: "select.ts is the host tier's: what it names is not read in an image"},
 ]}
+// A host-tier file's imports are still required (PRONTO-4449 review): tests/scenarios.ts imports select.ts, which imports ../impact.js.
+_scenImportApp: {
+	"bayt.json":                  json.Marshal({name: "x"})
+	".bayt/bayt.scn.json":        json.Marshal({name: "scn", compose: {command: ["deno", "run", "tests/scenarios.ts"]}})
+	".bayt/Dockerfile.scn":       "FROM scratch AS scn\nCOPY tests/scenarios.ts tests/scenarios.ts\nCOPY tests/scenarios tests/scenarios\n"
+	".bayt/process-compose.yaml": "processes: {}\n"
+	"tests/scenarios.ts":         "import { select } from \"./scenarios/select.ts\";\nexport const f = select;\n"
+	"tests/scenarios/select.ts":  "import { x } from \"../impact.js\";\nexport const select = () => x + Deno.readTextFileSync(\".bayt/process-compose.yaml\");\n"
+	"tests/impact.js":            "export const x = 1;\n"
+}
+cases: "a check whose host-tier select.ts imports a file the image lacks still reports it, and not what select.ts names": {suite: "harness", steps: [
+	{call: "harness.lintIn", args: ["image", _scenImportApp], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  scn: tests/impact.js is read by tests/scenarios/select.ts (run from tests/scenarios.ts) but is not in the image"}, why: "the runner would crash at import without impact.js"},
+]}
 cases: "a file only a tree of the whole app or a dir line names is ownerless, so it selects every chunk": {suite: "harness", steps: [
 	{call: "harness.touched", args: [{
 		base: _base

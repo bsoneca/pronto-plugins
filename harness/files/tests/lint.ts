@@ -293,6 +293,8 @@ async function reads(entry: string): Promise<Map<string, string>> {
     const src = await text(file);
     if (src === null) continue;
     for (const [lit, imported] of literals(src)) {
+      // A host-tier file's imports are followed (the runner crashes at import without them); the paths it merely names are of the host.
+      if (hostTier(file) && !imported) continue;
       // A "/path" is a URL the running app serves, not a file the driver opens.
       if (!lit || lit.length > 200 || lit.startsWith("/") || lit.includes("://") || scratch.has(lit.replace(/^(\.\/)?/, "").split("/")[0]) ||!fileLike.test(lit) || !(lit.includes("/") || /\.\w{1,6}$/.test(lit))) continue;
       const relative = lit.startsWith("./") || lit.startsWith("../");
@@ -308,7 +310,7 @@ async function reads(entry: string): Promise<Map<string, string>> {
           // What the driver imports it runs, so what that reads counts; a path in a string is
           // only read (a page's flags.js, the scripts a child spawns are named by release.cue,
           // below). A file first seen as a string and imported later is still followed.
-          if (imported && !hostTier(f)) queue.push(f);
+          if (imported) queue.push(f);
         }
         break;
       }

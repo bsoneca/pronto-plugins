@@ -24,6 +24,7 @@ _assetRun: {
 _localGraph: {INTEGRATE_LOCAL_DRIVERS: "all", SCENARIOS_BASE: "HEAD"}
 _stack: ".bayt/process-compose.yaml"
 _cleanStack: "processes:\n  crud:\n    entrypoint: [mise, x, --, nu, -c, exec postgrest]\n"
+_gateRelease: "const cue = (e: string) => run([\"cue\", \"export\", \"-e\", e, \"./release.cue\"]);\n"
 _runnerFlags: "const flagsSpec = await Deno.readTextFile(here(\"../flags_spec.cue\")).catch(() => null);\n"
 cases: {
 	"impact: a green from a previous main still sees its old SQL edges and opaque routes": {suite: "graph", steps: [
@@ -38,6 +39,11 @@ cases: {
 		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, extra: {(_stack): "processes:\n  t:\n    entrypoint: [mise, x, --, cue, export, .]\n", "prod_watch.cue": "prodWatch: noise: {}\n"}, change: "prod_watch.cue", text: "prodWatch: noise: {x: 1}\n"}], expect: {fetched: ["/x.js"], run: ["a", "b", "c"], cached: []}, why: "a process of the stack runs cue"},
 		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, runner: _runnerFlags, extra: {(_stack): _cleanStack, "flags_spec.cue": "flagsLive: url: \"https://a.example\"\n"}, change: "flags_spec.cue", text: "flagsLive: url: \"https://b.example\"\n"}], expect: {fetched: ["/x.js"], run: ["a", "b", "c"], cached: []}, why: "the runner reads flags_spec.cue"},
 		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, runner: _runnerFlags, extra: {(_stack): _cleanStack, "prod_watch.cue": "prodWatch: noise: {}\n"}, change: "prod_watch.cue", text: "prodWatch: noise: {x: 1}\n"}], expect: {fetched: ["/x.js"], run: [], cached: ["a", "b", "c"]}, why: "the same runner, another file: only the file it names concerns"},
+	]}
+	"impact: CUE the gate evaluates to build the stack selects every scenario (release.cue, cue.mod), though no process names it (PRONTO-4449)": {suite: "graph", steps: [
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, extra: {(_stack): _cleanStack, "release.cue": "GCP: name: \"a\"\n", "tests/gate/upgrade-from-released.ts": _gateRelease}, change: "release.cue", text: "GCP: name: \"b\"\n"}], expect: {fetched: ["/x.js"], run: ["a", "b", "c"], cached: []}, why: "gate/upgrade-from-released.ts names release.cue"},
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, extra: {(_stack): _cleanStack, "cue.mod/module.cue": "module: \"x.test/a\"\n", "tests/gate/upgrade-from-released.ts": _gateRelease}, change: "cue.mod/module.cue", text: "module: \"x.test/b\"\n"}], expect: {fetched: ["/x.js"], run: ["a", "b", "c"], cached: []}, why: "the module file is a pin"},
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, extra: {(_stack): _cleanStack, "prod_watch.cue": "prodWatch: noise: {}\n", "tests/gate/upgrade-from-released.ts": _gateRelease}, change: "prod_watch.cue", text: "prodWatch: noise: {x: 1}\n"}], expect: {fetched: ["/x.js"], run: [], cached: ["a", "b", "c"]}, why: "the same gate code, an ops-only file"},
 	]}
 	"impact: a page-spec CUE change selects through the generated asset it moved, and no further": {suite: "graph", steps: [
 		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h2"}, client: ["web/"], extra: {(_stack): _cleanStack, "spec/gold.cue": "gold: 1\n", "web/x.js": "export const gold = 1;\n"}, change: "spec/gold.cue", text: "gold: 2\n", also: {"web/x.js": "export const gold = 2;\n"}}], expect: {fetched: ["/x.js"], run: ["a", "b"], cached: ["c"]}, why: "a and b loaded /x.js and the live stack serves other bytes than they recorded"},

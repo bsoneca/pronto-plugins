@@ -45,10 +45,11 @@
 //     documentation above (release-cron's `concerns`: files outside the app concern no check);
 //   - app CUE (outside tests/), when nothing reads it while the scenarios run (cueReaders): CUE reaches a stack only through the
 //     files it generates, which are in the diff and judged above (the page's assets, the database's SQL), unless the stack's
-//     process file runs or names `cue`, or the runner's own sources name the file (tests/scenarios.ts reads flags_spec.cue).
-//     Where that cannot be read, the CUE file is unattributable. The limit: this is evidence, not proof. A process or the runner that reads app
-//     CUE at run time (a script that calls `cue` or opens a .cue file) must run `cue` in the process file or name the file in a string literal
-//     of the runner's sources; one that builds the name at run time, or evaluates CUE inside a script the process file only starts, is not seen;
+//     process file runs or names `cue`, or the code the gate runs (the runner and its helpers, tests/slot.ts, tests/gate/*.ts) names the file
+//     (tests/scenarios.ts reads flags_spec.cue, gate/upgrade-from-released.ts evaluates release.cue). cue.mod/module.cue always concerns.
+//     Where that cannot be read, the CUE file is unattributable. The limit: this is evidence, not proof. A process or the gate's code that reads
+//     app CUE at run time (a script that calls `cue` or opens a .cue file) must run `cue` in the process file or name the file in the code the gate
+//     runs; one that builds the name at run time, or evaluates CUE inside a script the process file only starts, is not seen;
 //   - otherwise unattributable, and every scenario runs. So is a file outside the app that is not
 //     documentation or in a sibling app (a tool pin, the root's files, pronto/), a scenario with no record,
 //     and a git that cannot say.
@@ -251,20 +252,24 @@ export function fileConcern(f: string, served: string[], c: Concern): null | { c
 // The stack is brought up from the tree on disk after `generate`: the page, the database and the services see the app's CUE through what it generated
 // (tracked, held by guard-generated, so in the diff and judged by fileConcern), unless a process of the stack evaluates CUE itself. `compose` is the
 // stack's process file (.bayt/process-compose.yaml): it must be there, hold processes and, less its comments, name no `cue` command and no .cue file.
-// `sources` are the runner's own files (tests/scenarios.ts, tests/scenarios/*.ts): a .cue file they name by a string literal is read by the run
-// (flags_spec.cue, for the production gate). A fact that cannot be read (null) is no evidence, so every CUE file concerns the scenarios.
+// `sources` are every piece of code the local gate runs (the runner and tests/scenarios/*.ts, tests/slot.ts, tests/gate/*.ts): a .cue file they name
+// is read by the run (flags_spec.cue for the production gate; release.cue, which gate/upgrade-from-released.ts evaluates to build the stack).
+// cue.mod/module.cue, whose imports every CUE file resolves, always concerns, like the pins. A fact that cannot be read (null) is no evidence, so every CUE file concerns the scenarios.
 // What it cannot see (PRONTO-4449): a process whose script evaluates CUE without `cue` in the process file (a nu or deno script that runs cue or
 // reads app CUE), and a runner that builds a .cue name at run time. The audit that backs the rule (docs/test-selection.md) is a snapshot: such a
-// reader must say so in the process file or by a literal, or the rule does not know of it.
+// reader must say so in the process file or in the code the gate runs, or the rule does not know of it.
 export function cueReaders(compose: string | null, sources: string[] | null): (f: string) => string | null {
   const code = (t: string) => t.split("\n").filter((l) => !/^\s*(#|\/\/|\*|\/\*)/.test(l)).join("\n");
   let stack: string | null = null;
   if (compose === null || sources === null) stack = "what runs the stack or the scenarios cannot be read, so what reads CUE is unknown";
   else if (!/^processes:/m.test(code(compose))) stack = "the stack's process file holds no processes, so what reads CUE is unknown";
-  else if (/(^|[^A-Za-z0-9_.\/-])cue([^A-Za-z0-9_-]|$)|\.cue\b/.test(code(compose))) stack = "the stack's process file runs cue or names a .cue file";
+  // cue by its name, by a path (`.../cue export`, `tools/cue-budget/cue`), through $CUE, or a .cue file; matching too much only fails open.
+  else if (/(^|[^A-Za-z0-9_])cue([^A-Za-z0-9_-]|$)|\$\{?CUE\b|\.cue\b/.test(code(compose))) stack = "the stack's process file runs cue or names a .cue file";
+  // Every .cue name the code names, in a literal, a template (`${dir}/release.cue`) or an argument.
   const named = new Set<string>();
-  for (const t of sources ?? []) for (const m of code(t).matchAll(/["'`]([\w.\/-]*\w\.cue)["'`]/g)) named.add(basename(m[1]));
-  return (f) => stack ?? (named.has(basename(f)) ? `the runner reads ${basename(f)}` : null);
+  for (const t of sources ?? []) for (const m of code(t).matchAll(/[\w.-]*\w\.cue\b/g)) named.add(basename(m[0]));
+  return (f) => stack ?? (f === "cue.mod/module.cue" || f.endsWith("/cue.mod/module.cue") ? "it names the imports of every CUE file, which the gate evaluates"
+    : named.has(basename(f)) ? `the runner or the gate reads ${basename(f)}` : null);
 }
 
 // What a rehearsal's ledger keeps of a scenario that ran green (PRONTO-3381): ~/.cache/pronto/rehearsals/<app>/scenarios/<id>.json,
@@ -593,10 +598,15 @@ function build<S extends Keyed>(runner: string, url: string, scenarios: S[], cli
   let readers: ((f: string) => string | null) | undefined;
   const cue = (f: string) => (readers ??= cueReaders(
     (() => { try { return Deno.readTextFileSync(join(root, ".bayt", "process-compose.yaml")); } catch { return null; } })(),
+    // Every piece of code the local gate runs: the runner and its helpers, the slot (it prepares the stack: gate/upgrade-from-released.ts
+    // evaluates release.cue). The runner must be readable; a helper a folder lacks is not there to read.
     (() => {
+      const dir = dirname(fileURLToPath(runner));
+      const list = (d: string) => { try { return [...Deno.readDirSync(d)].filter((e) => e.isFile && e.name.endsWith(".ts")).map((e) => join(d, e.name)); } catch { return []; } };
       try {
-        const dir = dirname(fileURLToPath(runner));
-        return [fileURLToPath(runner), ...[...Deno.readDirSync(join(dir, "scenarios"))].filter((e) => e.isFile && e.name.endsWith(".ts")).map((e) => join(dir, "scenarios", e.name))].map((p) => Deno.readTextFileSync(p));
+        const out = [Deno.readTextFileSync(fileURLToPath(runner))];
+        for (const p of [join(dir, "slot.ts"), ...list(join(dir, "scenarios")), ...list(join(dir, "gate"))]) { try { out.push(Deno.readTextFileSync(p)); } catch { /* not there */ } }
+        return out;
       } catch { return null; }
     })(),
   ))(f);
