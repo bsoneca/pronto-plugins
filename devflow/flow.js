@@ -1357,11 +1357,15 @@ export function stuckOf(facts, now, hours = 6) {
 
 /** The pull requests nobody is driving (the owner, 2026-11-22: PR 1647 sat two hours red with no session). `prs`:
  * open pull requests as `{repo, number, isDraft, commits: [{committedDate}], comments: [{createdAt}],
- * reviews: [{submittedAt}], checks: [{name, conclusion, completedAt}]}` (gh's `statusCheckRollup`, its `status` and
- * `conclusion` upper case). A draft is never listed. One is forgotten when (a) nothing happened on it in `hours`
- * (a commit, a comment, a review or a check completing), or (b) a check failed and no commit came after the
- * failure. `[{repo, number, age, why}]`, `age` since its last activity; `why` is `idle 2h`, `red: review (security)
- * 2h, no push since`, or both joined by `; `. A cancelled or skipped check is no failure. */
+ * reviews: [{submittedAt}], checks: [{name, conclusion, completedAt, startedAt?, status?, workflowName?}]}` (gh's
+ * `statusCheckRollup`, its `status` and `conclusion` upper case). A draft is never listed. One is forgotten when (a) nothing
+ * happened on it in `hours` (a commit, a comment, a review or a check completing), or (b) a check failed and no commit came
+ * after the failure. A check is judged by its newest run on the head (PRONTO-4446, 2026-12-21: the no-automerge hold runs of
+ * `ci` failed and a later run passed, and #2787 and four more were listed red): the rollup holds every run, so runs are
+ * grouped by workflow and name and the one that started last stands for the check; a run still going is pending, never red.
+ * `[{repo, number, age, why}]`, `age` since its last activity; `why` is `idle 2h`, `red: review (security) 2h, no push since`,
+ * or both joined by `; `, then `pending: ci, gate` for the checks whose newest run is still going. A cancelled or skipped
+ * check is no failure. */
 export function forgottenPrs(prs, now, hours = 1) {
   const t = (at) => Date.parse(at ?? "");
   const at = (list, field) => list.map((x) => t(x[field])).filter(Number.isFinite);
@@ -1376,11 +1380,21 @@ export function forgottenPrs(prs, now, hours = 1) {
     const whys = [];
     const since = Number.isFinite(last) ? new Date(last).toISOString() : null;
     if (!since || new Date(now).getTime() - last >= hours * 3600000) whys.push(`idle ${since ? ageOf(since, now) : "?"}`);
-    const red = checks.filter((c) => late.includes(c.conclusion) && Number.isFinite(t(c.completedAt)) && !(t(c.completedAt) < pushed));
+    const newest = new Map();
+    for (const c of checks) {
+      const key = `${c.workflowName ?? ""}\n${c.name}`;
+      const ran = (x) => t(x.startedAt ?? x.completedAt);
+      const was = newest.get(key);
+      if (!was || !(ran(c) < ran(was))) newest.set(key, c);
+    }
+    const current = [...newest.values()];
+    const red = current.filter((c) => late.includes(c.conclusion) && Number.isFinite(t(c.completedAt)) && !(t(c.completedAt) < pushed));
     if (red.length) {
       const first = red.reduce((a, c) => (t(c.completedAt) < t(a.completedAt) ? c : a));
       whys.push(`red: ${red.map((c) => c.name).join(", ")} ${ageOf(first.completedAt, now)}, no push since`);
     }
+    const going = [...new Set(current.filter((c) => ["", "PENDING", "EXPECTED", undefined, null].includes(c.conclusion) || (c.status && c.status !== "COMPLETED")).map((c) => c.name))];
+    if (whys.length && going.length) whys.push(`pending: ${going.join(", ")}`);
     if (whys.length) out.push({ repo: p.repo, number: p.number, age: since ? ageOf(since, now) : "?", why: whys.join("; ") });
   }
   return out;
