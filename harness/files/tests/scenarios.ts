@@ -820,7 +820,7 @@ export class Run {
     if ("block" in st) {
       // A request the page makes is refused, as a network that is down refuses it: for a step that would leave the page (a provider's
       // sign-in, whose real broker or Google a test must never reach) and is asked what it sent before it goes.
-      await a.ctx.route(new RegExp(st.block), refuse(a.blocked));
+      await a.ctx.route(new RegExp(st.block), refuse(() => a.blocked));
       return;
     }
     // Sign-in.

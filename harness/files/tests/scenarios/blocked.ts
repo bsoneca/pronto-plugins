@@ -7,8 +7,10 @@
 export type Refusable = { request(): { url(): string }; abort(reason: string): Promise<void> };
 
 // The handler of a `block` step: the address is kept before the request is refused, so a step that polls sees it as soon as the page has left.
-export const refuse = (seen: string[]) => (route: Refusable): Promise<void> => {
-  seen.push(route.request().url());
+// It is registered on the browser context and outlives a tab, which starts its actor's list anew (a `revisit`), so it asks for the
+// list at each request instead of holding the one it was given.
+export const refuse = (seen: () => string[]) => (route: Refusable): Promise<void> => {
+  seen().push(route.request().url());
   return route.abort("blockedbyclient").catch(() => {});
 };
 

@@ -1318,5 +1318,9 @@ cases: "a refused navigation is judged by its address, query included, and a ste
 		{get: "holds", expect: false, why: "the path is the request's path, not text in another one's query"},
 		{call: "harness.blockedAsked", args: [[], _blockedPath, ".*"]},
 		{get: "holds", expect: false, why: "strict: no refused request is no match, whatever the pattern"},
+		{call: "harness.blockedAfterNewTab", args: [["https://app.example/auth/oidc/google/start?return=%2F"], [_blockedAsk], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: true, why: "a new tab starts the actor's list anew, and the handler registered before it still records into the new one"},
+		{call: "harness.blockedAfterNewTab", args: [[_blockedAsk], [], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: false, why: "what a tab before the swap refused is not the new tab's"},
 	]
 }
