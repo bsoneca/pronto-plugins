@@ -21,7 +21,8 @@ def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	for svc in [database crud electric auth caddy migrate] {
 		assert (has $bake.0 $"--set ($svc).tags=127.0.0.1:5000/aprende-($svc):release") $"($svc) is tagged as the node names it"
 	}
-	assert (not ($bake.0 | str contains "cache-from")) "the buildkitd's own cache, not the registry's"
+	assert (not ($bake.0 | str contains "--cache-from")) "the buildkitd's own cache, not the registry's"
+	assert (has $bake.0 "--set *.cache-from= --set *.cache-to=") "and an app's compose that names a registry cache is cleared: a release holds no credential for it"
 	# the database's tag is its PG_MAJOR, read from the registry through the tunnel
 	let crane = (open --raw ($w.dir | path join crane.log) | lines)
 	assert ($crane.0 =~ $"^config --insecure 127.0.0.1:($fwd.registry)/aprende-database@sha256:[0-9a-f]{64}$") $crane.0
@@ -174,6 +175,7 @@ def test_a_local_build_bakes_before_the_tunnel_and_the_lease_and_pushes_with_cra
 	assert (has $bake.0 "--provenance=false")
 	assert (has $bake.0 "--set *.platform=linux/amd64")
 	assert (not ($bake.0 | str contains "--push")) "the bake pushes nothing: crane does"
+	assert (has $bake.0 "--set *.cache-from= --set *.cache-to=") "no registry cache is read or written: an app's compose names Depot's, and a release holds no credential for it"
 	for svc in [database crud electric auth caddy migrate] {
 		assert (has $bake.0 $"--set ($svc).output=type=oci,dest=") $"($svc) is exported as an OCI archive"
 		assert (has $bake.0 $"--set ($svc).tags=127.0.0.1:5000/aprende-($svc):release") $"($svc) is tagged as the node names it"
