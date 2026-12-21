@@ -1428,7 +1428,7 @@ sed -e "s|__DIR__|${tmp}/home/.local/share/pronto/cue-budget|g" -e "s|__HOME__|$
     const run = async (dir, env = {}) => {
       const o = await new Deno.Command("/bin/sh", {
         args: [`${machine}status.sh`], clearEnv: true,
-        env: { PATH: `${tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: `${tmp}/home`, CUE_BUDGET_DIR: `${tmp}/${dir}`, ...env }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(60_000),
+        env: { PATH: `${tmp}/bin:${Deno.env.get("PATH") ?? "/usr/bin:/bin"}`, HOME: `${tmp}/home`, CUE_BUDGET_DIR: `${tmp}/${dir}`, ...env }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(60_000),
       }).output();
       return { code: o.code, out: decode(o.stdout), err: decode(o.stderr) };
     };

@@ -17,7 +17,7 @@ label=dev.pronto.cue-watchdog
 plist="$HOME/Library/LaunchAgents/$label.plist"
 
 sum() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -c1-8; }
-day() { stat -f %Sm -t %Y-%m-%d "$1" 2>/dev/null || date -r "$(stat -c %Y "$1")" +%Y-%m-%d 2>/dev/null || echo "?"; }
+day() { date -r "$1" +%Y-%m-%d 2>/dev/null || echo "?"; }
 
 rev=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo "?")
 if [ ! -f "$dest/cue" ]; then
