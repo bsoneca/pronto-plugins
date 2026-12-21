@@ -88,6 +88,11 @@ def local-home []: nothing -> string {
 # The name of the persistent local builder.
 const local_builder = "pronto-node-build"
 
+# A release builds from its own context and its builder's layer cache, never from a registry's: the compose an app generates (pronto 1.54's bayt)
+# names a Depot registry as `x-bake` cache-from and cache-to, which bake reads and a release holds no credential for (401 on the manifest
+# and on the export, PRONTO-4508). Cleared in bake itself, so the rendered compose stays what `docker compose config` printed.
+const no_registry_cache = ["--set" "*.cache-from=" "--set" "*.cache-to="]
+
 # The BuildKit the builder runs, pinned (the node's own is v0.29): a moving tag would move every digest.
 const local_buildkit = "moby/buildkit:v0.29.0@sha256:0039c1d47e8748b5afea56f4e85f14febaf34452bd99d9552d2daa82262b5cc5"
 
@@ -166,7 +171,7 @@ export def build-local [app_dir: string, node: record, services: list<string>, t
 		let sets = ($services | each {|s| ["--set" $"($s).tags=($host)/($app)-($s):($tag)" "--set" $"($s).output=type=oci,dest=($out)/($s).tar"] } | flatten)
 		with-local-builder $node.environment.platform {|builder|
 			with-env {SOURCE_DATE_EPOCH: "0"} {
-				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" ...$sets -- ...$services } | complete)
+				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" ...$no_registry_cache ...$sets -- ...$services } | complete)
 				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the local builder failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))(buildx-hint ($r.stdout + $r.stderr))"} }
 			}
 		}
@@ -384,7 +389,7 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 				mut merged = {}
 				for batch in ($services | chunks $bake_batch | enumerate) {
 					let part = ($work | path join $"meta-($batch.index).json")
-					let rb = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$sets ...$batch.item } | complete)
+					let rb = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$no_registry_cache ...$sets ...$batch.item } | complete)
 					$r = {exit_code: $rb.exit_code, stdout: ($r.stdout + $rb.stdout), stderr: ($r.stderr + $rb.stderr)}
 					if $rb.exit_code != 0 { break }
 					$merged = ($merged | merge (open $part))

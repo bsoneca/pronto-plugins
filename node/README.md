@@ -200,6 +200,8 @@ The node's CPUs are few, and a build there competes with the cluster. An app tha
 
 A local build is not byte-identical to the node's (another BuildKit, another host), so switching an app to `"local"` changes its image digests once and re-rolls its Deployments once; a later local build of an unchanged service reproduces its digest. The builder's BuildKit is pinned (`moby/buildkit:v0.29.0@sha256:0039c1d4...`, `push.nu`).
 
+Every bake of an app's own release, local or on the node's buildkitd, clears the registry cache the app's compose names (`--set *.cache-from= --set *.cache-to=`): pronto 1.54's generated compose carries a Depot registry as `x-bake` cache, which a release holds no credential for (401 on the manifest and on the export, PRONTO-4508). A release builds from its context and its builder's own layer cache.
+
 A tenant's build is not affected: it stays on the tenants' sandboxed buildkitd.
 
 `--check` is the first steps with every write a server dry run and no build: an image is a placeholder digest.
