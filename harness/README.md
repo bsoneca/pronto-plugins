@@ -17,7 +17,7 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | file | what it is |
 | --- | --- |
 | `tests/slot.ts` | the machine's slots and weight budget: ports for a local stack, cores and memory for a job |
-| `tests/unit.ts` | runs an app's unit cases (`tests/unit/*.cue`) as Deno tests, a suite at a time |
+| `tests/unit.ts` | runs an app's unit cases (`tests/unit/*.cue`) as Deno tests, a suite at a time; its cases run as a job of `tests/slot.ts` (`weights.unit`, 1: about a core a suite, PRONTO-4453), which weighs 0 under a holder above it (the gate, `saytw test`) and holds nothing for a copy with no `tests/slot.ts` beside it |
 | `tests/unit/select.js` | which suites are cached: their inputs as at their last green run |
 | `tests/unit/shadow.js`, `tests/unit/shadow.json` | compares shared predictions to real exits, using the machine in `harness/shadow.cue` |
 | `tests/unit/schema.cue` | what a unit case may say |

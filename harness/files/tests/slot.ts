@@ -26,7 +26,8 @@
 //   (integrate@local with the few `slow` scenarios throttled: about 2.9 cores on average in a timed Bonk Chess run of
 //   2026-11-19, 3555 s of CPU over the 1225 s it held its claim with every scenario, and 2.25-2.6 per gate by app
 //   from the machine's busy cores against the live claims over 2026-11-08..19, PRONTO-841), a rehearsal 6, a scenarios pass 6,
-//   its Premium lane 2; STACK_WEIGHT=<n> or --weight <n> names another. The budget is fixed:
+//   its Premium lane 2, a unit suite's run (tests/unit.ts claims it when nothing above it holds one) 1 (0.65 to 1.66 cores a suite, median 1.05,
+//   over 15 suites, PRONTO-4453); STACK_WEIGHT=<n> or --weight <n> names another. The budget is fixed:
 //   STACK_BUDGET, else every core but STACK_RESERVE (3): 15 on an 18-core Mac. A claim is admitted
 //   when the weight held, the weight of every live ticket older than its own (they reserve their room)
 //   and its own fit the budget; the oldest ticket is admitted on an empty pool whatever it weighs.
@@ -675,8 +676,8 @@ export const holder = async (name: string) => {
 };
 // The weights a holder declares: a launch (idle between the clicks of whoever plays it: 0.32 core on
 // average, 0.53 at p90), a stack, a rehearsal, and each lane a rehearsal adds to its own
-// (tests/rehearse.ts), a scenarios pass's or Premium's.
-export const weights = { launch: 0.5, stack: 1, rehearsal: 6, pass: 6, premium: 2, gate: 3 };
+// (tests/rehearse.ts), a scenarios pass's or Premium's, and a unit suite's run (tests/unit.ts).
+export const weights = { launch: 0.5, stack: 1, rehearsal: 6, pass: 6, premium: 2, gate: 3, unit: 1 };
 // PRONTO-3245: a job (--weight) holds a weight and runs its command where it is, no stack slot of its own, so a stack verb that starts
 // the app's stack on the checkout's own ports (integrate or launch, with no host, @local or @host) started under it would run that stack
 // with no slot, beside the claim that was meant to bound it. Refused before the claim, unless the job already runs under a slot

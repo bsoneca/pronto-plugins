@@ -361,11 +361,21 @@ if (!observedTo) {
   const pendings = Array.from({ length: shares }, (_, i) => shares > 1 ? `${pending}.${i}` : pending);
   if (shares > 1) await Promise.all(pendings.map((to) => persist(to, null)));
   const start = Date.now();
-  const children = pendings.map((to, i) => new Deno.Command(Deno.execPath(), {
-    args: ["test", "--no-config", ...locked, ...granted.map((p) => `--allow-${p}`), new URL(import.meta.url).pathname, "--", suite, ...(shares > 1 ? [`${i}/${shares}`] : [])],
-    env: { UNIT_OBSERVED_TO: to, UNIT_CASES_FROM: casesFile },
-    ...(shares > 1 ? { stdout: "piped", stderr: "piped" } : {}),
-  }).spawn());
+  // The cases are heavy work, about a core a share (PRONTO-4453): each child runs as a job of tests/slot.ts's, which takes its weight from the
+  // machine's budget, or none when a holder above it (the gate, `saytw test`) already holds it. A job and not a call of `claim` here, since
+  // `deno test` has no --allow-sys and the claim reads the pool's owner (Deno.uid). A copy with no slot.ts beside it (tools/flags, tools/factory)
+  // runs its children as before.
+  const slotTs = new URL("./slot.ts", import.meta.url).pathname;
+  const slotted = (() => { try { return Deno.statSync(slotTs).isFile; } catch { return false; } })();
+  const weight = slotted ? String((await import("./slot.ts")).weights.unit) : "";
+  const children = pendings.map((to, i) => {
+    const run = ["test", "--no-config", ...locked, ...granted.map((p) => `--allow-${p}`), new URL(import.meta.url).pathname, "--", suite, ...(shares > 1 ? [`${i}/${shares}`] : [])];
+    return new Deno.Command(Deno.execPath(), {
+      args: slotted ? ["run", "-A", "--no-config", ...locked, slotTs, "--weight", weight, "--what", `unit ${suite}${shares > 1 ? ` ${i}/${shares}` : ""}`, "--", Deno.execPath(), ...run] : run,
+      env: { UNIT_OBSERVED_TO: to, UNIT_CASES_FROM: casesFile },
+      ...(shares > 1 ? { stdout: "piped", stderr: "piped" } : {}),
+    }).spawn();
+  });
   const codes: number[] = [];
   for (const child of children) {
     // A child killed by a signal has code 1 or none: success is the verdict.
