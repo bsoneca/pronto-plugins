@@ -2135,10 +2135,10 @@ export function workflowRuleHas(needle) {
 export async function watchPrsRun(spec, at) {
   const { watchPrs } = await import('../../devflow/prs.ts');
   const calls = [];
-  const gh = async (args) => {
+  const gh = (args) => {
     calls.push(args.join(' '));
-    if (args[1] === 'list') return { ok: true, out: JSON.stringify([{ number: 2788, isDraft: false }]), err: '' };
-    return { ok: true, out: JSON.stringify({ statusCheckRollup: spec.rollup, commits: spec.commits, comments: [], reviews: [] }), err: '' };
+    const out = args[1] === 'list' ? [{ number: 2788, isDraft: false }] : { statusCheckRollup: spec.rollup, commits: spec.commits, comments: [], reviews: [] };
+    return Promise.resolve({ ok: true, out: JSON.stringify(out), err: '' });
   };
   const r = await watchPrs({ prs: { repos: ['bsoneca/pronto'], idleHours: 1 } }, new Date(at), gh);
   return { line: r.line, calls };
