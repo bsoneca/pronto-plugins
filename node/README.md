@@ -14,7 +14,9 @@ Where the database's Dockerfile stage only copies files onto a base pinned by di
 `render.nu`: no RUN, no ADD, no copy from another stage), the build copies that base into the node's registry as
 `<app>-database-base:<postgres major>` (`crane copy`, digest unchanged) and `#Manifests` points the Cluster at it;
 the Jobs keep the full image. A stage that adds anything, or a base not pinned, keeps the Cluster on the full
-image. The first release after an app moves onto the base restarts the primary once.
+image. In Bayt's generated stage the app's SQL is a `COPY --parents` of relative `.sql` paths wherever the app keeps
+them (its migrations, a `spec/` or a `sql/` folder); one source that is not a plain relative `.sql` path (a glob, a
+`..`, a `.so`) keeps the full image. The first release after an app moves onto the base restarts the primary once.
 
 `node/engine/` is the release of an app whose `release.cue` holds `Node: node.#Release`. It runs on the
 Mac (a runner, release-cron), never on the node; kubectl reaches the node's API over an ssh tunnel it opens
