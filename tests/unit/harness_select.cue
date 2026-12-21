@@ -234,6 +234,18 @@ _selectApp: {
 cases: "a check that ships tests/unit/select.js reports no image problem, though select.js names a file the image does not hold": {suite: "harness", steps: [
 	{call: "harness.lintIn", args: ["image", _selectApp], expect: {code: 0, out: "lint image: ok", err: ""}, why: "select.js is the host tier's: what it names is not read in an image"},
 ]}
+// The same for tests/scenarios/select.ts (PRONTO-4449): it reads the stack's process file on the host, which no image holds.
+_scenSelectApp: {
+	"bayt.json":                  json.Marshal({name: "x"})
+	".bayt/bayt.scn.json":        json.Marshal({name: "scn", compose: {command: ["deno", "run", "tests/scenarios.ts"]}})
+	".bayt/Dockerfile.scn":       "FROM scratch AS scn\nCOPY tests tests\n"
+	".bayt/process-compose.yaml": "processes: {}\n"
+	"tests/scenarios.ts":         "import { select } from \"./scenarios/select.ts\";\nexport const f = select;\n"
+	"tests/scenarios/select.ts":  "export const select = () => Deno.readTextFileSync(\".bayt/process-compose.yaml\");\n"
+}
+cases: "a check that ships tests/scenarios/select.ts reports no image problem, though select.ts names the stack's process file, which the image does not hold": {suite: "harness", steps: [
+	{call: "harness.lintIn", args: ["image", _scenSelectApp], expect: {code: 0, out: "lint image: ok", err: ""}, why: "select.ts is the host tier's: what it names is not read in an image"},
+]}
 cases: "a file only a tree of the whole app or a dir line names is ownerless, so it selects every chunk": {suite: "harness", steps: [
 	{call: "harness.touched", args: [{
 		base: _base

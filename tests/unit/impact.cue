@@ -22,12 +22,26 @@ _assetRun: {
 	greenRehearsals: ["green"]
 }
 _localGraph: {INTEGRATE_LOCAL_DRIVERS: "all", SCENARIOS_BASE: "HEAD"}
+_stack: ".bayt/process-compose.yaml"
+_cleanStack: "processes:\n  crud:\n    entrypoint: [mise, x, --, nu, -c, exec postgrest]\n"
+_runnerFlags: "const flagsSpec = await Deno.readTextFile(here(\"../flags_spec.cue\")).catch(() => null);\n"
 cases: {
 	"impact: a green from a previous main still sees its old SQL edges and opaque routes": {suite: "graph", steps: [
 		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, change: "fn.sql", text: "-- removed"}]},
 		{get: "run", expect: ["a", "c"]},
 		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, change: "handler.ts", text: "v2"}]},
 		{get: "run", expect: ["a", "b", "c"]},
+	]}
+	"impact: ops-only CUE no process reads selects no scenario, CUE a process or the runner reads selects them all (PRONTO-4449)": {suite: "graph", steps: [
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, extra: {(_stack): _cleanStack, "prod_watch.cue": "prodWatch: noise: {}\n"}, change: "prod_watch.cue", text: "prodWatch: noise: {x: 1}\n"}], expect: {fetched: ["/x.js"], run: [], cached: ["a", "b", "c"]}, why: "prod_watch.cue only: what the scenarios exercised did not move"},
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, extra: {"prod_watch.cue": "prodWatch: noise: {}\n"}, change: "prod_watch.cue", text: "prodWatch: noise: {x: 1}\n"}], expect: {fetched: ["/x.js"], run: ["a", "b", "c"], cached: []}, why: "no process file: the readers cannot be determined, so it fails open"},
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, extra: {(_stack): "processes:\n  t:\n    entrypoint: [mise, x, --, cue, export, .]\n", "prod_watch.cue": "prodWatch: noise: {}\n"}, change: "prod_watch.cue", text: "prodWatch: noise: {x: 1}\n"}], expect: {fetched: ["/x.js"], run: ["a", "b", "c"], cached: []}, why: "a process of the stack runs cue"},
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, runner: _runnerFlags, extra: {(_stack): _cleanStack, "flags_spec.cue": "flagsLive: url: \"https://a.example\"\n"}, change: "flags_spec.cue", text: "flagsLive: url: \"https://b.example\"\n"}], expect: {fetched: ["/x.js"], run: ["a", "b", "c"], cached: []}, why: "the runner reads flags_spec.cue"},
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, runner: _runnerFlags, extra: {(_stack): _cleanStack, "prod_watch.cue": "prodWatch: noise: {}\n"}, change: "prod_watch.cue", text: "prodWatch: noise: {x: 1}\n"}], expect: {fetched: ["/x.js"], run: [], cached: ["a", "b", "c"]}, why: "the same runner, another file: only the file it names concerns"},
+	]}
+	"impact: a page-spec CUE change selects through the generated asset it moved, and no further": {suite: "graph", steps: [
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h2"}, client: ["web/"], extra: {(_stack): _cleanStack, "spec/gold.cue": "gold: 1\n", "web/x.js": "export const gold = 1;\n"}, change: "spec/gold.cue", text: "gold: 2\n", also: {"web/x.js": "export const gold = 2;\n"}}], expect: {fetched: ["/x.js"], run: ["a", "b"], cached: ["c"]}, why: "a and b loaded /x.js and the live stack serves other bytes than they recorded"},
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, client: ["web/"], extra: {(_stack): _cleanStack, "spec/gold.cue": "gold: 1\n", "web/x.js": "export const gold = 1;\n"}, change: "spec/gold.cue", text: "gold: 2\n"}], expect: {fetched: ["/x.js"], run: [], cached: ["a", "b", "c"]}, why: "the CUE moved but generated nothing a scenario loaded differently"},
 	]}
 	"impact: the local queue checks a shared asset once even on the same tree": {suite: "graph", steps: [
 		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, missing: true}], expect: {fetched: ["/x.js"], run: ["a"], cached: ["b", "c"]}},

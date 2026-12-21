@@ -43,6 +43,12 @@
 //   - nothing, when it is outside the app and in a sibling app (`../<other>/…`, one level up: apps/<other>/…
 //     from the repository's top; outsideConcerns), which a stack of this app does not serve, like the
 //     documentation above (release-cron's `concerns`: files outside the app concern no check);
+//   - app CUE (outside tests/), when nothing reads it while the scenarios run (cueReaders): CUE reaches a stack only through the
+//     files it generates, which are in the diff and judged above (the page's assets, the database's SQL), unless the stack's
+//     process file runs or names `cue`, or the runner's own sources name the file (tests/scenarios.ts reads flags_spec.cue).
+//     Where that cannot be read, the CUE file is unattributable. The limit: this is evidence, not proof. A process or the runner that reads app
+//     CUE at run time (a script that calls `cue` or opens a .cue file) must run `cue` in the process file or name the file in a string literal
+//     of the runner's sources; one that builds the name at run time, or evaluates CUE inside a script the process file only starts, is not seen;
 //   - otherwise unattributable, and every scenario runs. So is a file outside the app that is not
 //     documentation or in a sibling app (a tool pin, the root's files, pronto/), a scenario with no record,
 //     and a git that cannot say.
@@ -211,7 +217,7 @@ export function sharedKey(exported: Record<string, unknown>): string {
 // null when no scenario of that record is concerned; {client} when only a client source's bytes decide (a static asset the
 // caller judges); a string, why it does concern it (fail open). The one rule `select` (against main) and `rehearsalPlan` (against
 // a rehearsal's commit) both ask. `sql` reads the app's SQL files (null: they cannot be listed).
-export type Concern = { reads?: string[]; live?: string[]; inert?: string[]; client?: string[]; derived?: string[]; sql: () => Record<string, string> | null };
+export type Concern = { reads?: string[]; live?: string[]; inert?: string[]; client?: string[]; derived?: string[]; sql: () => Record<string, string> | null; cue?: (f: string) => string | null };
 export function fileConcern(f: string, served: string[], c: Concern): null | { client: string } | string {
   if (f.startsWith("../")) return outsideConcerns(f, c.reads);
   if ((c.live ?? []).some((r) => new RegExp(r).test(f))) return `${f} is run by the app while the scenario does`;
@@ -233,7 +239,32 @@ export function fileConcern(f: string, served: string[], c: Concern): null | { c
   }
   const name = basename(f);
   if (paths.some((p) => p.split("?")[0].replace(/^\//, "") === f || f.endsWith("/" + p.split("?")[0].replace(/^\//, "")) || (name.includes(".") && basename(p.split("?")[0]) === name))) return `${f} is named by a request it made`;
+  // App CUE nothing reads while the scenarios run (cueReaders): its effects are the generated files, judged on their own. Without the fact, it is unattributed.
+  if (f.endsWith(".cue") && !f.startsWith("tests/") && c.cue) {
+    const why = c.cue(f);
+    return why === null ? null : `${f} is CUE, and ${why}`;
+  }
   return `${f} is attributed to no scenario`;
+}
+
+// Who reads an app's CUE while its scenarios run (PRONTO-4449): the answer for one changed CUE file, null when nothing does, else why a scenario may.
+// The stack is brought up from the tree on disk after `generate`: the page, the database and the services see the app's CUE through what it generated
+// (tracked, held by guard-generated, so in the diff and judged by fileConcern), unless a process of the stack evaluates CUE itself. `compose` is the
+// stack's process file (.bayt/process-compose.yaml): it must be there, hold processes and, less its comments, name no `cue` command and no .cue file.
+// `sources` are the runner's own files (tests/scenarios.ts, tests/scenarios/*.ts): a .cue file they name by a string literal is read by the run
+// (flags_spec.cue, for the production gate). A fact that cannot be read (null) is no evidence, so every CUE file concerns the scenarios.
+// What it cannot see (PRONTO-4449): a process whose script evaluates CUE without `cue` in the process file (a nu or deno script that runs cue or
+// reads app CUE), and a runner that builds a .cue name at run time. The audit that backs the rule (docs/test-selection.md) is a snapshot: such a
+// reader must say so in the process file or by a literal, or the rule does not know of it.
+export function cueReaders(compose: string | null, sources: string[] | null): (f: string) => string | null {
+  const code = (t: string) => t.split("\n").filter((l) => !/^\s*(#|\/\/|\*|\/\*)/.test(l)).join("\n");
+  let stack: string | null = null;
+  if (compose === null || sources === null) stack = "what runs the stack or the scenarios cannot be read, so what reads CUE is unknown";
+  else if (!/^processes:/m.test(code(compose))) stack = "the stack's process file holds no processes, so what reads CUE is unknown";
+  else if (/(^|[^A-Za-z0-9_.\/-])cue([^A-Za-z0-9_-]|$)|\.cue\b/.test(code(compose))) stack = "the stack's process file runs cue or names a .cue file";
+  const named = new Set<string>();
+  for (const t of sources ?? []) for (const m of code(t).matchAll(/["'`]([\w.\/-]*\w\.cue)["'`]/g)) named.add(basename(m[1]));
+  return (f) => stack ?? (named.has(basename(f)) ? `the runner reads ${basename(f)}` : null);
 }
 
 // What a rehearsal's ledger keeps of a scenario that ran green (PRONTO-3381): ~/.cache/pronto/rehearsals/<app>/scenarios/<id>.json,
@@ -558,7 +589,18 @@ function build<S extends Keyed>(runner: string, url: string, scenarios: S[], cli
   // A clean diff against main does not mean the last passing checkout was
   // this main. Capture the backend and SQL inputs during the existing walk.
   const backend: string[][] = [], sqlHashes = new Map<string, string>();
-  const ctx: Concern = { ...more, client, sql: () => null };
+  // Who reads the app's CUE while the scenarios run (cueReaders), read once, when a changed CUE file is judged.
+  let readers: ((f: string) => string | null) | undefined;
+  const cue = (f: string) => (readers ??= cueReaders(
+    (() => { try { return Deno.readTextFileSync(join(root, ".bayt", "process-compose.yaml")); } catch { return null; } })(),
+    (() => {
+      try {
+        const dir = dirname(fileURLToPath(runner));
+        return [fileURLToPath(runner), ...[...Deno.readDirSync(join(dir, "scenarios"))].filter((e) => e.isFile && e.name.endsWith(".ts")).map((e) => join(dir, "scenarios", e.name))].map((p) => Deno.readTextFileSync(p));
+      } catch { return null; }
+    })(),
+  ))(f);
+  const ctx: Concern = { ...more, client, sql: () => null, cue };
   const before = fullTreeKey(root, env(), more, byHand ? (path, digest) => {
     if (path.endsWith(".sql")) sqlHashes.set(path, digest);
     else if (path.startsWith("../") || typeof fileConcern(path, [], ctx) === "string") backend.push([path, digest]);
@@ -644,7 +686,7 @@ function build<S extends Keyed>(runner: string, url: string, scenarios: S[], cli
     if (l.steps !== stepsOf(s)) return "its steps changed";
     const moved = siblingsMoved(l.declared, declaredNow);
     if (moved) return moved;
-    const ctx: Concern = { reads: more.outside, live: more.live, inert: more.inert, client, derived: more.derived, sql: sqlFiles };
+    const ctx: Concern = { reads: more.outside, live: more.live, inert: more.inert, client, derived: more.derived, sql: sqlFiles, cue };
     for (const f of files) {
       const c = fileConcern(f, l.served ?? [], ctx);
       if (c === null) continue;
