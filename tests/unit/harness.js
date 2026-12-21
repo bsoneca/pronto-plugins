@@ -862,6 +862,16 @@ export const sessionWaited = async (missing, seconds = 30) => {
   } catch (e) { return { error: e.message, reads, pauses }; }
 };
 
+// What a `block` step refused (scenarios/blocked.ts): a refused navigation leaves the browser's error page, so a `blocked` step reads the refused
+// request's address, not the page. `asked` the page's requests as the browser made them (the routes the handler is given), then what each ask holds.
+import { blockedHolds, refuse } from "../../harness/files/tests/scenarios/blocked.ts";
+export const blockedAsked = async (asked, path, matches) => {
+  const seen = [], reasons = [], handler = refuse(seen);
+  for (const url of asked) await handler({ request: () => ({ url: () => url }), abort: (reason) => { reasons.push(reason); return Promise.resolve(); } });
+  const [holds, at] = blockedHolds(seen, path, matches);
+  return { holds, at, refused: seen.length, reasons: [...new Set(reasons)] };
+};
+
 // The unit chunks a change touches (select.js `touched`, PRONTO-3760) and its helpers, called by harness_select.cue as harness.<name>.
 export { touched, reachOf, chunk, suitesIn, moduleOf, lineConcerns, treeSkips, namesFile, outsidePaths, outsideVerdict, baseVerdict, pickOutput } from "../../harness/files/tests/unit/select.js";
 

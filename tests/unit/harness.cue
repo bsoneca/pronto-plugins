@@ -1295,3 +1295,28 @@ cases: "a session the page has not minted yet is waited for, and one that never 
 		{get: "error", expect: "pax's session: still \"pax has no session yet\" after 2s", why: "the time runs out with what the last read said"},
 	]
 }
+
+// A `block` step keeps the address of each request it refuses, and a `blocked` step asks about it (scenarios/blocked.ts): the page that pressed a
+// provider's sign-in is gone once the refused navigation commits the browser's error page, so the step reads the request, whose query carries the
+// choice the page made (a return path holding an invite).
+_blockedAsk: "https://app.example/auth/oidc/google/start?return=%2F%3Fref%3DABCD1234"
+_blockedPath: "/auth/oidc/google/start"
+cases: "a refused navigation is judged by its address, query included, and a step that matches none is refused": {
+	suite: "harness"
+	steps: [
+		{call: "harness.blockedAsked", args: [[_blockedAsk], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: true, why: "the return path holds the invite"},
+		{call: "harness.blockedAsked", args: [[_blockedAsk], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "reasons", expect: ["blockedbyclient"], why: "the request is still refused, as a network that is down refuses it"},
+		{call: "harness.blockedAsked", args: [["https://app.example/auth/oidc/google/start?return=%2F"], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: false, why: "a return path without the invite is not the one asked for"},
+		{call: "harness.blockedAsked", args: [["https://app.example/auth/oidc/google/start?return=%2F"], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "at", expect: ["/auth/oidc/google/start?return=%2F"], why: "the failure can say what was refused at that path"},
+		{call: "harness.blockedAsked", args: [["https://app.example/auth/oidc/google/start?return=%2F%3Fref%3DWXYZ9999", _blockedAsk], _blockedPath, "ref%3DABCD1234$"]},
+		{get: "holds", expect: true, why: "any refused request of the path may be the one"},
+		{call: "harness.blockedAsked", args: [["https://app.example/other?next=/auth/oidc/google/start&ref%3DABCD1234"], _blockedPath, "ref%3DABCD1234"]},
+		{get: "holds", expect: false, why: "the path is the request's path, not text in another one's query"},
+		{call: "harness.blockedAsked", args: [[], _blockedPath, ".*"]},
+		{get: "holds", expect: false, why: "strict: no refused request is no match, whatever the pattern"},
+	]
+}

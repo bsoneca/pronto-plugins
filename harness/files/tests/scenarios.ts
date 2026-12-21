@@ -27,6 +27,7 @@ import { gpuOutcome, gpuPolicy, PROBE, type GL } from "./scenarios/gpu.ts";
 import { personStrip, signUp, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
 import { whenSession } from "./scenarios/session.ts";
+import { blockedHolds, refuse } from "./scenarios/blocked.ts";
 
 // A verdict left by an earlier run is removed before anything that can fail, so a run that dies early leaves no stale green one.
 const verdictFile = Deno.env.get("SCENARIOS_VERDICT");
@@ -144,7 +145,7 @@ function flagOn(name: string): Promise<boolean> {
   return asked;
 }
 
-export type Actor = { key: string; name: string; def: ActorDef; ctx: BrowserContext; page: Page; cdp: CDPSession; auth: string; consoles: string[]; trail: string[]; asked: string[]; hot: boolean; releases: Map<string, () => void>; data: Record<string, any> };
+export type Actor = { key: string; name: string; def: ActorDef; ctx: BrowserContext; page: Page; cdp: CDPSession; auth: string; consoles: string[]; trail: string[]; asked: string[]; blocked: string[]; hot: boolean; releases: Map<string, () => void>; data: Record<string, any> };
 export const sleep = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
 // A non-finite number would stringify as null: a value holding one equals nothing.
 const finiteJson = (v: unknown) => { let bad = false; const j = JSON.stringify(v, (_, x) => { if (typeof x === "number" && !Number.isFinite(x)) bad = true; return x; }); return bad ? null : j; };
@@ -160,7 +161,7 @@ function holds(got: any, want: any): boolean {
   return got === want;
 }
 // The expectations: a step that only reads what a page shows.
-const expectations = ["see", "hidden", "attached", "never", "asked", "count", "text", "value", "attr", "attrs", "address", "image", "layout", "inView"];
+const expectations = ["see", "hidden", "attached", "never", "asked", "blocked", "count", "text", "value", "attr", "attrs", "address", "image", "layout", "inView"];
 // The gestures a person makes on a page the shell has taken over (`loaded.adopted`): each waits for it first.
 const gestures = ["click", "trigger", "drag", "check", "press", "fill", "select", "upload", "submit", "keep", "signUp", "signIn"];
 
@@ -296,7 +297,7 @@ export class Run {
       await ctx.route("**/*", (route) => this.guard(route));
       await ctx.routeWebSocket(/.*/, (ws) => { this.refused.push(`WS ${new URL(ws.url()).pathname}`); void ws.close(); });
     }
-    const a: Actor = { key, name: def.name, def, ctx, page: null as unknown as Page, cdp: null as unknown as CDPSession, auth: "", consoles: [], trail: [], asked: [], hot: false, releases: new Map(), data: {} };
+    const a: Actor = { key, name: def.name, def, ctx, page: null as unknown as Page, cdp: null as unknown as CDPSession, auth: "", consoles: [], trail: [], asked: [], blocked: [], hot: false, releases: new Map(), data: {} };
     await this.tab(a);
     this.actors.set(key, a);
     return a;
@@ -316,6 +317,7 @@ export class Run {
     page.on("crash", () => this.crashed(a));
     // What this tab asked for (`never`): a new tab starts with nothing asked.
     a.asked = [];
+    a.blocked = [];
     // Every address the page asked for, for a step that says one was never asked (`never`), and, of the app's,
     // for the diff selection (scenarios/select.ts): an electric shape by its table.
     page.on("request", (r) => { const u = new URL(r.url()); a.asked.push(u.pathname); if (u.origin === new URL(URL_).origin) selection.observe(this.s.id, r.method(), u.pathname + (u.pathname.startsWith("/electric/") && u.searchParams.get("table") ? `?table=${u.searchParams.get("table")}` : "")); });
@@ -637,6 +639,11 @@ export class Run {
     if ("hidden" in st) return (await sel(st.hidden)).waitFor({ state: "hidden", timeout: ms });
     if ("attached" in st) return (await sel(st.attached)).waitFor({ state: "attached", timeout: ms });
     if ("asked" in st) return this.until(`an address holding ${st.asked}`, t, () => Promise.resolve([a.asked.some((u) => u.includes(st.asked)), a.asked.length]));
+    // What a `block` refused, by the address the page asked for: the page may be gone (a refused navigation leaves the browser's error page), so no read of it is asked.
+    if ("blocked" in st) {
+      const matches = await this.fill(st.blocked.matches);
+      return this.until(`a refused request at ${st.blocked.path} matching ${matches}`, t, () => Promise.resolve(blockedHolds(a.blocked, st.blocked.path, matches)));
+    }
     if ("never" in st) { const hit = a.asked.find((u) => u.includes(st.never)); if (hit) throw new Error(`the page asked for ${hit}`); return; }
     if ("count" in st) {
       const l = p.locator(await this.fill(st.count.of));
@@ -813,7 +820,7 @@ export class Run {
     if ("block" in st) {
       // A request the page makes is refused, as a network that is down refuses it: for a step that would leave the page (a provider's
       // sign-in, whose real broker or Google a test must never reach) and is asked what it sent before it goes.
-      await a.ctx.route(new RegExp(st.block), (route) => route.abort("blockedbyclient").catch(() => {}));
+      await a.ctx.route(new RegExp(st.block), refuse(a.blocked));
       return;
     }
     // Sign-in.
