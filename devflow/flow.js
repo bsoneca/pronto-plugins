@@ -1362,7 +1362,7 @@ export function stuckOf(facts, now, hours = 6) {
  * happened on it in `hours` (a commit, a comment, a review or a check completing), or (b) a check failed and no commit came
  * after the failure. A check is judged by its newest run on the head (PRONTO-4446, 2026-12-21: the no-automerge hold runs of
  * `ci` failed and a later run passed, and #2787 and four more were listed red): the rollup holds every run, so runs are
- * grouped by workflow and name and the one that started last stands for the check; a run still going is pending, never red.
+ * grouped by workflow and name and the one that started last stands for the check (a run not done yet, queued, waiting or going, stands over any that is); a run not done is pending, never red.
  * `[{repo, number, age, why}]`, `age` since its last activity; `why` is `idle 2h`, `red: review (security) 2h, no push since`,
  * or both joined by `; `, then `pending: ci, gate` for the checks whose newest run is still going. A cancelled or skipped
  * check is no failure. */
@@ -1380,12 +1380,14 @@ export function forgottenPrs(prs, now, hours = 1) {
     const whys = [];
     const since = Number.isFinite(last) ? new Date(last).toISOString() : null;
     if (!since || new Date(now).getTime() - last >= hours * 3600000) whys.push(`idle ${since ? ageOf(since, now) : "?"}`);
+    // A check's newest run: one not done yet (queued, waiting, going) beats any that is, then the one that started last.
+    const running = (c) => (c.status ? c.status !== "COMPLETED" : false) || ["", "PENDING", "EXPECTED", undefined, null].includes(c.conclusion);
+    const ranAt = (c) => ghTime(c.startedAt) || ghTime(c.completedAt);
     const newest = new Map();
     for (const c of checks) {
       const key = `${c.workflowName ?? ""}\n${c.name}`;
-      const ran = (x) => t(x.startedAt ?? x.completedAt);
       const was = newest.get(key);
-      if (!was || !(ran(c) < ran(was))) newest.set(key, c);
+      if (!was || (running(c) !== running(was) ? running(c) : !(ranAt(c) < ranAt(was)))) newest.set(key, c);
     }
     const current = [...newest.values()];
     const red = current.filter((c) => late.includes(c.conclusion) && Number.isFinite(t(c.completedAt)) && !(t(c.completedAt) < pushed));
@@ -1393,7 +1395,7 @@ export function forgottenPrs(prs, now, hours = 1) {
       const first = red.reduce((a, c) => (t(c.completedAt) < t(a.completedAt) ? c : a));
       whys.push(`red: ${red.map((c) => c.name).join(", ")} ${ageOf(first.completedAt, now)}, no push since`);
     }
-    const going = [...new Set(current.filter((c) => ["", "PENDING", "EXPECTED", undefined, null].includes(c.conclusion) || (c.status && c.status !== "COMPLETED")).map((c) => c.name))];
+    const going = [...new Set(current.filter(running).map((c) => c.name))];
     if (whys.length && going.length) whys.push(`pending: ${going.join(", ")}`);
     if (whys.length) out.push({ repo: p.repo, number: p.number, age: since ? ageOf(since, now) : "?", why: whys.join("; ") });
   }
@@ -1864,6 +1866,12 @@ export function flagsWithoutCases(diff) {
   return out;
 }
 
+/** A time as gh says it: an ISO string in ms, or 0 for none (gh exports an unset time as year 1, and a check that has not started has no start). */
+const ghTime = (x) => {
+  const t = Date.parse(x ?? "");
+  return t > Date.UTC(2000, 0, 1) ? t : 0;
+};
+
 /** The facts of a pull request for the PR machine, from `gh pr view --json state,isDraft,mergeable,baseRefName,
  * headRefOid,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest` and its
  * comments (`view.comments`: `[{body, author: {login}, authorAssociation, createdAt, updatedAt}]`, all pages: prs.ts
@@ -1903,11 +1911,7 @@ export function prFactsOf(view, opts) {
   const owner = String(opts.repo ?? "").split("/")[0].toLowerCase();
   const headFull = String(view.headRefOid ?? "");
   const head = headFull.slice(0, 8);
-  // gh exports an unset time as year 1: no time at all.
-  const time = (x) => {
-    const t = Date.parse(x ?? "");
-    return t > Date.UTC(2000, 0, 1) ? t : 0;
-  };
+  const time = ghTime;
   const rollup = (view.statusCheckRollup ?? []).map((c) => ({
     name: c.name ?? c.context,
     status: c.status ?? (c.state === "PENDING" || c.state === "EXPECTED" ? "IN_PROGRESS" : "COMPLETED"),
