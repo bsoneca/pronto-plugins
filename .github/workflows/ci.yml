@@ -382,6 +382,8 @@ jobs:
         run: sayt --script tools.nu nu analytics/test.nu
       - name: Test the shared export (pronto/exports.nu)
         run: sayt --script tools.nu nu common/test.nu
+      - name: Test the SOPS helpers (common/secrets) with no pronto checkout
+        run: sayt --script tools.nu nu common/secrets/test.nu
       - name: Vet the shared package
         run: sayt --script tools.nu cue vet -c ./common
       # After the step that puts deno on the PATH: the driver is a deno script.

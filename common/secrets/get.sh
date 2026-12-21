@@ -1,0 +1,9 @@
+#!/bin/sh
+# common/secrets/get.nu for a shell script: one value of a SOPS file's Secret on stdout, byte for
+# byte (PRONTO-155). nu is the one on the PATH, else the one mise keeps for sayt.
+#
+#   sh common/secrets/get.sh <file> <secret> <key>
+set -eu
+nu=$(command -v nu || ls -d "$HOME"/.local/share/mise/installs/github-nushell-nushell/*/nu 2>/dev/null | sort | tail -n 1)
+[ -n "$nu" ] || { echo "get.sh: no nu on the PATH or in mise's installs" >&2; exit 1; }
+exec "$nu" "$(cd "$(dirname "$0")" && pwd)/get.nu" "$@"
