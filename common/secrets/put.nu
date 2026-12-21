@@ -2,7 +2,7 @@
 # Put one value, read from stdin, into a SOPS file's Secret, byte for byte (PRONTO-155): for values
 # no Secret Manager holds, or a value made here (a key, a token) that the file now keeps.
 #
-#   <command that prints the value> | nu common/secrets/put.nu <file> <secret> <key>
+#   <command that prints the value> | nu <this folder>/put.nu <file> <secret> <key>
 #
 # Makes the Secret if the file lacks it and keeps its other keys and the file's other Secrets as
 # they were. The value moves through pipes only: never an argument, never written in plain text.

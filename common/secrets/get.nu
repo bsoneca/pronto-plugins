@@ -1,12 +1,12 @@
 #!/usr/bin/env nu
 # Print one value of a SOPS file's Secret to stdout, byte for byte, for a pipe or a $(...) to read
 # (PRONTO-155): what this Mac's scripts once read from Secret Manager. Decrypted in memory with the
-# Keychain key (common/secrets/sops.nu); never saved.
+# Keychain key (this folder's sops.nu); never saved.
 #
 # Exit 3: the file decrypted and the Secret or the key is not in it, and for nothing else (any other failure exits 1, or what
 # nu gives), so a caller that makes the value when it is absent keys on 3 and never on a message.
 #
-#   nu common/secrets/get.nu <file> <secret> <key>
+#   nu <this folder>/get.nu <file> <secret> <key>
 use sops.nu [decrypt]
 
 def main [file: string, secret: string, key: string] {
