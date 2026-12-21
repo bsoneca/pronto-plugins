@@ -773,6 +773,24 @@ export const ledgerPlan = (i) => ledgerDecision({ head: "c1", clean: true, treeS
 export const ledgerPathOf = (dir, id) => { try { return ledgerPath(dir, id); } catch (e) { return `refused: ${e.message}`; } };
 // The by-hand diff's per-file rule (select()'s skippable asks it) with no SQL files and no app facts.
 export const concern = (f, served = [], c = {}) => fileConcern(f, served, { sql: () => null, ...c });
+// The same for an app CUE file (PRONTO-4449), given the stack's process file text (null: unreadable) and the runner's sources.
+import * as selectTs from "../../harness/files/tests/scenarios/select.ts";
+export const cueConcern = (f, compose, sources = [], c = {}) => fileConcern(f, [], { sql: () => null, ...c, cue: selectTs.cueReaders?.(compose, sources) });
+// With the import closure of the named files, over `files` (path: text) and the module's path (null: unknown).
+export const cueConcernImports = (f, compose, sources, files, module) => fileConcern(f, [], { sql: () => null, cue: selectTs.cueReaders?.(compose, sources, (names, dirs) => selectTs.cueClosure(names, files, module, dirs)) });
+// cueClosureOf on a scratch git app holding `files` (path: text), `module` as cue.mod/module.cue's text (null: no file); the sorted closure, or null.
+export async function closureOfApp(files, module, names, dirs = []) {
+  const dir = await Deno.makeTempDir({ dir: await Deno.realPath(Deno.env.get("TMPDIR") ?? "/tmp") });
+  try {
+    const all = { ...files, ...(module === null ? {} : { "cue.mod/module.cue": module }) };
+    for (const [f, t] of Object.entries(all)) { await Deno.mkdir(`${dir}/${f.split("/").slice(0, -1).join("/") || "."}`, { recursive: true }); await Deno.writeTextFile(`${dir}/${f}`, t); }
+    const sh = async (...a) => { const o = await new Deno.Command("git", { args: a, cwd: dir, stdout: "piped", stderr: "piped" }).output(); if (!o.success) throw new Error(new TextDecoder().decode(o.stderr)); };
+    await sh("init", "-q"); await sh("add", "-A");
+    const c = selectTs.cueClosureOf(dir)(new Set(names), dirs);
+    return c === null ? null : [...c].sort();
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}
+export const closureOf = (names, files, module) => { const c = selectTs.cueClosure(new Set(names), files, module); return c === null ? null : [...c].sort(); };
 import { selectMode, stepsHash } from "../../harness/files/tests/scenarios/select.ts";
 export const modeOf = (i) => selectMode({ local: true, ...i });
 export const stepsOf = (s) => stepsHash(s);
@@ -787,10 +805,14 @@ export async function ledgerRun(env, ran, failed, opts = {}) {
   try {
     const app = `${dir}/app`;
     await Deno.mkdir(`${app}/tests/scenarios`, { recursive: true });
-    await Deno.writeTextFile(`${app}/tests/scenarios.ts`, "// runner\n");
+    await Deno.writeTextFile(`${app}/tests/scenarios.ts`, opts.runner ?? "// runner\n");
     await Deno.writeTextFile(`${app}/tests/scenarios/schema.cue`, "package scenarios\n");
     await Deno.writeTextFile(`${app}/tests/scenarios/a.cue`, 'package scenarios\nx: 1\n');
     await Deno.writeTextFile(`${app}/tests/slow.ts`, "// slow\n");
+    for (const [f, t] of Object.entries(opts.extra ?? {})) {
+      await Deno.mkdir(`${app}/${f.split("/").slice(0, -1).join("/") || "."}`, { recursive: true });
+      await Deno.writeTextFile(`${app}/${f}`, t);
+    }
     if (opts.change) {
       await Deno.writeTextFile(`${app}/handler.ts`, "v1");
       await Deno.writeTextFile(`${app}/entry.sql`, "create view orders as select * from items;");
@@ -812,7 +834,7 @@ export async function ledgerRun(env, ran, failed, opts = {}) {
     const log = console.log; console.log = (...a) => { said.push(a.join(" ")); };
     let sel;
     try {
-      sel = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, [], opts.more ?? {});
+      sel = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, opts.client ?? [], opts.more ?? {});
       sel.observe("a", "GET", "/x.js", "h1");
       if (opts.assets) sel.observe("b", "GET", "/x.js", "h1");
       if (opts.missing) sel.observe("a", "GET", "/missing.js");
@@ -823,12 +845,15 @@ export async function ledgerRun(env, ran, failed, opts = {}) {
       }
       sel.commit(ran, failed);
       if (opts.change) {
-        await Deno.writeTextFile(`${app}/${opts.change}`, opts.text);
+        for (const [f, t] of Object.entries({ [opts.change]: opts.text, ...(opts.also ?? {}) })) {
+          await Deno.mkdir(`${app}/${f.split("/").slice(0, -1).join("/") || "."}`, { recursive: true });
+          await Deno.writeTextFile(`${app}/${f}`, t);
+        }
         await sh(app, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "next");
       }
       if (opts.assets) {
         const fetched = [];
-        const next = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios);
+        const next = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, opts.client ?? [], opts.more ?? {});
         await next.verify((path) => { fetched.push(path); return Promise.resolve(opts.assets[path] ?? null); });
         return { fetched, run: next.run.map(s => s.id), cached: next.cached.map(s => s.id) };
       }

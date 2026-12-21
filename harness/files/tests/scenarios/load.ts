@@ -69,6 +69,7 @@ export const loadScenarios = async (dir: string, opts: { signal?: AbortSignal; t
   const signal = signals.length ? AbortSignal.any(signals) : undefined;
   const stopped = (settled: Promise<void>) => new ScenariosStopped(`the scenarios export was stopped (${opts.signal?.aborted ? "aborted" : `no answer in ${opts.timeoutMs} ms`}), cue was killed`, settled);
   if (signal?.aborted) throw stopped(Promise.resolve());
+  // cue-reads: tests/scenarios (the scenarios' own CUE: the runner's, never the app's)
   const child = new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["export", ...files, "--out", "json"], stdout: "piped", stderr: "piped" }).spawn();
   const readers = [child.stdout.getReader(), child.stderr.getReader()];
   const finished = Promise.all([child.status, drain(readers[0]), drain(readers[1])]);
