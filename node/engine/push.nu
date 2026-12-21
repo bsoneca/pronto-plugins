@@ -80,6 +80,11 @@ def built-record [built: list, registry: string, tag: string]: nothing -> record
 	} | into record
 }
 
+# No bake of a release reads or writes a remote build cache: pronto 1.54's bayt names Depot's registry in every target's
+# x-bake cache-from and cache-to, which a release machine holds no token for (a 401 fails the bake, PRONTO-740). The
+# builders keep their own layer cache; these empty the lists bake would otherwise take from the compose project.
+const no_remote_cache = ["--set" "*.cache-from=" "--set" "*.cache-to="]
+
 # The folder the local builder's docker config lives in: stable, so the builder (its container and its layer cache) outlives a release.
 def local-home []: nothing -> string {
 	$env.PRONTO_NODE_BUILD_HOME? | default ($env.XDG_CACHE_HOME? | default ($env.HOME | path join ".cache") | path join "pronto-node-build")
@@ -166,7 +171,7 @@ export def build-local [app_dir: string, node: record, services: list<string>, t
 		let sets = ($services | each {|s| ["--set" $"($s).tags=($host)/($app)-($s):($tag)" "--set" $"($s).output=type=oci,dest=($out)/($s).tar"] } | flatten)
 		with-local-builder $node.environment.platform {|builder|
 			with-env {SOURCE_DATE_EPOCH: "0"} {
-				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" ...$sets -- ...$services } | complete)
+				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" ...$no_remote_cache ...$sets -- ...$services } | complete)
 				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the local builder failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))(buildx-hint ($r.stdout + $r.stderr))"} }
 			}
 		}
@@ -384,7 +389,7 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 				mut merged = {}
 				for batch in ($services | chunks $bake_batch | enumerate) {
 					let part = ($work | path join $"meta-($batch.index).json")
-					let rb = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$sets ...$batch.item } | complete)
+					let rb = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$no_remote_cache ...$sets ...$batch.item } | complete)
 					$r = {exit_code: $rb.exit_code, stdout: ($r.stdout + $rb.stdout), stderr: ($r.stderr + $rb.stderr)}
 					if $rb.exit_code != 0 { break }
 					$merged = ($merged | merge (open $part))
@@ -479,7 +484,7 @@ export def tenant-images [app_dir: string, node: record, services: list<string>,
 		let sets = ($services | each {|s| ["--set" $"($s).output=type=oci,dest=($out)/($s).tar" "--set" $"($s).tags="] } | flatten)
 		with-remote-builder $work $node.tenant.buildkit {|builder|
 			with-env {SOURCE_DATE_EPOCH: "0"} {
-				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^env -i ...(render tenant-env) (which docker | first | get path) buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" --set $"*.args.BUILDKIT_CACHE_MOUNT_NS=($ns)" ...$sets -- ...$services } | complete)
+				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^env -i ...(render tenant-env) (which docker | first | get path) buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" --set $"*.args.BUILDKIT_CACHE_MOUNT_NS=($ns)" ...$no_remote_cache ...$sets -- ...$services } | complete)
 				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the tenants' buildkitd failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))"} }
 			}
 		}
