@@ -46,7 +46,8 @@
 //   - app CUE (outside tests/), when nothing reads it while the scenarios run (cueReaders): CUE reaches a stack only through the
 //     files it generates, which are in the diff and judged above (the page's assets, the database's SQL), unless the stack's
 //     process file runs or names `cue`, or the code the gate runs (the runner and its helpers, tests/slot.ts, tests/gate/*.ts) names the file
-//     (tests/scenarios.ts reads flags_spec.cue, gate/upgrade-from-released.ts evaluates release.cue). cue.mod/module.cue always concerns.
+//     (tests/scenarios.ts reads flags_spec.cue, gate/upgrade-from-released.ts evaluates release.cue), and, for a file the gate evaluates with cue, so do the files of
+//     the packages it imports within the app (release.cue imports site/ and node/schema/: cueClosure). cue.mod/module.cue always concerns.
 //     Where that cannot be read, the CUE file is unattributable. The limit: this is evidence, not proof. A process or the gate's code that reads
 //     app CUE at run time (a script that calls `cue` or opens a .cue file) must run `cue` in the process file or name the file in the code the gate
 //     runs; one that builds the name at run time, or evaluates CUE inside a script the process file only starts, is not seen;
@@ -258,18 +259,134 @@ export function fileConcern(f: string, served: string[], c: Concern): null | { c
 // What it cannot see (PRONTO-4449): a process whose script evaluates CUE without `cue` in the process file (a nu or deno script that runs cue or
 // reads app CUE), and a runner that builds a .cue name at run time. The audit that backs the rule (docs/test-selection.md) is a snapshot: such a
 // reader must say so in the process file or in the code the gate runs, or the rule does not know of it.
-export function cueReaders(compose: string | null, sources: string[] | null): (f: string) => string | null {
+// The cue calls of one source file (PRONTO-4449), read from the call and not from the word: `cue export ./release.cue`, `["cue", "export", ...]`, `"cue", { args: ["export", ...`,
+// `$CUE export`. A comment, an identifier called cue or `which cue` is no call. `names` are the .cue files the file names (a file that runs cue evaluates them all, and
+// reads the rest as text), `dirs` the folders it runs cue on (`.`, `./spec`, `./...`: a trailing `/...` is the folder and everything under it), `unresolved` whether a call
+// names no .cue file and no folder it can read (`cue export ...files`): then the code cannot say what it evaluates. Such a call is declared by a comment on its line or the three
+// above, `cue-reads: tests/scenarios` (what is under tests/ is the runner's, never the app's CUE), `cue-reads: spec ./release.cue` (the folders and files it evaluates).
+export function cueCalls(text: string): { runs: boolean; names: Set<string>; dirs: string[]; unresolved: boolean } {
+  const lines = text.split("\n");
+  const code = lines.map((l) => (/^\s*(#|\/\/|\*|\/\*)/.test(l) ? "" : l)).join("\n");
+  const sub = "export|eval|vet|def|cmd|fmt|import|get";
+  const calls: { at: number; shell: boolean }[] = [];
+  for (const [re, shell] of [
+    [new RegExp(`["'\`]cue["'\`]\\s*,\\s*(?:\\{\\s*args\\s*:\\s*)?\\[?\\s*["'\`](?:${sub})["'\`]`, "g"), false],
+    [/args\s*:\s*\[\s*["'`](?:export|eval|vet|def|cmd)["'`]/g, false],
+    [new RegExp(`(?<![A-Za-z0-9_.])cue\\s+(?:${sub})\\b`, "g"), true],
+    [new RegExp(`\\$\\{?CUE\\b[^\\n]{0,40}?\\s(?:${sub})\\b`, "g"), true],
+  ] as [RegExp, boolean][]) for (const m of code.matchAll(re)) calls.push({ at: m.index!, shell });
+  const out = { runs: calls.length > 0, names: new Set<string>(), dirs: [] as string[], unresolved: false };
+  if (!out.runs) return out;
+  for (const m of code.matchAll(/[\w.-]*\w\.cue\b/g)) out.names.add(basename(m[0]));
+  const valued = new Set(["-e", "--expression", "--out", "-o", "-t", "--tags", "--inject", "-l", "--path", "-p", "--package", "-s", "--schema", "-d", "--merge", "-n", "--name", "-f", "--outfile", "-O"]);
+  const subs = new RegExp(`^(?:${sub})$`);
+  for (const { at, shell } of calls) {
+    const toks: { lit: boolean; v: string }[] = [];
+    if (shell) {
+      // `cue export ./spec -e out --out json | spec write`: the words after the subcommand, up to a pipe, a quote or the line's end.
+      const rest = code.slice(at).replace(new RegExp(`^[\\s\\S]*?\\b(?:${sub})\\b`), "").split(/[|;&)"'`\n]/)[0];
+      for (const w of rest.split(/\s+/).filter(Boolean)) toks.push({ lit: true, v: w });
+    } else {
+      // The call's own arguments: up to the bracket that closes the one it sits in.
+      let end = at, depth = 0;
+      for (; end < code.length && end < at + 600; end++) {
+        const ch = code[end];
+        if (ch === "[" || ch === "(" || ch === "{") depth++;
+        else if (ch === "]" || ch === ")" || ch === "}") { if (--depth < 0) break; }
+      }
+      const window = code.slice(at, end);
+      for (const m of window.matchAll(/(["'`])((?:\\.|(?!\1).)*)\1|\.\.\.\s*[\w.$]+|(?<=[\s,\[])[^\s"'`,\[\]{}()]+/g)) toks.push(m[1] ? { lit: true, v: m[2] } : { lit: false, v: m[0] });
+      for (let i = toks.length - 1; i >= 0; i--) if (toks[i].lit && /\s/.test(toks[i].v)) toks.splice(i, 1, ...toks[i].v.split(/\s+/).filter(Boolean).map((v) => ({ lit: true, v })));
+    }
+    let resolved = false;
+    let i = shell ? 0 : toks.findIndex((t) => t.lit && subs.test(t.v)) + 1;
+    for (; i < toks.length; i++) {
+      const t = toks[i];
+      if (!t.lit) continue;
+      if (t.v.startsWith("-")) { if (valued.has(t.v)) i++; continue; }
+      if (/\.cue$/.test(t.v)) { resolved = true; continue; }
+      if (/^(?:\.\.?|\.\.\.|\.{0,2}\/[\w./-]*|[\w-]+\/[\w./-]*)$/.test(t.v)) { out.dirs.push(t.v.replace(/^\.\//, "").replace(/^\.$/, "")); resolved = true; }
+    }
+    // A declaration beside the call: what it evaluates, said by whoever wrote it.
+    const line = code.slice(0, at).split("\n").length - 1;
+    for (let j = Math.max(0, line - 3); j <= line; j++) {
+      const d = lines[j]?.match(/cue-reads:\s*([^(]*?)\s*(?:\(.*)?(?:\*\/)?$/)?.[1];
+      if (!d) continue;
+      resolved = true;
+      for (const p of d.split(/[\s,]+/).filter(Boolean)) {
+        const q = p.replace(/^\.\//, "");
+        if (q === "tests" || q.startsWith("tests/")) continue;
+        if (/\.cue$/.test(q)) out.names.add(basename(q)); else out.dirs.push(q === "." ? "" : q);
+      }
+    }
+    if (!resolved) out.unresolved = true;
+  }
+  return out;
+}
+
+// `closure` turns what the code evaluates with cue (the .cue files it names beside a cue call, the folders it runs cue on) into the files that stands for (cueClosure): a file
+// a reader evaluates stands for the packages it imports. It returns null when that cannot be computed, and then every CUE file concerns the scenarios. A call whose
+// arguments the code cannot show (`...files`) and that no `cue-reads:` comment declares fails open the same way. Absent, a named file stands for itself alone.
+export function cueReaders(compose: string | null, sources: string[] | null, closure?: (names: Set<string>, dirs: string[]) => Set<string> | null): (f: string) => string | null {
   const code = (t: string) => t.split("\n").filter((l) => !/^\s*(#|\/\/|\*|\/\*)/.test(l)).join("\n");
   let stack: string | null = null;
   if (compose === null || sources === null) stack = "what runs the stack or the scenarios cannot be read, so what reads CUE is unknown";
   else if (!/^processes:/m.test(code(compose))) stack = "the stack's process file holds no processes, so what reads CUE is unknown";
   // cue by its name, by a path (`.../cue export`, `tools/cue-budget/cue`), through $CUE, or a .cue file; matching too much only fails open.
   else if (/(^|[^A-Za-z0-9_])cue([^A-Za-z0-9_-]|$)|\$\{?CUE\b|\.cue\b/.test(code(compose))) stack = "the stack's process file runs cue or names a .cue file";
-  // Every .cue name the code names, in a literal, a template (`${dir}/release.cue`) or an argument.
-  const named = new Set<string>();
-  for (const t of sources ?? []) for (const m of code(t).matchAll(/[\w.-]*\w\.cue\b/g)) named.add(basename(m[0]));
+  // Every .cue name the code names, in a literal, a template (`${dir}/release.cue`) or an argument. A file that runs cue (cueCalls) evaluates the ones it names and the folders
+  // it runs cue on, so they stand for the packages they import; a file that only reads a .cue as text (tests/scenarios.ts reads flags_spec.cue) stands for itself alone.
+  const named = new Set<string>(), evaluated = new Set<string>(), dirs: string[] = [];
+  let unresolved = false;
+  for (const t of sources ?? []) {
+    for (const m of code(t).matchAll(/[\w.-]*\w\.cue\b/g)) named.add(basename(m[0]));
+    const c = cueCalls(t);
+    if (!c.runs) continue;
+    for (const n of c.names) { named.add(n); evaluated.add(n); }
+    dirs.push(...c.dirs);
+    if (c.unresolved) unresolved = true;
+  }
+  if (stack === null && unresolved) stack = "a cue call in the code the gate runs names no file or folder it can read (declare it with `cue-reads:`), so what reads CUE is unknown";
+  let stands: Set<string> | null = new Set();
+  if (stack === null && closure) stands = closure(evaluated, dirs);
+  if (stack === null && stands === null) stack = "the packages the CUE the gate reads imports cannot be listed, so what reads CUE is unknown";
   return (f) => stack ?? (f === "cue.mod/module.cue" || f.endsWith("/cue.mod/module.cue") ? "it names the imports of every CUE file, which the gate evaluates"
-    : named.has(basename(f)) ? `the runner or the gate reads ${basename(f)}` : null);
+    : named.has(basename(f)) ? `the runner or the gate reads ${basename(f)}`
+    : stands!.has(f) ? `it is imported, through a package, by a CUE file the gate reads` : null);
+}
+
+// The files a set of named CUE files stand for (PRONTO-4449): themselves and, to a fixpoint, every file of each package they import from the app's
+// own module (`local.dev/app/site` is the folder site/, all its .cue files; an import outside the module is a dependency, which cue.mod/module.cue keys).
+// `files` holds every .cue file of the app by its path from the app, with its text; `module` is the module's path (cue.mod/module.cue, without its @v).
+// Null where the module is unknown or no file is listed, so the answer is no evidence; a file's own imports it cannot parse still only widen the closure.
+export function cueClosure(names: Set<string>, files: Record<string, string> | null, module: string | null, folders: string[] = []): Set<string> | null {
+  if (files === null || module === null || !Object.keys(files).length) return null;
+  const dirOf = (f: string) => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "");
+  const byDir = new Map<string, string[]>();
+  for (const f of Object.keys(files)) byDir.set(dirOf(f), [...(byDir.get(dirOf(f)) ?? []), f]);
+  const out = new Set<string>();
+  // A folder cue is run on stands for its .cue files; `x/...` for those of x and everything under it.
+  const inFolder = (f: string) => folders.some((d) => {
+    if (!d.endsWith("...")) return dirOf(f) === d;
+    const base = d.slice(0, -3).replace(/\/$/, "");
+    return base === "" || dirOf(f) === base || dirOf(f).startsWith(base + "/");
+  });
+  const queue = Object.keys(files).filter((f) => names.has(basename(f)) || inFolder(f));
+  while (queue.length) {
+    const f = queue.pop()!;
+    if (out.has(f)) continue;
+    out.add(f);
+    const text = files[f].split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+    // Every import spec, in `import "x"`, `import n "x"` and the `import ( ... )` block: any quoted string that starts with the module's path.
+    for (const m of text.matchAll(/import\s*(?:\(([^)]*)\)|([^\n(]*))/g)) {
+      for (const q of (m[1] ?? m[2]).matchAll(/"([^"]+)"/g)) {
+        const spec = q[1].replace(/:[A-Za-z_][\w]*$/, "");
+        if (spec !== module && !spec.startsWith(module + "/")) continue;
+        for (const g of byDir.get(spec === module ? "" : spec.slice(module.length + 1)) ?? []) if (!out.has(g)) queue.push(g);
+      }
+    }
+  }
+  return out;
 }
 
 // What a rehearsal's ledger keeps of a scenario that ran green (PRONTO-3381): ~/.cache/pronto/rehearsals/<app>/scenarios/<id>.json,
@@ -494,6 +611,8 @@ export function sharedOf(runner: string): string | null {
   const dir = join(dirname(fileURLToPath(runner)), "scenarios");
   let files: string[];
   try { files = [...Deno.readDirSync(dir)].filter((f) => f.isFile && f.name.endsWith(".cue")).map((f) => join(dir, f.name)).sort(); } catch { return null; }
+  // cue-reads: tests/scenarios (the scenarios' own CUE: the runner's, never the app's)
+  // cue-reads: tests/scenarios (the scenarios' own CUE: the runner's, never the app's)
   const o = new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["export", ...files, "--out", "json"], stdout: "piped", stderr: "null" }).outputSync();
   if (!o.success) return null;
   return sharedKey(JSON.parse(new TextDecoder().decode(o.stdout)));
@@ -609,6 +728,15 @@ function build<S extends Keyed>(runner: string, url: string, scenarios: S[], cli
         return out;
       } catch { return null; }
     })(),
+    // What the named CUE files stand for: the packages they import within the app (cueClosure). Null (so every CUE file concerns) where git or the module cannot be read.
+    (names, folders) => {
+      const listed = git(root, "ls-files", "-co", "--exclude-standard", "*.cue");
+      if (listed === null) return null;
+      const files: Record<string, string> = {};
+      try { for (const rel of listed.split("\n").filter(Boolean)) if (!rel.split("/").some((n) => apart.includes(n))) files[rel] = Deno.readTextFileSync(join(root, rel)); } catch { return null; }
+      const module = (() => { try { return Deno.readTextFileSync(join(root, "cue.mod", "module.cue")).match(/^module:\s*"([^"@]+)/m)?.[1] ?? null; } catch { return null; } })();
+      return cueClosure(names, files, module, folders);
+    },
   ))(f);
   const ctx: Concern = { ...more, client, sql: () => null, cue };
   const before = fullTreeKey(root, env(), more, byHand ? (path, digest) => {
