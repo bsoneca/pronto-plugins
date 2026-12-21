@@ -1414,3 +1414,31 @@ Deno.exit(o.code);
     };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
+// PRONTO-4466: `bin/pronto-machine status` against a budget folder of a home of its own: a copy of this checkout's machine/
+// files (current), one whose cue wrapper has an older line (stale), one without slot.ts, one with launchd not holding the job
+// or an older plist, and a folder with nothing in it. launchctl is a stand-in that says whether the job is loaded.
+export async function machineStatus() {
+  const tmp = await sh("mktemp -d");
+  const machine = new URL("../../machine/", import.meta.url).pathname;
+  try {
+    await sh(`mkdir -p '${tmp}/bin' '${tmp}/home/Library/LaunchAgents' && printf '#!/bin/sh\n[ -z "$FAKE_UNLOADED" ]\n' > '${tmp}/bin/launchctl' && chmod +x '${tmp}/bin/launchctl'
+for d in current stale missing; do mkdir '${tmp}/'$d; for f in cue slot.ts vetted.ts watchdog.sh; do cp -L '${machine}'$f '${tmp}/'$d/$f; done; done
+echo '# an older wrapper' >> '${tmp}/stale/cue'; rm '${tmp}/missing/slot.ts'; mkdir '${tmp}/none'
+sed -e "s|__DIR__|${tmp}/home/.local/share/pronto/cue-budget|g" -e "s|__HOME__|${tmp}/home|g" '${machine}dev.pronto.cue-watchdog.plist' > '${tmp}/home/Library/LaunchAgents/dev.pronto.cue-watchdog.plist'`);
+    const run = async (dir, env = {}) => {
+      const o = await new Deno.Command("/bin/sh", {
+        args: [`${machine}status.sh`], clearEnv: true,
+        env: { PATH: `${tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: `${tmp}/home`, CUE_BUDGET_DIR: `${tmp}/${dir}`, ...env }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(60_000),
+      }).output();
+      return { code: o.code, out: decode(o.stdout), err: decode(o.stderr) };
+    };
+    const plist = `${tmp}/home/Library/LaunchAgents/dev.pronto.cue-watchdog.plist`;
+    const current = await run("current");
+    const stale = await run("stale");
+    const missing = await run("missing");
+    const unloaded = await run("current", { FAKE_UNLOADED: "1" });
+    await Deno.writeTextFile(plist, (await Deno.readTextFile(plist)).replace("<integer>10</integer>", "<integer>30</integer>"));
+    const oldPlist = await run("current");
+    return { current, stale, missing, unloaded, oldPlist, none: await run("none") };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}

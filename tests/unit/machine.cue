@@ -1363,3 +1363,33 @@ cases: "the cue wrapper under a decimal-comma locale claims and learns with poin
 		{get: "commaFiles", expect: "0", why: "BSD time prints \"0,30 real\" under pt_BR: what is learned from it is written, and read back, with points"},
 	]
 }
+cases: "bin/pronto-machine status says whether the installed cue budget is what this checkout installs: current 0, stale 1, not installed 3 (PRONTO-4466)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.machineStatus"},
+		{keep: "r"},
+		{get: "current.code", expect: 0, why: "every file the installer copies is the checkout's, the plist is as install.sh writes it and launchd holds the job"},
+		{use: "r"},
+		{get: "current.out", matches: "^cue-budget: current with machine/ at .*\n  cue         same [0-9a-f]{8}\n  slot.ts     same [0-9a-f]{8}\n  vetted.ts   same [0-9a-f]{8}\n  watchdog.sh same [0-9a-f]{8}\n  plist       same\n  launchd     dev.pronto.cue-watchdog loaded\n$"},
+		{use: "r"},
+		{get: "stale.code", expect: 1, why: "a wrapper that is not the checkout's is the pt_BR failure of 21 Dec: a machine that nothing told to install again"},
+		{use: "r"},
+		{get: "stale.out", matches: "^cue-budget: stale against machine/ at .*\n  cue         differs: installed [0-9a-f]{8} \\(written [0-9]{4}-[0-9]{2}-[0-9]{2}\\), checkout [0-9a-f]{8}\n  slot.ts     same [0-9a-f]{8}\n", why: "it names the file, both hashes and when the installed one was written, and says the others are the same"},
+		{use: "r"},
+		{get: "missing.code", expect: 1},
+		{use: "r"},
+		{get: "missing.out", matches: "  slot.ts     missing \\(checkout [0-9a-f]{8}\\)\n", why: "a file the installer copies and the folder lacks"},
+		{use: "r"},
+		{get: "unloaded.code", expect: 1, why: "the files are current but launchd does not hold the watchdog"},
+		{use: "r"},
+		{get: "unloaded.out", matches: "  launchd     dev.pronto.cue-watchdog not loaded\n"},
+		{use: "r"},
+		{get: "oldPlist.code", expect: 1},
+		{use: "r"},
+		{get: "oldPlist.out", matches: "  plist       differs from what install.sh writes"},
+		{use: "r"},
+		{get: "none.code", expect: 3, why: "no wrapper in the folder: nothing is installed, which is not the same as stale"},
+		{use: "r"},
+		{get: "none.out", matches: "^cue-budget: not installed in .*run bin/pronto-machine install from this checkout"},
+	]
+}

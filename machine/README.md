@@ -96,8 +96,15 @@ the same wrapper at its root (`cue`, with `cue-budget/slot.ts`); the two claim o
 ```sh
 bin/pronto-machine install           # install, or update after a change here or to the harness's slot.ts
 bin/pronto-machine remove            # take it out
+bin/pronto-machine status            # is what is installed what this checkout installs? exit 0 current, 1 stale, 3 not installed
 sudo bin/pronto-machine shm          # shared memory, once per Mac (--remove to undo)
 ```
+
+Nothing updates the installed copy, so a change here or to `slot.ts` reaches a machine only when someone runs `install`
+(PRONTO-4466: a copy installed 12 days earlier still had the pt_BR failure #1047 fixed, and every cue on the Mac went through
+it). `status` is the check: run from an up-to-date checkout, it compares the four files `install` copies (`cue`, `slot.ts`,
+`vetted.ts`, `watchdog.sh`), the watchdog's plist and whether launchd holds the job, and prints what differs with both
+hashes and when the installed file was written. A lead's pass runs it; `install` from the same checkout settles it.
 
 ## Tests
 
