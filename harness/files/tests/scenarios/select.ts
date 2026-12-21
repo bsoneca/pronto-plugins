@@ -389,6 +389,19 @@ export function cueClosure(names: Set<string>, files: Record<string, string> | n
   return out;
 }
 
+// The closure builder for an app at `root` (PRONTO-4449), for cueReaders' third argument: reads the app's .cue files as git lists them (tracked and new, not ignored) and its
+// module path, and returns what `cueClosure` makes of them. Null (every CUE file concerns) where git or a file cannot be read. The scenarios' selector and Premium's share it.
+export function cueClosureOf(root: string): (names: Set<string>, dirs: string[]) => Set<string> | null {
+  return (names, folders) => {
+    const listed = git(root, "ls-files", "-co", "--exclude-standard", "*.cue");
+    if (listed === null) return null;
+    const files: Record<string, string> = {};
+    try { for (const rel of listed.split("\n").filter(Boolean)) if (!rel.split("/").some((n) => apart.includes(n))) files[rel] = Deno.readTextFileSync(join(root, rel)); } catch { return null; }
+    const module = (() => { try { return Deno.readTextFileSync(join(root, "cue.mod", "module.cue")).match(/^module:\s*"([^"@]+)/m)?.[1] ?? null; } catch { return null; } })();
+    return cueClosure(names, files, module, folders);
+  };
+}
+
 // What a rehearsal's ledger keeps of a scenario that ran green (PRONTO-3381): ~/.cache/pronto/rehearsals/<app>/scenarios/<id>.json,
 // written only when the caller names the folder (SCENARIOS_LEDGER), the commit (SCENARIOS_LEDGER_COMMIT) and the rehearsal
 // (SCENARIOS_LEDGER_REHEARSAL, its queued time or id): the rehearse command sets them itself, inside the child, on the LAST slowed pass
@@ -612,7 +625,6 @@ export function sharedOf(runner: string): string | null {
   let files: string[];
   try { files = [...Deno.readDirSync(dir)].filter((f) => f.isFile && f.name.endsWith(".cue")).map((f) => join(dir, f.name)).sort(); } catch { return null; }
   // cue-reads: tests/scenarios (the scenarios' own CUE: the runner's, never the app's)
-  // cue-reads: tests/scenarios (the scenarios' own CUE: the runner's, never the app's)
   const o = new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["export", ...files, "--out", "json"], stdout: "piped", stderr: "null" }).outputSync();
   if (!o.success) return null;
   return sharedKey(JSON.parse(new TextDecoder().decode(o.stdout)));
@@ -728,15 +740,7 @@ function build<S extends Keyed>(runner: string, url: string, scenarios: S[], cli
         return out;
       } catch { return null; }
     })(),
-    // What the named CUE files stand for: the packages they import within the app (cueClosure). Null (so every CUE file concerns) where git or the module cannot be read.
-    (names, folders) => {
-      const listed = git(root, "ls-files", "-co", "--exclude-standard", "*.cue");
-      if (listed === null) return null;
-      const files: Record<string, string> = {};
-      try { for (const rel of listed.split("\n").filter(Boolean)) if (!rel.split("/").some((n) => apart.includes(n))) files[rel] = Deno.readTextFileSync(join(root, rel)); } catch { return null; }
-      const module = (() => { try { return Deno.readTextFileSync(join(root, "cue.mod", "module.cue")).match(/^module:\s*"([^"@]+)/m)?.[1] ?? null; } catch { return null; } })();
-      return cueClosure(names, files, module, folders);
-    },
+    cueClosureOf(root),
   ))(f);
   const ctx: Concern = { ...more, client, sql: () => null, cue };
   const before = fullTreeKey(root, env(), more, byHand ? (path, digest) => {

@@ -199,6 +199,8 @@ cases: {
 		{call: "harness.cueConcernImports", args: ["site/site.cue", _cleanCompose, [_gateReadingRelease], _appCue, null], expect: "site/site.cue is CUE, and the packages the CUE the gate reads imports cannot be listed, so what reads CUE is unknown", why: "no module: fails open"},
 		{call: "harness.cueConcernImports", args: ["prod_watch.cue", _cleanCompose, [_gateReadingRelease], null, "local.dev/app"], expect: "prod_watch.cue is CUE, and the packages the CUE the gate reads imports cannot be listed, so what reads CUE is unknown", why: "no listing of the app's CUE: fails open"},
 		{call: "harness.closureOf", args: [["release.cue"], _appCue, "local.dev/app"], expect: ["node/schema/more.cue", "node/schema/node.cue", "release.cue", "site/site.cue", "site/theme/theme.cue"], why: "the files a name stands for, an external import and a comment left out"},
+		{call: "harness.closureOfApp", args: [_appCue, "module: \"local.dev/app@v0\"\n", ["release.cue"]], expect: ["node/schema/more.cue", "node/schema/node.cue", "release.cue", "site/site.cue", "site/theme/theme.cue"], why: "cueClosureOf reads the app's files as git lists them and its module: what Premium's selector shares"},
+		{call: "harness.closureOfApp", args: [_appCue, null, ["release.cue"]], expect: null, why: "no cue.mod/module.cue: no closure, so every CUE file concerns"},
 		{call: "harness.cueConcern", args: ["tests/other/a.cue", _cleanCompose], expect: "tests/other/a.cue is attributed to no scenario", why: "CUE under tests/ is the runner's: not judged here"},
 		{call: "harness.cueConcern", args: ["prod_watch.cue", _cleanCompose, [], {inert: ["^nothing$"]}], expect: null},
 	]}

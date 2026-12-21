@@ -778,6 +778,18 @@ import * as selectTs from "../../harness/files/tests/scenarios/select.ts";
 export const cueConcern = (f, compose, sources = [], c = {}) => fileConcern(f, [], { sql: () => null, ...c, cue: selectTs.cueReaders?.(compose, sources) });
 // With the import closure of the named files, over `files` (path: text) and the module's path (null: unknown).
 export const cueConcernImports = (f, compose, sources, files, module) => fileConcern(f, [], { sql: () => null, cue: selectTs.cueReaders?.(compose, sources, (names, dirs) => selectTs.cueClosure(names, files, module, dirs)) });
+// cueClosureOf on a scratch git app holding `files` (path: text), `module` as cue.mod/module.cue's text (null: no file); the sorted closure, or null.
+export async function closureOfApp(files, module, names, dirs = []) {
+  const dir = await Deno.makeTempDir({ dir: await Deno.realPath(Deno.env.get("TMPDIR") ?? "/tmp") });
+  try {
+    const all = { ...files, ...(module === null ? {} : { "cue.mod/module.cue": module }) };
+    for (const [f, t] of Object.entries(all)) { await Deno.mkdir(`${dir}/${f.split("/").slice(0, -1).join("/") || "."}`, { recursive: true }); await Deno.writeTextFile(`${dir}/${f}`, t); }
+    const sh = async (...a) => { const o = await new Deno.Command("git", { args: a, cwd: dir, stdout: "piped", stderr: "piped" }).output(); if (!o.success) throw new Error(new TextDecoder().decode(o.stderr)); };
+    await sh("init", "-q"); await sh("add", "-A");
+    const c = selectTs.cueClosureOf(dir)(new Set(names), dirs);
+    return c === null ? null : [...c].sort();
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}
 export const closureOf = (names, files, module) => { const c = selectTs.cueClosure(new Set(names), files, module); return c === null ? null : [...c].sort(); };
 import { selectMode, stepsHash } from "../../harness/files/tests/scenarios/select.ts";
 export const modeOf = (i) => selectMode({ local: true, ...i });
