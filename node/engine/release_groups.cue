@@ -7,12 +7,13 @@ required: ["release_test.nu", "release_groups.cue", "release.nu"]
 _game:    ["tenant", "tenant-release", "push", "release"]
 _package: ["cluster-rollout", "cross-machine", "registry-recovery"]
 readers: {
-	"^fixtures/game/":        _game
-	"^fixtures/fake-cue$":    _game
-	"^fixtures/aprende/":     [for name, _ in groups if name != "tenant" && name != "tenant-release" {name}]
-	"^tests/[^/]+[.]cue$":    _package
-	"^tests/externalsecret/": ["tenant", for name in _package {name}]
-	"^host[.]cue$":           ["cross-machine"]
+	"^fixtures/game/":           _game
+	"^fixtures/fake-cue$":       _game
+	"^fixtures/aprende/":        [for name, _ in groups if name != "tenant" && name != "tenant-release" {name}]
+	"^fixtures/database-stage/": ["render"]
+	"^tests/[^/]+[.]cue$":       _package
+	"^tests/externalsecret/":    ["tenant", for name in _package {name}]
+	"^host[.]cue$":              ["cross-machine"]
 }
 
 groups: close({
@@ -275,6 +276,7 @@ groups: {
 		"test_a_database_image_without_pg_major_is_an_explicit_error",
 		"test_database_base",
 		"test_the_clusters_spec_does_not_move_with_the_databases_files",
+		"test_a_release_that_changes_only_sql_leaves_the_cluster_unchanged",
 		"test_the_initdb_job_replays_the_apps_raw_migrations",
 		"test_a_raw_migration_the_app_names_after_migrate_replays_in_the_postmigrate_job",
 		"test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one",
