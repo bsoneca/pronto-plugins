@@ -28,6 +28,7 @@ cat > apps/demo/saytw <<'EOS'
 echo "$1" >> "$CALLS"
 if [ "$1" = setup ] && [ -n "${SETUP_HANG:-}" ]; then
   # setup that never ends: it and the sleeper it starts leave their pids; HANG_LOCK: a release-cron run takes its lock meanwhile (a live pid in the run's lock)
+  [ -z "${SETUP_TRAP:-}" ] || trap 'exit 0' TERM # a setup that answers the ceiling's TERM by exiting 0
   echo "$$" >> "$PIDFILE"; sleep 300 & echo $! >> "$PIDFILE"
   [ -z "${HANG_LOCK:-}" ] || { mkdir -p "$(dirname "$HANG_LOCK")"; echo "$LIVEPID" > "$HANG_LOCK"; }
   wait
@@ -191,6 +192,20 @@ grep -q "bisect: the unit dev.pronto.release-cron.demo-bisect.service of an earl
 ! grep -q "detached" "$out" || fail "2d: and none is started detached"
 echo "ok 2d a bisect that is still going is left alone"
 
+# a Mac's bisect is started detached, as before: its environment gets no runtime directory for a user manager (the fake `nice` is what the detached bisect runs: it keeps its environment and ends)
+printf '#!/bin/sh\nshift\nexec "$@"\n' > "$T/bin/taskpolicy"
+printf '#!/bin/sh\nenv > "$NICEENV"\n' > "$T/bin/nice"; chmod +x "$T/bin/taskpolicy" "$T/bin/nice"
+export NICEENV=$T/niceenv
+newhome; rm -f "$NICEENV"
+code=0; (cd apps/demo && env -u XDG_RUNTIME_DIR PATH="$T/bin:$PATH" RELEASE_CRON_OS=darwin RELEASE_CRON_NOW=1 perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$out" 2>&1) || code=$?
+[ "$code" -eq 1 ] || { cat "$out" >&2; fail "2e: the failed run exits 1 (exit $code)"; }
+for _ in $(seq 1 50); do [ -s "$NICEENV" ] && break; sleep 0.2; done
+[ -s "$NICEENV" ] || { cat "$out" >&2; fail "2e: a Mac's bisect is started detached"; }
+! grep -q '^XDG_RUNTIME_DIR=' "$NICEENV" || fail "2e: the detached bisect's environment gains XDG_RUNTIME_DIR"
+[ ! -e "$UNITRUN" ] || fail "2e: no unit is started on a Mac"
+rm -f "$T/bin/taskpolicy" "$T/bin/nice"
+echo "ok 2e a Mac's detached bisect gets no runtime directory"
+
 # 3. a bisect's checks: setup first (a release's failure: its check does not wait for a quiet machine)
 S1=2026-12-01T10:00:00-03:00; S3=2026-12-01T12:00:00-03:00
 rj() { echo "{\"app\":\"demo\",\"started\":\"$1\",\"outcome\":\"$2\",\"commit\":\"$3\"${4:+,\"why\":\"release@gcp failed (exit 1): nothing live\",\"cause\":\"releaseFailed\"}}"; }
@@ -230,6 +245,13 @@ gone 3d
 [ ! -s "$state/bisect/inconclusive.jsonl" ] || fail "3d: a yield is not an inconclusive try"
 [ ! -s "$state/bisect/bisects.jsonl" ] || fail "3d: and records nothing, the next bisect takes the run up"
 echo "ok 3d a run's lock taken during setup stops it, a yield and no try"
+seed; export PIDFILE=$T/pids3f SETUP_HANG=1 SETUP_TRAP=1; : > "$PIDFILE"; bisect; unset SETUP_HANG SETUP_TRAP
+[ "$code" -eq 1 ] || { cat "$out" >&2; fail "3e: a setup cut at its ceiling that exits 0 is still inconclusive (exit $code)"; }
+grep -q "ran past its ceiling" "$out" || { cat "$out" >&2; fail "3e: it says the ceiling ended it"; }
+! grep -qx check "$CALLS" || fail "3e: no check runs after a setup that was cut off"
+! grep -q "culprit" "$out" || fail "3e: and no commit is blamed"
+gone 3e
+echo "ok 3e a setup cut at its ceiling is inconclusive even when it exits 0"
 kill "$live" 2>/dev/null || true
 
 # 4. a rehearsal with no verdict (exit 3) starts no bisect, so the lead is told: once for a commit, not again when the next run of the same commit gives the same

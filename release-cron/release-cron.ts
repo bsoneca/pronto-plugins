@@ -628,7 +628,7 @@ if (verb === "bisect") {
       clearTimeout(cap);
       group = 0;
       Deno.writeFileSync(`${dir}/${sha.slice(0, 8)}.setup.log`, new Uint8Array([...so.stdout, ...so.stderr]));
-      if (yielded || !so.success) {
+      if (yielded || capped || !so.success) {
         clearInterval(beat); clearInterval(watch);
         if (verdictDir) { Deno.removeSync(verdictDir, { recursive: true }); verdictDir = ""; }
         if (yielded) stop(stopsBisect(yielded, starter, true, null, null)!);
@@ -965,7 +965,7 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
     let program = Deno.execPath();
     const env = bisectEnv();
     const logf = `${state}/bisect/bisect.log`;
-    env.XDG_RUNTIME_DIR ??= `/run/user/${uid}`;
+    if (hostOs === "linux") env.XDG_RUNTIME_DIR ??= `/run/user/${uid}`;
     const ctl = (...a: string[]) => sh("systemctl", ["--user", ...a], undefined, { XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR! }, 5);
     const unitName = `${label}-bisect.service`;
     // A bisect still going (one the run before started) is left alone: a new start would empty its log, and systemd would refuse the name and the bisect be started again detached, beside it.
