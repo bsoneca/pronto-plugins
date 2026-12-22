@@ -20,6 +20,8 @@ sed "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" "$here/relea
 printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
 printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts
 printf '[env]\nX = "1"\n' > apps/demo/.mise.toml
+# every check runs the app's `./saytw setup` first (the bisect's checkout is kept): here it does nothing
+printf '#!/bin/sh\nexit 0\n' > apps/demo/saytw; chmod +x apps/demo/saytw
 c=()
 for i in 1 2 3 4 5 6; do echo "$i" > apps/demo/f.txt; git add -A; git -c user.email=t@t -c user.name=t commit -qm "change $i (#$i)"; c+=("$(git rev-parse HEAD)"); done
 git clone -q --bare . "$T/origin.git"; git remote add origin "$T/origin.git"

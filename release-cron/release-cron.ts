@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { bisectUnit, previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, releaseWhy, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { bisectUnit, bindSource, mountedAt, bisectUnitState, previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, releaseWhy, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -334,6 +334,41 @@ const tellNote = (n: Notify, msg: string, note: string, title: string) => {
   return "logged";
 };
 
+// The deno and mise a Linux bisect's unit runs. The runner's service maps its real deno and mise over files that are empty everywhere else, and the bisect's unit (systemd-run --user) does not get those
+// mounts, so Deno.execPath() and the mise on PATH, which the run sees, fail there (exit 126). Each is put in `bin` as what is real outside the mounts: a link to the mount's source file when
+// /proc/self/mountinfo names it and it is the same file (device and inode), else a copy, made under a temporary name and renamed over the old one (a bisect still running keeps its own file), every start.
+// What is put there is run (`--version`) before it is used. A tool that cannot be made available is said, and the unit goes without it.
+const bisectTools = (bin: string) => {
+  const said: string[] = [];
+  const got: Record<string, string | undefined> = {};
+  let mounts = "";
+  try { mounts = Deno.readTextFileSync(Deno.env.get("RELEASE_CRON_MOUNTINFO") ?? "/proc/self/mountinfo"); } catch { /* none: a path is taken for no mount */ }
+  const real = (p: string) => { try { const f = Deno.statSync(p); return f.isFile && f.size > 0; } catch { return false; } };
+  const same = (a: string, b: string) => { try { const x = Deno.statSync(a), y = Deno.statSync(b); return x.dev === y.dev && x.ino === y.ino; } catch { return false; } };
+  const onPath = (name: string) => (Deno.env.get("PATH") ?? "").split(":").filter(Boolean).map((d) => `${d}/${name}`).find(real);
+  try { Deno.mkdirSync(bin, { recursive: true, mode: 0o700 }); } catch (e) { return { said: [`${bin} could not be made (${(e as Error).message}): its unit gets the run's deno and mise`], deno: undefined, mise: undefined }; }
+  for (const [name, from] of [["deno", Deno.execPath()], ["mise", onPath("mise")]] as const) {
+    if (!from) { said.push(`no ${name} on the PATH: its unit gets none`); continue; }
+    const mounted = mountedAt(mounts, from);
+    const source = mounted ? bindSource(mounts, from) : null;
+    const ways: ["link" | "copy", string][] = !mounted ? [["link", from]] : [...(source && same(source, from) ? [["link", source] as ["link", string]] : []), ["copy", from]];
+    const tmp = `${bin}/.${name}.${Deno.pid}`;
+    const why: string[] = [];
+    for (const [how, src] of ways) {
+      try {
+        try { Deno.removeSync(tmp); } catch { /* none */ }
+        if (how === "link") Deno.symlinkSync(src, tmp); else { Deno.copyFileSync(src, tmp); Deno.chmodSync(tmp, 0o755); }
+        const r = sh(tmp, ["--version"], undefined, {}, 20);
+        if (!r.ok) { why.push(`${how} of ${src} did not run (exit ${r.code})`); Deno.removeSync(tmp); continue; }
+        Deno.renameSync(tmp, `${bin}/${name}`);
+        got[name] = `${bin}/${name}`;
+        break;
+      } catch (e) { why.push(`${how} of ${src} failed (${(e as Error).message})`); try { Deno.removeSync(tmp); } catch { /* none */ } }
+    }
+    if (!got[name]) said.push(`${name} could not be made available to its unit (${why.join("; ")}): ${name === "deno" ? "it gets the run's own" : "it gets none"}`);
+  }
+  return { said, deno: got.deno, mise: got.mise };
+};
 // --- Bisect: `bisect [--dry] [<run's start>]` names the commit that broke a failed run. ---
 // Apart from the run and its hold on the machine: its own process (started by a failed run as it
 // ends, or by hand), one at a time (bisect/lock), its own checkout (bisect-wt beside the run's wt, never the run's wt).
@@ -545,7 +580,28 @@ if (verb === "bisect") {
     // ONLY_ABSENT=pass: the harness (cddde28) fails a run whose ONLY names a scenario the tree lacks; an older commit
     // without the failing scenario is no evidence it caused it (PRONTO-778 carries the rest of the bisect's rules).
     delete env.STACK_PRIORITY;
+    // A check that ended without judging the commit (killed, no verdict, an unreadable one) leaves the run open for the next
+    // bisect, twice; the third such check records the bisect as stopped, so one stuck run never holds back the later ones.
+    const inconclusive = (why: string): never => {
+      ledgerAppend(`${dir}/inconclusive.jsonl`, { of: failed.started, commit: sha, why, at: new Date().toISOString() });
+      // A line that cannot be read is skipped and said; a file that cannot be read at all stops the bisect, recorded, rather than counting as no attempts.
+      let tries: { of?: string }[];
+      try { tries = jsonl(`${dir}/inconclusive.jsonl`, "inconclusive", true); }
+      catch (e) { return stop(`${why}; ${dir}/inconclusive.jsonl could not be read (${e}): the bisect stops, no commit named`) as never; }
+      if (tries.filter((r) => r.of === failed.started).length >= 3) return stop(`${why}: the third inconclusive check of run ${failed.started}, the bisect stops, no commit named`) as never;
+      say(`${why}: the bisect stops unrecorded, to be run again`); unlock(); Deno.exit(1);
+    };
     const logf = `${dir}/${sha.slice(0, 8)}.log`;
+    // The worktree is kept across checks, and only setup fetches what a moved pin needs (the PGlite runtime integrate@local loads), so a check without it fails on the missing runtime and would blame
+    // an innocent commit. Setup first, in the same group and environment as the check; one that fails judged nothing, so the commit is not judged.
+    {
+      const sp = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", ...lowPriority(["./saytw", "setup"], Deno.build.os)], cwd: `${bwt}/${appRel}`, env, clearEnv: true, stdin: "null", stdout: "piped", stderr: "piped" }).spawn();
+      group = sp.pid;
+      const so = await sp.output();
+      group = 0;
+      Deno.writeFileSync(`${dir}/${sha.slice(0, 8)}.setup.log`, new Uint8Array([...so.stdout, ...so.stderr]));
+      if (!so.success) { if (verdictDir) { Deno.removeSync(verdictDir, { recursive: true }); verdictDir = ""; } inconclusive(`./saytw setup in the bisect's checkout of ${sha.slice(0, 8)} failed (exit ${so.code}; ${dir}/${sha.slice(0, 8)}.setup.log), so the commit is not judged`); }
+    }
     const p = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", ...lowPriority(["sh", "-c", b.command], Deno.build.os)], cwd: `${bwt}/${appRel}`, env, clearEnv: true, stdin: "null", stdout: "piped", stderr: "piped" }).spawn();
     group = p.pid;
     const t0 = Date.now();
@@ -585,17 +641,6 @@ if (verb === "bisect") {
     const named = sig.names.length ? await readVerdict(`${verdictDir}/verdict.json`).catch((e) => { if (!(e instanceof Deno.errors.NotFound)) unread = String(e); return undefined; }) : undefined;
     if (verdictDir) { Deno.removeSync(verdictDir, { recursive: true }); verdictDir = ""; }
     if (yielded) stop(stopsBisect(yielded, starter, true, null, null)!);
-    // A check that ended without judging the commit (killed, no verdict, an unreadable one) leaves the run open for the next
-    // bisect, twice; the third such check records the bisect as stopped, so one stuck run never holds back the later ones.
-    const inconclusive = (why: string): never => {
-      ledgerAppend(`${dir}/inconclusive.jsonl`, { of: failed.started, commit: sha, why, at: new Date().toISOString() });
-      // A line that cannot be read is skipped and said; a file that cannot be read at all stops the bisect, recorded, rather than counting as no attempts.
-      let tries: { of?: string }[];
-      try { tries = jsonl(`${dir}/inconclusive.jsonl`, "inconclusive", true); }
-      catch (e) { return stop(`${why}; ${dir}/inconclusive.jsonl could not be read (${e}): the bisect stops, no commit named`) as never; }
-      if (tries.filter((r) => r.of === failed.started).length >= 3) return stop(`${why}: the third inconclusive check of run ${failed.started}, the bisect stops, no commit named`) as never;
-      say(`${why}: the bisect stops unrecorded, to be run again`); unlock(); Deno.exit(1);
-    };
     if (unread) inconclusive(`the check on ${sha.slice(0, 8)} left a verdict that could not be read (${unread})`);
     // Every named scenario absent from this tree (ONLY_ABSENT=pass, the runner's line, behind any prefix a log adds): it
     // cannot have failed here.
@@ -845,6 +890,16 @@ const tellFlaked = () => {
     }
   } catch (e) { say(`flaked scenarios not told: ${(e as Error).message.split("\n")[0]}`); }
 };
+// A rehearsal with no verdict (exit 3 and the other noVerdictExit codes) releases nothing and starts no bisect, so nobody else would learn of it: the lead is told, once for a commit (the same commit
+// retried on the next run says no more; a new commit, or a run after another cause, tells again). A dry run tells no one.
+const tellNoVerdict = (why: string) => {
+  if (!mutates(dry) || !head) return;
+  const told = `${state}/noverdict-told`;
+  const key = `${head} ${why.replace(/\d+/g, "N")}`;
+  try { if (Deno.readTextFileSync(told) === key) return; } catch { /* none yet */ }
+  tellNote(cron.notify, `release-cron (${app}): ${why} (${head.slice(0, 8)}). It is retried on the next run; nothing is bisected.`, `release-cron-noverdict-${app}.md`, `release-cron ${app}: a rehearsal gave no verdict`);
+  try { Deno.writeTextFileSync(told, key); } catch { /* the next run may tell again */ }
+};
 const end = (outcome: string, why = "", code = 0, cause = "") => {
   // After a signal, whatever the run reaches is the stop's doing, not a verdict (cron.js endWhenInterrupted): no gap, no bisect.
   const mapped = endWhenInterrupted(interrupted, outcome);
@@ -881,20 +936,56 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   const script = exists(`${wt}/${appRel}/release-cron/release-cron.ts`) ? `${wt}/${appRel}/release-cron/release-cron.ts` : `${here}release-cron.ts`;
   if (bisects && (keyless || badAs)) say("PRONTO_REHEARSE_AS is set: the bisect is not started (it would run old commits' code as the release account)");
   else if (bisects) {
-    const argv = lowPriority([Deno.execPath(), "run", "-A", script, app, "bisect"], Deno.build.os);
+    // Tests set RELEASE_CRON_OS (and RELEASE_CRON_MOUNTINFO, a mount table of their own) to take the Linux path on another machine.
+    const hostOs = Deno.env.get("RELEASE_CRON_OS") ?? Deno.build.os;
+    let program = Deno.execPath();
+    const env = bisectEnv();
+    const logf = `${state}/bisect/bisect.log`;
+    if (hostOs === "linux") {
+      // The bisect's unit does not get the runner service's mounts (the service maps its deno and mise over files that are empty elsewhere), so it runs what is real outside them: see bisectTools.
+      const t = bisectTools(`${state}/bisect/bin`);
+      for (const w of t.said) say(`bisect: ${w}`);
+      if (t.deno) program = t.deno;
+      if (t.deno || t.mise) env.PATH = `${state}/bisect/bin:${env.PATH ?? "/usr/bin:/bin"}`;
+    }
+    const argv = lowPriority([program, "run", "-A", script, app, "bisect"], hostOs);
     // On Linux in a unit of its own, so the run's unit ending (KillMode=mixed) does not kill it; where systemd-run is absent, has no user manager to ask or does not answer in 30 s, or on a Mac, detached as before.
     // systemd-run gets the whole environment (clearEnv, the names it passes on are bisectUnit's), with the runtime directory it finds the user manager by.
     let unit = false;
-    if (Deno.build.os === "linux") {
-      const env = bisectEnv();
+    if (hostOs === "linux") {
       env.XDG_RUNTIME_DIR ??= `/run/user/${uid}`;
+      const ctl = (...a: string[]) => sh("systemctl", ["--user", ...a], undefined, { XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR! }, 5);
+      const unitName = `${label}-bisect.service`;
       try {
-        const o = new Deno.Command("perl", { args: ["-e", "alarm shift; exec @ARGV or die $!", "30", "systemd-run", ...bisectUnit(label, argv, env, home)], env, clearEnv: true, stdin: "null", stdout: "null", stderr: "piped" }).outputSync();
+        // The unit's output: a file of its own, empty and private for this bisect (it holds what the check prints).
+        Deno.mkdirSync(`${state}/bisect`, { recursive: true });
+        Deno.writeTextFileSync(logf, "", { mode: 0o600 });
+        Deno.chmodSync(logf, 0o600);
+        ctl("reset-failed", unitName); // a failed unit of an earlier bisect would keep the name
+        const o = new Deno.Command("perl", { args: ["-e", "alarm shift; exec @ARGV or die $!", "30", "systemd-run", ...bisectUnit(label, argv, env, home, logf)], env, clearEnv: true, stdin: "null", stdout: "null", stderr: "piped" }).outputSync();
         unit = o.success;
         if (!unit) say(`bisect: systemd-run could not start its unit (${o.code === SIGALRM_EXIT ? "no answer in 30 s" : decode(o.stderr).trim().split("\n")[0] || `exit ${o.code}`}): started detached instead`);
       } catch (e) { say(`bisect: systemd-run could not be run (${(e as Error).message}): started detached instead`); }
+      // A unit that dies at once (a program that cannot be run exits 126 or 127) says nothing but its exit, and the run's output is where it is looked for: a few seconds' look, never a failure of this run.
+      if (unit) {
+        try {
+          let st = bisectUnitState(null);
+          for (const t0 = Date.now(); Date.now() - t0 < 3000;) {
+            sh("sleep", ["0.5"], undefined, {}, 5);
+            const r = ctl("show", unitName, "--property=LoadState,ActiveState,Result,ExecMainStatus");
+            st = bisectUnitState(r.ok ? r.out : null);
+            if (st.state !== "running") break;
+          }
+          if (st.state === "failed") {
+            const msg = `release-cron (${app}): the bisect of ${String(run.commit).slice(0, 8)} ended at once (${st.what}) in its unit ${unitName}, so no commit is named. Its output is in ${logf}.`;
+            say(`bisect: ${msg}`);
+            tellNote(cron.notify, msg, `release-cron-bisect-start-${app}.md`, `release-cron ${app}: the bisect did not run`);
+            ctl("reset-failed", unitName);
+          } else if (st.state === "unreadable") say(`bisect: its unit ${unitName} could not be read, so whether it started is unknown; its output goes to ${logf}`);
+        } catch (e) { say(`bisect: its unit could not be read (${(e as Error).message}), so whether it started is unknown`); }
+      }
     }
-    if (!unit) try { new Deno.Command("perl", { args: ["-e", "use POSIX; setsid(); exec @ARGV or die $!", "--", ...argv], env: bisectEnv(), clearEnv: true, cwd: home, stdin: "null", stdout: "null", stderr: "null" }).spawn().unref(); } catch (e) { say(`bisect not started: ${(e as Error).message}`); }
+    if (!unit) try { new Deno.Command("perl", { args: ["-e", "use POSIX; setsid(); exec @ARGV or die $!", "--", ...argv], env, clearEnv: true, cwd: home, stdin: "null", stdout: "null", stderr: "null" }).spawn().unref(); } catch (e) { say(`bisect not started: ${(e as Error).message}`); }
   }
   // The last 50 runs' output kept.
   const logs = [...Deno.readDirSync(`${state}/runs`)].map((e) => e.name).sort();
@@ -1581,11 +1672,11 @@ try {
   // So is a rehearsal stopped by a signal (130, or killed: 128 and above), the machine's doing, not the tree's.
   // And a rehearsal its wrapper timed out (124, timeout(1): Studio's integrate@k8s).
   const noVerdict = noVerdictExit(gate.code);
-  if (!got) { if (!beside) step(cron.steps.slot); const f = failureOf("beforeSlot", { noVerdict, command: rehearse!.slice(1).join(" ") || rehearse![0], code: gate.code, downFailed }); end(outcomes.failed, f.why, 1, f.cause); }
+  if (!got) { if (!beside) step(cron.steps.slot); const f = failureOf("beforeSlot", { noVerdict, command: rehearse!.slice(1).join(" ") || rehearse![0], code: gate.code, downFailed }); if (noVerdict) tellNoVerdict(f.why); end(outcomes.failed, f.why, 1, f.cause); }
   if (own && !dry && !beside) step(cron.steps.rehearse);
   // Exit 3 is the rehearsal's "no verdict" (a verdict or record it could not read or write, the checkout changed): nothing
   // is released, and the bisect never takes it up (noVerdictRun), since it says nothing of a commit.
-  if (noVerdict) { const f = failureOf("noVerdict", { code: gate.code, downFailed, lines: outputTail }); end(outcomes.failed, f.why, 1, f.cause); }
+  if (noVerdict) { const f = failureOf("noVerdict", { code: gate.code, downFailed, lines: outputTail }); tellNoVerdict(f.why); end(outcomes.failed, f.why, 1, f.cause); }
   if (gate.code !== 0) { const f = failureOf("rehearsalFailed", { code: gate.code, downFailed }); end(outcomes.failed, f.why, 1, f.cause); }
 
   // 2a. The android step (releaseCron.android): the app's phone scenarios on an emulator, on a Mac, once the rehearsal
