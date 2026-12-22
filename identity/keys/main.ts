@@ -33,7 +33,17 @@ if (import.meta.main) {
   // A launch at hand also listens on a unix socket, which the door asks over (keys_plugin.cue): no ports, no TIME_WAIT (PRONTO-4544).
   const socket = env("KEYS_SOCKET");
   if (socket) {
-    await Deno.remove(socket).catch(() => {});
+    // Only the user's own private directory may hold it (the path is predictable): another user could bind it first in a shared one.
+    const dir = await Deno.stat(socket.slice(0, socket.lastIndexOf("/") || 1));
+    if (!dir.isDirectory || dir.uid !== Deno.uid() || ((dir.mode ?? 0) & 0o077) !== 0) {
+      throw new Error(`keys: ${socket} is not in a private directory of this user: set TMPDIR to one (mode 0700)`);
+    }
+    // A stale socket of an earlier run is removed; any other failure stops the start.
+    try {
+      await Deno.remove(socket);
+    } catch (e) {
+      if (!(e instanceof Deno.errors.NotFound)) throw e;
+    }
     Deno.serve({ path: socket }, handler);
   }
 }
