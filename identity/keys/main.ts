@@ -28,5 +28,29 @@ if (import.meta.main) {
   const db = dbOver(sql);
   await migrate(db, cfg);
   const local = ["local", "host"].includes(env("SAYT_PLATFORM") ?? "");
-  Deno.serve({ hostname: local ? "127.0.0.1" : "0.0.0.0", port: Number(env("KEYS_PORT") || env("PORT") || 8702) }, keys(cfg, db));
+  const handler = keys(cfg, db);
+  Deno.serve({ hostname: local ? "127.0.0.1" : "0.0.0.0", port: Number(env("KEYS_PORT") || env("PORT") || 8702) }, handler);
+  // A launch at hand also listens on a unix socket, which the door asks over (keys_plugin.cue): no ports, no TIME_WAIT (PRONTO-4544).
+  const socket = env("KEYS_SOCKET");
+  if (socket) {
+    // The socket's directory is the user's own and private (the path is predictable: another user could bind it first in a shared one).
+    // keys makes it 0700 where it is missing; one that exists and is another user's refuses the start.
+    const dirPath = socket.slice(0, socket.lastIndexOf("/") || 1);
+    if (new TextEncoder().encode(socket).length > 103) throw new Error(`keys: ${socket} is too long for a unix socket (103 bytes)`);
+    await Deno.mkdir(dirPath, { recursive: true, mode: 0o700 });
+    let dir = await Deno.stat(dirPath);
+    if (!dir.isDirectory || dir.uid !== Deno.uid()) throw new Error(`keys: ${dirPath} is not a directory of this user`);
+    if (((dir.mode ?? 0) & 0o077) !== 0) {
+      await Deno.chmod(dirPath, 0o700);
+      dir = await Deno.stat(dirPath);
+      if (((dir.mode ?? 0) & 0o077) !== 0) throw new Error(`keys: ${dirPath} is not private`);
+    }
+    // A stale socket of an earlier run is removed; any other failure stops the start.
+    try {
+      await Deno.remove(socket);
+    } catch (e) {
+      if (!(e instanceof Deno.errors.NotFound)) throw e;
+    }
+    Deno.serve({ path: socket }, handler);
+  }
 }
