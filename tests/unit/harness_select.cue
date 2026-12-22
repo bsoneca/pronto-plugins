@@ -288,6 +288,22 @@ cases: "outsidePaths lists the changed paths outside the app as the app's record
 	{call: "harness.outsidePaths", args: [["apps/x/a", "studio/y.ts"], "apps/x/"], expect: ["../../studio/y.ts"]},
 	{call: "harness.outsidePaths", args: [["apps/x/a", "studio/y.ts"], ""], expect: []},
 ]}
+cases: "the bundle's hash, pronto's facts and an image's Dockerfile select no chunk (PRONTO-4419)": {suite: "harness", steps: [
+	{call: "harness.touched", args: [_args & {files: ["hatch-src/.bundle-sha", ".pronto/facts/artifact.jsonl", ".bayt/Dockerfile.ci"]}]},
+	{holds: {all: false, chunks: []}, why: "no whole run reads them: the bundle's sources are the inputs, the facts a log, and units run on the host"},
+	{call: "harness.touched", args: [_args & {files: [".bayt/Taskfile.yml"]}]},
+	{holds: {all: true, chunks: _all}, why: "the rest of .bayt/ still selects every chunk"},
+	{call: "harness.touched", args: [_args & {files: ["flags/flags.json"]}]},
+	{holds: {all: true, chunks: _all}, why: "an app file nothing owns or names still selects every chunk"},
+]}
+cases: "a Dockerfile a suite's green run read selects that suite's chunk (PRONTO-4419)": {suite: "harness", steps: [
+	{call: "harness.touched", args: [{base: _base, head: _base, files: [".bayt/Dockerfile.served-source"], records: {for k, v in _records if k != "bots" {(k): v}, bots: ["read tests/fixtures/bots.json h", "read .bayt/Dockerfile.served-source h"]}}]},
+	{holds: {all: false, chunks: ["bots"]}, why: "a probe reading a served Dockerfile records the read, and the read rule selects its chunk"},
+]}
+cases: "a chunks.json whose exports alone changed selects the chunks the moved export reaches, not every chunk (PRONTO-4419)": {suite: "harness", steps: [
+	{call: "harness.touched", args: [{base: _base, head: _chunks & {exports: _economyMoved}, files: ["modules/chunks.json"], records: _records}]},
+	{holds: {all: false, chunks: ["economy", "gold", "premium"]}, why: "the export rule judged chunks.json; the ownerless rule must not take it again"},
+]}
 cases: "a module-shaped file of a name that is no module, which no record names, selects every chunk": {suite: "harness", steps: [
 	{call: "harness.touched", args: [_args & {files: ["hatch-src/src/spec/ghost.js"]}]},
 	{holds: {all: true, chunks: _all}},
