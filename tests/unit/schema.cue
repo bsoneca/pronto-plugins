@@ -64,11 +64,36 @@ _act: {
 						keep?: string // the value kept under a name, "$name" after
 						if keep == _|_ {
 							use?: string // a kept value made the value
-							if use == _|_ {value?: _} // a literal made the value
+							if use == _|_ {
+								sessions?: #Sessions // real Postgres sessions that overlap (tests/unit.ts); the value is what they did
+								if sessions == _|_ {value?: _} // a literal made the value
+							}
 						}
 					}
 				}
 			}
 		}
 	}
+}
+
+// Real Postgres sessions with overlap, on a cluster of their own that the step starts and removes. `setup` is the
+// app's SQL (files from the app's folder, then `sql`); each step sends `sql` on the named session, which stays open
+// until the run ends. `until` is what the step expects: "done" (the statement answers, and the session was not seen
+// waiting for another session of the case), "blocked" (pg_blocking_pids names one: `blockedBy` says who; the statement
+// stays pending, and later steps may release it) or "settled" (every statement sent so far has answered, whatever they
+// waited for: a deadlock). A step that sees the other halts the run there. The value is {steps: [{as, state, blockedBy,
+// out, errors}], errors: {sqlstate: [sessions]}, read, halted}: `out` the statement's rows, `errors` its SQLSTATEs,
+// `read` the rows of the query run after everything answered, `halted` null or {step, as, wanted, got}.
+#Sessions: {
+	setup?: {files?: [...string], sql?: string}
+	steps: [#Move, ...#Move]
+	read?: string
+	// One deadline, in ms, for the whole run: a session still waiting at it fails the case.
+	timeout?: int & >0
+}
+
+#Move: {
+	as: =~"^[a-z][a-z0-9_]*$"
+	sql: string
+	until: *"done" | "blocked" | "settled"
 }

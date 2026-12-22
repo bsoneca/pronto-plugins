@@ -20,7 +20,7 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/unit.ts` | runs an app's unit cases (`tests/unit/*.cue`) as Deno tests, a suite at a time; its cases run as a job of `tests/slot.ts` (`weights.unit`, 1: about a core a suite, PRONTO-4453), which weighs 0 under a holder above it (the gate, `saytw test`) and holds nothing for a copy with no `tests/slot.ts` beside it |
 | `tests/unit/select.js` | which suites are cached: their inputs as at their last green run |
 | `tests/unit/shadow.js`, `tests/unit/shadow.json` | compares shared predictions to real exits, using the machine in `harness/shadow.cue` |
-| `tests/unit/schema.cue` | what a unit case may say |
+| `tests/unit/schema.cue` | what a unit case may say, among it a `sessions` step: real Postgres sessions with overlap (see below) |
 | `tests/gate/upgrade-from-released.ts` | the last release's database, carried forward for `integrate@local`'s gate (from the runtime that has one, else this copy) |
 | `tests/browser.ts` | the browsers a run launches, shut down however it ends |
 | `tests/lint.ts` | the release guards `test` runs: generated files, the image's files, the schema, hand-written `*.test.ts`/`*.test.js` (`tests`: tests are data), the size of a Dockerfile instruction's argument (`run [bytes]`, default 65,536; the app's check passes its own ceiling) |
@@ -41,6 +41,26 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/slow.ts` | the throttling a slowed scenario's pages get, as a preview's |
 
 The scenario files above go only to an app that runs scenarios (it has `tests/scenarios.ts`).
+
+### The `sessions` step
+
+A claim about concurrency ("two commits at once settle one place", "a backfill beside a held row neither deadlocks nor waits") is a case in `tests/unit/*.cue`, since PGlite has one connection. A `sessions` step starts a throwaway Postgres of its own (initdb in a temp folder, a unix socket in it, no port; one cluster a case, about 0.9 s: roles are cluster-wide, so a shared cluster would leak between cases), runs the `setup` SQL (`files` of the app's folder, so a change to one reruns the suite, then `sql`), then each step on a named session that stays open:
+
+```cue
+{sessions: {
+	setup: files: ["spec/seats.sql"]
+	steps: [
+		{as: "a", sql: "BEGIN; INSERT INTO seat VALUES (1, 'ana');"},
+		{as: "b", sql: "BEGIN; INSERT INTO seat VALUES (1, 'bia');", until: "blocked"},
+		{as: "a", sql: "COMMIT;"},
+		{as: "b", sql: "COMMIT;"},
+	]
+	read: "SELECT n || ':' || who FROM seat"
+}},
+{holds: {halted: null, steps: [{state: "done"}, {state: "blocked", blockedBy: ["a"]}], errors: "23505": ["b"], read: ["1:ana"]}},
+```
+
+`until` is what a step expects: `done` (it answers and was not seen waiting), `blocked` (`pg_blocking_pids` names another session of the case; the statement stays pending until a later step releases it) or `settled` (every statement sent so far answers, whatever it waited for: a deadlock's victim is Postgres's to choose). Nothing sleeps: the run asks a monitor session until the statement answers or is seen blocked. A step that sees the other halts the run and the value says where (`halted: {step, as, wanted, got}`), so a case whose locking is gone fails on a comparison. The value is `{steps: [{as, state, blockedBy, out, errors}], errors: {sqlstate: [sessions]}, read, halted}`; errors are SQLSTATEs (`40P01`, `55P03`, `23505`), never message text, so "exactly one of a and b got 40P01" is `get: "errors.40P01.length", expect: 1`. One deadline (`timeout`, 30 s) holds the run: a session still waiting at it fails the case, naming it and its last wait. The Postgres is the one the app pins (`github:theseus-rs/postgresql-binaries` in its `.mise.toml`, or `.mise.host.toml` with `MISE_ENV=host`; `PGBIN` names a bin folder instead); missing binaries fail the case, never skip it, and so does a run as root (initdb refuses). The cluster is stopped by its pid file and its folder removed on success, failure, timeout and SIGINT/SIGTERM.
 
 An app keeps only its own: `tests/unit/suites.cue`, `tests/unit/registry.js`, `tests/unit/probes.js`,
 its cases and its scenarios, and, where its scenarios need them:
