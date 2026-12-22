@@ -166,7 +166,7 @@ Deno.test("a Caddyfile with pronto-billing's block but not its handle line throw
 
 Deno.test("a /electric/* handle that is not one `route` is refused, and an app without the handle is as before", () => {
   assertThrows(() => routed(caddy.replace("  handle /electric/* {\n    route {", "  handle /electric/* {\n    reverse_proxy x {")), Error, "has no `route {`");
-  const without_ = caddy.replace(/  handle \/electric\/\* \{[\s\S]*?\n  \}\n/, "");
+  const without_ = caddy.replace(/ {2}handle \/electric\/\* \{[\s\S]*?\n {2}\}\n/, "");
   assertEquals(routed(without_).split("\n").filter((l) => l === SCOPE_ROUTE_BEGIN).length, 0);
 });
 
