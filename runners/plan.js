@@ -64,6 +64,26 @@ export function hostSteps(plan, seen) {
     if (hook) out.push({ do: 'hook', name });
     if (!s.agent || hook || s.registration !== 'current') out.push({ do: 'agent', name });
   }
+  return daemonsLast(plan, out);
+}
+
+/**
+ * Every `daemon` step of an account after all its other steps, the order of the rest kept. A step that stops the account (every runner's
+ * `quiesce`) kills the processes of all its runners, a job one already took among them, and the check that a runner is idle is made once, before
+ * it: a daemon started by an earlier runner's step would take a queued job that the next runner's step kills.
+ */
+function daemonsLast(plan, steps) {
+  const user = (st) => plan.host[st.name]?.user ?? '';
+  const last = {};
+  steps.forEach((st, i) => {
+    if (user(st) && st.do !== 'daemon') last[user(st)] = i;
+  });
+  const late = (st) => st.do === 'daemon' && last[user(st)] !== undefined;
+  const out = [];
+  steps.forEach((st, i) => {
+    if (!late(st)) out.push(st);
+    if (user(st) && last[user(st)] === i) out.push(...steps.filter((d) => late(d) && user(d) === user(st)));
+  });
   return out;
 }
 
@@ -510,6 +530,8 @@ function linuxCommands(plan, name, step, ctx) {
       ];
     case 'daemon':
       return [
+        // The quiesce turned the account's user manager off; its daemons come back with it, so what runs in it (rootless podman's socket) does too.
+        ...(plan.accounts?.find((x) => x.login === r.user)?.linger ? [root('loginctl', 'enable-linger', r.user)] : []),
         ...put(r.service.sha256, `${ctx.stage}/unit`, r.service.path, '644'),
         root('systemctl', 'daemon-reload'),
         root('systemctl', 'enable', unit),

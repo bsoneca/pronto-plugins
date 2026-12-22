@@ -47,7 +47,7 @@ code=0
 [ "$code" -eq 0 ] || { cat "$T/out" >&2; fail "the run must exit 0 beside a held origin/main lock, not $code"; }
 ! grep -q "cannot lock ref" "$T/out" || { cat "$T/out" >&2; fail "no ref lock error"; }
 [ "$(cat "$CALLS")" = release ] || fail "the run released (the stub was called)"
-[ "$(git --git-dir .git rev-parse refs/release-cron/demo/main)" = "$head" ] || fail "the app's own ref is at main"
+[ "$(git --git-dir "$HOME/pronto-release-cron/demo/repo.git" rev-parse refs/release-cron/demo/main)" = "$head" ] || fail "the app's own ref is at main, in its own repository"
 [ ! -e .git/refs/remotes/origin/main ] || fail "origin/main was never written"
 # RELEASE_CRON_REF=<commit>, CD's form: main is fetched into the app's ref and that commit is checked out (a dry run ends once it would rehearse); a commit that is not on main
 # is refused before the state is touched (no `last`, no record).
@@ -67,6 +67,7 @@ grep -q "RELEASE_CRON_REF aaaaaaaa .*nothing run" "$T/out" || { cat "$T/out" >&2
 [ ! -e "$state/last" ] && [ ! -e "$state/runs.jsonl" ] || fail "an unreachable commit leaves no last and no record"
 # a commit this repository has that main does not (a side branch's): git answers 1, and the refusal says it is not on main
 git checkout -q -b side; git -c user.email=t@t -c user.name=t commit -q --allow-empty -m side; side=$(git rev-parse HEAD); git checkout -q main
+git --git-dir "$HOME/pronto-release-cron/demo/repo.git" fetch -q "$T/repo" side:refs/heads/side   # the app's own repository holds it, as a fetch of a branch a person pushed would
 runref "$side"
 [ "$code" -eq 1 ] && grep -q "is not on main" "$T/out" || { cat "$T/out" >&2; fail "a commit off main is refused as not on main"; }
 [ ! -e "$state/last" ] && [ ! -e "$state/runs.jsonl" ] || fail "a commit off main leaves no last and no record"
@@ -74,4 +75,26 @@ runref abc1234
 [ "$code" -eq 1 ] || { cat "$T/out" >&2; fail "a short id that is no branch must exit 1, not $code"; }
 grep -q "full 40-character id" "$T/out" || { cat "$T/out" >&2; fail "the refusal asks for the full id"; }
 [ ! -e "$state/last" ] && [ ! -e "$state/runs.jsonl" ] || fail "a short id leaves no last and no record"
-echo "fetchref_test.sh: 5 passed"
+# The run's checkout has a repository of its own (PRONTO-4379): `wt` was registered in the clone of whichever runner's job made it, and under CD that clone's config
+# holds the job's token while its checkout runs (actions/checkout's extraheader), which the rehearsal in `wt` would read; and a runner folder removed took `wt` with it.
+# A bare repository beside it, fetched from origin's address, holds the checkout, the app's ref and the bisect's checkout instead.
+mkdir -p "$HOME/pronto-release-cron/demo"; own=$(cd "$HOME/pronto-release-cron/demo" && pwd -P)/repo.git
+common() { git -C "$1" rev-parse --path-format=absolute --git-common-dir; }
+git config http.https://github.com/.extraheader "AUTHORIZATION: basic SECRET"
+runref "$head"
+[ "$code" -eq 0 ] || { cat "$T/out" >&2; fail "the run beside a runner clone that holds a token must exit 0, not $code"; }
+[ "$(common "$HOME/pronto-release-cron/demo/wt")" = "$own" ] || fail "the checkout's repository is the app's own, not the runner clone's ($(common "$HOME/pronto-release-cron/demo/wt"))"
+! git worktree list | grep -q pronto-release-cron || fail "the runner clone registers no checkout of release-cron's"
+[ -z "$(git -C "$HOME/pronto-release-cron/demo/wt" config --get-regexp extraheader || true)" ] || fail "the checkout reads no token of the runner clone"
+! grep -q SECRET "$own/config" || fail "the app's own repository holds no token"
+[ "$(git --git-dir "$own" config remote.origin.url)" = "$T/origin.git" ] || fail "the app's own repository fetches from origin's address"
+[ "$(git --git-dir "$own" rev-parse refs/release-cron/demo/main)" = "$head" ] || fail "the app's ref is fetched into its own repository"
+# A checkout an earlier release-cron registered in the runner clone is moved: removed there, made again in the app's own repository.
+git --git-dir "$own" worktree remove --force "$HOME/pronto-release-cron/demo/wt"; rm -rf "$own"
+git worktree add -q --detach "$HOME/pronto-release-cron/demo/wt" "$head"
+git worktree list | grep -q pronto-release-cron || fail "the old checkout is registered in the runner clone (the case's setup)"
+runref "$head"
+[ "$code" -eq 0 ] || { cat "$T/out" >&2; fail "the run beside an old checkout must exit 0, not $code"; }
+[ "$(common "$HOME/pronto-release-cron/demo/wt")" = "$own" ] || fail "an old checkout is made again in the app's own repository"
+! git worktree list | grep -q pronto-release-cron || fail "the old checkout's registration is gone from the runner clone"
+echo "fetchref_test.sh: 7 passed"
