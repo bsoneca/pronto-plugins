@@ -702,16 +702,19 @@ export const bisectUnit = (label, argv, env, cwd, log) => ["--user", "--quiet", 
 // A unit's own mounts are not the run's: the runner's service maps some programs (deno, mise) over files that are empty everywhere else, and a bisect's unit does not get them. Where a path is mounted over
 // from another file, this is that file's path as the machine sees it (the mount's source on its filesystem, joined to where that filesystem is mounted), from /proc/self/mountinfo; null when `target`
 // is no mount point or its filesystem's own mount is not listed. A caller checks it is the same file (device and inode) before using it.
+const unescMount = (x) => x.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
+const mountRows = (mountinfo) => (mountinfo ?? "").split("\n").map((l) => l.split(" ")).filter((f) => f.length > 6).map((f) => ({ dev: f[2], root: unescMount(f[3]), at: unescMount(f[4]) }));
 export const bindSource = (mountinfo, target) => {
-  const unesc = (x) => x.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
-  const rows = (mountinfo ?? "").split("\n").map((l) => l.split(" ")).filter((f) => f.length > 6).map((f) => ({ dev: f[2], root: unesc(f[3]), at: unesc(f[4]) }));
+  const rows = mountRows(mountinfo);
   const m = rows.filter((r) => r.at === target).at(-1);
   if (!m || m.root === "/") return null;
   const fs = rows.find((r) => r.dev === m.dev && r.root === "/" && r.at !== target);
   return fs ? `${fs.at === "/" ? "" : fs.at}${m.root}` : null;
 };
 // Whether `target` is a mount point at all in `mountinfo` (a path that is none is one the run and its unit see alike).
-export const mountedAt = (mountinfo, target) => (mountinfo ?? "").split("\n").some((l) => l.split(" ")[4] === target);
+export const mountedAt = (mountinfo, target) => mountRows(mountinfo).some((r) => r.at === target);
+// Whether `target` lies inside a directory that is mounted from somewhere else (a mount of a part of a filesystem, root not "/"): what the run sees there may be empty or other outside it.
+export const mountedInside = (mountinfo, target) => mountRows(mountinfo).some((r) => r.root !== "/" && r.at !== "/" && target.startsWith(`${r.at}/`));
 
 // How a bisect's unit stands, from `systemctl --user show` (LoadState, ActiveState, Result, ExecMainStatus) or null when it could not be read:
 // `running`, `finished` (ended well, or already unloaded after ending well) or `failed` with `what` it ended on, `unreadable` when the text says nothing.

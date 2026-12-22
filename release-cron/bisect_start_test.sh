@@ -16,7 +16,9 @@ T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL $1" >&2; exit 1; }
 cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios
 cp "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
-sed "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
+# the setup's ceiling (30 min), the watch's tick (30 s) and the stop's grace (30 s) are rewritten to seconds, as latchDir is
+sed -e "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" -e 's|^const SETUP_CEILING = 30 \* 60_000, BISECT_TICK = 30_000, BISECT_GRACE = 30_000;|const SETUP_CEILING = 8_000, BISECT_TICK = 500, BISECT_GRACE = 1_000;|' "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
+grep -q '^const SETUP_CEILING = 8_000, BISECT_TICK = 500, BISECT_GRACE = 1_000;' apps/demo/release-cron/release-cron.ts || { echo "FAIL the ceiling and the ticks are not rewritten: the constant moved" >&2; exit 1; }
 printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
 printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts
 printf '[env]\nX = "1"\n' > apps/demo/.mise.toml
@@ -24,6 +26,12 @@ printf '[env]\nX = "1"\n' > apps/demo/.mise.toml
 cat > apps/demo/saytw <<'EOS'
 #!/bin/sh
 echo "$1" >> "$CALLS"
+if [ "$1" = setup ] && [ -n "${SETUP_HANG:-}" ]; then
+  # setup that never ends: it and the sleeper it starts leave their pids; HANG_LOCK: a release-cron run takes its lock meanwhile (a live pid in the run's lock)
+  echo "$$" >> "$PIDFILE"; sleep 300 & echo $! >> "$PIDFILE"
+  [ -z "${HANG_LOCK:-}" ] || { mkdir -p "$(dirname "$HANG_LOCK")"; echo "$LIVEPID" > "$HANG_LOCK"; }
+  wait
+fi
 case "$1" in setup) exit "${SETUP_EXIT:-0}" ;; check) test "$(cat f.txt)" -lt 3 ;; esac
 EOS
 chmod +x apps/demo/saytw
@@ -38,6 +46,8 @@ exit 0
 EOS
 cat > "$T/bin/mise" <<'EOS'
 #!/bin/sh
+# mise chooses what it does by the name it is called by: any name but mise is "not a valid shim"
+[ "$(basename "$0")" = mise ] || { echo "mise: not a valid shim" >&2; exit 1; }
 case "$*" in *"cue export"*) cat "$CONFIG" ;; --version) echo "mise stub" ;; *) exit 1 ;; esac
 EOS
 # The unit as systemd makes it. FAKE_RUN: real (default: the unit's program must run there: the run's own deno does not, exit 126, as the empty file does; the program then runs in the
@@ -80,6 +90,7 @@ EOS
 chmod +x "$T/bin/"*
 export T CONFIG=$T/config UNITRUN=$T/unitrun UNITSTATE=$T/unitstate UNITPID=$T/unitpid CTLLOG=$T/ctllog CALLS=$T/calls
 SERVICE_DENO=$(cd "$T" && deno eval 'console.log(Deno.execPath())'); export SERVICE_DENO
+REAL_DENO=$(cd "$T" && deno eval 'console.log(Deno.realPathSync(Deno.execPath()))') # what the driver looks up in the mount table (a tool's path is resolved first)
 config() { # <rehearsal command JSON> <bisect command>
   cat > "$CONFIG" <<EOJ
 {"cron": {"steps": {"prepare":"prepare","slot":"slot","rehearse":"rehearse","android":"android","preview":"preview","beside":"rehearse+preview","preRelease":"pre-release","release":"release","confirm":"confirm","error":"error"},
@@ -95,7 +106,7 @@ mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 failedrun() {
   config '["sh","-c","exit 1"]' x
   code=0
-  (cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_OS=linux RELEASE_CRON_NOW=1 FAKE_RUN="$1" ${3:+RELEASE_CRON_MOUNTINFO="$3"} perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$out" 2>&1) || code=$?
+  (cd apps/demo && env PATH="${PATHDIR:-$T/bin}:$PATH" RELEASE_CRON_OS=linux RELEASE_CRON_NOW=1 FAKE_RUN="$1" ${3:+RELEASE_CRON_MOUNTINFO="$3"} perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$out" 2>&1) || code=$?
   [ "$code" -eq 1 ] || { cat "$out" >&2; fail "$2: the failed run still exits 1 (exit $code)"; }
   # the bisect the unit started runs on its own: wait for it before the next case
   if [ -s "$UNITPID" ]; then for _ in $(seq 1 300); do kill -0 "$(cat "$UNITPID")" 2>/dev/null || break; sleep 0.2; done; ! kill -0 "$(cat "$UNITPID")" 2>/dev/null || fail "$2: the bisect never ended"; fi
@@ -115,22 +126,38 @@ tools() {
   ! grep -q "ended at once\|could not be read" "$out" || { cat "$out" >&2; fail "$1: a unit that runs is not reported"; }
   grep -q "reset-failed" "$CTLLOG" || fail "$1: a unit of an earlier bisect that failed is cleared before the start"
 }
-launch real 1a
+plain=$T/plain-mountinfo; printf '29 1 8:2 / / rw - ext4 /dev/sda2 rw\n' > "$plain"
+launch real 1a "$plain"
 tools 1a
 [ -L "$state/bisect/bin/deno" ] || fail "1a: a deno nothing is mounted over is linked"
 echo "ok 1a the unit runs a deno outside the run's own path, its output goes to bisect.log"
 mi=$T/mountinfo
-printf '29 1 8:2 / / rw - ext4 /dev/sda2 rw\n611 29 8:2 %s %s ro - ext4 /dev/sda2 rw\n' "$SERVICE_DENO" "$SERVICE_DENO" > "$mi"
+printf '29 1 8:2 / / rw - ext4 /dev/sda2 rw\n611 29 8:2 %s %s ro - ext4 /dev/sda2 rw\n' "$REAL_DENO" "$REAL_DENO" > "$mi"
 launch real 1b "$mi"
 tools 1b
 [ -L "$state/bisect/bin/deno" ] || fail "1b: a deno mounted from a file the mount table names (the same file) is linked to it"
 echo "ok 1b a mounted deno is linked to its source in the mount table"
-printf '29 1 8:2 / / rw - ext4 /dev/sda2 rw\n611 29 8:9 /nowhere %s ro - ext4 /dev/sda9 rw\n' "$SERVICE_DENO" > "$mi"
+printf '29 1 8:2 / / rw - ext4 /dev/sda2 rw\n611 29 8:9 /nowhere %s ro - ext4 /dev/sda9 rw\n' "$REAL_DENO" > "$mi"
 launch real 1c "$mi"
 tools 1c
 { [ ! -L "$state/bisect/bin/deno" ] && [ -x "$state/bisect/bin/deno" ]; } || fail "1c: a deno whose source the table does not say is copied"
 cmp -s "$SERVICE_DENO" "$state/bisect/bin/deno" || fail "1c: the copy is the deno"
 echo "ok 1c a mounted deno whose source is not found is copied, and the copy runs"
+# a PATH directory that is a link to the real one: the mount table names the real path, so the mount is seen and its source linked
+ln -s "$T/bin" "$T/linkbin"
+printf '29 1 8:2 / / rw - ext4 /dev/sda2 rw\n611 29 8:2 %s %s ro - ext4 /dev/sda2 rw\n' "$T/bin/mise" "$T/bin/mise" > "$mi"
+newhome; PATHDIR="$T/linkbin" failedrun real 1e "$mi"
+[ "$(readlink "$state/bisect/bin/mise")" = "$T/bin/mise" ] || fail "1e: mise found through a linked directory is linked from its real path ($(readlink "$state/bisect/bin/mise"))"
+echo "ok 1e a tool found through a linked directory is resolved before the mount table is read"
+# a mount table that cannot be read links nothing: copies
+newhome; failedrun real 1f "$T/no-such-mountinfo"
+{ [ ! -L "$state/bisect/bin/deno" ] && [ ! -L "$state/bisect/bin/mise" ] && [ -x "$state/bisect/bin/mise" ]; } || fail "1f: with no mount table nothing is linked"
+echo "ok 1f an unreadable mount table gets copies"
+# a tool inside a directory mounted from elsewhere is copied
+printf '29 1 8:2 / / rw - ext4 /dev/sda2 rw\n611 29 8:2 /elsewhere %s ro - ext4 /dev/sda2 rw\n' "$T/bin" > "$mi"
+newhome; failedrun real 1g "$mi"
+{ [ ! -L "$state/bisect/bin/mise" ] && [ -x "$state/bisect/bin/mise" ]; } || fail "1g: a tool inside a mounted directory is copied"
+echo "ok 1g a tool inside a mounted directory is copied"
 # the log of an earlier bisect starts empty and private again, and the copy is made fresh at every start (a tool of an older version is replaced)
 newhome; mkdir -p "$state/bisect/bin"; echo "old output" > "$state/bisect/bisect.log"; chmod 644 "$state/bisect/bisect.log"; echo "an old deno" > "$state/bisect/bin/deno"
 failedrun die 1d "$mi"
@@ -153,6 +180,17 @@ grep -q "its unit dev.pronto.release-cron.demo-bisect.service could not be read,
 ! grep -q "ended at once" "$out" || fail "2c: and not guessed to have died"
 echo "ok 2c a unit that cannot be read is said as unknown, not guessed"
 
+# a bisect of an earlier run still going: nothing is started, its log is left alone, and it is said (no detached start beside it either)
+newhome; mkdir -p "$state/bisect"; echo "running bisect output" > "$state/bisect/bisect.log"
+printf 'LoadState=loaded\nActiveState=active\nResult=success\nExecMainStatus=0\n' > "$UNITSTATE"
+failedrun real 2d
+grep -q "bisect: the unit dev.pronto.release-cron.demo-bisect.service of an earlier bisect is still going, so no other is started" "$out" || { cat "$out" >&2; fail "2d: a bisect going is said"; }
+[ ! -e "$UNITRUN" ] || fail "2d: no unit is started beside the one going"
+[ "$(cat "$state/bisect/bisect.log")" = "running bisect output" ] || fail "2d: the running bisect's log is not emptied"
+[ ! -e "$state/bisect/bin" ] || fail "2d: its tools are not touched"
+! grep -q "detached" "$out" || fail "2d: and none is started detached"
+echo "ok 2d a bisect that is still going is left alone"
+
 # 3. a bisect's checks: setup first (a release's failure: its check does not wait for a quiet machine)
 S1=2026-12-01T10:00:00-03:00; S3=2026-12-01T12:00:00-03:00
 rj() { echo "{\"app\":\"demo\",\"started\":\"$1\",\"outcome\":\"$2\",\"commit\":\"$3\"${4:+,\"why\":\"release@gcp failed (exit 1): nothing live\",\"cause\":\"releaseFailed\"}}"; }
@@ -173,6 +211,27 @@ grep -q "./saytw setup in the bisect's checkout of ${c[2]:0:8} failed (exit 1" "
 [ ! -s "$state/bisect/bisects.jsonl" ] || fail "3b: the run is left unrecorded for the next bisect"
 echo "ok 3b a failed setup is inconclusive: no check, no verdict, no culprit"
 
+# setup that never ends: under the ceiling, and a release run's lock taken meanwhile is yielded to (the watch and the beat are the check's)
+live=$(sleep 300 >/dev/null 2>&1 & echo $!); echo "$live" > "$T/live.pid"; export LIVEPID=$live
+gone() { while read -r p; do ! kill -0 "$p" 2>/dev/null || fail "$1: process $p of the setup's group is still running"; done < "$PIDFILE"; }
+seed; export PIDFILE=$T/pids3d SETUP_HANG=1; : > "$PIDFILE"; s0=$(date +%s); bisect; unset SETUP_HANG
+[ "$code" -eq 1 ] || { cat "$out" >&2; fail "3c: a setup past its ceiling stops the bisect unrecorded (exit $code)"; }
+grep -q "ran past its ceiling (8 s) and was ended" "$out" || { cat "$out" >&2; fail "3c: it says the ceiling ended it"; }
+[ $(( $(date +%s) - s0 )) -lt 60 ] || fail "3c: the bisect is not held by a setup that never ends"
+gone 3c
+[ "$(wc -l < "$state/bisect/inconclusive.jsonl")" -eq 1 ] || fail "3c: a setup past its ceiling is one inconclusive try"
+[ ! -s "$state/bisect/verdicts.v2.jsonl" ] || fail "3c: no commit is judged"
+echo "ok 3c a setup that never ends is ended at its ceiling, as an inconclusive try"
+seed; export PIDFILE=$T/pids3e SETUP_HANG=1 HANG_LOCK="$state/lock/pid"; : > "$PIDFILE"; s0=$(date +%s); bisect; unset SETUP_HANG HANG_LOCK
+[ "$code" -eq 0 ] || { cat "$out" >&2; fail "3d: a bisect that yields stops cleanly (exit $code)"; }
+grep -q "a release-cron run ($live) is going: the bisect yields to it" "$out" || { cat "$out" >&2; fail "3d: a run's lock taken during setup is yielded to"; }
+! grep -q "ran past its ceiling" "$out" || fail "3d: the yield is not the ceiling's"
+gone 3d
+[ ! -s "$state/bisect/inconclusive.jsonl" ] || fail "3d: a yield is not an inconclusive try"
+[ ! -s "$state/bisect/bisects.jsonl" ] || fail "3d: and records nothing, the next bisect takes the run up"
+echo "ok 3d a run's lock taken during setup stops it, a yield and no try"
+kill "$live" 2>/dev/null || true
+
 # 4. a rehearsal with no verdict (exit 3) starts no bisect, so the lead is told: once for a commit, not again when the next run of the same commit gives the same
 newhome; config '["sh","-c","exit 3"]' x
 for r in 1 2; do
@@ -183,3 +242,16 @@ for r in 1 2; do
   else [ "$told" -eq 0 ] || { cat "$out" >&2; fail "4: the same commit with the same cause is not told again ($told)"; }; fi
 done
 echo "ok 4 a rehearsal with no verdict is told once for a commit"
+# a run stopped by a signal gives its rehearsal an exit of 128 and above: that is the stop's doing, never told; a real exit 3 on the same commit after it still is
+newhome; export PIDFILE=$T/pids4b
+printf '#!/bin/sh\necho $$ > "$PIDFILE"; exec sleep 60\n' > "$T/bin/rehearse.sh"; chmod +x "$T/bin/rehearse.sh"
+config "[\"$T/bin/rehearse.sh\"]" x; : > "$PIDFILE"
+( until [ -s "$PIDFILE" ]; do sleep 0.2; done; d=$(ps -o ppid= -p "$(head -1 "$PIDFILE")" | tr -d ' '); sleep 1; kill -TERM "$d" ) &
+code=0; (cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_NO_BISECT=1 RELEASE_CRON_NOW=1 perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$out" 2>&1) || code=$?
+wait
+[ "$code" -eq 130 ] || { cat "$out" >&2; fail "4b: a run stopped by a signal exits 130 (exit $code)"; }
+! grep -q "nothing is bisected" "$out" || { cat "$out" >&2; fail "4b: a run that was only stopped tells no one a rehearsal gave no verdict"; }
+config '["sh","-c","exit 3"]' x
+code=0; (cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_NO_BISECT=1 RELEASE_CRON_NOW=1 perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$out" 2>&1) || code=$?
+[ "$(grep -c "nothing is bisected" "$out")" -eq 1 ] || { cat "$out" >&2; fail "4b: the real exit 3 on the same commit is told"; }
+echo "ok 4b a stopped run is not told, and does not hide a real exit 3 on the same commit"
