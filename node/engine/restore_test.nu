@@ -22,6 +22,7 @@ def main [] {
 	test_recovery_to_a_moment
 	test_recovery_to_a_wal_position
 	test_restore_refuses_the_namespace_the_database_lives_in
+	test_the_drill_takes_the_backup_then_the_counts_then_restores_to_that_position
 	test_restore_of_an_app_that_runs_events_needs_drop_lake
 	test_restore_of_an_events_app_refuses_before_any_write_and_drops_the_lake_last
 	print "\nAll node restore tests passed."
@@ -91,6 +92,8 @@ def test_a_segment_is_archived_when_the_archiver_is_at_or_past_it [] {
 	assert (archived "00000001000000000000000A" $seg)
 	assert (not (archived "000000010000000000000008" $seg)) "an earlier segment"
 	assert (not (archived "000000020000000000000009" $seg)) "another timeline"
+	assert (archived "000000010000000000000009.00000028.backup" $seg) "a backup label file of that segment"
+	assert (not (archived "000000010000000000000008.00000028.backup" $seg)) "a backup label of an earlier one"
 	assert (not (archived "00000002.history" $seg)) "a history file"
 	assert (not (archived "" $seg)) "nothing archived yet"
 	assert (not (archived null $seg))
@@ -211,5 +214,68 @@ def test_restore_of_an_events_app_refuses_before_any_write_and_drops_the_lake_la
 	let plain = (do { cd ($env.FILE_PWD); restore-in $d })
 	assert equal $plain.exit_code 0 $"($plain.stdout)($plain.stderr)"
 	assert (not (open --raw ($d | path join calls.log) | str contains "exec")) "nothing dropped"
+	rm -rf $d
+}
+
+# A kubectl that answers what a drill reads, logging each call (and the stdin of an apply or an exec -i, in stdin.<n>).
+def fake-drill-world []: nothing -> string {
+	let d = (mktemp -d -t node-drill.XXXXXX | str trim)
+	r#'
+#!/bin/sh
+d="$(dirname "$0")"
+echo "$*" >> "$d/calls.log"
+n=$(wc -l < "$d/calls.log" | tr -d ' ')
+case "$*" in *" apply "*|*"exec -i app-db-1"*) cat > "$d/stdin.$n" ;; esac
+case "$*" in
+  *"get namespace"*) exit 1 ;;
+  *initdb.database*) printf app ;;
+  *currentPrimary*) printf app-db-1 ;;
+  *readyInstances*) echo 1 ;;
+  *"get backup"*phase*) printf completed ;;
+  *"get backup"*backupId*) echo b1 ;;
+  *"exec -i app-db-1"*) printf 'lsn 0/5000060
+public.a 3
+public.e 0
+' ;;
+  *"exec -i drill-db-1"*) printf 'public.a 3
+public.e 0
+' ;;
+  *pg_walfile_name*) echo 000000010000000000000005 ;;
+  *last_archived_wal*) echo 000000010000000000000005 ;;
+  *pg_size_pretty*) echo 8MB ;;
+  *"get objectstore"*) echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"configuration":{"s3Credentials":{"accessKeyId":{"name":"creds"}}}}}' ;;
+  *"get secret"*) echo '{"apiVersion":"v1","kind":"Secret","type":"Opaque","data":{},"metadata":{"name":"creds"}}' ;;
+  *"get cluster app-db"*) echo '{"spec":{"imageName":"i","postgresUID":999,"postgresGID":999,"storage":{"size":"1Gi","storageClass":"local-path"}}}' ;;
+esac
+exit 0
+'# | str trim --left | save -f ($d | path join kubectl)
+	^chmod +x ($d | path join kubectl)
+	$d
+}
+
+def test_the_drill_takes_the_backup_then_the_counts_then_restores_to_that_position [] {
+	print "test the drill's calls are in order: backup, counts and WAL position, restore point, switch, archive, then the recovery Cluster to that position..."
+	let d = (fake-drill-world)
+	let r = (with-env {PATH: ([$d] | append $env.PATH)} {
+		cd ($env.FILE_PWD)
+		^$nu.current-exe --no-config-file -c "use restore.nu [drill]; drill app prod" | complete
+	})
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	assert ($r.stdout | str contains "exactly the rows it had at 0/5000060") $r.stdout
+	let log = (open --raw ($d | path join calls.log) | lines)
+	let at = {|pat| $log | enumerate | where {|e| $e.item =~ $pat } | get index | get -o 0 }
+	let backup = (do $at "^apply -f -")
+	let counted = (do $at "exec -i app-db-1")
+	let point = (do $at "pg_walfile_name")
+	let switch = (do $at "pg_switch_wal")
+	let archive = (do $at "last_archived_wal")
+	let recovery = ($log | enumerate | where {|e| $e.item =~ "^-n restore-drill apply -f -" } | last | get index)
+	assert ($backup < $counted) "the counts are taken after the backup"
+	assert (($log | get $backup) =~ "apply") "the backup is applied"
+	assert ($counted < $point and $point < $switch and $switch < $archive and $archive < $recovery) $"order: ($log | str join '; ')"
+	let applied = (open --raw ($d | path join $"stdin.($recovery + 1)") | from json)
+	assert equal $applied.kind "Cluster"
+	assert equal $applied.spec.bootstrap.recovery.recoveryTarget {targetLSN: "0/5000060", exclusive: true, backupID: "b1"}
+	assert (($log | get $point) | str contains "pg_create_restore_point('drill') - 1") "the segment is the one before the point's end"
 	rm -rf $d
 }

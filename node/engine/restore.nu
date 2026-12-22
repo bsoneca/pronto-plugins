@@ -23,9 +23,9 @@ def --wrapped k [...args: string]: any -> string {
 
 def --wrapped kj [...args: string]: nothing -> any { k ...$args -o json | from json }
 
-# `schema.table count` for every table, sorted: what a restore must have back.
+# `schema.table count` for every table, sorted: what a restore must have back. An unlogged table is left out: its rows are never in the WAL, so a restore never has them.
 def count-sql []: nothing -> string {
-	"SELECT format('%I.%I', table_schema, table_name), (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name), false, true, '')))[1]::text FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema') AND table_schema NOT LIKE 'pgroll%' ORDER BY 1"
+	"SELECT format('%I.%I', table_schema, table_name), (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name), false, true, '')))[1]::text FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema') AND table_schema NOT LIKE 'pgroll%' AND (SELECT relpersistence FROM pg_class WHERE oid = format('%I.%I', table_schema, table_name)::regclass) <> 'u' ORDER BY 1"
 }
 
 # The tables' rows now, no matter the instant: what the restored database holds.
@@ -62,7 +62,7 @@ export def consistent [attempt: closure, --tries: int = 60, --wait: duration = 5
 		if $r != null { return $r }
 		if $i < $tries { sleep $wait }
 	}
-	error make {msg: $"the database was too busy for an exact count: no quiet instant in ($tries) tries \(a transaction always in flight\); run the drill when writes are fewer"}
+	error make {msg: $"the database was too busy for an exact count: no quiet instant in ($tries) tries \(a transaction always in flight\). Writes may be too many; but a prepared transaction nobody finished, or a session idle in a transaction, gives the same, and waiting for fewer writes will not help: look at pg_prepared_xacts and pg_stat_activity \(backend_xid\) for one"}
 }
 
 # What `counts-try` read: null when it said `retry`, else the `lsn <position>` line and a `schema.table count` line for each table.
@@ -73,16 +73,18 @@ export def parse-counts [out: string]: nothing -> any {
 	{lsn: $lsn, rows: ($lines | where {|p| $p.0 != "lsn" } | each {|p| {table: $p.0, rows: ($p.1 | into int)} } | sort-by table)}
 }
 
-# Whether the WAL segment `seg` (or a later one of its timeline) is the last that the archiver archived: what a restore to a point in it needs.
+# Whether the WAL segment `seg` (or a later one of its timeline) is the last that the archiver archived: what a restore to a point in it needs. The last file may be a segment's backup label or partial file (`<segment>.00000028.backup`): its first 24 characters name the segment.
 export def archived [last: any, seg: string]: nothing -> bool {
 	let l = ($last | default "" | into string | str trim)
-	($l =~ '^[0-9A-F]{24}$') and (($l | str substring 0..<8) == ($seg | str substring 0..<8)) and ($l >= $seg)
+	if not ($l =~ '^[0-9A-F]{24}(\.|$)') { return false }
+	let name = ($l | str substring 0..<24)
+	(($name | str substring 0..<8) == ($seg | str substring 0..<8)) and ($name >= $seg)
 }
 
 # Closes the WAL up to the position just counted: a restore point (a record at or after it, so recovery has one to stop before, even when the position is the start of a segment), the switch to a new
-# segment, and a wait (an hour at most) until the archiver has archived the segment that holds it.
+# segment, and a wait (an hour at most) until the archiver has archived the segment that holds it. The restore point's position less one byte names that segment: a point that ends exactly on a segment's end names the next, which never fills on an idle database.
 def close-wal [namespace: string, pod: string] {
-	let seg = (k -n $namespace exec $pod -c postgres -- psql -U postgres -XAtc "SELECT pg_walfile_name(pg_create_restore_point('drill'))" | str trim)
+	let seg = (k -n $namespace exec $pod -c postgres -- psql -U postgres -XAtc "SELECT pg_walfile_name(pg_create_restore_point('drill') - 1)" | str trim)
 	k -n $namespace exec $pod -c postgres -- psql -U postgres -XAtc "SELECT pg_switch_wal()" | ignore
 	let t = (date now)
 	loop {
@@ -185,7 +187,7 @@ export def drill [app: string, namespace: string, --scratch: string = "restore-d
 		let size = (k -n $scratch exec drill-db-1 -c postgres -- psql -U postgres -XAtc $"SELECT pg_size_pretty\(pg_database_size\('($db)'\)\)" | str trim)
 		print $"backup ($name): ($backup_s)s; restore of ($db) \(($size)\): ($restore_s)s; tables: ($before | length)"
 		let differ = (mismatch $before $after)
-		if ($differ | is-not-empty) { error make {msg: $"the restore at ($point.lsn) differs from the database there:\n($differ | str join "\n")"} }
+		if ($differ | is-not-empty) { error make {msg: $"the restore at ($point.lsn) differs from the database there:\n($differ | str join "\n")\nA TRUNCATE or a DROP of a table just after the count also shows as a loss here: if one may have happened, run the drill again"} }
 		print $"every table has exactly the rows it had at ($point.lsn)"
 		null
 	} catch {|e| $e.msg })
