@@ -187,7 +187,7 @@ export def drill [app: string, namespace: string, --scratch: string = "restore-d
 		let size = (k -n $scratch exec drill-db-1 -c postgres -- psql -U postgres -XAtc $"SELECT pg_size_pretty\(pg_database_size\('($db)'\)\)" | str trim)
 		print $"backup ($name): ($backup_s)s; restore of ($db) \(($size)\): ($restore_s)s; tables: ($before | length)"
 		let differ = (mismatch $before $after)
-		if ($differ | is-not-empty) { error make {msg: $"the restore at ($point.lsn) differs from the database there:\n($differ | str join "\n")\nA TRUNCATE or a DROP of a table just after the count also shows as a loss here: if one may have happened, run the drill again"} }
+		if ($differ | is-not-empty) { error make {msg: $"the restore at ($point.lsn) differs from the database there:\n($differ | str join "\n")\nA table counted as 0 that came back with rows may have been truncated during the count: run the drill again. Fewer rows restored than counted, or a missing table, is a real difference"} }
 		print $"every table has exactly the rows it had at ($point.lsn)"
 		null
 	} catch {|e| $e.msg })
