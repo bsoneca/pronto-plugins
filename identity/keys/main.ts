@@ -28,5 +28,12 @@ if (import.meta.main) {
   const db = dbOver(sql);
   await migrate(db, cfg);
   const local = ["local", "host"].includes(env("SAYT_PLATFORM") ?? "");
-  Deno.serve({ hostname: local ? "127.0.0.1" : "0.0.0.0", port: Number(env("KEYS_PORT") || env("PORT") || 8702) }, keys(cfg, db));
+  const handler = keys(cfg, db);
+  Deno.serve({ hostname: local ? "127.0.0.1" : "0.0.0.0", port: Number(env("KEYS_PORT") || env("PORT") || 8702) }, handler);
+  // A launch at hand also listens on a unix socket, which the door asks over (keys_plugin.cue): no ports, no TIME_WAIT (PRONTO-4544).
+  const socket = env("KEYS_SOCKET");
+  if (socket) {
+    await Deno.remove(socket).catch(() => {});
+    Deno.serve({ path: socket }, handler);
+  }
 }
