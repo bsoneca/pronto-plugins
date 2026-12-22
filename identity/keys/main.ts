@@ -33,10 +33,17 @@ if (import.meta.main) {
   // A launch at hand also listens on a unix socket, which the door asks over (keys_plugin.cue): no ports, no TIME_WAIT (PRONTO-4544).
   const socket = env("KEYS_SOCKET");
   if (socket) {
-    // Only the user's own private directory may hold it (the path is predictable): another user could bind it first in a shared one.
-    const dir = await Deno.stat(socket.slice(0, socket.lastIndexOf("/") || 1));
-    if (!dir.isDirectory || dir.uid !== Deno.uid() || ((dir.mode ?? 0) & 0o077) !== 0) {
-      throw new Error(`keys: ${socket} is not in a private directory of this user: set TMPDIR to one (mode 0700)`);
+    // The socket's directory is the user's own and private (the path is predictable: another user could bind it first in a shared one).
+    // keys makes it 0700 where it is missing; one that exists and is another user's refuses the start.
+    const dirPath = socket.slice(0, socket.lastIndexOf("/") || 1);
+    if (new TextEncoder().encode(socket).length > 103) throw new Error(`keys: ${socket} is too long for a unix socket (103 bytes)`);
+    await Deno.mkdir(dirPath, { recursive: true, mode: 0o700 });
+    let dir = await Deno.stat(dirPath);
+    if (!dir.isDirectory || dir.uid !== Deno.uid()) throw new Error(`keys: ${dirPath} is not a directory of this user`);
+    if (((dir.mode ?? 0) & 0o077) !== 0) {
+      await Deno.chmod(dirPath, 0o700);
+      dir = await Deno.stat(dirPath);
+      if (((dir.mode ?? 0) & 0o077) !== 0) throw new Error(`keys: ${dirPath} is not private`);
     }
     // A stale socket of an earlier run is removed; any other failure stops the start.
     try {
