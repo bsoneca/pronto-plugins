@@ -16,7 +16,7 @@ cases: {
 		{sessions: {
 			setup: files: ["tests/unit/sessions/seats.sql"]
 			steps: [
-				{as: "a", sql: "BEGIN; INSERT INTO seat VALUES (1, 'ana');"},
+				{as: "a", sql: "BEGIN; INSERT INTO seat VALUES (1, 'ana'); -- a comment may end a statement"},
 				{as: "b", sql: "BEGIN; INSERT INTO seat VALUES (1, 'bia');", until: "blocked"},
 				{as: "a", sql: "COMMIT;"},
 				{as: "b", sql: "COMMIT;"},
@@ -45,6 +45,7 @@ cases: {
 	]}
 	"sessions: the same backfill without SKIP LOCKED waits, and the step says which step and for whom": {suite: "harness", steps: [
 		{sessions: {
+			halts: true
 			setup: sql: _rows.places + _rows.unskipped
 			steps: [
 				{as: "holder", sql: _rows.hold},
@@ -76,5 +77,13 @@ cases: {
 			]
 		}},
 		{get: "errors", expect: {"55P03": ["nowait"]}},
+	]}
+	"sessions: a row that is empty is a row, and a session sees its own statement's rows as lines": {suite: "harness", steps: [
+		{sessions: {
+			setup: sql: _rows.places
+			steps: [{as: "a", sql: "SELECT id FROM job ORDER BY id"}]
+			read: "SELECT ''"
+		}},
+		{holds: {halted: null, steps: [{out: ["1", "2"]}], read: [""]}},
 	]}
 }

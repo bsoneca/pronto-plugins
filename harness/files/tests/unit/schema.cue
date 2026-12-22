@@ -81,13 +81,15 @@ _act: {
 // until the run ends. `until` is what the step expects: "done" (the statement answers, and the session was not seen
 // waiting for another session of the case), "blocked" (pg_blocking_pids names one: `blockedBy` says who; the statement
 // stays pending, and later steps may release it) or "settled" (every statement sent so far has answered, whatever they
-// waited for: a deadlock). A step that sees the other halts the run there. The value is {steps: [{as, state, blockedBy,
+// waited for: a deadlock). A step that sees the other fails the case, unless `halts: true`, which keeps the value. The value is {steps: [{as, state, blockedBy,
 // out, errors}], errors: {sqlstate: [sessions]}, read, halted}: `out` the statement's rows, `errors` its SQLSTATEs,
 // `read` the rows of the query run after everything answered, `halted` null or {step, as, wanted, got}.
 #Sessions: {
 	setup?: {files?: [...string], sql?: string}
 	steps: [#Move, ...#Move]
 	read?: string
+	// A step that sees the other than it expects fails the case, unless the case says it expects that: `halted` then says which.
+	halts?: true
 	// One deadline, in ms, for the whole run: a session still waiting at it fails the case.
 	timeout?: int & >0
 }

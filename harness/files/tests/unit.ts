@@ -564,65 +564,79 @@ const at = (v: unknown, path: string | number): unknown =>
   String(path).split(".").reduce((x: any, k) => (x == null ? x : k === "length" ? x.length : x[k]), v);
 
 // --- A `sessions` step (PRONTO-1981): real Postgres sessions that overlap, which the one connection of PGlite cannot do. ---
-// Its own throwaway cluster (initdb in a temp folder, a unix socket in it, no port), the SQL of `setup` run on it, then the steps in
+// Its own throwaway cluster (initdb in a temp folder, a unix socket in it), the SQL of `setup` run on it, then the steps in
 // order, each on a named session (a psql process that stays open between steps). The value is data, whatever the steps did:
 // {steps: [{as, state, blockedBy, out, errors}], errors: {sqlstate: [sessions]}, read, halted}. A step is "blocked" only when
-// pg_blocking_pids names another session of the case (a lock wait alone could be autovacuum), and nothing sleeps: the run polls
-// the monitor session until the statement answers or is seen blocked. `until` says what the step expects: "done" or "blocked"
-// (a step that sees the other ends the run there, `halted` says which step, wanted and got), or "settled": every statement
-// sent so far has answered, whatever they waited for (a deadlock's victim is Postgres's to choose). One deadline (`timeout`)
-// holds the run; a session still waiting at it fails the case, with its last wait. Errors are SQLSTATEs, never message text.
+// pg_blocking_pids names another session of the case (a lock wait alone could be autovacuum). `until` says what the step expects:
+// "done" or "blocked", or "settled": every statement sent so far has answered, whatever they waited for (a deadlock's victim is
+// Postgres's to choose). A step that sees the other halts the run and fails the case, unless the case says `halts: true`, when
+// `halted` says which step, wanted and got. What decides the order is only what the monitor session observes (it is asked again
+// after a short pause, so a long statement does not keep a core busy). One deadline (`timeout`) holds setup, steps, monitor and
+// read; the error names the phase and the sessions still waiting, with their last wait. Errors are SQLSTATEs, never message text.
+// No PG* variable of the caller reaches a process started here: each gets only the variables set below.
 type Move = { as: string; sql: string; until: "done" | "blocked" | "settled" };
-type SessionsSpec = { setup?: { files?: string[]; sql?: string }; steps: Move[]; read?: string; timeout?: number };
+type SessionsSpec = { setup?: { files?: string[]; sql?: string }; steps: Move[]; read?: string; timeout?: number; halts?: boolean };
 const textOf = (b: Uint8Array) => new TextDecoder().decode(b);
 const sqlstates = (lines: string[]) => lines.flatMap((l) => /^(?:ERROR|FATAL):\s+([0-9A-Z]{5})$/.exec(l)?.[1] ?? []);
+const PGPORT = "54329";
 let pgBinDir: Promise<string> | null = null;
-// The stack's own Postgres binaries, never a PATH one: PGBIN (a bin folder) if set, else the tool the app pins, found through mise
-// (.mise.host.toml with MISE_ENV=host on a Mac, else .mise.toml): on the PATH, SAYT_MISE_BIN, or the newest mise sayt cached.
+// The stack's own Postgres binaries, never a PATH one: PGBIN (a bin folder) if set, else the tool the app pins, as `mise which` says
+// (.mise.host.toml with MISE_ENV=host on a Mac, else .mise.toml): mise on the PATH, SAYT_MISE_BIN, or the newest mise sayt cached.
+// The files that pin it and the binary itself are read, so a changed pin is a changed input of the suite.
 function pgBin(): Promise<string> {
   return pgBinDir ??= (async () => {
-    const named = Deno.env.get("PGBIN");
-    if (named) return named;
-    const text = async (cmd: string, args: string[], env: Record<string, string> = {}) => {
-      try { const o = await new Deno.Command(cmd, { args, cwd: app, env, stdout: "piped", stderr: "null" }).output(); return o.success ? textOf(o.stdout).trim() : ""; } catch { return ""; }
-    };
-    const home = Deno.env.get("HOME") ?? "";
-    const caches = [Deno.env.get("XDG_CACHE_HOME") ? `${Deno.env.get("XDG_CACHE_HOME")}/sayt` : "", `${home}/Library/Caches/sayt`, `${home}/.cache/sayt`];
-    const cached = caches.flatMap((c) => { try { return [...Deno.readDirSync(c)].filter((e) => /^mise-v[0-9.]+$/.test(e.name)).map((e) => `${c}/${e.name}/mise`); } catch { return []; } });
-    for (const mise of ["mise", Deno.env.get("SAYT_MISE_BIN") ?? "", ...cached.sort().reverse()].filter(Boolean)) {
-      for (const env of [{ MISE_ENV: "host" }, {}] as Record<string, string>[]) {
-        const found = await text(mise, ["x", "--", "sh", "-c", "command -v initdb"], env);
-        if (found) return dirname(found);
+    const found = await (async () => {
+      const named = Deno.env.get("PGBIN");
+      if (named) return named;
+      const text = async (cmd: string, args: string[], env: Record<string, string> = {}) => {
+        try { const o = await new Deno.Command(cmd, { args, cwd: app, env, stdout: "piped", stderr: "null" }).output(); return o.success ? textOf(o.stdout).trim() : ""; } catch { return ""; }
+      };
+      const home = Deno.env.get("HOME") ?? "";
+      const caches = [Deno.env.get("XDG_CACHE_HOME") ? `${Deno.env.get("XDG_CACHE_HOME")}/sayt` : "", `${home}/Library/Caches/sayt`, `${home}/.cache/sayt`];
+      const cached = caches.flatMap((c) => { try { return [...Deno.readDirSync(c)].filter((e) => /^mise-v[0-9.]+$/.test(e.name)).map((e) => `${c}/${e.name}/mise`); } catch { return []; } });
+      for (const mise of ["mise", Deno.env.get("SAYT_MISE_BIN") ?? "", ...cached.sort().reverse()].filter(Boolean)) {
+        for (const env of [{ MISE_ENV: "host" }, {}] as Record<string, string>[]) {
+          const path = await text(mise, ["which", "initdb"], env);
+          if (path) return dirname(path);
+        }
       }
-    }
-    throw new Error("sessions: no Postgres binaries: set PGBIN, or pin github:theseus-rs/postgresql-binaries in the app's .mise.toml (a Mac's .mise.host.toml, run with MISE_ENV=host) and install it with mise; the docker test image leaves the host profile out");
+      return "";
+    })();
+    if (!found) throw new Error("sessions: no Postgres binaries: set PGBIN, or pin github:theseus-rs/postgresql-binaries in the app's .mise.toml (a Mac's .mise.host.toml, run with MISE_ENV=host) and install it with mise; the docker test image leaves the host profile out");
+    for (const f of [".mise.toml", ".mise.host.toml", "mise.host.lock"]) await Deno.readFile(`${app}${f}`).catch(() => null);
+    await Deno.readFile(`${found}/initdb`).catch(() => null);
+    return found;
   })();
 }
-const SUPERVISOR = String.raw`trap '' INT TERM HUP
+const SUPERVISOR = String.raw`trap '' INT TERM HUP PIPE
 d=$(mktemp -d "$T/pgs.XXXXXX") || exit 1
 trap '"$B/pg_ctl" -D "$d/data" -m immediate -w stop >/dev/null 2>&1; rm -rf "$d"' EXIT
 # A unix socket's path holds about 100 bytes.
 [ "$(printf %s "$d" | wc -c)" -le 80 ] || { echo "the temp folder $d is too long for a unix socket: set TMPDIR to a shorter one" >&2; exit 1; }
-"$B/initdb" -D "$d/data" -U postgres --auth=trust -E UTF8 --no-sync --no-instructions >/dev/null || exit 1
-"$B/pg_ctl" -D "$d/data" -w -t 60 -l "$d/log" -o "$OPTS -c unix_socket_directories=$d" start >/dev/null || { cat "$d/log" >&2; exit 1; }
+"$B/initdb" -D "$d/data" -U postgres --auth=trust --locale=C -E UTF8 --no-sync --no-instructions >/dev/null || exit 1
+"$B/pg_ctl" -D "$d/data" -w -t 60 -l "$d/log" -o "$OPTS -c unix_socket_directories='$d'" start >/dev/null || { cat "$d/log" >&2; exit 1; }
 echo "$d"
 read -r _`;
-// One psql process that stays open: a statement is sent with a marker after it on both streams, and answers when both show it.
+// One psql process that stays open: a statement is sent with a marker after it on both streams, and answers when each shows it once.
+// A psql that ends, or a marker out of turn, is a failure of the run (`bad`), never an answer.
 class Psql {
   private child: Deno.ChildProcess;
   private w: WritableStreamDefaultWriter<Uint8Array>;
   private seq = 0;
-  private cur: { id: number; out: string[]; err: string[]; marks: number; finish: (r: { out: string[]; err: string[] }) => void } | null = null;
+  private cur: { id: number; out: string[]; err: string[]; got: boolean[]; finish: (r: { out: string[]; err: string[] }) => void } | null = null;
   private pumps: Promise<void>[];
-  constructor(bin: string, dir: string, app_name: string) {
+  private tail: string[] = [];
+  private closing = false;
+  constructor(bin: string, env: Record<string, string>, private name: string, private nonce: string, private bad: (why: string) => void) {
     this.child = new Deno.Command(`${bin}/psql`, {
-      args: ["-X", "-q", "-At", "-v", "VERBOSITY=sqlstate"], env: { PGHOST: dir, PGUSER: "postgres", PGDATABASE: "postgres", PGAPPNAME: app_name },
+      args: ["-X", "-q", "-At", "-v", "VERBOSITY=sqlstate"], clearEnv: true, env: { ...env, PGAPPNAME: name },
       stdin: "piped", stdout: "piped", stderr: "piped",
     }).spawn();
     this.w = this.child.stdin.getWriter();
     this.pumps = [this.pump(this.child.stdout, false), this.pump(this.child.stderr, true)];
-    // A psql that ends answers what it was asked, with what it said.
-    Promise.all(this.pumps).then(() => { const c = this.cur; this.cur = null; c?.finish({ out: c.out, err: [...c.err, "psql ended"] }); });
+    Promise.all(this.pumps).then(() => this.child.status).then((s) => {
+      if (!this.closing) this.bad(`the psql of session ${this.name} ended (exit ${s.code}) before it answered: ${this.tail.slice(-3).join(" ")}`);
+    });
   }
   private async pump(stream: ReadableStream<Uint8Array>, err: boolean) {
     const dec = new TextDecoder();
@@ -633,20 +647,26 @@ class Psql {
     }
   }
   private line(l: string, err: boolean) {
+    if (err) this.tail.push(l);
+    const m = new RegExp(`^@@${this.nonce}:(\\d+)$`).exec(l);
     const c = this.cur;
-    if (!c) return;
-    if (l === `@@${c.id}`) { if (--c.marks === 0) { this.cur = null; c.finish({ out: c.out, err: c.err }); } } else (err ? c.err : c.out).push(l);
+    if (m) {
+      if (!c || +m[1] !== c.id || c.got[err ? 1 : 0]) return this.bad(`session ${this.name} answered out of turn (marker ${m[1]} on ${err ? "stderr" : "stdout"})`);
+      c.got[err ? 1 : 0] = true;
+      if (c.got[0] && c.got[1]) { this.cur = null; c.finish({ out: c.out, err: c.err }); }
+    } else if (c) (err ? c.err : c.out).push(l);
   }
   send(sql: string): Promise<{ out: string[]; err: string[] }> {
     const id = ++this.seq;
     return new Promise((finish) => {
-      this.cur = { id, out: [], err: [], marks: 2, finish };
-      this.w.write(new TextEncoder().encode(`${sql.trimEnd().replace(/;?$/, ";")}\n\\echo @@${id}\n\\warn @@${id}\n`)).catch(() => {});
+      this.cur = { id, out: [], err: [], got: [false, false], finish };
+      // The ";" has a line of its own: a statement that ends in a "--" comment is still ended.
+      this.w.write(new TextEncoder().encode(`${sql}\n;\n\\echo @@${this.nonce}:${id}\n\\warn @@${this.nonce}:${id}\n`)).catch(() => {});
     });
   }
-  async close(kill: boolean) {
-    if (kill) { try { this.child.kill("SIGKILL"); } catch { /* gone */ } }
-    else await this.w.write(new TextEncoder().encode("\\q\n")).catch(() => {});
+  async close() {
+    this.closing = true;
+    try { this.child.kill("SIGKILL"); } catch { /* gone */ }
     await this.w.close().catch(() => {});
     await Promise.all(this.pumps);
     await this.child.status;
@@ -659,19 +679,25 @@ const BLOCKED = `SELECT a.application_name || ' ' || string_agg(DISTINCT b.appli
 
 async function sessions(spec: SessionsSpec) {
   const bin = await pgBin();
+  const base = { PATH: Deno.env.get("PATH") ?? "/usr/bin:/bin", LC_ALL: "C" };
+  const procs = new Set<Deno.ChildProcess>();
+  // Every process of this step starts with no variable of the caller's but PATH: a PGSERVICE, PGHOSTADDR or PGPORT of the
+  // caller would send the case's SQL to another database.
   const run = async (cmd: string, args: string[], env: Record<string, string>, input?: string) => {
-    const p = new Deno.Command(cmd, { args, env, stdin: input === undefined ? "null" : "piped", stdout: "piped", stderr: "piped" }).spawn();
-    if (input !== undefined) { const w = p.stdin.getWriter(); await w.write(new TextEncoder().encode(input)); await w.close(); }
+    const p = new Deno.Command(cmd, { args, clearEnv: true, env, stdin: input === undefined ? "null" : "piped", stdout: "piped", stderr: "piped" }).spawn();
+    procs.add(p);
+    if (input !== undefined) { const w = p.stdin.getWriter(); await w.write(new TextEncoder().encode(input)).catch(() => {}); await w.close().catch(() => {}); }
     const o = await p.output();
-    return { ok: o.success, out: textOf(o.stdout).trim(), err: textOf(o.stderr).trim() };
+    procs.delete(p);
+    return { ok: o.success, raw: textOf(o.stdout), out: textOf(o.stdout).trim(), err: textOf(o.stderr).trim() };
   };
   // initdb refuses to run as root: said plainly, not as its own message after a temp folder was made.
-  if ((await run("id", ["-u"], {})).out === "0") throw new Error("sessions: initdb refuses to run as root; run the suite as another user");
+  if ((await run("id", ["-u"], base)).out === "0") throw new Error("sessions: initdb refuses to run as root; run the suite as another user");
   // The cluster lives in a supervisor that outlives nothing: it makes the folder, starts Postgres, says where, and waits for its stdin
   // to close (this process ending in any way, SIGKILL included, closes it too); then it stops the cluster by its own pid file and removes
   // the folder. The suites run without --allow-write, so the folder is made by it, which Deno does not hold to that.
-  const opts = "-c listen_addresses= -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c shared_buffers=8MB -c max_connections=40 -c deadlock_timeout=50ms";
-  const sup = new Deno.Command("sh", { args: ["-c", SUPERVISOR], env: { B: bin, T: tmpdir(), OPTS: opts }, stdin: "piped", stdout: "piped", stderr: "piped" }).spawn();
+  const opts = `-c listen_addresses= -c port=${PGPORT} -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c shared_buffers=8MB -c max_connections=40 -c deadlock_timeout=50ms`;
+  const sup = new Deno.Command("sh", { args: ["-c", SUPERVISOR], clearEnv: true, env: { ...base, B: bin, T: tmpdir(), OPTS: opts }, stdin: "piped", stdout: "piped", stderr: "piped" }).spawn();
   const supErr = new Response(sup.stderr).text();
   const supOut = sup.stdout.getReader();
   let said = "";
@@ -679,30 +705,42 @@ async function sessions(spec: SessionsSpec) {
   const dir = said.split("\n")[0];
   const open = new Map<string, Psql>();
   let mon: Psql | null = null;
-  // A run's end, whichever it is: its psql processes killed, then the supervisor's stdin closed.
+  // A run's end, whichever it is: its processes killed, then the supervisor's stdin closed.
   const cleanup = async () => {
-    await Promise.all([...open.values(), ...(mon ? [mon] : [])].map((p) => p.close(true).catch(() => {})));
+    for (const p of procs) { try { p.kill("SIGKILL"); } catch { /* gone */ } }
+    await Promise.all([...open.values(), ...(mon ? [mon] : [])].map((p) => p.close().catch(() => {})));
     await sup.stdin.close().catch(() => {});
     for (let r = await supOut.read(); !r.done; r = await supOut.read());
     await sup.status;
   };
+  let clock: ReturnType<typeof setTimeout> | undefined;
   try {
     if (!dir) throw new Error(`sessions: the cluster did not start: ${await supErr}`);
-    const env = { PGHOST: dir, PGUSER: "postgres", PGDATABASE: "postgres" };
+    const env = { ...base, PGHOST: dir, PGPORT, PGUSER: "postgres", PGDATABASE: "postgres" };
+    const limit = spec.timeout ?? 30000;
+    const lastWait = new Map<string, string>();
+    const unfinished = new Set<string>();
+    let phase = "setup";
+    // The one deadline, and every other way the run fails (a psql that ends): a promise each wait is raced against.
+    let stopWith: (e: Error) => void = () => {};
+    const stop = new Promise<never>((_, reject) => { stopWith = reject; });
+    stop.catch(() => {});
+    const guard = <T>(p: Promise<T>) => Promise.race([p, stop]);
+    clock = setTimeout(() => stopWith(new Error(`sessions: ${phase} did not finish within ${limit} ms${unfinished.size ? ` (sessions still waiting: ${[...unfinished].map((n) => `${n}: ${lastWait.get(n) ?? "never seen waiting for another session"}`).join("; ")})` : ""}`)), limit);
+    const bad = (why: string) => stopWith(new Error(`sessions: ${why}`));
+    // psql's own lines, less only the one newline that ends them: a row that is empty is a row.
     const sql = async (text: string) => {
-      const r = await run(`${bin}/psql`, ["-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-f", "-"], env, text);
-      if (!r.ok) throw new Error(`sessions: ${r.err}`);
-      return r.out ? r.out.split("\n") : [];
+      if (/^\s*\\(i|ir|include|include_relative)\b/m.test(text)) throw new Error("sessions: setup SQL may not include a file with \\i or \\ir: name it in setup.files, so a change to it is seen");
+      const r = await guard(run(`${bin}/psql`, ["-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-f", "-"], env, text));
+      if (!r.ok) throw new Error(`sessions: ${phase}: ${r.err}`);
+      return r.raw === "" ? [] : r.raw.replace(/\n$/, "").split("\n");
     };
     // Each file of the app's own (read through Deno, so a change to one is a changed input of the suite), then the SQL.
     for (const f of spec.setup?.files ?? []) await sql(await Deno.readTextFile(`${app}${f}`));
     if (spec.setup?.sql) await sql(spec.setup.sql);
-    const limit = spec.timeout ?? 30000;
-    const deadline = Date.now() + limit;
-    const monitor = new Psql(bin, dir, "mon");
+    const nonce = crypto.randomUUID().slice(0, 8);
+    const monitor = new Psql(bin, env, "mon", nonce, bad);
     mon = monitor;
-    const lastWait = new Map<string, string>();
-    const unfinished = new Set<string>();
     const waiting = new Map<string, Promise<void>>();
     // One question at a time: a poll the target's answer outran is still in flight.
     let inflight: Promise<unknown> = Promise.resolve();
@@ -717,23 +755,26 @@ async function sessions(spec: SessionsSpec) {
       }
       return seen;
     };
-    const late = () => new Error(`sessions: ${[...unfinished].map((n) => `session ${n} did not finish`).join("; ")} within ${limit} ms (last wait of ${[...unfinished].map((n) => `${n}: ${lastWait.get(n) ?? "never seen waiting for another session"}`).join("; ")})`);
-    // Until the target answers; the first sighting of `name` blocked ends it unless `through`.
+    // Until the target answers; the first sighting of `name` blocked ends it unless `through`. The pause between two polls only
+    // paces them: what ends the wait is what the monitor saw.
     const watch = async (target: Promise<void>, name: string, through: boolean) => {
       const done = target.then(() => "done" as const);
       for (;;) {
-        if (Date.now() > deadline) throw late();
-        const x = await Promise.race([done, blockers()]);
+        const x = await guard(Promise.race([done, blockers()]));
         if (x === "done") return { state: "done" as const, by: [] as string[] };
         if (!through && x.has(name)) return { state: "blocked" as const, by: x.get(name)!.sort() };
+        let t: ReturnType<typeof setTimeout> | undefined;
+        await guard(Promise.race([done, new Promise((r) => { t = setTimeout(r, 5); })]));
+        clearTimeout(t);
       }
     };
     const everything = () => Promise.all([...waiting.values()]).then(() => {});
     const steps: { as: string; state: string; blockedBy: string[]; out: string[]; errors: string[] }[] = [];
     let halted: { step: number; as: string; wanted: string; got: string } | null = null;
     for (const [i, mv] of spec.steps.entries()) {
+      phase = `step ${i + 1} (session ${mv.as})`;
       let s = open.get(mv.as);
-      if (!s) open.set(mv.as, s = new Psql(bin, dir, `s_${mv.as}`));
+      if (!s) open.set(mv.as, s = new Psql(bin, env, `s_${mv.as}`, nonce, bad));
       // A session's earlier statement answers first: a statement waits for the session, never overtakes it.
       if (waiting.has(mv.as)) await watch(waiting.get(mv.as)!, mv.as, true);
       const rec = { as: mv.as, state: "done", blockedBy: [] as string[], out: [] as string[], errors: [] as string[] };
@@ -747,15 +788,21 @@ async function sessions(spec: SessionsSpec) {
       const wanted = mv.until === "blocked" ? "blocked" : "done";
       if (seen.state !== wanted) { halted = { step: i, as: mv.as, wanted, got: seen.state }; break; }
     }
+    if (halted && !spec.halts) {
+      throw new Error(`sessions: step ${halted.step + 1} (session ${halted.as}) wanted ${halted.wanted} and got ${halted.got}${steps[halted.step].blockedBy.length ? `, blocked by ${steps[halted.step].blockedBy.join(", ")}` : ""} (a case that expects this says halts: true)`);
+    }
     let read: string[] = [];
     if (!halted) {
+      phase = "the sessions answering before the read";
       await watch(everything(), "", true);
+      phase = "read";
       if (spec.read) read = await sql(spec.read);
     }
     const errors: Record<string, string[]> = {};
     for (const r of steps) for (const e of r.errors) (errors[e] ??= []).push(r.as);
     return { steps, errors, read, halted };
   } finally {
+    clearTimeout(clock);
     await cleanup();
   }
 }
