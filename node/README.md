@@ -298,7 +298,7 @@ with a site block that lacks the bind. A phone on the LAN testing a host stack o
 
 `#Backups` emits the ObjectStore `<app>-backup`, the Cluster's plugin and the ScheduledBackup `<app>-nightly`
 (production only, so a preview never archives into production's path). `nu node/restore.nu drill` takes a base
-backup now, restores it into the namespace `restore-drill` and compares every table's rows; `restore --to
+backup now, counts every table's rows and reads the WAL position at the same instant (no lock: it needs a moment when nothing is in flight and the position has not moved, and says the database was too busy when it finds none), restores that backup into the namespace `restore-drill` up to, not including, that position (`--target-lsn`, an `exclusive` recovery target) once the WAL holding it is archived, and compares every table exactly, in both directions: an empty table that did not come back, a table that only came back, or any other count fails; `restore --to
 <namespace> [--target-time <ts>]` makes a recovery Cluster for a real incident.
 The lake's Parquet files are on the writer's volume, which no backup holds, while its catalog (the database `lake`) is in the database. So for an app that runs
 events a restore is refused unless given `--drop-lake`: it waits for the recovery Cluster and drops the restored `lake` database, which the next release makes

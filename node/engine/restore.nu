@@ -3,8 +3,8 @@
 # `<app>-db`, the ObjectStore `<app>-backup`, both in the app's namespace (what node.#Backups emits).
 #
 #   nu node/restore.nu drill [--app <dir>] [--keep]
-#       a base backup now, restored into the namespace restore-drill, every table's rows compared with
-#       the live database's at the backup; the namespace is deleted at the end (--keep leaves it)
+#       a base backup now, restored into the namespace restore-drill up to (not including) one WAL position, every table's rows compared
+#       exactly with the live database's at that position; the namespace is deleted at the end (--keep leaves it)
 #   nu node/restore.nu restore --to <namespace> [--app <dir>] [--target-time <timestamp>]
 #       a recovery Cluster `<app>-restore` in <namespace> from the store, for a real incident; switching
 #       the app to it stays a human step. An app that runs events needs --drop-lake: the lake's files are
@@ -23,27 +23,96 @@ def --wrapped k [...args: string]: any -> string {
 
 def --wrapped kj [...args: string]: nothing -> any { k ...$args -o json | from json }
 
-# Every table's rows, one `schema.table count` a line, sorted: what a restore must have back.
-def counts [namespace: string, pod: string, db: string]: nothing -> table<table: string, rows: int> {
-	let sql = "SELECT format('%I.%I', table_schema, table_name), (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name), false, true, '')))[1]::text FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema') AND table_schema NOT LIKE 'pgroll%' ORDER BY 1"
-	k -n $namespace exec -i $pod -c postgres -- psql -U postgres -d $db -XAtF ' ' -c $sql
-		| lines | where {|l| $l | str trim | is-not-empty }
-		| each {|l| let p = ($l | split row " "); {table: $p.0, rows: ($p.1 | into int)} }
-		| sort-by table
+# `schema.table count` for every table, sorted: what a restore must have back.
+def count-sql []: nothing -> string {
+	"SELECT format('%I.%I', table_schema, table_name), (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name), false, true, '')))[1]::text FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema') AND table_schema NOT LIKE 'pgroll%' ORDER BY 1"
 }
 
-# The tables with fewer rows after the restore than at the backup (one the app wrote to since may have more).
-export def shortfall [before: table, after: table]: nothing -> list<string> {
-	$before | each {|b|
-		let a = ($after | where table == $b.table | get -o 0.rows | default 0)
-		if $a < $b.rows { $"($b.table): ($b.rows) at the backup, ($a) restored" }
-	} | compact
+# The tables' rows now, no matter the instant: what the restored database holds.
+def counts [namespace: string, pod: string, db: string]: nothing -> table<table: string, rows: int> {
+	(parse-counts (k -n $namespace exec -i $pod -c postgres -- psql -U postgres -d $db -qXAtF ' ' -c (count-sql))).rows
+}
+
+# One try at the rows and the WAL position of the same instant, without a lock (a lock would stop the app's writes). The WAL position L1 is read in a statement of its own, then it checks that
+# no backend holds a transaction id and no prepared transaction exists, then a REPEATABLE READ transaction reads the position again in its first statement, the one that takes the snapshot.
+# Only when the position has not moved (and nothing was in flight) is the snapshot exactly the commits before L1: a record is written before its commit is visible, and nothing was written since
+# L1. Otherwise there is nothing to count and the answer is null: try again.
+def counts-try [namespace: string, pod: string, db: string]: nothing -> any {
+	let script = (r#'SELECT pg_current_wal_insert_lsn() AS l1 \gset
+SELECT (SELECT count(*) FROM pg_stat_activity WHERE backend_xid IS NOT NULL AND pid <> pg_backend_pid()) + (SELECT count(*) FROM pg_prepared_xacts) AS busy \gset
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT (:busy = 0 AND pg_current_wal_insert_lsn() = :'l1') AS ok \gset
+\if :ok
+\echo lsn :l1
+@@COUNT@@;
+\else
+\echo retry
+\endif
+ROLLBACK;
+'# | str replace "@@COUNT@@" (count-sql))
+	let r = (parse-counts ($script | k -n $namespace exec -i $pod -c postgres -- psql -U postgres -d $db -qXAtF ' ' -v ON_ERROR_STOP=1))
+	if $r != null and $r.lsn == null { error make {msg: "the counts carry no WAL position"} }
+	$r
+}
+
+# The first try that gives an answer, at most `tries` of them `wait` apart: a database that never rests long enough for one is too busy for an exact drill, and that is said, never worked around.
+export def consistent [attempt: closure, --tries: int = 60, --wait: duration = 500ms]: nothing -> any {
+	for i in 1..$tries {
+		let r = (do $attempt)
+		if $r != null { return $r }
+		if $i < $tries { sleep $wait }
+	}
+	error make {msg: $"the database was too busy for an exact count: no quiet instant in ($tries) tries \(a transaction always in flight\); run the drill when writes are fewer"}
+}
+
+# What `counts-try` read: null when it said `retry`, else the `lsn <position>` line and a `schema.table count` line for each table.
+export def parse-counts [out: string]: nothing -> any {
+	let lines = ($out | lines | where {|l| $l | str trim | is-not-empty } | each {|l| $l | split row " " })
+	if ($lines | any {|p| $p.0 == "retry" }) { return null }
+	let lsn = ($lines | where {|p| $p.0 == "lsn" } | get -o 0.1)
+	{lsn: $lsn, rows: ($lines | where {|p| $p.0 != "lsn" } | each {|p| {table: $p.0, rows: ($p.1 | into int)} } | sort-by table)}
+}
+
+# Whether the WAL segment `seg` (or a later one of its timeline) is the last that the archiver archived: what a restore to a point in it needs.
+export def archived [last: any, seg: string]: nothing -> bool {
+	let l = ($last | default "" | into string | str trim)
+	($l =~ '^[0-9A-F]{24}$') and (($l | str substring 0..<8) == ($seg | str substring 0..<8)) and ($l >= $seg)
+}
+
+# Closes the WAL up to the position just counted: a restore point (a record at or after it, so recovery has one to stop before, even when the position is the start of a segment), the switch to a new
+# segment, and a wait (an hour at most) until the archiver has archived the segment that holds it.
+def close-wal [namespace: string, pod: string] {
+	let seg = (k -n $namespace exec $pod -c postgres -- psql -U postgres -XAtc "SELECT pg_walfile_name(pg_create_restore_point('drill'))" | str trim)
+	k -n $namespace exec $pod -c postgres -- psql -U postgres -XAtc "SELECT pg_switch_wal()" | ignore
+	let t = (date now)
+	loop {
+		if (archived (k -n $namespace exec $pod -c postgres -- psql -U postgres -XAtc "SELECT last_archived_wal FROM pg_stat_archiver") $seg) { break }
+		if ((date now) - $t) > 1hr { error make {msg: $"the WAL segment ($seg) was not archived in an hour"} }
+		sleep 2sec
+	}
+}
+
+# The tables whose rows differ between the recovery point and the restore, in both directions: a table of `before` that did not come back (even an
+# empty one) or has another count, and a table that only came back. The restore is to that exact point, so any difference is a loss or the wrong point.
+export def mismatch [before: table, after: table]: nothing -> list<string> {
+	if ($before | is-empty) { return ["no table was counted at the recovery point: a drill that compares nothing proves nothing"] }
+	let lost = ($before | each {|b|
+		let a = ($after | where table == $b.table)
+		if ($a | is-empty) { $"($b.table): ($b.rows) rows at the recovery point, table missing after the restore" } else if $a.0.rows != $b.rows {
+			$"($b.table): ($b.rows) rows at the recovery point, ($a.0.rows) restored"
+		}
+	} | compact)
+	let extra = ($after | where {|a| $a.table not-in ($before | get table) } | each {|a| $"($a.table): not in the database at the recovery point, ($a.rows) rows restored" })
+	$lost | append $extra
 }
 
 # The recovery Cluster: the source's image, ids and storage; bootstrapped from the store's latest state
-# (that backup and the WAL after it) or the moment `target_time` names; it writes no archive.
-export def recovery-cluster [source: record, name: string, origin: string, store: string, --target-time: string = ""]: nothing -> record {
-	let recovery = ({source: "origin"} | merge (if ($target_time | is-empty) { {} } else { {recoveryTarget: {targetTime: $target_time}} }))
+# (that backup and the WAL after it), the moment `target_time` names, or the WAL position `target_lsn` names (exclusive: only what is before it is replayed, which is what a position read as the next record's start means), from the backup `backup_id` names; it writes no archive.
+export def recovery-cluster [source: record, name: string, origin: string, store: string, --target-time: string = "", --target-lsn: string = "", --backup-id: string = ""]: nothing -> record {
+	if ($target_time | is-not-empty) and ($target_lsn | is-not-empty) { error make {msg: "a recovery has one target: --target-time or --target-lsn"} }
+	if ($backup_id | is-not-empty) and ($target_lsn | is-empty) { error make {msg: "--backup-id goes with --target-lsn: for a position, the newest backup that ended before it is taken, which may not be the one just made"} }
+	# recoveryTarget's fields are the CRD's (cnpg 1.30.1): backupID, exclusive, targetImmediate, targetLSN, targetName, targetTLI, targetTime, targetXID. There is no targetInclusive.
+	let recovery = ({source: "origin"} | merge (if ($target_time | is-not-empty) { {recoveryTarget: {targetTime: $target_time}} } else if ($target_lsn | is-not-empty) { {recoveryTarget: ({targetLSN: $target_lsn, exclusive: true} | merge (if ($backup_id | is-empty) { {} } else { {backupID: $backup_id} }))} } else { {} }))
 	{
 		apiVersion: "postgresql.cnpg.io/v1", kind: "Cluster", metadata: {name: $name}
 		spec: {
@@ -68,7 +137,7 @@ def copy-store [from: string, to: string, store: string] {
 	{apiVersion: $obj.apiVersion, kind: $obj.kind, spec: ($obj.spec | reject -o retentionPolicy), metadata: {name: $obj.metadata.name}} | to json | k -n $to apply -f - | ignore
 }
 
-# The drill: how long a backup and a restore take, and whether every table's rows came back.
+# The drill: how long a backup and a restore take, and whether every table's rows came back, counted exactly at one recovery point.
 export def drill [app: string, namespace: string, --scratch: string = "restore-drill", --keep] {
 	let cluster = $"($app)-db"
 	let store = $"($app)-backup"
@@ -90,15 +159,20 @@ export def drill [app: string, namespace: string, --scratch: string = "restore-d
 		sleep 5sec
 	}
 	let backup_s = (((date now) - $t0) / 1sec | math round)
-	# The WAL that closes the backup, archived, so the restore reaches it.
-	k -n $namespace exec $primary -c postgres -- psql -U postgres -XAtc "SELECT pg_switch_wal()" | ignore
-	let before = (counts $namespace $primary $db)
+	# The restore reads this very backup: left to itself it takes the newest one that ended before the position, which on an idle database may be an older one.
+	let backup_id = (k -n $namespace get backup $name -o jsonpath='{.status.backupId}' | str trim)
+	if ($backup_id | is-empty) { error make {msg: $"backup ($name) completed without a backupId"} }
+	# The counts and the WAL position come from one instant: the restore stops before that position, so both describe the same point. Then the WAL
+	# holding it is closed and archived, so the restore reaches it.
+	let point = (consistent {|| counts-try $namespace $primary $db })
+	let before = $point.rows
+	close-wal $namespace $primary
 	# 2. The restore, into a scratch Cluster that reads the store and writes none.
 	k create namespace $scratch | ignore
 	let failure = (try {
 		copy-store $namespace $scratch $store
 		let source = (kj -n $namespace get cluster $cluster)
-		recovery-cluster $source "drill-db" $cluster $store | to json | k -n $scratch apply -f - | ignore
+		recovery-cluster $source "drill-db" $cluster $store --target-lsn $point.lsn --backup-id $backup_id | to json | k -n $scratch apply -f - | ignore
 		let t1 = (date now)
 		loop {
 			if (k -n $scratch get cluster drill-db -o jsonpath='{.status.readyInstances}' | str trim) == "1" { break }
@@ -110,9 +184,9 @@ export def drill [app: string, namespace: string, --scratch: string = "restore-d
 		# 3. What came back.
 		let size = (k -n $scratch exec drill-db-1 -c postgres -- psql -U postgres -XAtc $"SELECT pg_size_pretty\(pg_database_size\('($db)'\)\)" | str trim)
 		print $"backup ($name): ($backup_s)s; restore of ($db) \(($size)\): ($restore_s)s; tables: ($before | length)"
-		let short = (shortfall $before $after)
-		if ($short | is-not-empty) { error make {msg: $"rows missing after the restore:\n($short | str join "\n")"} }
-		print "every table has at least the rows it had at the backup"
+		let differ = (mismatch $before $after)
+		if ($differ | is-not-empty) { error make {msg: $"the restore at ($point.lsn) differs from the database there:\n($differ | str join "\n")"} }
+		print $"every table has exactly the rows it had at ($point.lsn)"
 		null
 	} catch {|e| $e.msg })
 	# The scratch namespace goes whatever happened, and its deletion is checked: one that is not deleted holds a restored
