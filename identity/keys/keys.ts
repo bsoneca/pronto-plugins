@@ -251,26 +251,47 @@ export async function keyguard(cfg: Config, req: Request): Promise<Response> {
   return new Response(null, { status: 204 });
 }
 
-/** GET /auth/keyscope, for the door's forward_auth first thing in the `/crud/*`, `/api/v1/*`, `/blob-claim/*` and
- * `/blobs/*` handles: a key's token is held to its scopes there, 403 when `scp` lacks `read` on a GET, HEAD or
- * OPTIONS (the method forward_auth sends as `X-Forwarded-Method`) or `write` on any other, and no method at all is a
- * write. No Authorization header, and a token with no `kid`, pass (204): the service behind answers those.
- * What reads the token behind the door is more lenient than `subjectOf`, so a request that is not exactly
- * `Bearer <token>` of this secret is refused here (401), never passed unchecked: the scheme in any case and any
- * white space (PostgREST accepts them), a header sent twice (joined with a comma), and a token past its `exp` by
- * the clock skew PostgREST allows are all a key's token to it.
- * With `?api=1` (the guard of `/api/v1/*` alone, PRONTO-393) a guest's session is refused too, 403: the API is a key
- * holder's surface and a guest cannot make a key. A signed-in session and no token still pass. */
+/** The claims of a token's payload, its signature unread: null where the payload is not a JSON object. */
+function unsigned(token: string): Record<string, unknown> | null {
+  try {
+    const claims = JSON.parse(dec.decode(unb64u(token.split(".")[1])));
+    return typeof claims === "object" && claims !== null && !Array.isArray(claims) ? claims : null;
+  } catch {
+    return null;
+  }
+}
+
+/** GET /auth/keyscope, for the door's forward_auth first thing in the data handles: a key's token is held to its scopes
+ * there, 403 when `scp` lacks `read` on a GET, HEAD or OPTIONS (the method forward_auth sends as `X-Forwarded-Method`) or
+ * `write` on any other, and no method at all is a write. An RPC (the path forward_auth sends as `X-Forwarded-Uri`, `/rpc/`
+ * or `/crud/rpc/`, decoded as PostgREST decodes it) runs a function that may return rows whatever the method, so it needs `read` too. No Authorization
+ * header passes (204): the service behind answers it.
+ * What reads the token behind the door is more lenient than `subjectOf`, so an Authorization that is not exactly
+ * `Bearer <token>` (the scheme in any case; any white space; a header sent twice, joined with a comma; a header over
+ * KEYGUARD_HEADER_MAX) is refused here (401), never passed unchecked. The payload is read first: a token with no `kid` is a
+ * person's session and passes (204), left to PostgREST's own check of its signature, so no player depends on this
+ * service's secret; only a key's token (with `kid`) has its signature checked here, and a bad one is 401. */
 export async function keyscope(cfg: Config, req: Request): Promise<Response> {
   const auth = req.headers.get("authorization");
   if (auth === null) return new Response(null, { status: 204 });
-  const token = /^bearer\s+(\S+)\s*$/i.exec(auth)?.[1];
-  const claims = token ? await signed(cfg.secret, token) : null;
-  if (claims === null) return fail(401, "invalid token");
-  if (!("kid" in claims)) return new URL(req.url).searchParams.get("api") === "1" && isGuest(claims) ? fail(403, "guest") : new Response(null, { status: 204 });
+  const token = auth.length > KEYGUARD_HEADER_MAX ? undefined : /^bearer\s+(\S+)\s*$/i.exec(auth)?.[1];
+  if (!token || !TOKEN_SHAPE.test(token)) return fail(401, "invalid token");
+  const unread = unsigned(token);
+  if (unread === null || !("kid" in unread)) return new Response(null, { status: 204 });
+  const claims = await signed(cfg.secret, token);
+  if (claims === null || !("kid" in claims)) return fail(401, "invalid token");
   const method = (req.headers.get("x-forwarded-method") ?? "").toUpperCase();
-  const need = method === "GET" || method === "HEAD" || method === "OPTIONS" ? "read" : "write";
-  if (!Array.isArray(claims.scp) || !claims.scp.includes(need)) return fail(403, "key scope");
+  const reads = method === "GET" || method === "HEAD" || method === "OPTIONS";
+  // PostgREST decodes the path, so `/%72pc/f` is an RPC to it: the path is judged decoded, and one that does not decode is refused.
+  let path: string;
+  try {
+    path = decodeURIComponent((req.headers.get("x-forwarded-uri") ?? "").split("?")[0]);
+  } catch {
+    return fail(401, "invalid token");
+  }
+  const rpc = /^\/+(crud\/+)?rpc\//i.test(path);
+  const need = [...(reads || rpc ? ["read"] : []), ...(reads ? [] : ["write"])];
+  if (!Array.isArray(claims.scp) || !need.every((n) => (claims.scp as unknown[]).includes(n))) return fail(403, "key scope");
   return new Response(null, { status: 204 });
 }
 

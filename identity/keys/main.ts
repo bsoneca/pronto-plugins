@@ -26,7 +26,6 @@ if (import.meta.main) {
     ...(timeout > 0 ? { connection: { statement_timeout: timeout } } : {}),
   }) as unknown as Sql;
   const db = dbOver(sql);
-  await migrate(db, cfg);
   const local = ["local", "host"].includes(env("SAYT_PLATFORM") ?? "");
   const handler = keys(cfg, db);
   Deno.serve({ hostname: local ? "127.0.0.1" : "0.0.0.0", port: Number(env("KEYS_PORT") || env("PORT") || 8702) }, handler);
@@ -52,5 +51,23 @@ if (import.meta.main) {
       if (!(e instanceof Deno.errors.NotFound)) throw e;
     }
     Deno.serve({ path: socket }, handler);
+  }
+  // The table is made after the server is up, so a pod restarted while Postgres fails over still answers the door's
+  // checks (/auth/door, /auth/keyguard, /auth/keyscope), which read no table; the key routes answer 500 until it is.
+  const deadline = Date.now() + 5 * 60_000;
+  for (let wait = 1000; ; wait = Math.min(wait * 2, 30000)) {
+    try {
+      await migrate(db, cfg);
+      break;
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      // After about five minutes the failure is not a failover: the pod crash-loops where it is seen, not healthy and useless.
+      if (Date.now() > deadline) {
+        console.error(`keys: migrate still failing after 5 minutes, exiting: ${why}`);
+        Deno.exit(1);
+      }
+      console.error(`keys: migrate failed, again in ${wait} ms: ${why}`);
+      await new Promise((r) => setTimeout(r, wait));
+    }
   }
 }

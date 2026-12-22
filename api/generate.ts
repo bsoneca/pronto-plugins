@@ -82,7 +82,7 @@ export interface Contract {
   version: string;
   resources: { collection: string; fields: { name: string; type: string; writable: boolean }[]; methods: string[] }[];
   machines?: { collection: string; fields: { name: string; type: string }[]; events: string[]; opens: string[] }[];
-  /** The spec's machineScopeGate, when it has one: the keys plugin reads it to ask the door for the guest refusal on /api/v1/*. */
+  /** The spec's machineScopeGate, when it has one: the generated triggers refuse a guest's write by it. */
   machineScopeGate?: string;
   routes: { method: string; path: string }[];
 }

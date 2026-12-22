@@ -15,7 +15,12 @@ export const END = "  # keys:end";
 export const SCOPE_BEGIN = "    # keys-scope:begin — a key's token is held to its scopes on this path, by the keys service (PRONTO-740)";
 export const SCOPE_END = "    # keys-scope:end";
 /** The handles that carry the app's data, where a key's token is held to its scopes. */
-export const SCOPED = ["/crud/*", "/api/v1/*", "/blob-claim/*", "/blobs/*"];
+export const SCOPED = ["/crud/*", "/api/v1/*", "/blob-claim/*", "/blobs/*", "/electric/*"];
+/** Of those, the handles whose directives are one `route`: the scope guard is the first step inside it, ahead of the
+ * gatekeeper's `/auth/shape/verify` (a `forward_auth` outside it would be ordered by Caddy, not as written). */
+export const SCOPED_IN_ROUTE = ["/electric/*"];
+export const SCOPE_ROUTE_BEGIN = "      # keys-scope-route:begin — a key's token is held to its scopes on this path, by the keys service (PRONTO-740)";
+export const SCOPE_ROUTE_END = "      # keys-scope-route:end";
 export const GUARD_BEGIN = "    # keys-guard:begin — a key's token is refused on this path, by the keys service (PRONTO-1778)";
 export const GUARD_END = "    # keys-guard:end";
 /** The handles a key's token never reaches: the account's money, which a key's scopes do not speak for. */
@@ -57,29 +62,26 @@ export const ROUTES = [
 // shuts never reaches it. forward_auth sends the original method as `X-Forwarded-Method`: the keys service refuses a
 // key's token without `read` on a GET, HEAD or OPTIONS and without `write` on any other method, and passes any
 // request that is not a key's.
+// Only a request with an Authorization header is asked (`@authz`): the keys service passes one without, so the check
+// costs an anonymous request nothing.
 export const SCOPE = [
-  `    forward_auth ${UPSTREAM} {`,
+  "    @authz header Authorization *",
+  `    forward_auth @authz ${UPSTREAM} {`,
   "      uri /auth/keyscope",
   "      header_up dapr-app-id keys",
   "      import bounded-auth",
   "    }",
 ];
-
-/** The same guard for `/api/v1/*` alone, with `?api=1`: the keys service also refuses a guest's session there (PRONTO-393),
- * where `/crud`, `/blobs` and `/blob-claim` keep the scope guard's own answers. Only for an app whose API contract has a
- * `machineScopeGate`; any other app's Caddyfile is as it was. */
-export const SCOPE_API = SCOPE.map((l) => l === "      uri /auth/keyscope" ? "      uri /auth/keyscope?api=1" : l);
-/** The scope guard a data handle takes. */
-const scopeOf = (path: string, guests: boolean) => guests && path === "/api/v1/*" ? SCOPE_API : SCOPE;
+export const SCOPE_IN_ROUTE = SCOPE.map((l) => `  ${l}`);
 
 // The refusal of a key's token is the guard of the `/auth/*` handle, spliced in the same form as the first directive of
 // each handle in GUARDED the app has: billing takes any `app_user` token as the account (its `billing_me` answers
 // `auth_uid()` for a key's token), so a read-only key could open the owner's Stripe portal.
 /** The Caddyfile with the keys block as the first lines of its `handle /auth/*` and the scope guard in each of the
  * data handles it has; an earlier copy of either is taken out first. */
-export function routed(caddyfile: string, guests = false): string {
+export function routed(caddyfile: string): string {
   let lines = caddyfile.split("\n");
-  for (const [begin, end] of [[BEGIN, END], [ROUTES_BEGIN, ROUTES_END], [SCOPE_BEGIN, SCOPE_END], [GUARD_BEGIN, GUARD_END]]) {
+  for (const [begin, end] of [[BEGIN, END], [ROUTES_BEGIN, ROUTES_END], [SCOPE_BEGIN, SCOPE_END], [SCOPE_ROUTE_BEGIN, SCOPE_ROUTE_END], [GUARD_BEGIN, GUARD_END]]) {
     for (let from = lines.indexOf(begin), to = lines.indexOf(end); from >= 0 && to > from; from = lines.indexOf(begin), to = lines.indexOf(end)) {
       lines = [...lines.slice(0, from), ...lines.slice(to + 1)];
     }
@@ -91,7 +93,14 @@ export function routed(caddyfile: string, guests = false): string {
   for (const path of SCOPED) {
     const at = lines.findIndex((l) => l === `  handle ${path} {`);
     if (at < 0) continue;
-    lines = [...lines.slice(0, at + 1), SCOPE_BEGIN, ...scopeOf(path, guests), SCOPE_END, ...lines.slice(at + 1)];
+    if (SCOPED_IN_ROUTE.includes(path)) {
+      const route = lines.findIndex((l, i) => i > at && l === "    route {");
+      const next = lines.findIndex((l, i) => i > at && /^ {2}handle /.test(l));
+      if (route < 0 || (next >= 0 && route > next)) throw new Error(`keys: docker/Caddyfile's \`handle ${path} {\` has no \`route {\` to hold a key's scopes in`);
+      lines = [...lines.slice(0, route + 1), SCOPE_ROUTE_BEGIN, ...SCOPE_IN_ROUTE, SCOPE_ROUTE_END, ...lines.slice(route + 1)];
+    } else {
+      lines = [...lines.slice(0, at + 1), SCOPE_BEGIN, ...SCOPE, SCOPE_END, ...lines.slice(at + 1)];
+    }
     scoped++;
   }
   for (const path of GUARDED) {
@@ -109,9 +118,7 @@ export function routed(caddyfile: string, guests = false): string {
 export async function route(app: string) {
   const path = caddyfilePath(app);
   const held = await Deno.readTextFile(path);
-  // pronto-api's generate step (priority 0) wrote the contract before this one (6): a gate in it asks the door for the guest refusal.
-  const contract = await Deno.readTextFile(`${app}/api/v1/contract.json`).then((t) => JSON.parse(t), () => null);
-  const text = routed(held, typeof contract?.machineScopeGate === "string");
+  const text = routed(held);
   if (text !== held) await Deno.writeTextFile(path, text);
 }
 
