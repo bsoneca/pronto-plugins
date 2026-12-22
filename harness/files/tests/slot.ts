@@ -401,11 +401,33 @@ const misePath = (): string => {
   return path;
 };
 
-// kill -0 answers "no such process" only for a pid that is gone. A holder another account
-// started is alive too, though kill -0 on it fails (EPERM): not ps, which a sandbox cannot spawn
-// (setuid), and the reason read in the C locale.
+// kill(pid, 0) answers "no such process" only for a pid that is gone. A holder another account
+// started is alive too, though kill(pid, 0) on it fails (EPERM). Asked of libc in this process, not by spawning `kill -0`
+// (one process a pid: 4 to 5 ms of CPU each, and a poll asks it of every ticket and holder), and not through ps, which a
+// sandbox cannot spawn (setuid). Where the library cannot be opened (a run without --allow-ffi, Windows) the pid is asked
+// the old way, through the `kill` program, the reason read in the C locale.
+let killProbe: ((pid: number) => boolean) | null | undefined;
+const probeKill = (): ((pid: number) => boolean) | null => {
+  if (killProbe !== undefined) return killProbe;
+  try {
+    if (Deno.build.os !== "darwin" && Deno.build.os !== "linux") return killProbe = null;
+    // Without --allow-ffi a terminal run would prompt: the spawn answers instead.
+    if (Deno.permissions.querySync({ name: "ffi" }).state !== "granted") return killProbe = null;
+    const lib = Deno.dlopen(Deno.build.os === "darwin" ? "libSystem.B.dylib" : "libc.so.6", {
+      kill: { parameters: ["i32", "i32"], result: "i32" },
+      errnoloc: { name: Deno.build.os === "darwin" ? "__error" : "__errno_location", parameters: [], result: "pointer" },
+    } as const).symbols;
+    // Dead only on ESRCH (3): any other answer, EPERM included, or an errno changed between the two calls, keeps the pid alive (a
+    // wrong "alive" costs one more poll, a wrong "dead" would free a live holder's slot).
+    killProbe = (pid) => lib.kill(pid, 0) === 0 || new Deno.UnsafePointerView(lib.errnoloc()!).getInt32() !== 3;
+  } catch { killProbe = null; }
+  return killProbe;
+};
 const alive = async (pid: number) => {
-  if (pid <= 0) return false;
+  // What `kill -0` called illegal (NaN, 0.5, a pid past 2^31 a ticket's name can carry) is no process: dead, never a throw.
+  if (!Number.isInteger(pid) || pid < 1 || pid > 0x7fffffff) return false;
+  const probe = probeKill();
+  if (probe) return probe(pid);
   const { code, stderr } = await new Deno.Command("kill", { args: ["-0", String(pid)], env: { LC_ALL: "C" }, stderr: "piped" }).output();
   return code === 0 || /not permitted/i.test(new TextDecoder().decode(stderr));
 };
@@ -513,19 +535,46 @@ export async function keepFailed(dir: string, maxBytes = 2 * 1024 * 1024): Promi
   if (failed.length) throw new Error(`${failed.length} file(s) not trimmed: ${failed.join("; ")}`);
 }
 // A folder's size in bytes, summed in-process (a spawned `du` is a binary the studio image would have to hold): links are not followed.
-const sizeOf = async (path: string): Promise<number> => {
+const sizeOf = async (path: string, failed?: { read: boolean }): Promise<number> => {
   let total = 0;
   try {
     for await (const e of Deno.readDir(path)) {
       const st = await Deno.lstat(`${path}/${e.name}`).catch(() => null);
-      if (!st) continue;
-      total += st.isDirectory ? await sizeOf(`${path}/${e.name}`) : st.size;
+      if (!st) { if (failed) failed.read = true; continue; }
+      total += st.isDirectory ? await sizeOf(`${path}/${e.name}`, failed) : st.size;
     }
-  } catch { /* gone or unreadable: counted as what was read */ }
+  } catch { if (failed) failed.read = true; /* gone or unreadable: counted as what was read */ }
   return total;
 };
 // Removes them; cheap, and never throws.
 async function reapRuns(): Promise<void> {
+  // A dead run's folder no longer grows, and walking one (thousands of files) cost a claim over a second: its size is kept in
+  // <base>/.sizes-<uid>.json, by name and the folder's mtime, so a folder is walked once, not at every claim. A name that
+  // is not a run folder's (runPid) is never read from it, so the file is no run folder's.
+  const base0 = (() => { try { return runsBase(); } catch { return ""; } })(), sizesFile = `${base0}/.sizes-${Deno.build.os === "windows" ? 0 : Deno.uid()}.json`;
+  // Read only a regular file of this account (lstat first: a FIFO or a link planted at the path must not block or steer a claim), and
+  // each entry only when its size is finite and not negative.
+  const kept: Record<string, { m: number; size: number }> = {};
+  if (base0) {
+    try {
+      const st = await Deno.lstat(sizesFile);
+      if (st.isFile && (Deno.build.os === "windows" || st.uid === Deno.uid())) {
+        const parsed = JSON.parse(await Deno.readTextFile(sizesFile));
+        if (parsed && typeof parsed === "object") for (const [n, v] of Object.entries(parsed as Record<string, { m?: unknown; size?: unknown }>)) {
+          if (v && Number.isFinite(v.m) && Number.isFinite(v.size) && (v.size as number) >= 0) kept[n] = { m: v.m as number, size: v.size as number };
+        }
+      }
+    } catch { /* none, or not ours: every folder is walked */ }
+  }
+  const measured: Record<string, { m: number; size: number }> = {};
+  const folderSize = async (path: string, name: string, mtimes: Record<string, number>): Promise<number> => {
+    const hit = kept[name];
+    if (hit && mtimes[name] !== undefined && hit.m === mtimes[name]) { measured[name] = hit; return hit.size; }
+    const failed = { read: false }, size = await sizeOf(path, failed);
+    // A walk that hit a read error is a partial size: used this claim, never kept.
+    if (mtimes[name] !== undefined && !failed.read) measured[name] = { m: mtimes[name], size };
+    return size;
+  };
   try {
     const base = runsBase(), names: string[] = [], mtimes: Record<string, number> = {};
     for await (const e of Deno.readDir(base)) {
@@ -553,14 +602,21 @@ async function reapRuns(): Promise<void> {
     // failed is no candidate (it would be credited as freed): its bytes are fixed, and the others must fit under what is left of the cap.
     const capGb = Number(Deno.env.get("STACK_RUNS_CAP_GB") || ""), capBytes = (capGb > 0 ? capGb : 2) * 1024 ** 3, left = names.filter((n) => !gone.has(n) && !stuck.has(n));
     let stuckBytes = 0;
+    // A folder whose removal failed partway may have lost nested files with its own mtime unchanged: measured, never read from the cache.
     for (const n of stuck) stuckBytes += await sizeOf(`${base}/${n}`);
     const deadNow = new Set<number>(dead);
     for (const pid of new Set(left.filter((n) => !old.includes(n)).map((n) => runPid(n)))) if (pid && !await alive(pid)) deadNow.add(pid);
     // Only dead runs are measured (a `sizeOf` each) and counted: a live run's folder is neither removable nor read.
     const sizes: Record<string, number> = {};
-    for (const n of left) { const pid = runPid(n); if (pid !== undefined && deadNow.has(pid)) sizes[n] = await sizeOf(`${base}/${n}`); }
+    for (const n of left) { const pid = runPid(n); if (pid !== undefined && deadNow.has(pid)) sizes[n] = await folderSize(`${base}/${n}`, n, mtimes); }
     for (const name of overCap(left, (pid) => deadNow.has(pid), sizes, mtimes, capBytes - stuckBytes, 3)) await Deno.remove(`${base}/${name}`, { recursive: true }).catch(() => {});
   } catch { /* no runs folder, or unreadable: nothing to reap */ }
+  // What was measured or kept this claim; a folder overCap just removed leaves it at the next claim. A failed write costs the next claim a walk, nothing else.
+  if (base0 && JSON.stringify(measured) !== JSON.stringify(kept)) {
+    // An unpredictable name made new (createNew does not follow a link), 0600, then renamed over the path (which replaces a link or a FIFO there).
+    const tmp = `${sizesFile}.${crypto.randomUUID()}.tmp`;
+    try { await Deno.writeTextFile(tmp, JSON.stringify(measured), { createNew: true, mode: 0o600 }); await Deno.rename(tmp, sizesFile); } catch { await Deno.remove(tmp).catch(() => {}); }
+  }
 }
 // The System V shared memory segments a dead postgres left. Every postgres cluster takes one (its
 // interlock), and macOS allows 32 on the whole machine (kern.sysv.shmmni): one killed without its
