@@ -257,7 +257,9 @@ const door = `(bounded-auth) {
     respond 200
   }
   handle /electric/* {
-    respond 200
+    route {
+      respond 200
+    }
   }
   handle /telemetry {
     respond 200

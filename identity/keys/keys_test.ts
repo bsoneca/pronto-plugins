@@ -349,10 +349,14 @@ Deno.test("a key's scopes are made the way postgres.js sends them: a jsonb param
 // main.ts serves before it migrates, and retries the migration with backoff (PRONTO-740 K3b), so a pod restarted while
 // Postgres fails over still answers the door's checks. Run as the program, against a Postgres that refuses connections.
 Deno.test("main serves the door's checks while the migration still fails, and retries it", async () => {
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const closed = Deno.listen({ port: 0 });
-  const dbPort = (closed.addr as Deno.NetAddr).port;
-  closed.close();
+  // Ports the OS hands out: one for the keys service, one nothing listens on (the database).
+  const free = () => {
+    const l = Deno.listen({ port: 0 });
+    const port = (l.addr as Deno.NetAddr).port;
+    l.close();
+    return port;
+  };
+  const port = free(), dbPort = free();
   const child = new Deno.Command(Deno.execPath(), {
     args: ["run", "--no-config", "-A", new URL("./main.ts", import.meta.url).pathname],
     env: { PGRST_JWT_SECRET: SECRET, AUTH_API_KEYS: "true", DATABASE_URL: `postgres://u:p@127.0.0.1:${dbPort}/d`, KEYS_PORT: String(port), SAYT_PLATFORM: "local" },
@@ -363,10 +367,15 @@ Deno.test("main serves the door's checks while the migration still fails, and re
   try {
     let said = "";
     const deadline = Date.now() + 20000;
-    while (!/migrate failed, again in 2000 ms/.test(said) && Date.now() < deadline) {
-      const { value, done } = await err.read();
-      if (done) break;
-      said += value;
+    // Each read is bounded by what is left of the deadline, so a silent child fails the test rather than hanging it.
+    while (!/migrate failed, again in 2000 ms/.test(said)) {
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const next = await Promise.race([err.read(), new Promise<null>((r) => timer = setTimeout(() => r(null), left))]);
+      clearTimeout(timer);
+      if (next === null || next.done) break;
+      said += next.value;
     }
     assertMatch(said, /keys: migrate failed, again in 1000 ms/);
     assertMatch(said, /keys: migrate failed, again in 2000 ms/, "the wait doubles");
