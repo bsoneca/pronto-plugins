@@ -579,7 +579,10 @@ type SessionsSpec = { setup?: { files?: string[]; sql?: string }; steps: Move[];
 const textOf = (b: Uint8Array) => new TextDecoder().decode(b);
 const sqlstates = (lines: string[]) => lines.flatMap((l) => /^(?:ERROR|FATAL):\s+([0-9A-Z]{5})$/.exec(l)?.[1] ?? []);
 const PGPORT = "54329";
+// \i, \ir and the like read a file nobody tracks: refused anywhere in the SQL (a string or comment that holds the text is refused too).
+const refuseInclude = (text: string) => { if (/\\(i|ir|include|include_relative)\b/.test(text)) throw new Error("sessions: SQL may not include a file with \\i or \\ir: name it in setup.files, so a change to it is seen"); };
 let pgBinDir: Promise<string> | null = null;
+let mises: string[] = [];
 // The stack's own Postgres binaries, never a PATH one: PGBIN (a bin folder) if set, else the tool the app pins, as `mise which` says
 // (.mise.host.toml with MISE_ENV=host on a Mac, else .mise.toml): mise on the PATH, SAYT_MISE_BIN, or the newest mise sayt cached.
 // The files that pin it and the binary itself are read, so a changed pin is a changed input of the suite.
@@ -588,8 +591,14 @@ function pgBin(): Promise<string> {
     const found = await (async () => {
       const named = Deno.env.get("PGBIN");
       if (named) return named;
+      // The app folder is trusted for this call (mise refuses an untrusted checkout), and mise's own message is kept for the error.
+      const said: string[] = [];
       const text = async (cmd: string, args: string[], env: Record<string, string> = {}) => {
-        try { const o = await new Deno.Command(cmd, { args, cwd: app, env, stdout: "piped", stderr: "null" }).output(); return o.success ? textOf(o.stdout).trim() : ""; } catch { return ""; }
+        try {
+          const o = await new Deno.Command(cmd, { args, cwd: app, env: { ...env, MISE_TRUSTED_CONFIG_PATHS: app }, stdout: "piped", stderr: "piped" }).output();
+          if (!o.success) said.push(textOf(o.stderr).trim().split("\n").slice(-2).join(" "));
+          return o.success ? textOf(o.stdout).trim() : "";
+        } catch (e) { said.push(String(e)); return ""; }
       };
       const home = Deno.env.get("HOME") ?? "";
       const caches = [Deno.env.get("XDG_CACHE_HOME") ? `${Deno.env.get("XDG_CACHE_HOME")}/sayt` : "", `${home}/Library/Caches/sayt`, `${home}/.cache/sayt`];
@@ -600,9 +609,10 @@ function pgBin(): Promise<string> {
           if (path) return dirname(path);
         }
       }
+      mises = said;
       return "";
     })();
-    if (!found) throw new Error("sessions: no Postgres binaries: set PGBIN, or pin github:theseus-rs/postgresql-binaries in the app's .mise.toml (a Mac's .mise.host.toml, run with MISE_ENV=host) and install it with mise; the docker test image leaves the host profile out");
+    if (!found) throw new Error(`sessions: no Postgres binaries (${[...new Set(mises)].filter(Boolean).join(" | ") || "no mise found"}): set PGBIN, or pin github:theseus-rs/postgresql-binaries in the app's .mise.toml (a Mac's .mise.host.toml, run with MISE_ENV=host) and install it with mise; the docker test image leaves the host profile out`);
     for (const f of [".mise.toml", ".mise.host.toml", "mise.host.lock"]) await Deno.readFile(`${app}${f}`).catch(() => null);
     await Deno.readFile(`${found}/initdb`).catch(() => null);
     return found;
@@ -613,7 +623,7 @@ d=$(mktemp -d "$T/pgs.XXXXXX") || exit 1
 trap '"$B/pg_ctl" -D "$d/data" -m immediate -w stop >/dev/null 2>&1; rm -rf "$d"' EXIT
 # A unix socket's path holds about 100 bytes.
 [ "$(printf %s "$d" | wc -c)" -le 80 ] || { echo "the temp folder $d is too long for a unix socket: set TMPDIR to a shorter one" >&2; exit 1; }
-"$B/initdb" -D "$d/data" -U postgres --auth=trust --locale=C -E UTF8 --no-sync --no-instructions >/dev/null || exit 1
+"$B/initdb" -D "$d/data" -U postgres --auth=trust --locale-provider=icu --icu-locale=und --locale=C -E UTF8 --no-sync --no-instructions >/dev/null || exit 1
 "$B/pg_ctl" -D "$d/data" -w -t 60 -l "$d/log" -o "$OPTS -c unix_socket_directories='$d'" start >/dev/null || { cat "$d/log" >&2; exit 1; }
 echo "$d"
 read -r _`;
@@ -659,9 +669,17 @@ class Psql {
   send(sql: string): Promise<{ out: string[]; err: string[] }> {
     const id = ++this.seq;
     return new Promise((finish) => {
-      this.cur = { id, out: [], err: [], got: [false, false], finish };
-      // The ";" has a line of its own: a statement that ends in a "--" comment is still ended.
-      this.w.write(new TextEncoder().encode(`${sql}\n;\n\\echo @@${this.nonce}:${id}\n\\warn @@${this.nonce}:${id}\n`)).catch(() => {});
+      const pm = `@@${this.nonce}:${id}:p`;
+      // After the statement, psql's buffer must hold only the ";" sent to end it: a statement with an open parenthesis (or a BEGIN ATOMIC
+      // with no END) is not ended by it, never runs, and the \\p prints it, so it is a failure of the run, not a "done".
+      const checked = (r: { out: string[]; err: string[] }) => {
+        const at = r.out.lastIndexOf(pm), tail = at < 0 ? [] : r.out.slice(at + 1);
+        if (at < 0 || tail.length !== 1 || tail[0] !== ";") this.bad(`session ${this.name}: the statement was not ended (an open parenthesis or BEGIN ATOMIC without END?) and did not run: ${sql.slice(0, 80)}`);
+        finish({ out: r.out.slice(0, Math.max(at, 0)), err: r.err });
+      };
+      this.cur = { id, out: [], err: [], got: [false, false], finish: checked };
+      // The ";" has a line of its own: a statement that ends in a "--" comment is still ended. Twice, so that one left open shows in \\p.
+      this.w.write(new TextEncoder().encode(`${sql}\n;\n;\n\\echo ${pm}\n\\p\n\\echo @@${this.nonce}:${id}\n\\warn @@${this.nonce}:${id}\n`)).catch(() => {});
     });
   }
   async close() {
@@ -730,7 +748,7 @@ async function sessions(spec: SessionsSpec) {
     const bad = (why: string) => stopWith(new Error(`sessions: ${why}`));
     // psql's own lines, less only the one newline that ends them: a row that is empty is a row.
     const sql = async (text: string) => {
-      if (/^\s*\\(i|ir|include|include_relative)\b/m.test(text)) throw new Error("sessions: setup SQL may not include a file with \\i or \\ir: name it in setup.files, so a change to it is seen");
+      refuseInclude(text);
       const r = await guard(run(`${bin}/psql`, ["-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-f", "-"], env, text));
       if (!r.ok) throw new Error(`sessions: ${phase}: ${r.err}`);
       return r.raw === "" ? [] : r.raw.replace(/\n$/, "").split("\n");
@@ -773,6 +791,7 @@ async function sessions(spec: SessionsSpec) {
     let halted: { step: number; as: string; wanted: string; got: string } | null = null;
     for (const [i, mv] of spec.steps.entries()) {
       phase = `step ${i + 1} (session ${mv.as})`;
+      refuseInclude(mv.sql);
       let s = open.get(mv.as);
       if (!s) open.set(mv.as, s = new Psql(bin, env, `s_${mv.as}`, nonce, bad));
       // A session's earlier statement answers first: a statement waits for the session, never overtakes it.
@@ -791,6 +810,7 @@ async function sessions(spec: SessionsSpec) {
     if (halted && !spec.halts) {
       throw new Error(`sessions: step ${halted.step + 1} (session ${halted.as}) wanted ${halted.wanted} and got ${halted.got}${steps[halted.step].blockedBy.length ? `, blocked by ${steps[halted.step].blockedBy.join(", ")}` : ""} (a case that expects this says halts: true)`);
     }
+    if (spec.halts && !halted) throw new Error("sessions: the case says halts: true and no step halted (the locking it expects is gone, or the case changed)");
     let read: string[] = [];
     if (!halted) {
       phase = "the sessions answering before the read";

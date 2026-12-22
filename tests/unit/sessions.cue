@@ -86,4 +86,16 @@ cases: {
 		}},
 		{holds: {halted: null, steps: [{out: ["1", "2"]}], read: [""]}},
 	]}
+	"sessions: nested parentheses, a failing statement and a BEGIN ATOMIC body are each ended and run": {suite: "harness", steps: [
+		{sessions: {
+			setup: sql: "CREATE TABLE t (n int); CREATE FUNCTION two() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 2; END;"
+			steps: [
+				{as: "a", sql: "INSERT INTO t VALUES (((1) + two())); -- ends here"},
+				{as: "a", sql: "SELECT nope"},
+				{as: "a", sql: "SELECT count(*) FROM t"},
+			]
+			read: "SELECT n FROM t"
+		}},
+		{holds: {halted: null, steps: [{}, {errors: ["42703"]}, {out: ["1"]}], read: ["3"]}},
+	]}
 }
