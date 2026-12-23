@@ -62,15 +62,19 @@ filesstale=$stale
 # The plain cue: every cue a process can reach by name outside mise. A budget wrapper (marked on its second line) or mise's
 # shims (which the wrapper starts again through mise exec) are fine; the plain-cue script must be the checkout's.
 plain=0
+wrapped=0
 seen=:
 set -f; IFS=:
 for d in $PATH:${CUE_PLAIN_DIRS-/opt/homebrew/bin:/usr/local/bin}; do
   [ -n "$d" ] || continue
   case "$seen" in *":$d:"*) continue ;; esac
   seen="$seen$d:"
-  case "$d" in */mise/shims|"$dest") continue ;; esac
+  case "$d" in */mise/shims) continue ;; "$dest") wrapped=1; continue ;; esac
   [ -f "$d/cue" ] && [ -x "$d/cue" ] || continue
+  # The tool's own cue under mise's installs stands behind the wrapper on a mise PATH: it is what the wrapper runs.
+  case "$d" in */mise/installs/*) [ "$wrapped" = 1 ] && continue ;; esac
   if head -n 2 "$d/cue" | grep -q "^# cue, through the machine's memory budget"; then
+    wrapped=1
     if ! grep -q '^# plain-cue shim' "$d/cue"; then line "plain cue" "$d/cue is a budget wrapper"
     elif cmp -s "$here/cue-plain" "$d/cue"; then line "plain cue" "$d/cue same $(sum "$here/cue-plain")"
     else stale=1; plain=1; line "plain cue" "$d/cue differs from the checkout's cue-plain: installed $(sum "$d/cue"), checkout $(sum "$here/cue-plain")"
@@ -85,6 +89,7 @@ unset IFS; set +f
 if [ "$stale" = 1 ]; then
   if [ "$filesstale" = 1 ]; then
     echo "cue-budget: stale against machine/ at $rev ($dest): run bin/pronto-machine install from an up-to-date checkout"
+    [ "$plain" = 0 ] || echo "cue-budget: and a plain cue outside mise is not the budget's wrapper: then run bin/pronto-machine plain-cue (undo: plain-cue --remove)"
   else
     echo "cue-budget: files current with machine/ at $rev ($dest), but a plain cue is not budgeted: run bin/pronto-machine plain-cue from this checkout (undo: plain-cue --remove)"
   fi

@@ -133,10 +133,17 @@ unbudgeted, when the wrapper is not installed. Without the keg it puts mise's sh
 once for the folder's pinned cue. The wrapper leaves the script out of its search for the real cue by the same second line it
 leaves other wrappers out by, so the two never call each other.
 
-- Undo: `bin/pronto-machine plain-cue --remove` deletes the script and runs `brew link cue`. `bin/pronto-machine remove` does it too.
-- A later `brew install cue` or `brew upgrade` does not put the plain cue back over the script: Homebrew does not link over a file
-  that is not its own (it stops with "Could not symlink"; `brew link --overwrite cue` would, and `status` says so). `brew unlink` and
-  `brew uninstall` leave real files alone.
+- Undo: `bin/pronto-machine plain-cue --remove` deletes the script and runs `brew link cue`. `bin/pronto-machine remove` does it too,
+  and stops before it deletes the budget when the undo failed, since the script at the plain cue's name needs the budget.
+- The order keeps a cue at the name throughout: the script is renamed over Homebrew's link, checked (`cue version`, plus the `deno` and
+  `slot.ts` the wrapper would use, which `version` never claims), and only then `brew unlink cue` clears Homebrew's link record
+  (Homebrew's unlink leaves a file that is no symlink alone). A check that fails puts the link, or the earlier script, back.
+- Homebrew and the script: after `brew unlink`, `brew upgrade` and `brew reinstall` only update `opt/cue`, with no conflict, and the
+  script keeps the name. A `brew install cue` after a `brew uninstall` links over nothing it owns: Homebrew stops with "Could not
+  symlink" (`brew link --overwrite cue` would replace the script, and `status` says so).
+- Accounts: the prefix is shared by every macOS account, but the script reads the budget in the home of whoever runs cue
+  (`~/.local/share/pronto/cue-budget`). An account that has not run `install` gets exit 127 from `cue` with a message, where Homebrew's cue
+  ran before, and never an unbudgeted run. `plain-cue` says so before it changes anything.
 - `bin/pronto-machine status` names every plain `cue` (on its PATH, in Homebrew's and `/usr/local`'s bin) that is no wrapper as
   not budgeted, so a Mac where one is back is stale; `CUE_PLAIN_DIRS` replaces those two folders.
 - The script is the plain name only. A mise shim run on its own (`~/.local/share/mise/shims/cue`) runs the tool's own cue and is not

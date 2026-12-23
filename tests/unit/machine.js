@@ -1481,9 +1481,16 @@ sed -e "s|__DIR__|${tmp}/home/.local/share/pronto/cue-budget|g" -e "s|__HOME__|$
     const stale = await run("stale");
     const missing = await run("missing");
     const unloaded = await run("current", { FAKE_UNLOADED: "1" });
+    // Under mise the tool's own cue stands on the PATH behind the wrapper: it is what the wrapper runs, not a plain cue (PRONTO-3027).
+    await sh(`mkdir -p '${tmp}/mise/installs/github-cue-lang-cue/0.16.1' && printf '#!/bin/sh\\n' > '${tmp}/mise/installs/github-cue-lang-cue/0.16.1/cue' && chmod +x '${tmp}/mise/installs/github-cue-lang-cue/0.16.1/cue'`);
+    const mise = `${tmp}/mise/installs/github-cue-lang-cue/0.16.1`;
+    const rest = `${tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin`;
+    const behindWrapper = await run("current", { PATH: `${tmp}/current:${mise}:${rest}` });
+    const noWrapper = await run("current", { PATH: `${mise}:${rest}` });
+    const bothStale = await run("stale", { PATH: `${mise}:${rest}` });
     await Deno.writeTextFile(plist, (await Deno.readTextFile(plist)).replace("<integer>10</integer>", "<integer>30</integer>"));
     const oldPlist = await run("current");
-    return { current, stale, missing, unloaded, oldPlist, none: await run("none") };
+    return { current, stale, missing, unloaded, oldPlist, none: await run("none"), behindWrapper, noWrapper, bothStale };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
 // PRONTO-3027: `bin/pronto-machine plain-cue` against a prefix, a budget folder and a home of its own, Homebrew's
@@ -1495,16 +1502,30 @@ export async function plainCue() {
   const tmp = await sh("mktemp -d");
   const machine = new URL("../../machine/", import.meta.url).pathname;
   const prefix = `${tmp}/prefix`;
+  const home2 = `${tmp}/home2`;
   try {
-    await sh(`mkdir -p '${prefix}/bin' '${prefix}/Cellar/cue/0.18.0/bin' '${tmp}/budget' '${tmp}/home' '${tmp}/tools' '${tmp}/mise/shims' '${tmp}/work'
+    await sh(`mkdir -p '${prefix}/bin' '${prefix}/Cellar/cue/0.18.0/bin' '${tmp}/budget' '${tmp}/home' '${tmp}/tools' '${tmp}/nodeno' '${tmp}/mise/shims' '${tmp}/work' '${home2}/.local/share/pronto'
 for f in cue slot.ts vetted.ts watchdog.sh; do cp -L '${machine}'$f '${tmp}/budget/'$f; done
 ln -s '${Deno.execPath()}' '${tmp}/tools/deno'
 mkdir -p '${prefix}/opt' && ln -s ../Cellar/cue/0.18.0 '${prefix}/opt/cue'
-ln -s ../Cellar/cue/0.18.0/bin/cue '${prefix}/bin/cue'
-printf '#!/bin/sh\\necho "real cue ($0) $*"\\n[ "$3" = - ] && cat\\nexit "\${FAKE_EXIT:-0}"\\n' > '${prefix}/Cellar/cue/0.18.0/bin/cue'
-chmod +x '${prefix}/Cellar/cue/0.18.0/bin/cue'
-printf '#!/bin/sh\\necho "$*" >> "$FAKE_BREW_LOG"\\ncase "$1" in\\n  --prefix) echo "$FAKE_PREFIX" ;;\\n  list) echo "cue 0.18.0" ;;\\n  unlink) [ -L "$FAKE_PREFIX/bin/cue" ] && rm "$FAKE_PREFIX/bin/cue" ;;\\n  link) [ -e "$FAKE_PREFIX/bin/cue" ] && { echo "Could not symlink bin/cue" >&2; exit 1; }; ln -s ../Cellar/cue/0.18.0/bin/cue "$FAKE_PREFIX/bin/cue" ;;\\nesac\\n' > '${tmp}/tools/brew'
-chmod +x '${tmp}/tools/brew'`);
+ln -s ../Cellar/cue/0.18.0/bin/cue '${prefix}/bin/cue' && touch '${prefix}/.linked'
+printf '#!/bin/sh\\nexit 0\\n' > '${tmp}/tools/launchctl'
+printf '#!/bin/sh\\necho "$*" >> "$FAKE_BREW_LOG"\\nP=$FAKE_PREFIX\\ncase "$1" in\\n  --prefix) echo "$P" ;;\\n  list) echo "cue 0.18.0" ;;\\n  unlink) [ -n "$FAKE_UNLINK_FAIL" ] && exit 1; rm -f "$P/.linked"; [ -L "$P/bin/cue" ] && rm "$P/bin/cue"; exit 0 ;;\\n  link) [ -n "$FAKE_LINK_FAIL" ] && exit 1; [ -e "$P/.linked" ] && { echo "Already linked" >&2; exit 0; }; [ -e "$P/bin/cue" ] && { echo "Could not symlink bin/cue" >&2; exit 1; }; ln -s ../Cellar/cue/0.18.0/bin/cue "$P/bin/cue" && touch "$P/.linked" ;;\\nesac\\n' > '${tmp}/tools/brew'
+chmod +x '${tmp}/tools/brew' '${tmp}/tools/launchctl'
+ln -s '${tmp}/tools/brew' '${tmp}/nodeno/brew'`);
+    // The keg's cue: prints what it was asked and its stdin, exits FAKE_EXIT, or holds (FAKE_HOLD) until a TERM, which it notes.
+    await Deno.writeTextFile(`${prefix}/Cellar/cue/0.18.0/bin/cue`, `#!/bin/sh
+if [ -n "$FAKE_HOLD" ]; then
+  sleep 20 & s=$!
+  trap 'echo TERM >> "$FAKE_HOLD.signals"; kill $s; exit 143' TERM
+  echo started > "$FAKE_HOLD.started"
+  wait
+fi
+echo "real cue ($0) $*"
+[ "$3" = - ] && cat
+exit "\${FAKE_EXIT:-0}"
+`);
+    await sh(`chmod +x '${prefix}/Cellar/cue/0.18.0/bin/cue'`);
     // mise exec, as the wrapper starts it again: the budget's folder, then Homebrew's keg, first on the PATH; and mise's shims dir has a cue shim.
     await Deno.writeTextFile(`${tmp}/tools/mise`, `#!/bin/sh\necho x >> '${tmp}/mise-calls'\n[ "$1" = exec ] && shift\n[ "$1" = -- ] && shift\nPATH='${tmp}/budget:${prefix}/Cellar/cue/0.18.0/bin:${tmp}/tools:/usr/bin:/bin:/usr/sbin:/sbin' exec "$@"\n`);
     await Deno.writeTextFile(`${tmp}/mise/shims/cue`, "#!/bin/sh\necho shim; exit 9\n");
@@ -1519,35 +1540,105 @@ chmod +x '${tmp}/tools/brew'`);
       const o = await c.output();
       return { code: o.code, out: decode(o.stdout), err: decode(o.stderr) };
     };
-    const installer = (...a) => run("/bin/sh", [`${machine}plain-cue.sh`, ...a]);
-    const plain = (more, stdin) => run(`${prefix}/bin/cue`, ["export", "./spec", "-"], { PATH: `${prefix}/bin:${tmp}/tools:/usr/bin:/bin:/usr/sbin:/sbin`, ...more }, stdin);
-    const status = () => run("/bin/sh", [`${machine}status.sh`], { PATH: `${prefix}/bin:${tmp}/tools:/usr/bin:/bin:/usr/sbin:/sbin` });
+    const installer = (more = {}, ...a) => run("/bin/sh", [`${machine}plain-cue.sh`, ...a], more);
+    const plainPath = `${prefix}/bin:${tmp}/tools:/usr/bin:/bin:/usr/sbin:/sbin`;
+    const plain = (more, stdin) => run(`${prefix}/bin/cue`, ["export", "./spec", "-"], { PATH: plainPath, ...more }, stdin);
+    const status = () => run("/bin/sh", [`${machine}status.sh`], { PATH: plainPath });
     const brewLog = async () => (await Deno.readTextFile(`${tmp}/brew.log`).catch(() => "")).trim().split("\n").filter(Boolean);
+    const clearLog = () => Deno.writeTextFile(`${tmp}/brew.log`, "");
+    // Homebrew's state as at the start: its link, its record, no script.
+    const reset = async () => { await sh(`rm -f '${prefix}/bin/cue' '${prefix}/bin/.cue.prev'; ln -s ../Cellar/cue/0.18.0/bin/cue '${prefix}/bin/cue'; touch '${prefix}/.linked'`); await clearLog(); };
+    const isScript = () => sh(`cmp '${machine}cue-plain' '${prefix}/bin/cue' >/dev/null 2>&1 && echo script || echo no`);
     const out = {};
     out.unbudgeted = await status();
     out.install = await installer();
     out.afterInstallLog = await brewLog();
     out.same = (await sh(`cmp '${machine}cue-plain' '${prefix}/bin/cue' && echo same`));
     out.isLink = await sh(`[ -L '${prefix}/bin/cue' ] && echo link || echo file`);
+    out.notice = out.install.err;
     out.again = await installer();
     out.againLog = await brewLog();
     out.run = await plain({ FAKE_EXIT: "7" }, "from stdin\n");
     out.statusAfter = await status();
     out.statusAfterClean = !/not budgeted/.test(out.statusAfter.out);
     out.closed = await plain({ CUE_BUDGET_DIR: `${tmp}/nobudget` });
+    // A CUE_BUDGET_REAL that is the script, or a wrapper, is no real cue: the two would run each other for ever (the 30 s limit ends a loop in a 143).
+    out.loopSelf = await plain({ CUE_BUDGET_REAL: `${prefix}/bin/cue` });
+    out.loopWrapper = await plain({ CUE_BUDGET_REAL: `${tmp}/budget/cue` });
+    out.loopInstall = await installer({ CUE_BUDGET_REAL: `${prefix}/bin/cue` });
+    // A TERM to the script reaches cue: the script is the wrapper's process (exec), which stops its cue.
+    await Deno.remove(`${tmp}/hold.started`).catch(() => {});
+    const held = new Deno.Command(`${prefix}/bin/cue`, { args: ["export", "./hold"], cwd: `${tmp}/work`, clearEnv: true, env: env({ PATH: plainPath, CUE_UNKNOWN_GB: "0", FAKE_HOLD: `${tmp}/hold` }), stdin: "null", stdout: "piped", stderr: "piped" }).spawn();
+    for (let i = 0; i < 150; i++) { if (await Deno.stat(`${tmp}/hold.started`).then(() => true, () => false)) break; await new Promise((r) => setTimeout(r, 100)); }
+    held.kill("SIGTERM");
+    const heldOut = await held.output();
+    out.term = { code: heldOut.code, signals: (await Deno.readTextFile(`${tmp}/hold.signals`).catch(() => "")).trim() };
+    // Without deno or slot.ts the wrapper would run everything unbudgeted, and `cue version` would not show it: nothing is changed.
+    await reset();
+    out.noDeno = await installer({ PATH: `${tmp}/nodeno:/usr/bin:/bin:/usr/sbin:/sbin` });
+    out.noDenoLog = await brewLog();
+    out.noDenoLink = await sh(`readlink '${prefix}/bin/cue'`);
+    // The check fails (a budget whose cue fails): before anything of Homebrew's is touched, so no brew call, and the link stays.
+    await sh(`mkdir '${tmp}/badbudget' && printf '#!/bin/sh\\nexit 1\\n' > '${tmp}/badbudget/cue' && cp '${tmp}/budget/slot.ts' '${tmp}/badbudget/' && chmod +x '${tmp}/badbudget/cue'`);
+    out.firstFail = await installer({ CUE_BUDGET_DIR: `${tmp}/badbudget` });
+    out.firstFailLink = await sh(`readlink '${prefix}/bin/cue'`);
+    out.firstFailLog = await brewLog();
+    out.firstFailLeft = await sh(`ls -A '${prefix}/bin' | tr '\\n' ' '`);
+    // A second install whose check fails leaves the earlier script, never an empty name.
+    await installer();
+    out.secondFail = await installer({ CUE_BUDGET_DIR: `${tmp}/badbudget` });
+    out.secondFailKept = await isScript();
+    out.secondFailLeft = await sh(`ls -A '${prefix}/bin' | tr '\\n' ' '`);
+    // The unlink fails after the script is in place: the name is the working script, and the message says the command.
+    await reset();
+    out.unlinkFail = await installer({ FAKE_UNLINK_FAIL: "1" });
+    out.unlinkFailKept = await isScript();
+    out.unlinkFailRun = await plain({});
+    // ... and --remove then, with Homebrew's record still saying linked, clears it and links.
+    out.midRemove = await installer({}, "--remove");
+    out.midLink = await sh(`readlink '${prefix}/bin/cue'`);
+    // A link that fails on --remove is an exit 1 that names the command, never a silent 0.
+    await reset();
+    await installer();
+    out.removeLinkFail = await installer({ FAKE_LINK_FAIL: "1" }, "--remove");
+    out.removeLinkFailKept = await isScript();
     // The keg is gone (brew uninstall cue keeps this script): mise's shims go last on the PATH, mise exec gives the cue, once, no loop.
+    await reset();
+    await installer();
     await sh(`rm '${prefix}/opt/cue' 2>/dev/null; rm -rf '${prefix}/opt'`);
     out.noKeg = await plain({});
     out.miseCalls = (await Deno.readTextFile(`${tmp}/mise-calls`).catch(() => "")).trim().split("\n").filter(Boolean).length;
-    out.remove = await installer("--remove");
+    await sh(`mkdir -p '${prefix}/opt' && ln -s ../Cellar/cue/0.18.0 '${prefix}/opt/cue'`);
+    await clearLog();
+    out.remove = await installer({}, "--remove");
     out.removeLog = await brewLog();
     out.afterRemove = await sh(`readlink '${prefix}/bin/cue'`);
-    out.removeAgain = await installer("--remove");
+    out.removeAgain = await installer({}, "--remove");
+    // An install that stopped after the unlink (an earlier version's order): nothing at the name, the keg in place.
+    await sh(`rm -f '${prefix}/bin/cue' '${prefix}/.linked'`);
+    await clearLog();
+    out.stopped = await installer({}, "--remove");
+    out.stoppedLog = await brewLog();
+    out.stoppedLink = await sh(`readlink '${prefix}/bin/cue'`);
+    await sh(`rm -f '${prefix}/bin/cue' '${prefix}/.linked'`);
+    out.stoppedNoLink = await installer({ FAKE_LINK_FAIL: "1" }, "--remove");
     // A cue that is neither Homebrew's link nor this script is left alone, by both.
-    await sh(`rm '${prefix}/bin/cue'; printf '#!/bin/sh\\necho mine\\n' > '${prefix}/bin/cue'; chmod +x '${prefix}/bin/cue'`);
+    await sh(`rm -f '${prefix}/bin/cue'; printf '#!/bin/sh\\necho mine\\n' > '${prefix}/bin/cue'; chmod +x '${prefix}/bin/cue'`);
     out.foreign = await installer();
-    out.foreignRemove = await installer("--remove");
+    out.foreignRemove = await installer({}, "--remove");
     out.foreignKept = await sh(`cat '${prefix}/bin/cue'`);
+    // `pronto-machine remove` (install.sh --remove) puts Homebrew's cue back before it deletes the budget, and stops before when it cannot.
+    const home2budget = `${home2}/.local/share/pronto/cue-budget`;
+    const removeEnv = { HOME: home2, CUE_BUDGET_DIR: home2budget, MISE_GLOBAL_CONFIG_FILE: `${home2}/mise.toml` };
+    const stage = async () => { await reset(); await sh(`rm -rf '${home2budget}'; mkdir -p '${home2budget}'; cp -L '${tmp}/budget/'* '${home2budget}/'`); await installer(removeEnv); };
+    await stage();
+    out.fullRemove = await run("/bin/sh", [`${machine}install.sh`, "--remove"], removeEnv);
+    out.fullRemoveLink = await sh(`readlink '${prefix}/bin/cue'`);
+    out.fullRemoveBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
+    await stage();
+    out.failedRemove = await run("/bin/sh", [`${machine}install.sh`, "--remove"], { ...removeEnv, FAKE_LINK_FAIL: "1" });
+    out.failedRemoveBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
+    out.failedRemoveScript = await isScript();
     return out;
   } finally { await sh(`rm -rf '${tmp}'`); }
 }

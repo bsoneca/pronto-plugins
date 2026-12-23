@@ -22,6 +22,12 @@ if [ ! -x "$budget/cue" ]; then
   echo "cue: the memory budget's wrapper is missing ($budget/cue): run bin/pronto-machine install, or bin/pronto-machine plain-cue --remove to put Homebrew's cue back" >&2
   exit 127
 fi
+# A CUE_BUDGET_REAL that is this file (or any wrapper) is no real cue: the two would run each other for ever.
+if [ -n "${CUE_BUDGET_REAL:-}" ]; then
+  if [ "$CUE_BUDGET_REAL" -ef "$0" ] || head -n 2 "$CUE_BUDGET_REAL" 2>/dev/null | grep -q "^# cue, through the machine's memory budget"; then
+    unset CUE_BUDGET_REAL
+  fi
+fi
 if [ -z "${CUE_BUDGET_REAL:-}" ]; then
   keg=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/opt/cue/bin/cue
   if [ -x "$keg" ]; then

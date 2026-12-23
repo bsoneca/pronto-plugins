@@ -184,7 +184,7 @@ sudo bin/pronto-machine shm       # postgres shared memory, once per Mac
 ```
 
 It works on any pronto runtime, upstream's included; nothing in the app fronts `cue`. A `cue` run
-outside mise is not budgeted. The dashboard (`tools/machine`) is pronto only.
+outside mise (Homebrew's, on a Mac) is not budgeted until `bin/pronto-machine plain-cue` has put the wrapper at that name. The dashboard (`tools/machine`) is pronto only.
 
 ## 4. Test selection and caching
 
