@@ -888,17 +888,29 @@ export const sessionWaited = async (missing, seconds = 30) => {
 };
 
 // What a `block` step refused (scenarios/blocked.ts): a refused navigation leaves the browser's error page, so a `blocked` step reads the refused
-// request's address, not the page. `asked` the page's requests as the browser made them (the routes the handler is given), then what each ask holds.
+// request, not the page. `asked` is the page's requests as the browser made them (a GET's address, or {method, url, body}), each given to the
+// handler as a route; then what the step holds. `leaks` is whether the failure text (`at`) or anything the handler or the step logged holds `secret`;
+// `recordedFirst` whether each request was already kept when the handler refused it.
 import { blockedHolds, refuse } from "../../harness/files/tests/scenarios/blocked.ts";
-export const blockedAsked = async (asked, path, matches) => {
-  const seen = [], reasons = [], handler = refuse(() => seen);
-  for (const url of asked) await handler({ request: () => ({ url: () => url }), abort: (reason) => { reasons.push(reason); return Promise.resolve(); } });
-  const [holds, at] = blockedHolds(seen, path, matches);
-  return { holds, at, refused: seen.length, reasons: [...new Set(reasons)] };
+const routeOf = (ask, reasons = [], onAbort = () => {}) => {
+  const r = typeof ask === "string" ? { url: ask } : ask;
+  return { request: () => ({ url: () => r.url, method: () => r.method ?? "GET", postData: () => r.body ?? null }), abort: (reason) => { reasons.push(reason); onAbort(); return Promise.resolve(); } };
+};
+export const blockedAsked = async (asked, path, matches, secret = "") => {
+  const seen = [], reasons = [], handler = refuse(() => seen), recorded = [], logged = [];
+  const kinds = ["log", "info", "warn", "error", "debug", "trace"], real = kinds.map((k) => console[k]);
+  kinds.forEach((k) => { console[k] = (...args) => { logged.push(args.map(String).join(" ")); }; });
+  let holds, at;
+  try {
+    for (const [k, ask] of asked.entries()) await handler(routeOf(ask, reasons, () => recorded.push(seen.length === k + 1)));
+    [holds, at] = blockedHolds(seen, path, matches);
+  } finally { kinds.forEach((k, n) => { console[k] = real[n]; }); }
+  const said = JSON.stringify(at);
+  return { holds, at, refused: seen.length, reasons: [...new Set(reasons)], recordedFirst: recorded.every(Boolean), leaks: secret !== "" && [said, ...logged].some((t) => t.includes(secret)) };
 };
 // The handler registered once, then the actor's list swapped as a new tab does (a `revisit`): what is refused afterwards is read from the new list.
 export const blockedAfterNewTab = async (before, after, path, matches) => {
-  const actor = { blocked: [] }, handler = refuse(() => actor.blocked), route = (url) => handler({ request: () => ({ url: () => url }), abort: () => Promise.resolve() });
+  const actor = { blocked: [] }, handler = refuse(() => actor.blocked), route = (url) => handler(routeOf(url));
   for (const url of before) await route(url);
   actor.blocked = [];
   for (const url of after) await route(url);

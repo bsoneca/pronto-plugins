@@ -27,7 +27,7 @@ import { gpuOutcome, gpuPolicy, PROBE, type GL } from "./scenarios/gpu.ts";
 import { personStrip, signUp, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
 import { whenSession } from "./scenarios/session.ts";
-import { blockedHolds, refuse } from "./scenarios/blocked.ts";
+import { blockedHolds, refuse, type Refused } from "./scenarios/blocked.ts";
 
 // A verdict left by an earlier run is removed before anything that can fail, so a run that dies early leaves no stale green one.
 const verdictFile = Deno.env.get("SCENARIOS_VERDICT");
@@ -145,7 +145,7 @@ function flagOn(name: string): Promise<boolean> {
   return asked;
 }
 
-export type Actor = { key: string; name: string; def: ActorDef; ctx: BrowserContext; page: Page; cdp: CDPSession; auth: string; consoles: string[]; trail: string[]; asked: string[]; blocked: string[]; hot: boolean; releases: Map<string, () => void>; data: Record<string, any> };
+export type Actor = { key: string; name: string; def: ActorDef; ctx: BrowserContext; page: Page; cdp: CDPSession; auth: string; consoles: string[]; trail: string[]; asked: string[]; blocked: Refused[]; hot: boolean; releases: Map<string, () => void>; data: Record<string, any> };
 export const sleep = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
 // A non-finite number would stringify as null: a value holding one equals nothing.
 const finiteJson = (v: unknown) => { let bad = false; const j = JSON.stringify(v, (_, x) => { if (typeof x === "number" && !Number.isFinite(x)) bad = true; return x; }); return bad ? null : j; };
@@ -639,10 +639,11 @@ export class Run {
     if ("hidden" in st) return (await sel(st.hidden)).waitFor({ state: "hidden", timeout: ms });
     if ("attached" in st) return (await sel(st.attached)).waitFor({ state: "attached", timeout: ms });
     if ("asked" in st) return this.until(`an address holding ${st.asked}`, t, () => Promise.resolve([a.asked.some((u) => u.includes(st.asked)), a.asked.length]));
-    // What a `block` refused, by the address the page asked for: the page may be gone (a refused navigation leaves the browser's error page), so no read of it is asked.
+    // What a `block` refused, by the address or the body the page sent: the page may be gone (a refused navigation leaves the browser's error page), so no read of it is asked.
+    // The pattern may name a kept value (a guest's token) that a body can match: it is tested filled in, and said as written.
     if ("blocked" in st) {
       const matches = await this.fill(st.blocked.matches);
-      return this.until(`a refused request at ${st.blocked.path} matching ${matches}`, t, () => Promise.resolve(blockedHolds(a.blocked, st.blocked.path, matches)));
+      return this.until(`a refused request at ${st.blocked.path} matching ${st.blocked.matches}`, t, () => Promise.resolve(blockedHolds(a.blocked, st.blocked.path, matches)));
     }
     if ("never" in st) { const hit = a.asked.find((u) => u.includes(st.never)); if (hit) throw new Error(`the page asked for ${hit}`); return; }
     if ("count" in st) {
