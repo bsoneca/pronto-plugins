@@ -695,14 +695,35 @@ export def cluster-steps [rendered: any, live: any]: nothing -> list {
 	[($rendered | upsert spec.imageName $live_image) $rendered]
 }
 
-# Whether applying the rendered Cluster over the live one restarts Postgres: a new image, or a parameter the render names that differs (parameters count as
-# restart-needing, as in cluster-steps). No live Cluster (a first release) has nothing to restart.
+# The seconds a pod of the Cluster has to stop: spec.stopDelay, which CloudNativePG (v1.30.1, pkg/specs/pods.go and GetMaxStopDelay) copies to each instance
+# pod's terminationGracePeriodSeconds; absent or 0 is its default, 1800.
+export def effective-stop-delay [cluster: any]: nothing -> int {
+	let d = ($cluster | get -o spec.stopDelay | default 0)
+	if $d > 0 { $d } else { 1800 }
+}
+
+# Whether the render names a parameter that differs from the live Cluster's (a parameter the render does not name is not one: the live object carries defaults).
+def parameters-differ [rendered: any, live: any]: nothing -> bool {
+	let want = ($rendered | get -o spec.postgresql.parameters | default {})
+	let have = ($live | get -o spec.postgresql.parameters | default {})
+	$want | columns | any {|k| ($have | get -o $k) != ($want | get $k) }
+}
+
+# Whether applying the rendered Cluster over the live one restarts Postgres or rolls its pod: a new image, a parameter the render names that differs (parameters count as
+# restart-needing, as in cluster-steps), or another effective stopDelay (adding or removing `smartShutdown` writes or removes it): CloudNativePG copies it to the pod's
+# terminationGracePeriodSeconds, a field of the pod it cannot change in place, so it deletes and recreates the pod (PRONTO-4722). No live Cluster (a first release) has nothing to restart.
 export def restarts-database [rendered: any, live: any]: nothing -> bool {
 	if $rendered == null or $live == null { return false }
 	let live_image = ($live | get -o spec.imageName)
-	let want = ($rendered | get -o spec.postgresql.parameters | default {})
-	let have = ($live | get -o spec.postgresql.parameters | default {})
-	($live_image != null and ($rendered | get -o spec.imageName) != $live_image) or ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
+	($live_image != null and ($rendered | get -o spec.imageName) != $live_image) or (parameters-differ $rendered $live) or ((effective-stop-delay $rendered) != (effective-stop-delay $live))
+}
+
+# Whether an instance pod of the Cluster is terminating or has a grace other than `grace` (a pod that names no grace is not stale). A read that fails stops the release,
+# before anything is written (as config-hashes does): taking it for "no" would bring the stall back on a retry, the time the node's API stalls most.
+def stale-pods [app: string, namespace: string, grace: int]: nothing -> bool {
+	let read = (try { {items: (kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items), error: ""} } catch {|e| {items: [], error: $e.msg} })
+	if $read.error != "" { error make {msg: $"the instance pods of cluster/($app)-db in ($namespace) could not be read, so whether one has still to roll for its stopDelay is unknown, and Electric cannot be left running or stopped on a guess: ($read.error)"} }
+	$read.items | any {|p| $p.metadata.deletionTimestamp? != null or (($p.spec.terminationGracePeriodSeconds? | default $grace) != $grace) }
 }
 
 # One instance's own status, as CloudNativePG's instance manager reports it (`kubectl cnpg status` reads the same, through the API server's pod proxy):
@@ -731,28 +752,36 @@ export def config-hashes [app: string, namespace: string]: nothing -> record {
 }
 
 # What the configuration step still waits on, read once: [] when the Cluster is healthy, every instance ready, and each instance on a configuration
-# it had not loaded before (`before`; an instance that was not there then is new, so on the new one) with no restart pending.
-def cluster-config-waits [app: string, namespace: string, before: record]: nothing -> list<string> {
+# it had not loaded before (`before`; an instance that was not there then is new, so on the new one; null: no parameter changed, so no new configuration is required, and
+# an unreadable hash is no reason to wait) with no restart pending, and every instance pod not terminating and on the grace the Cluster's stopDelay asks (PRONTO-4722:
+# a reload gives the old pod a new hash and a healthy phase before the operator has deleted it, and that pod's own grace is the old one).
+def cluster-config-waits [app: string, namespace: string, before: any, rolls: bool]: nothing -> list<string> {
 	let c = (kubectl-json get $"cluster.postgresql.cnpg.io/($app)-db" -n $namespace)
 	let phase = ($c | get -o status.phase | default "")
 	let want = ($c | get -o spec.instances | default 1)
 	let ready = ($c | get -o status.readyInstances | default 0)
 	let pods = ($c | get -o status.instanceNames | default [])
+	let prior = if $before == null { {} } else { $before }
 	let per_pod = ($pods | each {|pod|
 		let st = (instance-status $namespace $pod)
-		if $st.status == null { $"($pod)'s status unreadable \(($st.error)\)" } else if ($st.status | get -o pendingRestart | default false) { $"($pod) pending a restart" } else if ($st.status | get -o loadedConfigurationHash | default "") in ["" ($before | get -o $pod | default "")] { $"($pod) still on its old configuration" } else { null }
+		if $st.status == null { $"($pod)'s status unreadable \(($st.error)\)" } else if ($st.status | get -o pendingRestart | default false) { $"($pod) pending a restart" } else if $before != null and ($st.status | get -o loadedConfigurationHash | default "") in ["" ($prior | get -o $pod | default "")] { $"($pod) still on its old configuration" } else { null }
 	} | compact)
-	[(if $phase != "Cluster in healthy state" { $"phase '($phase)'" }) (if $ready < $want or ($pods | length) < $want { $"($ready) of ($want) instances ready" })] | compact | append $per_pod
+	let grace = (effective-stop-delay $c)
+	let per_grace = if not $rolls { [] } else { try { kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items | each {|p|
+		let name = $p.metadata.name
+		if $p.metadata.deletionTimestamp? != null { $"($name) is terminating" } else if ($p.spec.terminationGracePeriodSeconds? | default 0) != $grace { $"($name) has a grace of ($p.spec.terminationGracePeriodSeconds? | default 'none') s, the Cluster's stopDelay is ($grace) s: its pod is not rolled yet" } else { null }
+	} | compact } catch {|e| [$"the instance pods are unreadable \(($e.msg)\)"] } }
+	[(if $phase != "Cluster in healthy state" { $"phase '($phase)'" }) (if $ready < $want or ($pods | length) < $want { $"($ready) of ($want) instances ready" })] | compact | append $per_pod | append $per_grace
 }
 
 # After the configuration step, polled to a deadline: done when cluster-config-waits is empty on two reads in a row (one read can land between the
 # operator's restarts of two instances). The error names what it still waits on; the image step is never applied after it.
-def wait-cluster-config [app: string, namespace: string, before: record, seconds: int] {
-	print $"node: (stamp) waiting for cluster ($app)-db in ($namespace) to run its new parameters on every instance"
+def wait-cluster-config [app: string, namespace: string, before: any, seconds: int, rolls: bool] {
+	print $"node: (stamp) waiting for cluster ($app)-db in ($namespace) to run its new configuration on every instance"
 	let deadline = ((date now) + ($seconds * 1sec))
 	mut settled = 0
 	loop {
-		let waiting = (cluster-config-waits $app $namespace $before)
+		let waiting = (cluster-config-waits $app $namespace $before $rolls)
 		$settled = if ($waiting | is-empty) { $settled + 1 } else { 0 }
 		if $settled >= 2 { return }
 		if (date now) > $deadline {
@@ -1614,9 +1643,15 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	# (the old primary is already "ready" on it), so there Electric is put back only once the instances run the new configuration: its hashes are read now too.
 	let stops_electric = ($node | get -o database.stopElectric | default false)
 	let electric = $"($app)-electric"
-	let electric_restart = $stops_electric and (restarts-database (of-kind $objects Cluster | get -o 0) $live_cluster)
+	# PRONTO-4722: a retry after a release that applied the new stopDelay and died before the pods rolled: render and live Cluster agree, but an instance pod still has the old grace
+	# (or is terminating), and that stop is as long as it was. Judged from the pods, only where Electric is stopped.
+	let pods_stale = if $stops_electric and $live_cluster != null and (of-kind $objects Cluster | is-not-empty) { stale-pods $app $ns (effective-stop-delay (of-kind $objects Cluster | first)) } else { false }
+	let electric_restart = $stops_electric and ((restarts-database (of-kind $objects Cluster | get -o 0) $live_cluster) or $pods_stale)
 	let config_only = $electric_restart and ($live_cluster | get -o spec.imageName) == (of-kind $objects Cluster | first | get spec.imageName)
-	let config_before = if ($cluster_steps | length) > 1 or $config_only { config-hashes $app $ns } else { {} }
+	# A change of stopDelay alone loads no new configuration (the hash is of the Postgres parameters only), so only a parameter that differs makes the wait require a new hash.
+	# Only a changed stopDelay rolls the pods with no image: then (and only then) the wait also requires the recreated pods.
+	let pods_roll = $pods_stale or ($live_cluster != null and (of-kind $objects Cluster | is-not-empty) and ((effective-stop-delay (of-kind $objects Cluster | first)) != (effective-stop-delay $live_cluster)))
+	let config_before = if ($cluster_steps | length) > 1 or ($config_only and (parameters-differ (of-kind $objects Cluster | first) $live_cluster)) { config-hashes $app $ns } else if $config_only { null } else { {} }
 	# One release of a namespace at a time (nslease.nu): the Lease is taken before the first write, so a second release is refused with nothing written.
 	# A namespace that does not exist yet has none to take: its Namespace is applied (it is idempotent) and the Lease taken then. A tenant's Role that
 	# cannot hold the Lease releases without it (the Role is the provisioner's).
@@ -1689,7 +1724,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 				print $"node: (stamp) cluster/($app)-db changes both its image and its parameters: the parameters first, on ($previous_image)"
 				apply-rendered ($manifests | where kind != Cluster | append ($cluster_steps | first)) $ns
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
-				wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys)
+				wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys) $pods_roll
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 				print $"node: (stamp) cluster/($app)-db: its parameters are in effect; now its image"
 				apply-objects [($cluster_steps | last)] $ns
@@ -1745,7 +1780,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			if $ns_lease != "" { nslease renew $ns $ns_lease }
 			# PRONTO-4323: the primary is up on its new image: Electric comes back, before the standbys are waited for (it dials the primary, and the
 			# instances still restarting hold no walsender of Electric's). Step 12 applies its Deployment at the render's replicas again.
-			if $config_only { wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys); if $ns_lease != "" { nslease renew $ns $ns_lease } }
+			if $config_only { wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys) $pods_roll; if $ns_lease != "" { nslease renew $ns $ns_lease } }
 			if ($electric_stopped | is-not-empty) { unquiesce-retry $ns $electric_stopped | ignore }
 			if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys; if $ns_lease != "" { nslease renew $ns $ns_lease } }
 			if ($schema_from | is-not-empty) { copy-schema $app $schema_from $ns; if $ns_lease != "" { nslease renew $ns $ns_lease } }

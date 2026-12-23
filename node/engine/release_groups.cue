@@ -64,6 +64,14 @@ groups: {
 		"test_electric_is_put_back_when_the_database_never_comes_up",
 		"test_electric_an_earlier_release_left_stopped_is_put_back_before_anything_is_written",
 		"test_electric_stays_stopped_through_a_restart_that_changes_only_a_parameter",
+		"test_electric_stays_stopped_until_the_pods_roll_for_a_stop_delay_that_changes_alone",
+		"test_electric_stays_stopped_until_the_pods_roll_when_a_parameter_reloads_first",
+		"test_electric_is_stopped_for_the_undo_that_removes_smart_shutdown",
+		"test_electric_is_left_alone_when_the_stop_delay_is_unchanged",
+		"test_electric_stays_stopped_for_the_pods_of_a_database_changing_its_parameters_image_and_stop_delay",
+		"test_electric_is_put_back_after_a_new_image_with_a_changed_stop_delay",
+		"test_electric_stays_stopped_on_a_retry_whose_stop_delay_is_applied_but_whose_pod_has_not_rolled",
+		"test_a_release_whose_instance_pods_cannot_be_read_stops_before_anything_is_written",
 	]
 	"cross-machine": cases: [
 		"test_a_failed_read_is_never_taken_for_absent",

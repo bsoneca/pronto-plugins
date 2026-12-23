@@ -688,3 +688,142 @@ def test_electric_stays_stopped_through_a_restart_that_changes_only_a_parameter 
 	assert equal (replicas-of $w electric) "1"
 	rm -rf $w.dir
 }
+
+# PRONTO-4722: `smartShutdown` writes stopDelay beside it, which CloudNativePG copies to the pod's terminationGracePeriodSeconds: a field it cannot change in place, so it deletes and
+# recreates the pod. A reload (the hash and the phase) comes first, the roll after: Electric must stay at 0 until the pods are the new ones.
+# The live Cluster runs the rendered image and the baseline parameters; `named` writes smartShutdown 15 (stopDelay 120) into the app's release.cue.
+def stop-delay-world [--named = true, --live-stop-delay: int = 0, --params-differ, --roll-reads: int = 3, --terminating-reads: int = 2]: nothing -> record {
+	let w = (database-world --image-only)
+	let img = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts (pushed-json) ''\) '' | where kind == Cluster | first | get spec.imageName"))
+	assert equal $img.exit_code 0 $img.stderr
+	$img.stdout | str trim | save -f ($w.state | path join previous_image)
+	if $named { "\nNode: database: smartShutdown: 15\n" | save --append ($w.app | path join release.cue) }
+	if $params_differ { "\nNode: database: parameters: log_min_duration_statement: \"60000\"\n" | save --append ($w.app | path join release.cue) }
+	if $live_stop_delay > 0 { $"($live_stop_delay)" | save -f ($w.state | path join cluster_stop_delay) }
+	$"($roll_reads)" | save -f ($w.state | path join roll_reads)
+	$"($terminating_reads)" | save -f ($w.state | path join roll_terminating_reads)
+	$w
+}
+
+def pod-reads [log: list<string>, from: int, to: int]: nothing -> int {
+	$log | enumerate | where {|e| $e.item =~ 'podRole=instance' and $e.index > $from and $e.index < $to } | length
+}
+
+def test_electric_stays_stopped_until_the_pods_roll_for_a_stop_delay_that_changes_alone [] {
+	print "test a release that only names smartShutdown (stopDelay 120, no new hash) stops Electric before the Cluster is written and puts it back only once the pods are the rolled ones..."
+	let w = (stop-delay-world)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let write = (first-cluster-write $log)
+	let off = (at $log '^patch deployment aprende-electric .*"replicas":0')
+	let back = (at $log ('^' + ($electric_back | str replace -a '+' '\+')))
+	assert ($off >= 0 and $off < $write) $"Electric is stopped before the Cluster is written: ($log | to nuon)"
+	# 3 reads of the old pods, 2 of the terminating ones, then 2 settled reads of the new ones
+	assert ((pod-reads $log $write $back) >= 7) $"Electric returns only after the pods rolled: ($log | to nuon)"
+	assert equal (cluster-applies $w | where not dry | length) 1 "one apply"
+	assert equal (replicas-of $w electric) "1"
+	assert (not (held-by $w electric)) "no record is left"
+	rm -rf $w.dir
+}
+
+def test_electric_stays_stopped_until_the_pods_roll_when_a_parameter_reloads_first [] {
+	print "test a reload gives the old pod a new hash and a healthy phase first: Electric still waits for the roll..."
+	let w = (stop-delay-world --params-differ)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let write = (first-cluster-write $log)
+	let back = (at $log ('^' + ($electric_back | str replace -a '+' '\+')))
+	assert ((pod-reads $log $write $back) >= 7) $"Electric returns only after the pods rolled, not when the hash changed: ($log | to nuon)"
+	assert equal (replicas-of $w electric) "1"
+	rm -rf $w.dir
+}
+
+def test_electric_is_stopped_for_the_undo_that_removes_smart_shutdown [] {
+	print "test removing smartShutdown (the live stopDelay is 120, the render has none) rolls the pod, so Electric is stopped first and put back after the roll..."
+	let w = (stop-delay-world --named=false --live-stop-delay 120)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let write = (first-cluster-write $log)
+	let off = (at $log '^patch deployment aprende-electric .*"replicas":0')
+	let back = (at $log ('^' + ($electric_back | str replace -a '+' '\+')))
+	assert ($off >= 0 and $off < $write) $"Electric is stopped before the Cluster is written: ($log | to nuon)"
+	assert ((pod-reads $log $write $back) >= 7) $"and put back after the roll: ($log | to nuon)"
+	rm -rf $w.dir
+}
+
+def test_electric_is_left_alone_when_the_stop_delay_is_unchanged [] {
+	print "test a render whose stopDelay equals the live Cluster's (120 both) restarts nothing, and Electric is not touched..."
+	let w = (stop-delay-world --live-stop-delay 120 --roll-reads 0 --terminating-reads 0)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (patches $w) [] "no restart, no stop"
+	assert equal (replicas-of $w electric) "1"
+	rm -rf $w.dir
+}
+
+def test_electric_stays_stopped_for_the_pods_of_a_database_changing_its_parameters_image_and_stop_delay [] {
+	print "test a database applied in two steps that also changes stopDelay waits for the rolled pods before its image..."
+	let w = (database-world)
+	"\nNode: database: smartShutdown: 15\n" | save --append ($w.app | path join release.cue)
+	"3" | save -f ($w.state | path join roll_reads)
+	"1" | save -f ($w.state | path join roll_terminating_reads)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let writes = ($log | enumerate | where {|e| $e.item =~ '^apply' and $e.item =~ 'Cluster/aprende-db' and not ($e.item | str contains '--dry-run') } | get index)
+	let back = (at $log ('^' + ($electric_back | str replace -a '+' '\+')))
+	assert equal ($writes | length) 2 ($log | to nuon)
+	assert ((pod-reads $log $writes.0 $writes.1) >= 6) $"the image waits for the rolled pods: ($log | to nuon)"
+	assert ($back > $writes.1) "Electric is put back after the image"
+	assert equal (replicas-of $w electric) "1"
+	rm -rf $w.dir
+}
+
+def test_electric_is_put_back_after_a_new_image_with_a_changed_stop_delay [] {
+	print "test a new image and a new stopDelay together stop Electric once and put it back when the primary is ready..."
+	let w = (database-world --image-only)
+	"\nNode: database: smartShutdown: 15\n" | save --append ($w.app | path join release.cue)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let write = (first-cluster-write $log)
+	let off = (at $log '^patch deployment aprende-electric .*"replicas":0')
+	let back = (at $log ('^' + ($electric_back | str replace -a '+' '\+')))
+	assert equal ($log | where {|c| $c == $electric_off } | length) 1 "stopped once"
+	assert ($off < $write and $write < (at $log 'cnpg.io/instanceRole=primary') and (at $log 'cnpg.io/instanceRole=primary') < $back) $"stopped, written, primary ready, put back: ($log | to nuon)"
+	assert equal (replicas-of $w electric) "1"
+	rm -rf $w.dir
+}
+
+# An interrupted release: it applied the new stopDelay and died before the pod rolled. The retry's render equals the live Cluster, but the pod still has the old grace.
+def test_electric_stays_stopped_on_a_retry_whose_stop_delay_is_applied_but_whose_pod_has_not_rolled [] {
+	print "test a retry whose live Cluster already has the new stopDelay, with a pod still on the old grace, stops Electric before anything is written and puts it back only after the roll..."
+	let w = (stop-delay-world --live-stop-delay 120)
+	"1800" | save -f ($w.state | path join pod_grace)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let off = (at $log '^patch deployment aprende-electric .*"replicas":0')
+	let back = (at $log ('^' + ($electric_back | str replace -a '+' '\\+')))
+	assert ($off >= 0) $"Electric is stopped on the retry: ($log | to nuon)"
+	assert ((pod-reads $log $off $back) >= 4) $"Electric returns only once the pod rolled: ($log | to nuon)"
+	assert equal (replicas-of $w electric) "1"
+	assert (not (held-by $w electric)) "no record is left"
+	rm -rf $w.dir
+}
+
+def test_a_release_whose_instance_pods_cannot_be_read_stops_before_anything_is_written [] {
+	print "test with stopElectric, a failed read of the instance pods stops the release naming them, with nothing written and Electric untouched..."
+	let w = (stop-delay-world --live-stop-delay 120)
+	"" | save -f ($w.state | path join read_fail_pods)
+	let r = (electric-release $w)
+	assert ($r.exit_code != 0) "the release passed"
+	assert (has $r.stderr "instance pods of cluster/aprende-db") $r.stderr
+	assert (has $r.stderr "could not be read") $r.stderr
+	assert equal (writes $w) [] $"nothing was written: (writes $w | to nuon)"
+	assert equal (patches $w) [] "Electric is untouched"
+	rm -rf $w.dir
+}
