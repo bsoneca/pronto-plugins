@@ -1816,6 +1816,8 @@ export async function retryRecord() {
         Deno.writeTextFileSync(t + "/flag", "1");
         const a = new Uint8Array(150 * 1024 * 1024); for (let i = 0; i < a.length; i += 4096) a[i] = 1;
         await new Promise((r) => setTimeout(r, 2500));
+        // The buffer is read after the wait, so it is live (and resident) until the kill: unread, it can be collected and Linux gives its pages back.
+        if (a[4096] !== 1) throw new Error("buffer lost");
         Deno.writeTextFileSync(t + "/wd/killed/" + Deno.pid, "total 0.1\\n");
         Deno.kill(Deno.pid, "SIGKILL");
         await new Promise((r) => setTimeout(r, 10000));
@@ -1828,6 +1830,8 @@ export async function retryRecord() {
       env: { STACK_POOL: `${tmp}/pool`, HOME: `${tmp}/home`, CUE_WATCHDOG_DIR: `${tmp}/wd`, CUE_MIN_FREE_PCT: "0" }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(90_000),
     }).output().catch(() => undefined);
     const record = await sh(`cat '${tmp}/record' 2>/dev/null`);
-    return { code: o?.code ?? -1, said: /in line again/.test(decode(o?.stderr ?? new Uint8Array())), held: Number(/ mem=([0-9.]+)/.exec(record)?.[1] ?? 0) >= 0.1 };
+    const mem = / mem=([0-9.]+)/.exec(record)?.[1];
+    // The number, not only whether it is enough: a record with no mem= and one with a small mem= must not look alike.
+    return { code: o?.code ?? -1, said: /in line again/.test(decode(o?.stderr ?? new Uint8Array())), held: Number(mem) >= 0.1 ? true : `mem=${mem ?? "none"} record=${record.slice(0, 120)}` };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
