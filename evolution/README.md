@@ -22,3 +22,13 @@ Once Sayt, mise, CUE and Deno are cached, the example runs offline. It takes no 
 On macOS, run verification directly. Replay starts Deno under `sandbox-exec` with a clean environment, read-only staged modules and a disposable writable home. It stops if macOS cannot apply the profile, including inside another `sandbox-exec`. Verification tests the profile with Deno's own restrictions lifted. Other platforms retain the bundled Deno worker checks only. This tests trusted calibration code, not untrusted patches or the full app gate.
 
 Regenerate the fixture with `./saytw --script tools.nu cue export ./evolution -e example --out json > evolution/example.json`.
+
+## Check the OpenEvolve adapter on macOS
+
+Install `openevolve==0.4.1` in a Python 3.12 virtual environment, activate it, then run:
+
+```sh
+./saytw --script tools.nu mise exec deno@2.5.0 -- "$VIRTUAL_ENV/bin/python" -B evolution/ranking.py
+```
+
+OpenEvolve's evaluator sends the bundled rankings through the native sandbox. The controller checks each result against the original lookup. The seed and reverse order preserve all paths. Adding, dropping or duplicating a path fails, and an edit outside the approved programs never reaches the worker. `owners_first` counts synthetic cases where the right source comes first. It does not measure verified repairs. This command never starts a model or accepts new proposals.
