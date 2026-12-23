@@ -111,7 +111,7 @@ export function shadowPrivate(cmd, env, open) {
 
 // Two independent copies of the runner. The fixture's unobserved switch simulates
 // a false prediction without changing the cases, modules or observed inputs.
-export async function shadowRuns(runs, cases, node = true) {
+export async function shadowRuns(runs, cases, node = true, outs = []) {
   const root = await Deno.makeTempDir();
   const shared = `${root}/shared`;
   try {
@@ -149,13 +149,27 @@ export const registry = (_suite) => ({ sample: { check: ${check} } });`);
         for (const f of Deno.readDirSync(shared)) if (f.name.endsWith(".json")) await Deno.copyFile(`${shared}/${f.name}`, `${root}/${publish}/${f.name}`);
       }
       const out = new TextDecoder().decode(r.stdout);
+      outs.push(out);
       const m = /(?:shadow|main) prediction=(\w+) actual=(\w+) result=(\w+)/.exec(out);
-      if (!m) throw new Error(`no comparison: ${out} ${new TextDecoder().decode(r.stderr)}`);
+      if (!m) throw new Error(`no comparison: exit ${r.code} signal ${r.signal} ${out} ${new TextDecoder().decode(r.stderr)}`);
       results.push([m[1], m[2], m[3], r.code, /^sample > executes \.\.\. (ok|FAILED)/m.test(out)]);
     }
     const records = [...Deno.readDirSync(shared)].filter((f) => f.name.endsWith(".json")).map((f) => Deno.readTextFileSync(`${shared}/${f.name}`));
     return { results, leaked: records.some((s) => /Etc\/UTC|sample|input|TMPDIR|fixture|TZ/.test(s) || s.includes(root)) };
   } finally { await Deno.remove(root, { recursive: true }); }
+}
+
+const endedByItself = (out) => /^ok \| 0 passed \| 0 failed/m.test(out) && !/Deno\.exit/.test(out);
+
+// A run that is skipped on a hit says so and ends by itself, so deno finishes reporting it: its stdout holds the line, deno's own
+// summary after it, and no note about an exit. A Deno.exit right after the write ends the run before the reporter has the line:
+// deno 2.5.0 (ci's) loses it about one run in 250 under load and prints no summary, deno 2.9 keeps it and notes the exit
+// (PRONTO-4372, "no comparison:"). Each of six skipped runs is [said, ended by itself].
+export async function skipEnds(cases) {
+  const outs = [];
+  const hit = { copy: "b", reader: true, baseline: "green" };
+  await shadowRuns([{ copy: "a", event: "push", all: true, publish: "green" }, hit, hit, hit, hit, hit, hit], cases, false, outs);
+  return outs.slice(1).map((o) => [/main prediction=hit actual=skipped result=cached/.test(o), endedByItself(o)]);
 }
 
 // The unit runner's lock flags (UNIT_LOCK, PRONTO-973), and what deno does with them: `deno info` on a module importing one
@@ -935,10 +949,13 @@ export async function cachedRunExits() {
     await Deno.writeTextFile(`${dir}/tests/unit/a.cue`, 'package unit\ncases: "adds": {suite: "a", steps: [{call: "one.plus", args: [1, 2], expect: 3}]}\n');
     const env = { ...Deno.env.toObject() };
     for (const k of ["UNIT_ALL", "UNIT_SUITES", "UNIT_CASES_FROM", "UNIT_OBSERVED_TO", "UNIT_LOCK"]) delete env[k];
+    env.NO_COLOR = "1";
     const run = async () => {
       await Deno.writeTextFile(`${dir}/marker`, "pending");
       const r = await new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "a"], cwd: dir, env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
-      return { code: r.code, cached: r.success && await Deno.readTextFile(`${dir}/marker`) === "pending" };
+      const out = new TextDecoder().decode(r.stdout);
+      // told: its line and deno's summary after it, as a run that ends by itself leaves them (PRONTO-4372).
+      return { code: r.code, cached: r.success && await Deno.readTextFile(`${dir}/marker`) === "pending", told: /: cached, its 1 cases were green/.test(out) && endedByItself(out) };
     };
     const first = await run();
     const second = await run();
