@@ -26,9 +26,11 @@
 #   9  the Jobs, by jobOrder
 #  10  hooks.afterJobs                                                                            (engine)
 #  11  the database's roles reconciled, the service token
-#  12  the Deployments (crud always rolls; each one that names a Dapr Configuration carries its live uid and generation), their rollouts
+#  12  the Deployments (crud always rolls; each one that names a Dapr Configuration carries its live uid and generation), their rollouts; a clock's Deployment is
+#      waited for too, held at 0 while an earlier engine's CronJob still pokes (PRONTO-3841)
 #  13  the Dapr sidecar of every pod
 #  14  retire                                                                                     (engine)
+#  14b the handover of a clock from an earlier engine's CronJob: suspend, scale the pod up, wait, delete    (engine)
 #  15  the ConfigMap pronto-release                                                               (engine)
 #  16  prune: the node registry's garbage collection, a warning when it fails                     (engine)
 # A failure at or after step 6 puts back the quiesced Deployments' replicas, then the Deployments it changed (rollback.nu). `--check` is steps
@@ -73,6 +75,58 @@ def --wrapped kubectl-json [...args: string]: nothing -> any {
 	let r = (^kubectl ...$args -o json | complete)
 	if $r.exit_code != 0 { error make {msg: $"kubectl ($args | first 3 | str join ' '): ($r.stderr | str trim)"} }
 	$r.stdout | from json
+}
+
+# A clock's CronJob of an earlier engine (PRONTO-3841), or null when there is none: {suspended, active} (the pokes running now). A failed read is an
+# error, never "absent".
+def clock-cronjob [name: string, namespace: string]: nothing -> any {
+	let r = (^kubectl get cronjob.batch $name -n $namespace --ignore-not-found -o json | complete)
+	if $r.exit_code != 0 { error make {msg: $"kubectl get cronjob.batch ($name): ($r.stderr | str trim)"} }
+	if ($r.stdout | str trim | is-empty) { return null }
+	let c = ($r.stdout | from json)
+	{suspended: ($c.spec?.suspend? | default false), active: (($c.status?.active? | default []) | length)}
+}
+
+# The clocks, of these, that an earlier engine's CronJob still pokes for: {clock, suspended}.
+def clock-cronjobs [app: string, namespace: string, clocks: list<string>]: nothing -> list<record<clock: string, suspended: bool>> {
+	$clocks | each {|c| {clock: $c, cj: (clock-cronjob $"($app)-($c)-clock" $namespace)} } | where {|r| $r.cj != null } | each {|r| {clock: $r.clock, suspended: $r.cj.suspended} }
+}
+
+# The poke in flight, if any, is let finish (a Job's deadline is 60 s).
+def clock-wait-idle [name: string, namespace: string] {
+	let deadline = ((date now) + 70sec)
+	loop {
+		let cj = (clock-cronjob $name $namespace)
+		if $cj == null or $cj.active == 0 { return }
+		if (date now) > $deadline { error make {msg: $"a poke of cronjob/($name) is still running after 70 s"} }
+		sleep 2sec
+	}
+}
+
+# The handover of a clock from an earlier engine's CronJob to the Deployment, which the release holds at 0 until now (step 14b). Reversible until the CronJob is
+# deleted: the CronJob is suspended, its poke in flight is let finish, the pod is scaled to 1 and waited for, and only then is the CronJob deleted. A step that
+# fails puts the pod back to 0 and the CronJob back to running, and the error says which clock runs. If the delete itself fails, the pod runs and the CronJob stays
+# suspended: one clock either way.
+def clock-handover [app: string, namespace: string, clock: string, rollout_seconds: int] {
+	let name = $"($app)-($clock)-clock"
+	let pod = $"deployment/($name)"
+	let steps = [
+		{what: "suspend the CronJob", run: {|| kubectl-ok patch cronjob.batch $name -n $namespace --type merge -p '{"spec":{"suspend":true}}' }}
+		{what: "wait for its poke in flight", run: {|| clock-wait-idle $name $namespace }}
+		{what: "scale the pod to 1", run: {|| kubectl-ok scale $pod -n $namespace --replicas=1 }}
+		{what: "wait for the pod", run: {|| kubectl-ok rollout status $pod -n $namespace $"--timeout=($rollout_seconds)s" }}
+	]
+	for step in $steps {
+		try { do $step.run } catch {|e|
+			let down = (^kubectl scale $pod -n $namespace --replicas=0 | complete)
+			let resumed = (^kubectl patch cronjob.batch $name -n $namespace --type merge -p '{"spec":{"suspend":false}}' | complete)
+			let state = if $down.exit_code == 0 and $resumed.exit_code == 0 { $"the earlier clock, cronjob/($name), runs again and the pod ($pod) is at 0" } else { $"the clock is in an unknown state: read cronjob/($name) \(suspend\) and ($pod) \(replicas\), and set one of the two running" }
+			error make {msg: $"the clock ($clock): could not ($step.what): ($e.msg); ($state)"}
+		}
+	}
+	try { kubectl-ok delete cronjob.batch $name -n $namespace --ignore-not-found } catch {|e|
+		error make {msg: $"the clock ($clock): the pod ($pod) runs, but cronjob/($name) could not be deleted \(it stays suspended, so one clock pokes\): ($e.msg); delete it by hand or release again"}
+	}
 }
 
 # Objects as one List, which `kubectl apply -f -` takes.
@@ -1666,6 +1720,9 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			oidc-secret $app $ns $oidc | to json | kubectl-ok apply --server-side --field-manager=pronto-oidc -f -
 		}
 		seed-configmaps $app_info.dir $node
+		# The services' clocks (PRONTO-3841), and those an earlier engine's CronJob still pokes for (read here, before the first Deployment is written).
+		let clocks = ($node.services? | default {} | transpose name svc | where {|r| ($r.svc.clock? | default null) != null } | get name)
+		let legacy_clocks = (clock-cronjobs $app $ns $clocks)
 		# 6. everything but the Deployments and Jobs, after the Deployments' revisions are recorded
 		try {
 			print $"node: (stamp) applying manifests for ($app)"
@@ -1775,8 +1832,17 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			let oidc_written = if ($oidc | is-not-empty) { [(oidc-secret $app $ns $oidc)] } else { [] }
 			let digests = (secret-digests $ns $rolled $objects ($secrets | append $oidc_written) $node.waits.primary)
 			let stamped = (stamp-dapr-config (stamp-secret-hashes $rolled $digests) $ns)
+			# 11b2. an earlier release's handover that was interrupted left its CronJob suspended: it runs again through this release, and the handover redoes it at 14b
+			for c in ($legacy_clocks | where suspended) { kubectl-ok patch cronjob.batch $"($app)-($c.clock)-clock" -n $ns --type merge -p '{"spec":{"suspend":false}}' }
+			# the clocks an earlier engine's CronJob still pokes for are applied at 0 replicas: the pod never starts beside the CronJob
+			let held_clocks = ($legacy_clocks | each {|c| $"($app)-($c.clock)-clock" })
+			let stamped = ($stamped | each {|o| if ($o.kind? == "Deployment") and ($o.metadata.name in $held_clocks) { $o | upsert spec.replicas 0 } else { $o } })
 			apply-objects $stamped $ns
 			ensure-replicas $quiesced $ns
+			# 11c. a service's clock is a Deployment of one pod (PRONTO-3841). Where an earlier engine's CronJob still pokes, the pod is held at 0 (above, and again here in
+			# case a quiesce put a count back) until step 14b hands the clock over; a release that fails first, which deletes the Deployment it created, leaves the CronJob
+			# as it was. A missed tick is the next one's, and the poke is idempotent.
+			for c in $legacy_clocks { kubectl-ok scale $"deployment/($app)-($c.clock)-clock" -n $ns --replicas=0 }
 			let runtime_names = ($runtime_services | columns)
 			for name in $runtime_names {
 				kubectl-ok rollout status $"deployment/($app)-($name)" -n $ns $"--timeout=($node.waits.rollout * 5)s"
@@ -1790,6 +1856,12 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			for d in ($components | append $rolled_out.bare | each {|c| $"deployment/($app)-($c)" } | append (if ($node.metricsExport? | default null) != null { [$"deployment/($app)-metrics-export"] } else { [] })) {
 				print $"node: (stamp) waiting for ($d) rollout"
 				kubectl-ok rollout status $d -n $ns $"--timeout=($node.waits.rollout)s"
+				if $ns_lease != "" { nslease renew $ns $ns_lease }
+			}
+			# a clock has no sidecar and no probe: its pod running is all there is to wait for (one held at 0 for a CronJob is waited for at step 14)
+			for c in ($clocks | where {|c| $c not-in ($legacy_clocks | each {|l| $l.clock }) }) {
+				print $"node: (stamp) waiting for deployment/($app)-($c)-clock rollout"
+				kubectl-ok rollout status $"deployment/($app)-($c)-clock" -n $ns $"--timeout=($node.waits.rollout)s"
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
 			# the Deployments are out at the render's replicas: their record is spent
@@ -1831,6 +1903,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		for r in $retire {
 			kubectl-ok delete $r.resource $r.name -n $ns --ignore-not-found
 		}
+		# 14b. a clock that replaces an earlier engine's CronJob: the handover (clock-handover), a clock at a time
+		for c in $legacy_clocks { clock-handover $app $ns $c.clock $node.waits.rollout }
 		# 15. record
 		record-release $app_info.dir $node $pushed --tenant=$tenant
 	} finally {

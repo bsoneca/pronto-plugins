@@ -39,6 +39,7 @@ def main [] {
 	test_a_preview_is_never_named_for_a_tag_production_pushes
 	test_a_service_is_only_what_it_says
 	test_a_clock_path_cannot_carry_shell
+	test_a_clock_schedule_is_an_interval_of_the_hour
 	test_an_origin_must_be_https
 	test_auth_oidc_is_oidc_settings_at_https_issuers
 	test_auth_dev_door_is_the_rcs_alone
@@ -144,6 +145,14 @@ def test_a_clock_path_cannot_carry_shell [] {
 	for e in [clockPathQuote clockPathSubshell clockPathBacktick clockPathSpace clockPathQuery] {
 		let r = (refused $e)
 		assert ($r | str contains "clock.path") $"($e): ($r)"
+	}
+}
+
+def test_a_clock_schedule_is_an_interval_of_the_hour [] {
+	print "test a clock schedule that is not every minute or every N minutes for an N that divides the hour is refused (PRONTO-3841)..."
+	for e in [clockScheduleDaily clockScheduleSeven clockScheduleWeekdays] {
+		let r = (refused $e)
+		assert ($r | str contains "clock.schedule") $"($e): ($r)"
 	}
 }
 
@@ -329,7 +338,7 @@ def test_a_tenant_release_writes_only_what_its_publisher_may [] {
 		[tenantBackups "a tenant's release writes no backups"]
 		[tenantCeilingEgress "a tenant's release writes no NetworkPolicy"]
 		[tenantStudioBuilderJail "which only Studio's builder"]
-		[tenantClock "sets clock, a CronJob its publisher may not write"]
+		[tenantClock "sets clock, which a tenant's release does not get"]
 		[tenantBlobs "runs no blob plane"]
 		[tenantRetireNetworkPolicy "which a tenant's publisher may not delete"]
 		[tenantRetireServiceAccount "which a tenant's publisher may not delete"]

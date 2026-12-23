@@ -273,43 +273,62 @@ cases: {
 			scrapers:    [[{port: 9090, protocol: "TCP"}, {port: 9599, protocol: "TCP"}]]
 		}
 	}
-	"a clock is a CronJob that pokes the service with the service role's token": {
-		_c: (_withServices & {release: services: pulse: {port: 9998, clock: {}}}).named["CronJob/app-pulse-clock"]
+	"a clock is one Deployment that pokes the service with the service role's token (PRONTO-3841)": {
+		_d:   (_withServices & {release: services: pulse: {port: 9998, clock: {}}}).named["Deployment/app-pulse-clock"]
+		_c:   _d.spec.template.spec.containers[0]
 		_got: {
-			schedule: _c.spec.schedule
-			zone:     _c.spec.timeZone
-			policy:   _c.spec.concurrencyPolicy
-			image:    _c.spec.jobTemplate.spec.template.spec.containers[0].image
-			cmd:      _c.spec.jobTemplate.spec.template.spec.containers[0].command[2]
-			args:     _c.spec.jobTemplate.spec.template.spec.containers[0].command[3:]
-			token:    _c.spec.jobTemplate.spec.template.spec.containers[0].env[0].valueFrom.secretKeyRef
-			labels:   _c.spec.jobTemplate.spec.template.metadata.labels["app.kubernetes.io/name"]
+			replicas:   _d.spec.replicas
+			strategy:   _d.spec.strategy.type
+			image:      _c.image
+			cmd:        _c.command[2]
+			args:       _c.command[3:]
+			mount:      _c.volumeMounts
+			volume:     _d.spec.template.spec.volumes
+			labels:     _d.spec.template.metadata.labels["app.kubernetes.io/name"]
+			component:  _d.spec.template.metadata.labels["app.kubernetes.io/component"]
+			dapr:       [if _d.spec.template.metadata.annotations != _|_ for k, _ in _d.spec.template.metadata.annotations if k =~ "^dapr.io/" {k}]
+			requests:   _c.resources.requests
+			grace:      _d.spec.template.spec.terminationGracePeriodSeconds
+			noCronJob:  [for o in (_withServices & {release: services: pulse: {port: 9998, clock: {}}}).objects if o.kind == "CronJob" {o.metadata.name}]
 		}
 		_want: {
-			schedule: "* * * * *"
-			zone:     "Etc/UTC"
-			policy:   "Forbid"
+			replicas: 1
+			strategy: "Recreate"
 			image:    =~"^docker.io/curlimages/curl:[0-9.]+@sha256:[0-9a-f]{64}$"
-			cmd:      =~"u=http://pulse.app.svc.cluster.local:9998\n" & =~"\"\\$u\\$1\\?caller=k8s-cronjob\"" & !~"/poke"
-			args:     ["clock", "/poke"]
-			token:    {name: "app-service-token", key: "SERVICE_JWT"}
-			labels:   "app"
+			// the address, the wait for the policy once, a trap that stops a poke in flight, the boundary sleep, the token read at each tick, no SERVICE_JWT env
+			cmd: =~"u=http://pulse.app.svc.cluster.local:9998\n" & =~"trap 'kill \\$p 2>/dev/null; exit 0' TERM INT" & =~"sleep \\$\\(\\(\\$2 - \\$\\(date \\+%s\\) % \\$2\\)\\)" & =~"cat /var/run/clock/SERVICE_JWT" & =~"\"\\$u\\$1\\?caller=k8s-cronjob\"" & !~"/poke"
+			args:      ["clock", "/poke", "60"]
+			mount:     [{name: "service-token", mountPath: "/var/run/clock", readOnly: true}]
+			volume:    [{name: "service-token", secret: secretName: "app-service-token"}]
+			labels:    "app"
+			component: "pulse-clock"
+			dapr:      []
+			requests:  {cpu: "5m", memory: "8Mi"}
+			grace:     5
+			noCronJob: []
 		}
 	}
 	"a clock's path reaches the script as an argument, never inside it (PRONTO-2272)": {
-		_c: (_withServices & {release: services: pulse: {port: 9998, clock: path: "/a/b-c_d.e~f"}}).named["CronJob/app-pulse-clock"]
+		_c: (_withServices & {release: services: pulse: {port: 9998, clock: path: "/a/b-c_d.e~f"}}).named["Deployment/app-pulse-clock"]
 		_got: {
-			cmd:  _c.spec.jobTemplate.spec.template.spec.containers[0].command[2]
-			args: _c.spec.jobTemplate.spec.template.spec.containers[0].command[3:]
+			cmd:  _c.spec.template.spec.containers[0].command[2]
+			args: _c.spec.template.spec.containers[0].command[3:]
 		}
 		_want: {
 			cmd:  !~"/a/b-c_d"
-			args: ["clock", "/a/b-c_d.e~f"]
+			args: ["clock", "/a/b-c_d.e~f", "60"]
 		}
 	}
-	"a clock whose CronJob name would pass 52 characters is refused": {
+	"a clock's schedule is its interval in seconds, on a boundary of the hour (PRONTO-3841)": {
+		_i: {for sched in ["* * * * *", "*/1 * * * *", "*/5 * * * *", "*/12 * * * *", "*/30 * * * *"] {
+			(sched): (_withServices & {release: services: pulse: {port: 9998, clock: schedule: sched}}).named["Deployment/app-pulse-clock"].spec.template.spec.containers[0].command[5]
+		}}
+		_got: _i
+		_want: {"* * * * *": "60", "*/1 * * * *": "60", "*/5 * * * *": "300", "*/12 * * * *": "720", "*/30 * * * *": "1800"}
+	}
+	"a clock whose Deployment name would pass 52 characters is refused": {
 		_got:  [for v in (_named & {release: services: "a-service-with-long-name": {port: 9998, clock: {}}}).violations if v =~ "clock would be" {v}]
-		_want: ["services.a-service-with-long-name.clock would be the CronJob a-release-named-at-its-limit-a-service-with-long-name-clock, whose name a Job's pods cannot carry past 52 characters"]
+		_want: [=~"^services.a-service-with-long-name.clock would be the Deployment a-release-named-at-its-limit-a-service-with-long-name-clock, "]
 	}
 	"a single writer keeps the Recreate strategy and the release's default replicas leave it at one": {
 		_r: (_withServices & {release: {replicas: 3, services: {writer: {port: 9998, singleWriter: true}, billing: port: 8688}}})

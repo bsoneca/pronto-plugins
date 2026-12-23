@@ -134,6 +134,9 @@ clockPathSubshell:      schema.#Release & _base & {services: pulse: {port: 8688,
 clockPathBacktick:      schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x`id`"}}
 clockPathSpace:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x y"}}
 clockPathQuery:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x?a=b"}}
+clockScheduleDaily:     schema.#Release & _base & {services: pulse: {port: 8688, clock: schedule: "0 3 * * *"}} // PRONTO-3841: an interval of the hour only
+clockScheduleSeven:     schema.#Release & _base & {services: pulse: {port: 8688, clock: schedule: "*/7 * * * *"}}
+clockScheduleWeekdays:  schema.#Release & _base & {services: pulse: {port: 8688, clock: schedule: "* * * * 1-5"}}
 plainOrigin:            schema.#Release & _base & {origin: "http://localhost:18080"} // a passkey is bound to an https origin
 authHttpIssuer:         schema.#Release & _base & {auth: oidc: OIDC_GOOGLE_ISSUER: "http://id.example.com"} // an issuer is an https origin
 authIssuerPath:         schema.#Release & _base & {auth: oidc: OIDC_GOOGLE_INTERNAL: "https://id.example.com/auth"} // and names no path

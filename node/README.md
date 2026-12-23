@@ -154,6 +154,30 @@ The app's own services, the blob plane and the metrics export are Deployments th
   Chess's umami and errors hosts): upstream's caddy policy has no egress past the cluster. The schema has no list of the door's upstreams,
   so it is a flag. A tenant's release that sets it is refused.
 
+A service's `clock` is the Deployment `<app>-<name>-clock` (PRONTO-3841): one pod, Recreate, that sleeps to the next tick of its
+`schedule` (every minute, or every N minutes for an N that divides the hour, on the UTC clock), reads the service token from the mounted
+Secret `<app>-service-token` at each tick (so a rotated key reaches it without a restart) and POSTs `path` once with `curl -m 50`. A
+poke that fails is logged and not retried, and a tick it missed (a restart, a poke that ran long) is not caught up, as a CronJob's was;
+it never has two pokes in flight. It carries small requests (5m, 8Mi) and no Dapr sidecar. The release waits for its rollout.
+
+*Handover from an earlier engine's CronJob.* A release that finds the CronJob `<app>-<name>-clock` applies the Deployment at 0 replicas (so the pod never
+starts beside it), and only at step 14b, after every rollout and check, hands the clock over: it suspends the CronJob, lets a poke in flight finish (up to 70 s),
+scales the pod to 1, waits for its rollout, and then deletes the CronJob. A step that fails puts the pod back to 0 and the CronJob back to running, and the
+release's error names the clock that is running (if that revert fails too, it says the state is unknown and which two objects to read). If only the delete
+fails, the pod runs and the CronJob stays suspended: one clock. A release killed half way leaves the CronJob suspended and the pod at 0 until the next release,
+which resumes the CronJob before it applies anything and completes the handover at its end. A release that fails before 14b deletes the Deployment it created
+(rollback.nu) and leaves the CronJob as it was. A tick or two is missed in a handover, as in a restart.
+
+*Going back to a release from before this change.* That release's engine applies the CronJob again and knows nothing of the Deployment, which it never prunes:
+both poke, once a tick each (the handlers are idempotent, and nothing stops the two overlapping). It shows as both `cronjob/<app>-<name>-clock` and
+`deployment/<app>-<name>-clock` in `kubectl -n <namespace> get cronjob,deployment | grep clock`, and as two POSTs of the service's path each interval in its
+log (both send `caller=k8s-cronjob`). If the old release is to stay, remove the pod: `kubectl -n <namespace> delete deployment <app>-<name>-clock`; going
+forward again makes the handover above and needs nothing by hand.
+
+Name the clock's Deployment in
+`quiesce.deployments` to stop it, a poke in flight included (TERM ends the loop and its curl), with the writers during a flip. A tenant's
+release sets no clock: it was a CronJob its publisher may not write, and as a standing pod it is not allowed to a tenant until the operator decides it.
+
 After the Deployments the release waits for each of the services' rollouts and checks their sidecars. A service that leaves
 `Node.services` leaves its objects behind until `retire` names them (a Deployment, Service, CronJob, ConfigMap, ServiceAccount or
 NetworkPolicy). The metrics export scrapes through each Service, so a service with `metrics` runs one pod while it is set, and the
