@@ -4,6 +4,8 @@
 #   bin/pronto-machine install          the cue wrapper (memory and cores from the slot pool, only
 #                                       what changed vetted or exported) and its watchdog
 #   bin/pronto-machine remove           takes that out again
+#   bin/pronto-machine plain-cue        makes the plain `cue` of the Mac (Homebrew's, which claims nothing) the
+#                                       budget's wrapper; --remove puts Homebrew's back. Not part of install
 #   bin/pronto-machine status           whether what is installed is what this checkout's machine/ installs
 #                                       (exit 0 current, 1 stale, 3 not installed)
 #   sudo bin/pronto-machine shm [--remove]   System V shared memory for many postgres clusters
@@ -12,7 +14,8 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 case "${1:-}" in
 	install) shift; exec sh "$here/machine/install.sh" "$@" ;;
 	remove) shift; exec sh "$here/machine/install.sh" --remove "$@" ;;
+	plain-cue) shift; exec sh "$here/machine/plain-cue.sh" "$@" ;;
 	status) shift; exec sh "$here/machine/status.sh" "$@" ;;
 	shm) shift; exec sh "$here/machine/sysv-shm.sh" "$@" ;;
-	*) echo "usage: pronto-machine install|remove|status|shm [--remove]" >&2; exit 2 ;;
+	*) echo "usage: pronto-machine install|remove|plain-cue|status|shm [--remove]" >&2; exit 2 ;;
 esac
