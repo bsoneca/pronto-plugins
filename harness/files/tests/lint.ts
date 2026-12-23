@@ -262,10 +262,10 @@ async function image(project: string, name: string, seen = new Set<string>()): P
 // Strings of a source file outside its comments, whether each is an import specifier, and whether it is a path
 // resolved from the file itself (`new URL("./x", import.meta.url)`); and the lines of an import() whose argument
 // is computed (a variable or a template with ${}), which no static read can follow.
-function scan(src: string): { lits: [string, boolean, boolean][]; computed: { ln: number; what: string }[]; dirReads: string[] } {
-  const lits: [string, boolean, boolean][] = [];
+function scan(src: string): { lits: [string, boolean, boolean, boolean][]; computed: { ln: number; what: string }[]; dirReads: { path: string; data: boolean }[] } {
+  const lits: [string, boolean, boolean, boolean][] = [];
   const computed: { ln: number; what: string }[] = [];
-  const dirReads: string[] = []; // join(import.meta.dirname, "a", "b"): a file the module reads
+  const dirReads: { path: string; data: boolean }[] = []; // join(import.meta.dirname, "a", "b"): a file the module reads; data: inside a Deno read call
 
   const line = (at: number) => src.slice(0, at).split("\n").length;
   let i = 0;
@@ -285,7 +285,7 @@ function scan(src: string): { lits: [string, boolean, boolean][]; computed: { ln
       const clause = /(?:^|[^.\w$])(?:from|import)\s*$/.test(before);
       const imported = clause || /(?:^|[^.\w$])import\s*\(\s*$/.test(before);
       if (c === "`" && s.includes("${")) { if (/(?:^|[^.\w$])import\s*\(\s*$/.test(before)) computed.push({ ln: line(i), what: "import()" }); }
-      else lits.push([s, imported, /^\s*,\s*import\.meta\.url\b/.test(src.slice(j + 1, j + 40))]);
+      else lits.push([s, imported, /^\s*,\s*import\.meta\.url\b/.test(src.slice(j + 1, j + 40)), /\bnew\s+Worker\s*\(\s*new\s+URL\s*\(\s*$/.test(src.slice(Math.max(0, i - 60), i))]);
       i = j + 1;
       continue;
     }
@@ -294,7 +294,7 @@ function scan(src: string): { lits: [string, boolean, boolean][]; computed: { ln
     if (meta) {
       const joined = meta[1] === "dirname" && /\b(?:join|resolve)\s*\(\s*$/.test(src.slice(Math.max(0, i - 30), i))
         ? /^!?\s*((?:,\s*(?:"[^"\\]*"|'[^'\\]*'))+)\s*\)/.exec(src.slice(i + meta[0].length, i + 400)) : null;
-      if (joined) dirReads.push([...joined[1].matchAll(/["']([^"']*)["']/g)].map((m) => m[1]).join("/"));
+      if (joined) dirReads.push({ path: [...joined[1].matchAll(/["']([^"']*)["']/g)].map((m) => m[1]).join("/"), data: /\bDeno\.(?:readTextFile|readFile|open|readDir|stat|lstat|readLink|readTextFileSync|readFileSync|openSync|readDirSync|statSync)\s*\(\s*(?:[\w$.]+\.)?(?:join|resolve)\s*\(\s*$/.test(src.slice(Math.max(0, i - 80), i)) });
       else computed.push({ ln: line(i), what: `import.meta.${meta[1]}` });
       i += meta[0].length;
       continue;
@@ -564,7 +564,9 @@ async function stageFsOf(cx: Ctx, target: string, stageName: string, seen: Set<s
   };
   const parent = internal(stage.from);
   const sub = parent ? await stageFs(cx, parent.target, parent.stage, seen) : null;
-  const instrs: Instr[] = [...sub?.instrs ?? []];
+  // BuildKit clears the parent stage's CMD when this stage sets an ENTRYPOINT and no CMD of its own.
+  const dropCmd = stage.instrs.some((i) => i.op === "ENTRYPOINT") && !stage.instrs.some((i) => i.op === "CMD");
+  const instrs: Instr[] = (sub?.instrs ?? []).filter((i) => !(dropCmd && i.op === "CMD"));
   if (sub) { for (const [k, v] of sub.fs.files) fs.files.set(k, v); fs.opaque.push(...sub.fs.opaque); }
   else if (!emptyBase.test(stage.from)) {
     const known = builtElsewhere.test(stage.from) || parent !== null;
@@ -667,7 +669,7 @@ function rootsOf(instrs: Instr[]): { roots: Root[]; startup: string; startsWith:
         if (/[$`]/.test(p)) { cwd = null; notes.push(`limit: a \`cd ${p}\` is computed: scripts after it that are relative are not read`); } else if (cwd !== null) cwd = here(cwd, p);
         continue;
       }
-      if (w === "deno" || w.endsWith("/deno")) { finishEval(); sub = words[i + 1] ?? ""; cfg = null; typed = sub === "check"; took = false; if (sub === "eval") evalAt = { cwd, cfg: null }; continue; }
+      if (w === "deno" || !w.startsWith("-") && w.endsWith("/deno")) { finishEval(); sub = words[i + 1] ?? ""; cfg = null; typed = sub === "check"; took = false; if (sub === "eval") evalAt = { cwd, cfg: null }; continue; }
       if (w === "--no-config") { cfg = ["--no-config"]; if (evalAt) evalAt.cfg = cfg; continue; }
       if (w === "--check" || w.startsWith("--check=")) { typed = true; continue; }
       const eq = w.match(/^--(config|import-map)=(.+)$/);
@@ -744,7 +746,7 @@ export async function serviceImages(): Promise<{ bad: string[]; limits: string[]
   const targets = [...Deno.readDirSync(`${app}/.bayt`)].map((e) => e.name.match(/^Dockerfile\.(.+)$/)?.[1]).filter((n): n is string => !!n).sort(byteOrder);
   const graph = (await baytGraph()).targets;
   // The scratch folder (its real path: /tmp and /var are links on macOS) goes when the check ends, fails or is interrupted.
-  const made = (await sh(`T=$(mktemp -d) && cd "$T" && pwd -P && mkdir "$T/.deno-dir"`)).out.trim();
+  const made = (await sh(`T=$(mktemp -d "\${TMPDIR:-/tmp}/lint.XXXXXX") && cd "$T" && pwd -P && mkdir "$T/.deno-dir"`)).out.trim();
   if (!made) { bad.push("service images were not checked: no scratch folder could be made (mktemp)"); return { bad, limits }; }
   const clean = () => { try { new Deno.Command("rm", { args: ["-rf", made] }).outputSync(); } catch { /* gone */ } };
   const onSignal = () => { clean(); Deno.exit(130); };
@@ -830,7 +832,7 @@ export async function serviceImages(): Promise<{ bad: string[]; limits: string[]
               // Deno resolved it on the host (an absolute import, or a `..` above the scratch folder): the container path is the import's own.
               const target = byC && spec ? (spec.startsWith("/") || spec.startsWith(".") ? inContainer(dirOf(byC), spec) : null) : null;
               if (target === null) limits.push(`limit: ${name}: ${bySrc ?? rt.path} imports ${spec} through a path that leaves the image's folder: not followed`);
-              else if (fs.files.has(target)) pending.push({ path: target, typed: rt.typed, cfg: rt.cfg });
+              else if (fs.files.has(target)) pending.push({ path: target, typed: rt.typed, cfg });
               else missing(target, bySrc, byC, spec);
             } else if (!url.startsWith("node:")) remote.add(url.split(":")[0] + ":");
             continue;
@@ -855,11 +857,15 @@ export async function serviceImages(): Promise<{ bad: string[]; limits: string[]
           if (body === null) continue;
           const sc = scan(body);
           for (const { ln, what } of sc.computed) limits.push(`limit: ${name}: ${src}:${ln} ${what === "import()" ? "imports a computed path" : `uses ${what}`}; not followed`);
-          const reads = [...sc.lits.filter(([l, imp, rel]) => !imp && rel && (l.startsWith("./") || l.startsWith("../"))).map(([l]) => l), ...sc.dirReads];
-          for (const lit of reads) {
+          // Read as a file: new URL(..) and join(import.meta.dirname, ..). Only a Worker's URL, and a join outside a Deno read call, run the file as a program.
+          const reads = [...sc.lits.filter(([l, imp, rel]) => !imp && rel && (l.startsWith("./") || l.startsWith("../"))).map(([l, , , worker]) => ({ lit: l, follow: worker })), ...sc.dirReads.map((d) => ({ lit: d.path, follow: !d.data }))];
+          for (const { lit, follow } of reads) {
             const t = inContainer(dirOf(c), lit);
             // A script the module starts or loads (a Worker, a subprocess) runs from the image too: its imports are read.
-            if (fs.files.has(t) && code.test(t)) pending.push({ path: t, typed: false, cfg: rt.cfg });
+            if (fs.files.has(t) && code.test(t)) {
+              if (follow) pending.push({ path: t, typed: false, cfg });
+              else limits.push(`limit: ${name}: ${src} reads ${lit}, a code file, as data: its imports are not checked`);
+            }
             if (fs.files.has(t) || [...fs.files.keys()].some((k) => k.startsWith(`${t}/`))) continue;
             missing(t, src, c, lit, "reads");
           }
