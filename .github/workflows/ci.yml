@@ -156,6 +156,8 @@ jobs:
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/latch_test.sh
           # a line of the bisect's verdict ledger that cannot be read is reported and skipped, never a stop; an append after a torn tail starts a line of its own: PRONTO-991
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/ledger_test.sh
+          # a failed run's bisect on Linux runs a deno and mise that are real outside the runner service's mounts, writes bisect.log, says when its unit dies at once; each check runs ./saytw setup first; a rehearsal with no verdict is told once: PRONTO-4567
+          sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/bisect_start_test.sh
           # the driver type-checks laid out as an app's copy is (deno check): PRONTO-992
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/typecheck_test.sh
           # a rehearsal past its ceiling is ended as hung (a heartbeat, a frozen driver and a child that ignores TERM included); a slot wait, a sleep and no ceiling are not: PRONTO-990
