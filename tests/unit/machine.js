@@ -1414,3 +1414,35 @@ Deno.exit(o.code);
     };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
+// PRONTO-1743: a process the stack needs that ends fails the gate's run. `needed` and `neededExit` are pure (slot.ts), read here
+// from a compose text and a suite's process-compose log as the host integrate writes them.
+export async function neededProcesses({ compose }) {
+  const { needed } = await import("../../harness/files/tests/slot.ts");
+  return { set: [...needed(compose)].sort().join(" ") };
+}
+export async function neededExits({ compose, log }) {
+  const { needed, neededExit } = await import("../../harness/files/tests/slot.ts");
+  return neededExit(log, needed(compose)) ?? { process: "", code: 0 };
+}
+// The watch over a run folder with one suite (bayt-host-app/suite-replay: pc.log and proc.log), polled every 20 ms for 400 ms:
+// the codes it asked the run to stop with, what it said, and the log it kept. `later` is added to pc.log 100 ms in, as a process ends mid-run.
+export async function neededWatch({ log, later = "", proc = "" }) {
+  const { watchNeeded } = await import("../../harness/files/tests/slot.ts");
+  const tmp = await sh("mktemp -d");
+  const said = [], realError = console.error;
+  console.error = (m) => said.push(String(m));
+  try {
+    const dir = `${tmp}/bayt-host-app-1-2/suite-replay`;
+    await sh(`mkdir -p '${dir}'`);
+    await Deno.writeTextFile(`${dir}/pc.log`, log);
+    await Deno.writeTextFile(`${dir}/proc.log`, proc);
+    const stops = [];
+    const w = watchNeeded(tmp, new Set(["caddy", "database"]), (c) => stops.push(c), 20);
+    if (later) setTimeout(() => Deno.writeTextFile(`${dir}/pc.log`, log + later), 100);
+    await new Promise((r) => setTimeout(r, 400));
+    const last = await w.last();
+    const files = (await sh(`ls '${tmp}'`)).split("\n").filter((f) => f.startsWith("exited-")).join(" ");
+    const kept = files ? await Deno.readTextFile(`${tmp}/${files}`) : "";
+    return { stops: stops.join(","), said: said.join("\n").replaceAll(tmp, "<run>"), files, kept: kept.replaceAll(tmp, "<run>"), last: last ? `${last.process} ${last.code}` : "", foreign: kept.includes("not caddy") };
+  } finally { console.error = realError; await sh(`rm -rf '${tmp}'`); }
+}

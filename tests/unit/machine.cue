@@ -1363,3 +1363,225 @@ cases: "the cue wrapper under a decimal-comma locale claims and learns with poin
 		{get: "commaFiles", expect: "0", why: "BSD time prints \"0,30 real\" under pt_BR: what is learned from it is written, and read back, with points"},
 	]
 }
+
+// PRONTO-1743: a process the stack needs that ends, with any code, fails the gate at once; what is meant to end does not.
+_neededCompose: """
+	processes:
+	  migrate:
+	    entrypoint:
+	    - nu
+	  "launch:build":
+	    entrypoint:
+	    - nu
+	  database:
+	    depends_on:
+	      migrate:
+	        condition: process_completed_successfully
+	    environment:
+	    - POSTGRES_DB=app
+	  caddy:
+	    depends_on:
+	      database:
+	        condition: process_healthy
+	    command: >-
+	      caddy run
+	  launch:
+	    depends_on:
+	      caddy:
+	        condition: process_healthy
+	      "launch:build":
+	        condition: process_completed_successfully
+	      auth:
+	        condition: process_started
+	      migrate:
+	        condition: process_completed_successfully
+	    entrypoint:
+	    - nu
+	  auth:
+	    entrypoint:
+	    - deno
+	  replay:
+	    depends_on:
+	      launch:
+	        condition: process_healthy
+	  visual:
+	    depends_on:
+	      replay:
+	        condition: process_completed_successfully
+	      launch:
+	        condition: process_healthy
+	"""
+
+cases: "the processes a stack needs are those another process waits on for more than their completion, read from the file's own depends_on": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededProcesses", args: [{compose: _neededCompose}]},
+		{get: "set", expect: "auth caddy database launch", why: "migrate and launch:build are waited on only for their completion (one-shots); replay and visual, the suites, nothing waits on, or only the next suite for its completion; auth is waited on as started; a quoted name is read unquoted"},
+	]
+}
+cases: "a needed process that exits 0 while the stack runs is found, with its code (Studio, 2026-11-23: caddy exited 0 and the scenarios ran on)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy
+			26-12-23 04:16:34.000 INF something else
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "caddy"},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a needed process that exits with a code of its own is found with that code": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=137 process=database
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "database"},
+		{use: "r"},
+		{get: "code", expect: 137},
+	]
+}
+cases: "a needed process killed from outside (exit code -1) while the stack runs is found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=-1 process=caddy
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "caddy"},
+		{use: "r"},
+		{get: "code", expect: -1},
+	]
+}
+cases: "a one-shot that finishes, with 0, and the suite's own exit are not found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:30.000 INF Exited exit_code=0 process=launch:build
+			26-12-23 04:16:40.000 INF Exited exit_code=0 process=replay
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a needed process process-compose restarts is not found, but it is once it exits and no restart follows": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=3 process=caddy
+			26-12-23 04:16:33.361 INF Restarting caddy in 1 second(s)... Restarts: 1
+			26-12-23 04:16:35.000 INF Exited exit_code=3 process=caddy
+			26-12-23 04:16:35.000 INF Restarting caddy in 1 second(s)... Restarts: 2
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a needed process whose last restart is spent is found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=3 process=caddy
+			26-12-23 04:16:33.361 INF Restarting caddy in 1 second(s)... Restarts: 1
+			26-12-23 04:16:35.000 INF Exited exit_code=3 process=caddy
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "caddy"},
+		{use: "r"},
+		{get: "code", expect: 3},
+	]
+}
+cases: "the normal shutdown of a passing suite, which stops the services with -1, is not found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:40.000 INF Exited exit_code=0 process=replay
+			26-12-23 04:16:40.000 INF Process replay exited with code 0. Shutting down project...
+			26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy
+			26-12-23 04:16:40.001 INF Exited exit_code=-1 process=database
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a shutdown by a signal is not found either, but a service that ended before it is": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.000 INF Exited exit_code=0 process=database
+			26-12-23 04:16:40.000 INF Caught terminated - Shutting down the running processes...
+			26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "database"},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "the watch over a run folder stops the run with 1 when a needed process ends, names it with its code, and keeps its log where the message points": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{
+			log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy\n"
+			proc: "{\"level\":\"info\",\"process\":\"caddy\",\"message\":\"serving\"}\n{\"level\":\"info\",\"process\":\"auth\",\"message\":\"not caddy's\"}\n{\"level\":\"error\",\"process\":\"caddy\",\"message\":\"address already in use\"}\n"
+		}]},
+		{keep: "r"},
+		{get: "stops", expect: "1", why: "once, though the exit stays in the log for every later poll"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it \\(suite-replay\\); its log is <run>/exited-caddy.log"},
+		{use: "r"},
+		{get: "files", expect: "exited-caddy.log"},
+		{use: "r"},
+		{get: "kept", matches: "address already in use"},
+		{use: "r"},
+		{get: "foreign", expect: false, why: "only the process's own lines"},
+	]
+}
+cases: "the watch lets a stack whose processes all run, or end only in a normal shutdown, alone; a process that ends mid-run is caught then": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:40.000 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy\n"}]},
+		{keep: "quiet"},
+		{get: "stops", expect: ""},
+		{use: "quiet"},
+		{get: "files", expect: ""},
+		{call: "machine.neededWatch", args: [{log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n", later: "26-12-23 04:16:33.361 INF Exited exit_code=-1 process=caddy\n"}]},
+		{keep: "mid"},
+		{get: "stops", expect: "1"},
+		{use: "mid"},
+		{get: "said", matches: "caddy was killed \\(exit code -1\\) while the stack needed it"},
+	]
+}

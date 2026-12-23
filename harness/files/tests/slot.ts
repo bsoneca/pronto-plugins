@@ -1984,13 +1984,95 @@ export const stack = (slot: Slot, run: string, more: Record<string, string> = {}
   };
   return { child, pc, env, exited: () => exited, down };
 };
+// deno-lint-ignore no-control-regex
+const plain = (t: string) => t.replace(/\x1b\[[0-9;]*m/g, "").replace(/\x1b\][^\x07]*\x07/g, "");
+// The processes a stack needs running: each one another process waits on for more than its completion (a condition other than
+// process_completed_successfully or process_completed: healthy, started, log ready), read from the file's own depends_on. A one-shot
+// (migrate, a build step) is waited on only for its completion; the suites and checks, which nothing waits on (or only a later suite,
+// for its completion), are not services either. `launch`, the stack's sentinel that sleeps for ever, is waited on as a service is.
+export const needed = (compose: string): Set<string> => {
+  const out = new Set<string>();
+  let on = false, deps = false, dep = "";
+  for (const l of compose.split("\n")) {
+    const t = l.trim();
+    if (!t || t.startsWith("#")) continue;
+    const ind = l.length - l.trimStart().length;
+    if (ind === 0) { on = t === "processes:"; deps = false; continue; }
+    if (!on) continue;
+    if (ind <= 4) { deps = ind === 4 && t === "depends_on:"; continue; }
+    if (!deps) continue;
+    if (ind === 6) dep = t.replace(/:$/, "").replace(/^"(.*)"$/, "$1");
+    else if (ind === 8) {
+      const c = /^condition:\s*(\S+)/.exec(t)?.[1];
+      if (c && c !== "process_completed_successfully" && c !== "process_completed") out.add(dep);
+    }
+  }
+  return out;
+};
+// The first needed process that ended while its stack was up, from a suite's process-compose log (pc.log), with the code it ended
+// with (0, another, or -1 for a kill from outside). What does not count: an exit process-compose answers with a restart of its own
+// (a `Restarting` line, kept for the next exit), and everything after the project begins to shut down (the suite's own end, a
+// signal): the processes it stops end -1 then.
+export function neededExit(pcLog: string, need: Set<string>): { process: string; code: number } | undefined {
+  const gone = new Map<string, number>();
+  for (const l of plain(pcLog).split("\n")) {
+    if (/Shutting down/.test(l)) break;
+    const exit = /Exited exit_code=(-?\d+) process=(\S+)/.exec(l);
+    if (exit && need.has(exit[2])) gone.set(exit[2], Number(exit[1]));
+    const again = /Restarting (\S+) in /.exec(l);
+    if (again) gone.delete(again[1]);
+  }
+  const [first] = gone;
+  return first && { process: first[0], code: first[1] };
+}
+// What `neededExit` finds in a gate's run folder (<tmp>/bayt-host-*/suite-*/pc.log, the host integrate's own layout), kept for whoever
+// reads the failure: the process's own lines (proc.log) after its exit's, in <tmp>/exited-<process>.log, and the message that names
+// the process, its code and that file. Undefined while every needed process runs.
+export async function neededGone(tmp: string, need: Set<string>): Promise<{ process: string; code: number; file: string; message: string } | undefined> {
+  const dirs: string[] = [];
+  try {
+    for await (const w of Deno.readDir(tmp)) {
+      if (!w.isDirectory || !w.name.startsWith("bayt-host-")) continue;
+      for await (const s of Deno.readDir(`${tmp}/${w.name}`)) if (s.isDirectory && s.name.startsWith("suite-")) dirs.push(`${tmp}/${w.name}/${s.name}`);
+    }
+  } catch { return undefined; }
+  for (const dir of dirs.sort()) {
+    const found = neededExit(await Deno.readTextFile(`${dir}/pc.log`).catch(() => ""), need);
+    if (!found) continue;
+    const own = plain(await Deno.readTextFile(`${dir}/proc.log`).catch(() => "")).split("\n").filter((l) => l.includes(`"process":"${found.process}"`));
+    const file = `${tmp}/exited-${found.process.replace(/[^\w.-]/g, "_")}.log`;
+    const how = found.code === -1 ? "was killed (exit code -1)" : `exited ${found.code}`;
+    const head = `${found.process} ${how} while the stack needed it (${dir.slice(dir.lastIndexOf("/") + 1)})`;
+    await Deno.writeTextFile(file, `${head}\n${own.length ? own.slice(-200).join("\n") : "it said nothing"}\n`);
+    return { ...found, file, message: `${head}; its log is ${file}${own.length ? `, its last lines:\n${own.slice(-10).join("\n")}` : ""}` };
+  }
+  return undefined;
+}
+// Watches a gate's run folder every `pollMs` and, when a needed process has ended (the same one, seen in two polls in a row: a
+// restart's line follows its exit a moment later), says so and calls `stop(1)`. `last` reads once more, for a run that ended between
+// two polls or on its own, and says the finding if the watch did not. Ends with `done`.
+export const watchNeeded = (tmp: string, need: Set<string>, stop: (code: number) => void, pollMs = 1000) => {
+  let seen = "", said: Awaited<ReturnType<typeof neededGone>>, busy = false;
+  const report = (g: NonNullable<typeof said>) => { said = g; say(`${g.message}`); };
+  const timer = setInterval(async () => {
+    if (busy || said) return;
+    busy = true;
+    try {
+      const g = await neededGone(tmp, need);
+      const key = g ? `${g.process} ${g.code}` : "";
+      if (g && key === seen) { report(g); stop(1); } else seen = key;
+    } finally { busy = false; }
+  }, pollMs);
+  Deno.unrefTimer(timer);
+  return {
+    last: async () => { clearInterval(timer); while (busy) await new Promise((r) => setTimeout(r, 10)); if (said) return said; const g = await neededGone(tmp, need); if (g) report(g); return g; },
+  };
+};
 // Why a stack ended, from its two logs: each process that exited with a code of its own (not 0, nor the
 // -1 of one the shutdown stopped) or never became ready, named with its code and its own last lines
 // (processes.log), after the last lines of process-compose's log. Its own lines come last: whoever
 // reads a launch's output keeps its end.
 export function whyEnded(pcLog: string, processes: string, lines = 20): string {
-  // deno-lint-ignore no-control-regex
-  const plain = (t: string) => t.replace(/\x1b\[[0-9;]*m/g, "").replace(/\x1b\][^\x07]*\x07/g, "");
   const log = plain(pcLog).split("\n"), out = plain(processes).split("\n");
   const failed = new Map<string, string>();
   for (const l of log) {
@@ -3539,8 +3621,11 @@ if (import.meta.main) {
     const control: { stop?: (code: number) => void } = {};
     let unwatch = () => {};
     const stallMs = hostGate || gateSteps ? stallWindowMs(Deno.env.get("STACK_STALL_MINUTES")) : 0;
+    // A process the stack needs that ends, with any code, fails the run at once: process-compose's `run` goes on with the suite and no door.
+    const watching = hostGate ? watchNeeded(tmp, needed(await Deno.readTextFile(`${slot.dir}/.bayt/process-compose.yaml`)), (c) => control.stop?.(c)) : undefined;
     code = (await runVerb(argv, { what: defaultWhat(args), cwd: slot.dir, env, control, onSpawn: (pid) => { unwatch = watchStall(pid, stallMs, () => control.stop?.(3)); } })).code;
     unwatch();
+    if (watching && code !== 129 && code !== 130 && await watching.last() && code === 0) code = 1;
     // A failed run keeps its stack logs, trimmed (a signal's end is no failure to read); reapRuns prunes them later, by age and size.
     if (tmp && code !== 0 && code !== 129 && code !== 130) { try { await keepFailed(tmp); say(`${defaultWhat(args)} failed: its logs are kept in ${tmp}`); } catch (e) { say(`${defaultWhat(args)} failed: its logs could not be trimmed (${(e as Error).message}); they stay in ${tmp}`); } }
     else if (tmp) await Deno.remove(tmp, { recursive: true }).catch(() => {});
