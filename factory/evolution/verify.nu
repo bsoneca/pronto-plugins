@@ -1,6 +1,11 @@
 # Exercise the two public entry points, including their exit codes.
 def main [] {
     let script = './factory/evolution/run.nu'
+    let owners = ^./saytw --script $script lookup | from json
+    if ($owners != (^bin/pronto-factory evolution lookup | from json)) or (
+        $owners != {'shipping.js': [generate.cue policy.cue], 'behavior.js': [behavior.js]}) {
+        error make {msg: 'Unexpected source lookup for the two shipping bugs'}
+    }
     let original = ^./saytw --script $script calibrate | from json
     let first = ^./saytw --script $script replay
     let second = ^bin/pronto-factory evolution replay

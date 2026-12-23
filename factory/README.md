@@ -11,6 +11,7 @@ Run the [Evolution example](evolution/acceptance.md) from the repository root:
 ```sh
 ./saytw --script ./factory/evolution/run.nu calibrate
 ./saytw --script ./factory/evolution/run.nu replay
+./saytw --script ./factory/evolution/run.nu lookup
 ./saytw --script ./factory/evolution/verify.nu
 ```
 
@@ -18,7 +19,9 @@ Run the [Evolution example](evolution/acceptance.md) from the repository root:
 
 Read `comparisons` in the replay JSON. `review` invites human review, `keep` retains the baseline and `inconclusive` withholds a recommendation. A lost fix or protected edit blocks review. Only identical nonempty sets of verified fixes can win on time, given a declared minimum difference. The synthetic example reports no invented timings.
 
-Once Sayt, mise and Deno are cached, the example runs offline. It takes no user-supplied code or repository, credentials, board connection or publish option. Testing executable patches still requires isolated Factory actors and the full app gate.
+`bin/pronto-factory evolution lookup` shows the baseline candidates relative to [the pinned shipping example](evolution/shipping). Both JavaScript files deny free shipping at exactly 5000 cents. The lookup checks `shipping.js` against a fresh CUE export and traces it to the generator and policy. The handwritten `behavior.js` owns its own comparison. The list is alphabetical, not a prediction of which edit will fix the bug.
+
+Once Sayt, mise, CUE and Deno are cached, the example runs offline. It takes no user-supplied code or repository, credentials, board connection or publish option. Testing executable patches still requires isolated Factory actors and the full app gate.
 
 Regenerate the fixture with `./saytw --script tools.nu cue export ./factory/evolution -e example --out json > factory/evolution/example.json`.
 

@@ -3,6 +3,17 @@ package unit
 import ev "github.com/bsoneca/pronto-plugins/factory/evolution"
 
 cases: {
+	"factory evolution: trace through intermediate outputs without guessing unknown owners": {suite: "factory", steps: [
+		{call: "factoryrun.sources", args: ["out.js", {"out.js": ["emit.js", "data.json"], "data.json": ["policy.cue", "emit.js"]}, ["emit.js", "policy.cue"]], expect: ["emit.js", "policy.cue"]},
+		{call: "factoryrun.sources", args: ["out.js", {"out.js": ["emit.js", "unknown"]}, ["emit.js"]], expect: []},
+		{call: "factoryrun.sources", args: ["unknown.js", {}, ["behavior.js"]], expect: []},
+	]}
+	for check in ev.example.checks {
+		"factory evolution: both shipping bugs reproduce at \(check.cents) cents": {suite: "factory", steps: [
+			{call: "factoryrun.generatedFree", args: [check.cents], expect: check.cents > 5000},
+			{call: "factoryrun.handwrittenFree", args: [check.cents], expect: check.cents > 5000},
+		]}
+	}
 	for i, check in ev.example.checks {
 		"factory evolution: parent and repair at \(check.cents) cents": {suite: "factory", steps: [
 			{call: "factoryrun.trial", args: [ev.example.parent, {}, [check]], holds: {independent: check.cents != 5000}},

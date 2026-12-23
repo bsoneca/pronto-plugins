@@ -1,9 +1,18 @@
 def main [command?: string, ...extra: string] {
-    if ($extra | is-not-empty) or ($command not-in [calibrate replay]) {
-        print --stderr 'usage: ./saytw --script ./factory/evolution/run.nu calibrate|replay'
+    if ($extra | is-not-empty) or ($command not-in [calibrate replay lookup]) {
+        print --stderr 'usage: ./saytw --script ./factory/evolution/run.nu calibrate|replay|lookup'
         exit 2
     }
     let args = [exec deno@2.5.0 -- deno run --no-config --cached-only --no-prompt]
+    if $command == 'lookup' {
+        let build = ^./saytw --script tools.nu cue export ./factory/evolution/shipping --out json | from json
+        if ($build.source + (char nl)) != (open --raw factory/evolution/shipping/shipping.js) {
+            error make {msg: 'Shipping output differs from the pinned generator'}
+        }
+        let ownership = $build | select output inputs | to json --raw
+        ^./saytw --script tools.nu mise ...$args factory/evolution/lookup.js $ownership
+        return
+    }
     if $command == 'calibrate' {
         ^./saytw --script tools.nu mise ...$args factory/evolution/calibrate.js
         return

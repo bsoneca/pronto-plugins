@@ -6,6 +6,17 @@
   <h1>Pronto Evolution</h1>
   <p>Maintainers compare workflow changes on the same bugs before adopting them.</p>
 </header>
+<article id="source-lookup">
+  <h2>Two identical shipping failures point to different files</h2>
+  <p>Both rules deny free shipping at 5000 cents. One comes from a CUE policy.
+  The other uses the wrong comparison in handwritten JavaScript.</p>
+  <pre>bin/pronto-factory evolution lookup
+shipping.js → generate.cue, policy.cue
+behavior.js → behavior.js</pre>
+  <p>The offline check reproduced both lists. Editing the generated output in a disposable checkout
+  stopped lookup with “Shipping output differs from the pinned generator”. All 368 Factory tests passed.
+  This is the alphabetical baseline. No optimizer or live app ran.</p>
+</article>
 <article id="sprint-1">
   <h2>Replay now shows which fixes a workflow would lose</h2>
   <p>The bundled repair earned review. The test edit lost the shipping fix, so the comparison kept the baseline.
