@@ -1755,7 +1755,7 @@ exit "\${FAKE_EXIT:-0}"
 // record; the text is the record as slot.ts writes it); `pool` is "absent" or "unreadable" for a pool that is not there
 // or cannot be read; `file` is the machine's cue-mem-gb file; `stand` false leaves the stand-in out. It answers the pids
 // killed in order, the log's lines and the markers left.
-export async function watchdogPass({ table, holders = [], pool = "", file = "", env = {}, stand = true, passes = 1 }) {
+export async function watchdogPass({ table, holders = [], pool = "", file = "", env = {}, stand = true }) {
   const tmp = await sh("mktemp -d");
   const script = new URL("../../machine/watchdog.sh", import.meta.url).pathname;
   try {
@@ -1779,12 +1779,16 @@ export async function watchdogPass({ table, holders = [], pool = "", file = "", 
         CUE_WATCHDOG_LEVEL: "100", CUE_WATCHDOG_SWAP_GB_NOW: "0", CUE_WATCHDOG_MAX_GB: "96", CUE_WATCHDOG_LOG: `${tmp}/log`, CUE_WATCHDOG_DIR: `${tmp}/state`,
         CUE_WATCHDOG_POOLS: `${tmp}/pool`, ...env },
     }).output()).code;
-    let code = 0;
-    for (let i = 0; i < passes; i++) code = await run();
+    const code = await run();
     const read = (f) => Deno.readTextFile(`${tmp}/${f}`).then((t) => t.split("\n").filter(Boolean), () => []);
     return {
-      code, killed: (await read("kills")).map(Number), log: await read("log"),
+      code, killed: (await read("kills")).map(Number), count: (await read("kills")).length, log: await read("log"),
       markers: (await sh(`ls '${tmp}/state/killed' 2>/dev/null | sort -n`)).split("\n").filter(Boolean).map(Number),
     };
   } finally { await sh(`chmod -R u+rwx '${tmp}' 2>/dev/null; rm -rf '${tmp}'`); }
+}
+// Which watchdog markers put a killed claim in line again (slot.ts): pressure and total, never a cue's own size.
+export async function watchdogRequeue() {
+  const { requeues } = await import("../../harness/files/tests/slot.ts");
+  return { total: requeues("total"), pressure: requeues("pressure"), over: requeues("over"), none: requeues("") };
 }

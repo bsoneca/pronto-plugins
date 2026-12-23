@@ -2311,8 +2311,10 @@ const residentOf = async (pid: number) => {
   const [rss, time] = new TextDecoder().decode(r?.stdout ?? new Uint8Array()).trim().split(/\s+/);
   return { gb: (Number(rss) || 0) / 2 ** 20, cpu: cpuSeconds(time ?? "") };
 };
-// Why the memory watchdog (tools/cue-budget/watchdog.sh) killed a pid, if it did: "over" (its own
-// size, past the ceiling) or "pressure" (the machine's, it the largest).
+// Why the memory watchdog (machine/watchdog.sh) killed a pid, if it did: "over" (its own size, past the
+// ceiling), "pressure" (the machine's, it the largest) or "total" (the cues together, it among the largest
+// of those the rule took). Only the last two did not die for their own size: they are put in line again once.
+export const requeues = (why: string) => why === "pressure" || why === "total";
 const killedFor = (pid: number) => {
   const dir = Deno.env.get("CUE_WATCHDOG_DIR") ?? `${Deno.env.get("HOME")}/.cache/pronto/cue-watchdog`;
   // Read once and removed: a later process given the same pid is not taken for it.
@@ -3468,8 +3470,8 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
     // A sampler that failed fails the job, whatever the command's own end: its reservation was not true while it ran.
     if (samplerError) status = { success: false, code: 125, signal: null };
     // A signal to this process ended the run (ownRun's 130, 129 or 124): the claim is given back above, and the code is the run's.
-    if (mem > 0 && attempt === 1 && status.signal === "SIGKILL" && killedFor(ran.rootpid) === "pressure") {
-      say(`${what}: the memory watchdog killed it under the machine's pressure at ${round(peak)} GB; in line again`);
+    if (mem > 0 && attempt === 1 && status.signal === "SIGKILL" && requeues(killedFor(ran.rootpid))) {
+      say(`${what}: the memory watchdog killed it for the machine's memory (pressure or the cues' total) at ${round(peak)} GB; in line again`);
       continue;
     }
     break;

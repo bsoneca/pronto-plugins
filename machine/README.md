@@ -91,7 +91,7 @@ the same wrapper at its root (`cue`, with `cue-budget/slot.ts`); the two claim o
   cues no pool holder with a cue memory claim stands above go, largest first, until the total is within it; over the
   ceiling, the unadmitted first and then the admitted. One admitted evaluation over the budget alone is left, since
   the pool admits the oldest claim whatever its size. A pool or holder record it cannot read counts its cues as
-  admitted. `ps` leaves out the memory macOS has compressed, so under heavy pressure the total can read low. A `cue` that no
+  admitted. The holders are read from `$STACK_POOL`, `/tmp/pronto-stacks` and `~/.cache/pronto-stacks`; a pool anywhere else needs `CUE_WATCHDOG_POOLS`, or its cues count as unadmitted. A cue under 1 GB (`CUE_DIRECT_GB`, which the wrapper runs outside the pool) is not killed for the budget, only for the ceiling. A cue the total rule kills is put in line again once, as after a pressure kill. `ps` leaves out the memory macOS has compressed, so under heavy pressure the total can read low. A `cue` that no
   pool holder is above, and that used over 200 % CPU (`CUE_WATCHDOG_HOT_PCT`) in two passes in a row,
   is moved to background priority (`taskpolicy -b`) and logged, never killed.
 

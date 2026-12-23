@@ -106,12 +106,16 @@ if [ -n "$fake" ]; then table=$(cat "$fake" 2>/dev/null); else table=$(ps -U "$(
 cands=$(printf '%s\n' "$table" | awk -v n="$name" -v only="$only" '{
   c = $5; for (i = 6; i <= NF; i++) c = c " " $i
   sub(/.*\//, "", c)
+  sub(/^\(/, "", c); sub(/\)$/, "", c)
   if (c == n && (only == "  " || index(only, " " $1 " "))) print $1, $3 }' | sort -k2,2nr)
 [ -n "$cands" ] || { rm -rf "$dir/hot"; exit 0; }
 
 # Under pressure only a cue that holds a share of it: a small one is not why the machine swaps.
 floor_kb=$(awk -v g="${CUE_WATCHDOG_PRESSURE_MIN_GB:-2}" 'BEGIN { printf "%d", g * 1048576 }')
 over_kb=$(awk -v g="$max_gb" 'BEGIN { printf "%d", g * 1048576 }')
+case "$over_kb" in ''|0|*[!0-9]*) echo "cue-watchdog: invalid ceiling over_kb=$over_kb" >&2; exit 1 ;; esac
+# A cue under this runs outside the pool on purpose (the wrapper's CUE_DIRECT_GB): killing one for the budget frees almost nothing.
+direct_kb=$(awk -v g="${CUE_DIRECT_GB:-1}" 'BEGIN { if (g !~ /^[0-9]+(\.[0-9]+)?$/) g = 1; printf "%d", g * 1048576 }')
 pressure=0
 if [ "$(awk -v l="$level" -v m="$min_free" -v s="$swap" -v x="$max_swap" 'BEGIN { print (l < m && s > x) ? 1 : 0 }')" = 1 ]; then
   pressure=1
@@ -135,7 +139,8 @@ else
       print (g < 0.1 ? 0.1 : g) }')
   fi
 fi
-budget_kb=$(awk -v g="$budget_gb" 'BEGIN { if (g == "") print 0; else printf "%d", g * 1048576 }')
+budget_kb=$(awk -v g="$budget_gb" 'BEGIN { if (g !~ /^[0-9]+(\.[0-9]+)?$/) print 0; else printf "%d", g * 1048576 }')
+case "$budget_kb" in ''|*[!0-9]*) budget_kb=0 ;; esac
 
 is_cue() { # pid: still a cue, just before a signal
   local c
@@ -144,6 +149,7 @@ is_cue() { # pid: still a cue, just before a signal
   else
     c=$(ps -o comm= -p "$1" 2>/dev/null)
   fi
+  c=${c#(}; c=${c%)}   # ps prints some processes as (name)
   [ "${c##*/}" = "$name" ]
 }
 
@@ -201,7 +207,7 @@ for p in "${pools[@]}"; do
   if [ ! -r "$p" ] || [ ! -x "$p" ]; then allloose=1; continue; fi
   for d in "$p"/slot-* "$p"/job-*; do
     [ -e "$d/pid" ] || continue
-    h=$(cat "$d/pid" 2>/dev/null) || { allloose=1; continue; }
+    h=$(cat "$d/pid" 2>/dev/null) || { [ -e "$d/pid" ] && allloose=1; continue; }
     case "$h" in ''|*[!0-9]*) continue ;; esac
     [ "$h" -gt 1 ] && alive "$h" || continue
     anyholders="$anyholders$h "
@@ -225,7 +231,7 @@ while read -r pid kb; do
 done <<EOF4
 $cands
 EOF4
-plan=$(printf '%s\n' "$table" | REM="$rem" awk -v holders="$holders" -v loose="$loose" -v allloose="$allloose" -v budget="$budget_kb" -v ceil="$over_kb" '
+plan=$(printf '%s\n' "$table" | REM="$rem" awk -v holders="$holders" -v loose="$loose" -v allloose="$allloose" -v budget="$budget_kb" -v ceil="$over_kb" -v direct="$direct_kb" '
   { par[$1] = $2 }
   function drop(i) { gone[i] = 1; total -= kb[i]; if (cls[i] != "unadmitted") adm -= kb[i]; print pid[i], kb[i], cls[i] }
   END {
@@ -246,7 +252,7 @@ plan=$(printf '%s\n' "$table" | REM="$rem" awk -v holders="$holders" -v loose="$
       for (i = 1; i <= m && total > ceil; i++) if (!gone[i]) drop(i)
     }
     if (budget > 0 && total > budget && adm <= budget)
-      for (i = 1; i <= m && total > budget; i++) if (cls[i] == "unadmitted" && !gone[i]) drop(i)
+      for (i = 1; i <= m && total > budget; i++) if (cls[i] == "unadmitted" && !gone[i] && kb[i] >= direct) drop(i)
   }')
 while read -r pid kb cls; do
   [ -n "$pid" ] || continue
@@ -255,7 +261,7 @@ done <<EOF5
 $plan
 EOF5
 
-# A third thing, which kills nothing: a cue that no pool holder is above and that keeps many cores busy for two
+# A fourth thing, which kills nothing: a cue that no pool holder is above and that keeps many cores busy for two
 # passes in a row is moved to background priority (see above).
 hot=
 mkdir -p "$dir/hot"

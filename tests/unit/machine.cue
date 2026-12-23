@@ -2071,3 +2071,110 @@ cases: "the watchdog, given a process table and no kill stand-in, signals nothin
 		{get: "log.0", matches: "would kill pid=2001 .*reason=over"},
 	]
 }
+cases: "a cue the watchdog killed for the total is put in line again, as after pressure, and one killed for its own size is not": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogRequeue"},
+		{keep: "r"},
+		{get: "total", expect: true},
+		{use: "r"},
+		{get: "pressure", expect: true},
+		{use: "r"},
+		{get: "over", expect: false, why: "a cue past the ceiling is too big for the machine: evaluating it again would only kill it again"},
+		{use: "r"},
+		{get: "none", expect: false},
+	]
+}
+cases: "the watchdog holds the incident's forty 7 GB cues to the budget in one pass: the ceiling step and then the budget step both run": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			table: [[3000, 1, 7, 0, "cue"], [3001, 1, 7, 0, "cue"], [3002, 1, 7, 0, "cue"], [3003, 1, 7, 0, "cue"], [3004, 1, 7, 0, "cue"], [3005, 1, 7, 0, "cue"], [3006, 1, 7, 0, "cue"], [3007, 1, 7, 0, "cue"], [3008, 1, 7, 0, "cue"], [3009, 1, 7, 0, "cue"], [3010, 1, 7, 0, "cue"], [3011, 1, 7, 0, "cue"], [3012, 1, 7, 0, "cue"], [3013, 1, 7, 0, "cue"], [3014, 1, 7, 0, "cue"], [3015, 1, 7, 0, "cue"], [3016, 1, 7, 0, "cue"], [3017, 1, 7, 0, "cue"], [3018, 1, 7, 0, "cue"], [3019, 1, 7, 0, "cue"], [3020, 1, 7, 0, "cue"], [3021, 1, 7, 0, "cue"], [3022, 1, 7, 0, "cue"], [3023, 1, 7, 0, "cue"], [3024, 1, 7, 0, "cue"], [3025, 1, 7, 0, "cue"], [3026, 1, 7, 0, "cue"], [3027, 1, 7, 0, "cue"], [3028, 1, 7, 0, "cue"], [3029, 1, 7, 0, "cue"], [3030, 1, 7, 0, "cue"], [3031, 1, 7, 0, "cue"], [3032, 1, 7, 0, "cue"], [3033, 1, 7, 0, "cue"], [3034, 1, 7, 0, "cue"], [3035, 1, 7, 0, "cue"], [3036, 1, 7, 0, "cue"], [3037, 1, 7, 0, "cue"], [3038, 1, 7, 0, "cue"], [3039, 1, 7, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "count", expect: 35, why: "280 GB held: 27 go for the ceiling (91 GB left), 8 more for the budget (35 GB), and a pass that stopped at the ceiling would leave 91"},
+	]
+}
+cases: "the watchdog leaves cues under the wrapper's direct-run size alone for the budget: they run outside the pool, and killing them frees almost nothing": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=50 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 39.5, 0, "cue"], [4001, 1, 0.6, 0, "cue"], [4002, 1, 0.3, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "40.4 GB held, 40 allowed, but the two unadmitted ones are under 1 GB"},
+	]
+}
+cases: "the watchdog reads a ps name in parentheses as a cue and a name like cue-lsp as no cue, and the ceiling still takes a cue under the direct-run size": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			table: [[2001, 1, 100, 0, "(cue)"], [2002, 1, 100, 0, "cue-lsp"], [2003, 1, 3, 0, "/opt/bin/cue"]]
+		}]},
+		{get: "killed", expect: [2001], why: "(cue) is a cue and is killed for its size; the 100 GB cue-lsp is no cue and is left"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_WATCHDOG_MAX_GB: "1"}
+			table: [[2001, 1, 0.6, 0, "cue"], [2002, 1, 0.5, 0, "cue"], [2003, 1, 0.4, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [2001], why: "1.5 GB held, 1 allowed by the ceiling: it takes the 0.6 GB cue, though under the direct-run size"},
+	]
+}
+cases: "the watchdog reads holders by their records: a dead holder admits nothing, a record for another pid is not the holder's, `cue` alone or `mem=` alone admits": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=62"}]
+			table: [[3001, 1000, 30, 0, "cue"], [4001, 1, 25, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [3001], why: "holder 1000 is not in the table: dead, so it admits nothing and the larger cue under it goes"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "999 4 cue mem=62"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 30, 0, "cue"], [4001, 1, 25, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [3001], why: "the record names pid 999, not 1000: slot.ts's weightOf takes it for a plain weight, so nothing is admitted"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 30, 0, "cue"], [4001, 1, 25, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [4001], why: "`cue` alone admits: the unadmitted cue goes"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 mem=8"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 30, 0, "cue"], [4001, 1, 25, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [4001], why: "`mem=` alone admits too"},
+	]
+}
+cases: "the watchdog takes the pressure kill first and counts it gone before the total, and kills nothing for an unusable ceiling": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40", CUE_WATCHDOG_LEVEL: "5", CUE_WATCHDOG_SWAP_GB_NOW: "20"}
+			table: [[2001, 1, 30, 0, "cue"], [2002, 1, 25, 0, "cue"], [2003, 1, 20, 0, "cue"], [2004, 1, 4, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [2001, 2002], why: "79 GB held: pressure takes the 30 GB one (49 left), the total the next, the 25 GB one (24 left); a total that still counted the first would also take the 20 GB one"},
+	]
+}
+cases: "the watchdog given an empty or non-numeric ceiling or budget never kills every cue": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_WATCHDOG_MAX_GB: "0"}
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 20, 0, "cue"]]
+		}]},
+		{keep: "ceilingBad"},
+		{get: "killed", expect: []},
+		{use: "ceilingBad"},
+		{get: "code", expect: 1, why: "an unusable ceiling stops the pass with an error, killing nothing"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "", PRONTO_CUE_MEM_FILE: "/nonexistent", CUE_WATCHDOG_MAX_GB: "96"}
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 20, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "a budget that is empty or unreadable kills nothing by itself, and 40 GB is within the ceiling"},
+	]
+}
