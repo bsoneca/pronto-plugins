@@ -1,5 +1,8 @@
 # Exercise the two public entry points, including their exit codes.
 def main [] {
+    if $nu.os-info.name == 'macos' {
+        ^./saytw --script tools.nu mise exec deno@2.5.0 -- /bin/sh evolution/native-check.sh
+    }
     let script = './factory/evolution/run.nu'
     let owners = ^./saytw --script $script lookup | from json
     if ($owners != (^bin/pronto-factory evolution lookup | from json)) or (

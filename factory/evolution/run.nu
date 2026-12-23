@@ -20,7 +20,16 @@ def main [command?: string, ...extra: string] {
     }
     let root = mktemp --directory | path expand
     let result = try {
-        ^./saytw --script tools.nu mise ...$args --unstable-worker-options $"--allow-read=($root)" $"--allow-write=($root)" factory/evolution/replay.js $root | complete
+        if $nu.os-info.name == 'macos' {
+            let src = $root | path join src
+            let scratch = $root | path join scratch
+            mkdir ($src | path join evolution) ($src | path join spike) $scratch
+            cp factory/evolution/replay.js factory/evolution/calibrate.js factory/evolution/compare.js factory/evolution/example.json ($src | path join evolution)
+            cp factory/spike/spike.js factory/spike/checks.json ($src | path join spike)
+            ^./saytw --script tools.nu mise exec deno@2.5.0 -- /bin/sh evolution/native.sh $src $scratch evolution/replay.js | complete
+        } else {
+            ^./saytw --script tools.nu mise ...$args --unstable-worker-options $"--allow-read=($root)" $"--allow-write=($root)" factory/evolution/replay.js $root | complete
+        }
     } finally { rm --recursive $root }
     print --no-newline $result.stdout
     print --stderr --no-newline $result.stderr

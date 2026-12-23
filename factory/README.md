@@ -21,7 +21,9 @@ Read `comparisons` in the replay JSON. `review` invites human review, `keep` ret
 
 `bin/pronto-factory evolution lookup` shows the baseline candidates relative to [the pinned shipping example](evolution/shipping). Both JavaScript files deny free shipping at exactly 5000 cents. The lookup checks `shipping.js` against a fresh CUE export and traces it to the generator and policy. The handwritten `behavior.js` owns its own comparison. The list is alphabetical, not a prediction of which edit will fix the bug.
 
-Once Sayt, mise, CUE and Deno are cached, the example runs offline. It takes no user-supplied code or repository, credentials, board connection or publish option. Testing executable patches still requires isolated Factory actors and the full app gate.
+Once Sayt, mise, CUE and Deno are cached, the example runs offline. It takes no user-supplied code or repository, credentials, board connection or publish option.
+
+On macOS, run verification directly. Replay starts Deno under `sandbox-exec` with a clean environment, read-only staged modules and a disposable writable home. It stops if macOS cannot apply the profile, including inside another `sandbox-exec`. Verification tests the profile with Deno's own restrictions lifted. Other platforms retain the bundled Deno worker checks only. This tests trusted calibration code, not untrusted patches or the full app gate.
 
 Regenerate the fixture with `./saytw --script tools.nu cue export ./factory/evolution -e example --out json > factory/evolution/example.json`.
 
