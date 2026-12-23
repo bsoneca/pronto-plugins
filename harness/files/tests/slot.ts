@@ -661,9 +661,14 @@ export function segmentsFree(ipcs: string, limit: number): number {
   return limit - used;
 }
 // A system tool's output, or null when it fails (`sysctl`, `ipcs`: what the image needs is held by its own check).
+// sysctl is /usr/sbin/sysctl on a Mac, which a PATH without /usr/sbin (cron's) does not reach. A tool that cannot be started
+// is null too: Deno throws from output() itself, before it has a promise to catch.
 const run = async (cmd: string, args: string[]) => {
-  const out = await new Deno.Command(cmd, { args, stdout: "piped", stderr: "null" }).output().catch(() => null);
-  return out?.success ? new TextDecoder().decode(out.stdout) : null;
+  try {
+    const bin = cmd === "sysctl" && Deno.build.os === "darwin" ? "/usr/sbin/sysctl" : cmd;
+    const out = await new Deno.Command(bin, { args, stdout: "piped", stderr: "null" }).output();
+    return out.success ? new TextDecoder().decode(out.stdout) : null;
+  } catch { return null; }
 };
 async function freeSegments(): Promise<{ free: number; limit: number } | null> {
   if (Deno.build.os !== "darwin") return null;
@@ -672,7 +677,7 @@ async function freeSegments(): Promise<{ free: number; limit: number } | null> {
   return limit > 0 && ipcs !== null ? { free: segmentsFree(ipcs, limit), limit } : null;
 }
 // The share of the machine's memory still available (kern.memorystatus_level, %), on a Mac; null elsewhere or when unreadable.
-const freeMemoryPct = async (): Promise<number | null> => {
+export const freeMemoryPct = async (): Promise<number | null> => {
   if (Deno.build.os !== "darwin") return null;
   const out = await run("sysctl", ["-n", "kern.memorystatus_level"]);
   const n = out === null ? NaN : Number(out.trim());
@@ -1322,8 +1327,14 @@ const answering = async (door: number) => {
 };
 // What listens in the range from `door`, named: its command, pid and parent (`under`). Without lsof or
 // ps (a sandbox), the ports alone.
-const runOut = (cmd: string, args: string[]) => new Deno.Command(cmd, { args, stdout: "piped", stderr: "null" }).output()
-  .then((o) => new TextDecoder().decode(o.stdout), () => "");
+// lsof is /usr/sbin/lsof on a Mac, which a PATH without /usr/sbin (cron's) does not reach. A tool that cannot be started gives "":
+// Deno throws from output() itself, before it has a promise to catch.
+export const runOut = async (cmd: string, args: string[]) => {
+  try {
+    const bin = cmd === "lsof" && Deno.build.os === "darwin" ? "/usr/sbin/lsof" : cmd;
+    return new TextDecoder().decode((await new Deno.Command(bin, { args, stdout: "piped", stderr: "null" }).output()).stdout);
+  } catch { return ""; }
+};
 const nameListeners = async (ls: ReturnType<typeof listenersIn>) => {
   const named = [];
   for (const l of ls) {

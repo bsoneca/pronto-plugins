@@ -136,7 +136,7 @@ and does not touch Homebrew's files. It runs `brew unlink cue`, which takes Home
 `<prefix>/opt/cue`) in place, and writes `cue-plain` at that name. The script is the wrapper's front door: it hands the wrapper
 Homebrew's keg cue as `CUE_BUDGET_REAL` (the cue that ran before, now claiming) and runs it; it stops with 127, never running a cue
 unbudgeted, when the wrapper is not installed. Without the keg it puts mise's shims last on the PATH and the wrapper asks `mise exec`
-once for the folder's pinned cue. The wrapper leaves the script out of its search for the real cue by the same second line it
+once for the folder's pinned cue. The wrapper itself, when its search finds no cue but passed this script, runs the keg beside it (`<prefix>/opt/cue/bin/cue`): a folder that pins no cue, in a mise shell, still gets a cue, through the budget; a pinned cue ahead of it still wins. The wrapper leaves the script out of its search for the real cue by the same second line it
 leaves other wrappers out by, so the two never call each other.
 
 - Undo: `bin/pronto-machine plain-cue --remove` deletes the script and runs `brew link cue`. `bin/pronto-machine remove` does it too,
