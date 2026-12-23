@@ -10,6 +10,9 @@
 #                                    3 not installed (no budget folder, or no cue wrapper in it)
 #
 # CUE_BUDGET_DIR names another installed folder to compare (install.sh always writes the default, which the plist names).
+# It also says whether a plain `cue` stands where a process without mise's PATH finds it (PRONTO-3027): on this PATH and in
+# CUE_PLAIN_DIRS (default Homebrew's and /usr/local's bin). One that is no budget wrapper claims nothing, so it is stale until
+# bin/pronto-machine plain-cue puts the wrapper's front door there (the script, machine/cue-plain, is compared with the checkout's).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 dest=${CUE_BUDGET_DIR:-$HOME/.local/share/pronto/cue-budget}
@@ -55,8 +58,41 @@ else
   line launchd "no launchctl here: the watchdog is not checked"
 fi
 
+filesstale=$stale
+# The plain cue: every cue a process can reach by name outside mise. A budget wrapper (marked on its second line) or mise's
+# shims (which the wrapper starts again through mise exec) are fine; the plain-cue script must be the checkout's.
+plain=0
+wrapped=0
+seen=:
+set -f; IFS=:
+for d in $PATH:${CUE_PLAIN_DIRS-/opt/homebrew/bin:/usr/local/bin}; do
+  [ -n "$d" ] || continue
+  case "$seen" in *":$d:"*) continue ;; esac
+  seen="$seen$d:"
+  case "$d" in */mise/shims) continue ;; "$dest") wrapped=1; continue ;; esac
+  [ -f "$d/cue" ] && [ -x "$d/cue" ] || continue
+  # The tool's own cue under mise's installs stands behind the wrapper on a mise PATH: it is what the wrapper runs.
+  case "$d" in */mise/installs/*) [ "$wrapped" = 1 ] && continue ;; esac
+  if head -n 2 "$d/cue" | grep -q "^# cue, through the machine's memory budget"; then
+    wrapped=1
+    if ! grep -q '^# plain-cue shim' "$d/cue"; then line "plain cue" "$d/cue is a budget wrapper"
+    elif cmp -s "$here/cue-plain" "$d/cue"; then line "plain cue" "$d/cue same $(sum "$here/cue-plain")"
+    else stale=1; plain=1; line "plain cue" "$d/cue differs from the checkout's cue-plain: installed $(sum "$d/cue"), checkout $(sum "$here/cue-plain")"
+    fi
+  else
+    stale=1; plain=1; line "plain cue" "$d/cue is not budgeted: a process without mise's PATH runs it claiming nothing"
+  fi
+done
+unset IFS; set +f
+[ "$plain" = 1 ] || case "$out" in *"plain cue"*) ;; *) line "plain cue" "none outside mise" ;; esac
+
 if [ "$stale" = 1 ]; then
-  echo "cue-budget: stale against machine/ at $rev ($dest): run bin/pronto-machine install from an up-to-date checkout"
+  if [ "$filesstale" = 1 ]; then
+    echo "cue-budget: stale against machine/ at $rev ($dest): run bin/pronto-machine install from an up-to-date checkout"
+    [ "$plain" = 0 ] || echo "cue-budget: and a plain cue outside mise is not the budget's wrapper: then run bin/pronto-machine plain-cue (undo: plain-cue --remove)"
+  else
+    echo "cue-budget: files current with machine/ at $rev ($dest), but a plain cue is not budgeted: run bin/pronto-machine plain-cue from this checkout (undo: plain-cue --remove)"
+  fi
   printf '%s' "$out"
   exit 1
 fi
