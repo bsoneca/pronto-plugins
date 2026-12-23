@@ -5,7 +5,7 @@
 import { processes, treeOf } from "../slot.ts";
 import { checkGap, type KnownGap } from "./gap.ts";
 export type Step = Record<string, any> & { by?: string; timeout?: number; why?: string };
-export type ActorDef = { name: string; device?: string; locale?: string } & Record<string, any>;
+export type ActorDef = { name: string; device?: string; locale?: string; expectPageErrors?: string[] } & Record<string, any>;
 export type Scenario = { id: string; slow?: true; shares?: string[]; accepts: string[]; actors: Record<string, ActorDef>; steps: Step[]; flags?: string[]; production?: true; standin?: true; knownGap?: KnownGap };
 export type Screen = { viewport?: { width: number; height: number }; device?: string };
 export type Spec = {

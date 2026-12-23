@@ -21,6 +21,7 @@ import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
 import { databaseRefusal, openHref, placeOf, psqlEnv, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file, readRestarts, readSwap, restartsSince, loadWaits, ownLoadWait, readLoad, stepLimit, type Failure, type Restart } from "./scenarios/flakes.ts";
+import { watchPageErrors } from "./scenarios/pageerrors.ts";
 import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
 import { gpuOutcome, gpuPolicy, PROBE, type GL } from "./scenarios/gpu.ts";
@@ -125,6 +126,12 @@ const anon: APIRequestContext = await request.newContext({ ignoreHTTPSErrors: tr
 const pageErrors: string[] = [];
 // The scenarios whose page threw: failed in the verdict, whatever their steps did.
 const pageErrorIds = new Set<string>();
+// A page's errors reach the runner as events: its flush answers after every one the page sent before (scenarios/pageerrors.ts).
+// It runs before a page is closed or navigated away for good, so an error thrown just before is counted; a page that does not answer in 5 s is left.
+const watched = new Map<Page, () => Promise<void>>();
+// The declared page errors each actor's page threw, by "scenario/actor".
+const provoked = new Map<string, Set<string>>();
+const flushed = (p: Page) => closing(watched.get(p)?.() ?? Promise.resolve(), 5_000);
 
 // A flag (flags_spec.cue) as the door answers it, asked once and held: a step marked with one runs
 // only where that flag is on. A flag the door says is off, disabled or not there (ofrepFlag, scenarios/select.ts)
@@ -340,7 +347,12 @@ export class Run {
     page.on("request", (r) => { const u = call(r.url()); if (u) mark(`asked ${r.method()} ${u}`); });
     page.on("response", (r) => { const u = call(r.url()); if (u) mark(`answered ${r.status()} ${r.request().method()} ${u}`); });
     page.on("requestfailed", (r) => { const u = call(r.url()); if (u) mark(`failed ${r.method()} ${u}: ${r.failure()?.errorText ?? "?"}`); });
-    page.on("pageerror", (e) => { pageErrorIds.add(this.s.id); pageErrors.push(`${this.s.id}/${key}: ${e.message}`); });
+    // An error this actor's scenario provokes on purpose is declared on the actor (`expectPageErrors`, its full message): it is not a failure, and not seeing it is.
+    const declared: string[] = a.def.expectPageErrors ?? [];
+    watched.set(page, (await watchPageErrors(page, (message) => {
+      if (declared.includes(message)) { (provoked.get(`${this.s.id}/${key}`) ?? provoked.set(`${this.s.id}/${key}`, new Set()).get(`${this.s.id}/${key}`)!).add(message); return; }
+      pageErrorIds.add(this.s.id); pageErrors.push(`${this.s.id}/${key}: ${message}`);
+    })).flush);
     page.on("console", (m) => { a.consoles.push(`${key} ${m.type()}: ${m.text()}`); if (a.consoles.length > 60) a.consoles.shift(); });
     hooks.tab?.(this, a);
     await cdp.send("WebAuthn.enable");
@@ -513,6 +525,7 @@ export class Run {
     if ("revisit" in st) {
       // The tab closed, and the app opened again in a new one: the tab's sessionStorage goes with it.
       const to = await this.fill(st.revisit);
+      await flushed(p);
       await p.close();
       await this.tab(a);
       await a.page.goto(openHref(to, URL_, onProduction || this.readOnly));
@@ -1137,6 +1150,12 @@ export class Run {
   // error): the two are kept apart, and neither is a close that finished.
   async close(wedged = false): Promise<{ open: string[]; rejected: string[] }> {
     const open: string[] = [], rejected: string[] = [];
+    if (!wedged) {
+      await Promise.all([...this.actors.values()].map((a) => flushed(a.page)));
+      for (const a of this.actors.values()) for (const message of a.def.expectPageErrors ?? []) {
+        if (!provoked.get(`${this.s.id}/${a.key}`)?.has(message)) { pageErrorIds.add(this.s.id); pageErrors.push(`${this.s.id}/${a.key}: the page error it declares did not occur: ${message}`); }
+      }
+    }
     for (const a of this.actors.values()) {
       const c = closing(a.ctx.close(), 30_000);
       if (wedged) continue;

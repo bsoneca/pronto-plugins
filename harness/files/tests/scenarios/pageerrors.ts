@@ -1,0 +1,53 @@
+// What a page threw, seen with or without SES (PRONTO-4724). SES's lockdown listens for `error` and
+// `unhandledrejection`, calls preventDefault on both and logs to the console, so Playwright's
+// `pageerror` never fires for an app that runs it, and SES logs a rejection only when the page unloads.
+// A script that runs before the page's own listens first, in the capture phase: SES's preventDefault
+// does not stop other listeners. It keeps the binding and the functions it calls in its own closure,
+// so lockdown() and the app cannot take them away.
+import type { Page } from "npm:playwright@1.65.1";
+
+// Only an error event of the window itself: a failed <img>, <script> or <link> fires `error` at its
+// element, which the capture phase also sees and `pageerror` never reports.
+export const listen = `(() => {
+  const send = globalThis.__prontoPageError;
+  if (typeof send !== "function") return;
+  const win = globalThis, add = win.addEventListener.bind(win);
+  // What Playwright's pageerror says of a value: an Error's message, a string or number as it is, and a
+  // thing without a message by its class ("Object"), whatever its getters do.
+  const text = (v) => {
+    if (v === null || v === undefined) return String(v);
+    if (typeof v === "object" || typeof v === "function") {
+      try { if ("message" in v) return String(v.message); } catch { return "Object"; }
+      try { return String(v.constructor?.name ?? "Object"); } catch { return "Object"; }
+    }
+    try { return String(v); } catch { return "Object"; }
+  };
+  const tell = (message) => { try { send(message); } catch { /* the page is going */ } };
+  // An error event with no error behind it is the browser's own notice, which pageerror never says: a
+  // ResizeObserver loop, a Worker's error passed up (the worker's own throw reaches pageerror itself),
+  // and a null thrown ("Uncaught null"), which is the one of them that is the page's.
+  add("error", (ev) => {
+    if (ev.target !== win) return;
+    if (ev.error !== undefined && ev.error !== null) tell(text(ev.error));
+    else if (ev.message === "Uncaught null") tell("null");
+  }, true);
+  add("unhandledrejection", (ev) => tell(text(ev.reason)), true);
+})();`;
+
+// Reports each error of the page once: Playwright's `pageerror` (a page without SES) and the listener
+// above both see an error that SES leaves alone. One error seen by both counts once, and two errors of
+// the same message count twice, each side counting its own and the larger count standing.
+export async function watchPageErrors(page: Page, report: (message: string) => void) {
+  const native = new Map<string, number>(), listened = new Map<string, number>(), shown = new Map<string, number>();
+  const note = (side: Map<string, number>, message: string) => {
+    side.set(message, (side.get(message) ?? 0) + 1);
+    const n = Math.max(native.get(message) ?? 0, listened.get(message) ?? 0);
+    if (n > (shown.get(message) ?? 0)) { shown.set(message, n); report(message); }
+  };
+  page.on("pageerror", (e) => note(native, e.message));
+  await page.exposeFunction("__prontoPageError", (message: string) => note(listened, String(message)));
+  await page.addInitScript(listen);
+  // A report is an event from the page that the browser delivers in order with the answer to a later
+  // call on the same connection: once this call has answered, every error thrown before it is counted.
+  return { flush: async () => { if (!page.isClosed()) await page.evaluate(() => 0).catch(() => {}); } };
+}

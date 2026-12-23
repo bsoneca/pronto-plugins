@@ -1,0 +1,53 @@
+// What the scenario runner counts as a page error (harness/files/tests/scenarios/pageerrors.ts, PRONTO-4724), in a real
+// Chromium on a stand-in page, with SES's lockdown and without it. SES calls preventDefault on `error` and
+// `unhandledrejection`, so Playwright's own `pageerror` says nothing under it; each case below ran green on the runner as it
+// was only by counting nothing. The same cases hold without SES, where `pageerror` itself counts them.
+package unit
+
+_throw:  "setTimeout(() => { throw new Error(\"uncaught\") }, 20)"
+_frame:  "const f = document.createElement(\"iframe\"); f.src = \"/frame\"; document.body.append(f)"
+
+// script: what the page runs; reported: what the runner counts, in order; why: only when not plain.
+_pageErrors: {
+	"an uncaught throw": {script: _throw, reported: ["uncaught"]}
+	"an error reported on purpose with reportError": {script: "setTimeout(() => reportError(new TypeError(\"handled\")), 20)", reported: ["handled"], why: "a handled error that is reported looks like a crash, as it does without SES"}
+	"an unhandled rejection": {script: "Promise.reject(new Error(\"rejected\"))", reported: ["rejected"]}
+	"a rejection handled a moment later": {script: "const p = Promise.reject(new Error(\"late\")); setTimeout(() => p.catch(() => {}), 20)", reported: ["late"], why: "Chromium reports it without SES, and so does the runner"}
+	"two separate errors of one message": {script: "setTimeout(() => { throw new Error(\"same\") }, 20); setTimeout(() => { throw new Error(\"same\") }, 40)", reported: ["same", "same"], why: "one event counts once, two events count twice"}
+	"a thrown string": {script: "setTimeout(() => { throw \"a string\" }, 20)", reported: ["a string"]}
+	"a thrown null": {script: "setTimeout(() => { throw null }, 20)", reported: ["null"]}
+	"a thrown object whose message getter throws": {script: "setTimeout(() => { throw { get message() { throw new Error(\"getter\") } } }, 20)", reported: ["Object"]}
+	"a rejection with a string": {script: "Promise.reject(\"plain\")", reported: ["plain"]}
+	"an error in an iframe": {script: _frame, reported: ["frame"], why: "SES locks the top page only; pageerror and the listener both see it and it counts once"}
+	"an error in a worker": {script: "new Worker(\"/worker.js\")", reported: ["worker"], why: "SES traps errors only where there is a window, so a worker's reaches pageerror itself"}
+	"an error after the app deleted the binding": {script: "delete globalThis.__prontoPageError; \(_throw)", reported: ["uncaught"], why: "the listener holds the binding in its own closure"}
+	// The controls: what pageerror never says stays unsaid.
+	"a broken image and a broken script": {script: "for (const [t, a] of [[\"img\", \"/missing.png\"], [\"script\", \"/missing.js\"]]) { const e = document.createElement(t); e.src = a; document.body.append(e) }", reported: [], why: "a failed resource load fires `error` at its element, not at the window"}
+	"a ResizeObserver loop notice": {script: "const el = document.body.appendChild(document.createElement(\"div\")); let n = 0; new ResizeObserver(() => { el.style.height = (++n % 2 ? 10 : 20) + \"px\" }).observe(el); el.style.height = \"5px\"", reported: [], why: "Chromium raises it as an error event that pageerror never reports, with or without SES"}
+}
+
+_pageErrors: [string]: {script: string, reported: [...string], why?: string}
+
+cases: {
+	for name, c in _pageErrors for under in ["under SES", "without SES"] {
+		"\(name), \(under)": {suite: "harness", steps: [
+			{call: "harness.pageErrors", args: [{script: c.script, ses: under == "under SES"}]},
+			{get: "reported", expect: c.reported, if c.why != _|_ {why: c.why}},
+		]}
+	}
+	// An error thrown just before the page navigates away, and one right before it is closed, still counts: the runner asks the
+	// page one more thing and the answer comes after every report the page sent before it.
+	"an error thrown just before a navigation, under SES": {suite: "harness", steps: [
+		{call: "harness.pageErrors", args: [{script: "throw new Error(\"uncaught\")", ses: true, nav: true}]},
+		{get: "reported", expect: ["uncaught"]},
+	]}
+	"an error thrown just before the page is closed, under SES": {suite: "harness", steps: [
+		{call: "harness.pageErrors", args: [{script: "throw new Error(\"last\")", ses: true, close: true}]},
+		{get: "reported", expect: ["last"]},
+	]}
+	// What Playwright's pageerror alone says, which is all the runner counted: nothing, under SES.
+	"Playwright's pageerror alone says nothing of a throw under SES": {suite: "harness", steps: [
+		{call: "harness.pageErrors", args: [{script: _throw, ses: true}]},
+		{get: "native", expect: [], why: "the blindness PRONTO-4724 is about; the listener is what counts the error"},
+	]}
+}

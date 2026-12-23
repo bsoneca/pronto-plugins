@@ -1035,3 +1035,36 @@ export function linkedCaseCache() {
     return { exit: result.code, entries: [...Deno.readDirSync(target)].length };
   });
 }
+
+// What the scenario runner counts as a page error (harness/files/tests/scenarios/pageerrors.ts, PRONTO-4724): a real Chromium
+// on a stand-in page, with or without SES's lockdown (native/ses.umd.min.js, the file omnishell ships), its `script` run in the page.
+// `reported` is what the runner counts; `native` is Playwright's own pageerror, which is all the runner saw before. `nav` runs
+// `script` and then navigates away at once; `close` closes the page right after, the way a scenario's end does.
+import { chromium } from "npm:playwright@1.65.1";
+import { watchPageErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
+const ses = Deno.readTextFileSync(new URL("../../native/ses.umd.min.js", import.meta.url));
+export async function pageErrors({ script, ses: locked = false, nav = false, close = false }) {
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => {
+    const path = new URL(r.url).pathname;
+    if (path === "/frame") return new Response(`<script>setTimeout(() => { throw new Error("frame") }, 10)</script>`, { headers: { "content-type": "text/html" } });
+    if (path === "/worker.js") return new Response(`setTimeout(() => { throw new Error("worker") }, 10)`, { headers: { "content-type": "text/javascript" } });
+    if (path.startsWith("/missing")) return new Response("no", { status: 404 });
+    return new Response("<!doctype html><p>x", { headers: { "content-type": "text/html" } });
+  });
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    const native = [], reported = [];
+    page.on("pageerror", (e) => native.push(e.message));
+    const watch = await watchPageErrors(page, (m) => reported.push(m));
+    await page.goto(`http://127.0.0.1:${server.addr.port}/`);
+    if (locked) { await page.addScriptTag({ content: ses }); await page.addScriptTag({ content: `lockdown({ errorTaming: "unsafe" });` }); }
+    if (nav) await page.addScriptTag({ content: `setTimeout(() => { setTimeout(() => { ${script} }, 0); setTimeout(() => { location.href = "about:blank" }, 0) }, 0)` }).then(() => page.waitForURL("about:blank"));
+    else await page.addScriptTag({ content: script });
+    // No wait where the case is about the runner not waiting: `nav` ends at the navigation, `close` runs a throw in the script itself.
+    if (!nav && !close) await page.waitForTimeout(150);
+    await watch.flush();
+    if (close) await page.close();
+    return { native, reported };
+  } finally { await browser.close(); await server.shutdown(); }
+}
