@@ -40,6 +40,8 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/scenarios/migrations.ts` | where an app keeps its migrations (`migrationDirs(root)`: the defaults and `.pronto/check-inputs.json`'s), read on the host by the rehearsal and passed to `rehearsalPlan`; imported by no driver an image runs, so `guard-image` never sees its path literals |
 | `tests/slow.ts` | the throttling a slowed scenario's pages get, as a preview's |
 
+`tests/lint.ts image` reads a service from the script its image's own ENTRYPOINT or CMD starts, and from the scripts that Dockerfile caches. A command that replaces the entrypoint from outside the image is not read: a compose `command:` or `entrypoint:`, a Kubernetes container `command`/`args`, a Cloud Run job's `command`/`args` (infra/gcp `runJobs`). Compose has such commands only on check drivers (`check-*`, `integrate`), which the driver check covers; the node engine's manifests take their commands from compose or run external images; one Cloud Run job, Studio's `studio-check`, runs `/app/builder/job.ts` through its args, and is covered only because the builder's Dockerfile also caches that file. A script started that way must also be a `RUN deno cache` root of its image, or its imports go unchecked.
+
 The scenario files above go only to an app that runs scenarios (it has `tests/scenarios.ts`).
 
 ### The `sessions` step

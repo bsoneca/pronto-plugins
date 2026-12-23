@@ -1166,6 +1166,23 @@ cases: "a script inside sh -c is read, and so are export-from, import() with a l
 	]
 }
 
+// A string after a property named from or import is not a module (Array.from("abc")); a type-only import is erased before deno runs a file,
+// so its target need not be in the image unless the image type-checks that script (deno check, --check). `import { type T }` is not erased.
+_svcFrom: "const a = Array.from(\"abc\"); const b = Uint8Array.from(\"abc\", (c) => c.length); const d = x.import(\"y\"); export {};\n"
+_svcTypes: "import type { T } from \"./types.ts\";\nexport type { U } from \"./types.ts\";\nimport type * as N from \"./types.ts\";\nexport {};\n"
+cases: "Array.from(\"abc\") is no import, a type-only import is skipped unless the image type-checks, and a real missing import beside them still fails": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": _svcKeys, "keys/main.ts": _svcFrom}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "properties named from and import take strings that are no module"},
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": _svcKeys, "keys/main.ts": _svcFrom + "import \"./real.ts\";\n"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/main.ts imports ./real.ts: keys/real.ts is not in the image (/app/keys/real.ts)"}, why: "beside them, a real missing import fails"},
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": _svcKeys, "keys/main.ts": _svcTypes, "keys/types.ts": "export type T = 1; export type U = 1;\n"}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "deno run runs main.ts without types.ts: import type, export type ... from, import type * are erased"},
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": _svcKeys, "keys/main.ts": _svcTypes + "import { type V } from \"./types.ts\";\n", "keys/types.ts": "export type V = 1;\n"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/main.ts imports ./types.ts: keys/types.ts is not in the image (/app/keys/types.ts)"}, why: "import { type T } is still loaded by deno run (checked against deno 2.9), so its file is needed"},
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": _svcKeys + "RUN deno check --no-config /app/keys/main.ts\n", "keys/main.ts": _svcTypes, "keys/types.ts": "export type T = 1; export type U = 1;\n"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/main.ts imports ./types.ts: keys/types.ts is not in the image (/app/keys/types.ts)"}, why: "a script the image type-checks needs its types"},
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": _svcKeys + "RUN deno cache --check --no-config /app/keys/main.ts\n", "keys/main.ts": _svcTypes, "keys/types.ts": "export type T = 1; export type U = 1;\n"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/main.ts imports ./types.ts: keys/types.ts is not in the image (/app/keys/types.ts)"}, why: "deno cache --check too"},
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": _svcKeys + "RUN deno cache --no-config /app/keys/main.ts\n", "keys/main.ts": _svcTypes, "keys/types.ts": "export type T = 1; export type U = 1;\n"}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "plain deno cache does not type-check (checked against deno 2.9)"},
+	]
+}
+
 cases: "an image built outside the app is a stated limit when it is a library or plugin image, and a failure when it is unknown": {
 	suite: "harness"
 	steps: [

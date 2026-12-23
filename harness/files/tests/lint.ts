@@ -255,8 +255,8 @@ async function image(project: string, name: string, seen = new Set<string>()): P
 // Strings of a source file outside its comments, whether each is an import specifier, and whether it is a path
 // resolved from the file itself (`new URL("./x", import.meta.url)`); and the lines of an import() whose argument
 // is computed (a variable or a template with ${}), which no static read can follow.
-function scan(src: string): { lits: [string, boolean, boolean][]; computed: number[] } {
-  const lits: [string, boolean, boolean][] = [];
+function scan(src: string): { lits: [string, boolean, boolean, boolean][]; computed: number[] } {
+  const lits: [string, boolean, boolean, boolean][] = [];
   const computed: number[] = [];
   const line = (at: number) => src.slice(0, at).split("\n").length;
   let i = 0;
@@ -271,10 +271,12 @@ function scan(src: string): { lits: [string, boolean, boolean][]; computed: numb
         if (c !== "`" && src[j] === "\n") break;
         s += src[j++];
       }
-      const before = src.slice(Math.max(0, i - 20), i);
-      const imported = /\b(from|import)\s*\(?\s*$/.test(before);
-      if (c === "`" && s.includes("${")) { if (/\bimport\s*\(\s*$/.test(before)) computed.push(line(i)); }
-      else lits.push([s, imported, /^\s*,\s*import\.meta\.url\b/.test(src.slice(j + 1, j + 40))]);
+      // A module specifier follows `from` or a bare `import` (a clause), or `import(`; never a property: Array.from("abc"), x.import("y").
+      const before = src.slice(Math.max(0, i - 24), i);
+      const clause = /(?:^|[^.\w$])(?:from|import)\s*$/.test(before);
+      const imported = clause || /(?:^|[^.\w$])import\s*\(\s*$/.test(before);
+      if (c === "`" && s.includes("${")) { if (/(?:^|[^.\w$])import\s*\(\s*$/.test(before)) computed.push(line(i)); }
+      else lits.push([s, imported, /^\s*,\s*import\.meta\.url\b/.test(src.slice(j + 1, j + 40)), imported && clause && typeOnly(src.slice(Math.max(0, i - 3000), i))]);
       i = j + 1;
       continue;
     }
@@ -283,6 +285,12 @@ function scan(src: string): { lits: [string, boolean, boolean][]; computed: numb
   }
   return { lits, computed };
 }
+// `import type ... from` and `export type ... from` are erased before deno runs a file: it runs without the module.
+// (`import { type T } from` is not: deno still loads the module, so it counts as an import.) `head` ends where the specifier starts.
+const typeOnly = (head: string): boolean => {
+  const at = [...head.matchAll(/(?:^|[;\n])\s*(import|export)\b/g)].at(-1);
+  return !!at && /^\s*(import|export)\s+type(\s*[{*]|\s+[\w$]+\s+from\b)/.test(head.slice(at.index).replace(/^[;\n]/, ""));
+};
 const literals = (src: string): [string, boolean][] => scan(src).lits.map(([s, imported]) => [s, imported]);
 
 const norm = (p: string): string | null => {
@@ -555,7 +563,7 @@ async function stageFs(cx: Ctx, target: string, stageName: string, seen = new Se
   return { fs, stage };
 }
 
-type Root = { path: string; config: string | null | "none" };
+type Root = { path: string; config: string | null | "none"; typed: boolean };
 const codeWord = /^[\w@./-]+\.(ts|js|mjs|mts|tsx|jsx)$/;
 
 // Every script a stage starts (its own ENTRYPOINT or CMD) or caches (RUN deno cache|run|check|eval), as container paths.
@@ -574,7 +582,9 @@ function rootsOf(stage: Stage): { roots: Root[]; startsScript: boolean; startup:
     const config = words.includes("--no-config") ? "none" : cfgAt >= 0 ? here(wd, words[cfgAt + 1] ?? "") : words.find((w) => /^--(config|import-map)=/.test(w))?.replace(/^[^=]+=/, "") ?? null;
     const found = words.filter((w) => codeWord.test(w)).map((w) => here(wd, w));
     if (op === "RUN" && /\bdeno\s+eval\b/.test(args)) for (const m of args.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{0,2}\/[^"']+)["']/g)) found.push(here(wd, m[1]));
-    for (const path of found) roots.push({ path, config: config === null ? null : config === "none" ? "none" : here(wd, config) });
+    // deno check, cache --check and run --check read the types too: a type-only import is then a file the image needs.
+    const typed = /\bdeno\s+check\b/.test(args) || words.some((w) => w === "--check" || w.startsWith("--check="));
+    for (const path of found) roots.push({ path, config: config === null ? null : config === "none" ? "none" : here(wd, config), typed });
     if (start && found.length) startsScript = true;
   }
   return { roots, startsScript, startup };
@@ -612,8 +622,8 @@ export async function serviceImages(): Promise<{ bad: string[]; limits: string[]
       const queue: { c: string; by: string | null; byC: string | null; spec: string | null; read?: boolean }[] = [{ c: root.path, by: null, byC: null, spec: null }];
       while (queue.length) {
         const { c, by, byC, spec, read } = queue.pop()!;
-        if (seen.has(c)) continue;
-        seen.add(c);
+        if (seen.has(`${c} ${root.typed}`)) continue;
+        seen.add(`${c} ${root.typed}`);
         const src = sourceOf(c);
         if (src === undefined) {
           const o = unreadable(c);
@@ -633,8 +643,9 @@ export async function serviceImages(): Promise<{ bad: string[]; limits: string[]
         const { lits, computed } = scan(body);
         for (const ln of computed) limits.push(`limit: ${name}: ${src}:${ln} imports a computed path; not followed`);
         const cfg = await importMap(fs, c, root.config);
-        for (const [lit, imported, rel] of lits) {
+        for (const [lit, imported, rel, types] of lits) {
           if (!imported && !rel) continue;
+          if (types && !root.typed) continue;
           if (!imported && !(lit.startsWith("./") || lit.startsWith("../"))) continue;
           let target: string;
           if (/^(npm|jsr|https?|data|file):/.test(lit)) { remote.add(lit.split(":")[0] + ":"); continue; }
@@ -977,11 +988,13 @@ if (import.meta.main) {
     schema: "Put DROP FUNCTION IF EXISTS <name>(<argument types>) before the CREATE of a function that returns rows (its GRANTs after the CREATE stand), and name a new pgroll migration to sort after the last one released (AGENTS.md, #619, #624).",
     run: "One argument of a Dockerfile instruction is over the app's ceiling (Linux takes at most 131,071 B in one argv string, MAX_ARG_STRLEN counting the NUL, and a shell-form RUN is one): split the instruction (for a served image: fewer served files, or pack them), or, with the reason in a comment beside it, raise the number its guard-run check passes (`tests/lint.ts run <bytes>`, default 65536, under 131072).",
     tests: "Tests are data: write the case in tests/unit/*.cue (held to tests/unit/schema.cue, its calls in tests/unit/registry.js) or the scenario in tests/scenarios/*.cue, and delete the *.test.ts / *.test.js file.",
+    service: "Add the file to the service image's own copy in program.cue (the `{srcs: [...], dst: \"/app/...\"}` entry for that image), so it lands at the path the message gives, then run ./saytw generate. A file only in the target's `srcs: globs` is copied to /monorepo for the build's hash, not where the entrypoint runs; an image the message says is unreadable needs tests/lint.ts taught to read it.",
     image: "Add the file to the check's srcs in program.cue (build: checks: \"<name>\": srcs: [...]), then run ./saytw generate: the image the rc runs holds only what its Dockerfile copies.",
   };
   let svc: { bad: string[]; limits: string[] } = { bad: [], limits: [] };
+  let drv: string[] = [];
   const ceiling = which === "run" ? parseCeiling(Deno.args[1]) : 0;
-  const bad = ceiling === null ? null : which === "generated" ? [...await generated(), ...await sharedDiffers()] : which === "image" ? [...await missingFromImages(), ...(svc = await serviceImages()).bad] : which === "schema" ? await schemaProblems() : which === "run" ? await runArgProblems(ceiling) : which === "tests" ? await testsProblems() : null;
+  const bad = ceiling === null ? null : which === "generated" ? [...await generated(), ...await sharedDiffers()] : which === "image" ? [...(drv = await missingFromImages()), ...(svc = await serviceImages()).bad] : which === "schema" ? await schemaProblems() : which === "run" ? await runArgProblems(ceiling) : which === "tests" ? await testsProblems() : null;
   if (bad === null) { console.error("usage: tests/lint.ts generated|image|schema|run|tests [ceiling: whole bytes, 1 to 131071, default 65536]"); Deno.exit(2); }
   if (bad.length) {
     console.error(`lint ${which}: ${bad.length} problem(s)`);
@@ -998,7 +1011,10 @@ if (import.meta.main) {
       }
     }
     for (const l of svc.limits) console.error(l);
-    console.error(fix[which]);
+    if (which === "image") {
+      if (drv.length) console.error(fix.image);
+      if (svc.bad.length) console.error(fix.service);
+    } else console.error(fix[which]);
     Deno.exit(1);
   }
   console.log(`lint ${which}: ok`);
