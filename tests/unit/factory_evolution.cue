@@ -3,6 +3,23 @@ package unit
 import ev "github.com/bsoneca/pronto-plugins/factory/evolution"
 
 cases: {
+	"factory evolution: carry only approved bytes and every trusted gate step into verification": {suite: "factory", steps: [
+		{call: "factoryrun.evolutionAdmission", args: ["repair"], expect: {
+			commands: ["(cd apps/shipping && ./saytw test)", "(cd apps/shipping && ./saytw integrate)"]
+			paths: ["apps/shipping/policy.cue"]
+			text: "minimum: 5000"
+		}},
+	]}
+	for change, reason in {
+		empty:   "Empty patch", mode:            "Changed file mode", oversized: "Oversized edit"
+		add:     "Added entry", delete:          "Deleted entry", protected:     "Protected edit"
+		symlink: "Linked or non-file", hardlink: "Linked or non-file"
+		missing: "Missing app gate", unchecked:  "private checks", excluded: "missing trusted"
+	} {
+		"factory evolution: refuse \(change) before verification": {suite: "factory", steps: [
+			{call: "factoryrun.evolutionAdmission", args: [change], throws: reason},
+		]}
+	}
 	"factory evolution: trace through intermediate outputs without guessing unknown owners": {suite: "factory", steps: [
 		{call: "factoryrun.sources", args: ["out.js", {"out.js": ["emit.js", "data.json"], "data.json": ["policy.cue", "emit.js"]}, ["emit.js", "policy.cue"]], expect: ["emit.js", "policy.cue"]},
 		{call: "factoryrun.sources", args: ["out.js", {"out.js": ["emit.js", "unknown"]}, ["emit.js"]], expect: []},

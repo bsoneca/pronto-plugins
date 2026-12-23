@@ -5,6 +5,41 @@ export { sources } from '../../factory/evolution/lookup.js';
 export { free as generatedFree } from '../../factory/evolution/shipping/shipping.js';
 export { free as handwrittenFree } from '../../factory/evolution/shipping/behavior.js';
 export { compare as compareFixes } from '../../factory/evolution/compare.js';
+import { prepareVerification } from '../../factory/evolution/admit.js';
+export function evolutionAdmission(change) {
+  const root = Deno.makeTempDirSync();
+  try {
+    const base = `${root}/base`, candidate = `${root}/candidate`, target = 'apps/shipping';
+    const path = `${target}/policy.cue`;
+    for (const dir of [base, candidate]) {
+      Deno.mkdirSync(`${dir}/${target}`, { recursive: true });
+      Deno.writeTextFileSync(`${dir}/${path}`, 'minimum: 5001');
+      Deno.writeTextFileSync(`${dir}/${target}/test.js`, 'protected');
+    }
+    const source = `${candidate}/${path}`, test = `${candidate}/${target}/test.js`;
+    if (change !== 'empty') Deno.writeTextFileSync(source, 'minimum: 5000');
+    if (change === 'mode') Deno.chmodSync(source, 0o755);
+    if (change === 'oversized') Deno.truncateSync(source, 2 * 1024 * 1024);
+    if (change === 'add') Deno.writeTextFileSync(`${candidate}/.extra`, '');
+    if (change === 'delete') Deno.removeSync(test);
+    if (change === 'protected') Deno.writeTextFileSync(test, 'bypass');
+    if (change === 'symlink' || change === 'hardlink') {
+      Deno.removeSync(source);
+      Deno.writeTextFileSync(`${root}/outside`, 'minimum: 5000');
+      if (change === 'symlink') Deno.symlinkSync(`${root}/outside`, source);
+      else Deno.linkSync(`${root}/outside`, source);
+    }
+    const verbs = change === 'missing' ? [] : ['./saytw test', './saytw integrate'];
+    const targetConfig = { admittedTargets: [{ path: target, admitted: change !== 'excluded', verbs }] };
+    const { steps, edits } = prepareVerification(base, candidate, {
+      targetConfig, target, editable: [path], privateChecks: change === 'unchecked' ? [] : ['boundary'],
+    });
+    return { commands: steps.map(step => step.cmd), paths: [...edits.keys()], text: new TextDecoder().decode(edits.get(path)) };
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+  }
+}
+
 export async function evolutionTrees(...args) {
   const root = Deno.makeTempDirSync();
   try {
