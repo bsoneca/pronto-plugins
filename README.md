@@ -6,6 +6,7 @@ beyond the browser, and beside them, on unmodified pronto. Why and how they are 
 [pronto-api](docs/pronto-api.md), a plugin that exports any app as a Google-style REST API, PostgREST over table projections.
 
 How one Mac's queue, budgets and test caches work, and how to adopt them: [the queue and ci](docs/queue-and-ci.md).
+Proposed: [Pronto Evolution](docs/pronto-evolution.md), an offline lab for testing whether agents can improve their own bug-fixing workflow.
 
 ## Plugins
 
