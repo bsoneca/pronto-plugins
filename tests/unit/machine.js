@@ -47,6 +47,41 @@ export async function exportRoundTrip() {
 // times it was run (so a replay prints the first run's bytes, an evaluation new ones), every cache in a fresh HOME.
 // CUE_UNKNOWN_GB=0 makes the first run's claim 0, the direct path an export under CUE_DIRECT_GB takes (PRONTO-11);
 // CUE_REPLAY_MIN_S=0 lets an export that took no time be replayed, except in `small`, where it is left at 5 s.
+// PRONTO-4799: the engine's fake-cue and the wrapper (../../machine/cue), both real, on one PATH, the wrapper's CUE_BUDGET_REAL
+// unset and a stand-in for the real cue last. Each run is a job of its own process group that a guard watches every 0.2 s and
+// kills, and only it, past 20 processes or 15 s, so a regression leaves a report and never a chain of shells on the machine.
+// CUE_BUDGET=off: nothing is claimed in the budget's pool, and no cue is evaluated (the stand-in only prints).
+export async function fakeCueWithWrapper() {
+  const tmp = await sh("mktemp -d");
+  const budget = new URL("../../machine/", import.meta.url).pathname;
+  const engine = new URL("../../node/engine/fixtures/", import.meta.url).pathname;
+  try {
+    await sh(`mkdir -p '${tmp}/fake' '${tmp}/wrapper' '${tmp}/real' '${tmp}/home' && cp '${engine}fake-cue' '${tmp}/fake/cue' && cp '${budget}cue' '${tmp}/wrapper/cue'
+printf '#!/bin/sh\necho "real cue $*"; case " $* " in *" nodeManifests "*) echo game-db-postgres ;; esac\n' > '${tmp}/real/cue' && chmod +x '${tmp}/real/cue'`);
+    const guard = `set -m; "$@" > "$OUT" 2> "$ERR" < /dev/null & pid=$!; max=0; n=0; killed=
+while kill -0 "$pid" 2>/dev/null; do
+  c=$(ps -ax -o pid=,pgid= | awk -v g="$pid" '$2 == g' | wc -l | tr -d ' '); [ "$c" -gt "$max" ] && max=$c
+  n=$((n + 1)); if [ "$c" -gt 20 ] || [ "$n" -gt 75 ]; then killed=1; kill -TERM -- "-$pid" 2>/dev/null; sleep 0.3; kill -KILL -- "-$pid" 2>/dev/null; break; fi
+  sleep 0.2
+done
+wait "$pid"; code=$?; echo "$code $max \${killed:-0}"`;
+    const run = async (path, args) => {
+      const env = { OUT: `${tmp}/out`, ERR: `${tmp}/err`, PATH: `${path}:/usr/bin:/bin`, HOME: `${tmp}/home`, CUE_BUDGET: "off" };
+      const o = await new Deno.Command("sh", { args: ["-c", guard, "guard", "cue", ...args], env, clearEnv: true, stdout: "piped", stderr: "null" }).output();
+      const [code, max, killed] = new TextDecoder().decode(o.stdout).trim().split(" ");
+      return { code: +code, procs: +max, killed: killed === "1", out: await sh(`cat '${tmp}/out'`), err: await sh(`cat '${tmp}/err'`) };
+    };
+    const fakeFirst = await run(`${tmp}/fake:${tmp}/wrapper:${tmp}/real`, ["export", ".", "-e", "nodeManifests", "--out", "json"]);
+    const wrapperFirst = await run(`${tmp}/wrapper:${tmp}/fake:${tmp}/real`, ["export", ".", "-e", "nodeManifests", "--out", "json"]);
+    const noReal = await run(`${tmp}/fake:${tmp}/wrapper`, ["export", ".", "--out", "json"]);
+    const plain = await run(`${tmp}/fake:${tmp}/real`, ["export", ".", "-e", "nodeManifests", "--out", "json"]);
+    const all = [fakeFirst, wrapperFirst, noReal, plain];
+    return {
+      killed: all.map((r) => r.killed), codes: all.map((r) => r.code), outs: all.map((r) => r.out),
+      noRealNamesIt: noReal.err.includes("no cue on PATH"), procs: Math.max(...all.map((r) => r.procs)),
+    };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
 export async function wrapperExport() {
   const tmp = await sh("mktemp -d");
   const budget = new URL("../../machine/", import.meta.url).pathname;

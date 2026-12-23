@@ -3,15 +3,29 @@
 # (PRONTO-2066), which a tenant's release refuses. This stands in for the render as PRONTO-2066 leaves it: the nodeManifests it exports name the owner and the secret otherwise.
 # Everything else is the real cue's, and a world that wants upstream's render as it is (tenant-world --upstream) has no such file.
 self=$(cd "$(dirname "$0")" && pwd)
+# The first `cue` outside this folder is what runs. When it is the machine's memory-budget wrapper (machine/cue), the evaluation goes through
+# the budget as it does without this file, but the wrapper takes the first `cue` that is no wrapper for the real one, and that is this file again:
+# each would run the other for ever (PRONTO-4799). So the real cue is found here, past every wrapper and mise shim, and handed to the wrapper
+# in CUE_BUDGET_REAL, unless the caller set it to a cue of its own. None: this fails at once.
+isbudget() { [ "$(head -c 2 "$1")" = '#!' ] && head -n 2 "$1" | grep -q "^# cue, through the machine's memory budget"; }
+next=
 real=
 oldifs=$IFS
 IFS=:
 for d in $PATH; do
   [ "$d" = "$self" ] && continue
-  if [ -x "$d/cue" ]; then real="$d/cue"; break; fi
+  [ -x "$d/cue" ] || continue
+  [ -n "$next" ] || { next="$d/cue"; isbudget "$next" || break; continue; }
+  case "$d" in */mise/shims) continue ;; esac
+  isbudget "$d/cue" && continue
+  real="$d/cue"; break
 done
 IFS=$oldifs
-out=$("$real" "$@") || exit $?
+if isbudget "$next"; then
+  [ -n "$real" ] || { echo "cue: no cue on PATH beside the budget's wrappers and $self" >&2; exit 127; }
+  if [ -z "$CUE_BUDGET_REAL" ] || [ "$(cd "$(dirname "$CUE_BUDGET_REAL")" 2>/dev/null && pwd)" = "$self" ]; then export CUE_BUDGET_REAL="$real"; fi
+fi
+out=$("$next" "$@") || exit $?
 case " $* " in
   *" nodeManifests "*) printf '%s\n' "$out" | sed -e 's/game-db-postgres/game-db-app/g' -e 's/"owner": "postgres"/"owner": "game"/g' ;;
   *) printf '%s\n' "$out" ;;

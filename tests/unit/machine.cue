@@ -56,6 +56,20 @@ cases: "the cue wrapper replays an unchanged export it ran at once, outside the 
 		{get: "log", expect: ["export\tmiss", "export\thit", "export\tmiss"], why: "the cache log counts the direct path's exports too: a miss, the hit, the changed input's miss; what skipped the cache logs nothing"},
 	]
 }
+cases: "the engine's fake-cue and the cue wrapper, on one PATH with no CUE_BUDGET_REAL, never run each other for ever (PRONTO-4799)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.fakeCueWithWrapper"},
+		{keep: "r"},
+		{get: "killed", expect: [false, false, false, false], why: "no run was cut by the guard, which kills its own process group past 20 processes or 15 s: fake-cue first, wrapper first, no real cue, and no wrapper"},
+		{use: "r"},
+		{get: "codes", expect: [0, 0, 127, 0], why: "the real cue's answer in three layouts; at once, with its own exit code, when only wrappers are left"},
+		{use: "r"},
+		{get: "outs", expect: ["real cue export . -e nodeManifests --out json\ngame-db-app", "real cue export . -e nodeManifests --out json\ngame-db-app", "", "real cue export . -e nodeManifests --out json\ngame-db-app"], why: "the real cue ran once, and fake-cue's postgres owner rewrite still applies to what it printed"},
+		{use: "r"},
+		{get: "noRealNamesIt", expect: true, why: "without a real cue it says so"},
+	]
+}
 cases: "slot.ts backfills: a lighter claim passes the head of the line when the room is idle, and the head is protected once it has waited (PRONTO-1900)": {
 	suite: "machine"
 	steps: [
