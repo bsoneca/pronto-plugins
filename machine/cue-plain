@@ -24,6 +24,10 @@ if [ ! -x "$budget/cue" ]; then
 fi
 # A CUE_BUDGET_REAL that is this file (or any wrapper) is no real cue: the two would run each other for ever.
 if [ -n "${CUE_BUDGET_REAL:-}" ]; then
+  # A bare name is looked up on the PATH, which finds this file first: no real cue either.
+  case $CUE_BUDGET_REAL in */*) ;; *) unset CUE_BUDGET_REAL ;; esac
+fi
+if [ -n "${CUE_BUDGET_REAL:-}" ]; then
   if [ "$CUE_BUDGET_REAL" -ef "$0" ] || head -n 2 "$CUE_BUDGET_REAL" 2>/dev/null | grep -q "^# cue, through the machine's memory budget"; then
     unset CUE_BUDGET_REAL
   fi

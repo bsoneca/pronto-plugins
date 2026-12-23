@@ -1510,7 +1510,7 @@ ln -s '${Deno.execPath()}' '${tmp}/tools/deno'
 mkdir -p '${prefix}/opt' && ln -s ../Cellar/cue/0.18.0 '${prefix}/opt/cue'
 ln -s ../Cellar/cue/0.18.0/bin/cue '${prefix}/bin/cue' && touch '${prefix}/.linked'
 printf '#!/bin/sh\\nexit 0\\n' > '${tmp}/tools/launchctl'
-printf '#!/bin/sh\\necho "$*" >> "$FAKE_BREW_LOG"\\nP=$FAKE_PREFIX\\ncase "$1" in\\n  --prefix) echo "$P" ;;\\n  list) echo "cue 0.18.0" ;;\\n  unlink) [ -n "$FAKE_UNLINK_FAIL" ] && exit 1; rm -f "$P/.linked"; [ -L "$P/bin/cue" ] && rm "$P/bin/cue"; exit 0 ;;\\n  link) [ -n "$FAKE_LINK_FAIL" ] && exit 1; [ -e "$P/.linked" ] && { echo "Already linked" >&2; exit 0; }; [ -e "$P/bin/cue" ] && { echo "Could not symlink bin/cue" >&2; exit 1; }; ln -s ../Cellar/cue/0.18.0/bin/cue "$P/bin/cue" && touch "$P/.linked" ;;\\nesac\\n' > '${tmp}/tools/brew'
+printf '#!/bin/sh\\necho "$*" >> "$FAKE_BREW_LOG"\\nP=$FAKE_PREFIX\\ncase "$1" in\\n  --prefix) echo "$P" ;;\\n  list) [ -n "$FAKE_LIST_FAIL" ] && exit 1; echo "cue 0.18.0" ;;\\n  unlink) [ -n "$FAKE_UNLINK_FAIL" ] && exit 1; rm -f "$P/.linked"; [ -L "$P/bin/cue" ] && rm "$P/bin/cue"; exit 0 ;;\\n  link) [ -n "$FAKE_LINK_FAIL" ] && exit 1; [ -e "$P/.linked" ] && { echo "Already linked" >&2; exit 0; }; [ -e "$P/bin/cue" ] && { echo "Could not symlink bin/cue" >&2; exit 1; }; ln -s ../Cellar/cue/0.18.0/bin/cue "$P/bin/cue" && touch "$P/.linked" ;;\\nesac\\n' > '${tmp}/tools/brew'
 chmod +x '${tmp}/tools/brew' '${tmp}/tools/launchctl'
 ln -s '${tmp}/tools/brew' '${tmp}/nodeno/brew'`);
     // The keg's cue: prints what it was asked and its stdin, exits FAKE_EXIT, or holds (FAKE_HOLD) until a TERM, which it notes.
@@ -1566,6 +1566,10 @@ exit "\${FAKE_EXIT:-0}"
     out.loopSelf = await plain({ CUE_BUDGET_REAL: `${prefix}/bin/cue` });
     out.loopWrapper = await plain({ CUE_BUDGET_REAL: `${tmp}/budget/cue` });
     out.loopInstall = await installer({ CUE_BUDGET_REAL: `${prefix}/bin/cue` });
+    out.loopBare = await plain({ CUE_BUDGET_REAL: "cue" });
+    // A caller's CUE_BUDGET_REAL that is a real cue is the one that runs (a guard that dropped every value would pass the cases above).
+    await sh(`mkdir '${tmp}/other' && printf '#!/bin/sh\\necho "other cue $*"\\n' > '${tmp}/other/cue' && chmod +x '${tmp}/other/cue'`);
+    out.callerReal = await plain({ CUE_BUDGET_REAL: `${tmp}/other/cue` });
     // A TERM to the script reaches cue: the script is the wrapper's process (exec), which stops its cue.
     await Deno.remove(`${tmp}/hold.started`).catch(() => {});
     const held = new Deno.Command(`${prefix}/bin/cue`, { args: ["export", "./hold"], cwd: `${tmp}/work`, clearEnv: true, env: env({ PATH: plainPath, CUE_UNKNOWN_GB: "0", FAKE_HOLD: `${tmp}/hold` }), stdin: "null", stdout: "piped", stderr: "piped" }).spawn();
@@ -1602,6 +1606,26 @@ exit "\${FAKE_EXIT:-0}"
     await installer();
     out.removeLinkFail = await installer({ FAKE_LINK_FAIL: "1" }, "--remove");
     out.removeLinkFailKept = await isScript();
+    // A leftover .cue.new that cannot be written over: removed, and the install goes on; one that cannot be removed stops it before the name is touched.
+    await reset();
+    await sh(`printf x > '${prefix}/bin/.cue.new'; chmod 444 '${prefix}/bin/.cue.new'`);
+    out.readonlyLeft = await installer();
+    out.readonlyLeftScript = await isScript();
+    await reset();
+    await sh(`mkdir -p '${prefix}/bin/.cue.new/sub'`);
+    out.dirLeft = await installer();
+    out.dirLeftLink = await sh(`readlink '${prefix}/bin/cue'`);
+    out.dirLeftLog = await brewLog();
+    await sh(`rm -rf '${prefix}/bin/.cue.new'`);
+    // --remove with an unlink that fails, or a list that fails, while the keg is on disk: the script is put back, never a name with no cue.
+    await reset();
+    await installer({ FAKE_UNLINK_FAIL: "1" });
+    out.removeUnlinkFail = await installer({ FAKE_UNLINK_FAIL: "1" }, "--remove");
+    out.removeUnlinkFailKept = await isScript();
+    await reset();
+    await installer();
+    out.removeListFail = await installer({ FAKE_LIST_FAIL: "1" }, "--remove");
+    out.removeListFailKept = await isScript();
     // The keg is gone (brew uninstall cue keeps this script): mise's shims go last on the PATH, mise exec gives the cue, once, no loop.
     await reset();
     await installer();
@@ -1639,6 +1663,19 @@ exit "\${FAKE_EXIT:-0}"
     out.failedRemove = await run("/bin/sh", [`${machine}install.sh`, "--remove"], { ...removeEnv, FAKE_LINK_FAIL: "1" });
     out.failedRemoveBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
     out.failedRemoveScript = await isScript();
+    // The same under `pronto-machine remove`: with the record still saying linked and the unlink failing, the budget stays.
+    await reset();
+    await sh(`rm -rf '${home2budget}'; mkdir -p '${home2budget}'; cp -L '${tmp}/budget/'* '${home2budget}/'`);
+    await installer({ ...removeEnv, FAKE_UNLINK_FAIL: "1" });
+    out.removeUnlinkFull = await run("/bin/sh", [`${machine}install.sh`, "--remove"], { ...removeEnv, FAKE_UNLINK_FAIL: "1" });
+    out.removeUnlinkBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
+    // plain-cue never ran and someone unlinked Homebrew's cue on purpose: remove does not link it back.
+    await reset();
+    await sh(`rm -f '${prefix}/bin/cue' '${prefix}/.linked'; rm -rf '${home2budget}'; mkdir -p '${home2budget}'; cp -L '${tmp}/budget/'* '${home2budget}/'`);
+    out.neverRan = await run("/bin/sh", [`${machine}install.sh`, "--remove"], removeEnv);
+    out.neverRanLog = await brewLog();
+    out.neverRanName = await sh(`[ -e '${prefix}/bin/cue' ] || [ -L '${prefix}/bin/cue' ] && echo stands || echo absent`);
+    out.neverRanBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
     return out;
   } finally { await sh(`rm -rf '${tmp}'`); }
 }

@@ -20,8 +20,11 @@ line="_.path = [\"$dest\"]"
 if [ "${1:-}" = --remove ]; then
   # The plain cue's script (plain-cue.sh) calls the wrapper removed below: it goes first, Homebrew's cue back.
   # Exit 3: nothing of its own to undo (no script there, or a cue that is not ours). Any other failure stops here, before the budget goes.
-  rc=0; sh "$here/plain-cue.sh" --remove || rc=$?
-  if [ "$rc" != 0 ] && [ "$rc" != 3 ]; then echo "cue-budget: the plain cue could not be put back (above): the budget stays, since the script at the plain cue's name needs it; fix that and run this again" >&2; exit 1; fi
+  # Only when it has a script of its own there (or one set aside): a cue someone unlinked on purpose is not linked back.
+  if sh "$here/plain-cue.sh" --has-script 2>/dev/null; then
+    rc=0; sh "$here/plain-cue.sh" --remove || rc=$?
+    if [ "$rc" != 0 ] && [ "$rc" != 3 ]; then echo "cue-budget: the plain cue could not be put back (above): the budget stays, since the script at the plain cue's name needs it; fix that and run this again" >&2; exit 1; fi
+  fi
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   rm -f "$plist"
   if [ -f "$mise_config" ]; then grep -vxF "$line" "$mise_config" > "$mise_config.tmp" && mv "$mise_config.tmp" "$mise_config"; fi
