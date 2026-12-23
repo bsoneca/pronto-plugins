@@ -421,9 +421,11 @@ export function inline(dockerfile: string): Map<string, string> {
 }
 
 // A migration's JSON as data, so a key's order or a space is no edit (a body that is not JSON stays as it is).
+const sorted = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted((v as Record<string, unknown>)[k])])) : v;
 export const canonical = (body: string): string => {
   try {
-    return JSON.stringify(JSON.parse(body));
+    return JSON.stringify(sorted(JSON.parse(body)));
   } catch {
     return body;
   }
@@ -483,11 +485,13 @@ const liveCommits = async (): Promise<string[]> => {
     .filter((r) => r.outcome === "live" && !r.preview && !r.dirty && /^[0-9a-f]{40}$/.test(r.commit ?? "")).map((r) => r.commit as string);
 };
 
-// The body of each pgroll migration a Dockerfile.migrate names, inline or read from the tree (commit null) or from `commit`.
-const migrationBytes = async (dockerfile: string, commit: string | null): Promise<Map<string, string>> => {
+// The body of each pgroll migration a Dockerfile.migrate names, inline or read from the tree (commit null) or from `commit`,
+// except the names in `skip` (already read: a `git show` each is spent only on a name not seen yet).
+export const migrationBytes = async (dockerfile: string, commit: string | null, skip: ReadonlySet<string> = new Set()): Promise<Map<string, string>> => {
   const prefix = (await run("git", ["rev-parse", "--show-prefix"]))?.trim() ?? "";
-  const out = inline(dockerfile);
+  const out = new Map([...inline(dockerfile)].filter(([n]) => !skip.has(n)));
   for (const [n, src] of sources(dockerfile)) {
+    if (skip.has(n)) continue;
     const body = commit === null ? await text(src) : await run("git", ["show", `${commit}:${prefix}${src}`]);
     if (body !== null) out.set(n, body);
   }
@@ -524,7 +528,7 @@ export async function schemaProblems(): Promise<string[]> {
     for (const commit of lives) {
       const old = await run("git", ["show", `${commit}:${prefix}.bayt/Dockerfile.migrate`]);
       if (old === null) continue;
-      for (const [n, body] of await migrationBytes(old, commit)) if (!applied.has(n)) { applied.set(n, body); first.set(n, commit); }
+      for (const [n, body] of await migrationBytes(old, commit, new Set(applied.keys()))) { applied.set(n, body); first.set(n, commit); }
     }
     const now = await migrationBytes(migrate!, null);
     for (const n of edited(applied, now)) bad.push(`pgroll/${n}.json: applied by the live release ${first.get(n)!.slice(0, 12)} and held with other bytes since: pgroll skips an applied name, so production never gets the change (put it in a new migration, and the file as it was)`);
