@@ -1749,3 +1749,42 @@ exit "\${FAKE_EXIT:-0}"
     return out;
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
+// One pass of watchdog.sh (../../machine/watchdog.sh) on a process table given as data (CUE_WATCHDOG_PS_FILE), its pool
+// a folder of holders, its kill a stand-in that only writes the pid it was called with: no real process is looked at or
+// signalled. `table` rows are [pid, ppid, GB resident, cpu %, name]; `holders` are {dir, pid, weight} (weight null: no
+// record; the text is the record as slot.ts writes it); `pool` is "absent" or "unreadable" for a pool that is not there
+// or cannot be read; `file` is the machine's cue-mem-gb file; `stand` false leaves the stand-in out. It answers the pids
+// killed in order, the log's lines and the markers left.
+export async function watchdogPass({ table, holders = [], pool = "", file = "", env = {}, stand = true, passes = 1 }) {
+  const tmp = await sh("mktemp -d");
+  const script = new URL("../../machine/watchdog.sh", import.meta.url).pathname;
+  try {
+    await sh(`mkdir -p '${tmp}/home/.config/pronto'`);
+    await Deno.writeTextFile(`${tmp}/table`, table.map(([p, pp, gb, cpu, comm]) => `${p} ${pp} ${Math.round(gb * 1048576)} ${cpu} ${comm}`).join("\n") + "\n");
+    await Deno.writeTextFile(`${tmp}/stand`, `#!/bin/sh\necho "$1" >> '${tmp}/kills'\n`);
+    await sh(`chmod +x '${tmp}/stand'`);
+    if (file) await Deno.writeTextFile(`${tmp}/home/.config/pronto/cue-mem-gb`, file);
+    if (pool !== "absent") {
+      await sh(`mkdir -p '${tmp}/pool'`);
+      for (const h of holders) {
+        await sh(`mkdir -p '${tmp}/pool/${h.dir}'`);
+        await Deno.writeTextFile(`${tmp}/pool/${h.dir}/pid`, String(h.pid));
+        if (h.weight !== null && h.weight !== undefined) await Deno.writeTextFile(`${tmp}/pool/${h.dir}/weight`, h.weight);
+      }
+      if (pool === "unreadable") await sh(`chmod 000 '${tmp}/pool'`);
+    }
+    const run = async () => (await new Deno.Command("bash", {
+      args: [script], clearEnv: true, stdout: "null", stderr: "null",
+      env: { HOME: `${tmp}/home`, CUE_WATCHDOG_PS_FILE: `${tmp}/table`, ...(stand ? { CUE_WATCHDOG_KILL: `${tmp}/stand` } : {}),
+        CUE_WATCHDOG_LEVEL: "100", CUE_WATCHDOG_SWAP_GB_NOW: "0", CUE_WATCHDOG_MAX_GB: "96", CUE_WATCHDOG_LOG: `${tmp}/log`, CUE_WATCHDOG_DIR: `${tmp}/state`,
+        CUE_WATCHDOG_POOLS: `${tmp}/pool`, ...env },
+    }).output()).code;
+    let code = 0;
+    for (let i = 0; i < passes; i++) code = await run();
+    const read = (f) => Deno.readTextFile(`${tmp}/${f}`).then((t) => t.split("\n").filter(Boolean), () => []);
+    return {
+      code, killed: (await read("kills")).map(Number), log: await read("log"),
+      markers: (await sh(`ls '${tmp}/state/killed' 2>/dev/null | sort -n`)).split("\n").filter(Boolean).map(Number),
+    };
+  } finally { await sh(`chmod -R u+rwx '${tmp}' 2>/dev/null; rm -rf '${tmp}'`); }
+}

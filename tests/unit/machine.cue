@@ -1924,3 +1924,150 @@ cases: "bin/pronto-machine plain-cue makes the plain cue the budget's wrapper, u
 		{get: "prefixFailScript", expect: "script"},
 	]
 }
+// The watchdog's total rule (PRONTO-4721): every pass runs machine/watchdog.sh on a process table given as data, with a stand-in for kill.
+// Rows are [pid, parent, GB resident, cpu %, name]; the budget is CUE_MEM_GB 40 and the ceiling 96 unless a case says otherwise.
+cases: "the watchdog brings many cues that are each under the ceiling and together over the budget back under it in one pass, the largest no holder admitted first, with low swap": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			table: [[2001, 1, 14, 0, "cue"], [2002, 1, 12, 0, "cue"], [2003, 1, 10, 0, "cue"], [2004, 1, 9, 0, "cue"], [2005, 1, 8, 0, "cue"], [2006, 1, 7, 0, "cue"], [2007, 1, 6, 0, "cue"], [2008, 1, 5, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "killed", expect: [2001, 2002, 2003], why: "71 GB held, 40 allowed: the three largest go (71, 57, 45, 35 GB) and the pass stops there, the smaller five left alone"},
+		{use: "r"},
+		{get: "markers", expect: [2001, 2002, 2003], why: "each kill leaves its marker for the wrapper"},
+		{use: "r"},
+		{get: "log.0", matches: "^[0-9-]+ [0-9:]+ BRT killed pid=2001 rss=14.0GB reason=total class=unadmitted level=100 swap=0GB cwd=\\? cmd=\\?$", why: "the line says why, how big and that no holder admitted it; the folder is not looked up for a total"},
+	]
+}
+cases: "the watchdog never touches cues a cue holder admitted while the total fits, takes the unadmitted ones first even when they are smaller, and sees a holder through its children": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=20 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3100, 1000, 0.1, 0, "sh"], [3001, 1000, 20, 0, "cue"], [3002, 3100, 15, 0, "cue"], [4001, 1, 8, 0, "cue"], [4002, 1, 4, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "killed", expect: [4001], why: "47 GB held, 35 of them admitted: the unadmitted 8 GB one goes (39 GB) and the admitted 20 GB one, the largest, stays"},
+	]
+}
+cases: "the watchdog counts raw cues under a holder of weight only as unadmitted: a gate's loop of cues is killed down to the budget": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1100", pid: 1100, weight: "1100 8"}, {dir: "slot-1", pid: 1101, weight: "1101 8 in=1100"}]
+			table: [[1100, 1, 0.1, 0, "deno"], [1101, 1, 0.1, 0, "deno"], [5001, 1100, 24, 0, "cue"], [5002, 1100, 20, 0, "cue"], [5003, 1101, 16, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "killed", expect: [5001], why: "60 GB of cues under holders that claim weight, not cue memory: none admitted, so the largest goes (36 GB)"},
+	]
+}
+cases: "the watchdog leaves one admitted cue over the budget alone, and with a small unadmitted cue beside it, since the pool admits the oldest claim whatever its size": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=62 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 50, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "50 GB admitted, within the ceiling: left"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=62 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 50, 0, "cue"], [4001, 1, 3, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "the admitted ones alone are over the budget: the unadmitted cue beside it is not killed either, nothing is within reach of the budget"},
+	]
+}
+cases: "the watchdog brings a total over the ceiling made only of admitted cues back under it, the largest first, and the unadmitted before the admitted when both are there": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=62 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 42, 0, "cue"], [3002, 1000, 40, 0, "cue"], [3003, 1000, 38, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [3001], why: "120 GB admitted, 96 allowed: the largest goes (78 GB)"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=62 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 60, 0, "cue"], [4001, 1, 20, 0, "cue"], [4002, 1, 20, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [4001], why: "100 GB held, 96 allowed: an unadmitted cue goes first (80 GB) though the admitted one is larger, and the pass stops there"},
+	]
+}
+cases: "the watchdog keeps its per-process ceiling and counts a cue it killed for it as gone before it adds up the total": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			table: [[2001, 1, 100, 0, "cue"], [2002, 1, 30, 0, "cue"], [2003, 1, 20, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "killed", expect: [2001, 2002], why: "the 100 GB one goes for its size; the other two are 50 GB, so the 30 GB one goes too, which a total that still counted the first would also kill the 20 GB one for"},
+		{use: "r"},
+		{get: "log.0", matches: "reason=over level=100"},
+		{use: "r"},
+		{get: "log.1", matches: "reason=total class=unadmitted"},
+	]
+}
+cases: "the watchdog reads the budget from the machine's file when CUE_MEM_GB is not set, and CUE_MEM_GB wins over the file": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			file: "30\n"
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 15, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [2001], why: "35 GB held, 30 in the file: the 20 GB one goes"},
+		{call: "machine.watchdogPass", args: [{
+			file: "30\n"
+			env: {CUE_MEM_GB: "60"}
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 15, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "35 GB is within the 60 GB the environment gives"},
+	]
+}
+cases: "the watchdog treats what it cannot read as admitted, and an absent pool as empty": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}, pool: "unreadable"
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 20, 0, "cue"], [2003, 1, 20, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "a pool it cannot read says nothing: 60 GB is within the ceiling, left"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1200", pid: 1200, weight: null}]
+			table: [[1200, 1, 0.1, 0, "deno"], [6001, 1200, 30, 0, "cue"], [6002, 1, 20, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [6002], why: "the cue under a holder whose record is unreadable counts as admitted (30 GB, within the budget): only the other one goes"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}, pool: "absent"
+			table: [[2001, 1, 25, 0, "cue"], [2002, 1, 20, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [2001], why: "an absent pool is an empty one: both unadmitted, the larger goes"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			table: []
+		}]},
+		{get: "code", expect: 0, why: "an empty process table kills nothing and is no failure"},
+	]
+}
+cases: "the watchdog, given a process table and no kill stand-in, signals nothing and says it would": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}, stand: false
+			table: [[2001, 1, 100, 0, "cue"], [2002, 1, 30, 0, "cue"], [2003, 1, 20, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "killed", expect: [], why: "no stand-in was called"},
+		{use: "r"},
+		{get: "markers", expect: [], why: "and no marker was left"},
+		{use: "r"},
+		{get: "log.0", matches: "would kill pid=2001 .*reason=over"},
+	]
+}

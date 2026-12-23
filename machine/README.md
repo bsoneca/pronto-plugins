@@ -85,7 +85,13 @@ the same wrapper at its root (`cue`, with `cue-budget/slot.ts`); the two claim o
   (`kern.memorystatus_level`) is under 10 % and swap in use over 8 GB, the largest `cue`, one per
   pass. Each kill is a line in `~/Library/Logs/pronto/cue-watchdog.log` (BRT, pid, size, reason,
   level, swap, folder, command). A cue killed under pressure, not for its own size, is put in line
-  again once by its holder, with its peak as its claim, so it is still evaluated. A `cue` that no
+  again once by its holder, with its peak as its claim, so it is still evaluated. It also holds the `cue`s together
+  to the budget: every pass adds up their resident memory, and over the cue memory budget (`CUE_MEM_GB`, the
+  machine's `~/.config/pronto/cue-mem-gb`, else half the RAM) with the cues the pool admitted alone within it, the
+  cues no pool holder with a cue memory claim stands above go, largest first, until the total is within it; over the
+  ceiling, the unadmitted first and then the admitted. One admitted evaluation over the budget alone is left, since
+  the pool admits the oldest claim whatever its size. A pool or holder record it cannot read counts its cues as
+  admitted. `ps` leaves out the memory macOS has compressed, so under heavy pressure the total can read low. A `cue` that no
   pool holder is above, and that used over 200 % CPU (`CUE_WATCHDOG_HOT_PCT`) in two passes in a row,
   is moved to background priority (`taskpolicy -b`) and logged, never killed.
 
