@@ -2083,6 +2083,18 @@ cases: "a cue the watchdog killed for the total is put in line again, as after p
 		{get: "over", expect: false, why: "a cue past the ceiling is too big for the machine: evaluating it again would only kill it again"},
 		{use: "r"},
 		{get: "none", expect: false},
+		{use: "r"},
+		{get: "first", expect: 80, why: "a claim of 16 GB that peaked at 80 queues again with 80, not the 16 that let it in beside the same neighbour"},
+		{use: "r"},
+		{get: "grown", expect: 16, why: "a peak under the claim leaves the claim: the larger of the two"},
+		{use: "r"},
+		{get: "second", expect: null, why: "a second kill ends the job"},
+		{use: "r"},
+		{get: "overKill", expect: null},
+		{use: "r"},
+		{get: "noMem", expect: null},
+		{use: "r"},
+		{get: "exited", expect: null},
 	]
 }
 cases: "the watchdog holds the incident's forty 7 GB cues to the budget in one pass: the ceiling step and then the budget step both run": {
@@ -2150,7 +2162,7 @@ cases: "the watchdog reads holders by their records: a dead holder admits nothin
 		{get: "killed", expect: [4001], why: "`mem=` alone admits too"},
 	]
 }
-cases: "the watchdog takes the pressure kill first and counts it gone before the total, and kills nothing for an unusable ceiling": {
+cases: "the watchdog takes the pressure kill first and counts it gone before the total": {
 	suite: "machine"
 	steps: [
 		{call: "machine.watchdogPass", args: [{
@@ -2160,7 +2172,7 @@ cases: "the watchdog takes the pressure kill first and counts it gone before the
 		{get: "killed", expect: [2001, 2002], why: "79 GB held: pressure takes the 30 GB one (49 left), the total the next, the 25 GB one (24 left); a total that still counted the first would also take the 20 GB one"},
 	]
 }
-cases: "the watchdog given an empty or non-numeric ceiling or budget never kills every cue": {
+cases: "the watchdog given an unusable ceiling stops with an error and kills nothing": {
 	suite: "machine"
 	steps: [
 		{call: "machine.watchdogPass", args: [{
@@ -2171,10 +2183,40 @@ cases: "the watchdog given an empty or non-numeric ceiling or budget never kills
 		{get: "killed", expect: []},
 		{use: "ceilingBad"},
 		{get: "code", expect: 1, why: "an unusable ceiling stops the pass with an error, killing nothing"},
+	]
+}
+cases: "the watchdog kills nothing for a budget that rounds to 0 KB, and reads the file when CUE_MEM_GB is no number": {
+	suite: "machine"
+	steps: [
 		{call: "machine.watchdogPass", args: [{
-			env: {CUE_MEM_GB: "", PRONTO_CUE_MEM_FILE: "/nonexistent", CUE_WATCHDOG_MAX_GB: "96"}
+			env: {CUE_MEM_GB: "0.0000001", CUE_WATCHDOG_MAX_GB: "96"}
 			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 20, 0, "cue"]]
 		}]},
-		{get: "killed", expect: [], why: "a budget that is empty or unreadable kills nothing by itself, and 40 GB is within the ceiling"},
+		{get: "killed", expect: [], why: "a budget of 0 KB is no budget: without the guard, both cues would go"},
+		{call: "machine.watchdogPass", args: [{
+			file: "30\n"
+			env: {CUE_MEM_GB: "abc"}
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 15, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [2001], why: "abc is no budget: the file's 30 GB holds, and the 20 GB one goes"},
+	]
+}
+cases: "the watchdog does not let many cues under the direct-run size pass the budget: 96 of 0.99 GB hold 95 GB and end at 40 or fewer left": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			table: [[5000, 1, 0.99, 0, "cue"], [5001, 1, 0.99, 0, "cue"], [5002, 1, 0.99, 0, "cue"], [5003, 1, 0.99, 0, "cue"], [5004, 1, 0.99, 0, "cue"], [5005, 1, 0.99, 0, "cue"], [5006, 1, 0.99, 0, "cue"], [5007, 1, 0.99, 0, "cue"], [5008, 1, 0.99, 0, "cue"], [5009, 1, 0.99, 0, "cue"], [5010, 1, 0.99, 0, "cue"], [5011, 1, 0.99, 0, "cue"], [5012, 1, 0.99, 0, "cue"], [5013, 1, 0.99, 0, "cue"], [5014, 1, 0.99, 0, "cue"], [5015, 1, 0.99, 0, "cue"], [5016, 1, 0.99, 0, "cue"], [5017, 1, 0.99, 0, "cue"], [5018, 1, 0.99, 0, "cue"], [5019, 1, 0.99, 0, "cue"], [5020, 1, 0.99, 0, "cue"], [5021, 1, 0.99, 0, "cue"], [5022, 1, 0.99, 0, "cue"], [5023, 1, 0.99, 0, "cue"], [5024, 1, 0.99, 0, "cue"], [5025, 1, 0.99, 0, "cue"], [5026, 1, 0.99, 0, "cue"], [5027, 1, 0.99, 0, "cue"], [5028, 1, 0.99, 0, "cue"], [5029, 1, 0.99, 0, "cue"], [5030, 1, 0.99, 0, "cue"], [5031, 1, 0.99, 0, "cue"], [5032, 1, 0.99, 0, "cue"], [5033, 1, 0.99, 0, "cue"], [5034, 1, 0.99, 0, "cue"], [5035, 1, 0.99, 0, "cue"], [5036, 1, 0.99, 0, "cue"], [5037, 1, 0.99, 0, "cue"], [5038, 1, 0.99, 0, "cue"], [5039, 1, 0.99, 0, "cue"], [5040, 1, 0.99, 0, "cue"], [5041, 1, 0.99, 0, "cue"], [5042, 1, 0.99, 0, "cue"], [5043, 1, 0.99, 0, "cue"], [5044, 1, 0.99, 0, "cue"], [5045, 1, 0.99, 0, "cue"], [5046, 1, 0.99, 0, "cue"], [5047, 1, 0.99, 0, "cue"], [5048, 1, 0.99, 0, "cue"], [5049, 1, 0.99, 0, "cue"], [5050, 1, 0.99, 0, "cue"], [5051, 1, 0.99, 0, "cue"], [5052, 1, 0.99, 0, "cue"], [5053, 1, 0.99, 0, "cue"], [5054, 1, 0.99, 0, "cue"], [5055, 1, 0.99, 0, "cue"], [5056, 1, 0.99, 0, "cue"], [5057, 1, 0.99, 0, "cue"], [5058, 1, 0.99, 0, "cue"], [5059, 1, 0.99, 0, "cue"], [5060, 1, 0.99, 0, "cue"], [5061, 1, 0.99, 0, "cue"], [5062, 1, 0.99, 0, "cue"], [5063, 1, 0.99, 0, "cue"], [5064, 1, 0.99, 0, "cue"], [5065, 1, 0.99, 0, "cue"], [5066, 1, 0.99, 0, "cue"], [5067, 1, 0.99, 0, "cue"], [5068, 1, 0.99, 0, "cue"], [5069, 1, 0.99, 0, "cue"], [5070, 1, 0.99, 0, "cue"], [5071, 1, 0.99, 0, "cue"], [5072, 1, 0.99, 0, "cue"], [5073, 1, 0.99, 0, "cue"], [5074, 1, 0.99, 0, "cue"], [5075, 1, 0.99, 0, "cue"], [5076, 1, 0.99, 0, "cue"], [5077, 1, 0.99, 0, "cue"], [5078, 1, 0.99, 0, "cue"], [5079, 1, 0.99, 0, "cue"], [5080, 1, 0.99, 0, "cue"], [5081, 1, 0.99, 0, "cue"], [5082, 1, 0.99, 0, "cue"], [5083, 1, 0.99, 0, "cue"], [5084, 1, 0.99, 0, "cue"], [5085, 1, 0.99, 0, "cue"], [5086, 1, 0.99, 0, "cue"], [5087, 1, 0.99, 0, "cue"], [5088, 1, 0.99, 0, "cue"], [5089, 1, 0.99, 0, "cue"], [5090, 1, 0.99, 0, "cue"], [5091, 1, 0.99, 0, "cue"], [5092, 1, 0.99, 0, "cue"], [5093, 1, 0.99, 0, "cue"], [5094, 1, 0.99, 0, "cue"], [5095, 1, 0.99, 0, "cue"]]
+		}]},
+		{get: "count", expect: 56, why: "95 GB held, 40 allowed, and the small ones together are over a tenth of the budget: 56 go, 40 of 0.99 GB (39.6 GB) stay"},
+	]
+}
+cases: "the watchdog names a cue by its name after the path, as `cue` or `(cue)` and nothing else": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			table: [[2001, 1, 100, 0, "(cue"], [2002, 1, 100, 0, "cue)"], [2003, 1, 100, 0, "/x/(cue)"], [2004, 1, 100, 0, "/opt/bin/cue"]]
+		}]},
+		{get: "killed", expect: [2003, 2004], why: "(cue and cue) are no cue; /x/(cue) is one, counted and killed alike, so the rule can act on it"},
 	]
 }

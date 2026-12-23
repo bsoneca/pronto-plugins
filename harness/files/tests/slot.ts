@@ -134,7 +134,8 @@
 //   end, for the wrapper's next run; --cores-learn <file> the cores it kept busy at its busiest (the peak of its
 //   CPU use over 10 s windows, capped at GOMAXPROCS, once it ran 5 s: a run that failed only raises it);
 //   --wait-out <file> the seconds from its ticket to its admission. A job the memory watchdog
-//   (machine/watchdog.sh) killed under pressure, not for its own size, waits its turn again, once.
+//   (machine/watchdog.sh) killed under pressure or for the cues' total, not for its own size, waits its turn
+//   again, once, claiming the larger of its claim and the peak it had held.
 //
 //   Heavy claims and memory (PRONTO-1752). A claim of cores of weight STACK_MEM_MIN_WEIGHT (4) or more, a rehearsal or an
 //   integrate@k8s, is also admitted only while the machine has STACK_MIN_FREE_PCT (else CUE_MIN_FREE_PCT, 20) % of its memory
@@ -2315,6 +2316,11 @@ const residentOf = async (pid: number) => {
 // ceiling), "pressure" (the machine's, it the largest) or "total" (the cues together, it among the largest
 // of those the rule took). Only the last two did not die for their own size: they are put in line again once.
 export const requeues = (why: string) => why === "pressure" || why === "total";
+// The claim a killed job queues again with: the larger of what it claimed and the peak it held, so one that grew
+// past its claim is not let in beside the same neighbours; null when it is not queued again (a second kill, a kill
+// for its own size, a job without a memory claim, or one that did not die of SIGKILL).
+export const retryClaim = (attempt: number, claimed: number, signal: string | null, why: string, peak: number): number | null =>
+  claimed > 0 && attempt === 1 && signal === "SIGKILL" && requeues(why) ? Math.max(claimed, peak) : null;
 const killedFor = (pid: number) => {
   const dir = Deno.env.get("CUE_WATCHDOG_DIR") ?? `${Deno.env.get("HOME")}/.cache/pronto/cue-watchdog`;
   // Read once and removed: a later process given the same pid is not taken for it.
@@ -3384,8 +3390,9 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
   let treePeak = 0, lowestFree: number | null = null;
   const series: { t: number; cpu: number }[] = [];
   let peak = 0, cpu = 0, wall = 0, waited = 0, status: { success: boolean; code: number; signal: string | null };
+  let claimMem = mem;
   for (let attempt = 1; ; attempt++) {
-    slot = await orGiveUp(() => claim(Deno.pid, what, weight, true, true, mem, cores));
+    slot = await orGiveUp(() => claim(Deno.pid, what, weight, true, true, claimMem, cores));
     // The seconds from its ticket to its admission, over every attempt, for the wrapper's log.
     waited += (slot.admitted - slot.queued) / 1000;
     if (waitOut) await Deno.writeTextFile(waitOut, `${Math.round(waited)}\n`).catch(() => {});
@@ -3470,7 +3477,9 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
     // A sampler that failed fails the job, whatever the command's own end: its reservation was not true while it ran.
     if (samplerError) status = { success: false, code: 125, signal: null };
     // A signal to this process ended the run (ownRun's 130, 129 or 124): the claim is given back above, and the code is the run's.
-    if (mem > 0 && attempt === 1 && status.signal === "SIGKILL" && requeues(killedFor(ran.rootpid))) {
+    const again = retryClaim(attempt, claimMem, status.signal, attempt === 1 && status.signal === "SIGKILL" ? killedFor(ran.rootpid) : "", peak);
+    if (again !== null) {
+      claimMem = again;
       say(`${what}: the memory watchdog killed it for the machine's memory (pressure or the cues' total) at ${round(peak)} GB; in line again`);
       continue;
     }

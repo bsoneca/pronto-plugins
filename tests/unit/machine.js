@@ -1790,5 +1790,11 @@ export async function watchdogPass({ table, holders = [], pool = "", file = "", 
 // Which watchdog markers put a killed claim in line again (slot.ts): pressure and total, never a cue's own size.
 export async function watchdogRequeue() {
   const { requeues } = await import("../../harness/files/tests/slot.ts");
-  return { total: requeues("total"), pressure: requeues("pressure"), over: requeues("over"), none: requeues("") };
+  const { retryClaim } = await import("../../harness/files/tests/slot.ts");
+  return {
+    total: requeues("total"), pressure: requeues("pressure"), over: requeues("over"), none: requeues(""),
+    // A 16 GB claim that peaked at 80 queues again with 80; its second kill, a kill for its own size and a job without a memory claim end the job.
+    first: retryClaim(1, 16, "SIGKILL", "total", 80), grown: retryClaim(1, 16, "SIGKILL", "pressure", 4), second: retryClaim(2, 80, "SIGKILL", "total", 80),
+    overKill: retryClaim(1, 16, "SIGKILL", "over", 80), noMem: retryClaim(1, 0, "SIGKILL", "total", 80), exited: retryClaim(1, 16, null, "total", 80),
+  };
 }

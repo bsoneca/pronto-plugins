@@ -106,7 +106,7 @@ if [ -n "$fake" ]; then table=$(cat "$fake" 2>/dev/null); else table=$(ps -U "$(
 cands=$(printf '%s\n' "$table" | awk -v n="$name" -v only="$only" '{
   c = $5; for (i = 6; i <= NF; i++) c = c " " $i
   sub(/.*\//, "", c)
-  sub(/^\(/, "", c); sub(/\)$/, "", c)
+  if (c == "(" n ")") c = n   # ps prints some processes as (name)
   if (c == n && (only == "  " || index(only, " " $1 " "))) print $1, $3 }' | sort -k2,2nr)
 [ -n "$cands" ] || { rm -rf "$dir/hot"; exit 0; }
 
@@ -149,8 +149,8 @@ is_cue() { # pid: still a cue, just before a signal
   else
     c=$(ps -o comm= -p "$1" 2>/dev/null)
   fi
-  c=${c#(}; c=${c%)}   # ps prints some processes as (name)
-  [ "${c##*/}" = "$name" ]
+  c=${c##*/}
+  [ "$c" = "$name" ] || [ "$c" = "($name)" ]   # ps prints some processes as (name)
 }
 
 kill_one() { # pid rss_kb reason [class]: 1 when the pid is no longer a cue and nothing was done
@@ -251,8 +251,12 @@ plan=$(printf '%s\n' "$table" | REM="$rem" awk -v holders="$holders" -v loose="$
       for (i = 1; i <= m && total > ceil; i++) if (cls[i] == "unadmitted") drop(i)
       for (i = 1; i <= m && total > ceil; i++) if (!gone[i]) drop(i)
     }
+    # The cues under the direct-run size are spared while together they hold a tenth of the budget at most: killing
+    # a few frees almost nothing, but many of them are a budget of their own.
+    for (i = 1; i <= m; i++) if (cls[i] == "unadmitted" && !gone[i] && kb[i] < direct) small += kb[i]
+    spare = small <= budget / 10
     if (budget > 0 && total > budget && adm <= budget)
-      for (i = 1; i <= m && total > budget; i++) if (cls[i] == "unadmitted" && !gone[i] && kb[i] >= direct) drop(i)
+      for (i = 1; i <= m && total > budget; i++) if (cls[i] == "unadmitted" && !gone[i] && (kb[i] >= direct || !spare)) drop(i)
   }')
 while read -r pid kb cls; do
   [ -n "$pid" ] || continue
