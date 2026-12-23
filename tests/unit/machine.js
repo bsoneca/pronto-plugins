@@ -690,6 +690,50 @@ export async function runFoldersReaped() {
     return Object.fromEntries(Object.entries(names).map(([k, n]) => [k, left.includes(n) ? "kept" : "reaped"]));
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
+// The size cap over claims (PRONTO-4566): a dead run folder's size is kept after its first measure, and the next claim reads it, so a
+// dead folder whose nested file changes keeps its old size. Six dead folders of 600 bytes, a minute apart, a cap of 2000 bytes: the first
+// claim takes the three oldest. Then two of the left shrink in place (the folder's mtime unchanged) and a seventh folder is made: read
+// from the cache the four weigh 2400 and the oldest goes; measured afresh they would weigh 1202 and none would.
+export async function runsCapOverClaims() {
+  const tmp = await sh("mktemp -d");
+  try {
+    const dead = 999990, name = (i) => `slot.${dead + i}.0123456789abcdef`, now = Date.now();
+    await sh(`mkdir -p '${tmp}/runs' '${tmp}/pool'`);
+    const make = async (i) => {
+      await Deno.mkdir(`${tmp}/runs/${name(i)}`);
+      await Deno.writeFile(`${tmp}/runs/${name(i)}/log`, new Uint8Array(600));
+      await Deno.utime(`${tmp}/runs/${name(i)}`, new Date(now - 600_000 + i * 60_000), new Date(now - 600_000 + i * 60_000));
+    };
+    const claim = () => new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", "cap", "--", "true"], env: { STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs`, STACK_RUNS_CAP_GB: String(2000 / 1024 ** 3) }, stdout: "null", stderr: "null", signal: AbortSignal.timeout(60_000) }).output().catch(() => undefined);
+    const left = async () => (await sh(`ls '${tmp}/runs'`)).split("\n").filter((n) => n.startsWith("slot.")).map((n) => Number(n.split(".")[1]) - dead);
+    for (let i = 0; i < 6; i++) await make(i);
+    await claim();
+    const first = await left();
+    for (const i of [4, 5]) await Deno.writeFile(`${tmp}/runs/${name(i)}/log`, new Uint8Array(1));
+    await make(6);
+    await claim();
+    return { first, second: await left() };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// A ticket whose name carries a pid no process can have (past 2^31) is a dead one's: the claim removes it and is granted, never throws (PRONTO-4566).
+export async function oversizedTicketPid() {
+  const tmp = await sh("mktemp -d");
+  try {
+    await sh(`mkdir -p '${tmp}/runs' '${tmp}/pool/queue' && : > '${tmp}/pool/queue/001000000000000-99999999999'`);
+    const r = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", "big", "--", "true"], env: { STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs` }, stdout: "null", stderr: "null", signal: AbortSignal.timeout(60_000) }).output().catch(() => undefined);
+    return { code: r?.code, ticket: (await sh(`ls '${tmp}/pool/queue'`)).includes("99999999999") ? "kept" : "removed" };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// A FIFO at the size cache's path must not block a claim, and a claim leaves a regular file there (PRONTO-4566).
+export async function fifoAtSizesPath() {
+  const tmp = await sh("mktemp -d");
+  try {
+    const uid = (await sh("id -u")).trim();
+    await sh(`mkdir -p '${tmp}/runs/slot.999990.0123456789abcdef' '${tmp}/pool' && mkfifo '${tmp}/runs/.sizes-${uid}.json'`);
+    const r = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", "fifo", "--", "true"], env: { STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs` }, stdout: "null", stderr: "null", signal: AbortSignal.timeout(30_000) }).output().catch(() => undefined);
+    return { code: r?.code, kind: (await sh(`test -f '${tmp}/runs/.sizes-${uid}.json' && echo file || echo other`)).trim() };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
 // A failed gate's kept folder, in the gate's layout (bayt-host-*/served, suite-*/proc.log): the served tree gone, a log of 5 MB cut to its last 2 MB, a small log whole.
 export async function failedGateKept() {
   const { keepFailed } = await import("../../harness/files/tests/slot.ts");

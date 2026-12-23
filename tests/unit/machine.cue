@@ -840,6 +840,36 @@ cases: "past the size cap the oldest dead run folders go first and a live pid's 
 		{get: "all", expect: ["slot.999991.aaaaaaaaaa", "gate.999992.bbbbbbbbbb", "gate.999993.cccccccccc"]},
 	]
 }
+cases: "a dead run folder keeps the size its first claim measured: a second claim decides the cap on it (PRONTO-4566)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.runsCapOverClaims"},
+		{keep: "r"},
+		{get: "first", expect: [3, 4, 5], why: "six dead folders of 600 bytes (3600) against a cap of 2000: the oldest three go, 1800 stay under it"},
+		{use: "r"},
+		{get: "second", expect: [4, 5, 6], why: "the cached sizes make 2400 bytes, over the cap, though two folders shrank in place: the oldest goes (measured afresh the four would weigh 1202 and none would)"},
+	]
+}
+cases: "a ticket with a pid past 2^31 is a dead claim's: removed, and the claim is granted (PRONTO-4566)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.oversizedTicketPid"},
+		{keep: "r"},
+		{get: "code", expect: 0, why: "the liveness probe answers dead for a pid no process can have; it does not throw"},
+		{use: "r"},
+		{get: "ticket", expect: "removed"},
+	]
+}
+cases: "a FIFO at the size cache's path blocks no claim, and the claim leaves a regular file there (PRONTO-4566)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.fifoAtSizesPath"},
+		{keep: "r"},
+		{get: "code", expect: 0, why: "the cache is read only when lstat says a regular file of this account"},
+		{use: "r"},
+		{get: "kind", expect: "file"},
+	]
+}
 cases: "a run folder's pid is read from its one place in a name in runDir's format": {
 	suite: "machine"
 	steps: [
