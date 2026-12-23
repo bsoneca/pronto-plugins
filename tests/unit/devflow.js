@@ -2130,3 +2130,16 @@ export function nowUsageLines(idle, usage) {
 export function workflowRuleHas(needle) {
   return JSON.stringify(workflowJson()).includes(needle);
 }
+
+/** `watchPrs` (prs.ts, as `pronto-devflow prs` runs it) on a fake gh: the one open pull request `spec` `{commits, rollup}` as `gh pr view --json statusCheckRollup,commits,comments,reviews` says it, now `at`. Returns the line and the gh calls. */
+export async function watchPrsRun(spec, at) {
+  const { watchPrs } = await import('../../devflow/prs.ts');
+  const calls = [];
+  const gh = (args) => {
+    calls.push(args.join(' '));
+    const out = args[1] === 'list' ? [{ number: 2788, isDraft: false }] : { statusCheckRollup: spec.rollup, commits: spec.commits, comments: [], reviews: [] };
+    return Promise.resolve({ ok: true, out: JSON.stringify(out), err: '' });
+  };
+  const r = await watchPrs({ prs: { repos: ['bsoneca/pronto'], idleHours: 1 } }, new Date(at), gh);
+  return { line: r.line, calls };
+}
