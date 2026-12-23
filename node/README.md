@@ -164,8 +164,9 @@ it never has two pokes in flight. It carries small requests (5m, 8Mi) and no Dap
 starts beside it), and only at step 14b, after every rollout and check, hands the clock over: it suspends the CronJob, lets a poke in flight finish (up to 70 s),
 scales the pod to 1, waits for its rollout, and then deletes the CronJob. A step that fails puts the pod back to 0 and the CronJob back to running, and the
 release's error names the clock that is running (if that revert fails too, it says the state is unknown and which two objects to read). If only the delete
-fails, the pod runs and the CronJob stays suspended: one clock. A release killed half way leaves the CronJob suspended and the pod at 0 until the next release,
-which resumes the CronJob before it applies anything and completes the handover at its end. A release that fails before 14b deletes the Deployment it created
+fails, the pod runs and the CronJob stays suspended: one clock. A release killed half way leaves one of two states, and the next release reads which: CronJob suspended and pod at 0 (killed after the suspend)
+is resumed before anything is applied, held, and handed over at its end; pod running and CronJob suspended (killed after the scale-up) is finished, not undone:
+the CronJob stays suspended and the pod is neither held nor scaled down, and the CronJob is deleted at 14b, so the two never run together. A release that fails before 14b deletes the Deployment it created
 (rollback.nu) and leaves the CronJob as it was. A tick or two is missed in a handover, as in a restart.
 
 *Going back to a release from before this change.* That release's engine applies the CronJob again and knows nothing of the Deployment, which it never prunes:

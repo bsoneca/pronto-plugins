@@ -351,6 +351,9 @@ if verb == "apply":
         if dry and o.get("kind") == read("reject"):
             fail(f'Error from server: admission webhook denied the request: {o.get("kind")}/{o["metadata"]["name"]}')
     if not dry:
+        # fail_apply_deployments: the Deployments' apply is refused before anything is written (PRONTO-3841)
+        if exists("fail_apply_deployments") and any(o.get("kind") == "Deployment" for o in objs):
+            fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
         for o in objs:
             kind, name = o.get("kind"), o["metadata"]["name"]
             # record_release_fail: the release's own record (which revision serves) cannot be written

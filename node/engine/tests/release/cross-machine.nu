@@ -588,6 +588,49 @@ def test_a_second_release_after_an_interrupted_handover_resumes_the_cronjob_then
 	rm -rf $w.dir
 }
 
+# The state a handover killed between the scale to 1 and the delete leaves: the pod runs, the CronJob is suspended.
+def seed-pod-running-cronjob-suspended [w: record] {
+	seed-cronjob $w --suspend
+	mkdir ($w.state | path join replicas) ($w.state | path join revision)
+	"1" | save -f ($w.state | path join replicas $clock)
+	"1" | save -f ($w.state | path join revision $clock)
+}
+
+def test_a_release_that_finds_the_pod_running_and_the_cronjob_suspended_finishes_the_handover_and_never_runs_both [] {
+	print "test a release that finds the clock's pod running and its CronJob suspended never resumes the CronJob nor holds the pod, and deletes the CronJob at the end (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-pod-running-cronjob-suspended $w
+	let r = (clocked-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	assert (not ($log | any {|c| $c =~ '^patch cronjob.batch aprende-flagd-clock .*"suspend":false' })) "the suspended CronJob is never resumed: it never runs beside the pod"
+	assert (not ($log | any {|c| $c =~ "^scale deployment/aprende-flagd-clock .*--replicas=0" })) "the running pod is never scaled down: the clock never stops"
+	let applied = (open ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where {|o| $o.kind == Deployment and $o.metadata.name == $clock })
+	assert equal ($applied | last | get spec.replicas) 1 "the clock's Deployment is applied at 1 replica"
+	let others = (last-call $log "^rollout status deployment/aprende-(flagd|notifier|rclone-s3|imgproxy|metrics-export) ")
+	let gone = (first-call $log "^delete cronjob.batch aprende-flagd-clock ")
+	assert ($others < $gone) "the CronJob is deleted after every rollout and check"
+	assert equal (clock-state $w) {cronjob: null, pod: 1} "exactly one clock runs at the end: the pod"
+	rm -rf $w.dir
+}
+
+def test_a_release_that_finds_the_pod_running_and_the_cronjob_suspended_and_fails_leaves_one_clock_running [] {
+	print "test a release that finds the clock's pod running and its CronJob suspended, and whose Deployments' apply fails, leaves the pod running and the CronJob suspended (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-pod-running-cronjob-suspended $w
+	"" | save -f ($w.state | path join fail_apply_deployments)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release must fail"
+	let log = (calls $w)
+	assert (not ($log | any {|c| $c =~ '^patch cronjob.batch aprende-flagd-clock .*"suspend":false' })) "the CronJob is never resumed, before or after the failed apply"
+	assert (not ($log | any {|c| $c =~ "^scale deployment/aprende-flagd-clock .*--replicas=0" })) "the pod is never scaled down"
+	assert (not ($log | any {|c| $c =~ "^delete cronjob.batch" })) "a failed release deletes no CronJob"
+	assert equal (clock-state $w) {cronjob: {suspend: true}, pod: 1} "exactly one clock runs after the failure: the pod"
+	rm -rf $w.dir
+}
+
 # The compose project of an app that runs events (meta.events): vector and the lake writer beside the others.
 def with-events [w: record] {
 	let path = ($w.dir | path join compose.json)
