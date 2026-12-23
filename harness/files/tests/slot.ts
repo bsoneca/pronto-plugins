@@ -2021,14 +2021,15 @@ export const readsNeeded = (script: string, need: Set<string>): void => {
 };
 // The first needed process that ended while its stack was up, from a suite's process-compose log (pc.log), with the code it ended
 // with (0, another, or -1 for a kill from outside). What does not count: an exit process-compose answers with a restart of its own
-// (a `Restarting` line, kept for the next exit), and everything after the project begins to shut down (the suite's own end, a
-// signal): the processes it stops end -1 then.
+// (a `Restarting` line, which may come after the project begins to shut down, when a service exits just as the suite ends), and the
+// exits after the project begins to shut down (the suite's own end, a signal): the processes it stops end -1 then.
 export function neededExit(pcLog: string, need: Set<string>): { process: string; code: number } | undefined {
   const gone = new Map<string, number>();
+  let down = false;
   for (const l of plain(pcLog).split("\n")) {
-    if (/Shutting down/.test(l)) break;
+    if (/Shutting down/.test(l)) down = true;
     const exit = /Exited exit_code=(-?\d+) process=(\S+)/.exec(l);
-    if (exit && need.has(exit[2])) gone.set(exit[2], Number(exit[1]));
+    if (exit && !down && need.has(exit[2])) gone.set(exit[2], Number(exit[1]));
     const again = /Restarting (\S+) in /.exec(l);
     if (again) gone.delete(again[1]);
   }

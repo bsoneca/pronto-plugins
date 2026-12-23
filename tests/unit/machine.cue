@@ -1654,3 +1654,36 @@ cases: "a log that cannot be written does not hide the process: the message name
 		{get: "said", matches: "caddy exited 0 while the stack needed it \\(suite-replay\\); its log could not be written to <run>/exited-caddy.log"},
 	]
 }
+cases: "a restart logged after the shutdown began, for a service that exited as the suite ended, clears that exit": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: "26-12-23 04:16:33.000 INF Exited exit_code=3 process=caddy\n26-12-23 04:16:33.001 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:33.001 INF Restarting caddy in 1 second(s)... Restarts: 1\n26-12-23 04:16:33.002 INF Exited exit_code=-1 process=database\n"}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "an exit before the shutdown still counts when a restart for another service follows it, and one after never does": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: "26-12-23 04:16:33.000 INF Exited exit_code=0 process=database\n26-12-23 04:16:33.001 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:33.001 INF Restarting caddy in 1 second(s)... Restarts: 1\n26-12-23 04:16:33.002 INF Exited exit_code=-1 process=caddy\n"}]},
+		{keep: "r"},
+		{get: "process", expect: "database"},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "with two suites, a needed exit in the first one is found though the last one passed": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{
+			log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.000 INF Exited exit_code=0 process=caddy\n"
+			second: "26-12-23 04:17:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:17:40.000 INF Process visual exited with code 0. Shutting down project...\n26-12-23 04:17:40.001 INF Exited exit_code=-1 process=caddy\n"
+		}]},
+		{keep: "r"},
+		{get: "stops", expect: "1"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it \\(suite-replay\\)"},
+	]
+}
