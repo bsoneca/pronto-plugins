@@ -1090,6 +1090,19 @@ cases: "the generated check leaves out the history a target excludes, read from 
 	]
 }
 
+// What a killed generate's derive leaves in the app's folder (PRONTO-4643): staged or tracked, it fails and is named; loose it is not the guard's (a
+// generate may be running); an app's own file that only looks like it (a deeper path, another name) passes.
+cases: "a staged pronto_derive*.cue or .pronto-derive*/ fails the generated check and is named once": {
+	suite: "harness"
+	steps: [
+		{call: "harness.generatedIn", args: [{"pronto_derive_1.cue": "package x\n_deriving: true\n", "program.cue": "package x\n"}, {}], expect: ["pronto_derive_1.cue  (a killed generate's derive left it)"], why: "the file joins the app's package and can switch the spec off"},
+		{call: "harness.generatedIn", args: [{"pronto_derive.cue": "package x\n"}, {}], expect: ["pronto_derive.cue  (a killed generate's derive left it)"], why: "the fixed name an older pronto wrote"},
+		{call: "harness.generatedIn", args: [{".pronto-derive-ab12/one.json": "{}", ".pronto-derive-ab12/two.json": "{}", ".pronto-derive/x": "{}"}, {}], expect: [".pronto-derive  (a killed generate's derive left it)", ".pronto-derive-ab12  (a killed generate's derive left it)"], why: "a folder is named once, not once per file"},
+		{call: "harness.generatedIn", args: [{"program.cue": "package x\n"}, {"pronto_derive_1.cue": "package x\n", ".pronto-derive-ab12/one.json": "{}"}], expect: [], why: "loose, not staged: a generate of this app may be running"},
+		{call: "harness.generatedIn", args: [{"src/pronto_derive_1.cue": "package x\n", "pronto_derived.txt": "x", "pronto_derived.cue": "package x\n", ".pronto-derived/x": "{}", "my_pronto_derive.cue": "package x\n"}, {}], expect: [], why: "only the app's own folder, and only those names"},
+	]
+}
+
 // The plugins' own resolver (common/layout.ts, written into the apps that read a Caddyfile, the shell, the build graph or the baseline's SQL as
 // pronto/layout.ts; common/layout.nu is the same for the nu readers, held by common/test.nu): the same answers on both layouts.
 _layOld: {
