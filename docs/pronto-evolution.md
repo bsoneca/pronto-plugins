@@ -1,7 +1,7 @@
 # Pronto Evolution: can the workflow learn to improve itself?
 
-**Proposed decision:** build an offline replay lab for bug fixes in `factory`.
-Start by testing one change to how an agent finds the source of a failing case.
+**Decision:** use GEPA for skill instructions and OpenEvolve for executable tools in the proposed `factory` replay lab.
+Start with OpenEvolve on a source lookup. Once the lookup is fixed, use GEPA to improve when the engineer calls it.
 Approve a capped experiment separately before spending model calls. The lab has no path to publish a fix or change a live workflow.
 
 ## We can measure a delay without knowing how to remove it
@@ -26,6 +26,28 @@ Bug fixes come first because we can often demonstrate the failure on the parent 
 Only the third question tests recursive self-improvement (RSI). We can ship a useful workflow change even if the third answer is no.
 Training model weights, changing board policy and automating releases are outside this proposal.
 
+## Use existing search engines and keep the verdict in Factory
+
+Choose the engine by what it edits. We won't benchmark optimizers against each other or build our own search engine.
+The evidence comes from users working on similar tasks. Their results don't predict savings for Pronto.
+
+| Engine | What it can change | Why we chose it |
+|---|---|---|
+| [OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) | One function ranking candidate source files from a fixed list of generator inputs | An [Apache Arrow user](https://www.kostasp.net/posts/16-ai-experiments-apache-arrow) reported a 3.1× speedup inside Arrow. A narrower standalone win failed to transfer. Judge the tool inside a real fix. |
+| [Standalone GEPA](https://github.com/gepa-ai/gepa) | The skill paragraph explaining when to consult the lookup | A [bug-fixing user](https://tim.waldin.net/blog/2026-04-19-hone-haiku-20pp) reported a mean score of 0.65 to 0.85 on nine unseen bugs over three runs. An [adapted GEPA agent](https://heyalexchoi.com/exo) lost three points on its final test despite validation gains. Keep the audit private. |
+
+Run the pinned Python packages in lab workers only. The Deno controller sends a seed and opaque development case IDs.
+The worker submits candidate text for evaluation. Factory returns a per-case verdict, cost and a sanitized failure category.
+Route proposal and reflection calls through the same budget as execution. Refuse a run if the provider cannot be metered.
+
+For OpenEvolve, supply a working ranking function inside `EVOLVE-BLOCK` markers. Factory checks the diff independently of those markers.
+Never import generated code into the controller. Run it in the disposable actor and reject output that isn't a permutation of the supplied paths.
+For GEPA, implement `GEPAAdapter.evaluate` with the same replay request. Build `make_reflective_dataset` from development failures and tool-use counts only.
+The lookup stays identical on both sides of the skill trial. Neither optimizer sees audit scores or writes to the installed skill.
+
+Give a failed fix zero and a verified fix one plus the unused fraction of its attempt budget.
+This score guides search only. Factory applies the stricter decision rule below to the frozen finalist.
+
 ## Run one experiment from observation to decision
 
 Suppose an agent repeatedly edits generated JavaScript before finding the CUE declaration that owns a value.
@@ -35,9 +57,9 @@ Here's how we would test whether finding the source earlier helps.
 1. **Observe.** A controller joins [flow events](../devflow/events.cue) to [factory attempts](../factory/ledger.ts) by repository and issue, retaining distinct attempts.
    Events locate the expensive stage. They cannot identify an editing mistake. A new observation in the sandbox counts generated-file guard failures by attempt.
    Missing observations stay unknown. An ambiguous join cannot support a cost claim.
-2. **Propose.** The improver names one cause and one change: give the engineer a read-only lookup from a generated file to its generator and CUE inputs.
+2. **Propose.** OpenEvolve varies how the read-only lookup ranks a generated file's generator and CUE inputs.
    Its prediction is fewer failed edits. Its counterexample is a behavior bug whose source really is JavaScript.
-3. **Replay.** The controller runs the current workflow and the lookup variant on the same cases, including behavior bugs.
+3. **Replay.** The controller runs the original and revised rankings on the same cases, including behavior bugs.
    It alternates which arm runs first and gives each a clean workspace. Neither sees the other's work.
 4. **Judge.** An independent verifier checks both patches. Fewer guard failures explain a result; they cannot compensate for a missed fix.
 5. **Keep the evidence.** Record the parent workflow, exact change, predicted effect, observed outcomes and cost, including rejected variants.
@@ -99,7 +121,9 @@ If the expected workload cannot repay it, keep the finding and stop the rollout.
 
 Start with a fixed improver that can read prior development results and propose one change at a time.
 Keep a branching archive so another candidate can reuse a useful lookup from an otherwise unsuccessful workflow.
-Only after this works should a challenger edit how it selects failures, retrieves evidence or proposes the next experiment.
+Only after this works should OpenEvolve vary the function that selects which development failures GEPA sees during reflection.
+Score that function by the verified fixes the resulting skill achieves on separate development cases, charging for the entire inner run.
+Keep the final audit outside both loops. This is the first recursive step: the edited code changes how the next skill is learned.
 Neither version controls the meter, evaluator, case split, archive history or promotion rules.
 
 Run two comparisons:
@@ -119,6 +143,7 @@ Keep the fixed improver unless the later one wins both. A single win gives no ev
 | Calibrate | A synthetic defect fails before and passes after repair. A test-only bypass fails. Replay cannot publish or mutate the board. |
 | Establish noise | Repeated baseline runs on curated bugs reconcile with the ledger and quantify variation. |
 | Test the lookup | A maintainer can reproduce the paired verdict and inspect the losses, savings and payback estimate. |
+| Tune the skill | With the chosen lookup frozen, the reviewer can attribute any further change to GEPA's instruction edit. |
 | Test recursion | A fixed improver has produced a useful change. Both comparisons above can run under an approved cap. |
 
 The controller refuses to start without a budget and reserves each attempt's maximum before dispatch.
