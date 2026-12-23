@@ -660,9 +660,14 @@ export function segmentsFree(ipcs: string, limit: number): number {
   return limit - used;
 }
 // A system tool's output, or null when it fails (`sysctl`, `ipcs`: what the image needs is held by its own check).
+// sysctl is /usr/sbin/sysctl on a Mac, which a PATH without /usr/sbin (cron's) does not reach. A tool that cannot be started
+// is null too: Deno throws from output() itself, before it has a promise to catch.
 const run = async (cmd: string, args: string[]) => {
-  const out = await new Deno.Command(cmd, { args, stdout: "piped", stderr: "null" }).output().catch(() => null);
-  return out?.success ? new TextDecoder().decode(out.stdout) : null;
+  try {
+    const bin = cmd === "sysctl" && Deno.build.os === "darwin" ? "/usr/sbin/sysctl" : cmd;
+    const out = await new Deno.Command(bin, { args, stdout: "piped", stderr: "null" }).output();
+    return out.success ? new TextDecoder().decode(out.stdout) : null;
+  } catch { return null; }
 };
 async function freeSegments(): Promise<{ free: number; limit: number } | null> {
   if (Deno.build.os !== "darwin") return null;
@@ -671,7 +676,7 @@ async function freeSegments(): Promise<{ free: number; limit: number } | null> {
   return limit > 0 && ipcs !== null ? { free: segmentsFree(ipcs, limit), limit } : null;
 }
 // The share of the machine's memory still available (kern.memorystatus_level, %), on a Mac; null elsewhere or when unreadable.
-const freeMemoryPct = async (): Promise<number | null> => {
+export const freeMemoryPct = async (): Promise<number | null> => {
   if (Deno.build.os !== "darwin") return null;
   const out = await run("sysctl", ["-n", "kern.memorystatus_level"]);
   const n = out === null ? NaN : Number(out.trim());

@@ -1203,3 +1203,64 @@ Deno.test("PRONTO-894 review: an unreadable queue is a wait reason, not an error
     await Deno.chmod(`${dir}/pool/cue-queue`, 0o700).catch(() => {});
   }
 });
+
+// A Mac whose plain `cue` is the budget's front door (machine/cue-plain at Homebrew's name, its keg beside it): `prefix/bin/cue` and
+// `prefix/opt/cue/bin/cue`, the keg a fake that says it is the keg. The budget's own folder stands first on the PATH, as mise puts it.
+const plainMac = async (dir: string, keg = true) => {
+  await Deno.mkdir(`${dir}/prefix/bin`, { recursive: true });
+  await Deno.copyFile(new URL("../cue-plain", import.meta.url).pathname, `${dir}/prefix/bin/cue`);
+  await Deno.chmod(`${dir}/prefix/bin/cue`, 0o755);
+  if (keg) {
+    await Deno.mkdir(`${dir}/prefix/opt/cue/bin`, { recursive: true });
+    await Deno.writeTextFile(`${dir}/prefix/opt/cue/bin/cue`, `#!/bin/sh\necho "keg cue $*"\n`);
+    await Deno.chmod(`${dir}/prefix/opt/cue/bin/cue`, 0o755);
+  }
+};
+const sysPath = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+Deno.test("with the plain cue installed and no pinned cue, the keg beside the plain cue runs, through the budget", async () => {
+  const dir = await Deno.makeTempDir();
+  await plainMac(dir);
+  const r = await run(dir, ["export", "./spec"], { PATH: `${runtime}:${dir}/prefix/bin:${deno}:${sysPath}`, CUE_UNKNOWN_GB: "1" });
+  assertEquals(r.code, 0, r.stderr);
+  assertMatch(r.stdout, /^keg cue export \.\/spec/);
+  assertMatch(r.stderr, /slot: cue /, "claimed from the pool: not run unbudgeted");
+});
+
+Deno.test("a pinned cue ahead of the plain cue still wins", async () => {
+  const dir = await Deno.makeTempDir();
+  await plainMac(dir);
+  await fake(dir);
+  const r = await run(dir, ["export", "./spec"], { PATH: `${runtime}:${dir}/bin:${dir}/prefix/bin:${deno}:${sysPath}`, CUE_UNKNOWN_GB: "1" });
+  assertEquals(r.code, 0, r.stderr);
+  assertMatch(r.stdout, /^real cue export \.\/spec/);
+});
+
+Deno.test("with the plain cue but no keg and no pin, it stops with 127 and says so, never running a cue unbudgeted", async () => {
+  const dir = await Deno.makeTempDir();
+  await plainMac(dir, false);
+  const r = await run(dir, ["export", "./spec"], { PATH: `${runtime}:${dir}/prefix/bin:${deno}:${sysPath}`, CUE_UNKNOWN_GB: "1" });
+  assertEquals(r.code, 127);
+  assertMatch(r.stderr, /no cue on PATH beside the budget's wrappers/);
+  assertEquals(r.stdout, "");
+});
+
+Deno.test("on a PATH without /sbin and /usr/sbin (cron's) the wrapper learns under a real id and prints no missing tool", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  const r = await run(dir, ["export", "./spec"], { PATH: `${runtime}:${dir}/bin:${deno}:/usr/bin:/bin`, CUE_UNKNOWN_GB: "1" });
+  assertEquals(r.code, 0, r.stderr);
+  assert.ok(!/command not found|Failed to spawn/.test(r.stderr), r.stderr);
+  const names = (await Array.fromAsync(Deno.readDir(`${dir}/.cache/pronto/cue-mem`))).filter((e) => e.isFile && !/\.(cores|secs)$/.test(e.name)).map((e) => e.name);
+  assertEquals(names.length, 1);
+  assertMatch(names[0], /^[0-9a-f]{32}$/, "the learned peak's id is the md5 of its key");
+});
+
+Deno.test("slot.ts reads the memory level on a PATH without /usr/sbin, and an unstartable tool is no crash", async () => {
+  const probe = `const s = await import(${JSON.stringify(new URL("../slot.ts", import.meta.url).href)}); console.log(JSON.stringify(await s.freeMemoryPct()))`;
+  const o = await new Deno.Command(Deno.execPath(), { args: ["eval", "--no-config", "--no-lock", probe], env: { PATH: "/usr/bin:/bin", HOME: await Deno.makeTempDir() }, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
+  const out = new TextDecoder().decode(o.stdout).trim();
+  assertEquals(o.code, 0, new TextDecoder().decode(o.stderr));
+  if (Deno.build.os === "darwin") assert.ok(Number(out) >= 0 && Number(out) <= 100, `the level read as ${out}`);
+  else assertEquals(out, "null");
+});

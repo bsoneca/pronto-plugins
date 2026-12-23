@@ -69,12 +69,16 @@ fi
 # mise, which puts a wrapper first again); found once, and handed down.
 real=$CUE_BUDGET_REAL
 if [ -z "$real" ]; then
-  sawshim=
+  sawshim= plain=
   set -f; IFS=:
   for d in $PATH; do
     case "$d" in */mise/shims) [ -x "$d/cue" ] && sawshim=1; continue ;; esac
     [ -f "$d/cue" ] && [ -x "$d/cue" ] || continue
-    [ "$(head -c 2 "$d/cue")" = '#!' ] && head -n 2 "$d/cue" | grep -q "^# cue, through the machine's memory budget" && continue
+    if [ "$(head -c 2 "$d/cue")" = '#!' ] && head -n 2 "$d/cue" | grep -q "^# cue, through the machine's memory budget"; then
+      # A plain-cue script (machine/cue-plain) stands at Homebrew's cue name: its keg, beside it, is the cue it fronts.
+      [ -z "$plain" ] && sed -n 3p "$d/cue" | grep -q '^# plain-cue shim' && plain=$d
+      continue
+    fi
     real=$d/cue; break
   done
   set +f; unset IFS
@@ -85,6 +89,8 @@ if [ -z "$real" ]; then
     [ -n "$mise" ] || mise=$(readlink "$HOME/.local/share/mise/shims/cue" 2>/dev/null)
     [ -x "$mise" ] && CUE_BUDGET_VIA_MISE=1 exec "$mise" exec -- cue "$@"
   fi
+  # No pinned cue and no shim's: the keg of the plain cue the search passed (Homebrew's, which `plain-cue` unlinked) is the real one.
+  [ -n "$real" ] || { [ -n "$plain" ] && [ -x "$plain/../opt/cue/bin/cue" ] && real=$plain/../opt/cue/bin/cue; }
   [ -n "$real" ] || { echo "cue: no cue on PATH beside the budget's wrappers ($self)" >&2; exit 127; }
   export CUE_BUDGET_REAL="$real"
 fi
@@ -182,10 +188,12 @@ for a in "$@"; do
   esac
   key="$key $a"
 done
-id=$(printf '%s' "$key" | md5 -q 2>/dev/null || printf '%s' "$key" | md5sum | cut -d' ' -f1)
+# md5 is /sbin/md5 on a Mac, which a PATH without /sbin (cron's) does not reach.
+md5id() { if [ -x /sbin/md5 ]; then /sbin/md5 -q; else md5sum | cut -d' ' -f1; fi; }
+id=$(printf '%s' "$key" | md5id)
 learned="${HOME:-${TMPDIR:-/tmp}}/.cache/pronto/cue-mem/$id"
 mkdir -p "${learned%/*}/folder" 2>/dev/null || learned=/dev/null
-fid=$(printf '%s' "$basekey" | md5 -q 2>/dev/null || printf '%s' "$basekey" | md5sum | cut -d' ' -f1)
+fid=$(printf '%s' "$basekey" | md5id)
 folderfile=${learned%/*}/folder/$fid
 if [ "$learned" = /dev/null ]; then folderfile=/dev/null; fi
 last=$(cut -d' ' -f1 "$learned" 2>/dev/null)
