@@ -3,7 +3,7 @@ source ../helpers/flow.nu
 
 # The part tests/cluster_part.cue renders for the app named "app", as the Node of the fixture app (aprende) would hold it, its objects labelled for it.
 def cluster-part-for [app: string]: nothing -> record {
-	let r = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests -e clusterPartRelease.clusterPart --out json } | complete)
+	let r = (test-data clusterPartRelease.clusterPart)
 	assert equal $r.exit_code 0 $r.stderr
 	$r.stdout | str replace -a '"app"' $'"($app)"' | str replace -a '"pronto-app"' $'"pronto-($app)"' | from json
 }

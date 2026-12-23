@@ -391,7 +391,7 @@ def test_a_release_that_changes_only_sql_leaves_the_cluster_unchanged [] {
 	print "test an app's real database stage keeps the Cluster on the base, so two releases that change only its SQL render the same Cluster..."
 	let w = (sandbox)
 	let dir = (mktemp -d -t node-dbstage.XXXXXX | str trim)
-	cp ($engine_dir | path join fixtures database-stage Dockerfile.cabana) ($dir | path join Dockerfile.database)
+	cp (release-input fixtures/database-stage/Dockerfile.cabana) ($dir | path join Dockerfile.database)
 	let base = $"bonitao/mecha-database:0.63.0@sha256:('b' | fill --character b --width 64)"
 	let compose = {services: {database: {build: {context: $dir, dockerfile: "Dockerfile.database", target: "database", args: {BAYT_DIR: ""}, additional_contexts: {libraries_mecha-database-image: $"docker-image://($base)"}}}}} | to yaml
 	let found = ($compose | render database-base)

@@ -167,12 +167,24 @@ repository variable `NODE_RELEASE_REUSE` to `off` to force execution. Main, `UNI
 the engine contracts, still run on a hit.
 
 `release_test.nu --plan` checks each case has one owner and reports each group's inputs.
-A change inside `node/engine/tests/release/` reruns the groups that load that file. Only
-the independent plugin directories and exact unit test paths in `check-shadow.cue` can
-otherwise change without forcing every group. The planner exports `release_groups.cue`
-alone. The later unit step still vets the whole unit package and runs devflow. A new
-test path, an unknown base, a shared helper, engine or workflow change, or a
-failed input check forces execution. An invalid plan runs the original full command.
+Nu reports the modules each group loads, including transitive test helpers. For data
+read at runtime, `release_groups.cue` names the readers. For example, a game fixture
+edit reruns `tenant`, `tenant-release`, `push` and `release`. Keep fixture copies,
+test package exports and host reads behind `release-input` so a new reader missing
+from the inventory fails its group, and `--plan` fails on a line of `release_test.nu`
+or the group and helper files that reads guarded data without `release-input`. Shared
+engine code, unassigned files and every root or nested engine module belong to every
+group. An invalid plan runs the original full command.
+
+Before the engine runs, CI checks the restored key belongs to a main push of this
+repository's CI workflow. Each skip needs matching inputs in both that cache and
+the latest successful main run's artifact. An independent change can advance the
+base without losing passes. A failed main rerun on the same inputs quarantines the
+group even while the artifact is green. Missing provenance, a workflow, tool or
+inventory change, or an unknown path forces a full run. Outside
+the engine, only the directories and exact paths reviewed in `check-shadow.cue`
+can change without invalidating every group. The harness templates are independent;
+the selector and store that CI imports from `tests/unit` remain shared.
 
 CI installs the tools and resolves fixture modules before comparing any group. It hashes
 the installed tools, runtimes and CUE cache, then runs against that cache offline. The
