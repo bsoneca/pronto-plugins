@@ -1,6 +1,7 @@
 // What the factory's cases call beyond the pure JS modules (tests/unit/factory_*.cue, namespace `factoryrun`):
 // records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
 export { calibration, trial } from '../../factory/evolution/calibrate.js';
+export { compare as compareFixes } from '../../factory/evolution/compare.js';
 import { replay as replayEvolution } from '../../factory/evolution/replay.js';
 export function evolutionTrees() {
   const root = Deno.makeTempDirSync();
