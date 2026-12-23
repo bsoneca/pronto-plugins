@@ -774,14 +774,18 @@ cases: "a failed gate keeps its logs trimmed and drops the served tree": {
 		{get: "bigEnd", expect: "END"},
 	]
 }
-cases: "the gate's script removes its work folder only on a pass, so a failure leaves the stack's logs": {
+cases: "the gate's script keeps its work folder: the generated cleanup is removed, so a failure leaves the stack's logs and a pass leaves the last suite's pc.log to the watch (PRONTO-1743)": {
 	suite: "machine"
 	steps: [
 		{call: "machine.workKept"},
 		{keep: "r"},
-		{get: "script", matches: "if \\$ok \\{ try \\{ rm -rf \\$work \\} catch \\{ \\} \\}"},
+		{get: "script", expect: "a\n      \n      if (not $ok) { exit 1 }"},
 		{use: "r"},
 		{get: "refused", matches: "has no `rm -rf"},
+		{call: "machine.cleanupThenLast", args: [{keep: false}]},
+		{get: "last", expect: "", why: "the script as generated deletes the work folder on a pass: a service that ended in the last second is lost"},
+		{call: "machine.cleanupThenLast", args: [{keep: true}]},
+		{get: "last", expect: "caddy 0", why: "as the gate runs it, the last read finds the exit the polls did not"},
 	]
 }
 cases: "a kept log that is a hard link to a file outside the run folder is trimmed in the run folder and the original keeps its full size": {
@@ -1561,6 +1565,8 @@ cases: "the watch over a run folder stops the run with 1 when a needed process e
 		{keep: "r"},
 		{get: "stops", expect: "1", why: "once, though the exit stays in the log for every later poll"},
 		{use: "r"},
+		{get: "last", expect: "caddy 0", why: "the last read gives what the watch said"},
+		{use: "r"},
 		{get: "said", matches: "caddy exited 0 while the stack needed it \\(suite-replay\\); its log is <run>/exited-caddy.log"},
 		{use: "r"},
 		{get: "files", expect: "exited-caddy.log"},
@@ -1601,5 +1607,50 @@ cases: "a gate whose compose file or script the needed-process watch could not r
 		{get: "refused", matches: "no `suite-` in the script"},
 		{call: "machine.readsNeededRefusals", args: [{script: "work-app suite-replay pc.log", compose: _goodCompose}]},
 		{get: "refused", matches: "no `bayt-host-` in the script"},
+	]
+}
+cases: "an exit the run's last read finds, between two polls, is reported though the watch never stopped the run": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{poll: 60000, wait: 100, log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy\n"}]},
+		{keep: "r"},
+		{get: "stops", expect: ""},
+		{use: "r"},
+		{get: "last", expect: "caddy 0"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it"},
+	]
+}
+cases: "a restart's line that arrives one poll after the exit does not stop the run": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{poll: 200, laterMs: 300, wait: 800, log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.361 INF Exited exit_code=3 process=caddy\n", later: "26-12-23 04:16:33.361 INF Restarting caddy in 1 second(s)... Restarts: 1\n"}]},
+		{keep: "r"},
+		{get: "stops", expect: "", why: "the exit was seen once, in the first poll; the restart came before the second"},
+		{use: "r"},
+		{get: "last", expect: ""},
+	]
+}
+cases: "with two suites, a suite that passed and shut down is left alone and the one with a needed exit is named": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{
+			log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:40.000 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy\n"
+			second: "26-12-23 04:17:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:17:33.000 INF Exited exit_code=137 process=caddy\n"
+		}]},
+		{keep: "r"},
+		{get: "stops", expect: "1"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 137 while the stack needed it \\(suite-visual\\)"},
+	]
+}
+cases: "a log that cannot be written does not hide the process: the message names it and says so (PRONTO-1743)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{readonly: true, log: "26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy\n"}]},
+		{keep: "r"},
+		{get: "stops", expect: "1"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it \\(suite-replay\\); its log could not be written to <run>/exited-caddy.log"},
 	]
 }

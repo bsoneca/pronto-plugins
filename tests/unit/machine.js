@@ -701,7 +701,7 @@ export async function failedGateKept() {
     return { served: (await sh(`ls '${w}'`)).includes("served") && (await sh(`ls '${w}/suite-visual'`)).includes("pg-12-3") ? "kept" : "gone", small: (await Deno.readTextFile(`${w}/suite-visual/pc.log`)).trim(), bigBytes: big.length, bigEnd: new TextDecoder().decode(big.subarray(big.length - 3)) };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
-// The generated integrate script's final cleanup, made to run only when the suites passed.
+// The generated integrate script's final cleanup, removed: the gate deletes the run folder itself on a pass.
 export async function workKept() {
   const { keepingWork } = await import("../../harness/files/tests/slot.ts");
   let refused = "";
@@ -1426,7 +1426,7 @@ export async function neededExits({ compose, log }) {
 }
 // The watch over a run folder with one suite (bayt-host-app/suite-replay: pc.log and proc.log), polled every 20 ms for 400 ms:
 // the codes it asked the run to stop with, what it said, and the log it kept. `later` is added to pc.log 100 ms in, as a process ends mid-run.
-export async function neededWatch({ log, later = "", proc = "" }) {
+export async function neededWatch({ log, later = "", proc = "", second = "", poll = 20, laterMs = 100, wait = 400, readonly = false }) {
   const { watchNeeded } = await import("../../harness/files/tests/slot.ts");
   const tmp = await sh("mktemp -d");
   const said = [], realError = console.error;
@@ -1436,13 +1436,15 @@ export async function neededWatch({ log, later = "", proc = "" }) {
     await sh(`mkdir -p '${dir}'`);
     await Deno.writeTextFile(`${dir}/pc.log`, log);
     await Deno.writeTextFile(`${dir}/proc.log`, proc);
+    if (second) { await sh(`mkdir -p '${tmp}/bayt-host-app-1-2/suite-visual'`); await Deno.writeTextFile(`${tmp}/bayt-host-app-1-2/suite-visual/pc.log`, second); }
+    if (readonly) await sh(`mkdir '${tmp}/exited-caddy.log'`);
     const stops = [];
-    const w = watchNeeded(tmp, new Set(["caddy", "database"]), (c) => stops.push(c), 20);
-    if (later) setTimeout(() => Deno.writeTextFile(`${dir}/pc.log`, log + later), 100);
-    await new Promise((r) => setTimeout(r, 400));
+    const w = watchNeeded(tmp, new Set(["caddy", "database"]), (c) => stops.push(c), poll);
+    if (later) setTimeout(() => Deno.writeTextFile(`${dir}/pc.log`, log + later), laterMs);
+    await new Promise((r) => setTimeout(r, wait));
     const last = await w.last();
     const files = (await sh(`ls '${tmp}'`)).split("\n").filter((f) => f.startsWith("exited-")).join(" ");
-    const kept = files ? await Deno.readTextFile(`${tmp}/${files}`) : "";
+    const kept = files && !readonly ? await Deno.readTextFile(`${tmp}/${files}`) : "";
     return { stops: stops.join(","), said: said.join("\n").replaceAll(tmp, "<run>"), files, kept: kept.replaceAll(tmp, "<run>"), last: last ? `${last.process} ${last.code}` : "", foreign: kept.includes("not caddy") };
   } finally { console.error = realError; await sh(`rm -rf '${tmp}'`); }
 }
@@ -1450,4 +1452,27 @@ export async function neededWatch({ log, later = "", proc = "" }) {
 export async function readsNeededRefusals({ script, compose }) {
   const { needed, readsNeeded } = await import("../../harness/files/tests/slot.ts");
   try { readsNeeded(script, needed(compose)); return { refused: "" }; } catch (e) { return { refused: e.message }; }
+}
+// The generated script's cleanup (stood in for by a shell function that deletes the work folder where the real one's `try { rm -rf $work }` does)
+// run as it is and as keepingWork leaves it, then the watch's last read of what is left: the final suite's pc.log shows a service that ended in
+// its last second only if the cleanup is gone.
+export async function cleanupThenLast({ keep }) {
+  const { keepingWork, watchNeeded } = await import("../../harness/files/tests/slot.ts");
+  const tmp = await sh("mktemp -d");
+  const realError = console.error; console.error = () => {};
+  try {
+    const work = `${tmp}/bayt-host-app-1-2`;
+    const script = [
+      'try() { rm -rf "$work"; }',
+      'mkdir -p "$work/suite-replay"',
+      'printf "%s\\n" "26-12-23 04:16:39.900 INF Exited exit_code=0 process=caddy" "26-12-23 04:16:40.000 INF Exited exit_code=0 process=replay" "26-12-23 04:16:40.000 INF Process replay exited with code 0. Shutting down project..." > "$work/suite-replay/pc.log"',
+      "try { rm -rf $work } catch { }",
+    ].join("\n");
+    const run = keep ? keepingWork(script) : script;
+    await Deno.writeTextFile(`${tmp}/run.sh`, run);
+    await new Deno.Command("sh", { args: [`${tmp}/run.sh`], env: { work }, stdout: "null", stderr: "null" }).output();
+    const w = watchNeeded(tmp, new Set(["caddy"]), () => {}, 60_000);
+    const last = await w.last();
+    return { last: last ? `${last.process} ${last.code}` : "" };
+  } finally { console.error = realError; await sh(`rm -rf '${tmp}'`); }
 }

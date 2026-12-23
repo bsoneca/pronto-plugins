@@ -1877,11 +1877,13 @@ export const slowVisual = (script: string): string => {
   return script.replace(at, "merge { BAYT_LOCAL_WORK_DIR: $sdir } | merge (if $suite == 'visual' and (($env.SLOW? | default '') == '') { { SLOW: '1' } } else { {} }))");
 };
 // The generated script's `try { rm -rf $work } catch { }` runs on a failure too, before the gate sees the exit: it removes the stack's
-// logs (PRONTO-821). Made to run only on a pass; the work folder is under the gate's run folder (RUNNER_TEMP, in the gate's env), where keepFailed trims it.
+// logs (PRONTO-821). Removed altogether: the work folder is under the gate's run folder (RUNNER_TEMP, in the gate's env), which the gate
+// deletes itself on a pass and trims (keepFailed) on a failure. A pass that deleted it first took the last suite's pc.log with it, and the
+// watch's last read (neededGone) found nothing of a service that died in the suite's final second (PRONTO-1743).
 export const keepingWork = (script: string): string => {
   const at = "try { rm -rf $work } catch { }";
   if (!script.includes(at)) throw new Error(".bayt/Taskfile.integrate.yaml has no `rm -rf $work`: regenerate it (./saytw generate), or slot.ts's gate no longer reads its shape");
-  return script.replace(at, "if $ok { try { rm -rf $work } catch { } }");
+  return script.replace(at, "");
 };
 // The ports the host integrate's suites bring their stack up on are the slot's own (PRONTO-697). The generated script picks a start by hash and chance
 // (15000 + a random block of 200, from `mut next_p`) and walks up to free ports for every `_PORT` variable of the process-compose, one allocation a suite
@@ -2051,8 +2053,9 @@ export async function neededGone(tmp: string, need: Set<string>): Promise<{ proc
     const file = `${tmp}/exited-${found.process.replace(/[^\w.-]/g, "_")}.log`;
     const how = found.code === -1 ? "was killed (exit code -1)" : `exited ${found.code}`;
     const head = `${found.process} ${how} while the stack needed it (${dir.slice(dir.lastIndexOf("/") + 1)})`;
-    await Deno.writeTextFile(file, `${head}\n${own.length ? own.slice(-200).join("\n") : "it said nothing"}\n`);
-    return { ...found, file, message: `${head}; its log is ${file}${own.length ? `, its last lines:\n${own.slice(-10).join("\n")}` : ""}` };
+    // A full disk may be what killed the process: a log that cannot be written is said, and the process is named all the same.
+    const wrote = await Deno.writeTextFile(file, `${head}\n${own.length ? own.slice(-200).join("\n") : "it said nothing"}\n`).then(() => true, () => false);
+    return { ...found, file, message: `${head}; ${wrote ? `its log is ${file}` : `its log could not be written to ${file}`}${own.length ? `, its last lines:\n${own.slice(-10).join("\n")}` : ""}` };
   }
   return undefined;
 }
