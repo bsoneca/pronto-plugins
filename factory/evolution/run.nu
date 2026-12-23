@@ -3,6 +3,7 @@ def main [command?: string, ...extra: string] {
         print --stderr 'usage: ./saytw --script ./factory/evolution/run.nu calibrate|replay|lookup'
         exit 2
     }
+    cd ($env.FILE_PWD | path dirname | path dirname)
     let args = [exec deno@2.5.0 -- deno run --no-config --cached-only --no-prompt]
     if $command == 'lookup' {
         let build = ^./saytw --script tools.nu cue export ./factory/evolution/shipping --out json | from json
@@ -18,10 +19,9 @@ def main [command?: string, ...extra: string] {
         return
     }
     let root = mktemp --directory | path expand
-    let result = do {
-        ^./saytw --script tools.nu mise ...$args $"--allow-read=($root)" $"--allow-write=($root)" factory/evolution/replay.js $root
-    } | complete
-    rm --recursive $root
+    let result = try {
+        ^./saytw --script tools.nu mise ...$args --unstable-worker-options $"--allow-read=($root)" $"--allow-write=($root)" factory/evolution/replay.js $root | complete
+    } finally { rm --recursive $root }
     print --no-newline $result.stdout
     print --stderr --no-newline $result.stderr
     exit $result.exit_code

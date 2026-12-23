@@ -5,7 +5,7 @@ The [launch promise](prfaq.md) is a comparison a maintainer can trust. A new fix
 ## Sprint 1: verified locally without a model account
 
 1. Calibration distinguishes a broken parent, a repair, a test-only bypass and a missing verifier.
-2. Replay executes the bundled shipping rule in disposable trees. The controller keeps the expected answers outside each worker.
+2. Replay runs only the bundled shipping rule. The controller reads the visible expectation from a disposable tree and keeps independent answers in memory. The worker receives amounts only, with no file permissions and a two-second deadline.
 3. The comparison lists gains, losses and incomplete pairs by defect. Only equal nonempty sets of fixes can win on time.
 4. [Verification](verify.nu) reproduced the same report from a clean checkout with network access blocked and tools cached.
 

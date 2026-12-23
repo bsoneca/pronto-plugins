@@ -5,12 +5,18 @@ export { sources } from '../../factory/evolution/lookup.js';
 export { free as generatedFree } from '../../factory/evolution/shipping/shipping.js';
 export { free as handwrittenFree } from '../../factory/evolution/shipping/behavior.js';
 export { compare as compareFixes } from '../../factory/evolution/compare.js';
-import { replay as replayEvolution } from '../../factory/evolution/replay.js';
-export async function evolutionTrees() {
+export async function evolutionTrees(...args) {
   const root = Deno.makeTempDirSync();
   try {
-    const report = await replayEvolution(root);
-    return { report, remaining: Array.from(Deno.readDirSync(root)) };
+    // Keep the worker flag local to replay, not the shared unit runner.
+    const driver = new URL('./evolution_disk.js', import.meta.url).pathname;
+    const result = await new Deno.Command(Deno.execPath(), {
+      args: ['run', '--no-config', '--no-prompt', '--unstable-worker-options', `--allow-read=${root}`,
+        `--allow-write=${root}`, driver, root, JSON.stringify(args)],
+      signal: AbortSignal.timeout(10000),
+    }).output();
+    if (!result.success) throw new Error(new TextDecoder().decode(result.stderr));
+    return { report: JSON.parse(new TextDecoder().decode(result.stdout)), remaining: Array.from(Deno.readDirSync(root)) };
   } finally {
     Deno.removeSync(root, { recursive: true });
   }

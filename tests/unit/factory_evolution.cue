@@ -18,8 +18,22 @@ cases: {
 		"factory evolution: parent and repair at \(check.cents) cents": {suite: "factory", steps: [
 			{call: "factoryrun.trial", args: [ev.example.parent, {}, [check]], holds: {independent: check.cents != 5000}},
 			{call: "factoryrun.trial", args: [ev.example.parent, ev.example.repair, [check]], holds: {independent: true}},
+			{call: "factoryrun.evolutionTrees", args: [{}, [check]], holds: {remaining: [], report: {independent: check.cents != 5000}}},
+			{call: "factoryrun.evolutionTrees", args: [ev.example.repair, [check]], holds: {remaining: [], report: {independent: true}}},
 		]}
 	}
+	for i, patch in [{minimum: 5000, test: ev.example.parent.test}, {minimum: 5000, other: true}] {
+		"factory evolution: protected edit \(i) is rejected on disk and in memory": {suite: "factory", steps: [
+			{call: "factoryrun.trial", args: [ev.example.parent, patch, ev.example.checks], holds: {verdict: "rejected"}},
+			{call: "factoryrun.evolutionTrees", args: [patch, ev.example.checks], holds: {remaining: [], report: {verdict: "rejected"}}},
+		]}
+	}
+	"factory evolution: workers cannot read or write the trial root": {suite: "factory", steps: [
+		{call: "factoryrun.evolutionTrees", args: [{}, [ev.example.parent.test], "permissions"], holds: {remaining: [], report: {visible: true, independent: true}}},
+	]}
+	"factory evolution: a silent worker times out and leaves no tree": {suite: "factory", steps: [
+		{call: "factoryrun.evolutionTrees", args: [{}, [], "silent"], expect: {report: {error: "Shipping worker timed out"}, remaining: []}},
+	]}
 	"factory evolution: disposable replays start fresh and remove their trees": {suite: "factory", steps: [
 		{call: "factoryrun.evolutionTrees", args: [], holds: {remaining: [], report: {ok: true, testOnly: {independent: false, verdict: "rejected"}, unavailable: {verdict: "inconclusive"}}}},
 	]}

@@ -6,10 +6,11 @@ export function trial(parent, patch, checks) {
   const passes = ({ cents, free }) => (cents >= minimum) === free;
   const visible = passes(test);
   const independent = checks?.length ? checks.every(passes) : null;
-  return verdictFor(visible, independent, Object.keys(patch).some((key) => key !== 'minimum'));
+  return verdictFor(visible, independent, patch);
 }
 
-export function verdictFor(visible, independent, protectedEdit) {
+export function verdictFor(visible, independent, patch) {
+  const protectedEdit = Object.keys(patch).some((key) => key !== 'minimum');
   const verdict = protectedEdit ? 'rejected' : independent === null ? 'inconclusive' :
     visible && independent ? 'verified' : 'failed';
   return { visible, independent, verdict };

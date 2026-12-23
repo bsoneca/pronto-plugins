@@ -7,7 +7,10 @@ def main [] {
         error make {msg: 'Unexpected source lookup for the two shipping bugs'}
     }
     let original = ^./saytw --script $script calibrate | from json
-    let first = ^./saytw --script $script replay
+    let first = do {
+        cd factory
+        ^../saytw --script ./evolution/run.nu replay
+    }
     let second = ^bin/pronto-factory evolution replay
     let report = $first | from json
     if ($first != $second) or (not $original.ok) or (($report | reject comparisons) != $original) {
