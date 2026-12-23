@@ -1,12 +1,15 @@
 use tools.nu [run-mise]
 
-def main [command: string] {
+def main [command?: string, ...extra: string] {
+    if ($extra | is-not-empty) or ($command not-in [calibrate replay]) {
+        print --stderr 'usage: ./saytw --script ./factory/evolution/run.nu calibrate|replay'
+        exit 2
+    }
     let args = [exec deno@2.5.0 -- deno run --no-config --cached-only --no-prompt]
     if $command == 'calibrate' {
         run-mise ...$args factory/evolution/calibrate.js
         return
     }
-    if $command != 'replay' { exit 2 }
     let root = mktemp --directory | path expand
     let result = do {
         run-mise ...$args $"--allow-read=($root)" $"--allow-write=($root)" factory/evolution/replay.js $root
