@@ -1,19 +1,19 @@
 # Pronto Evolution: can the workflow learn to improve itself?
 
-**Decision:** use GEPA for skill instructions and OpenEvolve for executable tools in the proposed `factory` replay lab.
-Start with OpenEvolve on a source lookup. Once the lookup is fixed, use GEPA to improve when the engineer calls it.
+**Decision:** use [GEPA](https://github.com/gepa-ai/gepa) for skill instructions and [OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) for executable tools in the proposed [`factory`](../factory/README.md) replay lab.
+Start with OpenEvolve on a source lookup. Once the lookup is fixed, use GEPA when the engineer calls it.
 Use spare subscription capacity for replay. Regular engineering work takes priority. The lab has no path to publish a fix or change a live workflow.
 
 ## We can measure a delay without knowing how to remove it
 
-[Dev-flow](../devflow/README.md) reconstructs issue, pull request and release histories.
+[Dev-flow](../devflow/README.md) reconstructs issue, pull request, and release histories.
 Its [what-if model](../devflow/whatif.js) can move a queue slot while keeping observed work durations fixed.
-It cannot tell us whether a different skill would have helped an engineer finish the work sooner.
+It cannot tell us whether a different skill would have helped an engineer finish sooner.
 That requires running the engineer again.
 
-[Factory](../factory/README.md) already separates implementation from verification on its substrate and accounts for model usage.
-The missing experiment is to give two workflows the same unsolved bug, then judge both patches independently.
-Bug fixes come first because we can often demonstrate the failure on the parent revision and the repair on a known good revision.
+[Factory](../factory/README.md) already separates implementation and verification in its infrastructure and accounts for model usage.
+The next experiment would be to give the two workflows the same unresolved bug and then look at their patches in isolation.
+We should start with bug fixes, as we can often demonstrate the failure on the parent revision and then confirm the fix on a known good revision.
 
 ## Three questions need three different tests
 
@@ -24,7 +24,7 @@ Bug fixes come first because we can often demonstrate the failure on the parent 
 | Did we improve the improver? | How the lab chooses and designs experiments | A later improver produces better workflows from the same starting point and budget. |
 
 Only the third question tests recursive self-improvement (RSI). We can ship a useful workflow change even if the third answer is no.
-Training model weights, changing board policy and automating releases are outside this proposal.
+Training model weights, changing board policy, and automating releases are outside this proposal.
 
 ## Use existing search engines and keep the verdict in Factory
 
@@ -156,4 +156,4 @@ If the controller cannot enforce isolation, retention or usage limits, it admits
 
 The factory maintainer must confirm subscription coverage, set the usage reserve, reading freshness, run limits and retention period.
 The app maintainer must approve the cases and minimum meaningful speedup.
-Until then, only synthetic calibration is in scope. The first deliverable is a trustworthy comparison, even if it tells us to keep today's workflow.
+Until then, only synthetic calibration is in scope. The first deliverable is a trustworthy comparison, even if it recommends keeping today's workflow.
