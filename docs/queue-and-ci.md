@@ -159,8 +159,9 @@ memory and cores from a budget of its own through `tests/slot.ts --mem <GB> --co
   machine is not evaluated again. Exports are replayed from `~/.cache/pronto/cue-exported`. In
   pronto, aprende's vet went from 20 GB and 5 minutes to a tenth of a second on an unchanged tree.
 - **The watchdog** (`machine/watchdog.sh`, launchd, every 10 s) kills a `cue` above the whole
-  budget, and the largest one under memory pressure. A `cue` killed under pressure is queued
-  again once. A hot `cue` outside the pool is moved to background priority.
+  budget, and the largest one under memory pressure; and it holds all `cue`s together to the
+  cue memory budget, the ones no pool holder with a cue claim admitted first. A `cue` killed under
+  pressure or for the total is queued again once. A hot `cue` outside the pool is moved to background priority.
 
 **Knobs.**
 
