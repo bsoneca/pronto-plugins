@@ -42,6 +42,14 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 
 `tests/lint.ts image` reads a service from the script its image's own ENTRYPOINT or CMD starts, and from the scripts that Dockerfile caches. A command that replaces the entrypoint from outside the image is not read: a compose `command:` or `entrypoint:`, a Kubernetes container `command`/`args`, a Cloud Run job's `command`/`args` (infra/gcp `runJobs`). Compose has such commands only on check drivers (`check-*`, `integrate`), which the driver check covers; the node engine's manifests take their commands from compose or run external images; one Cloud Run job, Studio's `studio-check`, runs `/app/builder/job.ts` through its args, and is covered only because the builder's Dockerfile also caches that file. A script started that way must also be a `RUN deno cache` root of its image, or its imports go unchecked.
 
+How a service image is read (`tests/lint.ts image`, the `service images` section): the stage's files are laid out in a scratch folder at their container paths (COPY of files, folders, globs as BuildKit expands them, `--parents`, `--exclude`, `.dockerignore`, heredocs, JSON form, parent stages and `COPY --from` of the app), and `deno info --json --no-remote --no-npm` runs there for each script the stage starts or caches, with that command's own `--config`/`--import-map`/`--no-config`. The check fetches nothing and runs no app code. Its limits, besides the ones it prints as `limit:` lines on every run:
+
+- The host's deno reads the graph, not the image's: a different deno version can resolve differently (a service on an older deno image is read by whatever deno runs the gate).
+- Files a `RUN` creates or removes, `ADD` of archives or URLs, a per-Dockerfile ignore file (`Dockerfile.x.dockerignore`), `COPY --chmod/--chown/--link`, symlinks, and a `cd` into a computed path are not modelled.
+- A `package.json` in the image is not read (a bare name it names does not resolve); `deno.json` `scopes` are deno's own.
+- Only files deno reads are copied (code and JSON); any other file is an empty one, so a service that reads an asset's content at start is checked for its presence only.
+- Reads other than `new URL("./f", import.meta.url)` and `join(import.meta.dirname, "f")` (a string path passed to `Deno.readFile`, an `open`, a script argument) are not followed; `import.meta.dirname/filename/resolve` otherwise, and a computed `import()`, are limits.
+
 The scenario files above go only to an app that runs scenarios (it has `tests/scenarios.ts`).
 
 ### The `sessions` step

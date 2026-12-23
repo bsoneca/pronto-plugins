@@ -52,6 +52,7 @@
 // argument of every RUN, CMD, ENTRYPOINT and HEALTHCHECK in the app's Dockerfiles (continuation lines
 // joined; a heredoc's body counts where a RUN hands it to `sh -c`, not where it is a file) and fails over a ceiling: 65,536 B
 // (half the limit, room for growth between gates), or the number the app's check passes after `run`.
+import { fileURLToPath, pathToFileURL } from "node:url";
 const app = Deno.cwd();
 const decoder = new TextDecoder();
 
@@ -212,6 +213,12 @@ const covers = (globs: string[], path: string): boolean => {
   });
 };
 
+// covers(), compiled once for a pattern: for a long list of paths.
+const coverer = (g: string): ((path: string) => boolean) => {
+  const re = globRe(g.replace(/^\.\//, "").replace(/\/+$/, ""));
+  return (path) => { const parts = path.split("/"); let p = ""; for (const part of parts) { p = p ? `${p}/${part}` : part; if (re.test(p)) return true; } return false; };
+};
+
 // One entry per COPY: its sources less its own excludes. An image is their union.
 type Image = { globs: string[]; excludes: string[] }[];
 
@@ -255,9 +262,11 @@ async function image(project: string, name: string, seen = new Set<string>()): P
 // Strings of a source file outside its comments, whether each is an import specifier, and whether it is a path
 // resolved from the file itself (`new URL("./x", import.meta.url)`); and the lines of an import() whose argument
 // is computed (a variable or a template with ${}), which no static read can follow.
-function scan(src: string): { lits: [string, boolean, boolean, boolean][]; computed: number[] } {
-  const lits: [string, boolean, boolean, boolean][] = [];
-  const computed: number[] = [];
+function scan(src: string): { lits: [string, boolean, boolean][]; computed: { ln: number; what: string }[]; dirReads: string[] } {
+  const lits: [string, boolean, boolean][] = [];
+  const computed: { ln: number; what: string }[] = [];
+  const dirReads: string[] = []; // join(import.meta.dirname, "a", "b"): a file the module reads
+
   const line = (at: number) => src.slice(0, at).split("\n").length;
   let i = 0;
   while (i < src.length) {
@@ -275,22 +284,25 @@ function scan(src: string): { lits: [string, boolean, boolean, boolean][]; compu
       const before = src.slice(Math.max(0, i - 24), i);
       const clause = /(?:^|[^.\w$])(?:from|import)\s*$/.test(before);
       const imported = clause || /(?:^|[^.\w$])import\s*\(\s*$/.test(before);
-      if (c === "`" && s.includes("${")) { if (/(?:^|[^.\w$])import\s*\(\s*$/.test(before)) computed.push(line(i)); }
-      else lits.push([s, imported, /^\s*,\s*import\.meta\.url\b/.test(src.slice(j + 1, j + 40)), imported && clause && typeOnly(src.slice(Math.max(0, i - 3000), i))]);
+      if (c === "`" && s.includes("${")) { if (/(?:^|[^.\w$])import\s*\(\s*$/.test(before)) computed.push({ ln: line(i), what: "import()" }); }
+      else lits.push([s, imported, /^\s*,\s*import\.meta\.url\b/.test(src.slice(j + 1, j + 40))]);
       i = j + 1;
       continue;
     }
-    if (c === "i" && /^import\s*\(\s*[^\s"'`)]/.test(src.slice(i, i + 40)) && !/[\w$.]/.test(src[i - 1] ?? "")) computed.push(line(i));
+    if (c === "i" && /^import\s*\(\s*[^\s"'`)]/.test(src.slice(i, i + 40)) && !/[\w$.]/.test(src[i - 1] ?? "")) computed.push({ ln: line(i), what: "import()" });
+    const meta = c === "i" && !/[\w$.]/.test(src[i - 1] ?? "") ? /^import\.meta\.(dirname|filename|resolve)\b/.exec(src.slice(i, i + 30)) : null;
+    if (meta) {
+      const joined = meta[1] === "dirname" && /\b(?:join|resolve)\s*\(\s*$/.test(src.slice(Math.max(0, i - 30), i))
+        ? /^!?\s*((?:,\s*(?:"[^"\\]*"|'[^'\\]*'))+)\s*\)/.exec(src.slice(i + meta[0].length, i + 400)) : null;
+      if (joined) dirReads.push([...joined[1].matchAll(/["']([^"']*)["']/g)].map((m) => m[1]).join("/"));
+      else computed.push({ ln: line(i), what: `import.meta.${meta[1]}` });
+      i += meta[0].length;
+      continue;
+    }
     i++;
   }
-  return { lits, computed };
+  return { lits, computed, dirReads };
 }
-// `import type ... from` and `export type ... from` are erased before deno runs a file: it runs without the module.
-// (`import { type T } from` is not: deno still loads the module, so it counts as an import.) `head` ends where the specifier starts.
-const typeOnly = (head: string): boolean => {
-  const at = [...head.matchAll(/(?:^|[;\n])\s*(import|export)\b/g)].at(-1);
-  return !!at && /^\s*(import|export)\s+type(\s*[{*]|\s+[\w$]+\s+from\b)/.test(head.slice(at.index).replace(/^[;\n]/, ""));
-};
 const literals = (src: string): [string, boolean][] => scan(src).lits.map(([s, imported]) => [s, imported]);
 
 const norm = (p: string): string | null => {
@@ -435,27 +447,36 @@ export async function missingFromImages(): Promise<string[]> {
 
 // ---- service images -----------------------------------------------------------------------
 
-// A service starts from a script (ENTRYPOINT or CMD of its stage in .bayt/Dockerfile.<target>), and what that script
-// imports must be in the image at the place it runs from. That place is where a COPY puts a file (`COPY a/*.ts /app/a/`),
-// not the folders the stage's `COPY --parents ... ./` copies into /monorepo for the build's hash: a file held only there
-// is not where the entrypoint looks (PRONTO-1832, #1847: a builder importing shell/hatches/interview/project.js crashed
-// at its first start). So this models the stage's files by their destination (COPY of a file, a folder, globs, several
-// sources, --parents, --exclude, .dockerignore, heredocs, and the parent stages it is FROM or COPY --from), takes every
-// script the stage starts or caches (`RUN deno cache|run|check ...`) as a root, follows static imports (relative, absolute,
-// through the deno.json the command reads, `export ... from`, import("literal"), new URL("./f", import.meta.url)), and
-// names each import whose file the image lacks.
+// A service starts from a script (ENTRYPOINT or CMD of its stage in .bayt/Dockerfile.<target>, or of a parent stage in the
+// app), and what that script imports must be in the image at the place it runs from. That place is where a COPY puts a file
+// (`COPY a/*.ts /app/a/`), not the folders the stage's `COPY --parents ... ./` copies into /monorepo for the build's hash
+// (PRONTO-1832, #1847: a builder importing shell/hatches/interview/project.js crashed at its first start).
+//
+// So this lays the stage's files out in a scratch folder at their container paths (COPY of a file, a folder with or without
+// a trailing slash, globs as BuildKit expands them, several sources, --parents, --exclude, .dockerignore, heredocs, JSON
+// form, the parent stages it is FROM or COPY --from, WORKDIR), takes every script the stage starts or caches (`RUN deno
+// cache|run|check|eval ...`, after a literal `cd`) as a root, and asks `deno info --json --no-remote --no-npm` there, with
+// that command's own --config / --import-map / --no-config, for the graph: deno resolves import maps, type-only forms,
+// comments, regex literals and templates itself, fetches nothing and runs no app code. Edges that deno runs (`code`) are
+// followed, and for a root the image type-checks (`deno check`, --check) the type edges too. A local module deno cannot find
+// is a problem naming the service, the import and the file. The scanner above stays for what deno info does not say:
+// files a module reads (`new URL("./f", import.meta.url)`, `join(import.meta.dirname, "f")`) and computed paths.
 //
 // What it cannot read it says, as "limit:" lines on every run, never silently: an image built elsewhere (a library or
-// plugin image, the omnishell runtime: files not in the checkout), an image it does not know (a failure: a new unreadable
-// image must be taught here), an import() with a computed argument, npm:/jsr:/https: imports (fetched, not copied), a
-// generated or heredoc file whose own imports are not read, and an entrypoint that is not a script.
+// plugin image: files not in the checkout), an image it does not know (a failure: a new unreadable image must be taught here),
+// a computed import() or import.meta.dirname/filename/resolve use, npm:/jsr:/https: imports (fetched, not copied), a generated
+// or heredoc file whose own imports are not read, a service that starts no script, a stage no target names, a command that
+// replaces the entrypoint from outside the image, and what a Dockerfile interpreter would do that this does not (files RUN
+// creates or removes, ADD of archives and URLs, a per-Dockerfile ignore file, a COPY --chmod/--chown, a `cd` into a computed path).
 
 type Opaque = { prefix: string; image: string; why: string; known: boolean };
 type Fs = { files: Map<string, string | null>; opaque: Opaque[] };
-type Stage = { name: string; from: string; instrs: { op: string; args: string }[] };
+type Instr = { op: string; args: string };
+type Stage = { name: string; from: string; instrs: Instr[] };
 
 const emptyBase = /^(scratch|busybox|alpine|debian|ubuntu|node|denoland\/deno|mcr\.microsoft\.com\/playwright)([:@/-]|$)/;
 const builtElsewhere = /^(libraries_|plugins_|ghcr\.io\/bsoneca\/|bonitao\/)/;
+const hasGlob = (s: string) => /[*?[]/.test(s);
 
 async function stagesOf(target: string): Promise<Stage[] | null> {
   const df = await text(`.bayt/Dockerfile.${target}`);
@@ -467,7 +488,8 @@ async function stagesOf(target: string): Promise<Stage[] | null> {
     if (!line || line.startsWith("#")) continue;
     const [, op, args] = line.match(/^(\w+)\s*(.*)$/) ?? [];
     if (!op) continue;
-    const heredoc = args.match(/<<-?(["']?)(\w+)\1/);
+    // A heredoc is a word that starts with <<; `$((1<<3))` is arithmetic.
+    const heredoc = args.match(/(?:^|\s)<<-?(["']?)(\w+)\1/);
     if (heredoc) { while (i + 1 < lines.length && lines[++i].trim() !== heredoc[2]); }
     if (op.toUpperCase() === "FROM") {
       const m = args.match(/^(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i);
@@ -480,32 +502,48 @@ async function stagesOf(target: string): Promise<Stage[] | null> {
 const here = (wd: string, p: string) => "/" + (norm(p.startsWith("/") ? p : `${wd}/${p}`) ?? "");
 const literalPrefix = (g: string) => g.split("/").filter((_, i, a) => !a.slice(0, i + 1).some((s) => /[*?[]/.test(s))).join("/");
 
-// The files a COPY source names: from the checkout, or (an exact path the checkout lacks) generated.
-function expand(src: string, tree: string[]): { f: string; rel: string; generated: boolean }[] {
-  src = norm(src) ?? src;
-  if (src === "") return tree.map((f) => ({ f, rel: f, generated: false }));
-  if (!/[*?[]/.test(src)) {
-    const dirFiles = tree.filter((f) => f.startsWith(`${src}/`));
-    if (dirFiles.length) return dirFiles.map((f) => ({ f, rel: f.slice(src.length + 1), generated: false }));
-    return [{ f: src, rel: src.split("/").pop()!, generated: !tree.includes(src) }];
+// What a COPY source names among `list` (paths without a leading slash): each file with where it goes under the destination
+// (`rel`), and whether the source is a folder or pattern (then the destination is a folder). BuildKit expands a wildcard without
+// --parents with Go's filepath.Match on the path under the source's literal folder: `*` stays in one path segment, `**` is `*`,
+// and a matched folder's contents are copied into the destination. With --parents the pattern is a path pattern (`**` recurses)
+// and the whole path is kept, or the path after a `/./` pivot.
+function expand(list: string[], src0: string, parents: boolean): { hits: { f: string; rel: string }[]; dir: boolean } {
+  const pivot = parents && src0.includes("/./") ? norm(src0.slice(0, src0.indexOf("/./"))) ?? "" : null;
+  const src = norm(parents ? src0.replace("/./", "/") : src0) ?? src0;
+  const keep = (f: string) => pivot !== null && pivot !== "" ? f.slice(pivot.length + 1) : f;
+  if (src === "") return { hits: list.map((f) => ({ f, rel: f })), dir: true };
+  if (!hasGlob(src)) {
+    const under = list.filter((f) => f.startsWith(`${src}/`));
+    if (under.length) return { hits: under.map((f) => ({ f, rel: parents ? keep(f) : f.slice(src.length + 1) })), dir: true };
+    return { hits: list.includes(src) ? [{ f: src, rel: parents ? keep(src) : src.split("/").at(-1)! }] : [], dir: false };
   }
-  const re = globRe(src), pre = literalPrefix(src);
-  return tree.filter((f) => covers([src], f)).map((f) => {
-    if (src.includes("**")) return { f, rel: f.slice(pre.length ? pre.length + 1 : 0), generated: false };
+  if (parents) { const has = coverer(src); return { hits: list.filter(has).map((f) => ({ f, rel: keep(f) })), dir: true }; }
+  const re = globRe(src.replace(/\*\*/g, "*"));
+  const k = src.split("/").length;
+  const hits: { f: string; rel: string }[] = [];
+  for (const f of list) {
     const parts = f.split("/");
-    const at = parts.findIndex((_, i) => re.test(parts.slice(0, i + 1).join("/")));
-    const hit = parts.slice(0, at + 1).join("/");
-    return { f, rel: hit === f ? parts.at(-1)! : f.slice(hit.length + 1), generated: false };
-  });
+    if (parts.length < k || !re.test(parts.slice(0, k).join("/"))) continue;
+    hits.push({ f, rel: parts.length === k ? parts.at(-1)! : parts.slice(k).join("/") });
+  }
+  return { hits, dir: true };
 }
 
-type Ctx = { project: string; tree: string[]; ignore: (f: string) => boolean };
+type Ctx = { project: string; tree: string[]; treeSet: Set<string>; ignore: (f: string) => boolean; memo: Map<string, Built | null> };
+type Built = { fs: Fs; stage: Stage; instrs: Instr[] };
 
-// The files and unreadable parts of target `name`'s own stage, built up from its parent stages and COPYs.
-async function stageFs(cx: Ctx, target: string, stageName: string, seen = new Set<string>()): Promise<{ fs: Fs; stage: Stage } | null> {
+// The files and unreadable parts of a stage, built up from its parent stage and its COPYs, with the instructions that apply to
+// it (a parent stage's first: its WORKDIR, RUN deno cache and ENTRYPOINT are the child's unless it sets its own).
+async function stageFs(cx: Ctx, target: string, stageName: string, seen = new Set<string>()): Promise<Built | null> {
   const key = `${target}/${stageName}`;
+  if (cx.memo.has(key)) return cx.memo.get(key)!;
   if (seen.has(key)) return null;
   seen.add(key);
+  const built = await stageFsOf(cx, target, stageName, seen);
+  cx.memo.set(key, built);
+  return built;
+}
+async function stageFsOf(cx: Ctx, target: string, stageName: string, seen: Set<string>): Promise<Built | null> {
   const stage = (await stagesOf(target))?.find((s) => s.name === stageName);
   if (!stage) return null;
   const fs: Fs = { files: new Map(), opaque: [] };
@@ -516,182 +554,302 @@ async function stageFs(cx: Ctx, target: string, stageName: string, seen = new Se
   };
   const parent = internal(stage.from);
   const sub = parent ? await stageFs(cx, parent.target, parent.stage, seen) : null;
+  const instrs: Instr[] = [...sub?.instrs ?? []];
   if (sub) { for (const [k, v] of sub.fs.files) fs.files.set(k, v); fs.opaque.push(...sub.fs.opaque); }
   else if (!emptyBase.test(stage.from)) {
     const known = builtElsewhere.test(stage.from) || parent !== null;
     fs.opaque.push({ prefix: "/", image: stage.from, known, why: known ? "built outside this app: its files are not in the checkout" : "an image this check does not know how to read" });
   }
   let wd = "/";
-  for (const { op, args } of stage.instrs) {
+  for (const i of sub?.instrs ?? []) if (i.op === "WORKDIR") wd = here(wd, i.args.trim());
+  for (const instr of stage.instrs) {
+    instrs.push(instr);
+    const { op, args } = instr;
     if (op === "WORKDIR") { wd = here(wd, args.trim()); continue; }
     if (op !== "COPY" && op !== "ADD") continue;
-    const words = args.split(/\s+/).filter(Boolean);
-    const flags = words.filter((w) => w.startsWith("--"));
-    const rest = words.filter((w) => !w.startsWith("--"));
+    let flagWords: string[] = [], body = args.trim();
+    for (let m; (m = body.match(/^(--\S+)\s*/));) { flagWords.push(m[1]); body = body.slice(m[0].length); }
+    let rest: string[];
+    try { rest = body.startsWith("[") ? JSON.parse(body) : body.split(/\s+/).filter(Boolean); } catch { rest = body.split(/\s+/).filter(Boolean); }
+    const flags = flagWords;
     const dest = rest.at(-1) ?? "";
     const srcs = rest.slice(0, -1);
     const from = flags.find((f) => f.startsWith("--from="))?.slice(7);
     const parents = flags.includes("--parents");
-    const excludes = flags.filter((f) => f.startsWith("--exclude=")).map((f) => f.slice(10));
-    const dir = dest.endsWith("/") || srcs.length > 1 || srcs.some((s) => /[*?[]/.test(s));
+    const exclude = flags.filter((f) => f.startsWith("--exclude=")).map((f) => coverer(f.slice(10)));
     const at = here(wd, dest);
     if (srcs.some((s) => s.startsWith("<<"))) { // a heredoc: a file written inline
       fs.files.set(dest.endsWith("/") ? `${at}/${srcs[0].replace(/^<<-?["']?|["']$/g, "")}` : at, null);
       continue;
     }
+    // Where each hit goes: under a folder, or as the one file the destination names.
+    const put = (list: string[], valueOf: (f: string) => string | null, skip: (f: string) => boolean) => {
+      let dirDest = dest.endsWith("/") || srcs.length > 1;
+      const placed: [string, string][] = [];
+      for (const s0 of srcs) {
+        const s = s0.replace(/^\//, "");
+        const { hits, dir } = expand(list, s, parents);
+        if (dir) dirDest = true;
+        for (const h of hits) {
+          if (skip(h.f) || (dir || hasGlob(s)) && exclude.some((has) => has(parents ? h.f : h.rel))) continue;
+          placed.push([h.f, h.rel]);
+        }
+        if (!hits.length && !from && !hasGlob(s)) placed.push([s, s.split("/").at(-1)!]); // an exact path the checkout lacks: generated
+      }
+      for (const [f, rel] of placed) fs.files.set(dirDest || parents ? here("/", `${at}/${rel}`) : at, valueOf(f));
+    };
     if (from !== undefined) {
       const other = internal(from);
       const osub = other ? await stageFs(cx, other.target, other.stage, new Set(seen)) : null;
-      if (osub && !osub.fs.opaque.length) {
-        for (const s of srcs) for (const [p, v] of osub.fs.files) {
-          if (!covers([s.replace(/^\//, "")], p.slice(1))) continue;
-          const rel = /[*?[]/.test(s) || s.endsWith("/") || p === s ? p.split("/").pop()! : p.slice(s.length + 1);
-          fs.files.set(dir ? `${at}/${rel}` : at, v);
-        }
-      } else for (const s of srcs) fs.opaque.push({ prefix: here(at, parents ? literalPrefix(s).replace(/^\//, "") : at === "/" ? literalPrefix(s).split("/").pop()! : ""), image: from, known: !osub && builtElsewhere.test(from) || osub !== null, why: osub ? "copied from a stage that is itself built elsewhere" : "built outside this app: its files are not in the checkout" });
+      if (osub && !osub.fs.opaque.length) put([...osub.fs.files.keys()].map((k) => k.slice(1)), (f) => osub.fs.files.get(`/${f}`) ?? null, () => false);
+      else for (const s of srcs) fs.opaque.push({ prefix: here(at, parents ? literalPrefix(s).replace(/^\//, "") : at === "/" ? literalPrefix(s).split("/").pop()! : ""), image: from, known: !osub && builtElsewhere.test(from) || osub !== null, why: osub ? "copied from a stage that is itself built elsewhere" : "built outside this app: its files are not in the checkout" });
       continue;
     }
-    for (const s of srcs) {
-      const hits = expand(s, cx.tree);
-      for (const { f, rel, generated } of hits) {
-        if (cx.ignore(f) || excludes.some((e) => covers([e], f))) continue;
-        const into = parents ? `${at}/${f}` : dir ? `${at}/${rel}` : at;
-        fs.files.set(here("/", into), generated ? `generated:${f}` : f);
-      }
-    }
+    put(cx.tree, (f) => cx.treeSet.has(f) ? f : `generated:${f}`, (f) => cx.ignore(f));
   }
-  return { fs, stage };
+  return { fs, stage, instrs };
 }
 
-type Root = { path: string; config: string | null | "none"; typed: boolean };
+type Root = { path: string; typed: boolean; cfg: string[] | null };
 const codeWord = /^[\w@./-]+\.(ts|js|mjs|mts|tsx|jsx)$/;
+const valueFlags = new Set(["--out", "--output", "-o", "--outfile", "--out-file", "--outdir", "--target", "--name"]);
 
-// Every script a stage starts (its own ENTRYPOINT or CMD) or caches (RUN deno cache|run|check|eval), as container paths.
-function rootsOf(stage: Stage): { roots: Root[]; startsScript: boolean; startup: string } {
-  const roots: Root[] = [];
-  let wd = "/", startsScript = false, startup = "";
-  for (const { op, args } of stage.instrs) {
-    if (op === "WORKDIR") { wd = here(wd, args.trim()); continue; }
-    const start = op === "ENTRYPOINT" || op === "CMD";
-    if (!start && !(op === "RUN" && /\bdeno\s+(cache|run|check|test|serve|eval|install)\b/.test(args))) continue;
+// Every script a stage starts (its last ENTRYPOINT and CMD) or caches (RUN deno cache|run|check|eval|...), as container paths,
+// with the command's own config flags; a literal `cd` before deno moves what is relative. Also what starts it, for a limit.
+function rootsOf(instrs: Instr[]): { roots: Root[]; startup: string; startsWith: string; notes: string[]; any: boolean } {
+  const roots: Root[] = [], notes: string[] = [];
+  let wd = "/", startup = "", startsWith = "ENTRYPOINT", any = false;
+  const lastOf = (op: string) => instrs.map((i) => i.op).lastIndexOf(op);
+  const lastEntry = lastOf("ENTRYPOINT"), lastCmd = lastOf("CMD");
+  instrs.forEach(({ op, args }, idx) => {
+    if (op === "WORKDIR") { wd = here(wd, args.trim()); return; }
+    const start = (op === "ENTRYPOINT" && idx === lastEntry) || (op === "CMD" && idx === lastCmd);
+    if (!start && !(op === "RUN" && /\bdeno\s+(cache|run|check|test|serve|eval|install)\b/.test(args))) return;
+    if (start) any = true;
     let words: string[];
     try { words = start && args.trim().startsWith("[") ? (JSON.parse(args) as string[]).flatMap((a) => a.split(/[\s"'`;&|()]+/)) : args.split(/[\s"'`;&|()]+/); } catch { words = args.split(/[\s"'`;&|()]+/); }
     words = words.filter(Boolean);
-    if (start) startup = words.join(" ").slice(0, 80);
-    const cfgAt = words.findIndex((w) => w === "--config" || w === "--import-map");
-    const config = words.includes("--no-config") ? "none" : cfgAt >= 0 ? here(wd, words[cfgAt + 1] ?? "") : words.find((w) => /^--(config|import-map)=/.test(w))?.replace(/^[^=]+=/, "") ?? null;
-    const found = words.filter((w) => codeWord.test(w)).map((w) => here(wd, w));
-    if (op === "RUN" && /\bdeno\s+eval\b/.test(args)) for (const m of args.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{0,2}\/[^"']+)["']/g)) found.push(here(wd, m[1]));
-    // deno check, cache --check and run --check read the types too: a type-only import is then a file the image needs.
-    const typed = /\bdeno\s+check\b/.test(args) || words.some((w) => w === "--check" || w.startsWith("--check="));
-    for (const path of found) roots.push({ path, config: config === null ? null : config === "none" ? "none" : here(wd, config), typed });
-    if (start && found.length) startsScript = true;
-  }
-  return { roots, startsScript, startup };
+    if (start && (op === "ENTRYPOINT" || lastEntry < 0)) { startup = words.join(" ").slice(0, 80); startsWith = op; }
+    let cwd: string | null = wd, sub = "", cfg: string[] | null = null, typed = false, took = false;
+    const found: Root[] = [];
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (w === "cd" && i + 1 < words.length) {
+        const p = words[++i];
+        if (/[$`]/.test(p)) { cwd = null; notes.push(`limit: a \`cd ${p}\` is computed: scripts after it that are relative are not read`); } else if (cwd !== null) cwd = here(cwd, p);
+        continue;
+      }
+      if (w === "deno") { sub = words[i + 1] ?? ""; cfg = null; typed = sub === "check"; took = false; continue; }
+      if (w === "--no-config") { cfg = ["--no-config"]; continue; }
+      if (w === "--check" || w.startsWith("--check=")) { typed = true; continue; }
+      const eq = w.match(/^--(config|import-map)=(.+)$/);
+      const flag = w === "--config" || w === "--import-map" ? w : eq ? `--${eq[1]}` : null;
+      if (flag) {
+        const v = eq ? eq[2] : words[++i] ?? "";
+        if (cwd !== null) cfg = [flag, here(cwd, v)];
+        continue;
+      }
+      if (valueFlags.has(w)) { i++; continue; }
+      if (!codeWord.test(w) || sub === "") continue;
+      if (took && /^(run|serve|test|eval)$/.test(sub)) continue; // an argument of the script, not another script
+      took = true;
+      if (cwd === null && !w.startsWith("/")) { notes.push(`limit: ${w} is relative to a computed \`cd\`: not read`); continue; }
+      found.push({ path: here(cwd ?? "/", w), typed, cfg });
+    }
+    if (op === "RUN" && /\bdeno\s+eval\b/.test(args)) for (const m of args.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{0,2}\/[^"']+)["']/g)) found.push({ path: here(wd, m[1]), typed: false, cfg: null });
+    roots.push(...found);
+  });
+  return { roots, startup, startsWith, notes, any };
 }
+
+const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+const sh = async (script: string): Promise<{ ok: boolean; out: string }> => {
+  const p = new Deno.Command("sh", { args: ["-s"], stdin: "piped", stdout: "piped", stderr: "null" }).spawn();
+  const w = p.stdin.getWriter();
+  await w.write(new TextEncoder().encode(script));
+  await w.close();
+  const o = await p.output();
+  return { ok: o.success, out: decoder.decode(o.stdout) };
+};
+
+// Lays the files out under `root` at their container paths: one mkdir for the folders, one cp per folder of files that keep their
+// names (a copy-on-write clone where the disk has one, never a link: nothing a reader does to the scratch folder reaches the
+// checkout), inline and generated ones empty.
+async function layOut(root: string, files: Map<string, string | null>): Promise<void> {
+  const dirs = new Set<string>([""]);
+  const groups = new Map<string, string[]>();
+  const lines: string[] = [];
+  for (const [c, src] of files) {
+    const d = dirOf(c);
+    dirs.add(d);
+    // Only what deno reads is copied: code and JSON. Any other file is an empty one: it is there, which is all an import asks.
+    if (!src || src.startsWith("generated:") || !/\.(ts|js|mjs|cjs|mts|cts|tsx|jsx|json|jsonc)$/.test(c)) { lines.push(`: > ${q(root + c)}`); continue; }
+    const from = `${app}/${src}`;
+    if (src.split("/").at(-1) === c.split("/").at(-1)) groups.set(d, [...groups.get(d) ?? [], from]);
+    else lines.push(`cp -c ${q(from)} ${q(root + c)} 2>/dev/null || cp ${q(from)} ${q(root + c)}`);
+  }
+  const all = [...dirs].map((d) => q(root + d));
+  const script = [];
+  for (let i = 0; i < all.length; i += 200) script.push(`mkdir -p ${all.slice(i, i + 200).join(" ")}`);
+  script.push(...lines);
+  for (const [d, from] of groups) for (let i = 0; i < from.length; i += 100) {
+    const some = from.slice(i, i + 100).map(q).join(" ");
+    script.push(`cp -c ${some} ${q(root + d)}/ 2>/dev/null || cp ${some} ${q(root + d)}/`);
+  }
+  await sh(script.join("\n"));
+}
+
+type Dep = { specifier: string; code?: { specifier?: string; error?: string }; type?: { specifier?: string; error?: string } };
+type Mod = { specifier: string; error?: string; dependencies?: Dep[] };
+
+// A container path from a base and an import: `..` stops at / as it does in the container.
+const inContainer = (from: string, spec: string): string => {
+  const out: string[] = [];
+  for (const part of `${spec.startsWith("/") ? "" : from + "/"}${spec}`.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") out.pop(); else out.push(part);
+  }
+  return "/" + out.join("/");
+};
 
 export async function serviceImages(): Promise<{ bad: string[]; limits: string[] }> {
   const bad: string[] = [], limits: string[] = [];
   if (await exists(".bayt") !== "dir") return { bad, limits };
   const project: string = (await baytGraph()).name ?? "";
   const tree = await walk("");
-  const rules = (await text(".dockerignore") ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-  const ignore = (f: string) => rules.reduce((hit, r) => r.startsWith("!") ? (covers([r.slice(1)], f) ? false : hit) : (covers([r], f) ? true : hit), false);
-  const cx: Ctx = { project, tree, ignore };
+  const rules = (await text(".dockerignore") ?? "").split("\n").map((l) => l.trim().replace(/^\//, "")).filter((l) => l && !l.startsWith("#") && l !== "!");
+  const matchers = rules.map((r) => [r.startsWith("!"), coverer(r.replace(/^!/, "").replace(/^\//, ""))] as const);
+  const ignore = (f: string) => matchers.reduce((hit, [neg, has]) => has(f) ? !neg : hit, false);
+  const cx: Ctx = { project, tree, treeSet: new Set(tree), ignore, memo: new Map() };
   const targets = [...Deno.readDirSync(`${app}/.bayt`)].map((e) => e.name.match(/^Dockerfile\.(.+)$/)?.[1]).filter((n): n is string => !!n).sort(byteOrder);
-  for (const name of targets) {
-    const built = await stageFs(cx, name, name);
-    if (!built) continue;
-    const { fs, stage } = built;
-    if (!stage.instrs.some((i) => i.op === "ENTRYPOINT" || i.op === "CMD")) continue; // not a service
-    const { roots, startsScript, startup } = rootsOf(stage);
-    const base = fs.opaque.find((o) => o.prefix === "/");
-    if (!startsScript) {
-      limits.push(`limit: ${name}: starts \`${startup}\`, not a script this check reads${base ? ` (image ${base.image}: ${base.why})` : ""}`);
-      continue;
-    }
-    const sourceOf = (c: string) => fs.files.get(c);
-    const unreadable = (c: string) => fs.opaque.find((o) => c === o.prefix || o.prefix === "/" || c.startsWith(o.prefix.replace(/\/$/, "") + "/"));
-    const seen = new Set<string>();
-    const remote = new Set<string>();
-    const note = (o: Opaque, c: string, what: string) => {
-      if (o.known) limits.push(`limit: ${name}: ${what} ${c} is in image ${o.image} (${o.why}); its imports are not checked`);
-      else bad.push(`${name}: ${what} ${c} is in image ${o.image}, ${o.why}: teach tests/lint.ts to read it, or build it from the app's own files`);
-    };
-    for (const root of roots) {
-      const queue: { c: string; by: string | null; byC: string | null; spec: string | null; read?: boolean }[] = [{ c: root.path, by: null, byC: null, spec: null }];
-      while (queue.length) {
-        const { c, by, byC, spec, read } = queue.pop()!;
-        if (seen.has(`${c} ${root.typed}`)) continue;
-        seen.add(`${c} ${root.typed}`);
-        const src = sourceOf(c);
-        if (src === undefined) {
-          const o = unreadable(c);
-          if (o) { note(o, c, by ? "import" : "entrypoint"); continue; }
-          if (read && [...fs.files.keys()].some((k) => k.startsWith(`${c}/`))) continue; // a folder the image holds files of
-          const want = by && spec?.startsWith(".") ? norm(`${dirOf(by)}/${spec}`) : null; // the file in the checkout
-          const elsewhere = want ? [...fs.files].filter(([, s]) => s === want).map(([k]) => k) : [];
-          bad.push(`${name}: ${by ? `${by} ${read ? "reads" : "imports"} ${spec}: ${want ?? c}` : `its entrypoint ${c}`} is not in the image${want ? ` (${c})` : ""}${elsewhere.length ? `; the image holds it only at ${elsewhere.join(", ")}, not where ${byC} runs` : ""}`);
+  const graph = (await baytGraph()).targets;
+  // The scratch folder (its real path: /tmp and /var are links on macOS) goes when the check ends, fails or is interrupted.
+  const made = (await sh(`T=$(mktemp -d) && cd "$T" && pwd -P && mkdir "$T/.deno-dir"`)).out.trim();
+  if (!made) { bad.push("service images were not checked: no scratch folder could be made (mktemp)"); return { bad, limits }; }
+  const clean = () => { try { new Deno.Command("rm", { args: ["-rf", made] }).outputSync(); } catch { /* gone */ } };
+  const onSignal = () => { clean(); Deno.exit(130); };
+  Deno.addSignalListener("SIGINT", onSignal);
+  Deno.addSignalListener("SIGTERM", onSignal);
+  try {
+    for (const name of targets) {
+      const stages = await stagesOf(name);
+      const json = JSON.parse(await text(`.bayt/bayt.${name}.json`) ?? JSON.stringify(graph[name] ?? {}));
+      const isService = "entrypoint" in json && !Array.isArray(json.compose?.command);
+      const ownStage = stages?.find((s) => s.name === name);
+      if (!isService && !ownStage?.instrs.some((i) => i.op === "ENTRYPOINT" || i.op === "CMD")) continue; // build or check tooling: not a service
+      const built = await stageFs(cx, name, name);
+      if (!built) {
+        if (isService || stages?.some((s) => s.instrs.some((i) => i.op === "ENTRYPOINT" || i.op === "CMD"))) limits.push(`limit: ${name}: .bayt/Dockerfile.${name} has no stage named ${name} (it has ${stages?.map((s) => s.name || "<unnamed>").join(", ") || "none"}): not read`);
+        continue;
+      }
+      const { fs, instrs } = built;
+      const r = rootsOf(instrs);
+      const base = fs.opaque.find((o) => o.prefix === "/");
+      for (const n of r.notes) limits.push(`limit: ${name}: ${n.slice(7)}`);
+      if (!r.any) { limits.push(`limit: ${name}: no ENTRYPOINT or CMD of its own or from a parent stage in the app: it runs ${base?.image ?? built.stage.from}'s, not read`); continue; }
+      if (!r.roots.length) {
+        limits.push(`limit: ${name}: ${r.startsWith} \`${r.startup}\` is not a script this check reads${base ? ` (image ${base.image}: ${base.why})` : ""}`);
+        continue;
+      }
+      const unreadable = (c: string) => fs.opaque.find((o) => c === o.prefix || o.prefix === "/" || c.startsWith(o.prefix.replace(/\/$/, "") + "/"));
+      const note = (o: Opaque, c: string, what: string) => {
+        if (o.known) limits.push(`limit: ${name}: ${what} ${c} is in image ${o.image} (${o.why}); its imports are not checked`);
+        else bad.push(`${name}: ${what} ${c} is in image ${o.image}, ${o.why}: teach tests/lint.ts to read it, or build it from the app's own files`);
+      };
+      const missing = (c: string, bySrc: string | null | undefined, byC: string | null, spec: string | null, verb = "imports") => {
+        const o = unreadable(c);
+        if (o) return note(o, c, !bySrc ? "entrypoint" : verb === "reads" ? "read" : "import");
+        const want = bySrc && (verb === "reads" || spec?.startsWith(".")) ? norm(`${dirOf(bySrc)}/${spec}`) : null; // the file in the checkout
+        const elsewhere = want ? [...fs.files].filter(([, s]) => s === want).map(([k]) => k) : [];
+        bad.push(`${name}: ${bySrc ? `${bySrc} ${verb} ${spec}: ${want ?? c}` : `its script ${c}`} is not in the image${want ? ` (${c})` : ""}${elsewhere.length ? `; the image holds it only at ${elsewhere.join(", ")}, not where ${byC} runs` : ""}`);
+      };
+      // The stage's files, laid out at their container paths.
+      const root = `${made}/${name}`;
+      await layOut(root, fs.files);
+      // A module's container path, or null for one outside the scratch folder (deno resolved it on the host).
+      const mine = (url: string): string | null => {
+        if (!url.startsWith("file:")) return null;
+        const p = fileURLToPath(url);
+        return p.startsWith(`${root}/`) ? p.slice(root.length) : null;
+      };
+      const done = new Set<string>(), remote = new Set<string>(), ran = new Set<string>();
+      const pending = [...r.roots];
+      for (let rt; (rt = pending.shift());) {
+        const key = `${rt.path} ${rt.typed} ${rt.cfg?.join(" ")}`;
+        if (ran.has(key)) continue;
+        ran.add(key);
+        if (!fs.files.has(rt.path)) { missing(rt.path, null, null, null); continue; }
+        let cfg = rt.cfg;
+        if (cfg && cfg[0] !== "--no-config" && !fs.files.has(cfg[1])) {
+          limits.push(`limit: ${name}: ${rt.path} runs with ${cfg[0]} ${cfg[1]}, which is in ${unreadable(cfg[1])?.image ?? "no image the check reads"}: its imports are not checked`);
           continue;
         }
-        if (src === null || src.startsWith("generated:") || !code.test(c)) {
-          if (src === null || src.startsWith("generated:")) limits.push(`limit: ${name}: ${c} is ${src === null ? "written inline" : `generated (${src.slice(10)} is not in the checkout)`}; its imports are not checked`);
-          continue;
+        if (!cfg) { // deno's own lookup, stopped at the image's root: the nearest deno.json[c] above the script, in the image
+          const hit = (() => { for (let d = dirOf(rt.path); ; d = dirOf(d)) { const f = ["deno.json", "deno.jsonc"].map((n) => `${d}/${n}`).find((p) => fs.files.has(p)); if (f) return f; if (!d) return null; } })();
+          cfg = hit ? ["--config", hit] : ["--no-config"];
+          if (!hit && [...fs.files.keys()].some((k) => k.endsWith("/package.json") && rt.path.startsWith(k.slice(0, -"package.json".length)))) limits.push(`limit: ${name}: a package.json above ${rt.path} is not read: bare names it names are not resolved`);
         }
-        const body = await text(src);
-        if (body === null) continue;
-        const { lits, computed } = scan(body);
-        for (const ln of computed) limits.push(`limit: ${name}: ${src}:${ln} imports a computed path; not followed`);
-        const cfg = await importMap(fs, c, root.config);
-        for (const [lit, imported, rel, types] of lits) {
-          if (!imported && !rel) continue;
-          if (types && !root.typed) continue;
-          if (!imported && !(lit.startsWith("./") || lit.startsWith("../"))) continue;
-          let target: string;
-          if (/^(npm|jsr|https?|data|file):/.test(lit)) { remote.add(lit.split(":")[0] + ":"); continue; }
-          if (lit.startsWith("node:")) continue;
-          if (lit.startsWith("./") || lit.startsWith("../")) target = "/" + (norm(`${dirOf(c)}/${lit}`) ?? "");
-          else if (lit.startsWith("/")) target = lit;
-          else {
-            const mapped = cfg === "unreadable" ? "unreadable" : cfg === null ? null : mapBare(cfg, lit);
-            if (mapped === "unreadable") { limits.push(`limit: ${name}: ${src} imports bare "${lit}", resolved by a deno.json this check cannot read`); continue; }
-            if (mapped === null) { bad.push(`${name}: ${src} imports "${lit}", a bare name no import map in the image resolves (deno fails at start)`); continue; }
-            if (/^(npm|jsr|https?):/.test(mapped)) { remote.add(mapped.split(":")[0] + ":"); continue; }
-            target = mapped.startsWith("/") ? mapped : "/" + (norm(`${dirOf((cfg as { at: string }).at.slice(1))}/${mapped}`) ?? "");
+        const args = ["info", "--json", "--no-remote", "--no-npm", "--no-lock", ...cfg[0] === "--no-config" ? cfg : [cfg[0], root + cfg[1]], root + rt.path];
+        const o = await new Deno.Command(Deno.execPath(), { args, cwd: root, clearEnv: true, env: { DENO_DIR: `${made}/.deno-dir`, DENO_NO_UPDATE_CHECK: "1", NO_COLOR: "1" }, stdout: "piped", stderr: "piped" }).output();
+        const says = decoder.decode(o.stderr).split("\n").find((l) => l.trim())?.replace(root, "") ?? "";
+        let mods: Mod[] = [];
+        try { mods = JSON.parse(decoder.decode(o.stdout)).modules ?? []; } catch { /* said below */ }
+        if (!o.success || !mods.length) { bad.push(`${name}: deno info could not read the graph of ${rt.path}: ${says.slice(0, 200) || `exit ${o.code}, no graph`}`); continue; }
+        const byUrl = new Map(mods.map((m) => [m.specifier, m]));
+        const queue: { url: string; byC: string | null; spec: string | null }[] = [{ url: pathToFileURL(root + rt.path).href, byC: null, spec: null }];
+        const seenUrl = new Set<string>();
+        while (queue.length) {
+          const { url, byC, spec } = queue.pop()!;
+          if (seenUrl.has(url)) continue;
+          seenUrl.add(url);
+          const bySrc = byC ? fs.files.get(byC) : null;
+          const c = mine(url);
+          if (c === null) {
+            if (url.startsWith("file:")) {
+              // Deno resolved it on the host (an absolute import, or a `..` above the scratch folder): the container path is the import's own.
+              const target = byC && spec ? (spec.startsWith("/") || spec.startsWith(".") ? inContainer(dirOf(byC), spec) : null) : null;
+              if (target === null) limits.push(`limit: ${name}: ${bySrc ?? rt.path} imports ${spec} through a path that leaves the image's folder: not followed`);
+              else if (fs.files.has(target)) pending.push({ path: target, typed: rt.typed, cfg: rt.cfg });
+              else missing(target, bySrc, byC, spec);
+            } else if (!url.startsWith("node:")) remote.add(url.split(":")[0] + ":");
+            continue;
           }
-          queue.push({ c: target, by: src, byC: c, spec: lit, read: !imported });
+          const m = byUrl.get(url);
+          if (!m) { bad.push(`${name}: deno info did not report ${c}, which ${bySrc ?? rt.path} reaches`); continue; }
+          if (m.error) { missing(c, bySrc, byC, spec); continue; }
+          const src = fs.files.get(c);
+          for (const d of m.dependencies ?? []) {
+            for (const e of rt.typed ? [d.code, d.type] : [d.code]) {
+              if (!e) continue;
+              if (e.error) { bad.push(`${name}: ${src ?? c} imports "${d.specifier}", which deno cannot resolve in the image (${e.error.split("\n")[0]})`); continue; }
+              if (e.specifier) queue.push({ url: e.specifier, byC: c, spec: d.specifier });
+            }
+          }
+          if (done.has(c)) continue;
+          done.add(c);
+          if (src === null || src === undefined || src.startsWith("generated:")) { limits.push(`limit: ${name}: ${c} is ${src ? `generated (${src.slice(10)} is not in the checkout)` : "written inline"}; its imports are not checked`); continue; }
+          if (!code.test(c)) continue;
+          const body = await text(src);
+          if (body === null) continue;
+          const sc = scan(body);
+          for (const { ln, what } of sc.computed) limits.push(`limit: ${name}: ${src}:${ln} ${what === "import()" ? "imports a computed path" : `uses ${what}`}; not followed`);
+          const reads = [...sc.lits.filter(([l, imp, rel]) => !imp && rel && (l.startsWith("./") || l.startsWith("../"))).map(([l]) => l), ...sc.dirReads];
+          for (const lit of reads) {
+            const t = inContainer(dirOf(c), lit);
+            if (fs.files.has(t) || [...fs.files.keys()].some((k) => k.startsWith(`${t}/`))) continue;
+            missing(t, src, c, lit, "reads");
+          }
         }
       }
+      if (remote.size) limits.push(`limit: ${name}: ${[...remote].sort().join(", ")} imports are fetched, not copied: not checked`);
     }
-    if (remote.size) limits.push(`limit: ${name}: ${[...remote].sort().join(", ")} imports are fetched, not copied: not checked`);
+  } finally {
+    Deno.removeSignalListener("SIGINT", onSignal);
+    Deno.removeSignalListener("SIGTERM", onSignal);
+    clean();
   }
   return { bad: [...new Set(bad)], limits: [...new Set(limits)] };
 }
-
-// The imports of the deno.json a command reads: named by --config, else the nearest deno.json[c] above the script
-// that the image holds, none with --no-config.
-async function importMap(fs: Fs, script: string, config: string | null): Promise<{ at: string; imports: Record<string, string> } | "unreadable" | null> {
-  let at: string | null = null;
-  if (config === "none") return null;
-  if (config) at = config;
-  else for (let d = dirOf(script.slice(1)); ; d = dirOf(d)) {
-    const hit = ["deno.json", "deno.jsonc"].map((n) => `/${d ? d + "/" : ""}${n}`).find((p) => fs.files.has(p));
-    if (hit) { at = hit; break; }
-    if (!d) break;
-  }
-  if (!at) return null;
-  const src = fs.files.get(at);
-  if (!src) return "unreadable";
-  try {
-    const j = JSON.parse((await text(src))!.replace(/^\s*\/\/.*$/gm, ""));
-    return { at, imports: j.imports ?? {} };
-  } catch { return "unreadable"; }
-}
-const mapBare = (m: { imports: Record<string, string> }, lit: string): string | null => {
-  if (lit in m.imports) return m.imports[lit];
-  const key = Object.keys(m.imports).filter((k) => k.endsWith("/") && lit.startsWith(k)).sort((a, b) => b.length - a.length)[0];
-  return key ? m.imports[key] + lit.slice(key.length) : null;
-};
 
 // ---- schema --------------------------------------------------------------------------------
 
