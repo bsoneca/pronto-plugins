@@ -57,11 +57,23 @@ def test_a_bake_is_not_started_when_the_limit_cannot_be_set_up [] {
 	let dir = (mktemp -d | str trim | path expand)
 	"#!/bin/sh\ntouch \"$T/ran\"\n" | save -f ($dir | path join run.sh)
 	^chmod +x ($dir | path join run.sh)
-	let body = $"use ($engine_dir | path join push.nu); $env.GCP_T0 = \(date now\); print \(push run-bounded 30sec 'compose' ['($dir | path join run.sh)'] | to json --raw\)"
+	let body = $"use ($engine_dir | path join push.nu); $env.GCP_T0 = \(date now\); mkdir ($dir | path join made); print \(push run-bounded 30sec 'compose' ['($dir | path join run.sh)'] | to json --raw\)"
 	let r = (with-env {T: $dir, RUNNER_TEMP: ($dir | path join does-not-exist)} { ^$nu.current-exe --no-config-file -c $body | complete })
 	assert ($r.exit_code != 0) "the release does not go on"
 	assert (not ($dir | path join ran | path exists)) "the command was never started"
 	assert ($r.stderr | str contains "does-not-exist") $"the reason reaches stderr: ($r.stderr)"
+	rm -rf $dir
+}
+
+def test_a_wrapper_whose_flag_file_is_not_writable_starts_nothing [] {
+	print "test the wrapper itself answers `@@bounded 70 0` and starts nothing when its flag file is not writable..."
+	let dir = (mktemp -d | str trim | path expand)
+	"#!/bin/sh\ntouch \"$T/ran\"\n" | save -f ($dir | path join run.sh)
+	^chmod +x ($dir | path join run.sh)
+	let body = $"use ($engine_dir | path join push.nu) bounded_sh; ^bash -c $bounded_sh bounded 30 '($dir | path join no-such-folder flag)' '($dir | path join run.sh)'"
+	let r = (with-env {T: $dir} { ^$nu.current-exe --no-config-file -c $body | complete })
+	assert ($r.stdout | str contains "@@bounded 70 0") $r.stdout
+	assert (not ($dir | path join ran | path exists)) "the command was never started"
 	rm -rf $dir
 }
 
