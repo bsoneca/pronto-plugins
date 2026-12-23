@@ -20,7 +20,7 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/unit.ts` | runs an app's unit cases (`tests/unit/*.cue`) as Deno tests, a suite at a time; its cases run as a job of `tests/slot.ts` (`weights.unit`, 1: about a core a suite, PRONTO-4453), which weighs 0 under a holder above it (the gate, `saytw test`) and holds nothing for a copy with no `tests/slot.ts` beside it |
 | `tests/unit/select.js` | which suites are cached: their inputs as at their last green run |
 | `tests/unit/shadow.js`, `tests/unit/shadow.json` | compares shared predictions to real exits, using the machine in `harness/shadow.cue` |
-| `tests/unit/schema.cue` | what a unit case may say |
+| `tests/unit/schema.cue` | what a unit case may say, among it a `sessions` step: real Postgres sessions with overlap (see below) |
 | `tests/gate/upgrade-from-released.ts` | the last release's database, carried forward for `integrate@local`'s gate (from the runtime that has one, else this copy) |
 | `tests/browser.ts` | the browsers a run launches, shut down however it ends |
 | `tests/lint.ts` | the release guards `test` runs: generated files, the image's files, the schema, hand-written `*.test.ts`/`*.test.js` (`tests`: tests are data), the size of a Dockerfile instruction's argument (`run [bytes]`, default 65,536; the app's check passes its own ceiling) |
@@ -41,6 +41,28 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/slow.ts` | the throttling a slowed scenario's pages get, as a preview's |
 
 The scenario files above go only to an app that runs scenarios (it has `tests/scenarios.ts`).
+
+### The `sessions` step
+
+A claim about concurrency ("two commits at once settle one place", "a backfill beside a held row neither deadlocks nor waits") is a case in `tests/unit/*.cue`, since PGlite has one connection. A `sessions` step starts a throwaway Postgres of its own (initdb in a temp folder, a unix socket in it, no port; one cluster a case, about 0.9 s: roles are cluster-wide, so a shared cluster would leak between cases), runs the `setup` SQL (`files` of the app's folder, so a change to one reruns the suite, then `sql`), then each step on a named session that stays open:
+
+```cue
+{sessions: {
+	setup: files: ["spec/seats.sql"]
+	steps: [
+		{as: "a", sql: "BEGIN; INSERT INTO seat VALUES (1, 'ana');"},
+		{as: "b", sql: "BEGIN; INSERT INTO seat VALUES (1, 'bia');", until: "blocked"},
+		{as: "a", sql: "COMMIT;"},
+		{as: "b", sql: "COMMIT;"},
+	]
+	read: "SELECT n || ':' || who FROM seat"
+}},
+{holds: {halted: null, steps: [{state: "done"}, {state: "blocked", blockedBy: ["a"]}], errors: "23505": ["b"], read: ["1:ana"]}},
+```
+
+`until` is what a step expects: `done` (it answers and was not seen waiting), `blocked` (`pg_blocking_pids` names another session of the case; the statement stays pending until a later step releases it) or `settled` (every statement sent so far has answered, whatever it waited for: a deadlock's victim is Postgres's to choose). Nothing sleeps for the sake of order: the run asks a monitor session until the statement answers or is seen blocked, with a few milliseconds between two asks so a long statement does not keep a core busy. A step that sees the other than it expects fails the case at once and names the step; a case that expects it (`halts: true`) keeps the value, where `halted: {step, as, wanted, got}` says which. The value is `{steps: [{as, state, blockedBy, out, errors}], errors: {sqlstate: [sessions]}, read, halted}`: `out` the statement's output lines (a row of one column is one line), `errors` its SQLSTATEs (`40P01`, `55P03`, `23505`), never message text, so "exactly one of a and b got 40P01" is `get: "errors.40P01.length", expect: 1`; `read` the lines of the query run after everything answered (a NULL prints as an empty line). One deadline (`timeout`, 30 s) holds setup, steps, monitor and read: at it the case fails, naming the phase and the sessions still waiting with their last wait. `halts: true` fails the case when nothing halted. A statement that psql does not end (an open parenthesis, a `BEGIN ATOMIC` without `END`) fails the run, naming the session. A session that Postgres terminates (SQLSTATE 57P01) ends its psql, which fails the run: it cannot be an expected result. A psql that ends before it answers (`\q`, no connection left) fails the case too. The cluster is initdb'd as the apps' stack is (`--locale-provider=icu --icu-locale=und --locale=C`), so text order is the same on a Mac and on Linux, and setup SQL may not `\i` a file (name it in `setup.files`). No PG* variable of the caller reaches a process the step starts: each gets only PATH and its own.
+
+The Postgres is the one the app pins (`github:theseus-rs/postgresql-binaries` in its `.mise.toml`, or `.mise.host.toml` with `MISE_ENV=host`), as `mise which initdb` says, never one on the PATH; `PGBIN` names a bin folder instead. Missing binaries fail the case, never skip it, and so does a run as root (initdb refuses). A suite with a `sessions` step records the pin files and the `initdb` it found as inputs, so a changed pin reruns it. The cluster lives in a supervisor that stops it by its pid file and removes its folder when the test ends, by any signal that reaches the test alone, SIGKILL included, and on success, failure and timeout. Killing the whole process group with SIGKILL also kills the supervisor, and leaves the cluster.
 
 An app keeps only its own: `tests/unit/suites.cue`, `tests/unit/registry.js`, `tests/unit/probes.js`,
 its cases and its scenarios, and, where its scenarios need them:
