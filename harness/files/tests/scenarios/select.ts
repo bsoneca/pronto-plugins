@@ -328,8 +328,9 @@ export function cueCalls(text: string): { runs: boolean; names: Set<string>; dir
 // `launch`, the process that is healthy once the stack is up) starts after the stack and only uses it: a check (`check-mecha-native` runs cue with `--allow-run=cue`, over the
 // stack's DATABASE_URL, but its own scratch database: mecha's native.ts creates one and drops it). A process that does not depend on `ready` stays whether or not anything depends
 // on it: `ready` need not list every service, and a service that runs cue is what the rule looks for. Null where the file cannot be placed (an alias or merge key, a flow-style or
-// repeated entry, a process file without `ready`): the whole file is then scanned, as before.
-export function stackProcesses(compose: string, ready = "launch"): string | null {
+// repeated entry, a dependency written in any form but a plain block, a process file without `ready`, or an `own` process it lacks): the whole file is then scanned, as before.
+// `own` names the caller's own processes (Premium's `check-premium`, the scenarios' `check-online`): the command that runs the tests is part of what they run, so it stays in the scan.
+export function stackProcesses(compose: string, own: string[] = [], ready = "launch"): string | null {
   const lines = compose.split("\n");
   const start = lines.findIndex((l) => /^processes:\s*$/.test(l));
   if (start < 0 || /^\s*<<\s*:|:\s+[&*]\w|^\s*-\s+[&*]\w|^ {4}extends\s*:/m.test(compose)) return null;
@@ -344,35 +345,38 @@ export function stackProcesses(compose: string, ready = "launch"): string | null
     entries.at(-1)!.lines.push(l);
   }
   const names = new Set(entries.map((e) => e.name));
-  if (names.size !== entries.length || !names.has(ready)) return null;
+  if (names.size !== entries.length || !names.has(ready) || own.some((n) => !names.has(n))) return null;
   for (const e of entries) {
-    let inDeps = false;
+    let inDeps = false, underKey = false;
     for (const l of e.lines.slice(1)) {
-      if (/^ {4}depends_on:\s*$/.test(l)) { inDeps = true; continue; }
-      if (/depends_on/.test(l)) return null;
-      if (inDeps && /^ {0,4}\S/.test(l)) inDeps = false;
-      const d = inDeps ? l.match(/^ {6}("[^"]+"|[A-Za-z0-9_.:-]+):\s*$/) : null;
-      if (d) e.deps.push(d[1].replace(/^"|"$/g, ""));
+      if (/^ {4}depends_on:\s*$/.test(l)) { inDeps = true; underKey = false; continue; }
+      if (inDeps && /^ {0,4}\S/.test(l) && !/^\s*#/.test(l)) inDeps = false;
+      if (!inDeps) { if (/depends_on/.test(l)) return null; continue; }
+      // Inside depends_on only a blank line, a comment, a plain `name:` key and its `condition:` are read; any other form could hide a dependency.
+      if (/^\s*(#.*)?$/.test(l)) continue;
+      const d = l.match(/^ {6}("[^"]+"|[A-Za-z0-9_.:-]+):\s*$/);
+      if (d) { e.deps.push(d[1].replace(/^"|"$/g, "")); underKey = true; continue; }
+      if (!(underKey && /^ {8}condition:\s*\S+\s*$/.test(l))) return null;
     }
   }
   const depended = new Set(entries.flatMap((e) => e.deps));
   const byName = new Map(entries.map((e) => [e.name, e]));
   const reaches = (n: string, seen = new Set<string>()): boolean =>
     n === ready || (!seen.has(n) && !!seen.add(n) && (byName.get(n)?.deps ?? []).some((d) => reaches(d, seen)));
-  const kept = entries.filter((e) => depended.has(e.name) || !e.deps.some((d) => reaches(d)));
+  const kept = entries.filter((e) => depended.has(e.name) || own.includes(e.name) || !e.deps.some((d) => reaches(d)));
   return [...lines.slice(0, start + 1), ...kept.flatMap((e) => e.lines), ...lines.slice(end)].join("\n");
 }
 
 // `closure` turns what the code evaluates with cue (the .cue files it names beside a cue call, the folders it runs cue on) into the files that stands for (cueClosure): a file
 // a reader evaluates stands for the packages it imports. It returns null when that cannot be computed, and then every CUE file concerns the scenarios. A call whose
 // arguments the code cannot show (`...files`) and that no `cue-reads:` comment declares fails open the same way. Absent, a named file stands for itself alone.
-export function cueReaders(compose: string | null, sources: string[] | null, closure?: (names: Set<string>, dirs: string[]) => Set<string> & { packages?: string[] } | null): (f: string) => string | null {
+export function cueReaders(compose: string | null, sources: string[] | null, closure?: (names: Set<string>, dirs: string[]) => Set<string> & { packages?: string[] } | null, own: string[] = []): (f: string) => string | null {
   const code = (t: string) => t.split("\n").filter((l) => !/^\s*(#|\/\/|\*|\/\*)/.test(l)).join("\n");
   let stack: string | null = null;
   if (compose === null || sources === null) stack = "what runs the stack or the scenarios cannot be read, so what reads CUE is unknown";
   else if (!/^processes:/m.test(code(compose))) stack = "the stack's process file holds no processes, so what reads CUE is unknown";
   // cue by its name, by a path (`.../cue export`, `tools/cue-budget/cue`), through $CUE, or a .cue file; matching too much only fails open.
-  else if (/(^|[^A-Za-z0-9_])cue([^A-Za-z0-9_-]|$)|\$\{?CUE\b|\.cue\b/.test(code(stackProcesses(compose) ?? compose))) stack = "the stack's process file runs cue or names a .cue file";
+  else if (/(^|[^A-Za-z0-9_])cue([^A-Za-z0-9_-]|$)|\$\{?CUE\b|\.cue\b/.test(code(stackProcesses(compose, own) ?? compose))) stack = "the stack's process file runs cue or names a .cue file";
   // Every .cue name the code names, in a literal, a template (`${dir}/release.cue`) or an argument. A file that runs cue (cueCalls) evaluates the ones it names and the folders
   // it runs cue on, so they stand for the packages they import; a file that only reads a .cue as text (tests/scenarios.ts reads flags_spec.cue) stands for itself alone.
   const named = new Set<string>(), evaluated = new Set<string>(), dirs: string[] = [];
@@ -790,6 +794,7 @@ function build<S extends Keyed>(runner: string, url: string, scenarios: S[], cli
       } catch { return null; }
     })(),
     cueClosureOf(root),
+    ["check-online"], // the process that runs this runner (tests/scenarios.ts) in bayt's process file
   ))(f);
   const ctx: Concern = { ...more, client, sql: () => null, cue };
   const before = fullTreeKey(root, env(), more, byHand ? (path, digest) => {
