@@ -1802,3 +1802,32 @@ export async function watchdogRequeue() {
     overKill: retryClaim(1, 16, "SIGKILL", "over", 80), noMem: retryClaim(1, 0, "SIGKILL", "total", 80), exited: retryClaim(1, 16, null, "total", 80),
   };
 }
+// A job the watchdog killed for the total, queued again (PRONTO-4721): the retry's record, read while its command runs, still says
+// what it was admitted with (the first attempt's peak), not what the command holds now. The first attempt holds 150 MB, writes the
+// marker the watchdog leaves for its own pid and kills itself; the second (told apart by a flag file) idles and copies its own record.
+export async function retryRecord() {
+  const tmp = await sh("mktemp -d");
+  try {
+    await sh(`mkdir -p '${tmp}/pool' '${tmp}/home' '${tmp}/wd/killed'`);
+    const script = `
+      const t = ${JSON.stringify(tmp)}, d = Deno.env.get("STACK_POOL") + "/job-" + Deno.env.get("STACK_JOB");
+      const second = (() => { try { Deno.statSync(t + "/flag"); return true; } catch { return false; } })();
+      if (!second) {
+        Deno.writeTextFileSync(t + "/flag", "1");
+        const a = new Uint8Array(150 * 1024 * 1024); for (let i = 0; i < a.length; i += 4096) a[i] = 1;
+        await new Promise((r) => setTimeout(r, 2500));
+        Deno.writeTextFileSync(t + "/wd/killed/" + Deno.pid, "total 0.1\\n");
+        Deno.kill(Deno.pid, "SIGKILL");
+        await new Promise((r) => setTimeout(r, 10000));
+      } else {
+        await new Promise((r) => setTimeout(r, 3000));
+        Deno.copyFileSync(d + "/weight", t + "/record");
+      }`;
+    const o = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--mem", "0.01", "--what", "retry record", "--", Deno.execPath(), "eval", "--no-config", "--no-lock", script],
+      env: { STACK_POOL: `${tmp}/pool`, HOME: `${tmp}/home`, CUE_WATCHDOG_DIR: `${tmp}/wd`, CUE_MIN_FREE_PCT: "0" }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(90_000),
+    }).output().catch(() => undefined);
+    const record = await sh(`cat '${tmp}/record' 2>/dev/null`);
+    return { code: o?.code ?? -1, said: /in line again/.test(decode(o?.stderr ?? new Uint8Array())), held: Number(/ mem=([0-9.]+)/.exec(record)?.[1] ?? 0) >= 0.1 };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}

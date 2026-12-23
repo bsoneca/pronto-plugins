@@ -2224,3 +2224,15 @@ cases: "the watchdog names a cue by its name after the path, as `cue` or `(cue)`
 		{get: "killed", expect: [2003, 2004], why: "(cue and cue) are no cue; /x/(cue) is one, counted and killed alike, so the rule can act on it"},
 	]
 }
+cases: "a job the watchdog killed for the total queues again, and its record while it runs still says the peak it was admitted with (PRONTO-4721)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.retryRecord"},
+		{keep: "r"},
+		{get: "code", expect: 0},
+		{use: "r"},
+		{get: "said", expect: true, why: "the first attempt was killed and put in line again"},
+		{use: "r"},
+		{get: "held", expect: true, why: "the first attempt held 150 MB: the retry's record never falls to the 0.04 GB the idle second attempt holds"},
+	]
+}
