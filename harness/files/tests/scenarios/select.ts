@@ -329,36 +329,40 @@ export function cueCalls(text: string): { runs: boolean; names: Set<string>; dir
 // stack's DATABASE_URL, but its own scratch database: mecha's native.ts creates one and drops it). A process that does not depend on `ready` stays whether or not anything depends
 // on it: `ready` need not list every service, and a service that runs cue is what the rule looks for. Null where the file cannot be placed (an alias or merge key, a flow-style or
 // repeated entry, a dependency written in any form but a plain block, a process file without `ready`, or an `own` process it lacks): the whole file is then scanned, as before.
+// The rule assumes that a process which starts after `ready` does not write to the stack; it does not check it (check-mecha-native was read: it works in its own scratch database).
 // `own` names the caller's own processes (Premium's `check-premium`, the scenarios' `check-online`): the command that runs the tests is part of what they run, so it stays in the scan.
 export function stackProcesses(compose: string, own: string[] = [], ready = "launch"): string | null {
   const lines = compose.split("\n");
   const start = lines.findIndex((l) => /^processes:\s*$/.test(l));
-  if (start < 0 || /^\s*<<\s*:|:\s+[&*]\w|^\s*-\s+[&*]\w|^ {4}extends\s*:/m.test(compose)) return null;
+  if (start < 0 || /^\s*<<\s*:|:\s+[&*]\w|^\s*-\s+[&*]\w|["']?\bextends\b["']?\s*:/m.test(compose)) return null;
   let end = lines.findIndex((l, i) => i > start && /^\S/.test(l) && !l.startsWith("#"));
   if (end < 0) end = lines.length;
   const entries: { name: string; lines: string[]; deps: string[] }[] = [];
   for (const l of lines.slice(start + 1, end)) {
-    const head = l.match(/^ {2}("[^"]+"|[A-Za-z0-9_.:-]+):\s*$/);
+    const head = l.match(/^ {2}("[^"\\]+"|[A-Za-z0-9_.:-]+):\s*$/);
     if (head) { entries.push({ name: head[1].replace(/^"|"$/g, ""), lines: [l], deps: [] }); continue; }
     if (/^\s*(#.*)?$/.test(l)) { entries.at(-1)?.lines.push(l); continue; }
-    if (!entries.length || /^ {0,3}\S/.test(l)) return null;
+    // A line at indent 4 is a key or a list item; any other (the rest of a quoted string that spans lines) could hide a process or a dependency.
+    if (!entries.length || /^ {0,3}\S/.test(l) || (/^ {4}\S/.test(l) && !/^ {4}(- |[A-Za-z_][\w-]*:(\s|$)|["'][\w-]+["']:(\s|$))/.test(l))) return null;
     entries.at(-1)!.lines.push(l);
   }
   const names = new Set(entries.map((e) => e.name));
   if (names.size !== entries.length || !names.has(ready) || own.some((n) => !names.has(n))) return null;
   for (const e of entries) {
-    let inDeps = false, underKey = false;
+    let inDeps = false, underKey = false, fresh = false;
     for (const l of e.lines.slice(1)) {
-      if (/^ {4}depends_on:\s*$/.test(l)) { inDeps = true; underKey = false; continue; }
+      if (/^ {4}depends_on:\s*$/.test(l)) { inDeps = true; underKey = false; fresh = true; continue; }
+      if (inDeps && !/^\s*(#.*)?$/.test(l)) { if (fresh && /^ {4}- /.test(l)) return null; fresh = false; }
       if (inDeps && /^ {0,4}\S/.test(l) && !/^\s*#/.test(l)) inDeps = false;
       if (!inDeps) { if (/depends_on/.test(l)) return null; continue; }
       // Inside depends_on only a blank line, a comment, a plain `name:` key and its `condition:` are read; any other form could hide a dependency.
       if (/^\s*(#.*)?$/.test(l)) continue;
-      const d = l.match(/^ {6}("[^"]+"|[A-Za-z0-9_.:-]+):\s*$/);
+      const d = l.match(/^ {6}("[^"\\]+"|[A-Za-z0-9_.:-]+):\s*$/);
       if (d) { e.deps.push(d[1].replace(/^"|"$/g, "")); underKey = true; continue; }
       if (!(underKey && /^ {8}condition:\s*\S+\s*$/.test(l))) return null;
     }
   }
+  if (entries.some((e) => e.deps.some((d) => !names.has(d)))) return null;
   const depended = new Set(entries.flatMap((e) => e.deps));
   const byName = new Map(entries.map((e) => [e.name, e]));
   const reaches = (n: string, seen = new Set<string>()): boolean =>
