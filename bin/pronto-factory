@@ -1,5 +1,6 @@
 #!/bin/sh
 # The software factory's tools (factory/README.md):
+#   bin/pronto-factory evolution calibrate|replay
 #   bin/pronto-factory ledger import [--since <date>]
 #   bin/pronto-factory ledger report --from <date> --to <date> [--by day|model|agent|issue|rule] [--json] [--prs [--repo <owner/name>]...]
 #   bin/pronto-factory vm up|down|status|config [--require-gvisor] [--force]
@@ -10,6 +11,12 @@
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
+if [ "${1:-}" = evolution ]; then
+  case "${2:-}:$#" in
+    calibrate:2|replay:2) exec ./saytw --script ./factory/evolution/run.nu "$2" ;;
+    *) echo 'usage: pronto-factory evolution calibrate|replay' >&2; exit 2 ;;
+  esac
+fi
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/pronto/factory"
 mkdir -p -m 700 "$cache"
 
@@ -93,7 +100,7 @@ case "$cmd" in
     esac
     ;;
   *)
-    echo "usage: pronto-factory ledger|vm|spike|run|fix|substrate ..." >&2
+    echo "usage: pronto-factory evolution|ledger|vm|spike|run|fix|substrate ..." >&2
     exit 2
     ;;
 esac

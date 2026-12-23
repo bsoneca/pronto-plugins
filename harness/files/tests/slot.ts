@@ -134,7 +134,8 @@
 //   end, for the wrapper's next run; --cores-learn <file> the cores it kept busy at its busiest (the peak of its
 //   CPU use over 10 s windows, capped at GOMAXPROCS, once it ran 5 s: a run that failed only raises it);
 //   --wait-out <file> the seconds from its ticket to its admission. A job the memory watchdog
-//   (machine/watchdog.sh) killed under pressure, not for its own size, waits its turn again, once.
+//   (machine/watchdog.sh) killed under pressure or for the cues' total, not for its own size, waits its turn
+//   again, once, claiming the larger of its claim and the peak it had held.
 //
 //   Heavy claims and memory (PRONTO-1752). A claim of cores of weight STACK_MEM_MIN_WEIGHT (4) or more, a rehearsal or an
 //   integrate@k8s, is also admitted only while the machine has STACK_MIN_FREE_PCT (else CUE_MIN_FREE_PCT, 20) % of its memory
@@ -660,9 +661,14 @@ export function segmentsFree(ipcs: string, limit: number): number {
   return limit - used;
 }
 // A system tool's output, or null when it fails (`sysctl`, `ipcs`: what the image needs is held by its own check).
+// sysctl is /usr/sbin/sysctl on a Mac, which a PATH without /usr/sbin (cron's) does not reach. A tool that cannot be started
+// is null too: Deno throws from output() itself, before it has a promise to catch.
 const run = async (cmd: string, args: string[]) => {
-  const out = await new Deno.Command(cmd, { args, stdout: "piped", stderr: "null" }).output().catch(() => null);
-  return out?.success ? new TextDecoder().decode(out.stdout) : null;
+  try {
+    const bin = cmd === "sysctl" && Deno.build.os === "darwin" ? "/usr/sbin/sysctl" : cmd;
+    const out = await new Deno.Command(bin, { args, stdout: "piped", stderr: "null" }).output();
+    return out.success ? new TextDecoder().decode(out.stdout) : null;
+  } catch { return null; }
 };
 async function freeSegments(): Promise<{ free: number; limit: number } | null> {
   if (Deno.build.os !== "darwin") return null;
@@ -671,7 +677,7 @@ async function freeSegments(): Promise<{ free: number; limit: number } | null> {
   return limit > 0 && ipcs !== null ? { free: segmentsFree(ipcs, limit), limit } : null;
 }
 // The share of the machine's memory still available (kern.memorystatus_level, %), on a Mac; null elsewhere or when unreadable.
-const freeMemoryPct = async (): Promise<number | null> => {
+export const freeMemoryPct = async (): Promise<number | null> => {
   if (Deno.build.os !== "darwin") return null;
   const out = await run("sysctl", ["-n", "kern.memorystatus_level"]);
   const n = out === null ? NaN : Number(out.trim());
@@ -1321,8 +1327,14 @@ const answering = async (door: number) => {
 };
 // What listens in the range from `door`, named: its command, pid and parent (`under`). Without lsof or
 // ps (a sandbox), the ports alone.
-const runOut = (cmd: string, args: string[]) => new Deno.Command(cmd, { args, stdout: "piped", stderr: "null" }).output()
-  .then((o) => new TextDecoder().decode(o.stdout), () => "");
+// lsof is /usr/sbin/lsof on a Mac, which a PATH without /usr/sbin (cron's) does not reach. A tool that cannot be started gives "":
+// Deno throws from output() itself, before it has a promise to catch.
+export const runOut = async (cmd: string, args: string[]) => {
+  try {
+    const bin = cmd === "lsof" && Deno.build.os === "darwin" ? "/usr/sbin/lsof" : cmd;
+    return new TextDecoder().decode((await new Deno.Command(bin, { args, stdout: "piped", stderr: "null" }).output()).stdout);
+  } catch { return ""; }
+};
 const nameListeners = async (ls: ReturnType<typeof listenersIn>) => {
   const named = [];
   for (const l of ls) {
@@ -2311,8 +2323,18 @@ const residentOf = async (pid: number) => {
   const [rss, time] = new TextDecoder().decode(r?.stdout ?? new Uint8Array()).trim().split(/\s+/);
   return { gb: (Number(rss) || 0) / 2 ** 20, cpu: cpuSeconds(time ?? "") };
 };
-// Why the memory watchdog (tools/cue-budget/watchdog.sh) killed a pid, if it did: "over" (its own
-// size, past the ceiling) or "pressure" (the machine's, it the largest).
+// Why the memory watchdog (machine/watchdog.sh) killed a pid, if it did: "over" (its own size, past the
+// ceiling), "pressure" (the machine's, it the largest) or "total" (the cues together, it among the largest
+// of those the rule took). Only the last two did not die for their own size: they are put in line again once.
+export const requeues = (why: string) => why === "pressure" || why === "total";
+// The claim a killed job queues again with: the larger of what it claimed and the peak it held, so one that grew
+// past its claim is not let in beside the same neighbours; null when it is not queued again (a second kill, a kill
+// for its own size, a job without a memory claim, or one that did not die of SIGKILL).
+export const retryClaim = (attempt: number, claimed: number, signal: string | null, why: string, peak: number): number | null =>
+  claimed > 0 && attempt === 1 && signal === "SIGKILL" && requeues(why) ? recordMem(claimed, peak) : null;
+// The memory a cue claim's record says (GB, two decimals as the sampler writes it): what it holds when that is more than it
+// claimed, and never less than the claim it was admitted with.
+export const recordMem = (claimed: number, resident: number) => Math.round(Math.max(claimed, resident) * 100) / 100;
 const killedFor = (pid: number) => {
   const dir = Deno.env.get("CUE_WATCHDOG_DIR") ?? `${Deno.env.get("HOME")}/.cache/pronto/cue-watchdog`;
   // Read once and removed: a later process given the same pid is not taken for it.
@@ -3382,8 +3404,9 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
   let treePeak = 0, lowestFree: number | null = null;
   const series: { t: number; cpu: number }[] = [];
   let peak = 0, cpu = 0, wall = 0, waited = 0, status: { success: boolean; code: number; signal: string | null };
+  let claimMem = mem;
   for (let attempt = 1; ; attempt++) {
-    slot = await orGiveUp(() => claim(Deno.pid, what, weight, true, true, mem, cores));
+    slot = await orGiveUp(() => claim(Deno.pid, what, weight, true, true, claimMem, cores));
     // The seconds from its ticket to its admission, over every attempt, for the wrapper's log.
     waited += (slot.admitted - slot.queued) / 1000;
     if (waitOut) await Deno.writeTextFile(waitOut, `${Math.round(waited)}\n`).catch(() => {});
@@ -3393,7 +3416,8 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
     let running = true, spawned = 0, childPid = 0;
     // A cue claim's record also says what it holds if that is more than it claimed, so the budget counts it at its real size.
     const record = `${held.dir}/weight`;
-    let written = mem;
+    const claimedMem = claimMem;
+    let written = claimedMem;
     // The sampler keeps the reservation true to what the command holds. Only a record that is gone once the run is over (confirmed teardown)
     // says it was released; any other failure (a full disk, a permission, a record gone while the command runs) leaves a smaller claim
     // visible while the command occupies more, so others would be admitted against memory it holds: it is the job's failure. The command
@@ -3416,8 +3440,8 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
         const level = await freeMemoryPct();
         if (level !== null) lowestFree = lowestFree === null ? level : Math.min(lowestFree, level);
       }
-      const want = Math.round(Math.max(mem, r.gb) * 100) / 100;
-      if (mem > 0 && want !== written) {
+      const want = recordMem(claimedMem, r.gb);
+      if (claimedMem > 0 && want !== written) {
         try {
           const text = await Deno.readTextFile(record);
           if (text.includes(" mem=")) {
@@ -3468,8 +3492,10 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
     // A sampler that failed fails the job, whatever the command's own end: its reservation was not true while it ran.
     if (samplerError) status = { success: false, code: 125, signal: null };
     // A signal to this process ended the run (ownRun's 130, 129 or 124): the claim is given back above, and the code is the run's.
-    if (mem > 0 && attempt === 1 && status.signal === "SIGKILL" && killedFor(ran.rootpid) === "pressure") {
-      say(`${what}: the memory watchdog killed it under the machine's pressure at ${round(peak)} GB; in line again`);
+    const again = retryClaim(attempt, claimMem, status.signal, attempt === 1 && status.signal === "SIGKILL" ? killedFor(ran.rootpid) : "", peak);
+    if (again !== null) {
+      claimMem = again;
+      say(`${what}: the memory watchdog killed it for the machine's memory (pressure or the cues' total) at ${round(peak)} GB; in line again`);
       continue;
     }
     break;
