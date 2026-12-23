@@ -111,7 +111,7 @@ export function shadowPrivate(cmd, env, open) {
 
 // Two independent copies of the runner. The fixture's unobserved switch simulates
 // a false prediction without changing the cases, modules or observed inputs.
-export async function shadowRuns(runs, cases, node = true) {
+export async function shadowRuns(runs, cases, node = true, outs = []) {
   const root = await Deno.makeTempDir();
   const shared = `${root}/shared`;
   try {
@@ -149,13 +149,27 @@ export const registry = (_suite) => ({ sample: { check: ${check} } });`);
         for (const f of Deno.readDirSync(shared)) if (f.name.endsWith(".json")) await Deno.copyFile(`${shared}/${f.name}`, `${root}/${publish}/${f.name}`);
       }
       const out = new TextDecoder().decode(r.stdout);
+      outs.push(out);
       const m = /(?:shadow|main) prediction=(\w+) actual=(\w+) result=(\w+)/.exec(out);
-      if (!m) throw new Error(`no comparison: ${out} ${new TextDecoder().decode(r.stderr)}`);
+      if (!m) throw new Error(`no comparison: exit ${r.code} signal ${r.signal} ${out} ${new TextDecoder().decode(r.stderr)}`);
       results.push([m[1], m[2], m[3], r.code, /^sample > executes \.\.\. (ok|FAILED)/m.test(out)]);
     }
     const records = [...Deno.readDirSync(shared)].filter((f) => f.name.endsWith(".json")).map((f) => Deno.readTextFileSync(`${shared}/${f.name}`));
     return { results, leaked: records.some((s) => /Etc\/UTC|sample|input|TMPDIR|fixture|TZ/.test(s) || s.includes(root)) };
   } finally { await Deno.remove(root, { recursive: true }); }
+}
+
+const endedByItself = (out) => /^ok \| 0 passed \| 0 failed/m.test(out) && !/Deno\.exit/.test(out);
+
+// A run that is skipped on a hit says so and ends by itself, so deno finishes reporting it: its stdout holds the line, deno's own
+// summary after it, and no note about an exit. A Deno.exit right after the write ends the run before the reporter has the line:
+// deno 2.5.0 (ci's) loses it about one run in 250 under load and prints no summary, deno 2.9 keeps it and notes the exit
+// (PRONTO-4372, "no comparison:"). Each of six skipped runs is [said, ended by itself].
+export async function skipEnds(cases) {
+  const outs = [];
+  const hit = { copy: "b", reader: true, baseline: "green" };
+  await shadowRuns([{ copy: "a", event: "push", all: true, publish: "green" }, hit, hit, hit, hit, hit, hit], cases, false, outs);
+  return outs.slice(1).map((o) => [/main prediction=hit actual=skipped result=cached/.test(o), endedByItself(o)]);
 }
 
 // The unit runner's lock flags (UNIT_LOCK, PRONTO-973), and what deno does with them: `deno info` on a module importing one
@@ -600,6 +614,11 @@ export const editedApplied = (released, current) => edited(new Map(Object.entrie
 import { inline } from "../../harness/files/tests/lint.ts";
 export const inlineBodies = (dockerfile) => [...inline(dockerfile)];
 export const editedBodies = (released, current) => edited(new Map(Object.entries(released)), new Map(Object.entries(current)));
+// A key's order is no edit, a changed value is, at any depth.
+export const editedKeys = (released, current) => edited(new Map(Object.entries(released)), new Map(Object.entries(current)));
+// The names migrationBytes reads from the tree (cwd is the repo root), less those in `skip`: an applied name costs no read.
+import { migrationBytes } from "../../harness/files/tests/lint.ts";
+export const bytesRead = async (dockerfile, skip) => [...await migrationBytes(dockerfile, null, new Set(skip))].map(([n]) => n);
 
 // A known gap (scenarios/gap.ts): which failures it excuses, what a pass of it does, where it is honoured, and what blocks a run beside it.
 import { checkGap, flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "../../harness/files/tests/scenarios/gap.ts";
@@ -776,6 +795,8 @@ export const concern = (f, served = [], c = {}) => fileConcern(f, served, { sql:
 // The same for an app CUE file (PRONTO-4449), given the stack's process file text (null: unreadable) and the runner's sources.
 import * as selectTs from "../../harness/files/tests/scenarios/select.ts";
 export const cueConcern = (f, compose, sources = [], c = {}) => fileConcern(f, [], { sql: () => null, ...c, cue: selectTs.cueReaders?.(compose, sources) });
+// The same naming the caller's own processes (`own`: Premium's check-premium, the scenarios' check-online), which stay in the scan.
+export const cueConcernOwn = (f, compose, own) => fileConcern(f, [], { sql: () => null, cue: selectTs.cueReaders?.(compose, [], undefined, own) });
 // With the import closure of the named files, over `files` (path: text) and the module's path (null: unknown).
 export const cueConcernImports = (f, compose, sources, files, module) => fileConcern(f, [], { sql: () => null, cue: selectTs.cueReaders?.(compose, sources, (names, dirs) => selectTs.cueClosure(names, files, module, dirs)) });
 // cueClosureOf on a scratch git app holding `files` (path: text), `module` as cue.mod/module.cue's text (null: no file); the sorted closure, or null.
@@ -888,17 +909,29 @@ export const sessionWaited = async (missing, seconds = 30) => {
 };
 
 // What a `block` step refused (scenarios/blocked.ts): a refused navigation leaves the browser's error page, so a `blocked` step reads the refused
-// request's address, not the page. `asked` the page's requests as the browser made them (the routes the handler is given), then what each ask holds.
+// request, not the page. `asked` is the page's requests as the browser made them (a GET's address, or {method, url, body}), each given to the
+// handler as a route; then what the step holds. `leaks` is whether the failure text (`at`) or anything the handler or the step logged holds `secret`;
+// `recordedFirst` whether each request was already kept when the handler refused it.
 import { blockedHolds, refuse } from "../../harness/files/tests/scenarios/blocked.ts";
-export const blockedAsked = async (asked, path, matches) => {
-  const seen = [], reasons = [], handler = refuse(() => seen);
-  for (const url of asked) await handler({ request: () => ({ url: () => url }), abort: (reason) => { reasons.push(reason); return Promise.resolve(); } });
-  const [holds, at] = blockedHolds(seen, path, matches);
-  return { holds, at, refused: seen.length, reasons: [...new Set(reasons)] };
+const routeOf = (ask, reasons = [], onAbort = () => {}) => {
+  const r = typeof ask === "string" ? { url: ask } : ask;
+  return { request: () => ({ url: () => r.url, method: () => r.method ?? "GET", postData: () => r.body ?? null }), abort: (reason) => { reasons.push(reason); onAbort(); return Promise.resolve(); } };
+};
+export const blockedAsked = async (asked, path, matches, secret = "") => {
+  const seen = [], reasons = [], handler = refuse(() => seen), recorded = [], logged = [];
+  const kinds = ["log", "info", "warn", "error", "debug", "trace"], real = kinds.map((k) => console[k]);
+  kinds.forEach((k) => { console[k] = (...args) => { logged.push(args.map(String).join(" ")); }; });
+  let holds, at;
+  try {
+    for (const [k, ask] of asked.entries()) await handler(routeOf(ask, reasons, () => recorded.push(seen.length === k + 1)));
+    [holds, at] = blockedHolds(seen, path, matches);
+  } finally { kinds.forEach((k, n) => { console[k] = real[n]; }); }
+  const said = JSON.stringify(at);
+  return { holds, at, refused: seen.length, reasons: [...new Set(reasons)], recordedFirst: recorded.every(Boolean), leaks: secret !== "" && [said, ...logged].some((t) => t.includes(secret)) };
 };
 // The handler registered once, then the actor's list swapped as a new tab does (a `revisit`): what is refused afterwards is read from the new list.
 export const blockedAfterNewTab = async (before, after, path, matches) => {
-  const actor = { blocked: [] }, handler = refuse(() => actor.blocked), route = (url) => handler({ request: () => ({ url: () => url }), abort: () => Promise.resolve() });
+  const actor = { blocked: [] }, handler = refuse(() => actor.blocked), route = (url) => handler(routeOf(url));
   for (const url of before) await route(url);
   actor.blocked = [];
   for (const url of after) await route(url);
@@ -930,10 +963,13 @@ export async function cachedRunExits() {
     await Deno.writeTextFile(`${dir}/tests/unit/a.cue`, 'package unit\ncases: "adds": {suite: "a", steps: [{call: "one.plus", args: [1, 2], expect: 3}]}\n');
     const env = { ...Deno.env.toObject() };
     for (const k of ["UNIT_ALL", "UNIT_SUITES", "UNIT_CASES_FROM", "UNIT_OBSERVED_TO", "UNIT_LOCK"]) delete env[k];
+    env.NO_COLOR = "1";
     const run = async () => {
       await Deno.writeTextFile(`${dir}/marker`, "pending");
       const r = await new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "a"], cwd: dir, env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
-      return { code: r.code, cached: r.success && await Deno.readTextFile(`${dir}/marker`) === "pending" };
+      const out = new TextDecoder().decode(r.stdout);
+      // told: its line and deno's summary after it, as a run that ends by itself leaves them (PRONTO-4372).
+      return { code: r.code, cached: r.success && await Deno.readTextFile(`${dir}/marker`) === "pending", told: /: cached, its 1 cases were green/.test(out) && endedByItself(out) };
     };
     const first = await run();
     const second = await run();

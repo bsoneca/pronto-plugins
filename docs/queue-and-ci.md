@@ -232,7 +232,7 @@ hand-written code. A scenario's `select` declarations (client prefixes, derived 
   preview too. `--rc` forces it. So run the gate on the tree you release, and do not edit between.
 - **Lint skipped on a passed tree.** bayt fingerprints a target and skips one whose inputs passed.
 - **Guards under `test`, not `lint`**, because `lint` is skipped on a tree it already passed.
-  `guard-generated` fails when a generated file differs from the committed one; `guard-image`
+  `guard-generated` fails when a generated file differs from the committed one, or a killed generate's `pronto_derive*.cue` or `.pronto-derive*/` is staged or tracked (PRONTO-4643); `guard-image`
   fails when a file a test reads at run time is not in the image it runs in (both
   `harness/files/tests/lint.ts`). Each once failed only at a release.
 - A pull request's gate no longer stamps. The evidence before a release is the rehearsal's.

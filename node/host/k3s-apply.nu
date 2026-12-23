@@ -1,8 +1,10 @@
 # What kubelet.nu and registries.nu share (README.md, "The node host"): both write one file k3s reads once, at its start, restart k3s
 # for a change, and must never leave the only node with a file its k3s did not take. The parts that are the same are here, once:
 #
-# - one lock for every apply that restarts k3s (a directory beside k3s's files holding the node's boot id, touched at every poll and
-#   restart, taken over after a reboot or when untouched for twice the longest gap), so a kubelet apply and a registries apply never
+# - one lock for every apply that restarts k3s (a directory beside k3s's files holding the node's boot id and the apply's own token,
+#   touched at every poll and restart, taken over after a reboot or when untouched for twice the longest gap; the taking, the touching
+#   and the releasing each hold a node-side flock for their own few commands, so two takeovers of one stale lock never both win, and the
+#   token is checked on every touch and release, so an apply that lost its lock stops and never releases the winner's), so a kubelet apply and a registries apply never
 #   restart k3s over each other, and one more check: an apply refuses to start while the other script's pending marker exists (its
 #   file was installed and never checked, and a restart now would load it), naming the script to run first;
 # - the heartbeat, the restart (under `timeout 180`), the install (backup and pending marker made first, each by a temporary file,
@@ -31,57 +33,81 @@ export def rmust [label: string, r: record, what: string]: nothing -> string {
 	must $r $what
 }
 
+# The flock every command that takes, touches or releases the locks runs under, held on a descriptor for the few commands that
+# follow and dropped when the script ends (a flock of the whole apply would have to outlive the ssh logins, each one its own script).
+# Exit 6: no flock on the node, or the flock could not be taken.
+def serialized [lock: string]: nothing -> string {
+	$"command -v flock >/dev/null 2>&1 || { echo 'flock is not installed on the node' >&2; exit 6; }; exec 9>>'($lock).takeover' && flock -w 30 9 || { echo 'could not take ($lock).takeover' >&2; exit 6; }; "
+}
+
 # The lock's mtime is its heartbeat: touched on every poll and before each restart, so a live apply is never taken over. The old
-# kubelet lock is touched with it (one touch), because an old copy reads its age.
-export def beat [label: string, node: string, lock: string] {
+# kubelet lock is touched with it (one touch), because an old copy reads its age. Only while the lock still carries this apply's
+# token (exit 9 otherwise: another apply took it over, and this one stops).
+export def beat [label: string, node: string, lock: any] {
 	if $lock == "" { return }
-	let old = ($lock | str replace $lock_file $old_kubelet_lock)
-	let r = (sh $node $"touch '($lock)' '($old)'")
+	let old = ($lock.path | str replace $lock_file $old_kubelet_lock)
+	let script = ((serialized $lock.path) + $"[ \"$\(cut -d' ' -f3 '($lock.path)/owner' 2>/dev/null\)\" = '($lock.token)' ] || { echo 'the lock now belongs to another apply' >&2; exit 9; }; touch '($lock.path)' '($old)'")
+	let r = (sh $node $script)
 	# 255 is ssh's own failure: it stops the run (a failed login is never retried, a ban cuts the operator off), the lock is left to expire.
 	if $r.exit_code == 255 { error make {msg: $"($label): ssh failed, stopping: ($r.stderr | str trim)"} }
+	if $r.exit_code == 9 { error make {msg: $"($label): another apply took the lock ($lock.path) over while this one ran \(it was untouched too long\): stopping, the lock is that apply's"} }
 	# Any other failure of the touch is a lock that is not being kept alive (a read-only filesystem, a lock taken away): stop.
 	if $r.exit_code != 0 { error make {msg: $"($label): the lock heartbeat failed \(touch exited ($r.exit_code)\), stopping: ($r.stderr | str trim)"} }
 }
 
 # The acquire script: both locks, the old one first (a fixed order, so two applies never wait on each other crosswise), each taken
 # over after a reboot or when untouched for @MIN@ minutes; then the other script's pending marker is looked for, and only when this script's own marker does not exist (exit 5, locks released): with both, each script can finish or roll back its own file.
+# It runs under the flock (@FLOCK@), so the judging of a lock as stale and its replacement are one step: a second takeover of the same
+# stale lock waits, then finds the winner's fresh one and refuses. Each lock's owner file holds the boot id, the time and this apply's token.
 const acquire = r#'mkdir -p '@DIR@' '@OLDDIR@' || exit 3
-grab() { l="$1"; if ! mkdir "$l" 2>/dev/null; then b=$(cut -d' ' -f1 "$l/owner" 2>/dev/null); cur=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); if { [ -n "$b" ] && [ "$b" != "$cur" ]; } || [ -n "$(find "$l" -maxdepth 0 -mmin +@MIN@ 2>/dev/null)" ]; then mv "$l" "$l.old.$$" 2>/dev/null && mkdir "$l" || return 1; rm -rf "$l.old.$$"; else return 1; fi; fi; echo "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) $(date -u +%FT%TZ)" >"$l/owner"; }
+@FLOCK@tok='@TOKEN@'
+grab() { l="$1"; if ! mkdir "$l" 2>/dev/null; then b=$(cut -d' ' -f1 "$l/owner" 2>/dev/null); cur=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null); if { [ -n "$b" ] && [ "$b" != "$cur" ]; } || [ -n "$(find "$l" -maxdepth 0 -mmin +@MIN@ 2>/dev/null)" ]; then mv "$l" "$l.old.$$" 2>/dev/null && mkdir "$l" || return 1; rm -rf "$l.old.$$"; else return 1; fi; fi; echo "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) $(date -u +%FT%TZ) $tok" >"$l/owner"; }
 grab '@OLD@' || exit 1
 grab '@LOCK@' || { rm -rf '@OLD@'; exit 1; }
 if [ -e '@OTHER@' ] && [ ! -e '@OWN@' ]; then rm -rf '@LOCK@' '@OLD@'; exit 5; fi'#
 
-# Runs `body` (given the new lock's path) holding the node's k3s locks, and releases them: returns the body's record, or {code: 1} when
+# The release script: each lock is removed only while it carries this apply's token, under the flock (exit 9 when one does not: another
+# apply took it over, and what it holds is left alone; exit 2 when a lock that is ours cannot be removed).
+const release = r#'@FLOCK@rc=0; for l in '@OLD@' '@LOCK@'; do if [ "$(cut -d' ' -f3 "$l/owner" 2>/dev/null)" = '@TOKEN@' ]; then rm -rf "$l" || rc=2; else echo "$l now belongs to another apply (or is gone): left alone" >&2; [ $rc != 0 ] || rc=9; fi; done; exit $rc'#
+
+# Runs `body` (given the lock it holds, {path, token}: what beat, restarter and the settle closures take) holding the node's k3s locks,
+# and releases them: returns the body's record, or {code: 1} when
 # another apply holds a lock, or when the other script's apply is unfinished and this script's own is not (`other_pending` and `own_pending` are the markers, `other_script` what to run
-# first). `dir` is created first (the folder the file lives in).
+# first). `dir` is created first (the folder the file lives in). An apply that finds its lock taken over (its heartbeat or its release) stops with an error and leaves that lock alone.
 export def with-lock [label: string, node: string, root: string, dir: string, pause: duration, own_pending: string, other_pending: string, other_script: string, body: closure]: nothing -> record {
-	let lock = $"($root)($lock_file)"
+	let path = $"($root)($lock_file)"
 	let old = $"($root)($old_kubelet_lock)"
+	let token = (random uuid)
 	# Taken over when the node rebooted since (its boot id is in the lock), or when untouched for twice the longest gap between
 	# touches: a restart (180 s) and a read (about 25 s) and a pause. Never under 10 minutes.
 	let gap = (180 + 25 + ($pause / 1sec))
 	let takeover = ([10 (($gap * 2 / 60) | math ceil)] | math max)
-	let script = ($acquire | str replace --all '@DIR@' $dir | str replace --all '@OLDDIR@' ($old | path dirname) | str replace --all '@MIN@' ($takeover | into string) | str replace --all '@OLD@' $old | str replace --all '@LOCK@' $lock | str replace --all '@OTHER@' $other_pending | str replace --all '@OWN@' $own_pending)
+	let fill = {|t| $t | str replace --all '@FLOCK@' (serialized $path) | str replace --all '@TOKEN@' $token | str replace --all '@OLD@' $old | str replace --all '@LOCK@' $path }
+	let script = (do $fill $acquire | str replace --all '@DIR@' $dir | str replace --all '@OLDDIR@' ($old | path dirname) | str replace --all '@MIN@' ($takeover | into string) | str replace --all '@OTHER@' $other_pending | str replace --all '@OWN@' $own_pending)
+	let release_script = (do $fill $release)
 	let got = (sh $node $script)
 	if $got.exit_code == 255 { error make {msg: $"($label): ssh failed, nothing changed: ($got.stderr | str trim)"} }
 	if $got.exit_code == 3 { error make {msg: $"($label): cannot create ($dir) on the node, nothing changed: ($got.stderr | str trim)"} }
+	if $got.exit_code == 6 { error make {msg: $"($label): the lock cannot be taken safely, nothing changed: ($got.stderr | str trim)"} }
 	if $got.exit_code == 5 {
 		print --stderr $"($label): ($other_script)'s earlier apply is unfinished \(($other_pending) exists: its file was installed and never checked, and a restart now would load it\): run ($other_script) first; nothing changed"
 		return {code: 1}
 	}
 	if $got.exit_code != 0 {
-		print --stderr $"($label): another apply holds ($lock) or ($old) \(taken over after a reboot, or ($takeover) minutes untouched\): nothing changed"
+		print --stderr $"($label): another apply holds ($path) or ($old) \(taken over after a reboot, or ($takeover) minutes untouched\): nothing changed"
 		return {code: 1}
 	}
-	let r = (try { do $body $lock } catch {|e|
+	let r = (try { do $body {path: $path, token: $token} } catch {|e|
 		# Both are said: what stopped the run, and, when the locks could not be released either, that, with their paths.
 		# After a failed login no second one is made to release the locks (a failed login is never retried): they expire.
-		if ($e.msg | str starts-with $"($label): ssh failed") { error make {msg: $"($e.msg); the lock ($lock) is left to expire"} }
-		let rel = (sh $node $"rm -rf '($lock)' '($old)'")
-		let also = if $rel.exit_code != 0 { $"; releasing the lock ($lock) also failed \(exit ($rel.exit_code)\): ($rel.stderr | str trim)" } else { "" }
+		if ($e.msg | str starts-with $"($label): ssh failed") { error make {msg: $"($e.msg); the lock ($path) is left to expire"} }
+		let rel = (sh $node $release_script)
+		let also = if $rel.exit_code != 0 { $"; releasing the lock ($path) also failed \(exit ($rel.exit_code)\): ($rel.stderr | str trim)" } else { "" }
 		error make {msg: $"($e.msg)($also)"}
 	})
-	rmust $label (sh $node $"rm -rf '($lock)' '($old)'") $"releasing the lock ($lock)" | ignore
+	let rel = (sh $node $release_script)
+	if $rel.exit_code == 9 { error make {msg: $"($label): another apply took the lock ($path) over while this one ran, so it was not released \(it is that apply's\): ($rel.stderr | str trim)"} }
+	rmust $label $rel $"releasing the lock ($path)" | ignore
 	$r
 }
 
@@ -92,7 +118,7 @@ export def settle-script [live: string]: nothing -> string {
 }
 
 # Restarts k3s under a timeout, after a heartbeat. Answers whether the command succeeded. Said on stdout; a failure on stderr.
-export def restarter [label: string, node: string, lock: string]: nothing -> closure {
+export def restarter [label: string, node: string, lock: any]: nothing -> closure {
 	{||
 		beat $label $node $lock
 		let r = (sh $node "timeout 180 systemctl restart k3s")

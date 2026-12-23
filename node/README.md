@@ -298,8 +298,9 @@ with a site block that lacks the bind. A phone on the LAN testing a host stack o
 
 `#Backups` emits the ObjectStore `<app>-backup`, the Cluster's plugin and the ScheduledBackup `<app>-nightly`
 (production only, so a preview never archives into production's path). `nu node/restore.nu drill` takes a base
-backup now, restores it into the namespace `restore-drill` and compares every table's rows; `restore --to
+backup now, counts every table's rows and reads the WAL position at the same instant (no lock: it needs a moment when nothing is in flight and the position has not moved, and says the database was too busy when it finds none), restores that backup into the namespace `restore-drill` up to, not including, that position (a recovery target `targetLSN` with `exclusive: true`; the drill has no `--target-lsn` option of its own, only `recovery-cluster` does) once the WAL holding it is archived, and compares every table exactly, in both directions: an empty table that did not come back, a table that only came back, or any other count fails; `restore --to
 <namespace> [--target-time <ts>]` makes a recovery Cluster for a real incident.
+A drill interrupted by SIGTERM (or killed) leaves its namespace `restore-drill`, which holds the restored data and a copy of the store's S3 credentials Secret: delete it by hand with `kubectl delete namespace restore-drill`. Until then the next drill refuses to start. Unlogged tables are not compared (their rows are never in the WAL), and equal row counts do not prove equal contents.
 The lake's Parquet files are on the writer's volume, which no backup holds, while its catalog (the database `lake`) is in the database. So for an app that runs
 events a restore is refused unless given `--drop-lake`: it waits for the recovery Cluster and drops the restored `lake` database, which the next release makes
 again, empty. A restore is also refused when the Cluster still manages the role `lake` (a first release that failed leaves the database in the backups with no Deployment). `--drop-lake` touches the database only: the old Parquet
@@ -573,8 +574,14 @@ so a bound every node needs is written here once, with defaults, and each reposi
   6. *Roll back:* set the values to `false` (or remove them) and apply again: the file loses its `kube-apiserver-arg` block and its `seccomp-default` arg, and k3s restarts once more. If the node does not come back, the previous file is the `.prev` beside it (`/etc/rancher/k3s/config.yaml.d/max-pods.yaml.prev`) while a `.pending` marker exists: `apply` finishes or undoes it.
 - `k3s-apply.nu` (PRONTO-896): what `kubelet.nu` and `registries.nu` share, once, because both write one file k3s reads only at its start
   and must never leave the only node with a file its k3s did not take. **One lock for both** (`/etc/rancher/k3s/pronto-host.lock`, a
-  directory holding the node's boot id and touched at every poll and restart; taken over after a reboot or when untouched for twice the
-  longest gap, never under 10 minutes), so a kubelet apply and a registries apply never restart k3s over each other; the lock older copies of
+  directory holding the node's boot id and this apply's own token, touched at every poll and restart; taken over after a reboot or when
+  untouched for twice the longest gap, never under 10 minutes), so a kubelet apply and a registries apply never restart k3s over each other.
+  **Two takeovers of one stale lock never both win** (PRONTO-2110): taking, touching and releasing the lock each run under a node-side `flock`
+  (`pronto-host.lock.takeover`, held for those few commands, never for the apply: every step of an apply is its own ssh login, so a flock
+  of the whole run would need a connection or a daemon kept open on the node), so judging a lock stale and replacing it is one step, and a
+  second takeover finds the winner's fresh lock and is refused. **An apply that lost its lock stops**: the token is checked on every touch
+  and every release, so a run whose lock was taken over (it sat untouched past the limit) stops at its next heartbeat with an error, and
+  never removes the winner's lock. Without `flock` on the node the apply refuses, nothing changed. The lock older copies of
   `kubelet.nu` take (`config.yaml.d/max-pods.yaml.lock`) is taken first, with it, and both are released on every exit (it can go once no
   older copy is in use); and **an apply refuses while the other script's `.pending` marker exists** (its file was installed and never checked,
   and this restart would load it), naming the script to run first, unless this script's own marker exists too (each then finishes its own file); the install (the backup
