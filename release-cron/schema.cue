@@ -180,6 +180,9 @@ releaseCron: #Cron
 	// non-zero exit means nothing is released and gives no verdict on the tree: the run ends `preReleaseRefused` and its bisect never
 	// takes it up. It is its own step, never the release command's exit 3, which the node engine uses after a release that landed.
 	preRelease?: [string, ...string]
+	// After the production probes pass, append the serving commit to this command. It must
+	// refuse a changed deployment. `serving` prints the verified commit as its second word.
+	markVerified?: [string, ...string]
 	origin!:             string & =~"^https://"
 	// A release preview (rc) proven before the release: `up` releases it (the node's release@k8s --preview=rc), `reach`
 	// makes it answer at `origin` for as long as it runs (a port-forward, killed when the check is done), `down`
@@ -209,6 +212,7 @@ releaseCron: #Cron
 		if preview != _|_ if preview.reach != _|_ {(#SshAlive & {cmd: preview.reach}).ok},
 		if preview != _|_ {(#SshAlive & {cmd: preview.down}).ok},
 		if preRelease != _|_ {(#SshAlive & {cmd: preRelease}).ok},
+		if markVerified != _|_ {(#SshAlive & {cmd: markVerified}).ok},
 	]
 }
 
