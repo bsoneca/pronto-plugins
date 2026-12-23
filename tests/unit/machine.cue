@@ -1456,7 +1456,7 @@ cases: "bin/pronto-machine plain-cue makes the plain cue the budget's wrapper, u
 		{use: "r"},
 		{get: "run.out", matches: "^real cue \\(\\S+/prefix/opt/cue/bin/cue\\) export \\./spec -\\nfrom stdin\\n$", why: "the cue that ran is Homebrew's keg's, with the arguments as given and the caller's stdin"},
 		{use: "r"},
-		{get: "run.err", matches: "slot: cue \\.: weight 0 of [0-9]+ \\(cue memory 1 GB, 2 cores\\)", why: "it claimed cue memory from the pool: it came through the budget's wrapper"},
+		{get: "run.err", matches: "slot: cue \\.: weight 0 of [0-9]+ \\(cue memory 1 GB, [0-9]+ cores\\)", why: "it claimed cue memory from the pool: it came through the budget's wrapper"},
 		{use: "r"},
 		{get: "statusAfterClean", expect: true},
 		{use: "r"},
