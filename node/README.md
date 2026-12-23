@@ -32,7 +32,7 @@ change what a release deploys (the digests of its own build, unless an app's Doc
 closing that needs registry authentication.
 
 The app pins in its mise the tools the engine runs: `kubectl`, `docker` (the CLI, never a
-daemon) with its compose plugin (`aqua:docker/compose`, linked into a docker config of the call's own), `buildx` (`aqua:docker/buildx@0.39.1`, whose binary aqua names `docker-cli-plugin-docker-buildx`; run against the node's buildkit v0.29 it loads aprende's 7,933-path context and builds database, crud, electric and auth with the digests 0.33.0 gave. Not older than 0.39.1 once Go 1.27 builds it: buildx sends a Dockerfile's COPY sources as gRPC header values, one per path, and Go 1.27's net/http refuses more than 500 of them, fixed in 0.39.1, so Homebrew's 0.38.0 and the official 0.39.0 lose the session with `PROTOCOL_ERROR` or `431`; 0.33.0, built with Go 1.25, also works; the engine takes the buildx whose folder is first on the PATH, so the pin wins over Homebrew's), `sops` (when it has a SOPS file) and
+daemon) with its compose plugin (`github:docker/compose` with `bin: "docker-compose"`, linked into a docker config of the call's own), `buildx` (`github:docker/buildx` 0.39.1 with `bin: "docker-buildx"`; run against the node's buildkit v0.29 it loads aprende's 7,933-path context and builds database, crud, electric and auth with the digests 0.33.0 gave. Not older than 0.39.1 once Go 1.27 builds it: buildx sends a Dockerfile's COPY sources as gRPC header values, one per path, and Go 1.27's net/http refuses more than 500 of them, fixed in 0.39.1, so Homebrew's 0.38.0 and the official 0.39.0 lose the session with `PROTOCOL_ERROR` or `431`; 0.33.0, built with Go 1.25, also works; the engine takes the buildx whose folder is first on the PATH, so the pin wins over Homebrew's), `sops` (when it has a SOPS file) and
 `crane` (a release that builds, or `--check --build`). The preflight fails at once on a missing one,
 and on a pronto runtime that is not in `validated_pins` (runtime.nu, held by contract_test.nu). An existing
 namespace the release did not label (`pronto.dev/release=<app>`) is refused, `--adopt` takes it (and then applies every object
@@ -153,6 +153,37 @@ The app's own services, the blob plane and the metrics export are Deployments th
   internet (`0.0.0.0/0` but 10/8, 172.16/12, 192.168/16 and 169.254/16), for a door that proxies https upstreams past the cluster (Bonk
   Chess's umami and errors hosts): upstream's caddy policy has no egress past the cluster. The schema has no list of the door's upstreams,
   so it is a flag. A tenant's release that sets it is refused.
+
+A service's `clock` is the Deployment `<app>-<name>-clock` (PRONTO-3841): one pod, Recreate, that sleeps to the next tick of its
+`schedule` (every minute, or every N minutes for an N that divides the hour, on the UTC clock), reads the service token from the mounted
+Secret `<app>-service-token` at each tick (so a rotated key reaches it without a restart) and POSTs `path` once with `curl -m 50`. A
+poke that fails is logged and not retried, and a tick it missed (a restart, a poke that ran long) is not caught up, as a CronJob's was;
+it never has two pokes in flight. It carries small requests (5m, 8Mi) and no Dapr sidecar. The release waits for its rollout.
+
+*Handover from an earlier engine's CronJob.* A release that finds the CronJob `<app>-<name>-clock` first reads it and the pod: a clock whose pod is
+available and whose CronJob is suspended (a handover killed after the scale-up) is finished, not undone: the CronJob stays suspended, the pod is left running, and
+the CronJob is deleted at 14b. Every other clock is held right after a leftover quiesce is put back and before anything can stop the release (`quiesce.when`, the dry run, the first write): its pod is scaled to 0 first (a pod that was asked for but is
+not available counts as not running), then its CronJob is resumed if it was suspended, so a release that stops after that point, for any reason, leaves the earlier clock. A release that stops before it (the Lease, the leftover-quiesce restore, a failed read of the CronJob or the pod) changes nothing here: after a handover killed after the suspend, resume by hand, only when no release is running, first scaling the pod to 0 with `kubectl -n <namespace> scale deployment/<app>-<name>-clock --replicas=0` and then with `kubectl -n <namespace> patch cronjob.batch <app>-<name>-clock --type merge -p '{"spec":{"suspend":false}}'` (only with the pod at 0). Every clock is tried (the scale-down is retried as a revert's is); the failures are listed together, with the clocks that may have none running. The Deployment is
+applied at 0 replicas (the pod never starts beside the CronJob). At 14b, after every rollout and check, each held clock is handed over: suspend the CronJob, let
+a poke in flight finish (up to 70 s), scale the pod to 1, wait for its rollout, delete the CronJob; if a `retire` entry already deleted the CronJob, only the scale-up
+and the wait are done. The namespace Lease is renewed before every step and before the delete; when it is lost nothing more is written and nothing is put back. A
+step that fails scales the pod back to 0 (retried three times) and only when that worked resumes the CronJob, and the error says which clock runs; if the scale-down
+cannot be done the CronJob is left suspended (the pod may run: read both), and if the resume cannot be done it says NO CLOCK RUNS and how to resume. If only the
+delete fails, the pod runs and the CronJob stays suspended: one clock. A release that fails before 14b deletes the Deployment it created (rollback.nu) and leaves
+the CronJob running. A tick or two is missed in a handover, as in a restart. On the handover release a quiesce that names the clock's Deployment does not stop
+the CronJob, which keeps poking until 14b. `scale` may not name a clock (one pod).
+
+*Going back to a release from before this change.* That release's engine applies the CronJob again and knows nothing of the Deployment, which it never prunes:
+both poke, once a tick each (the handlers are idempotent, and nothing stops the two overlapping). Its apply never sets `spec.suspend`, so a CronJob left suspended by
+a handover stays suspended. Read both: `kubectl -n <namespace> get cronjob,deployment | grep clock` and `kubectl -n <namespace> get cronjob.batch <app>-<name>-clock
+-o jsonpath='{.spec.suspend}'`; two POSTs of the service's path each interval in its log (both send `caller=k8s-cronjob`) say both run. If the old release is to
+stay: first `kubectl -n <namespace> patch cronjob.batch <app>-<name>-clock --type merge -p '{"spec":{"suspend":false}}'` and confirm it prints `false`, and only then
+`kubectl -n <namespace> delete deployment <app>-<name>-clock` (deleting the pod first, with the CronJob suspended, leaves no clock). Going forward again makes the
+handover above and needs nothing by hand.
+
+Name the clock's Deployment in
+`quiesce.deployments` to stop it, a poke in flight included (TERM ends the loop and its curl), with the writers during a flip. A tenant's
+release sets no clock: it was a CronJob its publisher may not write, and as a standing pod it is not allowed to a tenant until the operator decides it.
 
 After the Deployments the release waits for each of the services' rollouts and checks their sidecars. A service that leaves
 `Node.services` leaves its objects behind until `retire` names them (a Deployment, Service, CronJob, ConfigMap, ServiceAccount or
@@ -392,9 +423,9 @@ quiesce: {
 hooks: beforeJobs: [["nu", "node/hooks/timers.nu", "adopt"]]
 ```
 
-Before the release's first write (never under `--check`), right after a leftover quiesce is put back, the engine runs `quiesce.when` in the app's folder, which prints exactly one word; `busy` or a bad word therefore stops it with nothing applied or scaled, and `skip` goes on without scaling. Between `copy-schema` and the Jobs, on `quiesce`, the engine scales each named
+Before the release's first write (never under `--check`), right after a leftover quiesce is put back, the engine runs `quiesce.when` in the app's folder, which prints exactly one word; `busy` or a bad word therefore stops it with nothing applied and no Deployment quiesced (a clock held for a handover may already have been scaled to 0 or its CronJob resumed, which only leaves the earlier clock), and `skip` goes on without scaling. Between `copy-schema` and the Jobs, on `quiesce`, the engine scales each named
 Deployment that exists to 0, writing its replica count in the annotation `pronto.dev/quiesced-replicas` in the same patch, and waits until no pod of its selector is left
-(`seconds` for all, then the release fails). `skip` scales nothing. `busy`, any other word, or a failed command fails the release with nothing scaled. Then
+(`seconds` for all, then the release fails). `skip` scales nothing. `busy`, any other word, or a failed command fails the release with no Deployment quiesced (a clock's hold, above, comes first). Then
 `hooks.beforeJobs` run (also on `skip`), like `hooks.afterJobs` and with the same environment.
 
 Every failure path puts the recorded replicas back and drops the annotation (one patch each), before `rollout undo`: a failed `when`, scale, wait, hook,

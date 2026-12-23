@@ -774,14 +774,18 @@ cases: "a failed gate keeps its logs trimmed and drops the served tree": {
 		{get: "bigEnd", expect: "END"},
 	]
 }
-cases: "the gate's script removes its work folder only on a pass, so a failure leaves the stack's logs": {
+cases: "the gate's script keeps its work folder: the generated cleanup is removed, so a failure leaves the stack's logs and a pass leaves the last suite's pc.log to the watch (PRONTO-1743)": {
 	suite: "machine"
 	steps: [
 		{call: "machine.workKept"},
 		{keep: "r"},
-		{get: "script", matches: "if \\$ok \\{ try \\{ rm -rf \\$work \\} catch \\{ \\} \\}"},
+		{get: "script", expect: "a\n      \n      if (not $ok) { exit 1 }"},
 		{use: "r"},
 		{get: "refused", matches: "has no `rm -rf"},
+		{call: "machine.cleanupThenLast", args: [{keep: false}]},
+		{get: "last", expect: "", why: "the script as generated deletes the work folder on a pass: a service that ended in the last second is lost"},
+		{call: "machine.cleanupThenLast", args: [{keep: true}]},
+		{get: "last", expect: "caddy 0", why: "as the gate runs it, the last read finds the exit the polls did not"},
 	]
 }
 cases: "a kept log that is a hard link to a file outside the run folder is trimmed in the run folder and the original keeps its full size": {
@@ -1393,6 +1397,327 @@ cases: "the cue wrapper under a decimal-comma locale claims and learns with poin
 		{get: "commaFiles", expect: "0", why: "BSD time prints \"0,30 real\" under pt_BR: what is learned from it is written, and read back, with points"},
 	]
 }
+
+// PRONTO-1743: a process the stack needs that ends, with any code, fails the gate at once; what is meant to end does not.
+_neededCompose: """
+	processes:
+	  migrate:
+	    entrypoint:
+	    - nu
+	  "launch:build":
+	    entrypoint:
+	    - nu
+	  database:
+	    depends_on:
+	      migrate:
+	        condition: process_completed_successfully
+	    environment:
+	    - POSTGRES_DB=app
+	  caddy:
+	    depends_on:
+	      database:
+	        condition: process_healthy
+	    command: >-
+	      caddy run
+	  launch:
+	    depends_on:
+	      caddy:
+	        condition: process_healthy
+	      "launch:build":
+	        condition: process_completed_successfully
+	      auth:
+	        condition: process_started
+	      migrate:
+	        condition: process_completed_successfully
+	    entrypoint:
+	    - nu
+	  auth:
+	    entrypoint:
+	    - deno
+	  replay:
+	    depends_on:
+	      launch:
+	        condition: process_healthy
+	  visual:
+	    depends_on:
+	      replay:
+	        condition: process_completed_successfully
+	      launch:
+	        condition: process_healthy
+	"""
+
+cases: "the processes a stack needs are those another process waits on for more than their completion, read from the file's own depends_on": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededProcesses", args: [{compose: _neededCompose}]},
+		{get: "set", expect: "auth caddy database launch", why: "migrate and launch:build are waited on only for their completion (one-shots); replay and visual, the suites, nothing waits on, or only the next suite for its completion; auth is waited on as started; a quoted name is read unquoted"},
+	]
+}
+cases: "a needed process that exits 0 while the stack runs is found, with its code (Studio, 2026-11-23: caddy exited 0 and the scenarios ran on)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy
+			26-12-23 04:16:34.000 INF something else
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "caddy"},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a needed process that exits with a code of its own is found with that code": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=137 process=database
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "database"},
+		{use: "r"},
+		{get: "code", expect: 137},
+	]
+}
+cases: "a needed process killed from outside (exit code -1) while the stack runs is found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=-1 process=caddy
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "caddy"},
+		{use: "r"},
+		{get: "code", expect: -1},
+	]
+}
+cases: "a one-shot that finishes, with 0, and the suite's own exit are not found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:30.000 INF Exited exit_code=0 process=launch:build
+			26-12-23 04:16:40.000 INF Exited exit_code=0 process=replay
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a needed process process-compose restarts is not found, but it is once it exits and no restart follows": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=3 process=caddy
+			26-12-23 04:16:33.361 INF Restarting caddy in 1 second(s)... Restarts: 1
+			26-12-23 04:16:35.000 INF Exited exit_code=3 process=caddy
+			26-12-23 04:16:35.000 INF Restarting caddy in 1 second(s)... Restarts: 2
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a needed process whose last restart is spent is found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=3 process=caddy
+			26-12-23 04:16:33.361 INF Restarting caddy in 1 second(s)... Restarts: 1
+			26-12-23 04:16:35.000 INF Exited exit_code=3 process=caddy
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "caddy"},
+		{use: "r"},
+		{get: "code", expect: 3},
+	]
+}
+cases: "the normal shutdown of a passing suite, which stops the services with -1, is not found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:40.000 INF Exited exit_code=0 process=replay
+			26-12-23 04:16:40.000 INF Process replay exited with code 0. Shutting down project...
+			26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy
+			26-12-23 04:16:40.001 INF Exited exit_code=-1 process=database
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a shutdown by a signal is not found either, but a service that ended before it is": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.000 INF Exited exit_code=0 process=database
+			26-12-23 04:16:40.000 INF Caught terminated - Shutting down the running processes...
+			26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "database"},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "the watch over a run folder stops the run with 1 when a needed process ends, names it with its code, and keeps its log where the message points": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{
+			log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy\n"
+			proc: "{\"level\":\"info\",\"process\":\"caddy\",\"message\":\"serving\"}\n{\"level\":\"info\",\"process\":\"auth\",\"message\":\"not caddy's\"}\n{\"level\":\"error\",\"process\":\"caddy\",\"message\":\"address already in use\"}\n"
+		}]},
+		{keep: "r"},
+		{get: "stops", expect: "1", why: "once, though the exit stays in the log for every later poll"},
+		{use: "r"},
+		{get: "last", expect: "caddy 0", why: "the last read gives what the watch said"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it \\(suite-replay\\); its log is <run>/exited-caddy.log"},
+		{use: "r"},
+		{get: "files", expect: "exited-caddy.log"},
+		{use: "r"},
+		{get: "kept", matches: "address already in use"},
+		{use: "r"},
+		{get: "foreign", expect: false, why: "only the process's own lines"},
+	]
+}
+cases: "the watch lets a stack whose processes all run, or end only in a normal shutdown, alone; a process that ends mid-run is caught then": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:40.000 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy\n"}]},
+		{keep: "quiet"},
+		{get: "stops", expect: ""},
+		{use: "quiet"},
+		{get: "files", expect: ""},
+		{call: "machine.neededWatch", args: [{log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n", later: "26-12-23 04:16:33.361 INF Exited exit_code=-1 process=caddy\n"}]},
+		{keep: "mid"},
+		{get: "stops", expect: "1"},
+		{use: "mid"},
+		{get: "said", matches: "caddy was killed \\(exit code -1\\) while the stack needed it"},
+	]
+}
+
+_goodScript: "bayt-host-app suite-replay pc.log"
+_goodCompose: "processes:\n  caddy:\n    command: x\n  replay:\n    depends_on:\n      caddy:\n        condition: process_healthy\n"
+cases: "a gate whose compose file or script the needed-process watch could not read is refused before its stack starts (PRONTO-1743)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.readsNeededRefusals", args: [{script: _goodScript, compose: _goodCompose}]},
+		{get: "refused", expect: "", why: "a script and a compose file in the shape it reads pass"},
+		{call: "machine.readsNeededRefusals", args: [{script: _goodScript, compose: "processes:\n  caddy: {command: x}\n  replay: {depends_on: {caddy: {condition: process_healthy}}}\n"}]},
+		{get: "refused", matches: "no process another process waits on.*regenerate it \\(./saytw generate\\), or slot.ts's gate no longer reads its shape"},
+		{call: "machine.readsNeededRefusals", args: [{script: "bayt-host-app suite-replay proc.log", compose: _goodCompose}]},
+		{get: "refused", matches: "no `pc.log` in the script.*regenerate it"},
+		{call: "machine.readsNeededRefusals", args: [{script: "bayt-host-app run-replay pc.log", compose: _goodCompose}]},
+		{get: "refused", matches: "no `suite-` in the script"},
+		{call: "machine.readsNeededRefusals", args: [{script: "work-app suite-replay pc.log", compose: _goodCompose}]},
+		{get: "refused", matches: "no `bayt-host-` in the script"},
+	]
+}
+cases: "an exit the run's last read finds, between two polls, is reported though the watch never stopped the run": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{poll: 60000, wait: 100, log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy\n"}]},
+		{keep: "r"},
+		{get: "stops", expect: ""},
+		{use: "r"},
+		{get: "last", expect: "caddy 0"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it"},
+	]
+}
+cases: "a restart's line that arrives one poll after the exit does not stop the run": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{poll: 200, laterMs: 300, wait: 800, log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.361 INF Exited exit_code=3 process=caddy\n", later: "26-12-23 04:16:33.361 INF Restarting caddy in 1 second(s)... Restarts: 1\n"}]},
+		{keep: "r"},
+		{get: "stops", expect: "", why: "the exit was seen once, in the first poll; the restart came before the second"},
+		{use: "r"},
+		{get: "last", expect: ""},
+	]
+}
+cases: "with two suites, a suite that passed and shut down is left alone and the one with a needed exit is named": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{
+			log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:40.000 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy\n"
+			second: "26-12-23 04:17:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:17:33.000 INF Exited exit_code=137 process=caddy\n"
+		}]},
+		{keep: "r"},
+		{get: "stops", expect: "1"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 137 while the stack needed it \\(suite-visual\\)"},
+	]
+}
+cases: "a log that cannot be written does not hide the process: the message names it and says so (PRONTO-1743)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{readonly: true, log: "26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy\n"}]},
+		{keep: "r"},
+		{get: "stops", expect: "1"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it \\(suite-replay\\); its log could not be written to <run>/exited-caddy.log"},
+	]
+}
+cases: "a restart logged after the shutdown began, for a service that exited as the suite ended, clears that exit": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: "26-12-23 04:16:33.000 INF Exited exit_code=3 process=caddy\n26-12-23 04:16:33.001 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:33.001 INF Restarting caddy in 1 second(s)... Restarts: 1\n26-12-23 04:16:33.002 INF Exited exit_code=-1 process=database\n"}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "an exit before the shutdown still counts when a restart for another service follows it, and one after never does": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: "26-12-23 04:16:33.000 INF Exited exit_code=0 process=database\n26-12-23 04:16:33.001 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:33.001 INF Restarting caddy in 1 second(s)... Restarts: 1\n26-12-23 04:16:33.002 INF Exited exit_code=-1 process=caddy\n"}]},
+		{keep: "r"},
+		{get: "process", expect: "database"},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "with two suites, a needed exit in the first one is found though the last one passed": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{
+			log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.000 INF Exited exit_code=0 process=caddy\n"
+			second: "26-12-23 04:17:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:17:40.000 INF Process visual exited with code 0. Shutting down project...\n26-12-23 04:17:40.001 INF Exited exit_code=-1 process=caddy\n"
+		}]},
+		{keep: "r"},
+		{get: "stops", expect: "1"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it \\(suite-replay\\)"},
+	]
+}
+
 cases: "bin/pronto-machine status says whether the installed cue budget is what this checkout installs: current 0, stale 1, not installed 3 (PRONTO-4466)": {
 	suite: "machine"
 	steps: [
@@ -1400,7 +1725,7 @@ cases: "bin/pronto-machine status says whether the installed cue budget is what 
 		{keep: "r"},
 		{get: "current.code", expect: 0, why: "every file the installer copies is the checkout's, the plist is as install.sh writes it and launchd holds the job"},
 		{use: "r"},
-		{get: "current.out", matches: "^cue-budget: current with machine/ at .*\n  cue         same [0-9a-f]{8}\n  slot.ts     same [0-9a-f]{8}\n  vetted.ts   same [0-9a-f]{8}\n  watchdog.sh same [0-9a-f]{8}\n  plist       same\n  launchd     dev.pronto.cue-watchdog loaded\n$"},
+		{get: "current.out", matches: "^cue-budget: current with machine/ at .*\n  cue         same [0-9a-f]{8}\n  slot.ts     same [0-9a-f]{8}\n  vetted.ts   same [0-9a-f]{8}\n  watchdog.sh same [0-9a-f]{8}\n  plist       same\n  launchd     dev.pronto.cue-watchdog loaded\n  plain cue   none outside mise\n$", why: "no cue stands where a process without mise's PATH would find one (PRONTO-3027)"},
 		{use: "r"},
 		{get: "stale.code", expect: 1, why: "a wrapper that is not the checkout's is the pt_BR failure of 21 Dec: a machine that nothing told to install again"},
 		{use: "r"},
@@ -1421,5 +1746,181 @@ cases: "bin/pronto-machine status says whether the installed cue budget is what 
 		{get: "none.code", expect: 3, why: "no wrapper in the folder: nothing is installed, which is not the same as stale"},
 		{use: "r"},
 		{get: "none.out", matches: "^cue-budget: not installed in .*run bin/pronto-machine install from this checkout"},
+		{use: "r"},
+		{get: "behindWrapper.code", expect: 0, why: "PRONTO-3027: under mise the tool's own cue stands behind the wrapper on the PATH; it is what the wrapper runs, so it is no unbudgeted plain cue, and plain-cue could not clear it"},
+		{use: "r"},
+		{get: "behindWrapper.out", matches: "\n  plain cue   none outside mise\n$"},
+		{use: "r"},
+		{get: "noWrapper.out", matches: "\n  plain cue   \\S+/mise/installs/github-cue-lang-cue/0\\.16\\.1/cue is not budgeted", why: "the same cue with no wrapper before it is a plain one"},
+		{use: "r"},
+		{get: "bothStale.out", matches: "run bin/pronto-machine install from an up-to-date checkout\ncue-budget: and a plain cue outside mise is not the budget's wrapper: then run bin/pronto-machine plain-cue", why: "stale files and a plain cue: both commands are named"},
+	]
+}
+cases: "bin/pronto-machine plain-cue makes the plain cue the budget's wrapper, undoes it, and status says when it is not (PRONTO-3027)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.plainCue"},
+		{keep: "r"},
+		{get: "unbudgeted.code", expect: 1, why: "Homebrew's link at the plain cue's place claims nothing from the budget: a process without mise's PATH runs it unmetered"},
+		{use: "r"},
+		{get: "unbudgeted.out", matches: "\\n  plain cue   \\S+/prefix/bin/cue is not budgeted: a process without mise's PATH runs it claiming nothing\\n$"},
+		{use: "r"},
+		{get: "install.code", expect: 0},
+		{use: "r"},
+		{get: "notice", matches: "every account on this Mac that shares .*exit 127 from cue \\(never an unbudgeted run\\) until it runs bin/pronto-machine install", why: "it says so before it changes anything: the script reads the budget in the home of whoever runs cue"},
+		{use: "r"},
+		{get: "afterInstallLog", expect: ["list --versions cue", "unlink cue"], why: "Homebrew's cue is unlinked after the script stands at the name and has passed its check, never uninstalled: the keg stays"},
+		{use: "r"},
+		{get: "same", expect: "same", why: "what stands at the plain cue's place is machine/cue-plain, which status compares"},
+		{use: "r"},
+		{get: "isLink", expect: "file"},
+		{use: "r"},
+		{get: "againLog", expect: ["list --versions cue", "unlink cue", "list --versions cue", "unlink cue"], why: "a second run is idempotent: it writes the script again and clears the record again, so an install that stopped before its unlink is finished by it"},
+		{use: "r"},
+		{get: "run.code", expect: 7, why: "the evaluation's exit code is cue's own"},
+		{use: "r"},
+		{get: "run.out", matches: "^real cue \\(\\S+/prefix/opt/cue/bin/cue\\) export \\./spec -\\nfrom stdin\\n$", why: "the cue that ran is Homebrew's keg's, with the arguments as given and the caller's stdin"},
+		{use: "r"},
+		{get: "run.err", matches: "slot: cue \\.: weight 0 of [0-9]+ \\(cue memory 1 GB, [0-9]+ cores\\)", why: "it claimed cue memory from the pool: it came through the budget's wrapper"},
+		{use: "r"},
+		{get: "statusAfterClean", expect: true},
+		{use: "r"},
+		{get: "statusAfter.out", matches: "\\n  plain cue   \\S+/prefix/bin/cue same [0-9a-f]{8}\\n$"},
+		{use: "r"},
+		{get: "closed.code", expect: 127, why: "without the wrapper it stops and says so, and never runs a cue unbudgeted"},
+		{use: "r"},
+		{get: "closed.err", matches: "the memory budget's wrapper is missing"},
+		{use: "r"},
+		{get: "loopSelf.code", expect: 0, why: "a CUE_BUDGET_REAL that is the script would make the script and the wrapper run each other for ever: it is taken as unset (an endless loop is a 143 after the 30 s limit)"},
+		{use: "r"},
+		{get: "loopSelf.out", matches: "^real cue \\(\\S+/prefix/opt/cue/bin/cue\\) export"},
+		{use: "r"},
+		{get: "loopWrapper.code", expect: 0, why: "and so is a CUE_BUDGET_REAL that is a wrapper"},
+		{use: "r"},
+		{get: "loopInstall.code", expect: 0, why: "plain-cue's own check of the script does not hang under such a CUE_BUDGET_REAL"},
+		{use: "r"},
+		{get: "term.signals", expect: "TERM", why: "a TERM sent to the script reaches cue: the script execs the wrapper, whose handler stops cue (without exec the script alone would die and cue would run on)"},
+		{use: "r"},
+		{get: "noDeno.code", expect: 1, why: "`cue version` never claims, so it passes without deno: the check names deno and slot.ts, and changes nothing"},
+		{use: "r"},
+		{get: "noDeno.err", matches: "needs deno"},
+		{use: "r"},
+		{get: "noDenoLog", expect: []},
+		{use: "r"},
+		{get: "noDenoLink", expect: "../Cellar/cue/0.18.0/bin/cue"},
+		{use: "r"},
+		{get: "firstFail.code", expect: 1},
+		{use: "r"},
+		{get: "firstFailLink", expect: "../Cellar/cue/0.18.0/bin/cue", why: "a check that fails puts Homebrew's link back as it was"},
+		{use: "r"},
+		{get: "firstFailLog", expect: [], why: "and no brew call was made before it: the unlink comes last"},
+		{use: "r"},
+		{get: "firstFailLeft", expect: "cue", why: "no temporary file is left"},
+		{use: "r"},
+		{get: "secondFail.err", matches: "the earlier script is back"},
+		{use: "r"},
+		{get: "secondFailKept", expect: "script", why: "a second install whose check fails leaves the script that stood there, not an empty name"},
+		{use: "r"},
+		{get: "secondFailLeft", expect: "cue"},
+		{use: "r"},
+		{get: "unlinkFail.code", expect: 1, why: "an unlink that fails after the script is in place"},
+		{use: "r"},
+		{get: "unlinkFail.err", matches: "run it yourself: brew unlink cue"},
+		{use: "r"},
+		{get: "unlinkFailKept", expect: "script", why: "leaves the working script at the name, never none"},
+		{use: "r"},
+		{get: "unlinkFailRun.code", expect: 0},
+		{use: "r"},
+		{get: "midRemove.code", expect: 0, why: "--remove then, with Homebrew's record still saying linked (brew link would say \"Already linked\" and link nothing), clears the record and links"},
+		{use: "r"},
+		{get: "midLink", expect: "../Cellar/cue/0.18.0/bin/cue"},
+		{use: "r"},
+		{get: "removeLinkFail.code", expect: 1, why: "a link that fails on --remove is an exit 1 that names the command, never a silent 0"},
+		{use: "r"},
+		{get: "removeLinkFail.err", matches: "run it yourself: brew link cue"},
+		{use: "r"},
+		{get: "removeLinkFailKept", expect: "script", why: "and the script is put back, so a cue stands at the name"},
+		{use: "r"},
+		{get: "noKeg.code", expect: 0, why: "no keg (brew uninstall cue): mise's shims go last on the PATH and the wrapper asks mise exec once; the script, which stands on that PATH, is no cue it picks"},
+		{use: "r"},
+		{get: "noKeg.out", matches: "^real cue \\(\\S+/Cellar/cue/0\\.18\\.0/bin/cue\\) export \\./spec -\\n$"},
+		{use: "r"},
+		{get: "miseCalls", expect: 1},
+		{use: "r"},
+		{get: "removeLog", expect: ["list --versions cue", "link cue"]},
+		{use: "r"},
+		{get: "afterRemove", expect: "../Cellar/cue/0.18.0/bin/cue", why: "the way back: Homebrew's link is where it was"},
+		{use: "r"},
+		{get: "removeAgain.code", expect: 0},
+		{use: "r"},
+		{get: "stoppedLog", expect: ["list --versions cue", "link cue"]},
+		{use: "r"},
+		{get: "stoppedLink", expect: "../Cellar/cue/0.18.0/bin/cue", why: "no cue at the name and the keg in place (an earlier version's install stopped after its unlink): --remove links it"},
+		{use: "r"},
+		{get: "stoppedNoLink.code", expect: 1},
+		{use: "r"},
+		{get: "stoppedNoLink.err", matches: "run it yourself: brew link cue"},
+		{use: "r"},
+		{get: "foreign.code", expect: 1, why: "a cue that is neither Homebrew's link nor this script is left alone"},
+		{use: "r"},
+		{get: "foreignRemove.code", expect: 3, why: "3: nothing of its own to undo, which `pronto-machine remove` goes on past"},
+		{use: "r"},
+		{get: "foreignKept", expect: "#!/bin/sh\necho mine"},
+		{use: "r"},
+		{get: "fullRemove.code", expect: 0, why: "`pronto-machine remove` undoes the script before it deletes the budget"},
+		{use: "r"},
+		{get: "fullRemoveLink", expect: "../Cellar/cue/0.18.0/bin/cue"},
+		{use: "r"},
+		{get: "fullRemoveBudget", expect: "gone"},
+		{use: "r"},
+		{get: "failedRemove.code", expect: 1, why: "a failed undo stops it before the budget is deleted, which would leave a script that only exits 127"},
+		{use: "r"},
+		{get: "failedRemoveBudget", expect: "kept"},
+		{use: "r"},
+		{get: "failedRemoveScript", expect: "script"},
+			{use: "r"},
+		{get: "loopBare.code", expect: 0, why: "a CUE_BUDGET_REAL that is a bare name is looked up on the PATH, which finds the script first: it is taken as unset"},
+		{use: "r"},
+		{get: "loopBare.out", matches: "^real cue \\(\\S+/prefix/opt/cue/bin/cue\\) export"},
+		{use: "r"},
+		{get: "callerReal.out", matches: "^other cue export \\./spec -", why: "a caller's CUE_BUDGET_REAL that is a real cue is the one that runs: a guard that dropped every value would fail here"},
+		{use: "r"},
+		{get: "readonlyLeft.code", expect: 0, why: "a read-only .cue.new left by an earlier run is removed, not written over (a failed cp inside && is ignored by set -e)"},
+		{use: "r"},
+		{get: "readonlyLeftScript", expect: "script"},
+		{use: "r"},
+		{get: "dirLeft.code", expect: 1, why: "a leftover that cannot be removed stops the install before the name is touched"},
+		{use: "r"},
+		{get: "dirLeftLink", expect: "../Cellar/cue/0.18.0/bin/cue"},
+		{use: "r"},
+		{get: "dirLeftLog", expect: [], why: "and Homebrew was not asked for anything"},
+		{use: "r"},
+		{get: "removeUnlinkFail.code", expect: 1, why: "an unlink that fails while the record still says linked leaves nothing at the name: the script is put back"},
+		{use: "r"},
+		{get: "removeUnlinkFailKept", expect: "script"},
+		{use: "r"},
+		{get: "removeListFail.code", expect: 1, why: "a brew list that fails, with the keg on disk, is no proof that there is no cue to link"},
+		{use: "r"},
+		{get: "removeListFailKept", expect: "script"},
+		{use: "r"},
+		{get: "removeUnlinkFull.code", expect: 1},
+		{use: "r"},
+		{get: "removeUnlinkBudget", expect: "kept", why: "pronto-machine remove stops before it deletes the budget the script needs"},
+		{use: "r"},
+		{get: "neverRan.code", expect: 0},
+		{use: "r"},
+		{get: "neverRanLog", expect: [], why: "plain-cue never ran: a cue someone unlinked on purpose is not linked back by remove"},
+		{use: "r"},
+		{get: "neverRanName", expect: "absent"},
+		{use: "r"},
+		{get: "neverRanBudget", expect: "gone"},
+			{use: "r"},
+		{get: "prefixFail.code", expect: 1, why: "brew --prefix fails (a deleted current folder does it): remove cannot tell whether the script stands, and must not take it for none"},
+		{use: "r"},
+		{get: "prefixFail.err", matches: "brew --prefix failed"},
+		{use: "r"},
+		{get: "prefixFailBudget", expect: "kept"},
+		{use: "r"},
+		{get: "prefixFailScript", expect: "script"},
 	]
 }

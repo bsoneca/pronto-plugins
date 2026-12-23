@@ -32,7 +32,7 @@ export def buildx-binary []: nothing -> string {
 	# none on the PATH: the plugin Docker itself installed (a builder image puts it in /usr/local/lib/docker/cli-plugins), found as `docker` finds it
 	let dirs = ($env.PRONTO_DOCKER_PLUGIN_DIRS? | default "/usr/local/lib/docker/cli-plugins:/usr/lib/docker/cli-plugins:/usr/libexec/docker/cli-plugins:/usr/local/libexec/docker/cli-plugins" | split row ":")
 	let installed = ($dirs | each {|d| $d | path join docker-buildx } | where {|p| ($p | path type) == "file" })
-	if ($installed | is-empty) { error make {msg: "missing on the PATH: docker-buildx, and not in Docker's plugin folders: the app's mise pins it (aqua:docker/buildx), see node/README.md"} }
+	if ($installed | is-empty) { error make {msg: "missing on the PATH: docker-buildx, and not in Docker's plugin folders: the app's mise pins it (github:docker/buildx), see node/README.md"} }
 	$installed | first
 }
 
@@ -51,7 +51,7 @@ def failed-step [output: string]: nothing -> string {
 # (Homebrew's 0.38.0, official 0.39.0) refuses more than 500 of them: 431, or a GOAWAY PROTOCOL_ERROR.
 def buildx-hint [output: string]: nothing -> string {
 	if not ($output =~ 'PROTOCOL_ERROR|431 \(Request Header Fields Too Large\)|Request Header Field') { return "" }
-	$"\nthe session between buildx and the buildkitd broke: the Dockerfile's COPY sources travel as header values and a buildx built with Go 1.27 caps them at 500. buildx here: (buildx-binary), see node/README.md \(pin aqua:docker/buildx@0.39.1\)."
+	$"\nthe session between buildx and the buildkitd broke: the Dockerfile's COPY sources travel as header values and a buildx built with Go 1.27 caps them at 500. buildx here: (buildx-binary), see node/README.md \(pin github:docker/buildx 0.39.1\)."
 }
 
 # Each service's OCI archive (`<out>/<svc>.tar`, what a bake with `output=type=oci` wrote) extracted and pushed with crane to

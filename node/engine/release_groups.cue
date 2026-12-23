@@ -1,19 +1,21 @@
 // Each group sources tests/release/<name>.nu with its cases and private helpers.
 // Integration groups load helpers/flow.nu. Direct groups import their machine.
-required: ["release_test.nu", "release_groups.cue", "release.nu"]
+required: ["release_test.nu", "release_groups.cue", "release.nu", "fixtures/fake-kubectl", "schema/node.cue"]
 
 // Non-module reads: sandbox copies a whole app; cue export evaluates a
 // package, including tests/tenant.cue's import of tests/externalsecret.
 _game:    ["tenant", "tenant-release", "push", "release"]
 _package: ["cluster-rollout", "cross-machine", "registry-recovery"]
 readers: {
-	"^fixtures/game/":           _game
-	"^fixtures/fake-cue$":       _game
-	"^fixtures/aprende/":        [for name, _ in groups if name != "tenant" && name != "tenant-release" {name}]
-	"^fixtures/database-stage/": ["render"]
-	"^tests/[^/]+[.]cue$":       _package
-	"^tests/externalsecret/":    ["tenant", for name in _package {name}]
-	"^host[.]cue$":              ["cross-machine"]
+	// Subprocesses import engine code dynamically, beyond Nu's view files, nested modules too.
+	"^(?!tests/|fixtures/).*[.]nu$": [for name, _ in groups {name}]
+	"^fixtures/game/":               _game
+	"^fixtures/fake-cue$":           _game
+	"^fixtures/aprende/":            [for name, _ in groups if name != "tenant" && name != "tenant-release" {name}]
+	"^fixtures/database-stage/":     ["render"]
+	"^tests/[^/]+[.]cue$":           _package
+	"^tests/externalsecret/":        ["tenant", for name in _package {name}]
+	"^host[.]cue$":                  ["cross-machine"]
 }
 
 groups: close({
@@ -102,6 +104,19 @@ groups: {
 		"test_preflight_refuses_a_pin_nobody_validated",
 		"test_preflight_needs_its_tools",
 		"test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar",
+		"test_a_clock_changes_hands_only_after_every_check_and_never_runs_twice",
+		"test_a_handover_that_fails_leaves_one_clock_running_and_says_which",
+		"test_a_second_release_after_an_interrupted_handover_resumes_the_cronjob_then_completes_it",
+		"test_a_release_that_finds_the_pod_running_and_the_cronjob_suspended_finishes_the_handover_and_never_runs_both",
+		"test_a_release_that_finds_the_pod_running_and_the_cronjob_suspended_and_fails_leaves_one_clock_running",
+		"test_a_suspended_cronjob_with_the_pod_at_0_is_resumed_before_anything_else_is_written",
+		"test_a_release_the_server_refuses_leaves_a_resumed_clock",
+		"test_a_failed_cronjob_read_names_the_clock_and_says_what_it_changed",
+		"test_a_quiesce_that_answers_busy_after_a_killed_handover_leaves_the_cronjob_resumed",
+		"test_a_revert_that_cannot_scale_the_pod_down_leaves_the_cronjob_suspended",
+		"test_a_handover_that_lost_the_namespace_lease_writes_and_reverts_nothing",
+		"test_a_pod_that_never_started_is_scaled_down_before_the_cronjob_is_resumed",
+		"test_a_cronjob_that_a_retire_deleted_needs_no_suspend",
 		"test_events_are_built_rendered_rolled_out_and_waited_for",
 		"test_a_lake_login_that_is_not_reconciled_stops_the_release_before_the_writers_roll_out",
 		"test_a_volume_claim_of_another_size_is_refused_before_any_write",

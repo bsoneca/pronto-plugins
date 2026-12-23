@@ -87,6 +87,7 @@ def dep_json(name):
     if exists("quiesced/" + name):
         ann["pronto.dev/quiesced-replicas"] = read("quiesced/" + name)
     return {"metadata": {"name": name, "generation": int(read("generation/" + name, "1")), "annotations": ann},
+            "status": {"availableReplicas": int(read("available/" + name, read("replicas/" + name, "3")))},
             "spec": {"replicas": int(read("replicas/" + name, "3")), "selector": {"matchLabels": ({} if read("no_selector") == name else {"fake-quiesce": name})},
                      # rolling/<deployment>: an older client-side apply's RollingUpdate strategy, which a forced server-side apply leaves
                      **({"strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": "25%", "maxUnavailable": "25%"}}} if exists("rolling/" + name) else {})}}
@@ -230,6 +231,48 @@ if verb == "create":
         print(f'{o.get("kind", "").lower()}/{o["metadata"]["name"]} created{" (server dry run)" if dry_create else ""}')
     sys.exit(0)
 
+if verb == "patch" and len(args) > 2 and args[1] == "cronjob.batch":
+    # the handover's suspend and resume; fail_suspend / fail_resume (a marker file) make that call fail as an API error does
+    if not exists("cronjob/" + args[2]):
+        fail(f'Error from server (NotFound): cronjobs.batch "{args[2]}" not found')
+    st = json.loads(read("cronjob/" + args[2]) or "{}")
+    want = json.loads(opt("-p"))["spec"]["suspend"]
+    if exists("fail_suspend" if want else "fail_resume"):
+        fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+    st["suspend"] = want
+    open(d + "/cronjob/" + args[2], "w").write(json.dumps(st))
+    print(f"cronjob.batch/{args[2]} patched")
+    sys.exit(0)
+
+if verb == "scale" and len(args) > 1 and args[1].startswith("deployment/"):
+    # fail_scale_up: a scale to 1 or more is refused; the count is the Deployment's replicas afterwards
+    n = int(next(a.split("=", 1)[1] for a in args if a.startswith("--replicas=")))
+    name = args[1].split("/", 1)[1]
+    if n > 0 and exists("fail_scale_up"):
+        fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+    # fail_scale_down: a scale to 0 is refused, `always` or for as many calls as the marker holds (a count, then it works)
+    if n == 0 and exists("fail_scale_down"):
+        left = read("fail_scale_down")
+        if left == "always" or int(left or "1") > 0:
+            if left != "always":
+                open(d + "/fail_scale_down", "w").write(str(int(left or "1") - 1))
+            fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+    os.makedirs(d + "/replicas", exist_ok=True)
+    open(d + "/replicas/" + name, "w").write(str(n))
+    # lease_steal_on_scale_up: another release takes the namespace right after a pod is scaled up (the handover's next renewal finds it lost)
+    if n > 0 and exists("lease_steal_on_scale_up"):
+        steal()
+    print(f"deployment.apps/{name} scaled")
+    sys.exit(0)
+
+if verb == "delete" and len(args) > 2 and args[1] == "cronjob.batch":
+    if exists("fail_delete_cronjob"):
+        fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+    if exists("cronjob/" + args[2]):
+        os.remove(d + "/cronjob/" + args[2])
+    print(f'cronjob.batch "{args[2]}" deleted')
+    sys.exit(0)
+
 if verb == "patch" and len(args) > 2 and args[1] == "deployment":
     name = args[2]
     if read("patch_fail_deployment") == name:
@@ -323,6 +366,9 @@ if verb == "apply":
         if dry and o.get("kind") == read("reject"):
             fail(f'Error from server: admission webhook denied the request: {o.get("kind")}/{o["metadata"]["name"]}')
     if not dry:
+        # fail_apply_deployments: the Deployments' apply is refused before anything is written (PRONTO-3841)
+        if exists("fail_apply_deployments") and any(o.get("kind") == "Deployment" for o in objs):
+            fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
         for o in objs:
             kind, name = o.get("kind"), o["metadata"]["name"]
             # record_release_fail: the release's own record (which revision serves) cannot be written
@@ -456,6 +502,22 @@ if verb == "get":
                 fail("Unable to connect to the server: net/http: TLS handshake timeout")
         print(read("dapr_config/" + args[2], "uid-" + args[2] + "/1"), end="")
         sys.exit(0)
+    # an earlier engine's CronJob (PRONTO-3841): cronjob/<name> is its state, {"suspend": bool, "active_polls": n} (n reads that still see a poke in flight), seeded by a test
+    if what == "cronjob.batch":
+        # fail_cronjob_read_from=N: the Nth read of any CronJob and every later one fails as an API error does
+        if exists("fail_cronjob_read_from"):
+            n = int(read("cronjob_reads", "0")) + 1
+            open(d + "/cronjob_reads", "w").write(str(n))
+            if n >= int(read("fail_cronjob_read_from")):
+                fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+        if not exists("cronjob/" + args[2]):
+            sys.exit(0)
+        st = json.loads(read("cronjob/" + args[2]) or "{}")
+        active = int(st.get("active_polls", 0))
+        if active > 0:
+            st["active_polls"] = active - 1
+            open(d + "/cronjob/" + args[2], "w").write(json.dumps(st))
+        out({"metadata": {"name": args[2]}, "spec": {"suspend": bool(st.get("suspend", False))}, "status": {"active": [{"name": args[2] + "-1"}] if active > 0 else []}})
     if what == "service" and ns == "envoy-gateway-system":
         # the Envoy Gateway data-plane Service of a Gateway, found by its owning labels
         sel = opt("-l") or ""
@@ -771,6 +833,9 @@ if verb == "rollout":
             steal()
         if exists("rollout_fail") and read("rollout_fail") == target.split("/")[-1]:
             fail(f"error: deployment \"{target.split('/')[-1]}\" exceeded its progress deadline")
+        # lease_steal_on_clock_rollout: another release takes the namespace once a clock's pod is up, before the CronJob is deleted
+        if exists("lease_steal_on_clock_rollout") and target.split("/")[-1].endswith("-clock"):
+            steal()
     sys.exit(0)
 
 if verb == "exec":

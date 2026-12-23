@@ -108,7 +108,7 @@ _dashboardCompose: """
 	// promtool lints the rules the program's `journeys` check names; Vector
 	// runs the collector on a host launch and its unit tests.
 	"github:prometheus/prometheus": "v3.5.0"
-	"aqua:vectordotdev/vector":     #JourneysVectorVersion
+	"github:vectordotdev/vector":   #JourneysVectorVersion
 }
 
 

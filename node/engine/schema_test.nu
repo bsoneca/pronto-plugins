@@ -39,6 +39,8 @@ def main [] {
 	test_a_preview_is_never_named_for_a_tag_production_pushes
 	test_a_service_is_only_what_it_says
 	test_a_clock_path_cannot_carry_shell
+	test_a_clock_schedule_is_an_interval_of_the_hour
+	test_a_clocks_loop_posts_once_a_tick_with_the_token_and_the_50_second_limit
 	test_an_origin_must_be_https
 	test_auth_oidc_is_oidc_settings_at_https_issuers
 	test_auth_dev_door_is_the_rcs_alone
@@ -98,9 +100,21 @@ def test_release_groups [] {
 		let r = (^$nu.current-exe -n $runner ...$c.args | complete)
 		assert ($r.exit_code != 0 and ($r.stderr | str contains $c.error)) $"($c): ($r.stderr)"
 	}
-	# Nu can load an ignored import, but Git will not include it in the plan.
 	$source | save -f $runner
 	$ownership | save -f $inventory
+	# A module some groups import is still read by all of them, through the release's subprocesses.
+	let nested = $cases.nested
+	mkdir ($dir | path join ($nested.module | path dirname))
+	"export const example = 1" | save ($dir | path join $nested.module)
+	let importer = ($dir | path join $nested.from)
+	let importer_text = (open --raw $importer)
+	$"\nuse ($nested.module)\n" | save -a $importer
+	for g in (^$nu.current-exe -n $runner --plan | from json) {
+		assert ($"node/engine/($nested.module)" in $g.paths) $"($g.name) omits ($nested.module)"
+	}
+	$importer_text | save -f $importer
+	rm -rf ($dir | path join ($nested.module | path dirname))
+	# Nu can load an ignored import, but Git will not include it in the plan.
 	let edge = $cases.untrackedImport
 	$edge.module | save -f ($dir | path join .gitignore)
 	"export const example = 1" | save ($dir | path join $edge.module)
@@ -145,6 +159,48 @@ def test_a_clock_path_cannot_carry_shell [] {
 		let r = (refused $e)
 		assert ($r | str contains "clock.path") $"($e): ($r)"
 	}
+}
+
+def test_a_clock_schedule_is_an_interval_of_the_hour [] {
+	print "test a clock schedule that is not every minute or every N minutes for an N that divides the hour is refused (PRONTO-3841)..."
+	for e in [clockScheduleDaily clockScheduleSeven clockScheduleWeekdays] {
+		let r = (refused $e)
+		assert ($r | str contains "clock.schedule") $"($e): ($r)"
+	}
+}
+
+def test_a_clocks_loop_posts_once_a_tick_with_the_token_and_the_50_second_limit [] {
+	print "test the clock's loop, run as rendered over a fake curl, POSTs once a tick with the token it reads each time and curl's 50 s limit, and ends on TERM (PRONTO-3841)..."
+	let expr = '(_withServices & {release: services: pulse: {port: 9998, clock: schedule: "*/1 * * * *"}}).named["Deployment/app-pulse-clock"].spec.template.spec.containers[0].command[2]'
+	let r = (cue-in export ./node/engine/tests -e $expr --out text)
+	assert ($r.exit_code == 0) $r.stderr
+	let dir = (mktemp -d | str trim)
+	mkdir ($dir | path join bin)
+	"tok-1" | save -f ($dir | path join SERVICE_JWT)
+	# the startup probe (`-w`) answers 200; every other call is logged with the second it ran in
+	'#!/bin/sh
+case "$*" in *-w*) printf 200; exit 0;; esac
+echo "$(date +%s) $*" >> "$CLOCK_LOG"
+exit 0
+' | save -f ($dir | path join bin curl)
+	^chmod +x ($dir | path join bin curl)
+	# the interval is the script's third argument: 2 s here, in place of 60; the token file's path is the temp folder's
+	let script = ($r.stdout | str replace -a "/var/run/clock/" $"($dir)/")
+	let run = ($"sh -c \"$0\" clock /poke 2 & p=$!; sleep 6; echo tok-2 > ($dir)/SERVICE_JWT; sleep 4; kill -TERM $p; wait $p; echo exit=$?")
+	let out = (do { with-env {PATH: ($env.PATH | prepend $"($dir)/bin"), CLOCK_LOG: ($dir | path join log)} { ^sh -c $run $script } } | complete)
+	let log = (open --raw ($dir | path join log) | lines | each {|l| $l | split row " " })
+	assert ($out.stdout | str contains "exit=0") $"the loop ends 0 on TERM: ($out.stdout) ($out.stderr)"
+	assert (($log | length) >= 4) $"about five ticks in ten seconds, got ($log | length)"
+	for l in $log {
+		let line = ($l | str join " ")
+		for needle in ["-X POST" "-m 50" "-fsS" "http://pulse.app.svc.cluster.local:9998/poke?caller=k8s-cronjob"] { assert ($line | str contains $needle) $"($needle): ($line)" }
+	}
+	# one poke in each 2-second interval of the clock, never two in one (a poke logged just after a second rolls over may be 1 s after the last, so the gap proves nothing)
+	let slots = ($log | each {|l| ($l | first | into int) // 2 })
+	assert ($slots | window 2 | all {|p| $p.1 > $p.0 }) $"one poke per interval, no two in one: ($slots)"
+	assert ($log | any {|l| $l | str join " " | str contains "Bearer tok-1" }) "the first ticks carry the first token"
+	assert ($log | any {|l| $l | str join " " | str contains "Bearer tok-2" }) "a token rewritten between ticks is read at the next one"
+	rm -rf $dir
 }
 
 def test_raw_migrations_need_the_initdb_anchor [] {
@@ -329,7 +385,7 @@ def test_a_tenant_release_writes_only_what_its_publisher_may [] {
 		[tenantBackups "a tenant's release writes no backups"]
 		[tenantCeilingEgress "a tenant's release writes no NetworkPolicy"]
 		[tenantStudioBuilderJail "which only Studio's builder"]
-		[tenantClock "sets clock, a CronJob its publisher may not write"]
+		[tenantClock "sets clock, which a tenant's release does not get"]
 		[tenantBlobs "runs no blob plane"]
 		[tenantRetireNetworkPolicy "which a tenant's publisher may not delete"]
 		[tenantRetireServiceAccount "which a tenant's publisher may not delete"]
