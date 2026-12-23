@@ -795,6 +795,8 @@ export const concern = (f, served = [], c = {}) => fileConcern(f, served, { sql:
 // The same for an app CUE file (PRONTO-4449), given the stack's process file text (null: unreadable) and the runner's sources.
 import * as selectTs from "../../harness/files/tests/scenarios/select.ts";
 export const cueConcern = (f, compose, sources = [], c = {}) => fileConcern(f, [], { sql: () => null, ...c, cue: selectTs.cueReaders?.(compose, sources) });
+// The same naming the caller's own processes (`own`: Premium's check-premium, the scenarios' check-online), which stay in the scan.
+export const cueConcernOwn = (f, compose, own) => fileConcern(f, [], { sql: () => null, cue: selectTs.cueReaders?.(compose, [], undefined, own) });
 // With the import closure of the named files, over `files` (path: text) and the module's path (null: unknown).
 export const cueConcernImports = (f, compose, sources, files, module) => fileConcern(f, [], { sql: () => null, cue: selectTs.cueReaders?.(compose, sources, (names, dirs) => selectTs.cueClosure(names, files, module, dirs)) });
 // cueClosureOf on a scratch git app holding `files` (path: text), `module` as cue.mod/module.cue's text (null: no file); the sorted closure, or null.
