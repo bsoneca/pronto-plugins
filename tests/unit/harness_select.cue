@@ -355,9 +355,10 @@ cases: "the cases' key is the same for the same inputs in another order": {suite
 	{call: "harness.differs", args: ["$k", "$"], expect: false},
 ]}
 
-// A suite that is cached exits 0 (PRONTO-3884: its exit from the module's top level, before any await, failed deno test).
+// A suite that is cached exits 0 (PRONTO-3884: its exit from the module's top level, before any await, failed deno test), and ends by
+// itself, so deno reports the line it printed (PRONTO-4372: an exit right after the write lost it).
 cases: "a suite run twice on one tree is green, then cached, and both runs exit 0": {suite: "harness", steps: [
-	{call: "harness.cachedRunExits", expect: {first: {code: 0, cached: false}, second: {code: 0, cached: true}}},
+	{call: "harness.cachedRunExits", expect: {first: {code: 0, cached: false, told: false}, second: {code: 0, cached: true, told: true}}},
 ]}
 
 // A forced run (--all, UNIT_ALL=1) never reads the shared case cache, so a poisoned one cannot stand in for its cases (PRONTO-3884).

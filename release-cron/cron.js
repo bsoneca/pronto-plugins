@@ -226,6 +226,19 @@ export const probe = (spec, status, body, location = null) => {
   return missing.length ? `${spec.path}: ${status} without ${missing.map((m) => JSON.stringify(m)).join(", ")}` : null;
 };
 
+export async function productionErrors(origin, probes, required) {
+  const wrong = [];
+  if (required && !Object.keys(probes).length) return ["no production probes configured"];
+  for (const [name, p] of Object.entries(probes)) {
+    try {
+      const r = await fetch(`${origin}${p.path}`, { headers: p.agent ? { "User-Agent": p.agent } : {}, redirect: p.location ? "manual" : "follow", signal: AbortSignal.timeout(30_000) });
+      const v = probe(p, r.status, await r.text(), r.headers.get("location"));
+      if (v) wrong.push(`${name} ${v}`);
+    } catch (e) { wrong.push(`${name} ${p.path}: ${e.message}`); }
+  }
+  return wrong;
+}
+
 // The probes the release preview (releaseCron.target.preview) is asked: every one but those that say `preview: false`
 // (a probe of a row only production holds, say). Name and spec, in the probes' order.
 export const previewProbes = (probes) => Object.entries(probes).filter(([, p]) => p.preview !== false);

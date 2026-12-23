@@ -840,6 +840,36 @@ cases: "past the size cap the oldest dead run folders go first and a live pid's 
 		{get: "all", expect: ["slot.999991.aaaaaaaaaa", "gate.999992.bbbbbbbbbb", "gate.999993.cccccccccc"]},
 	]
 }
+cases: "a dead run folder keeps the size its first claim measured: a second claim decides the cap on it (PRONTO-4566)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.runsCapOverClaims"},
+		{keep: "r"},
+		{get: "first", expect: [3, 4, 5], why: "six dead folders of 600 bytes (3600) against a cap of 2000: the oldest three go, 1800 stay under it"},
+		{use: "r"},
+		{get: "second", expect: [4, 5, 6], why: "the cached sizes make 2400 bytes, over the cap, though two folders shrank in place: the oldest goes (measured afresh the four would weigh 1202 and none would)"},
+	]
+}
+cases: "a ticket with a pid past 2^31 is a dead claim's: removed, and the claim is granted (PRONTO-4566)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.oversizedTicketPid"},
+		{keep: "r"},
+		{get: "code", expect: 0, why: "the liveness probe answers dead for a pid no process can have; it does not throw"},
+		{use: "r"},
+		{get: "ticket", expect: "removed"},
+	]
+}
+cases: "a FIFO at the size cache's path blocks no claim, and the claim leaves a regular file there (PRONTO-4566)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.fifoAtSizesPath"},
+		{keep: "r"},
+		{get: "code", expect: 0, why: "the cache is read only when lstat says a regular file of this account"},
+		{use: "r"},
+		{get: "kind", expect: "file"},
+	]
+}
 cases: "a run folder's pid is read from its one place in a name in runDir's format": {
 	suite: "machine"
 	steps: [
@@ -1361,5 +1391,35 @@ cases: "the cue wrapper under a decimal-comma locale claims and learns with poin
 		{get: "secs", matches: "^[0-9]+\\.[0-9]+$", why: "the unclaimed run learned its CPU seconds, with a point"},
 		{use: "r"},
 		{get: "commaFiles", expect: "0", why: "BSD time prints \"0,30 real\" under pt_BR: what is learned from it is written, and read back, with points"},
+	]
+}
+cases: "bin/pronto-machine status says whether the installed cue budget is what this checkout installs: current 0, stale 1, not installed 3 (PRONTO-4466)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.machineStatus"},
+		{keep: "r"},
+		{get: "current.code", expect: 0, why: "every file the installer copies is the checkout's, the plist is as install.sh writes it and launchd holds the job"},
+		{use: "r"},
+		{get: "current.out", matches: "^cue-budget: current with machine/ at .*\n  cue         same [0-9a-f]{8}\n  slot.ts     same [0-9a-f]{8}\n  vetted.ts   same [0-9a-f]{8}\n  watchdog.sh same [0-9a-f]{8}\n  plist       same\n  launchd     dev.pronto.cue-watchdog loaded\n$"},
+		{use: "r"},
+		{get: "stale.code", expect: 1, why: "a wrapper that is not the checkout's is the pt_BR failure of 21 Dec: a machine that nothing told to install again"},
+		{use: "r"},
+		{get: "stale.out", matches: "^cue-budget: stale against machine/ at .*\n  cue         differs: installed [0-9a-f]{8} \\(written [0-9]{4}-[0-9]{2}-[0-9]{2}\\), checkout [0-9a-f]{8}\n  slot.ts     same [0-9a-f]{8}\n", why: "it names the file, both hashes and when the installed one was written, and says the others are the same"},
+		{use: "r"},
+		{get: "missing.code", expect: 1},
+		{use: "r"},
+		{get: "missing.out", matches: "  slot.ts     missing \\(checkout [0-9a-f]{8}\\)\n", why: "a file the installer copies and the folder lacks"},
+		{use: "r"},
+		{get: "unloaded.code", expect: 1, why: "the files are current but launchd does not hold the watchdog"},
+		{use: "r"},
+		{get: "unloaded.out", matches: "  launchd     dev.pronto.cue-watchdog not loaded\n"},
+		{use: "r"},
+		{get: "oldPlist.code", expect: 1},
+		{use: "r"},
+		{get: "oldPlist.out", matches: "  plist       differs from what install.sh writes"},
+		{use: "r"},
+		{get: "none.code", expect: 3, why: "no wrapper in the folder: nothing is installed, which is not the same as stale"},
+		{use: "r"},
+		{get: "none.out", matches: "^cue-budget: not installed in .*run bin/pronto-machine install from this checkout"},
 	]
 }

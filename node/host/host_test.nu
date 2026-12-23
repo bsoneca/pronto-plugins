@@ -29,6 +29,8 @@ def main [] {
 	test_a_failed_job_makes_apply_exit_non_zero
 	test_a_pending_daemon_reload_is_drift_and_is_done_though_every_file_matches
 	test_a_failed_job_is_run_again_when_files_were_written
+	test_two_writers_of_one_file_never_share_a_temp_path
+	test_a_write_that_fails_leaves_no_temp_file_and_the_old_file
 	test_a_stale_new_file_is_replaced_not_reused
 	test_the_dapr_sidecar_repair_is_a_second_timer_of_the_same_host
 	test_a_host_that_drops_daprHeal_loses_its_timer_and_files
@@ -314,14 +316,14 @@ def test_the_settings_are_written_before_the_script [] {
 	fake-systemctl $dir
 	'#!/bin/bash
 d=$(dirname "$0")/..
-echo "$2" >>"$d/mv.log"
+echo "$3" >>"$d/mv.log"
 exec /bin/mv "$@"
 ' | save --raw ($dir | path join bin mv)
 	chmod 755 ($dir | path join bin mv)
 	let root = ($dir | path join root)
 	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
 		apply (defaults) --root $root | ignore
-		let order = (open --raw ($dir | path join mv.log) | lines | where {|l| $l != ""} | each {|l| $l | str replace ".new" "" | str replace $root ""})
+		let order = (open --raw ($dir | path join mv.log) | lines | where {|l| $l != ""} | each {|l| $l | str replace $root ""})
 		assert equal $order ["/etc/pronto/docker-gc.env" "/usr/local/lib/pronto/docker-gc.sh" "/etc/systemd/system/pronto-docker-gc.service" "/etc/systemd/system/pronto-docker-gc.timer"]
 	}
 	rm -rf $dir
@@ -452,7 +454,7 @@ def test_a_failed_job_is_run_again_when_files_were_written [] {
 }
 
 def test_a_stale_new_file_is_replaced_not_reused [] {
-	print "test a .new file left by an earlier run (another owner or mode) is removed before the write..."
+	print "test a .new file left by an earlier run (another owner or mode) is never reused: the write goes to a temp file of its own..."
 	let dir = (tmp)
 	fake-systemctl $dir
 	let root = ($dir | path join root)
@@ -463,7 +465,61 @@ def test_a_stale_new_file_is_replaced_not_reused [] {
 		apply (defaults) --root $root | ignore
 		assert equal (apply (defaults) --check --root $root) [] "the env file is whole, mode 644"
 	}
+	assert equal (open --raw ($root + "/etc/pronto/docker-gc.env.new")) "stale\n" "the stale file was not the write's"
 	rm -rf $dir
+}
+
+# A `mv` that says what it renames (its source and its destination) and runs the real one; it fails for a destination
+# ending in $fail_on, when that is given.
+def fake-mv [dir: string, --fail-on: string = ""] {
+	let fail = if $fail_on == "" { "" } else { $"case \"$3\" in *($fail_on)) exit 1 ;; esac\n" }
+	$"#!/bin/bash\nd=$\(dirname \"$0\"\)/..\necho \"$2 $3\" >>\"$d/mv.log\"\n($fail)exec /bin/mv \"$@\"\n" | save --raw ($dir | path join bin mv)
+	chmod 755 ($dir | path join bin mv)
+}
+
+def test_two_writers_of_one_file_never_share_a_temp_path [] {
+	print "test two applies that write the same destination use different temp files, each in the destination's folder, and leave none..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	fake-mv $dir
+	let root = ($dir | path join root)
+	let other = {dockerGC: {minAgeHours: 6, refPattern: "^localhost:[0-9]+/", buildCacheGB: 30, capGB: 120, onCalendar: "hourly"}, imageCron: {remove: []}}
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		apply (defaults) --root $root | ignore
+		apply $other --root $root | ignore
+	}
+	let env_file = ($root + "/etc/pronto/docker-gc.env")
+	let temps = (open --raw ($dir | path join mv.log) | lines | where {|l| $l != "" } | split column " " src dst | where dst == $env_file | get src)
+	assert equal ($temps | length) 2 "the env file was renamed into place twice"
+	assert ($temps.0 != $temps.1) "two writers of one destination share a temp path"
+	for t in $temps { assert equal ($t | path dirname) ($env_file | path dirname) "the temp file is beside the destination" }
+	assert equal (ls ($root + "/etc/pronto") -a | get name) [$env_file] "no temp file is left"
+	rm -rf $dir
+}
+
+def test_a_write_that_fails_leaves_no_temp_file_and_the_old_file [] {
+	print "test a write that fails at the rename, or at the chmod, leaves no temp file and keeps the old file..."
+	for step in [mv chmod] {
+		let dir = (tmp)
+		fake-systemctl $dir
+		let root = ($dir | path join root)
+		with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} { apply (defaults) --root $root | ignore }
+		let env_file = ($root + "/etc/pronto/docker-gc.env")
+		let before = (open --raw $env_file)
+		if $step == "mv" { fake-mv $dir --fail-on "docker-gc.env" } else {
+			'#!/bin/bash
+case "$2" in *docker-gc.env*) exit 1 ;; esac
+exec /bin/chmod "$@"
+' | save --raw ($dir | path join bin chmod)
+			chmod 755 ($dir | path join bin chmod)
+		}
+		let changed = {dockerGC: {minAgeHours: 6, refPattern: "^localhost:[0-9]+/", buildCacheGB: 30, capGB: 120, onCalendar: "hourly"}, imageCron: {remove: []}}
+		let msg = (with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} { try { apply $changed --root $root; "no error" } catch {|e| $e.msg } })
+		assert str contains $msg "writing" $"($step): the failed write is an error"
+		assert equal (open --raw $env_file) $before $"($step): the old file is kept"
+		assert equal (ls ($root + "/etc/pronto") -a | get name) [$env_file] $"($step): no temp file is left"
+		rm -rf $dir
+	}
 }
 
 def test_a_login_that_fails_is_an_error_not_an_answer [] {

@@ -14,6 +14,12 @@ _cronRec: {
 }
 
 cases: {
+	"recording verification requires a public answer from every configured probe": {suite: "cron", steps: [
+		{call: "cron.productionErrors", args: ["data:text/plain,", {}, true], expect: ["no production probes configured"]},
+		{call: "cron.productionErrors", args: ["data:text/plain,", {home: {path: "ready", has: ["ready"]}, health: {path: "starting", has: ["ok"], preview: false}}, true], expect: ["health starting: 200 without \"ok\""]},
+		{call: "cron.productionErrors", args: ["data:text/plain,", {health: {path: "ok", has: ["ok"]}}, true], expect: []},
+		{call: "cron.productionErrors", args: ["data:text/plain,", {}, false], expect: [], why: "a target without a verification record can still check readiness alone"},
+	]}
 	"a wake starts a run when none has released or failed, or the gap is over since the last": {suite: "cron", steps: [
 		{call: "cron.due", args: [1000, null, 60], expect: true, why: "no run has released or failed yet"},
 		{call: "cron.due", args: [3599999, 0, 60], expect: false},

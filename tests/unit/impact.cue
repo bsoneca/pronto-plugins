@@ -22,6 +22,8 @@ _assetRun: {
 	greenRehearsals: ["green"]
 }
 _localGraph: {INTEGRATE_LOCAL_DRIVERS: "all", SCENARIOS_BASE: "HEAD"}
+_launchStack: "processes:\n  crud:\n    entrypoint: [postgrest]\n  launch:\n    depends_on:\n      crud:\n        condition: process_healthy\n    entrypoint: [nu, -c, \"loop { sleep 1hr }\"]\n"
+_checkRunning: {n: string, out: "  \(n):\n    depends_on:\n      launch:\n        condition: process_healthy\n    entrypoint: [sh, -c, \"cue export ./prod_watch.cue\"]\n"}
 _stack: ".bayt/process-compose.yaml"
 _cleanStack: "processes:\n  crud:\n    entrypoint: [mise, x, --, nu, -c, exec postgrest]\n"
 _mod: "module: \"local.dev/app@v0\"\n"
@@ -42,6 +44,10 @@ cases: {
 		{get: "run", expect: ["a", "c"]},
 		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, change: "handler.ts", text: "v2"}]},
 		{get: "run", expect: ["a", "b", "c"]},
+	]}
+	"impact: the process that runs the scenarios keeps its own cue call in the scan, another check's is left out (PRONTO-4517)": {suite: "graph", steps: [
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, extra: {(_stack): _launchStack + (_checkRunning & {n: "check-online"}).out, "cue.mod/module.cue": _mod, "prod_watch.cue": "prodWatch: noise: {}\n"}, change: "prod_watch.cue", text: "prodWatch: noise: {x: 1}\n"}], expect: {fetched: ["/x.js"], run: ["a", "b", "c"], cached: []}, why: "check-online, the process that runs the scenarios, evaluates prod_watch.cue: what it reads is read while they run"},
+		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, extra: {(_stack): _launchStack + (_checkRunning & {n: "check-other"}).out + "  check-online:\n    depends_on:\n      launch:\n        condition: process_healthy\n    entrypoint: [true]\n", "cue.mod/module.cue": _mod, "prod_watch.cue": "prodWatch: noise: {}\n"}, change: "prod_watch.cue", text: "prodWatch: noise: {x: 1}\n"}], expect: {fetched: ["/x.js"], run: [], cached: ["a", "b", "c"]}, why: "control: another check runs cue after launch and nothing waits for it"},
 	]}
 	"impact: ops-only CUE no process reads selects no scenario, CUE a process or the runner reads selects them all (PRONTO-4449)": {suite: "graph", steps: [
 		{call: "harness.ledgerRun", args: [_localGraph, ["a", "b", "c"], [], {assets: {"/x.js": "h1"}, extra: {(_stack): _cleanStack, "cue.mod/module.cue": _mod, "prod_watch.cue": "prodWatch: noise: {}\n"}, change: "prod_watch.cue", text: "prodWatch: noise: {x: 1}\n"}], expect: {fetched: ["/x.js"], run: [], cached: ["a", "b", "c"]}, why: "prod_watch.cue only: what the scenarios exercised did not move"},

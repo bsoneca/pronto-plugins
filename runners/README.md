@@ -177,8 +177,8 @@ jobs:
     anything outside /usr/lib and /System (`otool -L`), then renamed onto its place; the state check compares
     the installed file to the pin. git and jq are the system's (/usr/bin), never Homebrew's, whose libraries
     the applier can write. Which tools are trusted is data in the setup.
-  - a second runner of one account is a `sharesAccount: true` runner with the same `user` and a name of its own (a folder, daemon and registration of its own; it needs another runner of that account that is
-    not a sharer): two jobs of one account at once, as the label of both runners names, such as pronto-release-2 and pronto-release-2b. Applying either stops the account's processes: a step that does is held while any runner of that account is busy, and the other instance's daemon is started again afterwards (runners.ts).
+  - another runner of one account is a `sharesAccount: true` runner with the same `user` and a name of its own (a folder, daemon and registration of its own; it needs another runner of that account that is
+    not a sharer): jobs of one account at once, as the label of the runners names, such as pronto-release-2 and pronto-release-2b; an account may have any number. Applying any of them stops the account's processes: a step that does is held while any runner of that account is busy, and the other instances' daemons are started again afterwards (runners.ts).
   - an account's `uid` can be pinned (`accounts.<login>.uid`, 510 to 999) when something must name it before it exists, such as
     another account's pool uid in `STACK_HOLD_POOLS`; `apply` keeps it, or refuses when the machine already has that uid or gid.
   - every file root installs (hook, plist, gh) is checked against the sha256 the plan renders before it is
@@ -220,8 +220,12 @@ jobs:
 
 For a machine (Ubuntu 24.04) that holds production credentials, so it fails closed. The setup
 `bsoneca-lenovo` runs only bsoneca/pronto's `cd.yml` `release-plan` and `release` jobs from main, as
-the account `pronto-cd` (no sudo of its own), on two runners: `pronto-cd-linux-plan` and
-`pronto-cd-linux-release`, each persistent and registered with `--disableupdate`.
+the account `pronto-cd` (no sudo of its own), on `pronto-cd-linux-plan` and a pool of release runners,
+`pronto-cd-linux-release` and `-2` to `-5`, one for each app the release job may carry (`_releaseApps` in
+`setups.cue`: cd.yml releases one app per runner at a time, so the pool needs a runner for every app or
+the apps queue behind one another). The release runners share one label, `pronto-cd-linux-release`, and
+are instances of one account's runner (`sharesAccount`); each is persistent and registered with
+`--disableupdate`.
 
 ```sh
 deno run -A runners/runners.ts bsoneca-lenovo apply   # on the machine, as an account with sudo; gh with admin on the repo
@@ -239,12 +243,32 @@ deno run -A runners/runners.ts bsoneca-lenovo apply   # on the machine, as an ac
 - **A `workflow_run` job** also needs its event file (`jq` on `$GITHUB_EVENT_PATH`) to say the earlier
   run was a `push` whose head repository is this one.
 - **The unit** (`root:root` 644) runs as the account with the hook in its environment (its last line),
-  `NoNewPrivileges=yes`, and the runner's folder read-only but `_work` and `_diag`.
+  `NoNewPrivileges=yes`, and the runner's folder read-only but `_work` and `_diag`. A runner's `bindReadOnly`
+  (`source:target`, each an absolute path) adds `BindReadOnlyPaths=` lines: the way the account's own deno and mise
+  appear on the root-owned PATH (`/usr/bin:/bin`), their targets files root made, empty. What the unit holds is
+  the whole of it: a drop-in under `<unit>.service.d/` would override the declared unit, so the apply is not
+  the machine's setup while one exists. An account that says `linger: true` has `loginctl enable-linger` run
+  again with its daemons: every step that stops the account turns lingering off (it ends the user manager),
+  and what runs in it, rootless podman's socket, would be gone. Its crontab is removed the same way and is not
+  restored by the apply: save it before and put it back after.
 - **The folder** is `root:<group>`, folders 750 and files 640 or 750, but `_work` and `_diag` (the
   account's, 700). The lock refuses a mount point, a hard link, a link into `_work` or `_diag`, and any
   difference from the list of the checked tarball (`tree.list`, root's). It removes `svc.sh`.
-- **Order**: lock, hook, unit. A changed hook restarts only its own unit. The runners share an account,
-  so a step that stops its processes waits until both are idle, and starts the other again after.
+- **Shared state**: the release runners are one account's, so they share its home and what cd keeps there. Each
+  piece is keyed by app, by holder or by lock, never by runner, and cd.yml runs one release per app at a time, so
+  two apps never touch one key: release-cron's folder, run lock, pause and checkout per app
+  (`~/.cache/pronto/release-cron/<app>`, `~/pronto-release-cron/<app>`), its run records per app, the pause latch
+  per app (`/etc/pronto-cd/pause/<app>`), `~/.cache/pronto/release-active` (one file for the machine, kept by the
+  first live run and removed only by its own pid), the slot pool (a folder and a pid for each holder, the budget
+  counted over all of them, `STACK_POOL` one for every runner), the account's one rootless podman and its
+  `pronto-node-build` builder (made when missing, shared on purpose), mise's installs (a lock for each tool
+  version) and deno's cache, and the age key (read, never written). What a runner keeps of its own is its `_work`
+  (the job's checkout, `RUNNER_TEMP` and the gcloud config in it), its `_diag` and its hook. A release-cron
+  checkout (and the bisect's) has a bare repository of its own beside it, `~/pronto-release-cron/<app>/repo.git`,
+  fetched from origin's address, never one registered in a runner's clone: that clone's config holds the job's
+  token while its checkout runs, and a runner's folder can go.
+- **Order**: lock, hook, unit, and every daemon of an account after all the account's other steps: a step that stops the account kills the processes of every runner of it, a job one took included, so no daemon starts before the last of them. A changed hook restarts only its own unit. The runners share an account,
+  so a step that stops its processes waits until every runner of the account is idle, and starts the others again after.
 - **Before the first apply**, install the system's `gh`, `git`, `jq` and `curl` (nothing is pinned or
   copied on Linux: the trusted PATH is `/usr/bin:/bin`). `apply` creates the account (home 700, no
   password, no extra groups). One you made yourself must be in no `sudo` or `docker` group and have a

@@ -3,7 +3,8 @@
 // the app's folder by the checks program.cue declares. They are test checks, not lint ones:
 // lint is skipped when the tree is the one it last passed (bayt's fingerprint of the tree's
 // files), and generate returns a hand-edited tree to exactly that, while `image` also reads
-// infra/gcp beside the tree. `test` always runs, and the gate runs it after lint.
+// infra/gcp beside the tree. `test` is stamped too (its .bayt/Taskfile.test.yaml skips when the files on disk are as at its last green
+// run, which says nothing of git's index), so .say.cue's `test` rule runs `generated` once more beside it, unstamped.
 //
 // generated: a file `generate` writes must be what the repository holds. The gate runs generate
 // before lint, so a hand edit to a generated file (a pin in .mise.toml, a line in .bayt/) is
@@ -11,6 +12,9 @@
 // from what is staged or committed. So after generate, a generated file that differs from the
 // index (or is new and untracked) is a stale or hand-edited one. Fix the source (program.cue,
 // cue.mod, ...), run generate, and `git add` the result.
+//
+// A pronto_derive*.cue or .pronto-derive*/ staged or tracked is a leftover of a generate that was killed while it derived
+// (PRONTO-4643), and fails here too: it joins the app's package and can switch the spec off.
 //
 // The shared copies, in `generated` too: a file every app copies unchanged from apps/brawl-chess
 // (.github/ci-shared: tests/slot.ts, tests/unit.ts, ...) must be byte for byte the same in every
@@ -133,10 +137,20 @@ const sqlFolders = async (): Promise<string[]> => {
 const headed = /(generated|written) (by|from)\b|do not edit/i;
 const fixed = [".mise.toml", "bayt.json"];
 
+// What pronto's derive writes into the app's folder while it runs (pronto_derive*.cue joins the app's own package and can
+// set `_deriving: true`, which switches parts of the spec off; .pronto-derive*/ is its observer's folder) and removes in a
+// `finally` that a killed generate never reaches (PRONTO-4643: both rode into a commit, #2859). Staged or tracked, they are
+// never the app's.
+const deriveLeftover = /^(pronto_derive(?:_[^/]*)?\.cue|\.pronto-derive(?:-[^/]*)?)(\/|$)/;
+export const deriveLeftovers = (tracked: string[]): string[] =>
+  [...new Set(tracked.flatMap((f) => deriveLeftover.exec(f)?.[1] ?? []))].sort()
+    .map((f) => `${f}  (a killed generate's derive left it)`);
+
 export async function generated(): Promise<string[]> {
   const inRepo = await run("git", ["rev-parse", "--show-prefix"]);
   if (inRepo === null) return []; // an image has no checkout to compare with
   const tracked = (await run("git", ["ls-files", "-z", "--", "."]) ?? "").split("\0").filter(Boolean);
+  const leftovers = deriveLeftovers(tracked);
   const manifest = JSON.parse(await text(".pronto/manifest.json") ?? '{"written":[]}').written as string[];
   const set = new Set<string>([...manifest, ...fixed]);
   for (const f of tracked) {
@@ -155,7 +169,7 @@ export async function generated(): Promise<string[]> {
   ));
   const prefix = inRepo.trim();
   const status = (await run("git", ["status", "--porcelain=v1", "-z", "--", "."]) ?? "").split("\0").filter(Boolean);
-  const bad: string[] = [];
+  const bad: string[] = [...leftovers];
   for (let i = 0; i < status.length; i++) {
     const code = status[i].slice(0, 2);
     let path = status[i].slice(3).slice(prefix.length);
@@ -421,9 +435,11 @@ export function inline(dockerfile: string): Map<string, string> {
 }
 
 // A migration's JSON as data, so a key's order or a space is no edit (a body that is not JSON stays as it is).
+const sorted = (v: unknown): unknown =>
+  Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted((v as Record<string, unknown>)[k])])) : v;
 export const canonical = (body: string): string => {
   try {
-    return JSON.stringify(JSON.parse(body));
+    return JSON.stringify(sorted(JSON.parse(body)));
   } catch {
     return body;
   }
@@ -483,11 +499,13 @@ const liveCommits = async (): Promise<string[]> => {
     .filter((r) => r.outcome === "live" && !r.preview && !r.dirty && /^[0-9a-f]{40}$/.test(r.commit ?? "")).map((r) => r.commit as string);
 };
 
-// The body of each pgroll migration a Dockerfile.migrate names, inline or read from the tree (commit null) or from `commit`.
-const migrationBytes = async (dockerfile: string, commit: string | null): Promise<Map<string, string>> => {
+// The body of each pgroll migration a Dockerfile.migrate names, inline or read from the tree (commit null) or from `commit`,
+// except the names in `skip` (already read: a `git show` each is spent only on a name not seen yet).
+export const migrationBytes = async (dockerfile: string, commit: string | null, skip: ReadonlySet<string> = new Set()): Promise<Map<string, string>> => {
   const prefix = (await run("git", ["rev-parse", "--show-prefix"]))?.trim() ?? "";
-  const out = inline(dockerfile);
+  const out = new Map([...inline(dockerfile)].filter(([n]) => !skip.has(n)));
   for (const [n, src] of sources(dockerfile)) {
+    if (skip.has(n)) continue;
     const body = commit === null ? await text(src) : await run("git", ["show", `${commit}:${prefix}${src}`]);
     if (body !== null) out.set(n, body);
   }
@@ -524,7 +542,7 @@ export async function schemaProblems(): Promise<string[]> {
     for (const commit of lives) {
       const old = await run("git", ["show", `${commit}:${prefix}.bayt/Dockerfile.migrate`]);
       if (old === null) continue;
-      for (const [n, body] of await migrationBytes(old, commit)) if (!applied.has(n)) { applied.set(n, body); first.set(n, commit); }
+      for (const [n, body] of await migrationBytes(old, commit, new Set(applied.keys()))) { applied.set(n, body); first.set(n, commit); }
     }
     const now = await migrationBytes(migrate!, null);
     for (const n of edited(applied, now)) bad.push(`pgroll/${n}.json: applied by the live release ${first.get(n)!.slice(0, 12)} and held with other bytes since: pgroll skips an applied name, so production never gets the change (put it in a new migration, and the file as it was)`);
@@ -687,7 +705,7 @@ export async function testsProblems(): Promise<string[]> {
 if (import.meta.main) {
   const which = Deno.args[0];
   const fix: Record<string, string> = {
-    generated: "A generated file differs from what is staged: change its source (program.cue, cue.mod, ...), run ./saytw generate, and `git add` the result. A hand edit to a generated file is overwritten by generate. A shared copy (tests/slot.ts, ...) that differs: copy apps/brawl-chess's over it, in every app.",
+    generated: "A generated file differs from what is staged: change its source (program.cue, cue.mod, ...), run ./saytw generate, and `git add` the result. A hand edit to a generated file is overwritten by generate. A pronto_derive*.cue or .pronto-derive*/ is what a killed generate left (it can set \`_deriving: true\` and switch the spec off): \`git rm -r --cached\` it, delete it, run generate again. A shared copy (tests/slot.ts, ...) that differs: copy apps/brawl-chess's over it, in every app.",
     schema: "Put DROP FUNCTION IF EXISTS <name>(<argument types>) before the CREATE of a function that returns rows (its GRANTs after the CREATE stand), and name a new pgroll migration to sort after the last one released (AGENTS.md, #619, #624).",
     run: "One argument of a Dockerfile instruction is over the app's ceiling (Linux takes at most 131,071 B in one argv string, MAX_ARG_STRLEN counting the NUL, and a shell-form RUN is one): split the instruction (for a served image: fewer served files, or pack them), or, with the reason in a comment beside it, raise the number its guard-run check passes (`tests/lint.ts run <bytes>`, default 65536, under 131072).",
     tests: "Tests are data: write the case in tests/unit/*.cue (held to tests/unit/schema.cue, its calls in tests/unit/registry.js) or the scenario in tests/scenarios/*.cue, and delete the *.test.ts / *.test.js file.",

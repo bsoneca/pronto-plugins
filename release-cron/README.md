@@ -87,7 +87,7 @@ existed, so an app that names none of them runs as it did.
 ## A run
 
 1. **prepare**: main is fetched into the run's own worktree (`~/.cache/pronto/release-cron/<app>/wt`,
-   never a checkout a person or session works in), reset to `refs/release-cron/<app>/main` (the app's own ref of the shared repository, so no two apps' fetches write one ref: PRONTO-962) and cleaned. Main
+   never a checkout a person or session works in), reset to `refs/release-cron/<app>/main` (the app's own ref, so no two apps' fetches write one ref: PRONTO-962, of a bare repository of its own, `~/pronto-release-cron/<app>/repo.git`, made once from the clone the script is in and fetched from origin's address, PRONTO-4379: a checkout registered in a runner's clone read the token that clone's config holds while a job's checkout runs, and went with the runner's folder; one an earlier release-cron registered there is made again in it) and cleaned. Main
    is compared with the commit of the newest run that **released** (`runs.jsonl`), while the
    revision it confirmed still takes 100% of the traffic. When nothing under the app's `watch`
    paths (the app's folder by default) changed since that commit, the run **skips**. A failed
@@ -329,6 +329,14 @@ app's folder. A run then uses them where it would use `./saytw release@gcp` and 
 it skips when `serving` already names main's head, releases with `release`, and confirms when
 `serving` names the head and the probes answer. `ready` is not read. aprende, on Cloudflare Pages,
 uses it. An app without `target` is `{kind: "cloud-run"}` and runs exactly as before.
+
+Set `target.markVerified` to a command when the deployment keeps a separate verification record.
+`serving` then prints the serving commit followed by the verified commit (absent until verified).
+After all production probes pass, the driver appends the serving commit to `markVerified` in the
+app folder. The command must refuse a changed deployment. The driver reads both commits back.
+Missing probes, a failed probe, or an unconfirmed write fails the run and leaves the deployment
+in place. The next eligible run retries verification without deploying if the watched tree is
+unchanged. Targets without this record keep their existing confirmation loop.
 
 `servingAfterRelease` (default `false`) says that `serving` reads a ref the release command writes only after the
 release finished. Only then is a `release` that exits 255 (ssh's own failure, PRONTO-758) read as possibly landed: the
