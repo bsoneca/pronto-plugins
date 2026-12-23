@@ -728,6 +728,22 @@ cases: "a production scenario that signs in as no one may open a page and only l
 		{call: "harness.productionRefused", args: [[{by: "a", signUp: true}]], matches: "_barred", why: "signing up is still barred"},
 	]
 }
+// PRONTO-1297: the production rules hold a step at every level the schema allows (`together` and `any` run against production too).
+cases: "a production scenario's write or barred step is refused nested in together or any, at every level": {
+	suite: "harness"
+	steps: [
+		{call: "harness.productionRefused", args: [[{signIn: true}, {together: [{http: {method: "POST", path: "/crud/rpc/x", expect: {status: 200}}}]}]], matches: "_writes", why: "a POST inside together"},
+		{call: "harness.productionRefused", args: [[{signIn: true}, {any: [{http: {method: "DELETE", path: "/crud/x", expect: {status: 200}}}]}]], matches: "_writes", why: "a DELETE inside any"},
+		{call: "harness.productionRefused", args: [[{signIn: true}, {any: [{together: [{any: [{http: {method: "POST", path: "/crud/rpc/x", expect: {status: 200}}}]}]}]}]], matches: "_writes", why: "three levels down"},
+		{call: "harness.productionRefused", args: [[{signIn: true}, {together: [{signUp: true}]}]], matches: "_barred", why: "a barred kind inside together"},
+		{call: "harness.productionRefused", args: [[{signIn: true}, {any: [{together: [{pay: true}]}]}]], matches: "_barred", why: "and two levels down"},
+		{call: "harness.productionRefused", args: [[{together: [{by: "a", signIn: true}, {by: "a", open: "/"}, {by: "a", click: "#buy"}]}]], matches: "_page", why: "a sign-in nested alone is not one the runner sees: the scenario stays anonymous, and a click is a gesture"},
+		{call: "harness.productionRefused", args: [[{any: [{by: "a", signIn: true}, {by: "a", open: "/"}, {by: "a", click: "#buy"}]}]], matches: "_page", why: "and the same in any"},
+		{call: "harness.productionRefused", args: [[{by: "a", signIn: true}, {together: [{by: "a", signIn: true}, {by: "a", open: "/"}, {by: "a", click: "#buy"}]}]], expect: null, why: "a nested sign-in beside a top-level one is allowed, as it was"},
+		{call: "harness.productionRefused", args: [[{together: [{by: "a", open: "/"}, {by: "a", click: "#x"}]}]], matches: "_page", why: "a gesture nested, with no sign-in anywhere, is a gesture"},
+		{call: "harness.productionRefused", args: [[{signIn: true}, {together: [{http: {method: "GET", path: "/x", expect: {status: 200}}}, {http: {method: "POST", path: "/ofrep/v1/evaluate/flags/f", anon: true, body: {context: {}}, expect: {status: 200}}}, {any: [{http: {method: "GET", path: "/y", expect: {status: 200}}}, {http: {method: "POST", path: "/ofrep/v1/evaluate/flags/g", anon: true, expect: {status: 200}}}]}]}]], expect: null, why: "nested reads and flag evaluations still pass"},
+	]
+}
 cases: "a read-only production page's requests: reads pass, a write to /auth or /crud refuses the run, other writes are aborted and ignored": {
 	suite: "harness"
 	steps: [
