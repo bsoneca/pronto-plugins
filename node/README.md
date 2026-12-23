@@ -160,20 +160,26 @@ Secret `<app>-service-token` at each tick (so a rotated key reaches it without a
 poke that fails is logged and not retried, and a tick it missed (a restart, a poke that ran long) is not caught up, as a CronJob's was;
 it never has two pokes in flight. It carries small requests (5m, 8Mi) and no Dapr sidecar. The release waits for its rollout.
 
-*Handover from an earlier engine's CronJob.* A release that finds the CronJob `<app>-<name>-clock` applies the Deployment at 0 replicas (so the pod never
-starts beside it), and only at step 14b, after every rollout and check, hands the clock over: it suspends the CronJob, lets a poke in flight finish (up to 70 s),
-scales the pod to 1, waits for its rollout, and then deletes the CronJob. A step that fails puts the pod back to 0 and the CronJob back to running, and the
-release's error names the clock that is running (if that revert fails too, it says the state is unknown and which two objects to read). If only the delete
-fails, the pod runs and the CronJob stays suspended: one clock. A release killed half way leaves one of two states, and the next release reads which: CronJob suspended and pod at 0 (killed after the suspend)
-is resumed before anything is applied, held, and handed over at its end; pod running and CronJob suspended (killed after the scale-up) is finished, not undone:
-the CronJob stays suspended and the pod is neither held nor scaled down, and the CronJob is deleted at 14b, so the two never run together. A release that fails before 14b deletes the Deployment it created
-(rollback.nu) and leaves the CronJob as it was. A tick or two is missed in a handover, as in a restart.
+*Handover from an earlier engine's CronJob.* A release that finds the CronJob `<app>-<name>-clock` first reads it and the pod: a clock whose pod is
+available and whose CronJob is suspended (a handover killed after the scale-up) is finished, not undone: the CronJob stays suspended, the pod is left running, and
+the CronJob is deleted at 14b. Every other clock is held before the release writes anything else: its pod is scaled to 0 first (a pod that was asked for but is
+not available counts as not running), then its CronJob is resumed if it was suspended, so a release that fails early leaves the earlier clock. The Deployment is
+applied at 0 replicas (the pod never starts beside the CronJob). At 14b, after every rollout and check, each held clock is handed over: suspend the CronJob, let
+a poke in flight finish (up to 70 s), scale the pod to 1, wait for its rollout, delete the CronJob; if a `retire` entry already deleted the CronJob, only the scale-up
+and the wait are done. The namespace Lease is renewed before every step and before the delete; when it is lost nothing more is written and nothing is put back. A
+step that fails scales the pod back to 0 (retried three times) and only when that worked resumes the CronJob, and the error says which clock runs; if the scale-down
+cannot be done the CronJob is left suspended (the pod may run: read both), and if the resume cannot be done it says NO CLOCK RUNS and how to resume. If only the
+delete fails, the pod runs and the CronJob stays suspended: one clock. A release that fails before 14b deletes the Deployment it created (rollback.nu) and leaves
+the CronJob running. A tick or two is missed in a handover, as in a restart. On the handover release a quiesce that names the clock's Deployment does not stop
+the CronJob, which keeps poking until 14b. `scale` may not name a clock (one pod).
 
 *Going back to a release from before this change.* That release's engine applies the CronJob again and knows nothing of the Deployment, which it never prunes:
-both poke, once a tick each (the handlers are idempotent, and nothing stops the two overlapping). It shows as both `cronjob/<app>-<name>-clock` and
-`deployment/<app>-<name>-clock` in `kubectl -n <namespace> get cronjob,deployment | grep clock`, and as two POSTs of the service's path each interval in its
-log (both send `caller=k8s-cronjob`). If the old release is to stay, remove the pod: `kubectl -n <namespace> delete deployment <app>-<name>-clock`; going
-forward again makes the handover above and needs nothing by hand.
+both poke, once a tick each (the handlers are idempotent, and nothing stops the two overlapping). Its apply never sets `spec.suspend`, so a CronJob left suspended by
+a handover stays suspended. Read both: `kubectl -n <namespace> get cronjob,deployment | grep clock` and `kubectl -n <namespace> get cronjob.batch <app>-<name>-clock
+-o jsonpath='{.spec.suspend}'`; two POSTs of the service's path each interval in its log (both send `caller=k8s-cronjob`) say both run. If the old release is to
+stay: first `kubectl -n <namespace> patch cronjob.batch <app>-<name>-clock --type merge -p '{"spec":{"suspend":false}}'` and confirm it prints `false`, and only then
+`kubectl -n <namespace> delete deployment <app>-<name>-clock` (deleting the pod first, with the CronJob suspended, leaves no clock). Going forward again makes the
+handover above and needs nothing by hand.
 
 Name the clock's Deployment in
 `quiesce.deployments` to stop it, a poke in flight included (TERM ends the loop and its curl), with the writers during a flip. A tenant's

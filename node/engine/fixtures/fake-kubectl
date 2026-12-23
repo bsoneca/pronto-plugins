@@ -85,6 +85,7 @@ def dep_json(name):
     if exists("quiesced/" + name):
         ann["pronto.dev/quiesced-replicas"] = read("quiesced/" + name)
     return {"metadata": {"name": name, "generation": int(read("generation/" + name, "1")), "annotations": ann},
+            "status": {"availableReplicas": int(read("available/" + name, read("replicas/" + name, "3")))},
             "spec": {"replicas": int(read("replicas/" + name, "3")), "selector": {"matchLabels": ({} if read("no_selector") == name else {"fake-quiesce": name})},
                      # rolling/<deployment>: an older client-side apply's RollingUpdate strategy, which a forced server-side apply leaves
                      **({"strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": "25%", "maxUnavailable": "25%"}}} if exists("rolling/" + name) else {})}}
@@ -230,6 +231,8 @@ if verb == "create":
 
 if verb == "patch" and len(args) > 2 and args[1] == "cronjob.batch":
     # the handover's suspend and resume; fail_suspend / fail_resume (a marker file) make that call fail as an API error does
+    if not exists("cronjob/" + args[2]):
+        fail(f'Error from server (NotFound): cronjobs.batch "{args[2]}" not found')
     st = json.loads(read("cronjob/" + args[2]) or "{}")
     want = json.loads(opt("-p"))["spec"]["suspend"]
     if exists("fail_suspend" if want else "fail_resume"):
@@ -245,8 +248,18 @@ if verb == "scale" and len(args) > 1 and args[1].startswith("deployment/"):
     name = args[1].split("/", 1)[1]
     if n > 0 and exists("fail_scale_up"):
         fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+    # fail_scale_down: a scale to 0 is refused, `always` or for as many calls as the marker holds (a count, then it works)
+    if n == 0 and exists("fail_scale_down"):
+        left = read("fail_scale_down")
+        if left == "always" or int(left or "1") > 0:
+            if left != "always":
+                open(d + "/fail_scale_down", "w").write(str(int(left or "1") - 1))
+            fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
     os.makedirs(d + "/replicas", exist_ok=True)
     open(d + "/replicas/" + name, "w").write(str(n))
+    # lease_steal_on_scale_up: another release takes the namespace right after a pod is scaled up (the handover's next renewal finds it lost)
+    if n > 0 and exists("lease_steal_on_scale_up"):
+        steal()
     print(f"deployment.apps/{name} scaled")
     sys.exit(0)
 
@@ -779,6 +792,9 @@ if verb == "rollout":
             steal()
         if exists("rollout_fail") and read("rollout_fail") == target.split("/")[-1]:
             fail(f"error: deployment \"{target.split('/')[-1]}\" exceeded its progress deadline")
+        # lease_steal_on_clock_rollout: another release takes the namespace once a clock's pod is up, before the CronJob is deleted
+        if exists("lease_steal_on_clock_rollout") and target.split("/")[-1].endswith("-clock"):
+            steal()
     sys.exit(0)
 
 if verb == "exec":

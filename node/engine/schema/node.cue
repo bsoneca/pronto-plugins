@@ -1820,6 +1820,9 @@ import (
 		[for n, s in release.services if s.clock != _|_ if len("\(release.name)-\(n)-clock") > 52 {
 			"services.\(n).clock would be the Deployment \(release.name)-\(n)-clock, whose name stays within 52 characters, the limit the CronJob's pods had"
 		}],
+		[for n, _ in release.scale for sn, sv in release.services if sv.clock != _|_ if n == "\(release.name)-\(sn)-clock" {
+			"scale names \(n), a clock: it is one pod, and two would poke at once (PRONTO-3841)"
+		}],
 		[for n, _ in release.scale if n == "\(release.name)-metrics-export" {
 			"scale names \(n), a single writer: two collectors would write the same series"
 		}],

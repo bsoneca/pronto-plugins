@@ -330,6 +330,10 @@ cases: {
 		_got:  [for v in (_named & {release: services: "a-service-with-long-name": {port: 9998, clock: {}}}).violations if v =~ "clock would be" {v}]
 		_want: [=~"^services.a-service-with-long-name.clock would be the Deployment a-release-named-at-its-limit-a-service-with-long-name-clock, "]
 	}
+	"a clock is one pod: scale cannot name it (PRONTO-3841)": {
+		_got:  [for v in (_withServices & {release: {services: pulse: {port: 9998, clock: {}}, scale: "app-pulse-clock": replicas: 3}}).violations if v =~ "a clock" {v}]
+		_want: ["scale names app-pulse-clock, a clock: it is one pod, and two would poke at once (PRONTO-3841)"]
+	}
 	"a single writer keeps the Recreate strategy and the release's default replicas leave it at one": {
 		_r: (_withServices & {release: {replicas: 3, services: {writer: {port: 9998, singleWriter: true}, billing: port: 8688}}})
 		_got: {

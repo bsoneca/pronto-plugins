@@ -87,12 +87,38 @@ def clock-cronjob [name: string, namespace: string]: nothing -> any {
 	{suspended: ($c.spec?.suspend? | default false), active: (($c.status?.active? | default []) | length)}
 }
 
-# The clocks, of these, that an earlier engine's CronJob still pokes for: {clock, suspended, pod} (the pod Deployment's replicas now, 0 when it does not exist yet).
-def clock-cronjobs [app: string, namespace: string, clocks: list<string>]: nothing -> list<record<clock: string, suspended: bool, pod: int>> {
+# The clocks, of these, that an earlier engine's CronJob still pokes for: {clock, suspended, desired, available}: the pod Deployment's replicas asked for and the
+# pods available (0 for both when it does not exist yet). A pod counts as running only when it is available: one that never started is not a clock.
+def clock-cronjobs [app: string, namespace: string, clocks: list<string>]: nothing -> list<record<clock: string, suspended: bool, desired: int, available: int>> {
 	$clocks | each {|c| {clock: $c, cj: (clock-cronjob $"($app)-($c)-clock" $namespace)} } | where {|r| $r.cj != null } | each {|r|
 		let d = (^kubectl get deployment $"($app)-($r.clock)-clock" -n $namespace --ignore-not-found -o json | complete)
 		if $d.exit_code != 0 { error make {msg: $"kubectl get deployment ($app)-($r.clock)-clock: ($d.stderr | str trim)"} }
-		{clock: $r.clock, suspended: $r.cj.suspended, pod: (if ($d.stdout | str trim | is-empty) { 0 } else { $d.stdout | from json | get -o spec.replicas | default 1 })}
+		let dep = (if ($d.stdout | str trim | is-empty) { {} } else { $d.stdout | from json })
+		{clock: $r.clock, suspended: $r.cj.suspended, desired: ($dep | get -o spec.replicas | default (if ($dep | is-empty) { 0 } else { 1 })), available: ($dep | get -o status.availableReplicas | default 0)}
+	}
+}
+
+# The release's Lease renewed before a write of the handover (an error when another release has the namespace, as everywhere else).
+def clock-lease [namespace: string, lease: string] {
+	if $lease != "" { nslease renew $namespace $lease }
+}
+
+# Before the release writes anything else: every clock held for a handover has its pod at 0 (scaled down first, so the two are never up together) and its
+# CronJob running, so that a release that fails early leaves the earlier clock. A scale-down that fails leaves the CronJob as it is.
+def clock-hold [app: string, namespace: string, held: list<record>, lease: string] {
+	for c in $held {
+		let name = $"($app)-($c.clock)-clock"
+		clock-lease $namespace $lease
+		if $c.desired > 0 {
+			try { kubectl-ok scale $"deployment/($name)" -n $namespace --replicas=0 } catch {|e|
+				error make {msg: $"the clock ($c.clock): could not scale deployment/($name) down before the release: ($e.msg); cronjob/($name) is left as it is \(suspended: ($c.suspended)\)"}
+			}
+		}
+		if $c.suspended {
+			try { kubectl-ok patch cronjob.batch $name -n $namespace --type merge -p '{"spec":{"suspend":false}}' } catch {|e|
+				error make {msg: $"the clock ($c.clock): deployment/($name) is at 0 and cronjob/($name) could not be resumed: NO CLOCK RUNS until it is \(kubectl -n ($namespace) patch cronjob.batch ($name) --type merge -p '{\"spec\":{\"suspend\":false}}'\): ($e.msg)"}
+			}
+		}
 	}
 }
 
@@ -108,28 +134,57 @@ def clock-wait-idle [name: string, namespace: string] {
 }
 
 # The handover of a clock from an earlier engine's CronJob to the Deployment, which the release holds at 0 until now (step 14b). Reversible until the CronJob is
-# deleted: the CronJob is suspended, its poke in flight is let finish, the pod is scaled to 1 and waited for, and only then is the CronJob deleted. A step that
-# fails puts the pod back to 0 and the CronJob back to running, and the error says which clock runs. If the delete itself fails, the pod runs and the CronJob stays
-# suspended: one clock either way.
-def clock-handover [app: string, namespace: string, clock: string, rollout_seconds: int] {
+# deleted: the CronJob is suspended, its poke in flight is let finish, the pod is scaled to 1 and waited for, and only then is the CronJob deleted. The Lease is
+# renewed before every step and before the delete (an error, and nothing more written, when another release has the namespace). A step that fails puts the pod
+# back to 0 (retried) and, only when that worked, the CronJob back to running, and the error says which clock runs; when the Lease is no longer ours nothing is
+# reverted. A CronJob already gone (a `retire` named it) needs no suspend: the pod is scaled up and waited for. If the delete fails, the pod runs and the CronJob
+# stays suspended: one clock.
+def clock-handover [app: string, namespace: string, clock: string, rollout_seconds: int, lease: string] {
 	let name = $"($app)-($clock)-clock"
 	let pod = $"deployment/($name)"
-	let steps = [
-		{what: "suspend the CronJob", run: {|| kubectl-ok patch cronjob.batch $name -n $namespace --type merge -p '{"spec":{"suspend":true}}' }}
-		{what: "wait for its poke in flight", run: {|| clock-wait-idle $name $namespace }}
+	let present = ((clock-cronjob $name $namespace) != null)
+	let up = [
 		{what: "scale the pod to 1", run: {|| kubectl-ok scale $pod -n $namespace --replicas=1 }}
 		{what: "wait for the pod", run: {|| kubectl-ok rollout status $pod -n $namespace $"--timeout=($rollout_seconds)s" }}
 	]
+	let steps = if $present {
+		[
+			{what: "suspend the CronJob", run: {|| kubectl-ok patch cronjob.batch $name -n $namespace --type merge -p '{"spec":{"suspend":true}}' }}
+			{what: "wait for its poke in flight", run: {|| clock-wait-idle $name $namespace }}
+		] | append $up
+	} else { $up }
 	for step in $steps {
-		try { do $step.run } catch {|e|
-			let down = (^kubectl scale $pod -n $namespace --replicas=0 | complete)
+		try { clock-lease $namespace $lease; do $step.run } catch {|e|
+			let verdict = if $lease == "" { "ours" } else { nslease verdict $namespace $lease }
+			if $verdict != "ours" {
+				error make {msg: $"the clock ($clock): could not ($step.what): ($e.msg); the release no longer holds the namespace \(($verdict)\), so nothing was put back: read cronjob/($name) \(suspend\) and ($pod) \(replicas\)"}
+			}
+			mut down = {exit_code: 1, stderr: ""}
+			for attempt in 1..3 {
+				$down = (^kubectl scale $pod -n $namespace --replicas=0 | complete)
+				if $down.exit_code == 0 { break }
+				sleep 2sec
+			}
+			if $down.exit_code != 0 {
+				error make {msg: $"the clock ($clock): could not ($step.what): ($e.msg); the pod could not be scaled down \(($down.stderr | str trim)\), so cronjob/($name) was NOT resumed: it stays as it is \(suspended unless the suspend itself failed\) and the pod may run: read both"}
+			}
+			if not $present {
+				error make {msg: $"the clock ($clock): could not ($step.what): ($e.msg); the pod ($pod) is at 0 again and the CronJob is gone: NO CLOCK RUNS until a release or `kubectl -n ($namespace) scale ($pod) --replicas=1`"}
+			}
 			let resumed = (^kubectl patch cronjob.batch $name -n $namespace --type merge -p '{"spec":{"suspend":false}}' | complete)
-			let state = if $down.exit_code == 0 and $resumed.exit_code == 0 { $"the earlier clock, cronjob/($name), runs again and the pod ($pod) is at 0" } else { $"the clock is in an unknown state: read cronjob/($name) \(suspend\) and ($pod) \(replicas\), and set one of the two running" }
+			let state = if $resumed.exit_code == 0 { $"the earlier clock, cronjob/($name), runs again and the pod ($pod) is at 0" } else { $"the pod ($pod) is at 0 but cronjob/($name) could not be resumed \(($resumed.stderr | str trim)\): NO CLOCK RUNS until it is" }
 			error make {msg: $"the clock ($clock): could not ($step.what): ($e.msg); ($state)"}
 		}
 	}
-	try { kubectl-ok delete cronjob.batch $name -n $namespace --ignore-not-found } catch {|e|
-		error make {msg: $"the clock ($clock): the pod ($pod) runs, but cronjob/($name) could not be deleted \(it stays suspended, so one clock pokes\): ($e.msg); delete it by hand or release again"}
+	clock-finish $app $namespace $clock $lease
+}
+
+# The CronJob of a clock whose pod runs is deleted (the last step of a handover, and all of a finished one). A failure leaves the pod running and the CronJob
+# suspended: one clock.
+def clock-finish [app: string, namespace: string, clock: string, lease: string] {
+	let name = $"($app)-($clock)-clock"
+	try { clock-lease $namespace $lease; kubectl-ok delete cronjob.batch $name -n $namespace --ignore-not-found } catch {|e|
+		error make {msg: $"the clock ($clock): the pod deployment/($name) runs, but cronjob/($name) could not be deleted \(it stays suspended, so one clock pokes\): ($e.msg); delete it by hand or release again"}
 	}
 }
 
@@ -1727,10 +1782,12 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# The services' clocks (PRONTO-3841), and those an earlier engine's CronJob still pokes for (read here, before the first Deployment is written).
 		let clocks = ($node.services? | default {} | transpose name svc | where {|r| ($r.svc.clock? | default null) != null } | get name)
 		let legacy_clocks = (clock-cronjobs $app $ns $clocks)
-		# A handover that was interrupted after the pod was scaled up, before the CronJob was deleted, left the pod running and the CronJob suspended: that clock is
-		# finished (the CronJob is deleted at 14b), never resumed and never held at 0, so the two do not run together at any point of this release. The others are held.
-		let finishing_clocks = ($legacy_clocks | where {|c| $c.suspended and $c.pod > 0 })
-		let held_clocks = ($legacy_clocks | where {|c| not ($c.suspended and $c.pod > 0) })
+		# A clock whose pod is available and whose CronJob is suspended (a handover killed after the scale-up) is finished at 14b, never resumed and never held: the two do
+		# not run together at any point of this release. The others are held: pod at 0 (scaled down first), CronJob running, before anything else is written, so that a
+		# release that fails early leaves the earlier clock.
+		let finishing_clocks = ($legacy_clocks | where {|c| $c.suspended and $c.available > 0 })
+		let held_clocks = ($legacy_clocks | where {|c| not ($c.suspended and $c.available > 0) })
+		clock-hold $app $ns $held_clocks $ns_lease
 		# 6. everything but the Deployments and Jobs, after the Deployments' revisions are recorded
 		try {
 			print $"node: (stamp) applying manifests for ($app)"
@@ -1840,18 +1897,12 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			let oidc_written = if ($oidc | is-not-empty) { [(oidc-secret $app $ns $oidc)] } else { [] }
 			let digests = (secret-digests $ns $rolled $objects ($secrets | append $oidc_written) $node.waits.primary)
 			let stamped = (stamp-dapr-config (stamp-secret-hashes $rolled $digests) $ns)
-			# 11b2. an earlier release's handover that was interrupted left its CronJob suspended: it runs again through this release, and the handover redoes it at 14b
-			for c in ($held_clocks | where suspended) { kubectl-ok patch cronjob.batch $"($app)-($c.clock)-clock" -n $ns --type merge -p '{"spec":{"suspend":false}}' }
 			# the clocks an earlier engine's CronJob still pokes for are applied at 0 replicas: the pod never starts beside the CronJob
 			let held_clock_names = ($held_clocks | each {|c| $"($app)-($c.clock)-clock" })
 			let stamped = ($stamped | each {|o| if ($o.kind? == "Deployment") and ($o.metadata.name in $held_clock_names) { $o | upsert spec.replicas 0 } else { $o } })
 			apply-objects $stamped $ns
 			# a held clock is never put back by a quiesce's record: step 14b raises it
 			ensure-replicas ($quiesced | where {|n| $n not-in $held_clock_names }) $ns
-			# 11c. a service's clock is a Deployment of one pod (PRONTO-3841). Where an earlier engine's CronJob still pokes, the pod is held at 0 (above, and again here in
-			# case a quiesce put a count back) until step 14b hands the clock over; a release that fails first, which deletes the Deployment it created, leaves the CronJob
-			# as it was. A missed tick is the next one's, and the poke is idempotent.
-			for c in $held_clocks { kubectl-ok scale $"deployment/($app)-($c.clock)-clock" -n $ns --replicas=0 }
 			let runtime_names = ($runtime_services | columns)
 			for name in $runtime_names {
 				kubectl-ok rollout status $"deployment/($app)-($name)" -n $ns $"--timeout=($node.waits.rollout * 5)s"
@@ -1913,12 +1964,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			kubectl-ok delete $r.resource $r.name -n $ns --ignore-not-found
 		}
 		# 14b. a clock that replaces an earlier engine's CronJob: the handover (clock-handover), a clock at a time
-		for c in $held_clocks { clock-handover $app $ns $c.clock $node.waits.rollout }
-		for c in $finishing_clocks {
-			try { kubectl-ok delete cronjob.batch $"($app)-($c.clock)-clock" -n $ns --ignore-not-found } catch {|e|
-				error make {msg: $"the clock ($c.clock): the pod runs, but cronjob/($app)-($c.clock)-clock could not be deleted \(it stays suspended, so one clock pokes\): ($e.msg); delete it by hand or release again"}
-			}
-		}
+		for c in $held_clocks { clock-handover $app $ns $c.clock $node.waits.rollout $ns_lease }
+		for c in $finishing_clocks { clock-finish $app $ns $c.clock $ns_lease }
 		# 15. record
 		record-release $app_info.dir $node $pushed --tenant=$tenant
 	} finally {

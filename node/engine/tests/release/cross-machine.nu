@@ -493,6 +493,12 @@ def clock-state [w: record]: nothing -> record {
 	{cronjob: (if ($cj | path exists) { open --raw $cj | from json | select suspend } else { null }), pod: (if ($rep | path exists) { open $rep | into int } else { null })}
 }
 
+# How many clocks run: the CronJob when it is there and not suspended, the pod when it is at 1 or more. A handover leaves exactly one, or says it left none.
+def clocks-running [w: record]: nothing -> int {
+	let s = (clock-state $w)
+	(if $s.cronjob != null and not $s.cronjob.suspend { 1 } else { 0 }) + (if ($s.pod | default 0) > 0 { 1 } else { 0 })
+}
+
 # The index of the first call that matches, in the order the release made them.
 def first-call [log: list<string>, pattern: string]: nothing -> int {
 	let at = ($log | enumerate | where {|e| $e.item =~ $pattern } | get index)
@@ -510,7 +516,7 @@ def test_a_clock_changes_hands_only_after_every_check_and_never_runs_twice [] {
 	print "test a clock whose CronJob an earlier engine made is applied at 0 replicas, handed over after every rollout (suspend, let its poke finish, scale up, wait, delete), and never runs beside it (PRONTO-3841)..."
 	let w = (sandbox)
 	with-services $w
-	seed-cronjob $w --active 3
+	seed-cronjob $w --active 5
 	let r = (clocked-release $w)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let log = (calls $w)
@@ -565,8 +571,8 @@ def test_a_handover_that_fails_leaves_one_clock_running_and_says_which [] {
 	clock-handover-fails rollout [rollout_fail=aprende-flagd-clock] {cronjob: {suspend: false}, pod: 0} "could not wait for the pod"
 	# delete: the pod runs and the CronJob stays suspended: one clock
 	clock-handover-fails delete [fail_delete_cronjob] {cronjob: {suspend: true}, pod: 1} "the pod deployment/aprende-flagd-clock runs, but cronjob/aprende-flagd-clock could not be deleted"
-	# the revert itself fails: the error says the state is unknown
-	clock-handover-fails revert [fail_scale_up fail_resume] {cronjob: {suspend: true}, pod: 0} "the clock is in an unknown state"
+	# the revert's resume fails after the pod went back to 0: no clock runs, and the error says so
+	clock-handover-fails revert [fail_scale_up fail_resume] {cronjob: {suspend: true}, pod: 0} "NO CLOCK RUNS"
 }
 
 def test_a_second_release_after_an_interrupted_handover_resumes_the_cronjob_then_completes_it [] {
@@ -628,6 +634,113 @@ def test_a_release_that_finds_the_pod_running_and_the_cronjob_suspended_and_fail
 	assert (not ($log | any {|c| $c =~ "^scale deployment/aprende-flagd-clock .*--replicas=0" })) "the pod is never scaled down"
 	assert (not ($log | any {|c| $c =~ "^delete cronjob.batch" })) "a failed release deletes no CronJob"
 	assert equal (clock-state $w) {cronjob: {suspend: true}, pod: 1} "exactly one clock runs after the failure: the pod"
+	rm -rf $w.dir
+}
+
+def test_a_suspended_cronjob_with_the_pod_at_0_is_resumed_before_anything_else_is_written [] {
+	print "test a suspended CronJob with no pod running is resumed before the database, the hooks and the Jobs, so a release that fails early leaves a clock (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w --suspend
+	"" | save -f ($w.state | path join job_fail)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release fails at its Jobs"
+	let log = (calls $w)
+	let resumed = (first-call $log '^patch cronjob.batch aprende-flagd-clock .*"suspend":false')
+	assert ($resumed < (first-call $log "^apply -n aprende -f - <- Job/")) "the CronJob is resumed before the first Job is applied"
+	assert equal (clocks-running $w) 1 "exactly one clock runs after the failure: the CronJob"
+	assert equal (clock-state $w).cronjob {suspend: false}
+	rm -rf $w.dir
+}
+
+def test_a_revert_that_cannot_scale_the_pod_down_leaves_the_cronjob_suspended [] {
+	print "test a failed handover whose pod cannot be scaled down is retried, and the CronJob is resumed only when it worked (PRONTO-3841)..."
+	# the pod is up and its rollout fails, and no scale-down works: the CronJob stays suspended, one clock (the pod), never two
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w
+	"aprende-flagd-clock" | save -f ($w.state | path join rollout_fail)
+	"always" | save -f ($w.state | path join fail_scale_down)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release must fail"
+	assert (has $"($r.stdout)($r.stderr)" "was NOT resumed") $"($r.stdout)\n($r.stderr)"
+	assert (not (calls $w | any {|c| $c =~ '^patch cronjob.batch aprende-flagd-clock .*"suspend":false' })) "the CronJob is never resumed beside a pod that may run"
+	assert equal (clock-state $w) {cronjob: {suspend: true}, pod: 1}
+	assert equal (clocks-running $w) 1 "one clock, not two"
+	rm -rf $w.dir
+	# one scale-down fails, the retry works: the pod is at 0 and the CronJob runs again
+	let v = (sandbox)
+	with-services $v
+	seed-cronjob $v
+	"aprende-flagd-clock" | save -f ($v.state | path join rollout_fail)
+	"1" | save -f ($v.state | path join fail_scale_down)
+	let r2 = (clocked-release $v)
+	assert ($r2.exit_code != 0) "the release must fail"
+	assert (has $"($r2.stdout)($r2.stderr)" "runs again") $"($r2.stdout)\n($r2.stderr)"
+	assert equal (clock-state $v) {cronjob: {suspend: false}, pod: 0}
+	assert equal (clocks-running $v) 1
+	rm -rf $v.dir
+}
+
+def test_a_handover_that_lost_the_namespace_lease_writes_and_reverts_nothing [] {
+	print "test a handover whose release lost the namespace Lease stops at its next renewal, puts nothing back, and deletes nothing (PRONTO-3841)..."
+	# lost right after the pod is scaled up: the next step is refused, and no scale-down or resume follows
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w
+	"" | save -f ($w.state | path join lease_steal_on_scale_up)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release must fail"
+	assert (has $"($r.stdout)($r.stderr)" "no longer holds the namespace") $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let up = (first-call $log "^scale deployment/aprende-flagd-clock -n aprende --replicas=1$")
+	assert (not ($log | enumerate | any {|e| $e.index > $up and $e.item =~ '^(scale deployment/aprende-flagd-clock .*--replicas=0|patch cronjob.batch .*"suspend":false|delete cronjob)' })) "after the Lease is lost nothing is scaled down, resumed or deleted"
+	assert equal (clock-state $w) {cronjob: {suspend: true}, pod: 1}
+	rm -rf $w.dir
+	# lost once the pod's rollout is done: the CronJob is not deleted
+	let v = (sandbox)
+	with-services $v
+	seed-cronjob $v
+	"" | save -f ($v.state | path join lease_steal_on_clock_rollout)
+	let r2 = (clocked-release $v)
+	assert ($r2.exit_code != 0) "the release must fail"
+	assert (not (calls $v | any {|c| $c =~ "^delete cronjob" })) "the CronJob is not deleted by a release that lost the Lease"
+	assert equal (clock-state $v) {cronjob: {suspend: true}, pod: 1}
+	rm -rf $v.dir
+}
+
+def test_a_pod_that_never_started_is_scaled_down_before_the_cronjob_is_resumed [] {
+	print "test a suspended CronJob beside a Deployment that asks for a pod but has none available is scaled down first, then resumed, then handed over (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w --suspend
+	mkdir ($w.state | path join replicas) ($w.state | path join revision) ($w.state | path join available)
+	"1" | save -f ($w.state | path join replicas $clock)
+	"1" | save -f ($w.state | path join revision $clock)
+	"0" | save -f ($w.state | path join available $clock)
+	let r = (clocked-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let down = (first-call $log "^scale deployment/aprende-flagd-clock -n aprende --replicas=0$")
+	let resumed = (first-call $log '^patch cronjob.batch aprende-flagd-clock .*"suspend":false')
+	assert ($down < $resumed and $resumed < (first-call $log "^apply .* <- Deployment/aprende-crud,")) "scaled down, then resumed, both before the Deployments are applied"
+	assert equal (clock-state $w) {cronjob: null, pod: 1}
+	rm -rf $w.dir
+}
+
+def test_a_cronjob_that_a_retire_deleted_needs_no_suspend [] {
+	print "test a clock whose CronJob a retire entry already deleted is handed over by scaling the pod up, with no suspend (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	$"\nNode: retire: [{kind: \"CronJob\", name: \"aprende-flagd-clock\"}]\n" | save --append ($w.app | path join release.cue)
+	seed-cronjob $w
+	let r = (clocked-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	assert (not ($log | any {|c| $c =~ "^patch cronjob.batch aprende-flagd-clock" })) "no suspend of a CronJob that is gone"
+	assert ((first-call $log "^delete cronjob.batch aprende-flagd-clock ") < (first-call $log "^scale deployment/aprende-flagd-clock -n aprende --replicas=1$")) "the retire deleted it, then the pod was scaled up"
+	assert equal (clock-state $w) {cronjob: null, pod: 1}
+	assert equal (clocks-running $w) 1
 	rm -rf $w.dir
 }
 
