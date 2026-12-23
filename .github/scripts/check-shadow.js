@@ -58,30 +58,59 @@ function releasePlan([program, ...args]) {
 }
 
 function independent(spec, path) {
-  return spec.independentTests.includes(path) || spec.independent.some((dir) => path.startsWith(`${dir}/`));
+  return spec.independentFiles.includes(path) || spec.independent.some((dir) => path.startsWith(`${dir}/`));
 }
 
+// Actions also recognizes legacy ##[commands] in the middle of a line.
+const quoted = (path) => JSON.stringify(path).replaceAll("##[", "\\u0023\\u0023[");
+
 function reusable(groups) {
-  if (env("RELEASE_REUSE") !== "1" || env("GITHUB_EVENT_NAME") !== "pull_request" || !env("UNIT_BASELINE_DIR") ||
-    env("UNIT_ALL") || env("SCENARIOS_ALL") || env("STACK_PRIORITY") === "release" ||
-    !/^[a-f0-9]{64}$/.test(env("RELEASE_INPUTS")) || !/^[a-f0-9]{40}$/.test(env("RELEASE_BASE")) ||
-    !env("ImageOS") || !env("ImageVersion") || !env("CHECK_NODE_VERSION") || !env("GITHUB_REPOSITORY_ID")) return new Set();
+  const full = (reason) => {
+    report(`Release groups: full run: ${reason}`);
+    return new Set();
+  };
+  if (env("GITHUB_EVENT_NAME") !== "pull_request") return full("not a pull request");
+  if (env("RELEASE_REUSE") !== "1") return full("reuse off");
+  if (!env("UNIT_BASELINE_DIR")) return full("no verified baseline");
+  if (env("UNIT_ALL")) return full("UNIT_ALL set");
+  if (env("SCENARIOS_ALL")) return full("SCENARIOS_ALL set");
+  if (env("STACK_PRIORITY") === "release") return full("release rehearsal");
+  if (!/^[a-f0-9]{64}$/.test(env("RELEASE_INPUTS"))) return full("missing or invalid release inputs");
+  if (!/^[a-f0-9]{40}$/.test(env("RELEASE_BASE"))) return full("missing or invalid PR base");
+  for (const name of ["ImageOS", "ImageVersion", "CHECK_NODE_VERSION", "GITHUB_REPOSITORY_ID"]) {
+    if (!env(name)) return full(`missing ${name}`);
+  }
+  let failure = "unreadable check spec";
   try {
     const spec = JSON.parse(Deno.readTextFileSync(`${env("RUNNER_TEMP")}/check-shadow.json`));
+    failure = "git diff failed";
     const diff = new Deno.Command("git", {
       args: ["diff", "--no-renames", "--name-only", "-z", env("RELEASE_BASE"), "HEAD", "--"],
     }).outputSync();
-    if (!diff.success) return new Set();
+    if (!diff.success) return full(failure);
+    failure = "unreadable check spec";
     const eligible = new Set(groups);
+    const unlisted = [];
     for (const path of text(diff.stdout).split("\0")) {
       if (!path || independent(spec, path)) continue;
       const readers = groups.filter((group) => group.paths.includes(path));
       // An unknown path (including a deletion absent from HEAD) has no proof of independence.
-      if (!readers.length) return new Set();
+      if (!readers.length) {
+        unlisted.push(path);
+        continue;
+      }
+      const names = readers.length === groups.length ? "all groups" : readers.map((g) => g.name).join(", ");
+      report(`Release input ${quoted(path)}: read by ${names}`);
       for (const group of readers) eligible.delete(group);
     }
+    if (unlisted.length) {
+      const shown = unlisted.slice(0, 10).map(quoted);
+      const more = unlisted.length - shown.length;
+      return full(`no group reads these paths and they are not listed as independent: ${shown.join(", ")}${more ? ` and ${more} more` : ""}`);
+    }
+    if (!eligible.size) return full("changed inputs cover all groups");
     return eligible;
-  } catch { return new Set(); }
+  } catch { return full(failure); }
 }
 
 function snapshot(root, spec, check, command, exact) {
@@ -172,7 +201,6 @@ if (import.meta.main) {
     Deno.exit((await run(name, command)).code);
   }
   const reuse = reusable(groups);
-  if (!reuse.size) report("Release reuse disabled or inputs require a full run");
   let seconds = 0, potential = 0, code = 0, skips = 0;
   for (const group of groups) {
     const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse.has(group));

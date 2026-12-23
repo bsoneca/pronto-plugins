@@ -193,8 +193,10 @@ base without losing passes. A failed main rerun on the same inputs quarantines t
 group even while the artifact is green. Missing provenance, a workflow, tool or
 inventory change, or an unknown path forces a full run. Outside
 the engine, only the directories and exact paths reviewed in `check-shadow.cue`
-can change without invalidating every group. The harness templates are independent;
-the selector and store that CI imports from `tests/unit` remain shared.
+can change without invalidating every group. These include `machine/`, the harness
+templates, the root README, `bin/pronto-factory` and named unit files; the selector
+and store that CI imports remain shared. The summary names the setting or paths
+that forced a full run, or the groups that read each changed input.
 
 CI installs the tools and resolves fixture modules before comparing any group. It hashes
 the installed tools, runtimes and CUE cache, then runs against that cache offline. The
