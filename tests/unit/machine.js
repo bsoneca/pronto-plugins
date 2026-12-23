@@ -43,45 +43,71 @@ export async function exportRoundTrip() {
     return { keyExit: key.code, hitExit: hit.code, saved: saved.out, files };
   } finally { await sh(`rm -rf '${store}'`); }
 }
-// The wrapper (../../machine/cue) on a copy of the small module, its real cue a stand-in that prints how many
-// times it was run (so a replay prints the first run's bytes, an evaluation new ones), every cache in a fresh HOME.
-// CUE_UNKNOWN_GB=0 makes the first run's claim 0, the direct path an export under CUE_DIRECT_GB takes (PRONTO-11);
-// CUE_REPLAY_MIN_S=0 lets an export that took no time be replayed, except in `small`, where it is left at 5 s.
-// PRONTO-4799: the engine's fake-cue and the wrapper (../../machine/cue), both real, on one PATH, the wrapper's CUE_BUDGET_REAL
-// unset and a stand-in for the real cue last. Each run is a job of its own process group that a guard watches every 0.2 s and
-// kills, and only it, past 20 processes or 15 s, so a regression leaves a report and never a chain of shells on the machine.
+// PRONTO-4799: the engine's fake-cue, the wrapper (../../machine/cue), a mise shim that starts it, another fake-cue, and plain-cue
+// (machine/cue-plain) with its keg, in the orders a PATH can hold them, all real scripts, with the wrapper's CUE_BUDGET_REAL unset or
+// naming what it must not run, and a stand-in for the real cue last. Each run is a job of its own process group (bash: dash has no job
+// control without a terminal) that a guard watches every 0.2 s and kills, and only it, past 20 processes or 15 s, so a regression leaves a
+// report and never a chain of shells on the machine. The guard is proved first on 40 sleeps and the layouts do not run if it fails.
 // CUE_BUDGET=off: nothing is claimed in the budget's pool, and no cue is evaluated (the stand-in only prints).
+const answer = "real cue export . -e nodeManifests --out json\ngame-db-app";
+const guard = `set -m
+"$@" > "$OUT" 2> "$ERR" < /dev/null &
+pid=$!; max=0; n=0; killed=0; nogroup=0
+while kill -0 "$pid" 2>/dev/null; do
+  g=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  if [ -n "$g" ] && [ "$g" != "$pid" ]; then nogroup=1; kill -KILL "$pid" 2>/dev/null; break; fi
+  c=$(ps -ax -o pgid= | awk -v g="$pid" '$1 == g' | wc -l | tr -d ' '); [ "$c" -gt "$max" ] && max=$c
+  n=$((n + 1))
+  if [ "$c" -gt 20 ] || [ "$n" -gt 75 ]; then killed=1; kill -TERM -- "-$pid" 2>/dev/null; sleep 0.3; kill -KILL -- "-$pid" 2>/dev/null; break; fi
+  sleep 0.2
+done
+wait "$pid" 2>/dev/null; code=$?
+left=$(ps -ax -o pgid= | awk -v g="$pid" '$1 == g' | wc -l | tr -d ' ')
+echo "$code $max $killed $nogroup $left"`;
+async function guarded(tmp, path, argv, more = {}) {
+  const env = { OUT: `${tmp}/out`, ERR: `${tmp}/err`, PATH: `${path}:/usr/bin:/bin`, HOME: `${tmp}/home`, CUE_BUDGET: "off", ...more };
+  const o = await new Deno.Command("bash", { args: ["-c", guard, "guard", ...argv], cwd: tmp, env, clearEnv: true, stdout: "piped", stderr: "null" }).output();
+  const [code, procs, killed, nogroup, left] = new TextDecoder().decode(o.stdout).trim().split(" ").map(Number);
+  return { code, procs, killed: killed === 1, nogroup: nogroup === 1, left, out: await sh(`cat '${tmp}/out'`), err: await sh(`cat '${tmp}/err'`) };
+}
 export async function fakeCueWithWrapper() {
   const tmp = await sh("mktemp -d");
   const budget = new URL("../../machine/", import.meta.url).pathname;
   const engine = new URL("../../node/engine/fixtures/", import.meta.url).pathname;
   try {
-    await sh(`mkdir -p '${tmp}/fake' '${tmp}/wrapper' '${tmp}/real' '${tmp}/home' && cp '${engine}fake-cue' '${tmp}/fake/cue' && cp '${budget}cue' '${tmp}/wrapper/cue'
-printf '#!/bin/sh\necho "real cue $*"; case " $* " in *" nodeManifests "*) echo game-db-postgres ;; esac\n' > '${tmp}/real/cue' && chmod +x '${tmp}/real/cue'`);
-    const guard = `set -m; "$@" > "$OUT" 2> "$ERR" < /dev/null & pid=$!; max=0; n=0; killed=
-while kill -0 "$pid" 2>/dev/null; do
-  c=$(ps -ax -o pid=,pgid= | awk -v g="$pid" '$2 == g' | wc -l | tr -d ' '); [ "$c" -gt "$max" ] && max=$c
-  n=$((n + 1)); if [ "$c" -gt 20 ] || [ "$n" -gt 75 ]; then killed=1; kill -TERM -- "-$pid" 2>/dev/null; sleep 0.3; kill -KILL -- "-$pid" 2>/dev/null; break; fi
-  sleep 0.2
-done
-wait "$pid"; code=$?; echo "$code $max \${killed:-0}"`;
-    const run = async (path, args) => {
-      const env = { OUT: `${tmp}/out`, ERR: `${tmp}/err`, PATH: `${path}:/usr/bin:/bin`, HOME: `${tmp}/home`, CUE_BUDGET: "off" };
-      const o = await new Deno.Command("sh", { args: ["-c", guard, "guard", "cue", ...args], env, clearEnv: true, stdout: "piped", stderr: "null" }).output();
-      const [code, max, killed] = new TextDecoder().decode(o.stdout).trim().split(" ");
-      return { code: +code, procs: +max, killed: killed === "1", out: await sh(`cat '${tmp}/out'`), err: await sh(`cat '${tmp}/err'`) };
+    const proof = await guarded(tmp, "/usr/bin:/bin", ["sh", "-c", "i=0; while [ $i -lt 40 ]; do sleep 30 & i=$((i+1)); done; wait"]);
+    if (!proof.killed || proof.nogroup || proof.left !== 0) throw new Error(`the guard does not work: ${JSON.stringify(proof)}`);
+    await sh(`mkdir -p '${tmp}/fake' '${tmp}/fake2' '${tmp}/wrapper' '${tmp}/real' '${tmp}/home' '${tmp}/shims/mise/shims' '${tmp}/keg/bin' '${tmp}/keg/opt/cue/bin' && ln -s '${tmp}/fake' '${tmp}/link'
+cp '${engine}fake-cue' '${tmp}/fake/cue' && cp '${engine}fake-cue' '${tmp}/fake2/cue' && cp '${budget}cue' '${tmp}/wrapper/cue' && cp '${budget}cue-plain' '${tmp}/keg/bin/cue'
+printf '#!/bin/sh\nexec "$WRAPPER" "$@"\n' > '${tmp}/shims/mise/shims/cue'
+printf '#!/bin/sh\necho "real cue $*"; case " $* " in *" nodeManifests "*) echo game-db-postgres ;; esac\n' > '${tmp}/real/cue' && cp '${tmp}/real/cue' '${tmp}/keg/opt/cue/bin/cue'
+chmod +x '${tmp}/shims/mise/shims/cue' '${tmp}/real/cue' '${tmp}/keg/opt/cue/bin/cue'`);
+    const f = `${tmp}/fake`, w = `${tmp}/wrapper`, r = `${tmp}/real`;
+    const args = ["cue", "export", ".", "-e", "nodeManifests", "--out", "json"];
+    const more = { WRAPPER: `${w}/cue`, CUE_BUDGET_DIR: w };
+    const layouts = {
+      fakeFirst: [`${f}:${w}:${r}`], wrapperFirst: [`${w}:${f}:${r}`], noReal: [`${f}:${w}`], realOnly: [`${f}:${r}`],
+      plainCueKeg: [`${f}:${tmp}/keg/bin`], miseShim: [`${f}:${tmp}/shims/mise/shims:${r}`], twoFakes: [`${f}:${tmp}/fake2:${w}:${r}`],
+      slashes: [`${f}/:${tmp}//wrapper//:${r}`], doubleSlash: [`${tmp}//fake//:${w}:${r}`], relative: [`fake:wrapper:real`],
+      throughLink: [`${tmp}/link:${w}:${r}`], privateVar: [`${f.replace(/^\/var\//, "/private/var/")}:${w}:${r}`],
+      inheritedFake: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${tmp}/fake2/cue` }], inheritedWrapper: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${w}/cue` }],
+      inheritedOwn: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${f}/cue` }], inheritedBare: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: "cue" }],
+      inheritedReal: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${r}/cue` }],
     };
-    const fakeFirst = await run(`${tmp}/fake:${tmp}/wrapper:${tmp}/real`, ["export", ".", "-e", "nodeManifests", "--out", "json"]);
-    const wrapperFirst = await run(`${tmp}/wrapper:${tmp}/fake:${tmp}/real`, ["export", ".", "-e", "nodeManifests", "--out", "json"]);
-    const noReal = await run(`${tmp}/fake:${tmp}/wrapper`, ["export", ".", "--out", "json"]);
-    const plain = await run(`${tmp}/fake:${tmp}/real`, ["export", ".", "-e", "nodeManifests", "--out", "json"]);
-    const all = [fakeFirst, wrapperFirst, noReal, plain];
+    const got = {};
+    for (const [name, [path, env]] of Object.entries(layouts)) got[name] = await guarded(tmp, path, args, { ...more, ...env });
+    const names = Object.keys(got), all = Object.values(got);
     return {
-      killed: all.map((r) => r.killed), codes: all.map((r) => r.code), outs: all.map((r) => r.out),
-      noRealNamesIt: noReal.err.includes("no cue on PATH"), procs: Math.max(...all.map((r) => r.procs)),
+      names, killed: all.map((x) => x.killed), nogroup: all.map((x) => x.nogroup), left: all.map((x) => x.left),
+      codes: all.map((x) => x.code), outs: all.map((x) => (x.out === answer ? "answer" : x.out)),
+      noRealNamesIt: got.noReal.err.includes("no cue on PATH"), procs: Math.max(...all.map((x) => x.procs)),
     };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
+// The wrapper (../../machine/cue) on a copy of the small module, its real cue a stand-in that prints how many
+// times it was run (so a replay prints the first run's bytes, an evaluation new ones), every cache in a fresh HOME.
+// CUE_UNKNOWN_GB=0 makes the first run's claim 0, the direct path an export under CUE_DIRECT_GB takes (PRONTO-11);
+// CUE_REPLAY_MIN_S=0 lets an export that took no time be replayed, except in `small`, where it is left at 5 s.
 export async function wrapperExport() {
   const tmp = await sh("mktemp -d");
   const budget = new URL("../../machine/", import.meta.url).pathname;

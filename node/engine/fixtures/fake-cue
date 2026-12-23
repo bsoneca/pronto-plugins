@@ -1,31 +1,32 @@
 #!/bin/sh
+# fake-cue of the engine's tenant worlds
 # A `cue` ahead of the real one on a tenant test world's PATH: upstream 1.18 renders the postgres superuser's password to every Job and service and makes it the database's owner
 # (PRONTO-2066), which a tenant's release refuses. This stands in for the render as PRONTO-2066 leaves it: the nodeManifests it exports name the owner and the secret otherwise.
 # Everything else is the real cue's, and a world that wants upstream's render as it is (tenant-world --upstream) has no such file.
-self=$(cd "$(dirname "$0")" && pwd)
-# The first `cue` outside this folder is what runs. When it is the machine's memory-budget wrapper (machine/cue), the evaluation goes through
-# the budget as it does without this file, but the wrapper takes the first `cue` that is no wrapper for the real one, and that is this file again:
-# each would run the other for ever (PRONTO-4799). So the real cue is found here, past every wrapper and mise shim, and handed to the wrapper
-# in CUE_BUDGET_REAL, unless the caller set it to a cue of its own. None: this fails at once.
-isbudget() { [ "$(head -c 2 "$1")" = '#!' ] && head -n 2 "$1" | grep -q "^# cue, through the machine's memory budget"; }
-next=
-real=
+# It runs the plain `cue` of a PATH that no longer has this folder: whatever stands in the world's way (the memory-budget wrapper, a mise shim
+# that starts it, another fake-cue) is run by its own name and ends at the real cue, and this file is never found again (PRONTO-4799). Everything
+# that could bring it back is taken out: this folder in any spelling (trailing or doubled slash, relative, a link, /var or /private/var), and a
+# CUE_BUDGET_REAL that is a bare name, a wrapper, a fake-cue or inside this folder, which the wrapper would run in place of the real cue.
+self=$(cd "$(dirname "$0")" && pwd -P)
+path=
 oldifs=$IFS
-IFS=:
+set -f; IFS=:
 for d in $PATH; do
-  [ "$d" = "$self" ] && continue
-  [ -x "$d/cue" ] || continue
-  [ -n "$next" ] || { next="$d/cue"; isbudget "$next" || break; continue; }
-  case "$d" in */mise/shims) continue ;; esac
-  isbudget "$d/cue" && continue
-  real="$d/cue"; break
+  [ -n "$d" ] || continue
+  [ "$(cd "$d" 2>/dev/null && pwd -P)" = "$self" ] && continue
+  path=${path:+$path:}$d
 done
-IFS=$oldifs
-if isbudget "$next"; then
-  [ -n "$real" ] || { echo "cue: no cue on PATH beside the budget's wrappers and $self" >&2; exit 127; }
-  if [ -z "$CUE_BUDGET_REAL" ] || [ "$(cd "$(dirname "$CUE_BUDGET_REAL")" 2>/dev/null && pwd)" = "$self" ]; then export CUE_BUDGET_REAL="$real"; fi
+IFS=$oldifs; set +f
+PATH=$path
+export PATH
+if [ -n "$CUE_BUDGET_REAL" ]; then
+  case $CUE_BUDGET_REAL in
+    */*) [ "$(cd "$(dirname "$CUE_BUDGET_REAL")" 2>/dev/null && pwd -P)" = "$self" ] && unset CUE_BUDGET_REAL
+         head -n 3 "$CUE_BUDGET_REAL" 2>/dev/null | grep -q -e "^# cue, through the machine's memory budget" -e "^# fake-cue of the engine's tenant worlds" && unset CUE_BUDGET_REAL ;;
+    *) unset CUE_BUDGET_REAL ;;
+  esac
 fi
-out=$("$next" "$@") || exit $?
+out=$(cue "$@") || exit $?
 case " $* " in
   *" nodeManifests "*) printf '%s\n' "$out" | sed -e 's/game-db-postgres/game-db-app/g' -e 's/"owner": "postgres"/"owner": "game"/g' ;;
   *) printf '%s\n' "$out" ;;
