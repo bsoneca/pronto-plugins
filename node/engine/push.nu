@@ -85,6 +85,67 @@ def built-record [built: list, registry: string, tag: string]: nothing -> record
 # builders keep their own layer cache; these empty the lists bake would otherwise take from the compose project.
 const no_remote_cache = ["--set" "*.cache-from=" "--set" "*.cache-to="]
 
+# How long one batch of the node's bake may run. A frontend that starts and never speaks has no timer in the builder, and a release job has none
+# either, so without this a stuck bake holds the release for as long as the job lives.
+const bake_limit = 60min
+
+# Runs `bash -c` of this on a command, as `bounded <seconds> <flag file> <command...>`: the command in a process group of its own (job control), its stdin
+# and both of its outputs as they come, then one last line, `@@bounded <exit code> <1 when the limit stopped it>`. After the limit the group
+# is sent TERM, then KILL; when the command ends, however it ends, the group is sent KILL once more, so nothing it started outlives it.
+# `bounded <seconds> <flag file> <command...>`: the flag file the limit's timer writes is made by the caller (in the runner's temp folder) before anything starts, so a wrapper that cannot write it starts nothing. The traps are set
+# before the command starts. A TERM, INT or HUP to this shell (a cancelled job) stops the command's group and the timer's the same way.
+# The timer holds none of the wrapper's pipes, and ticks each second: when the wrapper or its parent is gone (the release was killed) it
+# stops the command's group itself, which job control moved out of the parent's group.
+export const bounded_sh = r#'
+limit=$1; flag=$2; shift 2
+[ -w "$flag" ] || { printf '\n@@bounded 70 0\n'; exit 70; }
+exec 2>/dev/null
+pid=; timer=; me=$$; parent=$PPID
+cleanup() { [ -z "$timer" ] || kill -KILL -- "-$timer"; [ -z "$pid" ] || kill -KILL -- "-$pid"; }
+trap '[ -z "$pid" ] || kill -TERM -- "-$pid"; [ -z "$pid" ] || { ( sleep 5; kill -KILL -- "-$pid" ) </dev/null >/dev/null 2>&1 & k=$!; wait "$pid"; kill -KILL "$k"; }; cleanup; rm -f "$flag"; printf "\n@@bounded 143 0\n"; exit 143' TERM INT HUP
+set -m
+"$@" 2>&1 &
+pid=$!
+(
+	i=0
+	while [ "$i" -lt "$limit" ]; do
+		sleep 1; i=$((i + 1))
+		if ! kill -0 "$me" || ! kill -0 "$parent"; then kill -TERM -- "-$pid"; sleep 5; kill -KILL -- "-$pid"; rm -f "$flag"; exit; fi
+	done
+	echo 1 > "$flag"; kill -TERM -- "-$pid"; sleep 5; kill -KILL -- "-$pid"
+) </dev/null >/dev/null 2>&1 &
+timer=$!
+wait "$pid"; rc=$?
+cleanup
+timed=0; [ -s "$flag" ] && timed=1
+rm -f "$flag"
+printf '\n@@bounded %s %s\n' "$rc" "$timed"
+'#
+
+# `command` (its first word the program) run through `bounded_sh` in the current folder, `input` on its stdin, each line of its output printed on stderr
+# as it arrives, behind the release's own clock, and inside a collapsed group of the job's log when it runs in one. Answers
+# {exit_code, timed_out, output}; `exit_code` is whatever the command returned (a signal's 128 + number after the limit stopped it, 70 when the
+# wrapper could not make its flag file and started nothing): trust `timed_out`, not the number, to know the limit did it.
+export def run-bounded [limit: duration, input: string, command: list<string>]: nothing -> record {
+	let flag = (mktemp --tmpdir-path (scratch temp-dir) bounded.XXXXXX | str trim)
+	try {
+		let group = ($env.GITHUB_ACTIONS? | is-not-empty)
+		if $group { print -e $"::group::(($command | first 3 | str join ' '))" }
+		let lines = ($input | ^bash -c $bounded_sh bounded ($limit / 1sec | into int | into string) $flag ...$command | lines | each {|l|
+			if not ($l | str starts-with "@@bounded ") { print -e $"(stamp) ($l | str replace -a (char cr) '')" }
+			$l
+		})
+		if $group { print -e "::endgroup::" }
+		let verdict = ($lines | where {|l| $l | str starts-with "@@bounded " } | last 1)
+		if ($verdict | is-empty) { return {exit_code: 1, timed_out: false, output: ($lines | str join (char nl))} }
+		let v = ($verdict | first | split row " ")
+		let out = ($lines | where {|l| not ($l | str starts-with "@@bounded ") })
+		{exit_code: ($v | get 1 | into int), timed_out: (($v | get 2) == "1"), output: (($out | if ($in | last 1 | first | default "") == "" { $in | drop 1 } else { $in }) | str join (char nl))}
+	} finally {
+		rm -f $flag
+	}
+}
+
 # The folder the local builder's docker config lives in: stable, so the builder (its container and its layer cache) outlives a release.
 def local-home []: nothing -> string {
 	$env.PRONTO_NODE_BUILD_HOME? | default ($env.XDG_CACHE_HOME? | default ($env.HOME | path join ".cache") | path join "pronto-node-build")
@@ -387,13 +448,16 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 				# into `meta`, as one bake would have written it.
 				mut r = {exit_code: 0, stdout: "", stderr: ""}
 				mut merged = {}
+				mut timed_out = false
 				for batch in ($services | chunks $bake_batch | enumerate) {
 					let part = ($work | path join $"meta-($batch.index).json")
-					let rb = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$no_remote_cache ...$sets ...$batch.item } | complete)
-					$r = {exit_code: $rb.exit_code, stdout: ($r.stdout + $rb.stdout), stderr: ($r.stderr + $rb.stderr)}
+					let rb = (do { cd $staged; run-bounded $bake_limit (open --raw ($work | path join release.compose.yaml)) [docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$no_remote_cache ...$sets ...$batch.item] })
+					$r = {exit_code: $rb.exit_code, stdout: ($r.stdout + $rb.output + (char nl)), stderr: $r.stderr}
+					if $rb.timed_out { $timed_out = true }
 					if $rb.exit_code != 0 { break }
 					$merged = ($merged | merge (open $part))
 				}
+				if $timed_out { error make {msg: $"docker buildx bake on the node's buildkitd did not finish in ($bake_limit) and was stopped, with everything it had started. No verdict on this batch: nothing from it is confirmed as pushed, and a push may be partly done. The builder may still hold the work; run the release again.\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))"} }
 				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the node's buildkitd failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))(buildx-hint ($r.stdout + $r.stderr))"} }
 				$merged | to json | save -f $meta
 				# what the client sent to the buildkitd, as buildx counted it
