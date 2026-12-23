@@ -685,6 +685,35 @@ def test_a_quiesce_that_answers_busy_after_a_killed_handover_leaves_the_cronjob_
 	rm -rf $w.dir
 }
 
+def test_a_failed_cronjob_read_names_the_clock_and_says_what_it_changed [] {
+	print "test a failed read of the CronJob, before the hold and at the handover, names the clock and says nothing was changed (PRONTO-3841)..."
+	# the first read (before the hold) fails: the clock's name and the advice survive the loop, never \"Eval block failed\"
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w
+	"1" | save -f ($w.state | path join fail_cronjob_read_from)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release must fail"
+	let said = $"($r.stdout)($r.stderr)"
+	assert (has $said "the clock flagd: could not read cronjob/aprende-flagd-clock before the release held it") $said
+	assert (has $said "may not be running") $said
+	assert (not (has $said "Eval block failed")) $said
+	rm -rf $w.dir
+	# the second read (at the handover) fails: no unescaped text, and it says nothing was changed there
+	let v = (sandbox)
+	with-services $v
+	seed-cronjob $v
+	"2" | save -f ($v.state | path join fail_cronjob_read_from)
+	let r2 = (clocked-release $v)
+	assert ($r2.exit_code != 0) "the release must fail"
+	let said2 = $"($r2.stdout)($r2.stderr)"
+	assert (has $said2 "the clock flagd: could not read cronjob/aprende-flagd-clock at the handover") $said2
+	assert (has $said2 "nothing was changed here") $said2
+	assert (not (has $said2 "Command `the`")) $said2
+	assert equal (clocks-running $v) 1 "the CronJob, held at the start, is still the clock that runs"
+	rm -rf $v.dir
+}
+
 def test_a_revert_that_cannot_scale_the_pod_down_leaves_the_cronjob_suspended [] {
 	print "test a failed handover whose pod cannot be scaled down is retried, and the CronJob is resumed only when it worked (PRONTO-3841)..."
 	# the pod is up and its rollout fails, and no scale-down works: the CronJob stays suspended, one clock (the pod), never two

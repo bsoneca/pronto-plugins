@@ -101,6 +101,7 @@ groups: {
 		"test_a_release_that_finds_the_pod_running_and_the_cronjob_suspended_and_fails_leaves_one_clock_running",
 		"test_a_suspended_cronjob_with_the_pod_at_0_is_resumed_before_anything_else_is_written",
 		"test_a_release_the_server_refuses_leaves_a_resumed_clock",
+		"test_a_failed_cronjob_read_names_the_clock_and_says_what_it_changed",
 		"test_a_quiesce_that_answers_busy_after_a_killed_handover_leaves_the_cronjob_resumed",
 		"test_a_revert_that_cannot_scale_the_pod_down_leaves_the_cronjob_suspended",
 		"test_a_handover_that_lost_the_namespace_lease_writes_and_reverts_nothing",

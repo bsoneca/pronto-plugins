@@ -496,6 +496,12 @@ if verb == "get":
         sys.exit(0)
     # an earlier engine's CronJob (PRONTO-3841): cronjob/<name> is its state, {"suspend": bool, "active_polls": n} (n reads that still see a poke in flight), seeded by a test
     if what == "cronjob.batch":
+        # fail_cronjob_read_from=N: the Nth read of any CronJob and every later one fails as an API error does
+        if exists("fail_cronjob_read_from"):
+            n = int(read("cronjob_reads", "0")) + 1
+            open(d + "/cronjob_reads", "w").write(str(n))
+            if n >= int(read("fail_cronjob_read_from")):
+                fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
         if not exists("cronjob/" + args[2]):
             sys.exit(0)
         st = json.loads(read("cronjob/" + args[2]) or "{}")

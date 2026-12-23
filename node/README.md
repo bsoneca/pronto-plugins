@@ -163,7 +163,7 @@ it never has two pokes in flight. It carries small requests (5m, 8Mi) and no Dap
 *Handover from an earlier engine's CronJob.* A release that finds the CronJob `<app>-<name>-clock` first reads it and the pod: a clock whose pod is
 available and whose CronJob is suspended (a handover killed after the scale-up) is finished, not undone: the CronJob stays suspended, the pod is left running, and
 the CronJob is deleted at 14b. Every other clock is held right after a leftover quiesce is put back and before anything can stop the release (`quiesce.when`, the dry run, the first write): its pod is scaled to 0 first (a pod that was asked for but is
-not available counts as not running), then its CronJob is resumed if it was suspended, so a release that stops early, for any reason, leaves the earlier clock. Every clock is tried (the scale-down is retried as a revert's is); the failures are listed together, with the clocks that may have none running. The Deployment is
+not available counts as not running), then its CronJob is resumed if it was suspended, so a release that stops after that point, for any reason, leaves the earlier clock. A release that stops before it (the Lease, the leftover-quiesce restore, a failed read of the CronJob or the pod) changes nothing here: after a handover killed after the suspend, resume by hand with `kubectl -n <namespace> patch cronjob.batch <app>-<name>-clock --type merge -p '{"spec":{"suspend":false}}'` (only with the pod at 0). Every clock is tried (the scale-down is retried as a revert's is); the failures are listed together, with the clocks that may have none running. The Deployment is
 applied at 0 replicas (the pod never starts beside the CronJob). At 14b, after every rollout and check, each held clock is handed over: suspend the CronJob, let
 a poke in flight finish (up to 70 s), scale the pod to 1, wait for its rollout, delete the CronJob; if a `retire` entry already deleted the CronJob, only the scale-up
 and the wait are done. The namespace Lease is renewed before every step and before the delete; when it is lost nothing more is written and nothing is put back. A
@@ -422,9 +422,9 @@ quiesce: {
 hooks: beforeJobs: [["nu", "node/hooks/timers.nu", "adopt"]]
 ```
 
-Before the release's first write (never under `--check`), right after a leftover quiesce is put back, the engine runs `quiesce.when` in the app's folder, which prints exactly one word; `busy` or a bad word therefore stops it with nothing applied or scaled, and `skip` goes on without scaling. Between `copy-schema` and the Jobs, on `quiesce`, the engine scales each named
+Before the release's first write (never under `--check`), right after a leftover quiesce is put back, the engine runs `quiesce.when` in the app's folder, which prints exactly one word; `busy` or a bad word therefore stops it with nothing applied and no Deployment quiesced (a clock held for a handover may already have been scaled to 0 or its CronJob resumed, which only leaves the earlier clock), and `skip` goes on without scaling. Between `copy-schema` and the Jobs, on `quiesce`, the engine scales each named
 Deployment that exists to 0, writing its replica count in the annotation `pronto.dev/quiesced-replicas` in the same patch, and waits until no pod of its selector is left
-(`seconds` for all, then the release fails). `skip` scales nothing. `busy`, any other word, or a failed command fails the release with nothing scaled. Then
+(`seconds` for all, then the release fails). `skip` scales nothing. `busy`, any other word, or a failed command fails the release with no Deployment quiesced (a clock's hold, above, comes first). Then
 `hooks.beforeJobs` run (also on `skip`), like `hooks.afterJobs` and with the same environment.
 
 Every failure path puts the recorded replicas back and drops the annotation (one patch each), before `rollout undo`: a failed `when`, scale, wait, hook,
