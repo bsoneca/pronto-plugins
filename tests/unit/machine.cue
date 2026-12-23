@@ -1585,3 +1585,21 @@ cases: "the watch lets a stack whose processes all run, or end only in a normal 
 		{get: "said", matches: "caddy was killed \\(exit code -1\\) while the stack needed it"},
 	]
 }
+
+_goodScript: "bayt-host-app suite-replay pc.log"
+_goodCompose: "processes:\n  caddy:\n    command: x\n  replay:\n    depends_on:\n      caddy:\n        condition: process_healthy\n"
+cases: "a gate whose compose file or script the needed-process watch could not read is refused before its stack starts (PRONTO-1743)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.readsNeededRefusals", args: [{script: _goodScript, compose: _goodCompose}]},
+		{get: "refused", expect: "", why: "a script and a compose file in the shape it reads pass"},
+		{call: "machine.readsNeededRefusals", args: [{script: _goodScript, compose: "processes:\n  caddy: {command: x}\n  replay: {depends_on: {caddy: {condition: process_healthy}}}\n"}]},
+		{get: "refused", matches: "no process another process waits on.*regenerate it \\(./saytw generate\\), or slot.ts's gate no longer reads its shape"},
+		{call: "machine.readsNeededRefusals", args: [{script: "bayt-host-app suite-replay proc.log", compose: _goodCompose}]},
+		{get: "refused", matches: "no `pc.log` in the script.*regenerate it"},
+		{call: "machine.readsNeededRefusals", args: [{script: "bayt-host-app run-replay pc.log", compose: _goodCompose}]},
+		{get: "refused", matches: "no `suite-` in the script"},
+		{call: "machine.readsNeededRefusals", args: [{script: "work-app suite-replay pc.log", compose: _goodCompose}]},
+		{get: "refused", matches: "no `bayt-host-` in the script"},
+	]
+}

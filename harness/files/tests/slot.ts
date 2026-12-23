@@ -2009,6 +2009,14 @@ export const needed = (compose: string): Set<string> => {
   }
   return out;
 };
+// The watch below reads the shape of two things it does not make: the compose file's depends_on and the generated script's run folder
+// (bayt-host-*/suite-*/pc.log). Either changed, it would see nothing and say nothing, so a gate whose script or file it cannot read is
+// refused before its stack starts, as slotPorts and keepingWork refuse a script they do not know.
+export const readsNeeded = (script: string, need: Set<string>): void => {
+  const missing = (what: string) => new Error(`.bayt/process-compose.yaml or .bayt/Taskfile.integrate.yaml has ${what}: regenerate it (./saytw generate), or slot.ts's gate no longer reads its shape`);
+  if (need.size === 0) throw missing("no process another process waits on (no depends_on it reads)");
+  for (const part of ["bayt-host-", "suite-", "pc.log"]) if (!script.includes(part)) throw missing(`no \`${part}\` in the script (its run folder's name)`);
+};
 // The first needed process that ended while its stack was up, from a suite's process-compose log (pc.log), with the code it ended
 // with (0, another, or -1 for a kill from outside). What does not count: an exit process-compose answers with a restart of its own
 // (a `Restarting` line, kept for the next exit), and everything after the project begins to shut down (the suite's own end, a
@@ -3609,6 +3617,8 @@ if (import.meta.main) {
     if (gateSteps) await gateSteps.upgrade(slot.dir, tmp);
     // On the slot's own ports (slotPorts): from its first unused port, each suite again, never past its 100.
     const script = hostGate ? keepingWork(slotPorts(integrating(await Deno.readTextFile(`${slot.dir}/.bayt/Taskfile.integrate.yaml`)), slot.n, slot.free, slot.door + 99)) : "";
+    const need = hostGate ? needed(await Deno.readTextFile(`${slot.dir}/.bayt/process-compose.yaml`)) : new Set<string>();
+    if (hostGate) readsNeeded(script, need);
     // INTEGRATE_LOCAL_RUN marks every host-tier integrate run (integrate@host and its alias), as integrate-local.ts's
     // tag did: Studio's builder reads it to run on the model's recordings and a clone of the repo, not the live model.
     // The command runs as the root of a run this process owns: a signal ends it, and what it started, in ownRun.
@@ -3622,7 +3632,7 @@ if (import.meta.main) {
     let unwatch = () => {};
     const stallMs = hostGate || gateSteps ? stallWindowMs(Deno.env.get("STACK_STALL_MINUTES")) : 0;
     // A process the stack needs that ends, with any code, fails the run at once: process-compose's `run` goes on with the suite and no door.
-    const watching = hostGate ? watchNeeded(tmp, needed(await Deno.readTextFile(`${slot.dir}/.bayt/process-compose.yaml`)), (c) => control.stop?.(c)) : undefined;
+    const watching = hostGate ? watchNeeded(tmp, need, (c) => control.stop?.(c)) : undefined;
     code = (await runVerb(argv, { what: defaultWhat(args), cwd: slot.dir, env, control, onSpawn: (pid) => { unwatch = watchStall(pid, stallMs, () => control.stop?.(3)); } })).code;
     unwatch();
     if (watching && code !== 129 && code !== 130 && await watching.last() && code === 0) code = 1;

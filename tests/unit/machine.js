@@ -1446,3 +1446,8 @@ export async function neededWatch({ log, later = "", proc = "" }) {
     return { stops: stops.join(","), said: said.join("\n").replaceAll(tmp, "<run>"), files, kept: kept.replaceAll(tmp, "<run>"), last: last ? `${last.process} ${last.code}` : "", foreign: kept.includes("not caddy") };
   } finally { console.error = realError; await sh(`rm -rf '${tmp}'`); }
 }
+// The watch refuses a gate it could not read: a compose file with no process waited on, a script without the run folder's names.
+export async function readsNeededRefusals({ script, compose }) {
+  const { needed, readsNeeded } = await import("../../harness/files/tests/slot.ts");
+  try { readsNeeded(script, needed(compose)); return { refused: "" }; } catch (e) { return { refused: e.message }; }
+}
