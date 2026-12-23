@@ -817,7 +817,7 @@ export async function serviceImages(): Promise<{ bad: string[]; limits: string[]
         const says = decoder.decode(o.stderr).split("\n").find((l) => l.trim())?.replace(root, "") ?? "";
         let mods: Mod[] = [];
         try { mods = JSON.parse(decoder.decode(o.stdout)).modules ?? []; } catch { /* said below */ }
-        if (!o.success || !mods.length) { bad.push(`${name}: deno info could not read the graph of ${rt.path}: ${says.slice(0, 200) || `exit ${o.code}, no graph`}`); continue; }
+        if (!o.success || !mods.length) { bad.push(`${name}: deno info could not read the graph of ${rt.path}\n    deno said: ${says.slice(0, 200) || `exit ${o.code}, no graph`}`); continue; }
         const byUrl = new Map(mods.map((m) => [m.specifier, m]));
         const queue: { url: string; byC: string | null; spec: string | null }[] = [{ url: pathToFileURL(root + rt.path).href, byC: null, spec: null }];
         const seenUrl = new Set<string>();
@@ -845,7 +845,7 @@ export async function serviceImages(): Promise<{ bad: string[]; limits: string[]
           for (const d of m.dependencies ?? []) {
             for (const e of rt.typed ? [d.code, d.type] : [d.code]) {
               if (!e) continue;
-              if (e.error) { bad.push(`${name}: ${src ?? c} imports "${d.specifier}", which deno cannot resolve in the image (${e.error.split("\n")[0]})`); continue; }
+              if (e.error) { bad.push(`${name}: ${src ?? c} imports "${d.specifier}", which deno cannot resolve in the image\n    deno said: ${e.error.split("\n")[0]}`); continue; }
               if (e.specifier) queue.push({ url: e.specifier, byC: c, spec: d.specifier });
             }
           }
