@@ -14,7 +14,7 @@ import { nowData, nowLines, whyPrData, whyPrLines } from '../../devflow/now.ts';
 import { readUsage, usageFile, usageVerb } from '../../devflow/usage.ts';
 import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
 import { tokenOf } from '../../devflow/spec.ts';
-import { Plane, tripBreaker } from '../../devflow/plane.ts';
+import { downUntil, Plane, tripBreaker } from '../../devflow/plane.ts';
 import { flowTextLines, snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
 import { observedWorld, queueWhatIf, releaseCohort, releaseWhatIf, whatIfOf, whatIfsOf } from '../../devflow/whatif.js';
 import { clock, commentOf, prEvents, prHistory, prTimeline, pushOf, QUERY, reduceRuns, reduceTimeline, releaseEvents, retryDelay, RUNS, SUITES, TIMELINE, writeCache } from '../../devflow/events.ts';
@@ -1258,6 +1258,103 @@ export async function breakerWrites(open, steps) {
     }
     return out;
   } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Hold the only slot while two other reads arrive, then let the first list ask for its next page. */
+export async function planeQueue(status) {
+  const dir = Deno.makeTempDirSync();
+  const keep = { PLANE_CALLS_DIR: Deno.env.get('PLANE_CALLS_DIR'), PLANE_CONCURRENCY: Deno.env.get('PLANE_CONCURRENCY') };
+  Deno.env.set('PLANE_CALLS_DIR', dir);
+  Deno.env.set('PLANE_CONCURRENCY', '1');
+  const fetch = globalThis.fetch, started = Promise.withResolvers(), release = Promise.withResolvers();
+  const order = [];
+  globalThis.fetch = async (url) => {
+    const u = new URL(url);
+    order.push(u.searchParams.get('cursor') ?? u.pathname.split('/').at(-2));
+    if (order.length === 1) {
+      started.resolve();
+      await release.promise;
+      return Response.json({ results: [], next_page_results: true, next_cursor: 'next' }, { status });
+    }
+    return Response.json([]);
+  };
+  try {
+    const plane = new Plane('https://plane.test', 'ws', 'tok');
+    const first = plane.projects();
+    await started.promise;
+    const reads = [first, plane.states('p'), plane.labels('p')];
+    release.resolve();
+    const results = await Promise.allSettled(reads);
+    return { order, results: results.map((r) => r.status), slots: [...Deno.readDirSync(dir)].length };
+  } finally {
+    globalThis.fetch = fetch;
+    for (const [k, v] of Object.entries(keep)) v === undefined ? Deno.env.delete(k) : Deno.env.set(k, v);
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Only the live waiter reserves a slot. The killed waiter stopped updating its ticket before its deadline. */
+export async function planeTickets() {
+  const dir = Deno.makeTempDirSync();
+  const keep = { PLANE_CALLS_DIR: Deno.env.get('PLANE_CALLS_DIR'), PLANE_CONCURRENCY: Deno.env.get('PLANE_CONCURRENCY') };
+  const fetch = globalThis.fetch;
+  try {
+    Deno.env.set('PLANE_CALLS_DIR', dir);
+    Deno.env.set('PLANE_CONCURRENCY', '3');
+    const live = `wait-1000000000000-${Date.now() + 60000}-abcd`;
+    Deno.writeTextFileSync(`${dir}/${live}`, '');
+    const killed = `${dir}/wait-1000000000000-${Date.now() + 60000}-dead`;
+    Deno.writeTextFileSync(killed, '');
+    const stopped = new Date(Date.now() - 3000);
+    Deno.utimeSync(killed, stopped, stopped);
+    Deno.writeTextFileSync(`${dir}/wait-1000000000000-1000000000100-dead`, '');
+    const files = () => [...Deno.readDirSync(dir)].map((f) => f.name === live ? 'live' : f.name).sort();
+    globalThis.fetch = () => Promise.resolve(Response.json(files()));
+    const during = await new Plane('https://plane.test', 'ws', 'tok').projects();
+    return { during, after: files() };
+  } finally {
+    globalThis.fetch = fetch;
+    for (const [k, v] of Object.entries(keep)) v === undefined ? Deno.env.delete(k) : Deno.env.set(k, v);
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Capture the whole diagnostic. Freeze the breaker clock, except when waiting on a held slot. */
+export async function planeDiagnostic(failure) {
+  const dir = Deno.makeTempDirSync();
+  const env = { PLANE_CALLS_DIR: dir, PLANE_CONCURRENCY: '1', PLANE_TIMEOUT_MS: '10' };
+  const keep = Object.fromEntries(Object.keys(env).map((k) => [k, Deno.env.get(k)]));
+  const { fetch } = globalThis, { error } = console, { now } = Date;
+  const lines = [], start = 1000000000000;
+  let fetches = 0;
+  try {
+    for (const [k, v] of Object.entries(env)) Deno.env.set(k, v);
+    if (failure === 'slot') Deno.writeTextFileSync(`${dir}/call-0`, 'held');
+    else Date.now = () => start;
+    console.error = (...args) => lines.push(args.join(' ').replace(/elapsed=\d+ms/, 'elapsed=Nms'));
+    globalThis.fetch = () => {
+      fetches++;
+      if (failure === 'timeout') return Promise.reject(new DOMException('private timeout', 'TimeoutError'));
+      if (failure === 'network') return Promise.reject(new Error('private transport'));
+      if (failure === 429) {
+        if (fetches === 1) return Promise.resolve(Response.json({ results: [], next_page_results: true, next_cursor: 'private cursor' }));
+        if (fetches > 2) return Promise.resolve(Response.json([]));
+      }
+      return Promise.resolve(new Response('private response', { status: failure, headers: { 'retry-after': '0.02', 'x-secret': 'private header' } }));
+    };
+    const plane = new Plane('https://plane.test', 'private-workspace', 'private-token');
+    const project = '12345678-1234-4789-abcd-123456789abc';
+    const request = failure === 429 ? plane.issues(project, true) : plane.comment(project, '12345', 'private body');
+    const [result] = await Promise.allSettled([request]);
+    const until = await downUntil(dir);
+    return { lines, fetches, status: result.status, duration: until === null ? null : until - start };
+  } finally {
+    Date.now = now;
+    globalThis.fetch = fetch;
+    console.error = error;
+    for (const [k, v] of Object.entries(keep)) v === undefined ? Deno.env.delete(k) : Deno.env.set(k, v);
     Deno.removeSync(dir, { recursive: true });
   }
 }
