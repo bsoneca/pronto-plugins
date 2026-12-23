@@ -258,10 +258,11 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 		$drift = ($drift | append $"($path) ($what)")
 		print $"drift: ($path) ($what)"
 		if not $check {
-			# Whole beside the file, then renamed over it: a full disk leaves the old file.
+			# Whole in a temp file of its own beside the destination (mktemp: two applies never share one, so neither renames the
+			# other's half-written file), then renamed over it: a full disk leaves the old file, and a failed step removes the temp file.
 			let dir = ($path | path dirname)
-			let tmp = $"($path).new"
-			must (sh $node $"mkdir -p '($dir)' && rm -f '($tmp)' && \(umask 077 && cat > '($tmp)'\) && chmod ($f.mode) '($tmp)' && mv -f '($tmp)' '($path)' || { rm -f '($tmp)'; exit 1; }" $f.text) $"writing ($path)" | ignore
+			let tmpl = $"($dir)/.(($path | path basename)).XXXXXX"
+			must (sh $node $"tmp=; mkdir -p '($dir)' && tmp=$\(mktemp '($tmpl)'\) && { cat > \"$tmp\" && chmod ($f.mode) \"$tmp\" && mv -f \"$tmp\" '($path)'; } || { [ -z \"$tmp\" ] || rm -f \"$tmp\"; exit 1; }" $f.text) $"writing ($path)" | ignore
 			print $"wrote ($path)"
 			$changed = true
 		}
