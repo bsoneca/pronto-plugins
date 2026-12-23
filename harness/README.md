@@ -198,6 +198,13 @@ templates, the root README, `bin/pronto-factory` and named unit files; the selec
 and store that CI imports remain shared. The summary names the setting or paths
 that forced a full run, or the groups that read each changed input.
 
+Before each group that runs, CI resets access times on exempt tracked files and
+their parent directories up to but excluding the repository root. Reading a file
+or listing a directory, even a mixed one like `bin`, fails the group and prevents
+publication. The trap cannot see a pure existence check (`stat`). If a canary
+cannot detect both kinds of reads on the checkout filesystem, CI warns once and
+runs every group without reusing or publishing passes.
+
 CI installs the tools and resolves fixture modules before comparing any group. It hashes
 the installed tools, runtimes and CUE cache, then runs against that cache offline. The
 release summary reports actual skips and wall time including planning. On eligible PRs,

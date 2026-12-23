@@ -42,6 +42,25 @@ _independentDiffs: [
 	["harness/README.md", "harness/files/tests/lint.ts", "tests/unit/harness.cue", "tests/unit/harness.js"],
 ]
 cases: {
+	for action, probe in {
+		reading: {readFile: "bin/pronto-factory", path: "bin/pronto-factory"}
+		listing: {listDir: "bin", path: "bin"}
+		deleting: {deleteFile: "bin/pronto-factory", path: "bin/pronto-factory"}
+	} {
+		"release read trap fails a green command \(action) \(probe.path) and resets for the next group": {suite: "harness", steps: [
+			{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, "bin/pronto-factory", "bin/shared"], [
+				{reuse: true, plan: _plan, readFile: _leafA, summary: "actual=pass result=publish"},
+				_warm & {summary: "Read trap: active on 4 paths\n- group:a: prediction=hit actual=skipped"},
+				probe & {reuse: true, plan: _plan, summary: "group:a: read independent inputs: \"\(probe.path)\""}, _warm,
+			]], expect: [[_groups, [], 0], [[], ["a", "b", "cross"], 0], [_groups, [], 1], [["--group a"], ["b", "cross"], 0]]},
+		]}
+	}
+	"release read trap unavailable runs everything without publishing or reusing": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
+			{reuse: true, plan: _plan, deadTrap: true, summary: "read trap unavailable"}, _warm,
+			{reuse: true, plan: _plan}, _warm & {deadTrap: true}, _warm,
+		]], expect: [[_groups, [], 0], [_groups, [], 0], [_groups, [], 0], [_groups, [], 0], [[], ["a", "b", "cross"], 0]]},
+	]}
 	"factory, machine and harness diffs reuse every group while shared engine edits run all": {suite: "harness", steps: [
 		{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, for paths in _independentDiffs for f in paths {f}], [
 			{reuse: true, plan: _plan}, for paths in _independentDiffs {_warm & {also: paths}},

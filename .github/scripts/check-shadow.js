@@ -2,14 +2,14 @@
 // replay the declared inputs on both sides of the command, not a syscall log.
 import { claim, observation } from "../../tests/unit/shadow.js";
 import { key, sha } from "../../tests/unit/select.js";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const env = (name) => Deno.env.get(name);
 const text = (bytes) => new TextDecoder().decode(bytes);
 
-function inputs(paths) {
+function inputs(paths, trackedOnly = false) {
   const files = new Deno.Command("git", {
-    args: ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...paths],
+    args: ["ls-files", "-z", "--cached", ...(trackedOnly ? [] : ["--others", "--exclude-standard"]), "--", ...paths],
   }).outputSync();
   if (!files.success) throw new Error("cannot enumerate check inputs");
   return text(files.stdout).split("\0").filter(Boolean);
@@ -59,6 +59,44 @@ function releasePlan([program, ...args]) {
 
 function independent(spec, path) {
   return spec.independentFiles.includes(path) || spec.independent.some((dir) => path.startsWith(`${dir}/`));
+}
+
+// Reset only atime. A read or directory listing advances it under relatime;
+// a pure existence check (stat) is invisible.
+function arm(paths) {
+  if (!paths.size) return () => [];
+  const args = ["-ahc", "-t", "200001010000", "--", ...paths];
+  if (!new Deno.Command("touch", { args, env: { TZ: "UTC" } }).outputSync().success) throw new Error("cannot reset atime");
+  return () => [...paths].filter((p) => {
+    try { return Deno.lstatSync(p).atime?.getTime() !== Date.UTC(2000, 0, 1); }
+    catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+      paths.delete(p); // Attribute a deletion only to the group that removed it.
+      return true;
+    }
+  });
+}
+
+function readTrap() {
+  try {
+    const dir = Deno.makeTempDirSync({ dir: "." }), file = join(dir, "probe");
+    try {
+      Deno.writeTextFileSync(file, "probe");
+      const reads = arm(new Set([file, dir]));
+      if (reads().length) throw new Error("cannot arm canary");
+      Deno.readFileSync(file);
+      Array.from(Deno.readDirSync(dir));
+      if (reads().length !== 2) throw new Error("atime unavailable");
+    } finally { Deno.removeSync(dir, { recursive: true }); }
+    const spec = JSON.parse(Deno.readTextFileSync(`${env("RUNNER_TEMP")}/check-shadow.json`));
+    const paths = new Set(inputs([], true).filter((p) => independent(spec, p)));
+    for (const p of paths) if (dirname(p) !== ".") paths.add(dirname(p));
+    report(`Read trap: active on ${paths.size} paths`);
+    return paths;
+  } catch {
+    report("Warning: read trap unavailable; running all groups without reuse or publication");
+    return null;
+  }
 }
 
 // Actions also recognizes legacy ##[commands] in the middle of a line.
@@ -170,10 +208,10 @@ function report(line) {
   catch { console.warn("shadow summary unavailable"); }
 }
 
-async function run(name, command, exact = [], reuse = false) {
+async function run(name, command, exact = [], reuse = false, trap = new Set()) {
   let state = "unavailable", result = state, finish, reason;
   try {
-    ({ state, finish, reason } = predict(env("RUNNER_TEMP"), name, command, exact, reuse));
+    if (trap) ({ state, finish, reason } = predict(env("RUNNER_TEMP"), name, command, exact, reuse));
   } catch { console.warn(`${name}: shadow unavailable`); }
 
   if (reuse && state === "hit") {
@@ -183,13 +221,17 @@ async function run(name, command, exact = [], reuse = false) {
   if (reuse && state === "miss") report(`${name}: reason=${reason}`);
   const start = performance.now();
   const [program, ...args] = command;
+  const reads = arm(trap ?? new Set());
   const status = await new Deno.Command(program, { args }).spawn().status;
+  const touched = reads();
+  if (touched.length) report(`${name}: read independent inputs: ${touched.map(quoted).join(", ")}`);
+  const code = status.code || Number(touched.length > 0);
   const seconds = (performance.now() - start) / 1000;
-  try { if (finish) result = finish(status.success); }
+  try { if (finish) result = finish(code === 0); }
   catch { console.warn(`${name}: shadow comparison unavailable`); }
   const potential = state === "hit" ? seconds : 0;
-  report(`${name}: shadow prediction=${state} actual=${status.success ? "pass" : "fail"} result=${result} seconds=${seconds.toFixed(2)} potential_seconds=${potential.toFixed(2)} skips=0 skipped_seconds=0`);
-  return { code: status.code, seconds, potential };
+  report(`${name}: shadow prediction=${state} actual=${code ? "fail" : "pass"} result=${result} seconds=${seconds.toFixed(2)} potential_seconds=${potential.toFixed(2)} skips=0 skipped_seconds=0`);
+  return { code, seconds, potential };
 }
 
 if (import.meta.main) {
@@ -201,9 +243,10 @@ if (import.meta.main) {
     Deno.exit((await run(name, command)).code);
   }
   const reuse = reusable(groups);
+  const trap = readTrap();
   let seconds = 0, potential = 0, code = 0, skips = 0;
   for (const group of groups) {
-    const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse.has(group));
+    const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse.has(group), trap);
     if (result.skipped) skips++;
     seconds += result.seconds;
     potential += result.potential;
