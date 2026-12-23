@@ -1,5 +1,3 @@
-use tools.nu [run-mise]
-
 def main [command?: string, ...extra: string] {
     if ($extra | is-not-empty) or ($command not-in [calibrate replay]) {
         print --stderr 'usage: ./saytw --script ./factory/evolution/run.nu calibrate|replay'
@@ -7,12 +5,12 @@ def main [command?: string, ...extra: string] {
     }
     let args = [exec deno@2.5.0 -- deno run --no-config --cached-only --no-prompt]
     if $command == 'calibrate' {
-        run-mise ...$args factory/evolution/calibrate.js
+        ^./saytw --script tools.nu mise ...$args factory/evolution/calibrate.js
         return
     }
     let root = mktemp --directory | path expand
     let result = do {
-        run-mise ...$args $"--allow-read=($root)" $"--allow-write=($root)" factory/evolution/replay.js $root
+        ^./saytw --script tools.nu mise ...$args $"--allow-read=($root)" $"--allow-write=($root)" factory/evolution/replay.js $root
     } | complete
     rm --recursive $root
     print --no-newline $result.stdout
