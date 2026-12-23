@@ -1356,7 +1356,7 @@ cases: "a refused navigation is judged by its address, query included, and a ste
 		{call: "harness.blockedAsked", args: [["https://app.example/auth/oidc/google/start?return=%2F"], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
 		{get: "holds", expect: false, why: "a return path without the invite is not the one asked for"},
 		{call: "harness.blockedAsked", args: [["https://app.example/auth/oidc/google/start?return=%2F"], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
-		{get: "at", expect: ["/auth/oidc/google/start?return=%2F"], why: "the failure can say what was refused at that path"},
+		{get: "at", expect: ["GET /auth/oidc/google/start?return=%2F"], why: "the failure can say what was refused at that path: its method, path and query"},
 		{call: "harness.blockedAsked", args: [["https://app.example/auth/oidc/google/start?return=%2F%3Fref%3DWXYZ9999", _blockedAsk], _blockedPath, "ref%3DABCD1234$"]},
 		{get: "holds", expect: true, why: "any refused request of the path may be the one"},
 		{call: "harness.blockedAsked", args: [["https://app.example/other?next=/auth/oidc/google/start&ref%3DABCD1234"], _blockedPath, "ref%3DABCD1234"]},
@@ -1367,5 +1367,40 @@ cases: "a refused navigation is judged by its address, query included, and a ste
 		{get: "holds", expect: true, why: "a new tab starts the actor's list anew, and the handler registered before it still records into the new one"},
 		{call: "harness.blockedAfterNewTab", args: [[_blockedAsk], [], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
 		{get: "holds", expect: false, why: "what a tab before the swap refused is not the new tab's"},
+	]
+}
+
+// The sign-in a guest with saved work starts is a POST whose body carries the return path and the guest's token (the shell fetches it, so its address
+// has no query): `blocked` reads the body too, each of path-and-query and body alone, and never prints a body.
+_blockedPost: {method: "POST", url: *"https://app.example/auth/oidc/google/start" | string, body: *"id_token_hint=SECRET-GUEST-TOKEN&return=%2F%3Fref%3DABCD1234" | string}
+cases: "a refused post is judged by its body, each part alone, and a failure never prints the body": {
+	suite: "harness"
+	steps: [
+		{call: "harness.blockedAsked", args: [[_blockedPost], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: true, why: "the return path is in the body of the post, not in its address"},
+		{call: "harness.blockedAsked", args: [[_blockedPost & {body: "id_token_hint=SECRET-GUEST-TOKEN&return=%2F"}], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: false, why: "a post whose body lacks the invite is not the one asked for"},
+		{call: "harness.blockedAsked", args: [[_blockedPost & {body: "id_token_hint=SECRET-GUEST-TOKEN&return=%2F"}], _blockedPath, "return=%2F%3Fref%3DABCD1234", "SECRET-GUEST-TOKEN"]},
+		{get: "at", expect: ["POST /auth/oidc/google/start (body not shown)"], why: "the failure says the method, the path and that there was a body"},
+		{call: "harness.blockedAsked", args: [[_blockedPost & {body: "id_token_hint=SECRET-GUEST-TOKEN&return=%2F"}], _blockedPath, "return=%2F%3Fref%3DABCD1234", "SECRET-GUEST-TOKEN"]},
+		{get: "leaks", expect: false, why: "the token in the body is in no failure text"},
+		{call: "harness.blockedAsked", args: [[_blockedPost], _blockedPath, "return=%2F%3Fref%3DABCD1234", "SECRET-GUEST-TOKEN"]},
+		{get: "leaks", expect: false, why: "nor when the post matches"},
+		{call: "harness.blockedAsked", args: [[_blockedPost & {url: "https://app.example/other"}], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: false, why: "a body counts only at the path asked for"},
+		{call: "harness.blockedAsked", args: [[{method: "POST", url: "https://app.example/auth/oidc/google/start?a=x", body: "y=1"}], _blockedPath, "a=xy=1"]},
+		{get: "holds", expect: false, why: "the query and the body are tested apart: no pattern holds across the two joined"},
+		{call: "harness.blockedAsked", args: [[{method: "POST", url: "https://app.example/auth/oidc/google/start?a=x", body: "y=1"}], _blockedPath, "y=1"]},
+		{get: "holds", expect: true, why: "each alone still holds: the body"},
+		{call: "harness.blockedAsked", args: [[{method: "POST", url: "https://app.example/auth/oidc/google/start?a=x", body: "y=1"}], _blockedPath, "a=x"]},
+		{get: "holds", expect: true, why: "each alone still holds: the address, whatever the body"},
+		{call: "harness.blockedAsked", args: [[{method: "GET", url: "https://app.example/auth/oidc/google/start?a=x"}], _blockedPath, "null"]},
+		{get: "holds", expect: false, why: "no body is no text: a request without one is not tested as \"null\""},
+		{call: "harness.blockedAsked", args: [[{method: "GET", url: "https://app.example/auth/oidc/google/start?a=x"}], _blockedPath, "undefined"]},
+		{get: "holds", expect: false, why: "nor as \"undefined\""},
+		{call: "harness.blockedAsked", args: [[_blockedPost, {method: "GET", url: "https://app.example/auth/oidc/google/start?a=x"}], _blockedPath, "a=x"]},
+		{get: "recordedFirst", expect: true, why: "each request is kept before it is refused, so a step that polls sees it as soon as the page has left"},
+		{call: "harness.blockedAsked", args: [[{method: "GET", url: "https://app.example/auth/oidc/google/start?a=x", body: ""}], _blockedPath, "a=x"]},
+		{get: "at", expect: ["GET /auth/oidc/google/start?a=x"], why: "an empty body is no body"},
 	]
 }

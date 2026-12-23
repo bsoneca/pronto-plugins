@@ -304,7 +304,7 @@ _expects: {
 	attached: {attached: #Sel} // in the page, shown or not
 	never: {never: string} // no address the page (this tab, since a `revisit`) has asked for so far holds this
 	asked: {asked: string} // an address the page (this tab, since a `revisit`) has asked for holds this
-	blocked: {blocked: {path: string, matches: string}} // a request a `block` refused (this tab, since a `revisit`) has this in its path and this pattern in its path and query: the page it left is not read, a refused navigation having replaced it with the browser's error page
+	blocked: {blocked: {path: string, matches: string}} // a request a `block` refused (this tab, since a `revisit`) has this in its path and this pattern in its path and query, or in its body (each alone): the page it left is not read, a refused navigation having replaced it with the browser's error page, and a failure names the method, path and query, never the body
 	count: {count: {of: #Sel, is?: int, atLeast?: int}}
 	text: {text: {of: #Sel, is?: string, has?: string, msg?: string}} // msg: a key of the app's `messages`
 	value: {value: {of: #Sel, is: string}}
