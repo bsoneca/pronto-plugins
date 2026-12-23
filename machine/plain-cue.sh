@@ -30,7 +30,8 @@ brew=$(command -v brew 2>/dev/null || true)
 dir=${CUE_SHIM_DIR:-}
 if [ -z "$dir" ]; then
   [ -n "$brew" ] || { echo "plain-cue: no brew here, and no CUE_SHIM_DIR naming the folder of the plain cue; nothing to do" >&2; case "${1:-}" in --remove|--has-script) exit 3 ;; esac; exit 1; }
-  dir=$("$brew" --prefix)/bin
+  dir=$("$brew" --prefix) || { echo "plain-cue: brew --prefix failed (above), so the plain cue's folder is not known; nothing changed" >&2; exit 1; }
+  dir=$dir/bin
 fi
 target=$dir/cue
 # HOMEBREW_NO_AUTO_UPDATE: a link and an unlink need no update, and a slow one holds the command.
@@ -62,9 +63,10 @@ relink() {
 }
 
 # Whether this command has anything of its own at the name: the script, or one set aside by an interrupted --remove.
+# Exit 0 yes; 3 none, or no folder to look in; any other code is an error (brew --prefix failing, say).
 if [ "${1:-}" = --has-script ]; then
   if ours "$target" || [ -e "$dir/.cue.removed" ]; then exit 0; fi
-  exit 1
+  exit 3
 fi
 
 if [ "${1:-}" = --remove ]; then

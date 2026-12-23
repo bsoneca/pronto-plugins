@@ -1589,5 +1589,13 @@ cases: "bin/pronto-machine plain-cue makes the plain cue the budget's wrapper, u
 		{get: "neverRanName", expect: "absent"},
 		{use: "r"},
 		{get: "neverRanBudget", expect: "gone"},
+			{use: "r"},
+		{get: "prefixFail.code", expect: 1, why: "brew --prefix fails (a deleted current folder does it): remove cannot tell whether the script stands, and must not take it for none"},
+		{use: "r"},
+		{get: "prefixFail.err", matches: "brew --prefix failed"},
+		{use: "r"},
+		{get: "prefixFailBudget", expect: "kept"},
+		{use: "r"},
+		{get: "prefixFailScript", expect: "script"},
 	]
 }

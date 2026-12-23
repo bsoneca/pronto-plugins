@@ -1510,7 +1510,7 @@ ln -s '${Deno.execPath()}' '${tmp}/tools/deno'
 mkdir -p '${prefix}/opt' && ln -s ../Cellar/cue/0.18.0 '${prefix}/opt/cue'
 ln -s ../Cellar/cue/0.18.0/bin/cue '${prefix}/bin/cue' && touch '${prefix}/.linked'
 printf '#!/bin/sh\\nexit 0\\n' > '${tmp}/tools/launchctl'
-printf '#!/bin/sh\\necho "$*" >> "$FAKE_BREW_LOG"\\nP=$FAKE_PREFIX\\ncase "$1" in\\n  --prefix) echo "$P" ;;\\n  list) [ -n "$FAKE_LIST_FAIL" ] && exit 1; echo "cue 0.18.0" ;;\\n  unlink) [ -n "$FAKE_UNLINK_FAIL" ] && exit 1; rm -f "$P/.linked"; [ -L "$P/bin/cue" ] && rm "$P/bin/cue"; exit 0 ;;\\n  link) [ -n "$FAKE_LINK_FAIL" ] && exit 1; [ -e "$P/.linked" ] && { echo "Already linked" >&2; exit 0; }; [ -e "$P/bin/cue" ] && { echo "Could not symlink bin/cue" >&2; exit 1; }; ln -s ../Cellar/cue/0.18.0/bin/cue "$P/bin/cue" && touch "$P/.linked" ;;\\nesac\\n' > '${tmp}/tools/brew'
+printf '#!/bin/sh\\necho "$*" >> "$FAKE_BREW_LOG"\\nP=$FAKE_PREFIX\\ncase "$1" in\\n  --prefix) [ -n "$FAKE_PREFIX_FAIL" ] && exit 1; echo "$P" ;;\\n  list) [ -n "$FAKE_LIST_FAIL" ] && exit 1; echo "cue 0.18.0" ;;\\n  unlink) [ -n "$FAKE_UNLINK_FAIL" ] && exit 1; rm -f "$P/.linked"; [ -L "$P/bin/cue" ] && rm "$P/bin/cue"; exit 0 ;;\\n  link) [ -n "$FAKE_LINK_FAIL" ] && exit 1; [ -e "$P/.linked" ] && { echo "Already linked" >&2; exit 0; }; [ -e "$P/bin/cue" ] && { echo "Could not symlink bin/cue" >&2; exit 1; }; ln -s ../Cellar/cue/0.18.0/bin/cue "$P/bin/cue" && touch "$P/.linked" ;;\\nesac\\n' > '${tmp}/tools/brew'
 chmod +x '${tmp}/tools/brew' '${tmp}/tools/launchctl'
 ln -s '${tmp}/tools/brew' '${tmp}/nodeno/brew'`);
     // The keg's cue: prints what it was asked and its stdin, exits FAKE_EXIT, or holds (FAKE_HOLD) until a TERM, which it notes.
@@ -1669,6 +1669,13 @@ exit "\${FAKE_EXIT:-0}"
     await installer({ ...removeEnv, FAKE_UNLINK_FAIL: "1" });
     out.removeUnlinkFull = await run("/bin/sh", [`${machine}install.sh`, "--remove"], { ...removeEnv, FAKE_UNLINK_FAIL: "1" });
     out.removeUnlinkBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
+    // brew --prefix fails (a deleted current folder does it) while the script stands: remove cannot tell, so the budget and the script stay.
+    await reset();
+    await sh(`rm -rf '${home2budget}'; mkdir -p '${home2budget}'; cp -L '${tmp}/budget/'* '${home2budget}/'`);
+    await installer(removeEnv);
+    out.prefixFail = await run("/bin/sh", [`${machine}install.sh`, "--remove"], { ...removeEnv, CUE_SHIM_DIR: "", FAKE_PREFIX_FAIL: "1" });
+    out.prefixFailBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
+    out.prefixFailScript = await isScript();
     // plain-cue never ran and someone unlinked Homebrew's cue on purpose: remove does not link it back.
     await reset();
     await sh(`rm -f '${prefix}/bin/cue' '${prefix}/.linked'; rm -rf '${home2budget}'; mkdir -p '${home2budget}'; cp -L '${tmp}/budget/'* '${home2budget}/'`);
