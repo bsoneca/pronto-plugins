@@ -15,6 +15,8 @@ _pageErrors: {
 	"a rejection handled a moment later": {script: "const p = Promise.reject(new Error(\"late\")); setTimeout(() => p.catch(() => {}), 20)", reported: ["late"], why: "Chromium reports it without SES, and so does the runner"}
 	"two separate errors of one message": {script: "setTimeout(() => { throw new Error(\"same\") }, 20); setTimeout(() => { throw new Error(\"same\") }, 40)", reported: ["same", "same"], why: "one event counts once, two events count twice"}
 	"a thrown string": {script: "setTimeout(() => { throw \"a string\" }, 20)", reported: ["a string"]}
+	"a thrown undefined": {script: "setTimeout(() => { throw undefined }, 20)", reported: ["undefined"]}
+	"a rejection with undefined": {script: "Promise.reject(undefined)", reported: ["undefined"]}
 	"a thrown null": {script: "setTimeout(() => { throw null }, 20)", reported: ["null"]}
 	"a thrown object whose message getter throws": {script: "setTimeout(() => { throw { get message() { throw new Error(\"getter\") } } }, 20)", reported: ["Object"]}
 	"a rejection with a string": {script: "Promise.reject(\"plain\")", reported: ["plain"]}
@@ -49,5 +51,14 @@ cases: {
 	"Playwright's pageerror alone says nothing of a throw under SES": {suite: "harness", steps: [
 		{call: "harness.pageErrors", args: [{script: _throw, ses: true}]},
 		{get: "native", expect: [], why: "the blindness PRONTO-4724 is about; the listener is what counts the error"},
+	]}
+	// A page that does not answer may have thrown what the runner cannot know: it is said, and the runner fails the scenario.
+	"a page that does not answer is silent": {suite: "harness", steps: [
+		{call: "harness.pageErrors", args: [{script: _throw, ses: true, hang: true}]},
+		{get: "flush", expect: "silent"},
+	]}
+	"a page that answers is not": {suite: "harness", steps: [
+		{call: "harness.pageErrors", args: [{script: _throw, ses: true}]},
+		{get: "flush", expect: "answered"},
 	]}
 }

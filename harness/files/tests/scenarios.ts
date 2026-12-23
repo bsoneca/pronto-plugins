@@ -127,11 +127,15 @@ const pageErrors: string[] = [];
 // The scenarios whose page threw: failed in the verdict, whatever their steps did.
 const pageErrorIds = new Set<string>();
 // A page's errors reach the runner as events: its flush answers after every one the page sent before (scenarios/pageerrors.ts).
-// It runs before a page is closed or navigated away for good, so an error thrown just before is counted; a page that does not answer in 5 s is left.
-const watched = new Map<Page, () => Promise<void>>();
+// It runs before a page is closed or navigated away for good, so an error thrown just before is counted. A page that does not
+// answer in 5 s may have thrown what the runner cannot know: that fails its scenario, never passes it.
+const watched = new Map<Page, { flush: (ms?: number) => Promise<"answered" | "silent">; id: string; key: string }>();
+const flushed = async (p: Page) => {
+  const w = watched.get(p);
+  if (w && await w.flush() === "silent") { pageErrorIds.add(w.id); pageErrors.push(`${w.id}/${w.key}: the page did not answer in 5 s, so the page errors it threw are unknown`); }
+};
 // The declared page errors each actor's page threw, by "scenario/actor".
 const provoked = new Map<string, Set<string>>();
-const flushed = (p: Page) => closing(watched.get(p)?.() ?? Promise.resolve(), 5_000);
 
 // A flag (flags_spec.cue) as the door answers it, asked once and held: a step marked with one runs
 // only where that flag is on. A flag the door says is off, disabled or not there (ofrepFlag, scenarios/select.ts)
@@ -349,10 +353,11 @@ export class Run {
     page.on("requestfailed", (r) => { const u = call(r.url()); if (u) mark(`failed ${r.method()} ${u}: ${r.failure()?.errorText ?? "?"}`); });
     // An error this actor's scenario provokes on purpose is declared on the actor (`expectPageErrors`, its full message): it is not a failure, and not seeing it is.
     const declared: string[] = a.def.expectPageErrors ?? [];
-    watched.set(page, (await watchPageErrors(page, (message) => {
+    const watch = await watchPageErrors(page, (message) => {
       if (declared.includes(message)) { (provoked.get(`${this.s.id}/${key}`) ?? provoked.set(`${this.s.id}/${key}`, new Set()).get(`${this.s.id}/${key}`)!).add(message); return; }
       pageErrorIds.add(this.s.id); pageErrors.push(`${this.s.id}/${key}: ${message}`);
-    })).flush);
+    });
+    watched.set(page, { flush: watch.flush, id: this.s.id, key });
     page.on("console", (m) => { a.consoles.push(`${key} ${m.type()}: ${m.text()}`); if (a.consoles.length > 60) a.consoles.shift(); });
     hooks.tab?.(this, a);
     await cdp.send("WebAuthn.enable");

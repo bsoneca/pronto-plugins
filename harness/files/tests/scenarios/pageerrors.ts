@@ -24,12 +24,14 @@ export const listen = `(() => {
   };
   const tell = (message) => { try { send(message); } catch { /* the page is going */ } };
   // An error event with no error behind it is the browser's own notice, which pageerror never says: a
-  // ResizeObserver loop, a Worker's error passed up (the worker's own throw reaches pageerror itself),
-  // and a null thrown ("Uncaught null"), which is the one of them that is the page's.
+  // ResizeObserver loop, a Worker's error passed up (the worker's own throw reaches pageerror itself).
+  // The page's own are a thrown null or undefined ("Uncaught null"). One limit: a script of another
+  // origin that throws shows the page only "Script error." (no message, no error), where pageerror
+  // without SES has the real message through the devtools; that one is not counted under SES.
   add("error", (ev) => {
     if (ev.target !== win) return;
     if (ev.error !== undefined && ev.error !== null) tell(text(ev.error));
-    else if (ev.message === "Uncaught null") tell("null");
+    else { const m = /^Uncaught (null|undefined)$/.exec(ev.message); if (m) tell(m[1]); }
   }, true);
   add("unhandledrejection", (ev) => tell(text(ev.reason)), true);
 })();`;
@@ -49,5 +51,14 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
   await page.addInitScript(listen);
   // A report is an event from the page that the browser delivers in order with the answer to a later
   // call on the same connection: once this call has answered, every error thrown before it is counted.
-  return { flush: async () => { if (!page.isClosed()) await page.evaluate(() => 0).catch(() => {}); } };
+  // A page that does not answer within `ms` is "silent": what it threw is unknown, which the runner fails on.
+  return {
+    flush: async (ms = 5000): Promise<"answered" | "silent"> => {
+      if (page.isClosed()) return "answered";
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const silent = new Promise<"silent">((r) => { timer = setTimeout(() => r("silent"), ms); });
+      try { return await Promise.race([page.evaluate(() => 0).then(() => "answered" as const, () => "answered" as const), silent]); }
+      finally { clearTimeout(timer); }
+    },
+  };
 }

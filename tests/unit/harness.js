@@ -1039,11 +1039,10 @@ export function linkedCaseCache() {
 // What the scenario runner counts as a page error (harness/files/tests/scenarios/pageerrors.ts, PRONTO-4724): a real Chromium
 // on a stand-in page, with or without SES's lockdown (native/ses.umd.min.js, the file omnishell ships), its `script` run in the page.
 // `reported` is what the runner counts; `native` is Playwright's own pageerror, which is all the runner saw before. `nav` runs
-// `script` and then navigates away at once; `close` closes the page right after, the way a scenario's end does.
-import { chromium } from "npm:playwright@1.65.1";
+// `script` and then navigates away at once; `close` closes the page right after, the way a scenario's end does; `flush` is what the runner learns of the page at the end.
 import { watchPageErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
 const ses = Deno.readTextFileSync(new URL("../../native/ses.umd.min.js", import.meta.url));
-export async function pageErrors({ script, ses: locked = false, nav = false, close = false }) {
+export async function pageErrors({ script, ses: locked = false, nav = false, close = false, hang = false }) {
   const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => {
     const path = new URL(r.url).pathname;
     if (path === "/frame") return new Response(`<script>setTimeout(() => { throw new Error("frame") }, 10)</script>`, { headers: { "content-type": "text/html" } });
@@ -1051,7 +1050,9 @@ export async function pageErrors({ script, ses: locked = false, nav = false, clo
     if (path.startsWith("/missing")) return new Response("no", { status: 404 });
     return new Response("<!doctype html><p>x", { headers: { "content-type": "text/html" } });
   });
-  const browser = await chromium.launch();
+  // Playwright is loaded here, so the other cases of the suite run where it cannot (it reads the home folder: --allow-sys). On CI the runner's own Chrome is used.
+  const { chromium } = await import("npm:playwright@1.65.1");
+  const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
   try {
     const page = await browser.newPage();
     const native = [], reported = [];
@@ -1063,8 +1064,10 @@ export async function pageErrors({ script, ses: locked = false, nav = false, clo
     else await page.addScriptTag({ content: script });
     // No wait where the case is about the runner not waiting: `nav` ends at the navigation, `close` runs a throw in the script itself.
     if (!nav && !close) await page.waitForTimeout(150);
-    await watch.flush();
+    // `hang`: the page runs a loop that never ends, so it cannot answer; the flush says so after 300 ms.
+    if (hang) void page.evaluate("while (true) {}").catch(() => {});
+    const flush = await watch.flush(hang ? 300 : 5000);
     if (close) await page.close();
-    return { native, reported };
-  } finally { await browser.close(); await server.shutdown(); }
+    return { native, reported, flush };
+  } finally { await (hang ? browser.close().catch(() => {}) : browser.close()); await server.shutdown(); }
 }
