@@ -1,6 +1,9 @@
 // The harness's flake filing (harness/files/tests/scenarios/flakes.ts) on a fake board: one that
 // refuses, one that is missing, one that files. Each call is one filing into a fresh marks folder.
-import { fileFlake } from "../../harness/files/tests/scenarios/flakes.ts";
+import * as flakes from "../../harness/files/tests/scenarios/flakes.ts";
+const { fileFlake } = flakes;
+// What a filing says of the run (flakes.ts fileFlake's `report`), without a failure's facts.
+const report = { ran: 4, commit: "abc1234", run: "a local run" };
 import { casesKey, cueEnv, lockArgs, sha } from "../../harness/files/tests/unit/select.js";
 import { claim, observation } from "./shadow.js";
 import machine from "./shadow.json" with { type: "json" };
@@ -117,7 +120,7 @@ export function shadowPrivate(cmd, env, open) {
 
 // Two independent copies of the runner. The fixture's unobserved switch simulates
 // a false prediction without changing the cases, modules or observed inputs.
-export async function shadowRuns(runs, cases, node = true) {
+export async function shadowRuns(runs, cases, node = true, outs = []) {
   const root = await Deno.makeTempDir();
   const shared = `${root}/shared`;
   try {
@@ -155,13 +158,27 @@ export const registry = (_suite) => ({ sample: { check: ${check} } });`);
         for (const f of Deno.readDirSync(shared)) if (f.name.endsWith(".json")) await Deno.copyFile(`${shared}/${f.name}`, `${root}/${publish}/${f.name}`);
       }
       const out = new TextDecoder().decode(r.stdout);
+      outs.push(out);
       const m = /(?:shadow|main) prediction=(\w+) actual=(\w+) result=(\w+)/.exec(out);
-      if (!m) throw new Error(`no comparison: ${out} ${new TextDecoder().decode(r.stderr)}`);
+      if (!m) throw new Error(`no comparison: exit ${r.code} signal ${r.signal} ${out} ${new TextDecoder().decode(r.stderr)}`);
       results.push([m[1], m[2], m[3], r.code, /^sample > executes \.\.\. (ok|FAILED)/m.test(out)]);
     }
     const records = [...Deno.readDirSync(shared)].filter((f) => f.name.endsWith(".json")).map((f) => Deno.readTextFileSync(`${shared}/${f.name}`));
     return { results, leaked: records.some((s) => /Etc\/UTC|sample|input|TMPDIR|fixture|TZ/.test(s) || s.includes(root)) };
   } finally { await Deno.remove(root, { recursive: true }); }
+}
+
+const endedByItself = (out) => /^ok \| 0 passed \| 0 failed/m.test(out) && !/Deno\.exit/.test(out);
+
+// A run that is skipped on a hit says so and ends by itself, so deno finishes reporting it: its stdout holds the line, deno's own
+// summary after it, and no note about an exit. A Deno.exit right after the write ends the run before the reporter has the line:
+// deno 2.5.0 (ci's) loses it about one run in 250 under load and prints no summary, deno 2.9 keeps it and notes the exit
+// (PRONTO-4372, "no comparison:"). Each of six skipped runs is [said, ended by itself].
+export async function skipEnds(cases) {
+  const outs = [];
+  const hit = { copy: "b", reader: true, baseline: "green" };
+  await shadowRuns([{ copy: "a", event: "push", all: true, publish: "green" }, hit, hit, hit, hit, hit, hit], cases, false, outs);
+  return outs.slice(1).map((o) => [/main prediction=hit actual=skipped result=cached/.test(o), endedByItself(o)]);
 }
 
 // The unit runner's lock flags (UNIT_LOCK, PRONTO-973), and what deno does with them: `deno info` on a module importing one
@@ -213,7 +230,7 @@ async function filing(run, github = false) {
   const marks = await Deno.makeTempDir();
   const said = [];
   try {
-    const r = await fileFlake({ id: "demo", cmd: "board", args: [], marks, run, github, say: (l) => said.push(l) }).then((r) => ({ threw: false, filed: r.filed, error: null }), (e) => ({ threw: true, filed: null, error: e.message }));
+    const r = await fileFlake({ id: "demo", cmd: "board", args: [], marks, report, run, github, say: (l) => said.push(l) }).then((r) => ({ threw: false, filed: r.filed, error: null }), (e) => ({ threw: true, filed: null, error: e.message }));
     const marker = await Deno.readTextFile(`${marks}/demo`).catch(() => null);
     return { ...r, marker, said };
   } finally { await Deno.remove(marks, { recursive: true }); }
@@ -226,7 +243,7 @@ export async function unmarked() {
   const blocker = await Deno.makeTempFile();
   const said = [];
   try {
-    return await fileFlake({ id: "demo", cmd: "board", args: [], marks: `${blocker}/marks`, say: (l) => said.push(l), run: () => Promise.resolve({ success: true, stdout: "PRONTO-700\n", stderr: "" }) })
+    return await fileFlake({ id: "demo", cmd: "board", args: [], marks: `${blocker}/marks`, report, say: (l) => said.push(l), run: () => Promise.resolve({ success: true, stdout: "PRONTO-700\n", stderr: "" }) })
       .then((r) => ({ threw: false, filed: r.filed, said: said.length }), () => ({ threw: true, said: said.length }));
   } finally { await Deno.remove(blocker); }
 }
@@ -524,6 +541,58 @@ export async function sharedRun(scenarios, width) {
   return { overlaps: [...new Set(overlaps)].sort(), order, most };
 }
 export const lanes = (claimed, stack, perLane, asked) => lanesWithin(claimed, stack, perLane, asked);
+
+// PRONTO-2416: who runs beside a scenario when it asks. A scenario with `after` waits until those have asked (and ended), then asks `beside()`
+// and ends, so a case can make a neighbour start or end before a scenario asks. Returns what each saw, sorted.
+export async function besideWhenAsked(scenarios, width) {
+  const seen = {}, asked = {}, open = {};
+  for (const s of scenarios) asked[s.id] = new Promise((r) => { open[s.id] = r; });
+  const queue = scenarios.map((s) => ({ id: s.id, shares: s.shares }));
+  await runShared(queue, width, async (s, beside) => {
+    const after = scenarios.find((x) => x.id === s.id).after ?? [];
+    // One with nothing to wait for asks at once, before the scenarios behind it start; the others let those they wait for end first, so
+    // the neighbours are those still running when they ask.
+    if (after.length) { await Promise.all(after.map((id) => asked[id])); await new Promise((r) => setTimeout(r, 5)); }
+    seen[s.id] = beside().map((x) => x.id).sort();
+    open[s.id]();
+  });
+  return seen;
+}
+
+// PRONTO-2416: the body of the flake filed for a scenario that failed with `failure`, as the board is handed it (--title, --body), and what came before them.
+export async function flakeFiled(failure) {
+  const marks = await Deno.makeTempDir();
+  let args = [];
+  try {
+    await fileFlake({ id: "online", cmd: "board", args: ["REPO", "--app", "bc"], marks, report: { ...report, failure }, say: () => {}, run: (_c, a) => { args = a; return Promise.resolve({ success: true, stdout: "PRONTO-700\n", stderr: "" }); } });
+    const at = (flag) => args[args.indexOf(flag) + 1];
+    return { before: args.slice(0, args.indexOf("--title")), title: at("--title"), body: at("--body") };
+  } finally { await Deno.remove(marks, { recursive: true }); }
+}
+export const loadWaitsOf = (loaded) => flakes.loadWaits(loaded);
+// An `open` that failed in the screen wait of a page whose app names a screen: the limit it names is that wait's, from loadWaits, as scenarios.ts's loaded() sets it.
+export const screenWaitFailed = (loaded) => flakeFiled({ step: { index: 1, text: "{\"open\":\"/\"}", waited: "locator.waitFor: Timeout 120000ms exceeded", elapsed: 121, timeout: flakes.loadWaits(loaded).screen }, beside: [], load: [1, 1, 1], swap: "not asked", restarts: [] });
+// The load average as a runner without --allow-sys has it: the read throws.
+export const loadRead = (denied) => flakes.readLoad(denied ? () => { throw new Error("Requires sys access to \"loadavg\", run again with the --allow-sys flag\n    at loadavg"); } : () => [1, 2, 3]);
+// A sysctl that answers with text that is no swap, on a host with no /proc/meminfo.
+export const swapNotUnderstood = () => flakes.readSwap(() => Promise.resolve({ success: true, stdout: "garbage\n", stderr: "" }), () => Promise.reject(new Error("no meminfo")), 50);
+export const limitOf = (st) => flakes.stepLimit(st);
+// A read that nobody answers (a fake whose command waits for its signal), given 50 ms: what each reader says.
+const silent = (_c, _a, _e, signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+// The same, as Deno really ends an aborted command: it returns a failure with nothing said, it does not reject.
+const killed = (_c, _a, _e, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve({ success: false, stdout: "", stderr: "" })));
+export const unanswered = async () => {
+  const sock = (k) => k === "STACK_PC_SOCKET" ? "/nowhere.sock" : undefined, none = () => Promise.reject(new Error("no meminfo"));
+  return { restarts: await flakes.readRestarts(sock, silent, 50), swap: await flakes.readSwap(silent, none, 50), restartsKilled: await flakes.readRestarts(sock, killed, 50), swapKilled: await flakes.readSwap(killed, none, 50) };
+};
+export const refusedRead = () => flakes.readRestarts((k) => k === "STACK_PC_SOCKET" ? "/x.sock" : undefined, () => Promise.resolve({ success: false, stdout: "", stderr: "socket refused\n" }), 50);
+export async function spawnAborted() {
+  const at = Date.now();
+  const out = await flakes.spawn("sleep", ["30"], {}, AbortSignal.timeout(50)).then((o) => o, () => ({ success: true }));
+  return { ended: !out.success, killedQuickly: Date.now() - at < 5000 };
+}
+export const swapRead = (text) => flakes.parseSwap(text);
+export const restartsDuring = (before, now) => flakes.restartsSince(before, now);
 export async function sharedRunThrows() {
   // The scenario that rejects takes the run down at once; the other one still ends, and is waited for, so no timer outlives the case.
   let other;
@@ -554,6 +623,11 @@ export const editedApplied = (released, current) => edited(new Map(Object.entrie
 import { inline } from "../../harness/files/tests/lint.ts";
 export const inlineBodies = (dockerfile) => [...inline(dockerfile)];
 export const editedBodies = (released, current) => edited(new Map(Object.entries(released)), new Map(Object.entries(current)));
+// A key's order is no edit, a changed value is, at any depth.
+export const editedKeys = (released, current) => edited(new Map(Object.entries(released)), new Map(Object.entries(current)));
+// The names migrationBytes reads from the tree (cwd is the repo root), less those in `skip`: an applied name costs no read.
+import { migrationBytes } from "../../harness/files/tests/lint.ts";
+export const bytesRead = async (dockerfile, skip) => [...await migrationBytes(dockerfile, null, new Set(skip))].map(([n]) => n);
 
 // A known gap (scenarios/gap.ts): which failures it excuses, what a pass of it does, where it is honoured, and what blocks a run beside it.
 import { checkGap, flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "../../harness/files/tests/scenarios/gap.ts";
@@ -626,6 +700,24 @@ export const layoutMoved = (compose, n) => Object.fromEntries(slotLayout(compose
 export const layoutText = (compose, n) => slotLayout(compose, n, slotDoorOf(n, 33000)).text;
 export const layoutFixed = (compose, n) => slotLayout(compose, n, slotDoorOf(n, 33000)).fixed;
 import { fixedHeld, listeningOn } from "../../harness/files/tests/slot.ts";
+import { stageApp } from "../../harness/files/tests/slot.ts";
+// A slot's copy of a stand-in app: what each path is there (a folder, a link or absent), whether pronto's gate's walk
+// to its report folder (deno-gate.ts: each step a folder, never a link) passes, and the text read through a link.
+export async function stagedKinds() {
+  const root = await Deno.makeTempDir(), app = `${root}/app`, copy = `${root}/copy`;
+  try {
+    for (const [path, text] of [[".pronto/a.json", "a"], [".pronto/development/r.json", "r"], ["tests/t.ts", "t"], [".bayt/process-compose.yaml", "pc"], [".bayt/b.json", "b"]]) {
+      await Deno.mkdir(`${app}/${path.replace(/\/[^/]*$/, "")}`, { recursive: true });
+      await Deno.writeTextFile(`${app}/${path}`, text);
+    }
+    await stageApp(app, copy);
+    const kind = async (path) => { try { const s = await Deno.lstat(`${copy}/${path}`); return s.isSymlink ? "link" : s.isDirectory ? "folder" : "file"; } catch { return "absent"; } };
+    const paths = [".pronto", ".pronto/development", ".pronto/development/batteries", ".pronto/a.json", ".pronto/development/r.json", "tests", ".bayt", ".bayt/b.json", ".bayt/process-compose.yaml"];
+    let walk = ".", walks = true;
+    for (const step of [".pronto", "development", "batteries"]) { walk += `/${step}`; if (!(await Deno.lstat(`${copy}/${walk}`)).isDirectory) walks = false; }
+    return { kinds: Object.fromEntries(await Promise.all(paths.map(async (p) => [p, await kind(p)]))), walks, through: await Deno.readTextFile(`${copy}/.pronto/development/r.json`) };
+  } finally { await Deno.remove(root, { recursive: true }); }
+}
 // Whether the holder lookup by exact port names the one port asked, whatever else listens (lsof and ps may be missing: then it is the port alone).
 export async function holderByPort() {
   const up = Deno.listen({ hostname: "127.0.0.1", port: 0 });
@@ -709,6 +801,26 @@ export const ledgerPlan = (i) => ledgerDecision({ head: "c1", clean: true, treeS
 export const ledgerPathOf = (dir, id) => { try { return ledgerPath(dir, id); } catch (e) { return `refused: ${e.message}`; } };
 // The by-hand diff's per-file rule (select()'s skippable asks it) with no SQL files and no app facts.
 export const concern = (f, served = [], c = {}) => fileConcern(f, served, { sql: () => null, ...c });
+// The same for an app CUE file (PRONTO-4449), given the stack's process file text (null: unreadable) and the runner's sources.
+import * as selectTs from "../../harness/files/tests/scenarios/select.ts";
+export const cueConcern = (f, compose, sources = [], c = {}) => fileConcern(f, [], { sql: () => null, ...c, cue: selectTs.cueReaders?.(compose, sources) });
+// The same naming the caller's own processes (`own`: Premium's check-premium, the scenarios' check-online), which stay in the scan.
+export const cueConcernOwn = (f, compose, own) => fileConcern(f, [], { sql: () => null, cue: selectTs.cueReaders?.(compose, [], undefined, own) });
+// With the import closure of the named files, over `files` (path: text) and the module's path (null: unknown).
+export const cueConcernImports = (f, compose, sources, files, module) => fileConcern(f, [], { sql: () => null, cue: selectTs.cueReaders?.(compose, sources, (names, dirs) => selectTs.cueClosure(names, files, module, dirs)) });
+// cueClosureOf on a scratch git app holding `files` (path: text), `module` as cue.mod/module.cue's text (null: no file); the sorted closure, or null.
+export async function closureOfApp(files, module, names, dirs = []) {
+  const dir = await Deno.makeTempDir({ dir: await Deno.realPath(Deno.env.get("TMPDIR") ?? "/tmp") });
+  try {
+    const all = { ...files, ...(module === null ? {} : { "cue.mod/module.cue": module }) };
+    for (const [f, t] of Object.entries(all)) { await Deno.mkdir(`${dir}/${f.split("/").slice(0, -1).join("/") || "."}`, { recursive: true }); await Deno.writeTextFile(`${dir}/${f}`, t); }
+    const sh = async (...a) => { const o = await new Deno.Command("git", { args: a, cwd: dir, stdout: "piped", stderr: "piped" }).output(); if (!o.success) throw new Error(new TextDecoder().decode(o.stderr)); };
+    await sh("init", "-q"); await sh("add", "-A");
+    const c = selectTs.cueClosureOf(dir)(new Set(names), dirs);
+    return c === null ? null : [...c].sort();
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}
+export const closureOf = (names, files, module) => { const c = selectTs.cueClosure(new Set(names), files, module); return c === null ? null : [...c].sort(); };
 import { selectMode, stepsHash } from "../../harness/files/tests/scenarios/select.ts";
 export const modeOf = (i) => selectMode({ local: true, ...i });
 export const stepsOf = (s) => stepsHash(s);
@@ -723,10 +835,21 @@ export async function ledgerRun(env, ran, failed, opts = {}) {
   try {
     const app = `${dir}/app`;
     await Deno.mkdir(`${app}/tests/scenarios`, { recursive: true });
-    await Deno.writeTextFile(`${app}/tests/scenarios.ts`, "// runner\n");
+    await Deno.writeTextFile(`${app}/tests/scenarios.ts`, opts.runner ?? "// runner\n");
     await Deno.writeTextFile(`${app}/tests/scenarios/schema.cue`, "package scenarios\n");
     await Deno.writeTextFile(`${app}/tests/scenarios/a.cue`, 'package scenarios\nx: 1\n');
     await Deno.writeTextFile(`${app}/tests/slow.ts`, "// slow\n");
+    for (const [f, t] of Object.entries(opts.extra ?? {})) {
+      await Deno.mkdir(`${app}/${f.split("/").slice(0, -1).join("/") || "."}`, { recursive: true });
+      await Deno.writeTextFile(`${app}/${f}`, t);
+    }
+    if (opts.change) {
+      await Deno.writeTextFile(`${app}/handler.ts`, "v1");
+      await Deno.writeTextFile(`${app}/entry.sql`, "create view orders as select * from items;");
+      await Deno.writeTextFile(`${app}/trigger.sql`, "create trigger adjust after insert on items execute function recalc();");
+      await Deno.writeTextFile(`${app}/fn.sql`, "create function recalc() returns trigger language plpgsql as 'begin return new; end';");
+      await Deno.writeTextFile(`${app}/inbox.sql`, "create table inbox (id int);");
+    }
     await sh(app, "init", "-q"); await sh(app, "add", "-A");
     await sh(app, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x");
     const head = await sh(app, "rev-parse", "HEAD");
@@ -741,9 +864,29 @@ export async function ledgerRun(env, ran, failed, opts = {}) {
     const log = console.log; console.log = (...a) => { said.push(a.join(" ")); };
     let sel;
     try {
-      sel = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, [], opts.more ?? {});
+      sel = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, opts.client ?? [], opts.more ?? {});
       sel.observe("a", "GET", "/x.js", "h1");
+      if (opts.assets) sel.observe("b", "GET", "/x.js", "h1");
+      if (opts.missing) sel.observe("a", "GET", "/missing.js");
+      if (opts.change) {
+        sel.observe("a", "GET", "/crud/orders");
+        sel.observe("b", "GET", "/crud/inbox");
+        sel.observe("c", "POST", "/custom");
+      }
       sel.commit(ran, failed);
+      if (opts.change) {
+        for (const [f, t] of Object.entries({ [opts.change]: opts.text, ...(opts.also ?? {}) })) {
+          await Deno.mkdir(`${app}/${f.split("/").slice(0, -1).join("/") || "."}`, { recursive: true });
+          await Deno.writeTextFile(`${app}/${f}`, t);
+        }
+        await sh(app, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "next");
+      }
+      if (opts.assets) {
+        const fetched = [];
+        const next = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, opts.client ?? [], opts.more ?? {});
+        await next.verify((path) => { fetched.push(path); return Promise.resolve(opts.assets[path] ?? null); });
+        return { fetched, run: next.run.map(s => s.id), cached: next.cached.map(s => s.id) };
+      }
     } finally { console.log = log; }
     const list = (d) => { try { return [...Deno.readDirSync(d)].map((e) => e.name).sort(); } catch { return []; } };
     const rec = await Deno.readTextFile(`${dir}/ledger/a.json`).then((t) => JSON.parse(t), () => null);
@@ -774,6 +917,37 @@ export const sessionWaited = async (missing, seconds = 30) => {
   } catch (e) { return { error: e.message, reads, pauses }; }
 };
 
+// What a `block` step refused (scenarios/blocked.ts): a refused navigation leaves the browser's error page, so a `blocked` step reads the refused
+// request, not the page. `asked` is the page's requests as the browser made them (a GET's address, or {method, url, body}), each given to the
+// handler as a route; then what the step holds. `leaks` is whether the failure text (`at`) or anything the handler or the step logged holds `secret`;
+// `recordedFirst` whether each request was already kept when the handler refused it.
+import { blockedHolds, refuse } from "../../harness/files/tests/scenarios/blocked.ts";
+const routeOf = (ask, reasons = [], onAbort = () => {}) => {
+  const r = typeof ask === "string" ? { url: ask } : ask;
+  return { request: () => ({ url: () => r.url, method: () => r.method ?? "GET", postData: () => r.body ?? null }), abort: (reason) => { reasons.push(reason); onAbort(); return Promise.resolve(); } };
+};
+export const blockedAsked = async (asked, path, matches, secret = "") => {
+  const seen = [], reasons = [], handler = refuse(() => seen), recorded = [], logged = [];
+  const kinds = ["log", "info", "warn", "error", "debug", "trace"], real = kinds.map((k) => console[k]);
+  kinds.forEach((k) => { console[k] = (...args) => { logged.push(args.map(String).join(" ")); }; });
+  let holds, at;
+  try {
+    for (const [k, ask] of asked.entries()) await handler(routeOf(ask, reasons, () => recorded.push(seen.length === k + 1)));
+    [holds, at] = blockedHolds(seen, path, matches);
+  } finally { kinds.forEach((k, n) => { console[k] = real[n]; }); }
+  const said = JSON.stringify(at);
+  return { holds, at, refused: seen.length, reasons: [...new Set(reasons)], recordedFirst: recorded.every(Boolean), leaks: secret !== "" && [said, ...logged].some((t) => t.includes(secret)) };
+};
+// The handler registered once, then the actor's list swapped as a new tab does (a `revisit`): what is refused afterwards is read from the new list.
+export const blockedAfterNewTab = async (before, after, path, matches) => {
+  const actor = { blocked: [] }, handler = refuse(() => actor.blocked), route = (url) => handler(routeOf(url));
+  for (const url of before) await route(url);
+  actor.blocked = [];
+  for (const url of after) await route(url);
+  const [holds, at] = blockedHolds(actor.blocked, path, matches);
+  return { holds, at };
+};
+
 // The unit chunks a change touches (select.js `touched`, PRONTO-3760) and its helpers, called by harness_select.cue as harness.<name>.
 export { touched, reachOf, chunk, suitesIn, moduleOf, lineConcerns, treeSkips, namesFile, outsidePaths, outsideVerdict, baseVerdict, pickOutput } from "../../harness/files/tests/unit/select.js";
 
@@ -798,10 +972,13 @@ export async function cachedRunExits() {
     await Deno.writeTextFile(`${dir}/tests/unit/a.cue`, 'package unit\ncases: "adds": {suite: "a", steps: [{call: "one.plus", args: [1, 2], expect: 3}]}\n');
     const env = { ...Deno.env.toObject() };
     for (const k of ["UNIT_ALL", "UNIT_SUITES", "UNIT_CASES_FROM", "UNIT_OBSERVED_TO", "UNIT_LOCK"]) delete env[k];
+    env.NO_COLOR = "1";
     const run = async () => {
       await Deno.writeTextFile(`${dir}/marker`, "pending");
       const r = await new Deno.Command(Deno.execPath(), { args: ["test", "--no-config", "-A", "tests/unit.ts", "--", "a"], cwd: dir, env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
-      return { code: r.code, cached: r.success && await Deno.readTextFile(`${dir}/marker`) === "pending" };
+      const out = new TextDecoder().decode(r.stdout);
+      // told: its line and deno's summary after it, as a run that ends by itself leaves them (PRONTO-4372).
+      return { code: r.code, cached: r.success && await Deno.readTextFile(`${dir}/marker`) === "pending", told: /: cached, its 1 cases were green/.test(out) && endedByItself(out) };
     };
     const first = await run();
     const second = await run();

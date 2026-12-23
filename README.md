@@ -65,6 +65,13 @@ it did before. An app takes the change by running each installer again (`bin/pro
 `-perf`, `-flags`, `-ads`, `-analytics`) and committing `pronto/*.cue` and `pronto/exports.nu`.
 `nu common/test.nu` counts the evaluations.
 
+The SOPS helpers an operator's tools share live in [`common/secrets/`](common/secrets) (PRONTO-2085):
+`sops.nu` (the pinned sops, the Keychain age identities, `decrypt`), `get.nu`/`get.sh` (one value of a
+SOPS file's Secret on stdout, exit 3 when the Secret or key is absent) and `put.nu`/`put.sh` (one value
+from stdin into one), and `age.nu` (the pinned age-keygen). `common/sops.nu` uses them for
+`--secrets <file>`, so no plugin reads a checkout of the repository that holds the file. `nu
+common/secrets/test.nu` runs them against a throwaway age key.
+
 ## pronto-intents
 
 Say what you want for an app, and it is done: "release my-app", "connect stripe to

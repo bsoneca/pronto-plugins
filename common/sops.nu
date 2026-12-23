@@ -1,20 +1,16 @@
 # An operator service's node Secret from a SOPS file (PRONTO-155), for identity/metal.nu and
 # billing/metal.nu: `--secrets <file>`, full k8s Secret manifests encrypted for every age recipient
-# in .sops.yaml (bsoneca/pronto's services/<service>/secrets.metal.enc.yaml, made by its
-# tools/secrets/import.nu). Decrypted on the operator's Mac by that checkout's own
-# tools/secrets/sops.nu, the one mechanism pronto's tools use (the sops release@k8s pins, the
-# Keychain key pronto-sops-age); the plain manifests go only down a pipe, to the node's
-# server-side apply, never to a file or an argument.
+# in the repository's .sops.yaml (an app repository's services/<service>/secrets.metal.enc.yaml). Decrypted
+# on the operator's Mac by secrets/sops.nu beside this file, the one mechanism these plugins and that
+# repository's tools use (the pinned sops, the Keychain key pronto-sops-age); the plain manifests go only
+# down a pipe, to the node's server-side apply, never to a file or an argument.
+use secrets/sops.nu
 
-# The decrypted manifests, as YAML documents, from the pronto checkout that holds `file`.
+# The decrypted manifests, as YAML documents.
 export def decrypt [file: string]: nothing -> string {
 	let file = ($file | path expand)
 	if not ($file | path exists) { error make {msg: $"no ($file)"} }
-	let root = (do { cd ($file | path dirname); ^git rev-parse --show-toplevel } | complete)
-	if $root.exit_code != 0 { error make {msg: $"($file) is in no git checkout"} }
-	let tool = ($root.stdout | str trim | path join tools secrets sops.nu)
-	if not ($tool | path exists) { error make {msg: $"no ($tool): --secrets reads a file from a pronto checkout that has it"} }
-	let r = (do { ^$nu.current-exe -c $"use ($tool) [decrypt]; decrypt ($file)" } | complete)
+	let r = (do { sops decrypt $file } | complete)
 	if $r.exit_code != 0 { error make {msg: $"decrypt ($file): ($r.stderr | str trim)"} }
 	$r.stdout
 }
@@ -34,8 +30,9 @@ export def secret-manifests [name: string, namespace: string, keys: list<string>
 	$docs | each {|d| $d | upsert metadata.namespace $namespace | to yaml } | str join "---\n"
 }
 
-# The node command that applies them: server-side, owned by pronto-sops as release@k8s's and
-# pronto's tools/secrets/sops.nu apply-to-node are, so a Secret made by hand before is taken over.
+# The node command that applies them: server-side, owned by pronto-sops as the node engine's release and
+# apply-to-node (which stays in pronto's tools/secrets/node.nu, with its node's ssh target) are, so a Secret
+# made by hand before is taken over.
 export def apply-command [kubectl: string, namespace: string]: nothing -> string {
 	$"($kubectl) apply -n ($namespace) --server-side --force-conflicts --field-manager=pronto-sops -f -"
 }

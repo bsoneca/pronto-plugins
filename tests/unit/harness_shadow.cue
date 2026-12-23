@@ -162,6 +162,9 @@ cases: {
 			["hit", "pass", "verified", 0, true], ["miss", "fail", "readonly", 1, true],
 		], leaked: false}},
 	]}
+	"a run skipped on a hit ends by itself, so deno reports its line instead of losing it to an exit (PRONTO-4372)": {suite: "harness", steps: [
+		{call: "harness.skipEnds", args: [_sample], expect: [for _ in [1, 2, 3, 4, 5, 6] {[true, true]}]},
+	]}
 	"a Node filesystem read escapes the Deno trace, so a matching PR still catches the failure": {suite: "harness", steps: [
 		{call: "harness.shadowRuns", args: [[
 			{copy: "a", event: "push", all: true, publish: "green"},

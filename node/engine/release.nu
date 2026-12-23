@@ -26,9 +26,11 @@
 #   9  the Jobs, by jobOrder
 #  10  hooks.afterJobs                                                                            (engine)
 #  11  the database's roles reconciled, the service token
-#  12  the Deployments (crud always rolls; each one that names a Dapr Configuration carries its live uid and generation), their rollouts
+#  12  the Deployments (crud always rolls; each one that names a Dapr Configuration carries its live uid and generation), their rollouts; a clock's Deployment is
+#      waited for too, held at 0 while an earlier engine's CronJob still pokes (PRONTO-3841)
 #  13  the Dapr sidecar of every pod
 #  14  retire                                                                                     (engine)
+#  14b the handover of a clock from an earlier engine's CronJob: suspend, scale the pod up, wait, delete    (engine)
 #  15  the ConfigMap pronto-release                                                               (engine)
 #  16  prune: the node registry's garbage collection, a warning when it fails                     (engine)
 # A failure at or after step 6 puts back the quiesced Deployments' replicas, then the Deployments it changed (rollback.nu). `--check` is steps
@@ -73,6 +75,153 @@ def --wrapped kubectl-json [...args: string]: nothing -> any {
 	let r = (^kubectl ...$args -o json | complete)
 	if $r.exit_code != 0 { error make {msg: $"kubectl ($args | first 3 | str join ' '): ($r.stderr | str trim)"} }
 	$r.stdout | from json
+}
+
+# A clock's CronJob of an earlier engine (PRONTO-3841), or null when there is none: {suspended, active} (the pokes running now). A failed read is an
+# error, never "absent".
+def clock-cronjob [name: string, namespace: string]: nothing -> any {
+	let r = (^kubectl get cronjob.batch $name -n $namespace --ignore-not-found -o json | complete)
+	if $r.exit_code != 0 { error make {msg: $"kubectl get cronjob.batch ($name): ($r.stderr | str trim)"} }
+	if ($r.stdout | str trim | is-empty) { return null }
+	let c = ($r.stdout | from json)
+	{suspended: ($c.spec?.suspend? | default false), active: (($c.status?.active? | default []) | length)}
+}
+
+# The clocks, of these, that an earlier engine's CronJob still pokes for: {clock, suspended, desired, available}: the pod Deployment's replicas asked for and the
+# pods available (0 for both when it does not exist yet). A pod counts as running only when it is available: one that never started is not a clock.
+def clock-cronjobs [app: string, namespace: string, clocks: list<string>]: nothing -> list<record<clock: string, suspended: bool, desired: int, available: int>> {
+	# a `for` loop, never `each`: an error raised inside `each` loses its text
+	mut found = []
+	for c in $clocks {
+		let name = $"($app)-($c)-clock"
+		let cj = try { clock-cronjob $name $namespace } catch {|e|
+			error make {msg: $"the clock ($c): could not read cronjob/($name) before the release held it: ($e.msg); nothing was changed here, and the clock may not be running: read cronjob/($name) and deployment/($name)"}
+		}
+		if $cj == null { continue }
+		let d = (^kubectl get deployment $name -n $namespace --ignore-not-found -o json | complete)
+		if $d.exit_code != 0 { error make {msg: $"the clock ($c): could not read deployment/($name) before the release held it: ($d.stderr | str trim); nothing was changed here, and the clock may not be running: read cronjob/($name) and deployment/($name)"} }
+		let dep = (if ($d.stdout | str trim | is-empty) { {} } else { $d.stdout | from json })
+		$found = ($found | append {clock: $c, suspended: $cj.suspended, desired: ($dep | get -o spec.replicas | default (if ($dep | is-empty) { 0 } else { 1 })), available: ($dep | get -o status.availableReplicas | default 0)})
+	}
+	$found
+}
+
+# The release's Lease renewed before a write of the handover (an error when another release has the namespace, as everywhere else).
+def clock-lease [namespace: string, lease: string] {
+	if $lease != "" { nslease renew $namespace $lease }
+}
+
+# Before the release does anything that can stop it (right after the leftover quiesce is put back, ahead of `quiesce.when`, the dry run and every write): every clock held
+# for a handover has its pod at 0 (scaled down first, retried as a revert's is, so the two are never up together) and its CronJob running, so that a release that
+# stops early leaves the earlier clock. Every clock is tried; the failures are listed together at the end, with the clocks that may have none running. A clock whose
+# scale-down fails keeps its CronJob as it is. The Lease being lost is not a failure of a clock: it stops the release at once.
+def clock-hold [app: string, namespace: string, held: list<record>, lease: string] {
+	mut failures = []
+	mut none = []
+	for c in $held {
+		let name = $"($app)-($c.clock)-clock"
+		let lost = (try { clock-lease $namespace $lease; "" } catch {|e| $e.msg })
+		if $lost != "" {
+			let so_far = if ($failures | is-empty) { "" } else { $"; clocks already failed before this: ($failures | str join '; ')" }
+			error make {msg: $"the clock ($c.clock): ($lost)($so_far); no clock was changed from here on, read cronjob/($name) and deployment/($name) of each clock left"}
+		}
+		if $c.desired > 0 {
+			mut down = {exit_code: 1, stderr: ""}
+			for attempt in 1..3 {
+				$down = (^kubectl scale $"deployment/($name)" -n $namespace --replicas=0 | complete)
+				if $down.exit_code == 0 { break }
+				sleep 2sec
+			}
+			if $down.exit_code != 0 {
+				$failures = ($failures | append $"the clock ($c.clock): deployment/($name) could not be scaled down \(($down.stderr | str trim)\), so cronjob/($name) is left as it is \(suspended: ($c.suspended)\) and the pod may run")
+				if $c.suspended and $c.available == 0 { $none = ($none | append $c.clock) }
+				continue
+			}
+		}
+		if $c.suspended {
+			let resumed = (^kubectl patch cronjob.batch $name -n $namespace --type merge -p '{"spec":{"suspend":false}}' | complete)
+			if $resumed.exit_code != 0 {
+				$failures = ($failures | append $"the clock ($c.clock): deployment/($name) is at 0 and cronjob/($name) could not be resumed \(($resumed.stderr | str trim)\): resume it with kubectl -n ($namespace) patch cronjob.batch ($name) --type merge -p '{\"spec\":{\"suspend\":false}}'")
+				$none = ($none | append $c.clock)
+			}
+		}
+	}
+	if ($failures | is-not-empty) {
+		let tail = if ($none | is-not-empty) { $"; ($none | str join ', ') may have no clock running: scale its pod to 0 first, and only then resume its CronJob, or two clocks run" } else { "; the other clocks were put as they should be" }
+		error make {msg: $"the clocks could not all be held before the release: ($failures | str join '; ')($tail)"}
+	}
+}
+
+# The poke in flight, if any, is let finish (a Job's deadline is 60 s).
+def clock-wait-idle [name: string, namespace: string] {
+	let deadline = ((date now) + 70sec)
+	loop {
+		let cj = (clock-cronjob $name $namespace)
+		if $cj == null or $cj.active == 0 { return }
+		if (date now) > $deadline { error make {msg: $"a poke of cronjob/($name) is still running after 70 s"} }
+		sleep 2sec
+	}
+}
+
+# The handover of a clock from an earlier engine's CronJob to the Deployment, which the release holds at 0 until now (step 14b). Reversible until the CronJob is
+# deleted: the CronJob is suspended, its poke in flight is let finish, the pod is scaled to 1 and waited for, and only then is the CronJob deleted. The Lease is
+# renewed before every step and before the delete (an error, and nothing more written, when another release has the namespace). A step that fails puts the pod
+# back to 0 (retried) and, only when that worked, the CronJob back to running, and the error says which clock runs; when the Lease is no longer ours nothing is
+# reverted. A CronJob already gone (a `retire` named it) needs no suspend: the pod is scaled up and waited for. If the delete fails, the pod runs and the CronJob
+# stays suspended: one clock.
+def clock-handover [app: string, namespace: string, clock: string, rollout_seconds: int, lease: string] {
+	let name = $"($app)-($clock)-clock"
+	let pod = $"deployment/($name)"
+	let present = try { (clock-cronjob $name $namespace) != null } catch {|e|
+		error make {msg: $"the clock ($clock): could not read cronjob/($name) at the handover: ($e.msg); nothing was changed here, read cronjob/($name) and ($pod) before anything else"}
+	}
+	let up = [
+		{what: "scale the pod to 1", run: {|| kubectl-ok scale $pod -n $namespace --replicas=1 }}
+		{what: "wait for the pod", run: {|| kubectl-ok rollout status $pod -n $namespace $"--timeout=($rollout_seconds)s" }}
+	]
+	let steps = if $present {
+		[
+			{what: "suspend the CronJob", run: {|| kubectl-ok patch cronjob.batch $name -n $namespace --type merge -p '{"spec":{"suspend":true}}' }}
+			{what: "wait for its poke in flight", run: {|| clock-wait-idle $name $namespace }}
+		] | append $up
+	} else { $up }
+	for step in $steps {
+		try { clock-lease $namespace $lease; do $step.run } catch {|e|
+			let verdict = if $lease == "" { "ours" } else { nslease verdict $namespace $lease }
+			if $verdict != "ours" {
+				error make {msg: $"the clock ($clock): could not ($step.what): ($e.msg); the release no longer holds the namespace \(($verdict)\), so nothing was put back: read cronjob/($name) \(suspend\) and ($pod) \(replicas\)"}
+			}
+			mut down = {exit_code: 1, stderr: ""}
+			for attempt in 1..3 {
+				$down = (^kubectl scale $pod -n $namespace --replicas=0 | complete)
+				if $down.exit_code == 0 { break }
+				sleep 2sec
+			}
+			if $down.exit_code != 0 {
+				error make {msg: $"the clock ($clock): could not ($step.what): ($e.msg); the pod could not be scaled down \(($down.stderr | str trim)\), so cronjob/($name) was NOT resumed: it stays as it is \(suspended unless the suspend itself failed\) and the pod may run: read both"}
+			}
+			if not $present {
+				error make {msg: $"the clock ($clock): could not ($step.what): ($e.msg); the pod ($pod) is at 0 again and the CronJob is gone: NO CLOCK RUNS until a release or `kubectl -n ($namespace) scale ($pod) --replicas=1`"}
+			}
+			let resumed = (^kubectl patch cronjob.batch $name -n $namespace --type merge -p '{"spec":{"suspend":false}}' | complete)
+			let state = if $resumed.exit_code == 0 { $"the earlier clock, cronjob/($name), runs again and the pod ($pod) is at 0" } else { $"the pod ($pod) is at 0 but cronjob/($name) could not be resumed \(($resumed.stderr | str trim)\): NO CLOCK RUNS until it is resumed: kubectl -n ($namespace) patch cronjob.batch ($name) --type merge -p '{\"spec\":{\"suspend\":false}}'" }
+			error make {msg: $"the clock ($clock): could not ($step.what): ($e.msg); ($state)"}
+		}
+	}
+	clock-finish $app $namespace $clock $lease
+}
+
+# The CronJob of a clock whose pod runs is deleted (the last step of a handover, and all of a finished one). A failure leaves the pod running and the CronJob
+# suspended: one clock.
+def clock-finish [app: string, namespace: string, clock: string, lease: string] {
+	let name = $"($app)-($clock)-clock"
+	try { clock-lease $namespace $lease; kubectl-ok delete cronjob.batch $name -n $namespace --ignore-not-found } catch {|e|
+		let verdict = if $lease == "" { "ours" } else { nslease verdict $namespace $lease }
+		if $verdict != "ours" {
+			error make {msg: $"the clock ($clock): ($e.msg); the release no longer holds the namespace \(($verdict)\), so nothing was changed here: read cronjob/($name) \(suspend\) and deployment/($name) \(replicas\) before deleting anything"}
+		}
+		error make {msg: $"the clock ($clock): the pod deployment/($name) runs, but cronjob/($name) could not be deleted \(it stays suspended, so one clock pokes\): ($e.msg); delete it by hand or release again"}
+	}
 }
 
 # Objects as one List, which `kubectl apply -f -` takes.
@@ -549,6 +698,14 @@ export def secret-digests [namespace: string, deployments: list, objects: list, 
 # "stuck" an old pod still stopping 30 s after its grace ended (not a failed image). A lease lost during the wait is not an
 # outcome: `nslease renew` throws. The first wait's throw ends the release; the put-back's wait is called inside a try, which makes
 # it {outcome: "error"} and says that it is unknown whether the database came back.
+# What the Cluster itself says, for the message of a wait that gave up: its phase, its Ready condition and how many of its instances are ready. "" when it cannot be read.
+export def cluster-state [c: any]: nothing -> string {
+	if $c == null { return "" }
+	let ready = ($c | get -o status.conditions | default [] | where type == "Ready" | get -o 0)
+	let cond = if $ready == null { "no Ready condition" } else { $"Ready=($ready.status) ($ready.reason? | default '')" | str trim }
+	$" \(cluster phase '($c | get -o status.phase | default '')', ($cond), ($c | get -o status.readyInstances | default 0) of ($c | get -o spec.instances | default 1) instances ready\)"
+}
+
 def wait-primary [app: string, namespace: string, image: string, seconds: int, ns_lease: string = ""] {
 	print $"node: (stamp) waiting for CloudNativePG cluster ($app)-db in ($namespace) on ($image)"
 	mut deadline = ((date now) + ($seconds * 1sec))
@@ -570,7 +727,8 @@ def wait-primary [app: string, namespace: string, image: string, seconds: int, n
 			if $ns_lease != "" { nslease renew $namespace $ns_lease }
 			$deadline = ((date now) + ($seconds * 1sec))
 		} else if (date now) > $deadline {
-			return {outcome: "timeout", msg: $"cluster/($app)-db has no ready primary on ($image)"}
+			let c = (try { kubectl-json get $"cluster.postgresql.cnpg.io/($app)-db" -n $namespace } catch { null })
+			return {outcome: "timeout", msg: $"cluster/($app)-db has no ready primary on ($image)(cluster-state $c)"}
 		}
 		sleep 3sec
 	}
@@ -608,6 +766,41 @@ export def guard-switchover [rendered: any, live: any] {
 	}
 }
 
+# The phases a CloudNativePG Cluster does not leave by itself: its operator stopped on an error (a plugin it cannot reach, objects it cannot create) or on a full disk.
+# Every other phase that is not healthy (a switchover, a failover, a replica being created, a configuration or an upgrade being applied) clears in time, and a single
+# read of one must not refuse a release that would pass.
+const stuck_phases = ["Cluster cannot proceed to reconciliation" "Unable to" "Not enough disk space"]
+
+# Whether the render's plugins differ from the live Cluster's: another count, or a rendered field another than the live one's (the live object carries defaults the render
+# does not write, such as `enabled`, so only the rendered fields are compared, as the parameters are).
+def plugins-change [rendered: any, live: any]: nothing -> bool {
+	let want = ($rendered | get -o spec.plugins | default [])
+	let have = ($live | get -o spec.plugins | default [])
+	if ($want | length) != ($have | length) { return true }
+	$want | any {|w| let h = ($have | where name == $w.name | get -o 0); $h == null or ($w | columns | any {|k| ($h | get -o $k) != ($w | get $k) }) }
+}
+
+# A Cluster in one of those phases is not rolled by its operator, so a new image or a restart-needing parameter written onto it never reached a pod: the release waited
+# `waits.primary` for nothing, put the old image back and said only "no ready primary". A render that changes the image or a parameter (the same changes cluster-steps
+# counts as restarting) is refused over such a live Cluster, before any write. The ready count is in the message and is waited for after the primary (wait-standbys), not
+# judged by one read. A render that changes neither passes whatever the Cluster's state, and so does one that changes `spec.plugins`: that can be the repair of the
+# plugin fault itself. A check that built nothing (`--check`) renders placeholder digests, so its image is taken as changing: it asks whether a release could roll the database now.
+export def guard-cluster-healthy [rendered: any, live: any] {
+	if $rendered == null or $live == null { return }
+	let image_changes = ($live | get -o spec.imageName) != null and ($rendered | get -o spec.imageName) != ($live | get -o spec.imageName)
+	let want = ($rendered | get -o spec.postgresql.parameters | default {})
+	let have = ($live | get -o spec.postgresql.parameters | default {})
+	let params_change = ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
+	if not ($image_changes or $params_change) { return }
+	if (plugins-change $rendered $live) { return }
+	let phase = ($live | get -o status.phase | default "")
+	if not ($stuck_phases | any {|p| $phase | str starts-with $p }) { return }
+	let instances = ($live | get -o spec.instances | default 1)
+	let ready = ($live | get -o status.readyInstances | default 0)
+	let name = ($live | get -o metadata.name | default "")
+	error make {msg: $"cluster/($name) is stuck \(phase '($phase)', ($ready) of ($instances) instances ready\), and this release changes its (if $image_changes { 'image' } else { 'parameters' }): its operator does not roll a Cluster in that state, so the change would never reach a pod. Nothing was written. Repair the database first \(kubectl describe cluster/($name), its instance pods), then release again"}
+}
+
 # PRONTO-2918: the switchoverDelay to set before anything else, or null. When the live multi-instance Cluster holds one past the guard, the render lowers it,
 # and the render also changes the image or a parameter, the switchover must not run under the old delay: the release patches that one field first
 # (patch-switchover-delay), with no wait, since a switchoverDelay is read when a switchover starts and nothing restarts for it. cluster-steps then judges the
@@ -642,12 +835,23 @@ export def cluster-steps [rendered: any, live: any]: nothing -> list {
 	# PRONTO-2918: the render's switchoverDelay is patched first, on its own (delay-step), so the live Cluster is judged as having it.
 	let live = if (delay-step $rendered $live) != null { $live | upsert spec.switchoverDelay ($rendered | get spec.switchoverDelay) } else { $live }
 	guard-switchover $rendered $live
+	guard-cluster-healthy $rendered $live
 	let live_image = ($live | get -o spec.imageName)
 	let want = ($rendered | get -o spec.postgresql.parameters | default {})
 	let have = ($live | get -o spec.postgresql.parameters | default {})
 	let params_differ = ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
 	if $live_image == null or $live_image == ($rendered | get -o spec.imageName) or not $params_differ { return [$rendered] }
 	[($rendered | upsert spec.imageName $live_image) $rendered]
+}
+
+# Whether applying the rendered Cluster over the live one restarts Postgres: a new image, or a parameter the render names that differs (parameters count as
+# restart-needing, as in cluster-steps). No live Cluster (a first release) has nothing to restart.
+export def restarts-database [rendered: any, live: any]: nothing -> bool {
+	if $rendered == null or $live == null { return false }
+	let live_image = ($live | get -o spec.imageName)
+	let want = ($rendered | get -o spec.postgresql.parameters | default {})
+	let have = ($live | get -o spec.postgresql.parameters | default {})
+	($live_image != null and ($rendered | get -o spec.imageName) != $live_image) or ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
 }
 
 # One instance's own status, as CloudNativePG's instance manager reports it (`kubectl cnpg status` reads the same, through the API server's pod proxy):
@@ -1555,7 +1759,13 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let live_cluster = if ($cluster_read.stdout | str trim | is-empty) { null } else { $cluster_read.stdout | from json }
 	let cluster_steps = (cluster-steps (of-kind $objects Cluster | get -o 0) $live_cluster)
 	if $tenant and ($cluster_steps | length) > 1 { tenant check-proxy-right $ns }
-	let config_before = if ($cluster_steps | length) > 1 { config-hashes $app $ns } else { {} }
+	# PRONTO-4323: `database.stopElectric` stops Electric around a restart of the database. A restart that changes no image has no new image to wait for
+	# (the old primary is already "ready" on it), so there Electric is put back only once the instances run the new configuration: its hashes are read now too.
+	let stops_electric = ($node | get -o database.stopElectric | default false)
+	let electric = $"($app)-electric"
+	let electric_restart = $stops_electric and (restarts-database (of-kind $objects Cluster | get -o 0) $live_cluster)
+	let config_only = $electric_restart and ($live_cluster | get -o spec.imageName) == (of-kind $objects Cluster | first | get spec.imageName)
+	let config_before = if ($cluster_steps | length) > 1 or $config_only { config-hashes $app $ns } else { {} }
 	# One release of a namespace at a time (nslease.nu): the Lease is taken before the first write, so a second release is refused with nothing written.
 	# A namespace that does not exist yet has none to take: its Namespace is applied (it is idempotent) and the Lease taken then. A tenant's Role that
 	# cannot hold the Lease releases without it (the Role is the provisioner's).
@@ -1571,11 +1781,22 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# unquiesce puts back replicas an earlier release scaled down, and the Namespace apply is create-or-adopt of the namespace itself;
 		# the invalidation waits for the server's word on the render, so a render it refuses leaves a record that is still true.)
 		let quiescing = ($node.quiesce.deployments | is-not-empty)
-		if $quiescing and (unquiesce $ns --only $node.quiesce.deployments | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
+		# PRONTO-4323: Electric, which `database.stopElectric` stops around a restart of the database, is put back the same way.
+		let held_names = ($node.quiesce.deployments | append (if $stops_electric { [$electric] } else { [] }))
+		if ($held_names | is-not-empty) and (unquiesce $ns --only $held_names | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
+		# The services' clocks (PRONTO-3841), and those an earlier engine's CronJob still pokes for (read here, right after the leftover quiesce is put back and before anything can stop the release).
+		let clocks = ($node.services? | default {} | transpose name svc | where {|r| ($r.svc.clock? | default null) != null } | get name)
+		let legacy_clocks = (clock-cronjobs $app $ns $clocks)
+		# A clock whose pod is available and whose CronJob is suspended (a handover killed after the scale-up) is finished at 14b, never resumed and never held: the two do
+		# not run together at any point of this release. The others are held: pod at 0 (scaled down first), CronJob running, before the quiesce is asked, the dry run or any write, so that a
+		# release that stops early leaves the earlier clock.
+		let finishing_clocks = ($legacy_clocks | where {|c| $c.suspended and $c.available > 0 })
+		let held_clocks = ($legacy_clocks | where {|c| not ($c.suspended and $c.available > 0) })
+		clock-hold $app $ns $held_clocks $ns_lease
 		# 8b. quiesce.when is asked before the first write (the Namespace, the invalidated record, the secrets, the objects), so `busy` stops the
 		# release with nothing written; `skip` goes on without scaling. Never under --check, which returned above.
 		let word = if $quiescing { quiesce-ask $node.quiesce.when $app_info.dir $node.context $ns $app } else { "skip" }
-		if $word == "busy" { error make {msg: "quiesce.when says busy: nothing was applied or scaled, the release stops here"} }
+		if $word == "busy" { error make {msg: "quiesce.when says busy: nothing of the release was applied, and no Deployment was quiesced; a clock held for a handover may have been scaled to 0 or its CronJob resumed, which only leaves the earlier clock, the release stops here"} }
 		if $ns_lease != "" { nslease renew $ns $ns_lease }
 		let before = (rollback revisions ($deployments | get metadata.name) $ns)
 		# A tenant's render has no Namespace: its provisioner made it.
@@ -1614,6 +1835,13 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 				patch-switchover-delay $app $ns $delay_first
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
+			# PRONTO-4323: a fast shutdown waits for Electric's logical walsender for as long as Electric stays connected, so Electric goes first.
+			# It is put back once the database is ready (below), or by the failure path.
+			let electric_stopped = if $electric_restart {
+				print $"node: (stamp) ($electric): stopped while the database restarts: its walsender would hold the fast shutdown"
+				quiesce-stop [$electric] $ns $node.quiesce.seconds
+			} else { [] }
+			if $ns_lease != "" { nslease renew $ns $ns_lease }
 			if ($cluster_steps | length) > 1 {
 				# 8a. the database's parameters first, on its live image; its image only once every instance runs them (cluster-steps)
 				print $"node: (stamp) cluster/($app)-db changes both its image and its parameters: the parameters first, on ($previous_image)"
@@ -1673,6 +1901,10 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 				error make {msg: $"($waited.msg)($after_put)"}
 			}
 			if $ns_lease != "" { nslease renew $ns $ns_lease }
+			# PRONTO-4323: the primary is up on its new image: Electric comes back, before the standbys are waited for (it dials the primary, and the
+			# instances still restarting hold no walsender of Electric's). Step 12 applies its Deployment at the render's replicas again.
+			if $config_only { wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys); if $ns_lease != "" { nslease renew $ns $ns_lease } }
+			if ($electric_stopped | is-not-empty) { unquiesce-retry $ns $electric_stopped | ignore }
 			if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys; if $ns_lease != "" { nslease renew $ns $ns_lease } }
 			if ($schema_from | is-not-empty) { copy-schema $app $schema_from $ns; if $ns_lease != "" { nslease renew $ns $ns_lease } }
 			# 8c. on `quiesce` (asked before the first write) the writers stop, their replicas recorded; 8d the hooks that move the data
@@ -1701,8 +1933,12 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			let oidc_written = if ($oidc | is-not-empty) { [(oidc-secret $app $ns $oidc)] } else { [] }
 			let digests = (secret-digests $ns $rolled $objects ($secrets | append $oidc_written) $node.waits.primary)
 			let stamped = (stamp-dapr-config (stamp-secret-hashes $rolled $digests) $ns)
+			# the clocks an earlier engine's CronJob still pokes for are applied at 0 replicas: the pod never starts beside the CronJob
+			let held_clock_names = ($held_clocks | each {|c| $"($app)-($c.clock)-clock" })
+			let stamped = ($stamped | each {|o| if ($o.kind? == "Deployment") and ($o.metadata.name in $held_clock_names) { $o | upsert spec.replicas 0 } else { $o } })
 			apply-objects $stamped $ns
-			ensure-replicas $quiesced $ns
+			# a held clock is never put back by a quiesce's record: step 14b raises it
+			ensure-replicas ($quiesced | where {|n| $n not-in $held_clock_names }) $ns
 			let runtime_names = ($runtime_services | columns)
 			for name in $runtime_names {
 				kubectl-ok rollout status $"deployment/($app)-($name)" -n $ns $"--timeout=($node.waits.rollout * 5)s"
@@ -1716,6 +1952,12 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			for d in ($components | append $rolled_out.bare | each {|c| $"deployment/($app)-($c)" } | append (if ($node.metricsExport? | default null) != null { [$"deployment/($app)-metrics-export"] } else { [] })) {
 				print $"node: (stamp) waiting for ($d) rollout"
 				kubectl-ok rollout status $d -n $ns $"--timeout=($node.waits.rollout)s"
+				if $ns_lease != "" { nslease renew $ns $ns_lease }
+			}
+			# a clock has no sidecar and no probe: its pod running is all there is to wait for (one held at 0 for a CronJob is waited for at step 14b)
+			for c in ($clocks | where {|c| $c not-in ($held_clocks | each {|l| $l.clock }) }) {
+				print $"node: (stamp) waiting for deployment/($app)-($c)-clock rollout"
+				kubectl-ok rollout status $"deployment/($app)-($c)-clock" -n $ns $"--timeout=($node.waits.rollout)s"
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
 			# the Deployments are out at the render's replicas: their record is spent
@@ -1747,7 +1989,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			if $verdict == "taken" { print -e $"node: (stamp) another release holds the pronto-release Lease of ($ns): nothing is rolled back" }
 			if $verdict == "unknown" { print -e $"node: (stamp) could not read the pronto-release Lease of ($ns): nothing is rolled back" }
 			# the writers come back first, so they return even if the undo throws
-			let unheld = if $quiescing and $ours { try { unquiesce-retry $ns $node.quiesce.deployments | ignore; "" } catch {|q| $"; the quiesced Deployments were not put back: ($q.msg)" } } else { "" }
+			let unheld = if ($held_names | is-not-empty) and $ours { try { unquiesce-retry $ns $held_names | ignore; "" } catch {|q| $"; the quiesced Deployments were not put back: ($q.msg)" } } else { "" }
 			let back = if not $ours { {undone: [], failed: []} } else { try { rollback undo $before $ns } catch {|r| {undone: [], failed: [{name: "(all)", why: $r.msg}]} } }
 			if ($migrated | is-not-empty) { print -e $"node: (stamp) the database cluster\(s\) ($migrated | str join ', ') stay off the postgres superuser: a Deployment or Job that connects as postgres cannot log in again, publish again to roll out workloads on the app login" }
 			error make {msg: ($e.msg + $lost + $unheld + (if ($back.undone | is-not-empty) { $"; rolled back ($back.undone | str join ', ')" } else { "" }) + (if ($back.failed | is-not-empty) { $"; could not roll back ($back.failed | each {|f| $'($f.name): ($f.why)' } | str join '; ')" } else { "" }))}
@@ -1757,6 +1999,9 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		for r in $retire {
 			kubectl-ok delete $r.resource $r.name -n $ns --ignore-not-found
 		}
+		# 14b. a clock that replaces an earlier engine's CronJob: the handover (clock-handover), a clock at a time
+		for c in $held_clocks { clock-handover $app $ns $c.clock $node.waits.rollout $ns_lease }
+		for c in $finishing_clocks { clock-finish $app $ns $c.clock $ns_lease }
 		# 15. record
 		record-release $app_info.dir $node $pushed --tenant=$tenant
 	} finally {
@@ -2162,6 +2407,8 @@ def main [
 					# maintenance failed" (status 3). A body that failed (nothing is live) says its lease too.
 					let lease_failure = if $lease != "" and not ($live and $body_failure == null) { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease (error-text $e) } } else { null }
 					if $body_failure != null {
+						# one line, whole, for the driver that reads the output (release-cron): nu wraps an error's own text at the terminal's width
+						print -e $"node: (stamp) the release failed: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })"
 						error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 					}
 					if $lease_failure != null {

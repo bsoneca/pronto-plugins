@@ -169,7 +169,7 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 
 		// What the apply creates for the setup's accounts, and the files that are root's, with their
 		// owner and mode (only a setup that has accounts and runners that use them has either).
-		_accounts: [for l, a in setup.accounts if !a.existing {login: l, role: a.role, home: a.home, mode: "700", hidden: true, group: a.group, password: false, if a.uid != _|_ {uid: a.uid}}]
+		_accounts: [for l, a in setup.accounts if !a.existing {login: l, role: a.role, home: a.home, mode: "700", hidden: true, group: a.group, password: false, if a.uid != _|_ {uid: a.uid}, if a.linger != _|_ {linger: a.linger}}]
 		if len(_accounts) > 0 {accounts: _accounts}
 		_files: [for n, r in setup.hostRunners if r.user != "" || len(r.admits) > 0 for f in host[n].files {f & {runner: n}}]
 		if len(_files) > 0 {files: _files}
@@ -353,6 +353,7 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 							for k, v in r.env {"Environment=\(k)=\(v)"},
 							"ReadOnlyPaths=\(dir)",
 							"ReadWritePaths=\(dir)/\(work) \(dir)/_diag",
+							if r.bindReadOnly != _|_ for b in r.bindReadOnly {"BindReadOnlyPaths=\(b)"},
 							"NoNewPrivileges=yes",
 							// Last: of two Environment= lines for one name, systemd keeps the later.
 							"Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=\(_hookPath)",

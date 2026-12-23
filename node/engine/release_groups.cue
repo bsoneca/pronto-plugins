@@ -12,6 +12,7 @@ readers: {
 	"^fixtures/game/":               _game
 	"^fixtures/fake-cue$":           _game
 	"^fixtures/aprende/":            [for name, _ in groups if name != "tenant" && name != "tenant-release" {name}]
+	"^fixtures/database-stage/":     ["render"]
 	"^tests/[^/]+[.]cue$":           _package
 	"^tests/externalsecret/":        ["tenant", for name in _package {name}]
 	"^host[.]cue$":                  ["cross-machine"]
@@ -34,6 +35,7 @@ groups: {
 	]
 	"database-rollout": cases: [
 		"test_a_database_changing_only_its_image_gets_one_apply",
+		"test_a_database_change_over_a_stuck_cluster_is_refused_before_any_write",
 		"test_a_database_whose_restart_stays_pending_keeps_its_image",
 		"test_a_database_on_its_old_configuration_keeps_its_image",
 		"test_a_database_not_healthy_keeps_its_image",
@@ -58,6 +60,12 @@ groups: {
 		"test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_keeps_losing_it",
 		"test_a_dump_that_arrives_damaged_is_read_again_and_refused_saying_how",
 		"test_a_dump_the_connection_dropped_is_read_again_and_a_command_failure_is_not",
+		"test_electric_is_stopped_before_a_restart_of_the_database_and_put_back_when_it_is_ready",
+		"test_electric_is_stopped_once_for_a_database_whose_parameters_and_image_both_change",
+		"test_electric_is_left_alone_where_the_database_does_not_restart_or_the_field_is_not_named",
+		"test_electric_is_put_back_when_the_database_never_comes_up",
+		"test_electric_an_earlier_release_left_stopped_is_put_back_before_anything_is_written",
+		"test_electric_stays_stopped_through_a_restart_that_changes_only_a_parameter",
 	]
 	"cross-machine": cases: [
 		"test_a_failed_read_is_never_taken_for_absent",
@@ -88,6 +96,19 @@ groups: {
 		"test_preflight_refuses_a_pin_nobody_validated",
 		"test_preflight_needs_its_tools",
 		"test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar",
+		"test_a_clock_changes_hands_only_after_every_check_and_never_runs_twice",
+		"test_a_handover_that_fails_leaves_one_clock_running_and_says_which",
+		"test_a_second_release_after_an_interrupted_handover_resumes_the_cronjob_then_completes_it",
+		"test_a_release_that_finds_the_pod_running_and_the_cronjob_suspended_finishes_the_handover_and_never_runs_both",
+		"test_a_release_that_finds_the_pod_running_and_the_cronjob_suspended_and_fails_leaves_one_clock_running",
+		"test_a_suspended_cronjob_with_the_pod_at_0_is_resumed_before_anything_else_is_written",
+		"test_a_release_the_server_refuses_leaves_a_resumed_clock",
+		"test_a_failed_cronjob_read_names_the_clock_and_says_what_it_changed",
+		"test_a_quiesce_that_answers_busy_after_a_killed_handover_leaves_the_cronjob_resumed",
+		"test_a_revert_that_cannot_scale_the_pod_down_leaves_the_cronjob_suspended",
+		"test_a_handover_that_lost_the_namespace_lease_writes_and_reverts_nothing",
+		"test_a_pod_that_never_started_is_scaled_down_before_the_cronjob_is_resumed",
+		"test_a_cronjob_that_a_retire_deleted_needs_no_suspend",
 		"test_events_are_built_rendered_rolled_out_and_waited_for",
 		"test_a_lake_login_that_is_not_reconciled_stops_the_release_before_the_writers_roll_out",
 		"test_a_volume_claim_of_another_size_is_refused_before_any_write",
@@ -130,6 +151,9 @@ groups: {
 	"release": cases: [
 		"test_a_previews_priority_class_is_below_every_pod_and_never_preempts",
 		"test_a_multi_instance_image_change_over_a_long_switchover_delay_is_refused",
+		"test_a_database_change_over_a_cluster_that_cannot_roll_is_refused_before_any_write",
+		"test_a_render_that_changes_the_plugins_may_repair_a_stuck_cluster",
+		"test_a_wait_for_the_primary_that_gives_up_says_what_the_cluster_reports",
 		"test_operators_that_differ_are_refused_before_any_write",
 		"test_backups_need_their_secret",
 		"test_sops_secrets_go_to_the_namespace_of_the_preview",
@@ -267,6 +291,7 @@ groups: {
 		"test_a_database_image_without_pg_major_is_an_explicit_error",
 		"test_database_base",
 		"test_the_clusters_spec_does_not_move_with_the_databases_files",
+		"test_a_release_that_changes_only_sql_leaves_the_cluster_unchanged",
 		"test_the_initdb_job_replays_the_apps_raw_migrations",
 		"test_a_raw_migration_the_app_names_after_migrate_replays_in_the_postmigrate_job",
 		"test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one",

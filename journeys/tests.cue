@@ -199,6 +199,8 @@ latencyLe: strings.Contains(_alert["journey-checkout/JourneyLatencyBurnFast"].ex
 _whole: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.first & {slo: latency: {percent: 95, under: "1s"}}}
 bucketsOnce: len([for b in _whole.collector.sinks.metrics.buckets if b == 1 {b}]) & 1
 seriesKept: _j.collector.sinks.metrics.flush_period_secs & 2419200
+// Kept that long, a series is exported without its last-update stamp: Google Managed Prometheus rejects a point stamped over about 25h back, so a quiet journey's series is read at the scrape's time (4392).
+noStaleStamp: _j.collector.sinks.metrics.suppress_timestamp & true
 
 // The collector: each moment marks its journey, step and whether it closes the
 // run; each journey reduces its own runs, abandoned after its idle.
@@ -298,7 +300,7 @@ hostPeer: strings.Contains(_hatch, "PRONTO_UPSTREAM_JOURNEYS_COLLECTOR: {peer: \
 hostCollects: strings.Contains(_hatch, "do:    \"exec nu -c 'use journeys/journeys.nu; journeys collect'\"") & true
 hostPorts: strings.Contains(_hatch, "metrics: {port: 9598, env: \"JOURNEYS_METRICS_PORT\"}") & true
 appNamed: strings.Contains(_hatch, "journeys: app: \"shop\"") & true
-vectorTool: strings.Contains(_h.files["pronto/journeys.cue"].text, "\"aqua:vectordotdev/vector\":\"0.59.0\"") & true
+vectorTool: strings.Contains(_h.files["pronto/journeys.cue"].text, "\"github:vectordotdev/vector\":\"0.59.0\"") & true
 collectShipped: strings.Contains(_h.files["journeys/journeys.nu"].text, "export def collect []") & true
 // The collector's tests run on the host's Vector: no container on a developer's machine.
 collectorTestsNative: _j.checks["journeys-collector"] & {verb: "lint", cmds: ["vector test observability/journeys.collector.yaml observability/journeys.collector.test.yaml"]}

@@ -32,7 +32,7 @@ export def buildx-binary []: nothing -> string {
 	# none on the PATH: the plugin Docker itself installed (a builder image puts it in /usr/local/lib/docker/cli-plugins), found as `docker` finds it
 	let dirs = ($env.PRONTO_DOCKER_PLUGIN_DIRS? | default "/usr/local/lib/docker/cli-plugins:/usr/lib/docker/cli-plugins:/usr/libexec/docker/cli-plugins:/usr/local/libexec/docker/cli-plugins" | split row ":")
 	let installed = ($dirs | each {|d| $d | path join docker-buildx } | where {|p| ($p | path type) == "file" })
-	if ($installed | is-empty) { error make {msg: "missing on the PATH: docker-buildx, and not in Docker's plugin folders: the app's mise pins it (aqua:docker/buildx), see node/README.md"} }
+	if ($installed | is-empty) { error make {msg: "missing on the PATH: docker-buildx, and not in Docker's plugin folders: the app's mise pins it (github:docker/buildx), see node/README.md"} }
 	$installed | first
 }
 
@@ -51,7 +51,7 @@ def failed-step [output: string]: nothing -> string {
 # (Homebrew's 0.38.0, official 0.39.0) refuses more than 500 of them: 431, or a GOAWAY PROTOCOL_ERROR.
 def buildx-hint [output: string]: nothing -> string {
 	if not ($output =~ 'PROTOCOL_ERROR|431 \(Request Header Fields Too Large\)|Request Header Field') { return "" }
-	$"\nthe session between buildx and the buildkitd broke: the Dockerfile's COPY sources travel as header values and a buildx built with Go 1.27 caps them at 500. buildx here: (buildx-binary), see node/README.md \(pin aqua:docker/buildx@0.39.1\)."
+	$"\nthe session between buildx and the buildkitd broke: the Dockerfile's COPY sources travel as header values and a buildx built with Go 1.27 caps them at 500. buildx here: (buildx-binary), see node/README.md \(pin github:docker/buildx 0.39.1\)."
 }
 
 # Each service's OCI archive (`<out>/<svc>.tar`, what a bake with `output=type=oci` wrote) extracted and pushed with crane to
@@ -79,6 +79,11 @@ def built-record [built: list, registry: string, tag: string]: nothing -> record
 		[$b.svc {tag: $final, digest: $b.digest}]
 	} | into record
 }
+
+# No bake of a release reads or writes a remote build cache: pronto 1.54's bayt names Depot's registry in every target's
+# x-bake cache-from and cache-to, which a release machine holds no token for (a 401 fails the bake, PRONTO-740). The
+# builders keep their own layer cache; these empty the lists bake would otherwise take from the compose project.
+const no_remote_cache = ["--set" "*.cache-from=" "--set" "*.cache-to="]
 
 # The folder the local builder's docker config lives in: stable, so the builder (its container and its layer cache) outlives a release.
 def local-home []: nothing -> string {
@@ -166,7 +171,7 @@ export def build-local [app_dir: string, node: record, services: list<string>, t
 		let sets = ($services | each {|s| ["--set" $"($s).tags=($host)/($app)-($s):($tag)" "--set" $"($s).output=type=oci,dest=($out)/($s).tar"] } | flatten)
 		with-local-builder $node.environment.platform {|builder|
 			with-env {SOURCE_DATE_EPOCH: "0"} {
-				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" ...$sets -- ...$services } | complete)
+				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" ...$no_remote_cache ...$sets -- ...$services } | complete)
 				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the local builder failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))(buildx-hint ($r.stdout + $r.stderr))"} }
 			}
 		}
@@ -384,7 +389,7 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 				mut merged = {}
 				for batch in ($services | chunks $bake_batch | enumerate) {
 					let part = ($work | path join $"meta-($batch.index).json")
-					let rb = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$sets ...$batch.item } | complete)
+					let rb = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$no_remote_cache ...$sets ...$batch.item } | complete)
 					$r = {exit_code: $rb.exit_code, stdout: ($r.stdout + $rb.stdout), stderr: ($r.stderr + $rb.stderr)}
 					if $rb.exit_code != 0 { break }
 					$merged = ($merged | merge (open $part))
@@ -479,7 +484,7 @@ export def tenant-images [app_dir: string, node: record, services: list<string>,
 		let sets = ($services | each {|s| ["--set" $"($s).output=type=oci,dest=($out)/($s).tar" "--set" $"($s).tags="] } | flatten)
 		with-remote-builder $work $node.tenant.buildkit {|builder|
 			with-env {SOURCE_DATE_EPOCH: "0"} {
-				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^env -i ...(render tenant-env) (which docker | first | get path) buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" --set $"*.args.BUILDKIT_CACHE_MOUNT_NS=($ns)" ...$sets -- ...$services } | complete)
+				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^env -i ...(render tenant-env) (which docker | first | get path) buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" --set $"*.args.BUILDKIT_CACHE_MOUNT_NS=($ns)" ...$no_remote_cache ...$sets -- ...$services } | complete)
 				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the tenants' buildkitd failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))"} }
 			}
 		}

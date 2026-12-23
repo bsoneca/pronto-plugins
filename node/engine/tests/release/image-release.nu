@@ -21,7 +21,9 @@ def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	for svc in [database crud electric auth caddy migrate] {
 		assert (has $bake.0 $"--set ($svc).tags=127.0.0.1:5000/aprende-($svc):release") $"($svc) is tagged as the node names it"
 	}
-	assert (not ($bake.0 | str contains "cache-from")) "the buildkitd's own cache, not the registry's"
+	# the buildkitd's own cache, not a registry's: bake is told to empty the lists the compose project names (PRONTO-740), and names no source
+	assert (has $bake.0 "--set *.cache-from= --set *.cache-to=") "the project's cache-from and cache-to are emptied"
+	assert (not ($bake.0 =~ 'cache-(from|to)=\S')) "the buildkitd's own cache, not the registry's"
 	# the database's tag is its PG_MAJOR, read from the registry through the tunnel
 	let crane = (open --raw ($w.dir | path join crane.log) | lines)
 	assert ($crane.0 =~ $"^config --insecure 127.0.0.1:($fwd.registry)/aprende-database@sha256:[0-9a-f]{64}$") $crane.0

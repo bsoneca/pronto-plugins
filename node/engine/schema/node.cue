@@ -742,6 +742,32 @@ import (
 	haSlots: bool | *(instances > 1)
 	// CloudNativePG's own PodDisruptionBudgets (on by default; with one instance a budget blocks a drain).
 	enablePDB: bool | *true
+	// Stop Electric before a release restarts the database (a new image, or a parameter that differs). A fast shutdown waits for
+	// every walsender, and the logical one Electric holds does not finish while Electric stays connected: the stop lasts as long
+	// as the Pod's grace (CloudNativePG's stopDelay: 1800 s, or 120 s where smartShutdown is named or there are standbys), then ends in an immediate shutdown and
+	// a crash recovery. CloudNativePG has no hook that ends a walsender first; the release has: it scales `<name>-electric` to 0
+	// (its replicas recorded in pronto.dev/quiesced-replicas, its pods waited for), applies the Cluster, and puts Electric back
+	// once the database is ready. After an in-place restart Electric keeps its slot and resumes from it (after a switchover the
+	// logical slot is on the old primary unless failover-slot sync is on). Not named: the release does not touch Electric.
+	// Not covered: a restart CloudNativePG starts on its own (a node drain, an operator upgrade), and a change that rolls the pods
+	// with no new image and no parameter that differs (resources, stopDelay or smartShutdown, affinity, priorityClassName, a
+	// removed parameter): Electric stays up for those and the stop can hang as before. Where no image changes, Electric comes back
+	// once every instance runs the new configuration, so an unhealthy cluster fails that release (Electric back, parameters applied).
+	// A release killed part-way leaves Electric at 0 until the next release or --unquiesce, and its slot keeps WAL meanwhile: name
+	// `storage` or `slotWalKeepMB` with this, or max_slot_wal_keep_size is unbounded. A tenant's release refuses it.
+	stopElectric: bool | *false
+	// The timings, in seconds, of the primary's Lease (CloudNativePG's spec.primaryLease): the primary renews it every
+	// `retryPeriodSeconds` and gives up after `renewDeadlineSeconds`; a replica takes it over after `leaseDurationSeconds`
+	// unchanged. Not named: nothing is written and CloudNativePG's own (15, 10 and 2) stay, so the render is the same as
+	// before this field. Named, all three together, so that CloudNativePG's checks (lease > renew deadline > 1.2 x retry)
+	// hold on what is written, not on a mix with its defaults. Longer values tolerate a slow API server and renew less
+	// often, but a primary lost without releasing its Lease is replaced later. A primary reads them when it acquires the
+	// Lease, so a running one takes them after its pod next restarts.
+	primaryLease?: {
+		leaseDurationSeconds: int & >=1
+		renewDeadlineSeconds: int & >=1
+		retryPeriodSeconds:   int & >=1
+	}
 	// Logins of the app's own (a service's `database.login`): each a LOGIN role, a member of the roles the app's
 	// migrations made, its password generated in the namespace (Secret `<app>-<login, dashes>-db`, which
 	// also carries the `url` a service reads) and set by the operator.
@@ -798,11 +824,14 @@ import (
 		port!: int & >1024 & <65536 & #FreePort
 		path:  *"/metrics" | =~"^/"
 	}
-	// A CronJob that POSTs to `path` on its port each `schedule` (five fields, UTC) with the service role's token as its
-	// bearer, as Cloud Scheduler pokes mecha's ticker on Cloud Run. A missed minute is the next one's: no retry.
+	// A standing pod that POSTs to `path` on its port at each `schedule` (UTC) with the service role's token as its bearer, as Cloud Scheduler
+	// pokes mecha's ticker on Cloud Run. A missed tick is the next one's: no retry, no catch-up. It is one Deployment `<release>-<service>-clock` of
+	// one pod that sleeps to the next boundary, never two pokes at once, and not a CronJob: a CronJob made a pod for every tick (1,728 a day for
+	// Bonk Chess and Aprende, PRONTO-3841), each with its sandbox, network-policy wait and Job and Event objects in the datastore. The schedule is an
+	// interval the loop can hold: every minute, or every N minutes for an N that divides the hour.
 	clock?: {
-		schedule: *"* * * * *" | string
-		// No quote, $, backtick, space, ? or # (PRONTO-2272): the CronJob also hands it to sh as an argument, never inside the script.
+		schedule: *"* * * * *" | =~"^(\\*|\\*/(1|2|3|4|5|6|10|12|15|20|30)) \\* \\* \\* \\*$"
+		// No quote, $, backtick, space, ? or # (PRONTO-2272): the script also gets it as an argument, never inside it.
 		path:     *"/poke" | =~"^/[A-Za-z0-9._~/-]*$"
 	}
 	// Connects to the app's own database as one of `database.logins`, its URL in the variable `env` (an exporter's
@@ -1521,7 +1550,7 @@ import (
 
 	// Then the tunings of the release: replicas, the database's settings, the containers' resources, over everything
 	// above (a Deployment or the Cluster, whoever added it).
-	// The app's own services, the blob plane and the metrics export: Deployments, Services, a clock's CronJob and what they read.
+	// The app's own services, the blob plane and the metrics export: Deployments, Services, a clock's Deployment and what they read.
 	_services: [for o in (#ServiceObjects & {"release": release, "app": app}).out if !(publisher && o.kind == "NetworkPolicy") {o}]
 
 	// The managed roles a tenant's Cluster is rendered with (#TuneClusterOwner), which its initdb waits for. A database login's own role follows later, with its Secret.
@@ -1643,6 +1672,9 @@ import (
 		[if release.database != _|_ for k, v in release.database.parameters if k == "max_connections" if !regexp.Match("^([0-9]+)$", v) {
 			"database.parameters.max_connections is \(v): the engine reads a whole number"
 		}],
+		[if release.database != _|_ if release.database.primaryLease != _|_ let p = release.database.primaryLease if p.leaseDurationSeconds <= p.renewDeadlineSeconds || p.renewDeadlineSeconds*5 <= p.retryPeriodSeconds*6 {
+			"database.primaryLease \(p.leaseDurationSeconds), \(p.renewDeadlineSeconds) and \(p.retryPeriodSeconds) s: CloudNativePG needs leaseDurationSeconds > renewDeadlineSeconds > 1.2 x retryPeriodSeconds"
+		}],
 		[if _hasCrud let r = _crudReplicas[0] let surge = div(r+3, 4) let total = r + surge if release.crudPool * total * 4 > _crudMax[0] * 3 {
 			"crudPool \(release.crudPool) x \(total) crud pods (\(r) and \(surge) in a rollout) exceeds three quarters of max_connections (\(_crudMax[0]))"
 		}],
@@ -1664,7 +1696,7 @@ import (
 		[if publisher if !production {"a tenant's release (\(release.namespace)) is never a preview"}],
 		[if publisher if release.backups != _|_ {"a tenant's release writes no backups: database.backup and backups are the operator's"}],
 		[if publisher if len(release.tenant.egress) > 0 {"a tenant's release writes no NetworkPolicy: tenant.egress is its namespace's provisioner's"}],
-		[if publisher for n, s in release.services if s.clock != _|_ {"a tenant's service \(n) sets clock, a CronJob its publisher may not write"}],
+		[if publisher for n, s in release.services if s.clock != _|_ {"a tenant's service \(n) sets clock, which a tenant's release does not get: it was a CronJob its publisher may not write, and as a standing pod it is not allowed to a tenant until the operator decides it"}],
 		[if publisher if release.blobs != _|_ {"a tenant's release runs no blob plane: it signs in to Google as the operator's account"}],
 		[if publisher if release.metricsExport != _|_ {"a tenant's release runs no metrics export: it signs in to Google as the operator's account"}],
 		[if publisher if app.externalSecrets != _|_ if app.externalSecrets.enabled {"a tenant's release reads no ClusterSecretStore: the app's externalSecrets must be off"}],
@@ -1786,7 +1818,10 @@ import (
 			"services.\(n).env names \(s.database.env), which its database login fills"
 		}],
 		[for n, s in release.services if s.clock != _|_ if len("\(release.name)-\(n)-clock") > 52 {
-			"services.\(n).clock would be the CronJob \(release.name)-\(n)-clock, whose name a Job's pods cannot carry past 52 characters"
+			"services.\(n).clock would be the Deployment \(release.name)-\(n)-clock, whose name stays within 52 characters, the limit the CronJob's pods had"
+		}],
+		[for n, _ in release.scale for sn, sv in release.services if sv.clock != _|_ if n == "\(release.name)-\(sn)-clock" {
+			"scale names \(n), a clock: it is one pod, and two would poke at once (PRONTO-3841)"
 		}],
 		[for n, _ in release.scale if n == "\(release.name)-metrics-export" {
 			"scale names \(n), a single writer: two collectors would write the same series"
@@ -2193,43 +2228,49 @@ import (
 				}]
 			}
 		}],
-		// The clock: each schedule, a pod that POSTs to the service's path with the service role's token.
+		// The clock: one pod that POSTs to the service's path with the service role's token at each tick (PRONTO-3841).
 		[if s.clock != _|_ {
-			apiVersion: "batch/v1"
-			kind:       "CronJob"
+			let sched = s.clock.schedule
+			let seconds = [if sched == "* * * * *" {60}, strconv.Atoi(strings.TrimPrefix(strings.Split(sched, " ")[0], "*/")) * 60][0]
+			apiVersion: "apps/v1"
+			kind:       "Deployment"
 			metadata:   {name: "\(release.name)-\(n)-clock", namespace: ns, labels: appLabels & {"app.kubernetes.io/component": "\(n)-clock"}}
 			spec: {
-				schedule:                   s.clock.schedule
-				timeZone:                   "Etc/UTC"
-				concurrencyPolicy:          "Forbid"
-				startingDeadlineSeconds:    50
-				successfulJobsHistoryLimit: 1
-				failedJobsHistoryLimit:     3
-				jobTemplate: spec: {
-					backoffLimit:            0
-					activeDeadlineSeconds:   60
-					ttlSecondsAfterFinished: 600
-					template: {
-						// It carries the app's name label, which the services' network policy admits on their ports.
-						metadata: labels: appLabels & {"app.kubernetes.io/component": "\(n)-clock"}
-						spec: {
-							restartPolicy:      "Never"
-							enableServiceLinks: false
-							containers: [{
-								name:  "poke"
-								image: #External[1]
-								env:   [{name: "SERVICE_JWT", valueFrom: secretKeyRef: {name: "\(release.name)-service-token", key: "SERVICE_JWT"}}]
-								// A new pod's address reaches the network policies a few seconds after it starts (k3s's
-								// kube-router refuses it until then): it waits, up to 30s, for the service to take a connection,
-								// then pokes once.
-								command: ["sh", "-c", """
-									u=http://\(n).\(ns).svc.cluster.local:\(s.port)
-									for i in $(seq 10); do [ "$(curl -s -o /dev/null -m 1 -w '%{http_code}' "$u/")" != 000 ] && break; sleep 2; done
-									exec curl -fsS -m 50 -X POST -H "Authorization: Bearer $SERVICE_JWT" "$u$1?caller=k8s-cronjob"
-									""", "clock", s.clock.path]
-								resources: limits: {cpu: "100m", memory: "32Mi"}
-							}]
-						}
+				// One pod, and the old one gone before the new starts: no two pokes at once, a release included.
+				replicas: 1
+				strategy: type: "Recreate"
+				selector: matchLabels: (selects & {component: "\(n)-clock"}).out
+				template: {
+					// It carries the app's name label, which the services' network policy admits on their ports. No Dapr annotation: a bare pod that dials the Service.
+					metadata: labels: appLabels & {"app.kubernetes.io/component": "\(n)-clock"}
+					spec: {
+						enableServiceLinks:           false
+						automountServiceAccountToken: false
+						// TERM stops the loop and a poke in flight (the trap below); a quiesce waits for the pod to be gone.
+						terminationGracePeriodSeconds: 5
+						containers: [{
+							name:  "poke"
+							image: #External[1]
+							// A new pod's address reaches the network policies a few seconds after it starts (k3s's kube-router refuses it
+							// until then): it waits once, up to 30s, for the service to take a connection. Then each tick: sleep to the next
+							// multiple of the interval (UTC, so a tick that ran long, or a restart, skips the ticks it missed), read the token
+							// again (the Secret's file is refreshed by the kubelet: a rotated key reaches the loop without a restart), poke once.
+							command: ["sh", "-c", """
+								trap 'kill $p 2>/dev/null; exit 0' TERM INT
+								u=http://\(n).\(ns).svc.cluster.local:\(s.port)
+								for i in $(seq 10); do [ "$(curl -s -o /dev/null -m 1 -w '%{http_code}' "$u/")" != 000 ] && break; sleep 2; done
+								while :; do
+								  sleep $(($2 - $(date +%s) % $2)) &
+								  p=$!; wait $p
+								  curl -fsS -m 50 -o /dev/null -X POST -H "Authorization: Bearer $(cat /var/run/clock/SERVICE_JWT)" "$u$1?caller=k8s-cronjob" &
+								  p=$!; wait $p || echo "clock: the poke of $1 failed"
+								done
+								""", "clock", s.clock.path, "\(seconds)"]
+							// Small requests so it is not a BestEffort pod (the limits are the CronJob's).
+							resources: {requests: {cpu: "5m", memory: "8Mi"}, limits: {cpu: "100m", memory: "32Mi"}}
+							volumeMounts: [{name: "service-token", mountPath: "/var/run/clock", readOnly: true}]
+						}]
+						volumes: [{name: "service-token", secret: secretName: "\(release.name)-service-token"}]
 					}
 				}
 			}
@@ -3074,6 +3115,7 @@ import (
 			}
 			if n > 1 || db.haSlots {replicationSlots: highAvailability: enabled: db.haSlots}
 			if n > 1 || !db.enablePDB {enablePDB: db.enablePDB}
+			if db.primaryLease != _|_ {primaryLease: db.primaryLease}
 
 			// A stop is bounded: a smart shutdown for `smartShutdown` seconds, a fast one after, the pod killed at
 			// stopDelay. Written only where named or with standbys; else CloudNativePG's defaults stay.

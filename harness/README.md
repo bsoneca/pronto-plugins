@@ -17,10 +17,10 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | file | what it is |
 | --- | --- |
 | `tests/slot.ts` | the machine's slots and weight budget: ports for a local stack, cores and memory for a job |
-| `tests/unit.ts` | runs an app's unit cases (`tests/unit/*.cue`) as Deno tests, a suite at a time |
+| `tests/unit.ts` | runs an app's unit cases (`tests/unit/*.cue`) as Deno tests, a suite at a time; its cases run as a job of `tests/slot.ts` (`weights.unit`, 1: about a core a suite, PRONTO-4453), which weighs 0 under a holder above it (the gate, `saytw test`) and holds nothing for a copy with no `tests/slot.ts` beside it |
 | `tests/unit/select.js` | which suites are cached: their inputs as at their last green run |
 | `tests/unit/shadow.js`, `tests/unit/shadow.json` | compares shared predictions to real exits, using the machine in `harness/shadow.cue` |
-| `tests/unit/schema.cue` | what a unit case may say |
+| `tests/unit/schema.cue` | what a unit case may say, among it a `sessions` step: real Postgres sessions with overlap (see below) |
 | `tests/gate/upgrade-from-released.ts` | the last release's database, carried forward for `integrate@local`'s gate (from the runtime that has one, else this copy) |
 | `tests/browser.ts` | the browsers a run launches, shut down however it ends |
 | `tests/lint.ts` | the release guards `test` runs: generated files, the image's files, the schema, hand-written `*.test.ts`/`*.test.js` (`tests`: tests are data), the size of a Dockerfile instruction's argument (`run [bytes]`, default 65,536; the app's check passes its own ceiling) |
@@ -29,17 +29,40 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/scenarios/select.ts` | which scenarios the runner runs: their inputs as at their last green run |
 | `tests/scenarios/early.ts` | a promise the runner starts before the step that awaits it, marked handled |
 | `tests/scenarios/gate.ts` | whether a step runs here (`placeOf`: only localhost, `*.localhost`, `127.0.0.1` and `[::1]` are at hand, everything else deployed; the database step asks it too, PRONTO-987. Cost: a Docker check-online run at a bare name skips `on: "local"` steps and stand-in scenarios, and uses the deployed lane count): its place, a read-only blob plane (`blobs: "write"` steps are skipped where `SCENARIO_BLOBS=read`) and kept value are asked before its flags (`unless`, `flag`, and `with`, a second flag the step needs on) |
-| `tests/scenarios/flakes.ts` | files a flake on the board; a board that refuses is warned, never the run's failure |
+| `tests/scenarios/flakes.ts` | files a flake on the board, its body naming the failing step, who ran beside it, the host's load and swap and the stack's restarts since the pass began (PRONTO-2416); a board that refuses is warned, never the run's failure |
 | `tests/scenarios/verdict.ts` | a run's verdict as data (`SCENARIOS_VERDICT=<file>`): the counts a caller reads instead of the summary line; `runShared`, the runner's scheduler: scenarios that share a name (`shares`, schema.cue) never run at once (PRONTO-1290); and `lanesWithin`, how many may run at once under the weight the run's slot claimed (`STACK_CLAIM_WEIGHT`, set by `tests/slot.ts`'s claim; PRONTO-3015) |
 | `tests/scenarios/load.ts` | the scenarios as CUE exports them (`loadScenarios(dir, {signal, timeoutMs})`): the one place that finds, exports and parses them, for the runner and for a caller that plans from the same set |
 | `tests/scenarios/gap.ts` | a scenario's `knownGap`: which failure it excuses (its step, its text), that a pass of it fails, where it is honoured (at hand only), and what blocks a run beside it |
 | `tests/scenarios/gpu.ts` | the browser's WebGL as data (PRONTO-3814): the page's probe (`PROBE`: software or hardware, the renderer), the run's policy from the env (`SCENARIOS_SOFTWARE_GL=skip` leaves drawn scenarios out), and a scenario's outcome (`gpuOutcome`: run, or skipped as "needs a GPU" — never passed, never green to the ledger) |
 | `tests/scenarios/session.ts` | a page's session, waited for (`whenSession`): a step's `{actor.id}` or `{actor.token}` asks again until the page holds it, as an http step does, never a fixed sleep |
+| `tests/scenarios/blocked.ts` | what a `block` step refused, by the method, full address and body of each aborted request, and what a `blocked` step asks of it: a refused navigation leaves the browser's error page, so the request is read, not the page; the pattern is tried on path and query, and on the body, each alone, and the body is never printed |
 | `tests/scenarios/stack.ts` | what the runner does before a local stack's first scenario (`stackReady`: loopback door under a slot or a local run, never production) and the presses a guest's sign-up is made of |
 | `tests/scenarios/migrations.ts` | where an app keeps its migrations (`migrationDirs(root)`: the defaults and `.pronto/check-inputs.json`'s), read on the host by the rehearsal and passed to `rehearsalPlan`; imported by no driver an image runs, so `guard-image` never sees its path literals |
 | `tests/slow.ts` | the throttling a slowed scenario's pages get, as a preview's |
 
 The scenario files above go only to an app that runs scenarios (it has `tests/scenarios.ts`).
+
+### The `sessions` step
+
+A claim about concurrency ("two commits at once settle one place", "a backfill beside a held row neither deadlocks nor waits") is a case in `tests/unit/*.cue`, since PGlite has one connection. A `sessions` step starts a throwaway Postgres of its own (initdb in a temp folder, a unix socket in it, no port; one cluster a case, about 0.9 s: roles are cluster-wide, so a shared cluster would leak between cases), runs the `setup` SQL (`files` of the app's folder, so a change to one reruns the suite, then `sql`), then each step on a named session that stays open:
+
+```cue
+{sessions: {
+	setup: files: ["spec/seats.sql"]
+	steps: [
+		{as: "a", sql: "BEGIN; INSERT INTO seat VALUES (1, 'ana');"},
+		{as: "b", sql: "BEGIN; INSERT INTO seat VALUES (1, 'bia');", until: "blocked"},
+		{as: "a", sql: "COMMIT;"},
+		{as: "b", sql: "COMMIT;"},
+	]
+	read: "SELECT n || ':' || who FROM seat"
+}},
+{holds: {halted: null, steps: [{state: "done"}, {state: "blocked", blockedBy: ["a"]}], errors: "23505": ["b"], read: ["1:ana"]}},
+```
+
+`until` is what a step expects: `done` (it answers and was not seen waiting), `blocked` (`pg_blocking_pids` names another session of the case; the statement stays pending until a later step releases it) or `settled` (every statement sent so far has answered, whatever it waited for: a deadlock's victim is Postgres's to choose). Nothing sleeps for the sake of order: the run asks a monitor session until the statement answers or is seen blocked, with a few milliseconds between two asks so a long statement does not keep a core busy. A step that sees the other than it expects fails the case at once and names the step; a case that expects it (`halts: true`) keeps the value, where `halted: {step, as, wanted, got}` says which. The value is `{steps: [{as, state, blockedBy, out, errors}], errors: {sqlstate: [sessions]}, read, halted}`: `out` the statement's output lines (a row of one column is one line), `errors` its SQLSTATEs (`40P01`, `55P03`, `23505`), never message text, so "exactly one of a and b got 40P01" is `get: "errors.40P01.length", expect: 1`; `read` the lines of the query run after everything answered (a NULL prints as an empty line). One deadline (`timeout`, 30 s) holds setup, steps, monitor and read: at it the case fails, naming the phase and the sessions still waiting with their last wait. `halts: true` fails the case when nothing halted. A statement that psql does not end (an open parenthesis, a `BEGIN ATOMIC` without `END`) fails the run, naming the session. A session that Postgres terminates (SQLSTATE 57P01) ends its psql, which fails the run: it cannot be an expected result. A psql that ends before it answers (`\q`, no connection left) fails the case too. The cluster is initdb'd as the apps' stack is (`--locale-provider=icu --icu-locale=und --locale=C`), so text order is the same on a Mac and on Linux, and setup SQL may not `\i` a file (name it in `setup.files`). No PG* variable of the caller reaches a process the step starts: each gets only PATH and its own.
+
+The Postgres is the one the app pins (`github:theseus-rs/postgresql-binaries` in its `.mise.toml`, or `.mise.host.toml` with `MISE_ENV=host`), as `mise which initdb` says, never one on the PATH; `PGBIN` names a bin folder instead. Missing binaries fail the case, never skip it, and so does a run as root (initdb refuses). A suite with a `sessions` step records the pin files and the `initdb` it found as inputs, so a changed pin reruns it. The cluster lives in a supervisor that stops it by its pid file and removes its folder when the test ends, by any signal that reaches the test alone, SIGKILL included, and on success, failure and timeout. Killing the whole process group with SIGKILL also kills the supervisor, and leaves the cluster.
 
 An app keeps only its own: `tests/unit/suites.cue`, `tests/unit/registry.js`, `tests/unit/probes.js`,
 its cases and its scenarios, and, where its scenarios need them:
@@ -82,7 +105,11 @@ deno run --no-config -A harness/impact.js /path/to/base /path/to/head
 
 The command vets and exports each tree, runs the base, prints the predicted run and skip lists, then forces the head and compares exits and observations. Append suite names to limit **both** runs to a sample. CI exercises a sample when the experiment changes. A miss, changed trace, unknown outcome or failed execution exits nonzero. The CLI reports selection milliseconds separately from per-suite execution. Neither run skips tests, so these timings do not measure a faster gate.
 
-`tests/unit/impact.js` builds the [reverse graph](../docs/test-impact-graph.md) from registry imports, each suite's evaluated cases, and local observations. The runner treats a subprocess or an unresolved input as a reason to run. Never upload the local records. `tests/scenarios/impact.js` takes the rehearsal planner's input and additionally checks shared asset digests against the recorded checkout. It can only add to the existing plan. Neither adapter changes the required gate or release plan.
+`tests/unit/impact.js` builds the [reverse graph](../docs/test-impact-graph.md) from registry imports, each suite's evaluated cases, and local observations. The runner treats a subprocess or an unresolved input as a reason to run. Never upload the local records.
+
+The local integration gate (`INTEGRATE_LOCAL_DRIVERS=all ./saytw integrate@local`) uses `tests/impact.js` before queuing scenarios. It checks each recorded asset path once against the running stack, even when the checkout matches. Changed or unavailable bytes put their consumers back in the queue.
+
+Each local pass also records a digest of the backend and of the SQL files reachable from its requests. That catches changes since the last pass even when the diff against main is empty. Unattributed backend changes run all candidates. Opaque routes, direct database steps and computed queries depend on all SQL. A graph hit cannot cancel a run required by the diff or environment checks. `SCENARIOS_ALL=1` bypasses reuse. The rehearsal adapter in `tests/scenarios/impact.js` remains advisory and does not change release policy.
 
 ## PRs reuse the last successful main run
 
@@ -183,7 +210,7 @@ For a modular app (one with `modules/chunks.json`, PRONTO-3760), `tests/unit/pic
 deno run -A tests/unit/pick.ts [--base <ref>]
 ```
 
-It prints one JSON object, `{"chunks": [...], "suites": [...] | "all", "why": {<chunk>: <reason>}}`. The base is `origin/main` unless `--base` names another; the files are `git diff --name-only <merge-base>...HEAD` inside the app. `FORCE` set to anything prints `suites: "all"`. The rule is `touched()` in `tests/unit/select.js`: a chunk is selected for its own files (`modules/<chunk>/`, its suites' `tests/unit/<suite>.cue`), a changed export (`exports` in chunks.json) in its reach, a changed file a green record under `.task/unit` (under 7 days old) of one of its suites read, or a suite with no record. The reach of a chunk is itself, what it `needs` and `reads` and the schema (`reachOf()`); `app.reads` joins the app chunk's reach only, each chunk selecting on the modules its own `reads` list. A file of the app that no module owns and no green record names selects every chunk, because a child process may import it unrecorded; the `.md` files, `tests/scenarios/**`, `journal/**`, `docs/**` and `.gitignore` are not test inputs and are exempt (`nonInputs` in select.js), and files under `modules/` are exempt too, since a module owns them. A changed file outside the app selects the chunk of the suite whose record names it by its `../` path; a file outside with no record is still ignored, apart from tool pins and `.github/`.
+It prints one JSON object, `{"chunks": [...], "suites": [...] | "all", "why": {<chunk>: <reason>}}`. The base is `origin/main` unless `--base` names another; the files are `git diff --name-only <merge-base>...HEAD` inside the app. `FORCE` set to anything prints `suites: "all"`. The rule is `touched()` in `tests/unit/select.js`: a chunk is selected for its own files (`modules/<chunk>/`, its suites' `tests/unit/<suite>.cue`), a changed export (`exports` in chunks.json) in its reach, a changed file a green record under `.task/unit` (under 7 days old) of one of its suites read, or a suite with no record. The reach of a chunk is itself, what it `needs` and `reads` and the schema (`reachOf()`); `app.reads` joins the app chunk's reach only, each chunk selecting on the modules its own `reads` list. A file of the app that no module owns and no green record names selects every chunk, because a child process may import it unrecorded; the `.md` files, `tests/scenarios/**`, `journal/**`, `docs/**`, `.gitignore`, the bundle's hash `hatch-src/.bundle-sha`, pronto's `.pronto/facts/**` and the images' `.bayt/Dockerfile*` are not inputs of a whole run and are exempt (`nonInputs` in select.js, globs), from this rule and from the select-everything list; a suite that reads one records the read, which selects its chunk. Files under `modules/` are exempt too, since a module owns them, and so is `modules/chunks.json`, whose exports the export rule already judged. A changed file outside the app selects the chunk of the suite whose record names it by its `../` path; a file outside with no record is still ignored, apart from tool pins and `.github/`.
 
 Everything runs (`suites: "all"`) when the change cannot be judged narrowly:
 - no chunks.json at the merge base, or `.task/unit` cannot be read, or git cannot say;
@@ -204,7 +231,7 @@ Exits 0 when clean (and with no chunks.json), else 1 with a line a violation on 
 
 `--suggest` prints the `modules.<X>.reads += <m>` that would fix each violation instead, and exits 0.
 
-By hand (`INTEGRATE_LOCAL_DRIVERS=all`), `tests/scenarios/select.ts` keeps only the scenarios whose module's reach was touched (counting uncommitted changes) and logs each other as `skipped, module <m> untouched`; a scenario with no `module`, `SCENARIOS_ALL` and a rehearsal run every one. The scenario's `module?` field is in `tests/scenarios/schema.cue`.
+By hand (`INTEGRATE_LOCAL_DRIVERS=all`), `tests/scenarios/select.ts` reports when the existing rules select a scenario even though its module was untouched. A module label alone never permits reuse. The scenario's `module?` field is in `tests/scenarios/schema.cue`.
 
 The cases for `touched()`, `reachOf()` and `UNIT_SUITES=-` are in `tests/unit/harness_select.cue` (suite `harness`).
 

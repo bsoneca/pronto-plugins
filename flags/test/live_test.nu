@@ -1034,11 +1034,12 @@ let left = (^ps -axo command | lines | where {|l| ($l | str contains "sleep 777"
 check ($r_fast.exit_code == 0 and (rjournal | last).record == "pr" and $took < 10sec and ($left | is-empty)) "record: a generate that succeeds returns at once and leaves no watcher sleep behind"
 
 # A mirror (flagsLive.mirrors): each write of the object is applied to a node's ConfigMap over ssh;
-# a failing mirror warns, unless it is required. ssh is a stand-in that keeps what it was sent.
+# a failing mirror warns, unless it is required. ssh is a stand-in that keeps what it was sent, and answers the read of the node's
+# flagd Deployments (the check before a push writes) with one that mounts the mirror's ConfigMap (fake_deployments.py).
 let bin = $"($dir)/bin"
 mkdir $bin
 let sent = $"($dir)/ssh-sent"
-$"#!/bin/sh\necho \"$@\" >> ($sent).args\nif [ -n \"$SSH_FAIL\" ]; then echo refused >&2; exit 255; fi\ncat > ($sent)\n" | save -f $"($bin)/ssh"
+$"#!/bin/sh\ncase \"$*\" in *\"get deployments\"*) exec python3 ($here)/fake_deployments.py \"$*\" ;; esac\necho \"$@\" >> ($sent).args\nif [ -n \"$SSH_FAIL\" ]; then echo refused >&2; exit 255; fi\ncat > ($sent)\n" | save -f $"($bin)/ssh"
 ^chmod +x $"($bin)/ssh"
 full-spec false "light"
 "flagsLive: mirrors: [{ssh: \"ops@node.example\", namespace: \"shop\", configMap: \"shop-flags\"}]\n" | save -a $"($app)/flags_spec.cue"
@@ -1056,11 +1057,25 @@ open --raw $"($app)/flags_spec.cue" | str replace 'configMap: "shop-flags"}' 'co
 let r = (livex [push $app] {PATH: ([$bin] | append $env.PATH), SSH_FAIL: "1"})
 check ($r.exit_code != 0 and ($r.stderr | str contains "the mirror at ops@node.example's shop/shop-flags failed")) "a required mirror that fails fails the push"
 
+# A push checks the mirror's flagd before it writes anything (PRONTO-2258): against a flagd whose Deployment lacks the mount (a release
+# that was never served) it exits non-zero at once, the bucket holds the version it had, the node was sent no apply, and the journal
+# gained no line; with the mount in place the same push goes on.
+"flags: unmounted: {default: false, local: true}\n" | save -a $"($app)/flags_spec.cue"
+def applies [] { open --raw $"($sent).args" | lines | where {|l| $l | str contains "apply" } | length }
+let n_obj = (object | length)
+let n_apply = (applies)
+let n_jrn = (open --raw $"($dir)/journal.jsonl" | lines | length)
+let unmounted = (livex [push $app --untested "unmounted"] {PATH: ([$bin] | append $env.PATH), FAKE_NO_MOUNT: "1"})
+check ($unmounted.exit_code != 0 and ($unmounted.stderr | flat | str contains "release carrying the mirror not served")) "a push against a flagd without the mount fails with the mirror not served"
+check ((object | length) == $n_obj and (applies) == $n_apply and (open --raw $"($dir)/journal.jsonl" | lines | length) == $n_jrn) "a push against a flagd without the mount writes nothing: no bucket version, no apply, no journal line"
+let mounted = (livex [push $app --untested "mounted"] {PATH: ([$bin] | append $env.PATH)})
+check ($mounted.exit_code == 0 and (object | length) == $n_obj + 1 and (applies) == $n_apply + 1) "the same push with the mount in place writes the bucket and applies the mirror"
+
 # A mirror with a kubeconfig instead of ssh (Studio's builder): the ConfigMap is applied by a kubectl here, on that file's
 # identity; nothing goes over ssh, and a flip waits for the site's /ofrep/ (the identity has no pods/portforward).
 let spec_ssh = (open --raw $"($app)/flags_spec.cue")
 let kcsent = $"($dir)/kubectl-sent"
-$"#!/bin/sh\necho \"$@\" >> ($kcsent).args\nif [ -n \"$KUBECTL_FAIL\" ]; then echo forbidden >&2; exit 1; fi\ncat > ($kcsent)\n" | save -f $"($bin)/kubectl"
+$"#!/bin/sh\ncase \"$*\" in *\"get deployments\"*) exec python3 ($here)/fake_deployments.py \"$*\" ;; esac\necho \"$@\" >> ($kcsent).args\nif [ -n \"$KUBECTL_FAIL\" ]; then echo forbidden >&2; exit 1; fi\ncat > ($kcsent)\n" | save -f $"($bin)/kubectl"
 ^chmod +x $"($bin)/kubectl"
 let ssh_before = (open --raw $"($sent).args" | lines | length)
 full-spec false "light"

@@ -301,6 +301,72 @@ def mirror [at: record, text: string] {
 	}
 }
 
+# The files a flagd container reads its flags from: FLAGD_SOURCES (a JSON list of {uri}), or its --sources / --uri argument.
+# A `file:` prefix is no part of the path.
+def flagd-files [c: record]: nothing -> list<string> {
+	let args = ($c.args? | default [])
+	let after = {|names: list<string>| $args | enumerate | where {|a| $a.item in $names } | each {|a| $args | get -o ($a.index + 1) | default "" } }
+	let lists = ([($c.env? | default [] | where name == "FLAGD_SOURCES" | get -o 0.value | default "")] | append (do $after ["--sources" "-s"]) | where {|s| $s != "" })
+	let listed = ($lists | each {|s| try { $s | from json | each {|x| $x.uri? | default "" } } catch { [] } } | flatten)
+	$listed | append (do $after ["--uri" "-f"]) | where {|u| $u != "" } | each {|u| $u | str replace -r '^file:' "" }
+}
+
+# Whether a flagd Deployment (as kubectl prints it) serves the mirror: a volume mounts its ConfigMap, into a flagd
+# container, and that container's sources read the mirror's key from the mount.
+export def flagd-reads-mirror [dep: record, m: record]: nothing -> bool {
+	let key = ($m.key? | default "flags.json")
+	let pod = ($dep.spec?.template?.spec? | default {})
+	let volumes = ($pod.volumes? | default [] | where {|v| ($v.configMap?.name? | default "") == $m.configMap } | get name)
+	$pod.containers? | default [] | any {|c|
+		let sources = (flagd-files $c)
+		$c.volumeMounts? | default [] | where {|vm| $vm.name in $volumes } | any {|vm|
+			let file = if ($vm.subPath? | default "") == $key { $vm.mountPath } else { $"($vm.mountPath | str trim --right --char '/')/($key)" }
+			$file in $sources
+		}
+	}
+}
+
+# Before anything is written (PRONTO-2258): the flagd a push waits on must read the ConfigMap the push writes. A mirror's namespace is
+# read for its flagd Deployments (named flagd or -flagd, or labelled app.kubernetes.io/component=flagd); where none mounts the
+# mirror's ConfigMap and reads its key from the mount, the release that carries the mount was never served, the write would reach
+# no flagd, and the push would wait out `syncSec` to roll itself back. It fails at once, with nothing written.
+# Only a mirror the push depends on refuses: the one `await-live` asks (the first ssh mirror; a kubeconfig mirror is never asked,
+# the site's /ofrep/ is) and a `required` one. Another optional mirror that is not served warns, so a lagging staging node never
+# blocks a push to production, as its failed write only warns. A namespace that cannot be read is the same: it warns and the push
+# goes on, unless the mirror is required (RBAC that lets a kubeconfig apply a ConfigMap may not let it read Deployments; the
+# studio publisher's ClusterRoles, which tenant namespaces are bound to, grant get/list on deployments.apps).
+export def mirror-check [at: record] {
+	let mirrors = ($at.mirrors? | default [])
+	let asked = ($mirrors | enumerate | where {|e| ($e.item.ssh? | default null) != null } | get -o 0.index)
+	for e in ($mirrors | enumerate) {
+		let m = $e.item
+		let via_kubeconfig = (($m.kubeconfig? | default null) != null)
+		let target = if $via_kubeconfig { $m.kubeconfig } else { $m.ssh }
+		let where = $"($target)'s ($m.namespace)/($m.configMap)"
+		let waited = ($e.index == $asked)
+		let r = try {
+			if $via_kubeconfig {
+				^($env.PRONTO_FLAGS_KUBECTL? | default "kubectl") --kubeconfig $m.kubeconfig -n $m.namespace get deployments -o json | complete
+			} else {
+				^ssh -o BatchMode=yes -o ConnectTimeout=20 $m.ssh $"($m.kubectl? | default 'sudo k3s kubectl') -n ($m.namespace) get deployments -o json" | complete
+			}
+		} catch {|err| {exit_code: 127, stdout: "", stderr: $err.msg} }
+		let items = if $r.exit_code == 0 { try { $r.stdout | from json | get items } catch { null } } else { null }
+		if $items == null {
+			let why = if $r.exit_code == 0 { "not a list of Deployments" } else { $r.stderr | str trim }
+			if ($m.required? | default false) { error make {msg: $"flags: the flagd Deployments behind the mirror at ($where) could not be read: ($why); nothing was written"} }
+			print -e $"flags: WARNING: the flagd Deployments behind the mirror at ($where) could not be read, so it is not checked: ($why)"
+			continue
+		}
+		let flagds = ($items | where {|d| ($d.metadata.name == "flagd" or ($d.metadata.name | str ends-with "-flagd") or ($d.metadata.labels? | default {} | get -o "app.kubernetes.io/component" | default "") == "flagd") })
+		if not ($flagds | any {|d| flagd-reads-mirror $d $m }) {
+			let said = $"release carrying the mirror not served: no flagd Deployment in ($m.namespace) mounts the ConfigMap ($m.configMap) and reads ($m.key? | default 'flags.json') from it \(via ($target)\)"
+			if $waited or ($m.required? | default false) { error make {msg: $"flags: ($said), so a write there would reach no flagd; nothing was written"} }
+			print -e $"flags: WARNING: ($said), so it keeps its last flags; no flip waits on it, so the push goes on"
+		}
+	}
+}
+
 # The flags written to the app's database too (flagsLive.database, a command that runs SQL on its stdin there),
 # through pronto_flags.put() (flags_plugin.cue's flagd.sql), with the host the document is served at (flagsLive.url's),
 # so the database's pronto_flags.flag_on() answers as flagd does. A write that fails there fails the push.
@@ -1191,6 +1257,8 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 		print "flags: dry run: nothing written"
 		return
 	}
+	# A flagd that does not read the mirror's ConfigMap would never say the new value: fails here, before the bucket is written.
+	mirror-check $at
 	let spec = (cue-of $app flagd.document)
 	# The spec merged over the live flags: what is not this push's to change stays as it is live (see `keep-live`).
 	let m = (merge-live $at $app $spec $flip $drop $sync)

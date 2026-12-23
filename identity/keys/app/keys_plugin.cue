@@ -21,12 +21,24 @@ code: capabilities: hatches: keys: {
 // The door proxies to it by its peer address: where a launch hands the service its port, the door's variable follows.
 cluster: surface: targets: caddy: entrypoint: env: PRONTO_UPSTREAM_KEYS: {peer: "keys", port: "http"}
 
+// A launch at hand (process-compose) has the door ask the keys service over a unix socket, not TCP (PRONTO-4544). An
+// app's door may give its scope guard's keys connection no pooling (`keepalive off`), so each Electric request opens one;
+// over TCP a flood of them (4000 pairs of a scenario) leaves ~6,700 sockets in TIME_WAIT on a Mac with 16,384 ephemeral
+// ports, and the door answers 502 "can't assign requested address". A unix socket has no ports and no TIME_WAIT. The
+// path follows the slot's keys port, so each slot has its own, and sits in a directory of the user's own home that keys
+// makes 0700 and checks it owns (no other user can bind the path first, and no TMPDIR, XDG_RUNTIME_DIR or other variable has to
+// be set: HOME is on a Mac's runner, on the Linux release runner's systemd unit and on a laptop). A release, a docker launch and k8s keep the peer's
+// address above, over TCP.
+_keysSocket: ["${HOME}/.cache/pronto/keys/", {peer: "keys", port: "http", part: "port"}, ".sock"]
+cluster: surface: targets: caddy: "process-compose": env: PRONTO_UPSTREAM_KEYS: ["unix/", _keysSocket[0], _keysSocket[1], _keysSocket[2]]
+cluster: surface: targets: keys: "process-compose": env: KEYS_SOCKET: _keysSocket
+
 cluster: surface: targets: keys: {
 	srcs: globs: ["keys/*.ts", "keys/vendor/*.js"]
 	expose: http: {port: 8702, env: "KEYS_PORT"}
 	"process-compose": activate: "mise x --"
 	entrypoint: {
-		do:    "exec deno run --no-config --allow-net --allow-env keys/main.ts"
+		do:    "exec deno run --no-config --allow-net --allow-env --allow-sys=uid --allow-read=\"${HOME}/.cache/pronto/keys\" --allow-write=\"${HOME}/.cache/pronto/keys\" keys/main.ts"
 		shell: "sh"
 		dockerfile: {do: "exec deno run --no-config --allow-net --allow-env /app/keys/main.ts", shell: "sh"}
 		env: compose.environment & {

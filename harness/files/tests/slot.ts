@@ -26,7 +26,8 @@
 //   (integrate@local with the few `slow` scenarios throttled: about 2.9 cores on average in a timed Bonk Chess run of
 //   2026-11-19, 3555 s of CPU over the 1225 s it held its claim with every scenario, and 2.25-2.6 per gate by app
 //   from the machine's busy cores against the live claims over 2026-11-08..19, PRONTO-841), a rehearsal 6, a scenarios pass 6,
-//   its Premium lane 2; STACK_WEIGHT=<n> or --weight <n> names another. The budget is fixed:
+//   its Premium lane 2, a unit suite's run (tests/unit.ts claims it when nothing above it holds one) 1 (0.65 to 1.66 cores a suite, median 1.05,
+//   over 15 suites, PRONTO-4453); STACK_WEIGHT=<n> or --weight <n> names another. The budget is fixed:
 //   STACK_BUDGET, else every core but STACK_RESERVE (3): 15 on an 18-core Mac. A claim is admitted
 //   when the weight held, the weight of every live ticket older than its own (they reserve their room)
 //   and its own fit the budget; the oldest ticket is admitted on an empty pool whatever it weighs.
@@ -400,17 +401,57 @@ const misePath = (): string => {
   return path;
 };
 
-// kill -0 answers "no such process" only for a pid that is gone. A holder another account
-// started is alive too, though kill -0 on it fails (EPERM): not ps, which a sandbox cannot spawn
-// (setuid), and the reason read in the C locale.
+// kill(pid, 0) answers "no such process" only for a pid that is gone. A holder another account
+// started is alive too, though kill(pid, 0) on it fails (EPERM). Asked of libc in this process, not by spawning `kill -0`
+// (one process a pid: 4 to 5 ms of CPU each, and a poll asks it of every ticket and holder), and not through ps, which a
+// sandbox cannot spawn (setuid). Where the library cannot be opened (a run without --allow-ffi, Windows) the pid is asked
+// the old way, through the `kill` program, the reason read in the C locale.
+let killProbe: ((pid: number) => boolean) | null | undefined;
+const probeKill = (): ((pid: number) => boolean) | null => {
+  if (killProbe !== undefined) return killProbe;
+  try {
+    if (Deno.build.os !== "darwin" && Deno.build.os !== "linux") return killProbe = null;
+    // Without --allow-ffi a terminal run would prompt: the spawn answers instead.
+    if (Deno.permissions.querySync({ name: "ffi" }).state !== "granted") return killProbe = null;
+    const lib = Deno.dlopen(Deno.build.os === "darwin" ? "libSystem.B.dylib" : "libc.so.6", {
+      kill: { parameters: ["i32", "i32"], result: "i32" },
+      errnoloc: { name: Deno.build.os === "darwin" ? "__error" : "__errno_location", parameters: [], result: "pointer" },
+    } as const).symbols;
+    // Dead only on ESRCH (3): any other answer, EPERM included, or an errno changed between the two calls, keeps the pid alive (a
+    // wrong "alive" costs one more poll, a wrong "dead" would free a live holder's slot).
+    killProbe = (pid) => lib.kill(pid, 0) === 0 || new Deno.UnsafePointerView(lib.errnoloc()!).getInt32() !== 3;
+  } catch { killProbe = null; }
+  return killProbe;
+};
 const alive = async (pid: number) => {
-  if (pid <= 0) return false;
+  // What `kill -0` called illegal (NaN, 0.5, a pid past 2^31 a ticket's name can carry) is no process: dead, never a throw.
+  if (!Number.isInteger(pid) || pid < 1 || pid > 0x7fffffff) return false;
+  const probe = probeKill();
+  if (probe) return probe(pid);
   const { code, stderr } = await new Deno.Command("kill", { args: ["-0", String(pid)], env: { LC_ALL: "C" }, stderr: "piped" }).output();
   return code === 0 || /not permitted/i.test(new TextDecoder().decode(stderr));
 };
 // Where a stack's and a gate's run folders live: not $TMPDIR, whose files older than 3 days macOS's
 // dirhelper deletes at 03:35, and a running stack's served tree (copied keeping old mtimes) lost its
 // static files that way (PRONTO-851). The names stay short: a unix-socket path has a length limit.
+// A slot's copy of the app: a link to each of the checkout's entries, but .bayt, whose process-compose.yaml the slot
+// writes, and the folders pronto's gate (deno-gate.ts) writes its reports into, .pronto/development/batteries: it
+// refuses a link on that way, so each is a folder of links here (made when the checkout has none).
+export async function stageApp(app: string, copy: string): Promise<void> {
+  const folders = [".bayt", ".pronto", ".pronto/development", ".pronto/development/batteries"];
+  for (const rel of folders) {
+    await Deno.mkdir(`${copy}/${rel}`, { recursive: true });
+    let entries: Deno.DirEntry[] = [];
+    try { entries = await Array.fromAsync(Deno.readDir(`${app}/${rel}`)); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
+    for (const e of entries) {
+      const path = `${rel}/${e.name}`;
+      if (folders.includes(path) || path === ".bayt/process-compose.yaml") continue;
+      await Deno.symlink(`${app}/${path}`, `${copy}/${path}`);
+    }
+  }
+  for await (const e of Deno.readDir(app)) if (!folders.includes(e.name)) await Deno.symlink(`${app}/${e.name}`, `${copy}/${e.name}`);
+}
+
 export async function runDir(prefix: string): Promise<string> {
   const base = runsBase();
   await Deno.mkdir(base, { recursive: true });
@@ -494,19 +535,46 @@ export async function keepFailed(dir: string, maxBytes = 2 * 1024 * 1024): Promi
   if (failed.length) throw new Error(`${failed.length} file(s) not trimmed: ${failed.join("; ")}`);
 }
 // A folder's size in bytes, summed in-process (a spawned `du` is a binary the studio image would have to hold): links are not followed.
-const sizeOf = async (path: string): Promise<number> => {
+const sizeOf = async (path: string, failed?: { read: boolean }): Promise<number> => {
   let total = 0;
   try {
     for await (const e of Deno.readDir(path)) {
       const st = await Deno.lstat(`${path}/${e.name}`).catch(() => null);
-      if (!st) continue;
-      total += st.isDirectory ? await sizeOf(`${path}/${e.name}`) : st.size;
+      if (!st) { if (failed) failed.read = true; continue; }
+      total += st.isDirectory ? await sizeOf(`${path}/${e.name}`, failed) : st.size;
     }
-  } catch { /* gone or unreadable: counted as what was read */ }
+  } catch { if (failed) failed.read = true; /* gone or unreadable: counted as what was read */ }
   return total;
 };
 // Removes them; cheap, and never throws.
 async function reapRuns(): Promise<void> {
+  // A dead run's folder no longer grows, and walking one (thousands of files) cost a claim over a second: its size is kept in
+  // <base>/.sizes-<uid>.json, by name and the folder's mtime, so a folder is walked once, not at every claim. A name that
+  // is not a run folder's (runPid) is never read from it, so the file is no run folder's.
+  const base0 = (() => { try { return runsBase(); } catch { return ""; } })(), sizesFile = `${base0}/.sizes-${Deno.build.os === "windows" ? 0 : Deno.uid()}.json`;
+  // Read only a regular file of this account (lstat first: a FIFO or a link planted at the path must not block or steer a claim), and
+  // each entry only when its size is finite and not negative.
+  const kept: Record<string, { m: number; size: number }> = {};
+  if (base0) {
+    try {
+      const st = await Deno.lstat(sizesFile);
+      if (st.isFile && (Deno.build.os === "windows" || st.uid === Deno.uid())) {
+        const parsed = JSON.parse(await Deno.readTextFile(sizesFile));
+        if (parsed && typeof parsed === "object") for (const [n, v] of Object.entries(parsed as Record<string, { m?: unknown; size?: unknown }>)) {
+          if (v && Number.isFinite(v.m) && Number.isFinite(v.size) && (v.size as number) >= 0) kept[n] = { m: v.m as number, size: v.size as number };
+        }
+      }
+    } catch { /* none, or not ours: every folder is walked */ }
+  }
+  const measured: Record<string, { m: number; size: number }> = {};
+  const folderSize = async (path: string, name: string, mtimes: Record<string, number>): Promise<number> => {
+    const hit = kept[name];
+    if (hit && mtimes[name] !== undefined && hit.m === mtimes[name]) { measured[name] = hit; return hit.size; }
+    const failed = { read: false }, size = await sizeOf(path, failed);
+    // A walk that hit a read error is a partial size: used this claim, never kept.
+    if (mtimes[name] !== undefined && !failed.read) measured[name] = { m: mtimes[name], size };
+    return size;
+  };
   try {
     const base = runsBase(), names: string[] = [], mtimes: Record<string, number> = {};
     for await (const e of Deno.readDir(base)) {
@@ -534,14 +602,21 @@ async function reapRuns(): Promise<void> {
     // failed is no candidate (it would be credited as freed): its bytes are fixed, and the others must fit under what is left of the cap.
     const capGb = Number(Deno.env.get("STACK_RUNS_CAP_GB") || ""), capBytes = (capGb > 0 ? capGb : 2) * 1024 ** 3, left = names.filter((n) => !gone.has(n) && !stuck.has(n));
     let stuckBytes = 0;
+    // A folder whose removal failed partway may have lost nested files with its own mtime unchanged: measured, never read from the cache.
     for (const n of stuck) stuckBytes += await sizeOf(`${base}/${n}`);
     const deadNow = new Set<number>(dead);
     for (const pid of new Set(left.filter((n) => !old.includes(n)).map((n) => runPid(n)))) if (pid && !await alive(pid)) deadNow.add(pid);
     // Only dead runs are measured (a `sizeOf` each) and counted: a live run's folder is neither removable nor read.
     const sizes: Record<string, number> = {};
-    for (const n of left) { const pid = runPid(n); if (pid !== undefined && deadNow.has(pid)) sizes[n] = await sizeOf(`${base}/${n}`); }
+    for (const n of left) { const pid = runPid(n); if (pid !== undefined && deadNow.has(pid)) sizes[n] = await folderSize(`${base}/${n}`, n, mtimes); }
     for (const name of overCap(left, (pid) => deadNow.has(pid), sizes, mtimes, capBytes - stuckBytes, 3)) await Deno.remove(`${base}/${name}`, { recursive: true }).catch(() => {});
   } catch { /* no runs folder, or unreadable: nothing to reap */ }
+  // What was measured or kept this claim; a folder overCap just removed leaves it at the next claim. A failed write costs the next claim a walk, nothing else.
+  if (base0 && JSON.stringify(measured) !== JSON.stringify(kept)) {
+    // An unpredictable name made new (createNew does not follow a link), 0600, then renamed over the path (which replaces a link or a FIFO there).
+    const tmp = `${sizesFile}.${crypto.randomUUID()}.tmp`;
+    try { await Deno.writeTextFile(tmp, JSON.stringify(measured), { createNew: true, mode: 0o600 }); await Deno.rename(tmp, sizesFile); } catch { await Deno.remove(tmp).catch(() => {}); }
+  }
 }
 // The System V shared memory segments a dead postgres left. Every postgres cluster takes one (its
 // interlock), and macOS allows 32 on the whole machine (kern.sysv.shmmni): one killed without its
@@ -657,8 +732,8 @@ export const holder = async (name: string) => {
 };
 // The weights a holder declares: a launch (idle between the clicks of whoever plays it: 0.32 core on
 // average, 0.53 at p90), a stack, a rehearsal, and each lane a rehearsal adds to its own
-// (tests/rehearse.ts), a scenarios pass's or Premium's.
-export const weights = { launch: 0.5, stack: 1, rehearsal: 6, pass: 6, premium: 2, gate: 3 };
+// (tests/rehearse.ts), a scenarios pass's or Premium's, and a unit suite's run (tests/unit.ts).
+export const weights = { launch: 0.5, stack: 1, rehearsal: 6, pass: 6, premium: 2, gate: 3, unit: 1 };
 // PRONTO-3245: a job (--weight) holds a weight and runs its command where it is, no stack slot of its own, so a stack verb that starts
 // the app's stack on the checkout's own ports (integrate or launch, with no host, @local or @host) started under it would run that stack
 // with no slot, beside the claim that was meant to bound it. Refused before the claim, unless the job already runs under a slot
@@ -1352,9 +1427,27 @@ export const browsersUnder = (procs: readonly Proc[], pid: number, uid: number):
   under.delete(pid);
   return procs.filter((p) => under.has(p.pid) && p.uid === uid && playwrightBrowser(p.command));
 };
-// The cache's browsers nobody owns (ppid 1), owned by `uid`, older than `minAgeMs` and not older than `maxAgeMs`.
-export const orphanBrowsers = (procs: readonly Proc[], uid: number, minAgeMs: number, maxAgeMs = Infinity): Proc[] =>
-  procs.filter((p) => p.ppid === 1 && p.uid === uid && playwrightBrowser(p.command) && p.age >= minAgeMs && p.age <= maxAgeMs);
+// The cache's browsers nobody owns, owned by `uid`, older than `minAgeMs` and not older than `maxAgeMs`: their parent is init (ppid 1)
+// or a live run's owner (`owners`, runOwners): on Linux the owner is a child subreaper, so what its run orphaned is its child, not init's.
+export const orphanBrowsers = (procs: readonly Proc[], uid: number, minAgeMs: number, maxAgeMs = Infinity, owners: readonly number[] = []): Proc[] =>
+  procs.filter((p) => (p.ppid === 1 || owners.includes(p.ppid)) && p.uid === uid && playwrightBrowser(p.command) && p.age >= minAgeMs && p.age <= maxAgeMs);
+// The supervisors of the live runs: a record that says "running" whose supervisor is still the process it named, by pid and start time
+// (`startOf`, as the ledger holds it). A stale record, whose pid another process now holds, names no one.
+export const runOwners = (records: readonly RunRecord[], startOf: (pid: number) => number | undefined): number[] =>
+  records.filter((r) => r.state === "running" && startOf(r.superpid) === r.superstart).map((r) => r.superpid);
+// A process's start time in µs since boot as ownSys's rows hold it (Linux; USER_HZ is 100 on every platform that runs this), undefined when it is gone or a zombie.
+const startOfLinux = (pid: number): number | undefined => {
+  try {
+    const text = Deno.readTextFileSync(`/proc/${pid}/stat`);
+    const f = text.slice(text.lastIndexOf(")") + 2).split(" ");
+    return f[0] === "Z" || f[0] === "X" ? undefined : Number(f[19]) * 1e6 / 100;
+  } catch { return undefined; }
+};
+// The live owners on this machine: none off Linux (launchd takes an orphan there: ppid 1), and none when the ledger cannot be read.
+const liveOwners = (): number[] => {
+  if (Deno.build.os !== "linux") return [];
+  try { return runOwners(readRecords(runsDir(), uidOf()), startOfLinux); } catch { return []; }
+};
 const killAll = (pids: readonly number[]) => { for (const pid of pids) try { Deno.kill(pid, "SIGKILL"); } catch { /* gone */ } };
 let uid: number | undefined;
 // This process's owner, from ps (a program every image holds: not `id`, and a `deno test` has --allow-run but not --allow-sys).
@@ -1377,7 +1470,7 @@ const cwdOf = async (pid: number) => {
     return new TextDecoder().decode(out.stdout).split("\n").find((l) => l.startsWith("n"))?.slice(1) ?? "?";
   } catch { return "?"; }
 };
-// The sweep: the cache's browsers whose owner is gone (ppid 1) and that are older than `minAgeMs`
+// The sweep: the cache's browsers whose owner is gone (ppid 1, or a live run's owner, which adopted them) and that are older than `minAgeMs`
 // (30 min), killed with what they started, each logged with its pid, age and cwd. Never one with a live
 // parent, never Google Chrome. Run at every claim, and alone: `deno run -A tests/slot.ts sweep-browsers`.
 // `since`: only browsers started after this time (ms since the epoch), for the orphans of a claim that died.
@@ -1385,7 +1478,7 @@ export async function sweepBrowsers(minAgeMs = 30 * 60_000, since = 0, procs?: r
   const table = procs ?? await processes();
   const now = Date.now();
   const swept: { pid: number; age: number; cwd: string }[] = [];
-  for (const p of orphanBrowsers(table, uidOf(), minAgeMs, since ? now - since : Infinity)) {
+  for (const p of orphanBrowsers(table, uidOf(), minAgeMs, since ? now - since : Infinity, liveOwners())) {
     const cwd = await cwdOf(p.pid);
     killAll(treeOf(table, p.pid));
     say(`swept an orphaned browser: pid ${p.pid}, age ${humanAge(p.age)}, cwd ${cwd}`);
@@ -1740,11 +1833,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       // The slot's copy of the app: links to the checkout, but its process-compose.
       const copy = `${dir}/app`;
       await Deno.remove(copy, { recursive: true }).catch(() => {});
-      await Deno.mkdir(`${copy}/.bayt`, { recursive: true });
-      for await (const e of Deno.readDir(app)) if (e.name !== ".bayt") await Deno.symlink(`${app}/${e.name}`, `${copy}/${e.name}`);
-      for await (const e of Deno.readDir(`${app}/.bayt`)) {
-        if (e.name !== "process-compose.yaml") await Deno.symlink(`${app}/.bayt/${e.name}`, `${copy}/.bayt/${e.name}`);
-      }
+      await stageApp(app, copy);
       await Deno.writeTextFile(`${copy}/.bayt/process-compose.yaml`, text);
       const url = `https://localhost:${door}`;
       say(`slot ${n}: ${url}, ports ${door}-${door + 99}, weight ${weight} of ${budget}${tail}, from ${copy}`);
@@ -1844,11 +1933,13 @@ export const slowVisual = (script: string): string => {
   return script.replace(at, "merge { BAYT_LOCAL_WORK_DIR: $sdir } | merge (if $suite == 'visual' and (($env.SLOW? | default '') == '') { { SLOW: '1' } } else { {} }))");
 };
 // The generated script's `try { rm -rf $work } catch { }` runs on a failure too, before the gate sees the exit: it removes the stack's
-// logs (PRONTO-821). Made to run only on a pass; the work folder is under the gate's run folder (RUNNER_TEMP, in the gate's env), where keepFailed trims it.
+// logs (PRONTO-821). Removed altogether: the work folder is under the gate's run folder (RUNNER_TEMP, in the gate's env), which the gate
+// deletes itself on a pass and trims (keepFailed) on a failure. A pass that deleted it first took the last suite's pc.log with it, and the
+// watch's last read (neededGone) found nothing of a service that died in the suite's final second (PRONTO-1743).
 export const keepingWork = (script: string): string => {
   const at = "try { rm -rf $work } catch { }";
   if (!script.includes(at)) throw new Error(".bayt/Taskfile.integrate.yaml has no `rm -rf $work`: regenerate it (./saytw generate), or slot.ts's gate no longer reads its shape");
-  return script.replace(at, "if $ok { try { rm -rf $work } catch { } }");
+  return script.replace(at, "");
 };
 // The ports the host integrate's suites bring their stack up on are the slot's own (PRONTO-697). The generated script picks a start by hash and chance
 // (15000 + a random block of 200, from `mut next_p`) and walks up to free ports for every `_PORT` variable of the process-compose, one allocation a suite
@@ -1951,13 +2042,105 @@ export const stack = (slot: Slot, run: string, more: Record<string, string> = {}
   };
   return { child, pc, env, exited: () => exited, down };
 };
+// deno-lint-ignore no-control-regex
+const plain = (t: string) => t.replace(/\x1b\[[0-9;]*m/g, "").replace(/\x1b\][^\x07]*\x07/g, "");
+// The processes a stack needs running: each one another process waits on for more than its completion (a condition other than
+// process_completed_successfully or process_completed: healthy, started, log ready), read from the file's own depends_on. A one-shot
+// (migrate, a build step) is waited on only for its completion; the suites and checks, which nothing waits on (or only a later suite,
+// for its completion), are not services either. `launch`, the stack's sentinel that sleeps for ever, is waited on as a service is.
+export const needed = (compose: string): Set<string> => {
+  const out = new Set<string>();
+  let on = false, deps = false, dep = "";
+  for (const l of compose.split("\n")) {
+    const t = l.trim();
+    if (!t || t.startsWith("#")) continue;
+    const ind = l.length - l.trimStart().length;
+    if (ind === 0) { on = t === "processes:"; deps = false; continue; }
+    if (!on) continue;
+    if (ind <= 4) { deps = ind === 4 && t === "depends_on:"; continue; }
+    if (!deps) continue;
+    if (ind === 6) dep = t.replace(/:$/, "").replace(/^"(.*)"$/, "$1");
+    else if (ind === 8) {
+      const c = /^condition:\s*(\S+)/.exec(t)?.[1];
+      if (c && c !== "process_completed_successfully" && c !== "process_completed") out.add(dep);
+    }
+  }
+  return out;
+};
+// The watch below reads the shape of two things it does not make: the compose file's depends_on and the generated script's run folder
+// (bayt-host-*/suite-*/pc.log). Either changed, it would see nothing and say nothing, so a gate whose script or file it cannot read is
+// refused before its stack starts, as slotPorts and keepingWork refuse a script they do not know.
+export const readsNeeded = (script: string, need: Set<string>): void => {
+  const missing = (what: string) => new Error(`.bayt/process-compose.yaml or .bayt/Taskfile.integrate.yaml has ${what}: regenerate it (./saytw generate), or slot.ts's gate no longer reads its shape`);
+  if (need.size === 0) throw missing("no process another process waits on (no depends_on it reads)");
+  for (const part of ["bayt-host-", "suite-", "pc.log"]) if (!script.includes(part)) throw missing(`no \`${part}\` in the script (its run folder's name)`);
+};
+// The first needed process that ended while its stack was up, from a suite's process-compose log (pc.log), with the code it ended
+// with (0, another, or -1 for a kill from outside). What does not count: an exit process-compose answers with a restart of its own
+// (a `Restarting` line, which may come after the project begins to shut down, when a service exits just as the suite ends), and the
+// exits after the project begins to shut down (the suite's own end, a signal): the processes it stops end -1 then.
+export function neededExit(pcLog: string, need: Set<string>): { process: string; code: number } | undefined {
+  const gone = new Map<string, number>();
+  let down = false;
+  for (const l of plain(pcLog).split("\n")) {
+    if (/Shutting down/.test(l)) down = true;
+    const exit = /Exited exit_code=(-?\d+) process=(\S+)/.exec(l);
+    if (exit && !down && need.has(exit[2])) gone.set(exit[2], Number(exit[1]));
+    const again = /Restarting (\S+) in /.exec(l);
+    if (again) gone.delete(again[1]);
+  }
+  const [first] = gone;
+  return first && { process: first[0], code: first[1] };
+}
+// What `neededExit` finds in a gate's run folder (<tmp>/bayt-host-*/suite-*/pc.log, the host integrate's own layout), kept for whoever
+// reads the failure: the process's own lines (proc.log) after its exit's, in <tmp>/exited-<process>.log, and the message that names
+// the process, its code and that file. Undefined while every needed process runs.
+export async function neededGone(tmp: string, need: Set<string>): Promise<{ process: string; code: number; file: string; message: string } | undefined> {
+  const dirs: string[] = [];
+  try {
+    for await (const w of Deno.readDir(tmp)) {
+      if (!w.isDirectory || !w.name.startsWith("bayt-host-")) continue;
+      for await (const s of Deno.readDir(`${tmp}/${w.name}`)) if (s.isDirectory && s.name.startsWith("suite-")) dirs.push(`${tmp}/${w.name}/${s.name}`);
+    }
+  } catch { return undefined; }
+  for (const dir of dirs.sort()) {
+    const found = neededExit(await Deno.readTextFile(`${dir}/pc.log`).catch(() => ""), need);
+    if (!found) continue;
+    const own = plain(await Deno.readTextFile(`${dir}/proc.log`).catch(() => "")).split("\n").filter((l) => l.includes(`"process":"${found.process}"`));
+    const file = `${tmp}/exited-${found.process.replace(/[^\w.-]/g, "_")}.log`;
+    const how = found.code === -1 ? "was killed (exit code -1)" : `exited ${found.code}`;
+    const head = `${found.process} ${how} while the stack needed it (${dir.slice(dir.lastIndexOf("/") + 1)})`;
+    // A full disk may be what killed the process: a log that cannot be written is said, and the process is named all the same.
+    const wrote = await Deno.writeTextFile(file, `${head}\n${own.length ? own.slice(-200).join("\n") : "it said nothing"}\n`).then(() => true, () => false);
+    return { ...found, file, message: `${head}; ${wrote ? `its log is ${file}` : `its log could not be written to ${file}`}${own.length ? `, its last lines:\n${own.slice(-10).join("\n")}` : ""}` };
+  }
+  return undefined;
+}
+// Watches a gate's run folder every `pollMs` and, when a needed process has ended (the same one, seen in two polls in a row: a
+// restart's line follows its exit a moment later), says so and calls `stop(1)`. `last` reads once more, for a run that ended between
+// two polls or on its own, and says the finding if the watch did not. Ends with `done`.
+export const watchNeeded = (tmp: string, need: Set<string>, stop: (code: number) => void, pollMs = 1000) => {
+  let seen = "", said: Awaited<ReturnType<typeof neededGone>>, busy = false;
+  const report = (g: NonNullable<typeof said>) => { said = g; say(`${g.message}`); };
+  const timer = setInterval(async () => {
+    if (busy || said) return;
+    busy = true;
+    try {
+      const g = await neededGone(tmp, need);
+      const key = g ? `${g.process} ${g.code}` : "";
+      if (g && key === seen) { report(g); stop(1); } else seen = key;
+    } finally { busy = false; }
+  }, pollMs);
+  Deno.unrefTimer(timer);
+  return {
+    last: async () => { clearInterval(timer); while (busy) await new Promise((r) => setTimeout(r, 10)); if (said) return said; const g = await neededGone(tmp, need); if (g) report(g); return g; },
+  };
+};
 // Why a stack ended, from its two logs: each process that exited with a code of its own (not 0, nor the
 // -1 of one the shutdown stopped) or never became ready, named with its code and its own last lines
 // (processes.log), after the last lines of process-compose's log. Its own lines come last: whoever
 // reads a launch's output keeps its end.
 export function whyEnded(pcLog: string, processes: string, lines = 20): string {
-  // deno-lint-ignore no-control-regex
-  const plain = (t: string) => t.replace(/\x1b\[[0-9;]*m/g, "").replace(/\x1b\][^\x07]*\x07/g, "");
   const log = plain(pcLog).split("\n"), out = plain(processes).split("\n");
   const failed = new Map<string, string>();
   for (const l of log) {
@@ -2144,7 +2327,9 @@ const killedFor = (pid: number) => {
 //   itself as its responsible pid and every descendant inherits it; none can clear it. The members are the
 //   processes of this uid whose responsible pid (responsibility_get_pid_responsible_for_pid) is the root.
 //   Linux. This process is made a child subreaper (prctl PR_SET_CHILD_SUBREAPER), so every orphan re-parents to
-//   it: the members are its descendants in /proc.
+//   it: the members are its descendants in /proc. As init would, it reaps the orphans that die while the run lives
+//   (zombieChildren, below), by pid and never a wildcard: what it started itself is waited for by its own calls, and Deno waits
+//   for the Deno.Command children.
 //   The root's exit is waited for with waitid(WNOWAIT), so its zombie, and its pid, stay ours until the members
 //   are gone: no other process can carry the root's pid as its responsible pid meanwhile. The root is reaped last.
 //
@@ -2168,7 +2353,7 @@ export type PidRow = { pid: number; errno?: number; uid?: number; start?: number
 // One read of the machine's processes: `listError` when the list itself failed; a row per listed pid, with the errno
 // of what could not be read of it (start in µs: since the epoch on macOS, since boot on Linux).
 export type PidTable = { os: "darwin" | "linux"; uid: number; listError?: string; rows: PidRow[] };
-export type RunRecord = { rootpid: number; rootstart: number; superpid: number; superstart: number; uid: number; what: string; state: "running" | "done"; run?: string; runner?: string; left?: string[] };
+export type RunRecord = { rootpid: number; rootstart: number; superpid: number; superstart: number; marker?: string; uid: number; what: string; state: "running" | "done"; run?: string; runner?: string; left?: string[] };
 export type Member = { pid: number; start: number; age?: number };
 export type Plan = { members: Member[]; skipped: { pid: number; why: string }[]; failed: string[] };
 const descendants = (rows: readonly PidRow[], tops: readonly number[]): Set<number> => {
@@ -2190,7 +2375,8 @@ export function planReap(table: PidTable, record: RunRecord, now: number): Plan 
   if (table.listError !== undefined) { plan.failed.push(`the process list could not be read: ${table.listError}`); return plan; }
   const root = table.rows.find((r) => r.pid === record.rootpid);
   const holder = root && root.errno === undefined && root.start !== undefined && root.start !== record.rootstart ? root.start : undefined;
-  const runId = `${record.superpid}-${record.superstart}`;
+  // Older ledger entries predate per-run markers and their children carry only the supervisor's identity.
+  const runId = record.marker ?? `${record.superpid}-${record.superstart}`;
   const orphans = table.os === "linux" ? table.rows.filter((r) => r.errno === undefined && r.pid !== record.rootpid && r.pid !== record.superpid && r.marker === runId).map((r) => r.pid) : [];
   // The root's own subtree only while the root is the one the record names (a reused pid's children are not the run's).
   const rootIsOurs = root !== undefined && root.errno === undefined && root.start === record.rootstart;
@@ -2570,6 +2756,9 @@ export function ownSys(): RealSys {
     try { Deno.kill(pid, sig); return "sent"; } catch (e) { return e instanceof Deno.errors.NotFound ? "gone" : e instanceof Error ? e.message : String(e); }
   };
   const command = exeOf;
+  // The pids this module started with posix_spawn, until they are reaped: they are waited for by `exited` and `reap`, never by the
+  // reaper below. (Deno.Command children are waited for by Deno from the moment they start.)
+  const spawned = new Set<number>();
   const spawn: RealSys["spawn"] = (cmd, env, cwd, opts = {}) => {
     const path = find(cmd[0], env.PATH ?? "");
     const attr = new Uint8Array(512), fa = new Uint8Array(512), sigs = new Uint8Array(128), none = new Uint8Array(128), out = new Int32Array(1);
@@ -2599,6 +2788,7 @@ export function ownSys(): RealSys {
       // The strings argv and envp point into are read by the call: kept reachable until it has returned.
       if (Deno.UnsafePointer.of(arena) === null || addrs.length === 0) throw new Error("slot: spawn arena lost");
       if (r !== 0) throw new Error(`slot: could not start ${cmd[0]}: errno ${r}${r === 2 ? " (no such file)" : r === 13 ? " (permission denied)" : r === 8 ? " (exec format error: a script without #!)" : ""}`);
+      spawned.add(out[0]);
       return out[0];
     } finally { sym.posix_spawnattr_destroy(attr); sym.posix_spawn_file_actions_destroy(fa); }
   };
@@ -2613,7 +2803,29 @@ export function ownSys(): RealSys {
     for (let i = 0; i < 5; i++) if ((await sym.waitid_nb(1, pid, info, 4 | (linux ? 0x01000000 : 0x20)) as number) === 0) return siginfo(info);
     throw new Error(`slot: waitid on ${pid} failed`);
   };
-  const reap = (pid: number) => { sym.waitid(1, pid, new Uint8Array(128), 4 | 1); };
+  const reap = (pid: number) => { sym.waitid(1, pid, new Uint8Array(128), 4 | 1); spawned.delete(pid); };
+  // Linux: a subreaper reaps what it adopts, as init does. An orphan of the run that dies is a zombie child of this process
+  // until it is waited for, and a zombie still answers kill(pid, 0): a test or a cleanup of the run that probes for its
+  // processes that way reads it as alive for the whole run. The zombie children of this process that it did not start itself:
+  // not a `spawned` one, whose exit `exited` waits for (the keepers of this and any other run begun in this process), and not a
+  // Deno.Command child, which Deno waits for the moment it starts and which so is never a zombie across two reads, 200 ms apart,
+  // with an event loop turn between. What is left is an orphan nobody waits for. (/proc/<tid>/children lists what each thread
+  // of this process forked or adopted; a kernel without it reaps nothing here, and the run's end does.)
+  const zombieChildren = (): number[] => {
+    const out: number[] = [];
+    try {
+      for (const t of Deno.readDirSync("/proc/self/task")) {
+        let kids: string;
+        try { kids = Deno.readTextFileSync(`/proc/self/task/${t.name}/children`); } catch { continue; }
+        for (const w of kids.split(" ")) {
+          const pid = Number(w);
+          if (!(pid > 0) || spawned.has(pid)) continue;
+          try { const text = Deno.readTextFileSync(`/proc/${pid}/stat`); if (text[text.lastIndexOf(")") + 2] === "Z") out.push(pid); } catch { /* gone */ }
+        }
+      }
+    } catch { /* no /proc/self/task */ }
+    return out;
+  };
   const root: RealSys["root"] = async (cmd, env, cwd, opts = {}) => {
     // Orphans of the run re-parent to this process (Linux), and are found by their PRONTO_RUN while it lives and after it is gone.
     if (linux && sym.prctl(36, 1n, 0n, 0n, 0n) !== 0) throw new Error(`slot: prctl(PR_SET_CHILD_SUBREAPER) failed: errno ${errno()}`);
@@ -2622,6 +2834,12 @@ export function ownSys(): RealSys {
     Deno.mkdirSync(runsDir(), { recursive: true, mode: 0o755 });
     const dir = Deno.makeTempDirSync({ dir: runsDir(), prefix: "k-" });
     const pid = spawn([Deno.execPath(), ...keeperArgs(dir, import.meta.url, Deno.pid, row(Deno.pid).start, cmd)], env, cwd, { pgroup: opts.pgroup });
+    let seen = new Set<number>();
+    const reaper = linux ? setInterval(() => {
+      const now = zombieChildren();
+      for (const z of now) if (seen.has(z)) reap(z);
+      seen = new Set(now);
+    }, 200) : undefined;
     const read = (f: string) => { try { return Deno.readTextFileSync(`${dir}/${f}`).trim(); } catch { return undefined; } };
     const poll = async (f: string, ms: number) => {
       for (const end = Date.now() + ms; Date.now() < end;) {
@@ -2631,7 +2849,7 @@ export function ownSys(): RealSys {
       }
       return undefined;
     };
-    const gone = async (why: string) => { Deno.kill(pid, "SIGKILL"); await exited(pid).catch(() => {}); reap(pid); try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ } throw new Error(why); };
+    const gone = async (why: string) => { clearInterval(reaper); Deno.kill(pid, "SIGKILL"); await exited(pid).catch(() => {}); reap(pid); try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ } throw new Error(why); };
     const first = await poll("cmd", 60_000);
     if (!(Number(first) > 0)) return await gone(`slot: the keeper of the run did not start its command (said ${JSON.stringify(first ?? "nothing")})`);
     // The keeper ends before it says "done" only if something killed it.
@@ -2647,6 +2865,7 @@ export function ownSys(): RealSys {
     return {
       pid, cmd: Number(first), cmdStart: row(Number(first)).start, done,
       end: async () => {
+        clearInterval(reaper);
         Deno.writeTextFileSync(`${dir}/release`, "x");
         await exited(pid);
         reap(pid);
@@ -2822,12 +3041,13 @@ export async function ownRun(cmd: string[], opts: OwnOpts = {}): Promise<OwnResu
   try {
     const me = sys.row(Deno.pid);
     if (me.errno !== undefined || me.start === undefined) throw new Error(`slot: this process could not be read (errno ${me.errno}): a run cannot be owned`);
-    const base = { superpid: Deno.pid, superstart: me.start, uid: sys.uid, what, state: "running" as const, run: env.GITHUB_RUN_ID, runner: env.RUNNER_NAME };
+    const marker = `${Deno.pid}-${me.start}-${++ownedBegun}`;
+    const base = { superpid: Deno.pid, superstart: me.start, marker, uid: sys.uid, what, state: "running" as const, run: env.GITHUB_RUN_ID, runner: env.RUNNER_NAME };
     // The record exists before the root does, so a claim the root makes at once finds the run it is inside.
-    pending = `${runsDir()}/pending-${Deno.pid}-${me.start}-${++ownedBegun}`;
+    pending = `${runsDir()}/pending-${marker}`;
     writeRecord(pending, { ...base, rootpid: 0, rootstart: 0 });
     // PRONTO_RUN marks what this run starts, for the Linux members that re-parent to this process.
-    root = await sys.root(cmd, { ...env, PRONTO_RUN: `${Deno.pid}-${me.start}` }, opts.cwd, { pgroup: opts.pgroup });
+    root = await sys.root(cmd, { ...env, PRONTO_RUN: marker }, opts.cwd, { pgroup: opts.pgroup });
     const r = sys.row(root.pid);
     if (r.errno !== undefined || r.start === undefined) throw new Error(`slot: the root ${root.pid} could not be read (errno ${r.errno}): the run is not owned`);
     record = { ...base, rootpid: root.pid, rootstart: r.start };
@@ -3131,14 +3351,16 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
   const cmd = split < 0 ? [] : Deno.args.slice(split + 1);
   warnPool();
   const opt = (name: string) => opts[opts.indexOf(name) + 1];
+  // A number as a wrapper's awk wrote it: under a decimal-comma locale (pt_BR) `printf "%.1f"` says "20,0", which is 20.
+  const num = (s: string | undefined) => Number(s?.replace(/^(\d+),(\d+)$/, "$1.$2"));
   // --mem-claim is --mem by its other name (the claim, in GB; either makes the job a cue claim).
-  const mem = opts.includes("--mem-claim") ? Number(opt("--mem-claim")) : opts.includes("--mem") ? Number(opt("--mem")) : 0;
-  const cores = opts.includes("--cores-claim") ? Number(opt("--cores-claim")) : 0;
+  const mem = opts.includes("--mem-claim") ? num(opt("--mem-claim")) : opts.includes("--mem") ? num(opt("--mem")) : 0;
+  const cores = opts.includes("--cores-claim") ? num(opt("--cores-claim")) : 0;
   const waitOut = opts.includes("--wait-out") ? opt("--wait-out") : undefined;
   const learn = opts.includes("--mem-learn") ? opt("--mem-learn") : undefined;
   const coresLearn = opts.includes("--cores-learn") ? opt("--cores-learn") : undefined;
   // Without --weight: STACK_WEIGHT, else a --mem job weighs no cores (the wrappers from before it did not name one).
-  const weight = Number(opts.includes("--weight") ? opt("--weight") : Deno.env.get("STACK_WEIGHT") ?? (mem > 0 ? 0 : weights.stack));
+  const weight = num(opts.includes("--weight") ? opt("--weight") : Deno.env.get("STACK_WEIGHT") ?? String(mem > 0 ? 0 : weights.stack));
   if (!cmd.length || !(mem >= 0) || !(cores >= 0) || !(weight > 0 || (weight === 0 && mem > 0))) {
     console.error('usage: deno run -A tests/slot.ts --weight <n> [--mem <GB>] [--cores-claim <n>] [--wait-out <file>] [--mem-learn <file>] --what "<label>" -- <command...>');
     Deno.exit(2);
@@ -3455,6 +3677,8 @@ if (import.meta.main) {
     if (gateSteps) await gateSteps.upgrade(slot.dir, tmp);
     // On the slot's own ports (slotPorts): from its first unused port, each suite again, never past its 100.
     const script = hostGate ? keepingWork(slotPorts(integrating(await Deno.readTextFile(`${slot.dir}/.bayt/Taskfile.integrate.yaml`)), slot.n, slot.free, slot.door + 99)) : "";
+    const need = hostGate ? needed(await Deno.readTextFile(`${slot.dir}/.bayt/process-compose.yaml`)) : new Set<string>();
+    if (hostGate) readsNeeded(script, need);
     // INTEGRATE_LOCAL_RUN marks every host-tier integrate run (integrate@host and its alias), as integrate-local.ts's
     // tag did: Studio's builder reads it to run on the model's recordings and a clone of the repo, not the live model.
     // The command runs as the root of a run this process owns: a signal ends it, and what it started, in ownRun.
@@ -3467,8 +3691,11 @@ if (import.meta.main) {
     const control: { stop?: (code: number) => void } = {};
     let unwatch = () => {};
     const stallMs = hostGate || gateSteps ? stallWindowMs(Deno.env.get("STACK_STALL_MINUTES")) : 0;
+    // A process the stack needs that ends, with any code, fails the run at once: process-compose's `run` goes on with the suite and no door.
+    const watching = hostGate ? watchNeeded(tmp, need, (c) => control.stop?.(c)) : undefined;
     code = (await runVerb(argv, { what: defaultWhat(args), cwd: slot.dir, env, control, onSpawn: (pid) => { unwatch = watchStall(pid, stallMs, () => control.stop?.(3)); } })).code;
     unwatch();
+    if (watching && code !== 129 && code !== 130 && await watching.last() && code === 0) code = 1;
     // A failed run keeps its stack logs, trimmed (a signal's end is no failure to read); reapRuns prunes them later, by age and size.
     if (tmp && code !== 0 && code !== 129 && code !== 130) { try { await keepFailed(tmp); say(`${defaultWhat(args)} failed: its logs are kept in ${tmp}`); } catch (e) { say(`${defaultWhat(args)} failed: its logs could not be trimmed (${(e as Error).message}); they stay in ${tmp}`); } }
     else if (tmp) await Deno.remove(tmp, { recursive: true }).catch(() => {});

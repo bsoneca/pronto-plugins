@@ -156,6 +156,8 @@ jobs:
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/latch_test.sh
           # a line of the bisect's verdict ledger that cannot be read is reported and skipped, never a stop; an append after a torn tail starts a line of its own: PRONTO-991
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/ledger_test.sh
+          # a failed run's bisect on Linux runs a deno and mise that are real outside the runner service's mounts, writes bisect.log, says when its unit dies at once; each check runs ./saytw setup first; a rehearsal with no verdict is told once: PRONTO-4567
+          sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/bisect_start_test.sh
           # the driver type-checks laid out as an app's copy is (deno check): PRONTO-992
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/typecheck_test.sh
           # a rehearsal past its ceiling is ended as hung (a heartbeat, a frozen driver and a child that ignores TERM included); a slot wait, a sleep and no ceiling are not: PRONTO-990
@@ -256,7 +258,7 @@ jobs:
           for f in tests/slot.ts tests/unit.ts tests/unit/select.js tests/unit/schema.cue tests/browser.ts tests/lint.ts; do cmp "$app/$f" "harness/files/$f"; done
           test ! -e "$app/tests/scenarios/select.ts"
           touch "$app/tests/scenarios.ts" && ./bin/pronto-harness "$app"
-          for f in tests/unit/pick.ts tests/scenarios.ts tests/scenarios/schema.cue tests/scenarios/select.ts tests/scenarios/early.ts tests/scenarios/gate.ts tests/scenarios/flakes.ts tests/scenarios/verdict.ts tests/scenarios/load.ts tests/scenarios/gap.ts tests/scenarios/gpu.ts tests/scenarios/session.ts tests/scenarios/stack.ts tests/scenarios/migrations.ts tests/slow.ts; do cmp "$app/$f" "harness/files/$f"; done
+          for f in tests/unit/pick.ts tests/scenarios.ts tests/scenarios/schema.cue tests/scenarios/select.ts tests/scenarios/early.ts tests/scenarios/gate.ts tests/scenarios/flakes.ts tests/scenarios/verdict.ts tests/scenarios/load.ts tests/scenarios/gap.ts tests/scenarios/gpu.ts tests/scenarios/session.ts tests/scenarios/blocked.ts tests/scenarios/stack.ts tests/scenarios/migrations.ts tests/slow.ts; do cmp "$app/$f" "harness/files/$f"; done
           ! ./bin/pronto-harness "$(mktemp -d)"
           for f in tests/unit.ts tests/unit/select.js tests/unit/schema.cue; do cmp "$f" "harness/files/$f"; done
           for f in tests/unit/shadow.js tests/unit/shadow.json; do cmp "$f" "$app/$f"; done
@@ -382,6 +384,8 @@ jobs:
         run: sayt --script tools.nu nu analytics/test.nu
       - name: Test the shared export (pronto/exports.nu)
         run: sayt --script tools.nu nu common/test.nu
+      - name: Test the SOPS helpers (common/secrets) with no pronto checkout
+        run: sayt --script tools.nu nu common/secrets/test.nu
       - name: Vet the shared package
         run: sayt --script tools.nu cue vet -c ./common
       # After the step that puts deno on the PATH: the driver is a deno script.
@@ -442,6 +446,7 @@ jobs:
           sayt --script tools.nu cue vet -c ./node/host/export
           sayt --script tools.nu nu node/host/host_test.nu
           sayt --script tools.nu nu node/host/kubelet_test.nu
+          sayt --script tools.nu nu node/host/k3s_apply_test.nu
           # The Dapr control plane's fixtures; dapr.nu's cases, on a fake node, are the dapr suite.
           sayt --script tools.nu cue vet -c ./node/host/dapr/fixtures
       # The rolling cache carries quarantines, even from failed runs. Only the
@@ -564,7 +569,7 @@ jobs:
           CONTRACT_PIN=1.37.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_37" engine contract || exit 1
       - name: The machine's cue wrapper against a fake cue
         run: |
-          sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine
+          sh -n machine/install.sh && sh -n machine/plain-cue.sh && sh -n machine/cue-plain && sh -n machine/status.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine
           deno run --no-config -A .github/scripts/check-shadow.js wrapper deno test --no-config -A machine/tests/cue_test.ts machine/tests/slot_wedge_test.ts machine/tests/slot_port_base_test.ts machine/tests/slot_ports_test.ts
       - name: Test the Android host
         run: deno test --allow-read --allow-env android/test/host_test.ts android/test/bound_test.ts

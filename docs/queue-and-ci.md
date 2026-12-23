@@ -179,11 +179,12 @@ memory and cores from a budget of its own through `tests/slot.ts --mem <GB> --co
 
 ```sh
 bin/pronto-machine install        # wrapper and watchdog; again after a change to machine/ or slot.ts
+bin/pronto-machine plain-cue      # the plain `cue` (Homebrew's) through the wrapper too; --remove undoes it
 sudo bin/pronto-machine shm       # postgres shared memory, once per Mac
 ```
 
 It works on any pronto runtime, upstream's included; nothing in the app fronts `cue`. A `cue` run
-outside mise is not budgeted. The dashboard (`tools/machine`) is pronto only.
+outside mise (Homebrew's, on a Mac) is not budgeted until `bin/pronto-machine plain-cue` has put the wrapper at that name. The dashboard (`tools/machine`) is pronto only.
 
 ## 4. Test selection and caching
 
@@ -232,7 +233,7 @@ hand-written code. A scenario's `select` declarations (client prefixes, derived 
   preview too. `--rc` forces it. So run the gate on the tree you release, and do not edit between.
 - **Lint skipped on a passed tree.** bayt fingerprints a target and skips one whose inputs passed.
 - **Guards under `test`, not `lint`**, because `lint` is skipped on a tree it already passed.
-  `guard-generated` fails when a generated file differs from the committed one; `guard-image`
+  `guard-generated` fails when a generated file differs from the committed one, or a killed generate's `pronto_derive*.cue` or `.pronto-derive*/` is staged or tracked (PRONTO-4643); `guard-image`
   fails when a file a test reads at run time is not in the image it runs in (both
   `harness/files/tests/lint.ts`). Each once failed only at a release.
 - A pull request's gate no longer stamps. The evidence before a release is the rehearsal's.

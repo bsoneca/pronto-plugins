@@ -595,7 +595,9 @@ def test_objects_change_only_as_declared [fx: record] {
 			}
 			let first_service = ($deployments | where {|o| $o.metadata.name == $"($fx.name)-($svcs | first)" } | first)
 			assert equal ($first_service.spec.template.metadata.annotations | get "dapr.io/config") $"($fx.name)-dapr-config"
-			assert equal ($both.engine | where kind == CronJob | get metadata.name) ($tuned.clocks? | default [] | each {|c| $"($fx.name)-($c)-clock" })
+			# PRONTO-3841: a clock is one Deployment of one pod, never a CronJob
+			assert equal ($both.engine | where kind == CronJob | length) 0
+			assert equal ($deployments | where {|o| $o.metadata.name | str ends-with "-clock" } | get metadata.name | sort) ($tuned.clocks? | default [] | each {|c| $"($fx.name)-($c)-clock" } | sort)
 			if "ticker" in $svcs {
 				assert equal ($deployments | where {|o| $o.metadata.name == $"($fx.name)-ticker" } | first | get spec.strategy.type) "Recreate"
 			}

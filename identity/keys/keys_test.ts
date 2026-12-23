@@ -278,10 +278,16 @@ Deno.test("the key scope guard holds a key's token to its scopes by the method f
   for (const t of [undefined, await session(ANA), await session(ANA, { guest: true })]) {
     for (const m of ["GET", "POST", undefined]) assertEquals([m, await scope(t, m)], [m, 204]);
   }
-  // With ?api=1 (the guard of /api/v1/* alone, PRONTO-393) a guest's session is refused too, in the fork's claim and upstream's; a signed-in session, a key's token and no token are as before.
+  // The door asks nothing more of a guest's session, with or without ?api=1: the database's check refuses it (PRONTO-393).
   const api = async (t: string | undefined, method = "GET") => (await call("GET", "/auth/keyscope?api=1", t, undefined, { "x-forwarded-method": method })).status;
-  for (const guest of [await session(ANA, { guest: true }), await session(ANA, { acr: "0" })]) assertEquals([await api(guest), await api(guest, "POST"), await scope(guest, "GET")], [403, 403, 204]);
-  assertEquals([await api(undefined), await api(await session(ANA)), await api(readOnly), await api(readOnly, "POST"), await api(both, "POST")], [204, 204, 204, 403, 204]);
+  for (const guest of [await session(ANA, { guest: true }), await session(ANA, { acr: "0" })]) assertEquals([await api(guest), await api(guest, "POST")], [204, 204]);
+  // A session is judged by its payload alone, so it does not depend on this service's secret (a key's token does).
+  assertEquals(await scope(await session(ANA, {}, "another secret"), "POST"), 204);
+  // An RPC runs a function that may return rows whatever the method, so it needs `read` too; the path is judged as PostgREST decodes it.
+  const rpc = async (token: string, uri: string, method = "POST") => (await call("GET", "/auth/keyscope", token, undefined, { "x-forwarded-method": method, "x-forwarded-uri": uri })).status;
+  for (const uri of ["/rpc/f", "/crud/rpc/f?x=1", "/%72pc/f", "//rpc/f", "/CRUD/RPC/f"]) assertEquals([uri, await rpc(writeOnly, uri), await rpc(both, uri)], [uri, 403, 204]);
+  assertEquals([await rpc(writeOnly, "/crud/t"), await rpc(readOnly, "/rpc/f"), await rpc(readOnly, "/crud/t")], [204, 403, 403]);
+  assertEquals(await rpc(both, "/%zz"), 401);
   // What PostgREST reads as a token and `subjectOf` does not is refused here, never passed: a token that is not this secret's, the
   // scheme in any case or with more white space, the header sent twice (joined with a comma), a key's token just past its exp.
   const asHeader = async (authorization: string, method = "POST") => (await call("GET", "/auth/keyscope", undefined, undefined, { authorization, "x-forwarded-method": method })).status;
@@ -338,4 +344,48 @@ Deno.test("a key's scopes are made the way postgres.js sends them: a jsonb param
   }));
   assertEquals(r.status, 201);
   assertEquals((await r.json()).scopes, ["read", "machines:bot_1"]);
+});
+
+// main.ts serves before it migrates, and retries the migration with backoff (PRONTO-740 K3b), so a pod restarted while
+// Postgres fails over still answers the door's checks. Run as the program, against a Postgres that refuses connections.
+Deno.test("main serves the door's checks while the migration still fails, and retries it", async () => {
+  // Ports the OS hands out: one for the keys service, one nothing listens on (the database).
+  const free = () => {
+    const l = Deno.listen({ port: 0 });
+    const port = (l.addr as Deno.NetAddr).port;
+    l.close();
+    return port;
+  };
+  const port = free(), dbPort = free();
+  const child = new Deno.Command(Deno.execPath(), {
+    args: ["run", "--no-config", "-A", new URL("./main.ts", import.meta.url).pathname],
+    env: { PGRST_JWT_SECRET: SECRET, AUTH_API_KEYS: "true", DATABASE_URL: `postgres://u:p@127.0.0.1:${dbPort}/d`, KEYS_PORT: String(port), SAYT_PLATFORM: "local" },
+    stdout: "null",
+    stderr: "piped",
+  }).spawn();
+  const err = child.stderr.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    let said = "";
+    const deadline = Date.now() + 20000;
+    // Each read is bounded by what is left of the deadline, so a silent child fails the test rather than hanging it.
+    while (!/migrate failed, again in 2000 ms/.test(said)) {
+      const left = deadline - Date.now();
+      if (left <= 0) break;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const next = await Promise.race([err.read(), new Promise<null>((r) => timer = setTimeout(() => r(null), left))]);
+      clearTimeout(timer);
+      if (next === null || next.done) break;
+      said += next.value;
+    }
+    assertMatch(said, /keys: migrate failed, again in 1000 ms/);
+    assertMatch(said, /keys: migrate failed, again in 2000 ms/, "the wait doubles");
+    // The door's checks answer, though the table was never made.
+    const res = await fetch(`http://127.0.0.1:${port}/auth/keyscope`, { headers: { "x-forwarded-method": "GET" } });
+    assertEquals(res.status, 204);
+    await res.body?.cancel();
+  } finally {
+    child.kill();
+    await child.status;
+    await err.cancel();
+  }
 });

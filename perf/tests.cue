@@ -38,6 +38,8 @@ metricsShaped: _p.collector.transforms.counters & {type: "log_to_metric", all_me
 familiesOnly: strings.Contains(_p.collector.transforms.reports.source, "d.gpu = if includes([\"apple\",\"adreno\",\"mali\",\"powervr\",\"intel\",\"nvidia\",\"amd\",\"software\",\"none\",\"other\"], .gpu)") & true
 wholeBody: _p.collector.sources.perf.framing.method & "bytes"
 seriesKept: _p.collector.sinks.metrics.flush_period_secs & 2419200
+// A series kept that long is exposed without its last-update stamp: Google Managed Prometheus rejects a point stamped over about 25h back, so an idle series is read at the scrape's time (4392).
+noStaleStamp: _p.collector.sinks.metrics.suppress_timestamp & true
 throttleExported: list.Contains(_p.collector.sinks.metrics.inputs, "throttled_named") & true
 // The sidecar dates counters by process_start_time_seconds, which Vector does not export.
 startExported: list.Contains(_p.collector.sinks.metrics.inputs, "process_start") & true
@@ -47,7 +49,7 @@ startExported: list.Contains(_p.collector.sinks.metrics.inputs, "process_start")
 _h: #Host & {package: "shop"}
 seat: strings.HasPrefix(strings.Split(_h.files["pronto/perf.cue"].text, "\n")[1], "package prontoproject") & true
 seatOneStep: strings.Contains(_h.files["pronto/perf.cue"].text, "perf route /perf; use ./pronto/exports.nu; exports of perf | perf write") & true
-seatTools: strings.Contains(_h.files["pronto/perf.cue"].text, "\"aqua:vectordotdev/vector\":\"0.59.0\"") & true
+seatTools: strings.Contains(_h.files["pronto/perf.cue"].text, "\"github:vectordotdev/vector\":\"0.59.0\"") & true
 schemaInPackage: strings.Contains(_h.files["perf_plugin.cue"].text, "\npackage shop\n") & true
 seeded: list.SortStrings([for p, f in _h.files if f.seed {p}]) & ["perf_spec.cue", "shell/hatches/perf/config.js"]
 _dirs: {for p, _ in _h.files {(strings.Split(p, "/")[0]): true}}

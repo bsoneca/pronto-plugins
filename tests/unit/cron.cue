@@ -14,6 +14,12 @@ _cronRec: {
 }
 
 cases: {
+	"recording verification requires a public answer from every configured probe": {suite: "cron", steps: [
+		{call: "cron.productionErrors", args: ["data:text/plain,", {}, true], expect: ["no production probes configured"]},
+		{call: "cron.productionErrors", args: ["data:text/plain,", {home: {path: "ready", has: ["ready"]}, health: {path: "starting", has: ["ok"], preview: false}}, true], expect: ["health starting: 200 without \"ok\""]},
+		{call: "cron.productionErrors", args: ["data:text/plain,", {health: {path: "ok", has: ["ok"]}}, true], expect: []},
+		{call: "cron.productionErrors", args: ["data:text/plain,", {}, false], expect: [], why: "a target without a verification record can still check readiness alone"},
+	]}
 	"a wake starts a run when none has released or failed, or the gap is over since the last": {suite: "cron", steps: [
 		{call: "cron.due", args: [1000, null, 60], expect: true, why: "no run has released or failed yet"},
 		{call: "cron.due", args: [3599999, 0, 60], expect: false},
@@ -254,6 +260,16 @@ cases: {
 			"scenario shop: ok",
 		]}], expect: {why: "\(_causes.noVerdict) (exit 3; slot: verify@local: no verdict: memory (the machine fell to 4% free while it ran; a process it started was likely killed by the kernel)): nothing released", cause: "noVerdict"}, why: "PRONTO-1761: the newest memory line is quoted, trimmed, and the cause is unchanged"},
 		{call: "cron.failureOf", args: ["noVerdict", {code: 3, downFailed: "; removing the preview x", lines: ["no verdict: memory is only words here", "verdict: memory"]}], expect: {why: "\(_causes.noVerdict) (exit 3): nothing released; removing the preview x", cause: "noVerdict"}, why: "a line that is not slot's own memory line is not quoted"},
+		{call: "cron.releaseWhy", args: [[
+			"node: [+3:40] the release failed: cluster/aprende-db has no ready primary on reg/db:new (cluster phase 'Cluster cannot proceed to reconciliation due to an error while interacting with plugins', Ready=False ClusterIsNotReady, 1 of 2 instances ready)",
+			"node: [+3:55] waiting for deployment/aprende-crud rollout",
+			"node: [+4:10] the release failed: cluster/aprende-db has no ready primary on reg/db:new (cluster phase 'Cluster cannot proceed to reconciliation due to an error while interacting with plugins', Ready=False ClusterIsNotReady, 1 of 2 instances ready); the database is back on reg/db:old",
+			"Error: nu::shell::error",
+		]], expect: "cluster/aprende-db has no ready primary on reg/db:new (cluster phase 'Cluster cannot proceed to reconciliation due to an error while interacting with plugins', Ready=False ClusterIsNotReady, 1 of 2 instances ready); the database is back on reg/db:old", why: "the engine's last word on the failure, whole, with what it did after (the put-back)"},
+		{call: "cron.releaseWhy", args: [["node: [+0:01] applying manifests for aprende", "Error: nu::shell::error", "the release failed: "]], expect: null, why: "an empty word is none"},
+		{call: "cron.releaseWhy", args: [["node: [+0:01] applying manifests for aprende", "the release did not fail here"]], expect: null, why: "no line of the engine's: the run says its exit alone, as before"},
+		{call: "cron.releaseWhy", args: [["node: [+0:09] the release failed: pushing to https://u:tok@registry.example/v2/app failed"]], expect: "pushing to https://registry.example/v2/app failed", why: "a credential in a URL never reaches the CI log or runs.jsonl"},
+		{call: "cron.releaseWhy", args: [null], expect: null},
 		{call: "cron.failureOf", args: ["rehearsalFailed", {code: 1, downFailed: ""}], expect: {why: "\(_causes.rehearsalFailed) (exit 1): nothing released", cause: "rehearsalFailed"}},
 		{call: "cron.failureOf", args: ["previewFailed", {bad: ["home /: 502", "x"], stopped: false}], expect: {why: "\(_causes.previewFailed): home /: 502; x: nothing released", cause: "previewFailed"}, why: "the after and first paths"},
 		{call: "cron.failureOf", args: ["preRelease", {code: 3}], expect: {why: "\(_causes.preReleaseRefused) (exit 3): nothing released", cause: "preReleaseRefused"}, why: "PRONTO-933: Studio's apt snapshot check past 14 days"},

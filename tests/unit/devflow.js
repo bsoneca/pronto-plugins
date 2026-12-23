@@ -4,7 +4,7 @@
 // code under test is devflow/suggestions.ts and devflow/queue.ts, on this Board, and devflow/alerts.ts (tests/unit/devflow_alerts.cue, `queue.alertsRuns`).
 import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../devflow/suggestions.ts';
 import { flowReadsOf } from '../../devflow/flowread.ts';
-import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, queueFactsOf, start as startIssue, status as statusOf, wait as waitIssue } from '../../devflow/queue.ts';
+import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, queueFactsOf, restore as restoreIssue, start as startIssue, status as statusOf, wait as waitIssue } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
 import { bottlenecks, guardText, leadStages, prFactsOf, prMachine, reachedKeys, workflowJson } from '../../devflow/flow.js';
@@ -297,6 +297,23 @@ export async function waited(seed, key, url, gh = {}) {
   const state = f.states['p-acme'].find((s) => s.id === hit.state).name;
   const links = (await f.board.links('p-acme', hit.id)).map((l) => l.url);
   return { lines, error, state, labels: hit.labels, links, said: (f.comments[hit.id] ?? []).map((c) => c.html), writes: f.take() };
+}
+
+/** `restore` of one issue on the seed's board (devflow/queue.ts restore), `why` the owner's reason: what it said, the error, the issue's state afterwards, what it commented and every write the board logged. */
+export async function restored(seed, key, why = '') {
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  let lines = [];
+  let error = null;
+  try {
+    lines = await restoreIssue(f.board, ctx, key, why);
+  } catch (e) {
+    error = e.message;
+  }
+  const hit = f.issues['p-acme'].find((i) => `ACME-${i.sequence_id}` === key);
+  const state = f.states['p-acme'].find((s) => s.id === hit.state).name;
+  return { lines, error, state, said: (f.comments[hit.id] ?? []).map((c) => c.html), writes: f.take() };
 }
 
 /** `start` of one issue on the seed's board: what it answered and every write the board logged. */
@@ -2112,4 +2129,17 @@ export function nowUsageLines(idle, usage) {
 /** Whether a rule of the workflow's machines says `needle` (the usage rules, which a prose rule is held to by its words). */
 export function workflowRuleHas(needle) {
   return JSON.stringify(workflowJson()).includes(needle);
+}
+
+/** `watchPrs` (prs.ts, as `pronto-devflow prs` runs it) on a fake gh: the one open pull request `spec` `{commits, rollup}` as `gh pr view --json statusCheckRollup,commits,comments,reviews` says it, now `at`. Returns the line and the gh calls. */
+export async function watchPrsRun(spec, at) {
+  const { watchPrs } = await import('../../devflow/prs.ts');
+  const calls = [];
+  const gh = (args) => {
+    calls.push(args.join(' '));
+    const out = args[1] === 'list' ? [{ number: 2788, isDraft: false }] : { statusCheckRollup: spec.rollup, commits: spec.commits, comments: [], reviews: [] };
+    return Promise.resolve({ ok: true, out: JSON.stringify(out), err: '' });
+  };
+  const r = await watchPrs({ prs: { repos: ['bsoneca/pronto'], idleHours: 1 } }, new Date(at), gh);
+  return { line: r.line, calls };
 }

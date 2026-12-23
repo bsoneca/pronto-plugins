@@ -57,6 +57,130 @@ cases: "a filed flake whose marker cannot be written is thrown (the runner throw
 	]
 }
 
+// What a filed flake carries to tell contention from host load (PRONTO-2416): the failing step, how long it waited against its timeout, who ran beside it,
+// the host's load and swap, and the stack's restarts. Read from the title and the body fileFlake hands the board.
+_failure: {
+	step: {index: 7, text: "{\"click\":\"#seek\"}", waited: "text of #notice: still \"\" after 30s", elapsed: 31.2, timeout: 30}
+	beside: ["online_armies", "friends_share"]
+	load: [88.1, 70.2, 40]
+	swap: {usedMb: 59000, totalMb: 61440}
+	restarts: [{name: "api", restarts: 3}]
+}
+cases: "a filed flake's body names the failing step, what it waited for, and its time against its timeout": {
+	suite: "harness"
+	steps: [
+		{call: "harness.flakeFiled", args: [_failure]},
+		{keep: "f"},
+		{get: "before", expect: ["REPO", "--app", "bc"], why: "what the caller passed stays ahead of the title and body"},
+		{use: "f"},
+		{get: "title", expect: "Flake: online fails under load, passes alone"},
+		{use: "f"},
+		{get: "body", matches: "^Scenario online failed in a pass of 4 beside others at abc1234 \\(a local run\\) and passed run alone right after", why: "the sentence the board always had stays first"},
+		{use: "f"},
+		{get: "body", matches: "\n- failing step 7: \\{\"click\":\"#seek\"\\}\n", why: "the step's number as a person counts it (the 7th), not its index in the list, with its text"},
+		{use: "f"},
+		{get: "body", matches: "\n- waited for: text of #notice: still \"\" after 30s\n"},
+		{use: "f"},
+		{get: "body", matches: "\n- elapsed: 31.2s of a 30s timeout\n", why: "elapsed past the timeout is told as it is"},
+	]
+}
+cases: "a filed flake's body lists who ran beside it at the failure, and the host's load, swap used and the stack's restarts": {
+	suite: "harness"
+	steps: [
+		{call: "harness.flakeFiled", args: [_failure]},
+		{keep: "f"},
+		{get: "body", matches: "\n- running at that moment: online_armies, friends_share\n", why: "the neighbours, not the failing scenario itself"},
+		{use: "f"},
+		{get: "body", matches: "\n- host load average \\(1, 5, 15 min\\): 88.1, 70.2, 40.0\n", why: "three distinct numbers, so a swapped order shows"},
+		{use: "f"},
+		{get: "body", matches: "\n- swap used: 59000 of 61440 MB\n", why: "used, not free (2440)"},
+		{use: "f"},
+		{get: "body", matches: "\n- stack restarts since the pass began: api ×3$"},
+	]
+}
+cases: "a filed flake's body says what it could not read, never leaves a field out": {
+	suite: "harness"
+	steps: [
+		{call: "harness.flakeFiled", args: [{beside: [], load: [0.5, 0.4, 0.3], swap: "the host does not say", restarts: "no process-compose socket named (STACK_PC_SOCKET)"}]},
+		{keep: "f"},
+		{get: "body", matches: "\n- failing step: none, every step passed \\(it failed closing\\)\n"},
+		{use: "f"},
+		{get: "body", matches: "\n- running at that moment: nobody else\n"},
+		{use: "f"},
+		{get: "body", matches: "\n- swap used: not read \\(the host does not say\\)\n"},
+		{use: "f"},
+		{get: "body", matches: "\n- stack restarts since the pass began: not read \\(no process-compose socket named \\(STACK_PC_SOCKET\\)\\)$"},
+		{call: "harness.flakeFiled", args: [{beside: ["a"], load: [1, 1, 1], swap: {usedMb: 0, totalMb: 0}, restarts: []}]},
+		{keep: "g"},
+		{get: "body", matches: "\n- swap used: 0 of 0 MB\n", why: "a Mac with no swap file reads 0 of 0, which is a reading"},
+		{use: "g"},
+		{get: "body", matches: "\n- stack restarts since the pass began: none$", why: "read, and none"},
+	]
+}
+cases: "the swap a host reports is read as used and total in MB, from macOS's sysctl or Linux's meminfo": {
+	suite: "harness"
+	steps: [
+		{call: "harness.swapRead", args: ["total = 61440.00M  used = 59000.50M  free = 2439.50M  (encrypted)\n"], expect: {usedMb: 59000.5, totalMb: 61440}},
+		{call: "harness.swapRead", args: ["total = 1024,00M  used = 4,94M  free = 1019,06M  (encrypted)\n"], expect: {usedMb: 4.94, totalMb: 1024}, why: "a Mac in Portuguese writes a comma for the point (this Mac's own sysctl, 2026-12-20); read as 4.94, not 4 or 494"},
+		{call: "harness.swapRead", args: ["total = 2.00G  used = 1.50G  free = 0.50G\n"], expect: {usedMb: 1536, totalMb: 2048}, why: "a G is 1024 M"},
+		{call: "harness.swapRead", args: ["MemTotal:  1 kB\nSwapTotal:      2097152 kB\nSwapFree:        524288 kB\n"], expect: {usedMb: 1536, totalMb: 2048}, why: "Linux says free (512 MB), not used: 2048 less 512"},
+		{call: "harness.swapRead", args: ["nothing useful\n"], expect: null},
+	]
+}
+cases: "a stack's restarts during a run are each process's growth since the run began, none for one that held": {
+	suite: "harness"
+	steps: [
+		{call: "harness.restartsDuring", args: [[{name: "api", restarts: 2}, {name: "db", restarts: 4}], [{name: "api", restarts: 5}, {name: "db", restarts: 4}, {name: "web", restarts: 1}]], expect: [{name: "api", restarts: 3}, {name: "web", restarts: 1}], why: "api went 2 to 5 (3, not 5); db held; web is new and restarted once"},
+	]
+}
+cases: "a step's limit is the time it is given: its own timeout, else 30 s, or 60 s for a sign-up that names none": {
+	suite: "harness"
+	steps: [
+		{call: "harness.limitOf", args: [{click: "#seek", by: "a"}], expect: 30},
+		{call: "harness.limitOf", args: [{see: "#n", by: "a", timeout: 5}], expect: 5, why: "its own, below the default"},
+		{call: "harness.limitOf", args: [{signUp: true, by: "a"}], expect: 60, why: "a sign-up waits a minute where it names no timeout: 45 s into one is not past a 30 s limit"},
+		{call: "harness.limitOf", args: [{signUp: true, by: "a", timeout: 20}], expect: 20, why: "a sign-up that names one is held to it"},
+	]
+}
+cases: "a failure in a page's load names the load wait it was in, not the step's 30 s": {
+	suite: "harness"
+	steps: [
+		{call: "harness.loadWaitsOf", args: [{screen: ".s", adopted: true}], expect: {load: 30, screen: 120, boot: 60, adopted: 120}, why: "the waits loaded() applies, in one place"},
+		{call: "harness.loadWaitsOf", args: [{adopted: false}], expect: {load: 30, boot: 60}, why: "no screen named and pages not served first: only those two"},
+		{call: "harness.screenWaitFailed", args: [{screen: ".s"}]},
+		{keep: "f"},
+		{get: "body", matches: "\n- elapsed: 121.0s of a 120s timeout\n", why: "an open that fails after 121 s of the screen wait is past 120 s, not 30"},
+		{call: "harness.flakeFiled", args: [{step: {index: 2, text: "{\"reload\":true}", waited: "the app's own hook said no", elapsed: 40, timeout: "the app's own load wait"}, beside: [], load: [1, 1, 1], swap: "not asked", restarts: []}]},
+		{keep: "g"},
+		{get: "body", matches: "\n- elapsed: 40.0s of the app's own load wait\n", why: "where the app waits its own way the limit is not known, and the report says so instead of a number"},
+	]
+}
+cases: "a load average or a swap that cannot be read says why": {
+	suite: "harness"
+	steps: [
+		{call: "harness.loadRead", args: [false], expect: [1, 2, 3]},
+		{call: "harness.loadRead", args: [true], expect: "Requires sys access to \"loadavg\", run again with the --allow-sys flag", why: "a runner without --allow-sys reports it, it does not throw inside the failure's report"},
+		{call: "harness.flakeFiled", args: [{beside: [], load: "Requires sys access to \"loadavg\"", swap: {usedMb: 1, totalMb: 2}, restarts: []}]},
+		{keep: "f"},
+		{get: "body", matches: "\n- host load average \\(1, 5, 15 min\\): not read \\(Requires sys access to \"loadavg\"\\)\n"},
+		{call: "harness.swapNotUnderstood", expect: "sysctl's vm.swapusage was not understood", why: "sysctl answered, so the host does say: its text is what failed, not the host's having none"},
+	]
+}
+cases: "a read the failure's report asks for waits 5 s at most and says it got no answer": {
+	suite: "harness"
+	steps: [
+		{call: "harness.unanswered", expect: {restarts: "no answer in 0.05 s", swap: "no answer in 0.05 s", restartsKilled: "no answer in 0.05 s", swapKilled: "no answer in 0.05 s"}, why: "a process-compose socket and a sysctl that never answer, each given 50 ms here, whether the command rejects or (as Deno does) returns a failure when aborted"},
+		{call: "harness.refusedRead", expect: "process-compose said: socket refused", why: "a refusal is told as itself, not as a silence"},
+		{call: "harness.spawnAborted", expect: {ended: true, killedQuickly: true}, why: "the real spawn: a 30 s command ended by its 50 ms signal, not waited out"},
+	]
+}
+cases: "a scenario asks who runs beside it and is told who runs then, not who ran when it started": {
+	suite: "harness"
+	steps: [
+		{call: "harness.besideWhenAsked", args: [[{id: "a", shares: ["x"]}, {id: "b", shares: ["x"], after: ["a"]}, {id: "c", after: ["b"]}, {id: "d", after: ["b", "c"]}], 3], expect: {a: [], b: ["c", "d"], c: ["d"], d: []}, why: "a starts alone (c and d start after it asked); b starts once a ends (they share x) beside c and d; c asks once b ended, beside d alone; d asks last, beside nobody. A list taken when each started would give c a, and d a and c"},
+	]
+}
+
 // The unit runner's lock (UNIT_LOCK, PRONTO-973): unset, its runs take no lock flag, so nothing changes; set, deno runs frozen to it.
 cases: "a suite with no UNIT_LOCK runs with no lock flag": {
 	suite: "harness"
@@ -604,6 +728,22 @@ cases: "a production scenario that signs in as no one may open a page and only l
 		{call: "harness.productionRefused", args: [[{by: "a", signUp: true}]], matches: "_barred", why: "signing up is still barred"},
 	]
 }
+// PRONTO-1297: the production rules hold a step at every level the schema allows (`together` and `any` run against production too).
+cases: "a production scenario's write or barred step is refused nested in together or any, at every level": {
+	suite: "harness"
+	steps: [
+		{call: "harness.productionRefused", args: [[{signIn: true}, {together: [{http: {method: "POST", path: "/crud/rpc/x", expect: {status: 200}}}]}]], matches: "_writes", why: "a POST inside together"},
+		{call: "harness.productionRefused", args: [[{signIn: true}, {any: [{http: {method: "DELETE", path: "/crud/x", expect: {status: 200}}}]}]], matches: "_writes", why: "a DELETE inside any"},
+		{call: "harness.productionRefused", args: [[{signIn: true}, {any: [{together: [{any: [{http: {method: "POST", path: "/crud/rpc/x", expect: {status: 200}}}]}]}]}]], matches: "_writes", why: "three levels down"},
+		{call: "harness.productionRefused", args: [[{signIn: true}, {together: [{signUp: true}]}]], matches: "_barred", why: "a barred kind inside together"},
+		{call: "harness.productionRefused", args: [[{signIn: true}, {any: [{together: [{pay: true}]}]}]], matches: "_barred", why: "and two levels down"},
+		{call: "harness.productionRefused", args: [[{together: [{by: "a", signIn: true}, {by: "a", open: "/"}, {by: "a", click: "#buy"}]}]], matches: "_page", why: "a sign-in nested alone is not one the runner sees: the scenario stays anonymous, and a click is a gesture"},
+		{call: "harness.productionRefused", args: [[{any: [{by: "a", signIn: true}, {by: "a", open: "/"}, {by: "a", click: "#buy"}]}]], matches: "_page", why: "and the same in any"},
+		{call: "harness.productionRefused", args: [[{by: "a", signIn: true}, {together: [{by: "a", signIn: true}, {by: "a", open: "/"}, {by: "a", click: "#buy"}]}]], expect: null, why: "a nested sign-in beside a top-level one is allowed, as it was"},
+		{call: "harness.productionRefused", args: [[{together: [{by: "a", open: "/"}, {by: "a", click: "#x"}]}]], matches: "_page", why: "a gesture nested, with no sign-in anywhere, is a gesture"},
+		{call: "harness.productionRefused", args: [[{signIn: true}, {together: [{http: {method: "GET", path: "/x", expect: {status: 200}}}, {http: {method: "POST", path: "/ofrep/v1/evaluate/flags/f", anon: true, body: {context: {}}, expect: {status: 200}}}, {any: [{http: {method: "GET", path: "/y", expect: {status: 200}}}, {http: {method: "POST", path: "/ofrep/v1/evaluate/flags/g", anon: true, expect: {status: 200}}}]}]}]], expect: null, why: "nested reads and flag evaluations still pass"},
+	]
+}
 cases: "a read-only production page's requests: reads pass, a write to /auth or /crud refuses the run, other writes are aborted and ignored": {
 	suite: "harness"
 	steps: [
@@ -719,6 +859,22 @@ cases: "a migration a release carries inline is read as data: the guard sees an 
 			["35_trophies", "{\"operations\":[\n  {\"sql\": {\"up\": \"SELECT 2;\"}}\n]}"],
 		], why: "the heredoc's body, not the `<<'PGROLL'` word; the file-COPY form (36_x) is the other reader's"},
 		{call: "harness.editedBodies", args: [{"34_army_table": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1;\"}}]}", "35_trophies": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 2;\"}}]}"}, {"34_army_table": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1; SELECT 9;\"}}]}", "35_trophies": "{\"operations\": [ {\"sql\": {\"up\": \"SELECT 2;\"}} ]}"}], expect: ["34_army_table"], why: "an edited body is found, the same JSON spaced differently is not"},
+	]
+}
+cases: "a reordered key is no edit at any depth, a changed value is": {
+	suite: "harness"
+	steps: [
+		{call: "harness.editedKeys", args: [{"34_a": "{\"b\":1,\"a\":{\"y\":[{\"q\":1,\"p\":2}],\"x\":0}}"}, {"34_a": "{\"a\":{\"x\":0,\"y\":[{\"p\":2,\"q\":1}]},\"b\":1}"}], expect: [], why: "the same object with every key reordered, nested ones and those inside an array too"},
+		{call: "harness.editedKeys", args: [{"34_a": "{\"b\":1,\"a\":{\"y\":[{\"q\":1,\"p\":2}]}}"}, {"34_a": "{\"a\":{\"y\":[{\"p\":2,\"q\":3}]},\"b\":1}"}], expect: ["34_a"], why: "reordered and one nested value changed is still an edit"},
+		{call: "harness.editedKeys", args: [{"34_a": "[{\"a\":1},{\"b\":2}]"}, {"34_a": "[{\"b\":2},{\"a\":1}]"}], expect: ["34_a"], why: "an array's order is data: only an object's keys are unordered"},
+	]
+}
+cases: "a migration name already applied is not read again from a live commit": {
+	suite: "harness"
+	steps: [
+		{call: "harness.bytesRead", args: ["COPY AGENTS.md /pgroll/10_a.json\nCOPY README.md /pgroll/11_b.json\n", []], expect: ["10_a", "11_b"], why: "with nothing applied both are read"},
+		{call: "harness.bytesRead", args: ["COPY AGENTS.md /pgroll/10_a.json\nCOPY README.md /pgroll/11_b.json\n", ["10_a"]], expect: ["11_b"], why: "10_a is in applied: its file exists and is not read"},
+		{call: "harness.bytesRead", args: ["COPY <<'P' /pgroll/12_c.json\n{}\nP\nCOPY <<'P' /pgroll/13_d.json\n{}\nP\n", ["12_c"]], expect: ["13_d"], why: "an inline body already applied is left out too"},
 	]
 }
 
@@ -966,6 +1122,19 @@ cases: "the generated check leaves out the history a target excludes, read from 
 	]
 }
 
+// What a killed generate's derive leaves in the app's folder (PRONTO-4643): staged or tracked, it fails and is named; loose it is not the guard's (a
+// generate may be running); an app's own file that only looks like it (a deeper path, another name) passes.
+cases: "a staged pronto_derive*.cue or .pronto-derive*/ fails the generated check and is named once": {
+	suite: "harness"
+	steps: [
+		{call: "harness.generatedIn", args: [{"pronto_derive_1.cue": "package x\n_deriving: true\n", "program.cue": "package x\n"}, {}], expect: ["pronto_derive_1.cue  (a killed generate's derive left it)"], why: "the file joins the app's package and can switch the spec off"},
+		{call: "harness.generatedIn", args: [{"pronto_derive.cue": "package x\n"}, {}], expect: ["pronto_derive.cue  (a killed generate's derive left it)"], why: "the fixed name an older pronto wrote"},
+		{call: "harness.generatedIn", args: [{".pronto-derive-ab12/one.json": "{}", ".pronto-derive-ab12/two.json": "{}", ".pronto-derive/x": "{}"}, {}], expect: [".pronto-derive  (a killed generate's derive left it)", ".pronto-derive-ab12  (a killed generate's derive left it)"], why: "a folder is named once, not once per file"},
+		{call: "harness.generatedIn", args: [{"program.cue": "package x\n"}, {"pronto_derive_1.cue": "package x\n", ".pronto-derive-ab12/one.json": "{}"}], expect: [], why: "loose, not staged: a generate of this app may be running"},
+		{call: "harness.generatedIn", args: [{"src/pronto_derive_1.cue": "package x\n", "pronto_derived.txt": "x", "pronto_derived.cue": "package x\n", ".pronto-derived/x": "{}", "my_pronto_derive.cue": "package x\n"}, {}], expect: [], why: "only the app's own folder, and only those names"},
+	]
+}
+
 // The plugins' own resolver (common/layout.ts, written into the apps that read a Caddyfile, the shell, the build graph or the baseline's SQL as
 // pronto/layout.ts; common/layout.nu is the same for the nu readers, held by common/test.nu): the same answers on both layouts.
 _layOld: {
@@ -1044,6 +1213,19 @@ _slotCompose: """
 	    environment:
 	    - PRONTO_UPSTREAM_EVENTS=127.0.0.1:8686
 	"""
+// PRONTO-740: pronto 1.53's gate writes its reports under .pronto/development/batteries and refuses a link on the way
+// (deno-gate.ts), so a slot's copy holds those as folders of links; Bonk Chess's mecha-native check failed on a linked .pronto.
+cases: "a slot's copy holds .pronto and its report folders as folders of links, and every other entry as a link": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stagedKinds", expect: {
+			kinds: {".pronto": "folder", ".pronto/development": "folder", ".pronto/development/batteries": "folder", ".pronto/a.json": "link", ".pronto/development/r.json": "link", "tests": "link", ".bayt": "folder", ".bayt/b.json": "link", ".bayt/process-compose.yaml": "absent"}
+			walks:   true
+			through: "r"
+		}, why: "the gate's walk meets no link, and what the checkout holds is still read through one"},
+	]
+}
+
 cases: "a slot moves a port a process reads, wherever it appears, and leaves a fixed port a service listens on as it is": {
 	suite: "harness"
 	steps: [
@@ -1156,5 +1338,69 @@ cases: "a session the page has not minted yet is waited for, and one that never 
 		{get: "reads", expect: 4},
 		{call: "harness.sessionWaited", args: [1000, 2]},
 		{get: "error", expect: "pax's session: still \"pax has no session yet\" after 2s", why: "the time runs out with what the last read said"},
+	]
+}
+
+// A `block` step keeps the address of each request it refuses, and a `blocked` step asks about it (scenarios/blocked.ts): the page that pressed a
+// provider's sign-in is gone once the refused navigation commits the browser's error page, so the step reads the request, whose query carries the
+// choice the page made (a return path holding an invite).
+_blockedAsk: "https://app.example/auth/oidc/google/start?return=%2F%3Fref%3DABCD1234"
+_blockedPath: "/auth/oidc/google/start"
+cases: "a refused navigation is judged by its address, query included, and a step that matches none is refused": {
+	suite: "harness"
+	steps: [
+		{call: "harness.blockedAsked", args: [[_blockedAsk], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: true, why: "the return path holds the invite"},
+		{call: "harness.blockedAsked", args: [[_blockedAsk], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "reasons", expect: ["blockedbyclient"], why: "the request is still refused, as a network that is down refuses it"},
+		{call: "harness.blockedAsked", args: [["https://app.example/auth/oidc/google/start?return=%2F"], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: false, why: "a return path without the invite is not the one asked for"},
+		{call: "harness.blockedAsked", args: [["https://app.example/auth/oidc/google/start?return=%2F"], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "at", expect: ["GET /auth/oidc/google/start?return=%2F"], why: "the failure can say what was refused at that path: its method, path and query"},
+		{call: "harness.blockedAsked", args: [["https://app.example/auth/oidc/google/start?return=%2F%3Fref%3DWXYZ9999", _blockedAsk], _blockedPath, "ref%3DABCD1234$"]},
+		{get: "holds", expect: true, why: "any refused request of the path may be the one"},
+		{call: "harness.blockedAsked", args: [["https://app.example/other?next=/auth/oidc/google/start&ref%3DABCD1234"], _blockedPath, "ref%3DABCD1234"]},
+		{get: "holds", expect: false, why: "the path is the request's path, not text in another one's query"},
+		{call: "harness.blockedAsked", args: [[], _blockedPath, ".*"]},
+		{get: "holds", expect: false, why: "strict: no refused request is no match, whatever the pattern"},
+		{call: "harness.blockedAfterNewTab", args: [["https://app.example/auth/oidc/google/start?return=%2F"], [_blockedAsk], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: true, why: "a new tab starts the actor's list anew, and the handler registered before it still records into the new one"},
+		{call: "harness.blockedAfterNewTab", args: [[_blockedAsk], [], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: false, why: "what a tab before the swap refused is not the new tab's"},
+	]
+}
+
+// The sign-in a guest with saved work starts is a POST whose body carries the return path and the guest's token (the shell fetches it, so its address
+// has no query): `blocked` reads the body too, each of path-and-query and body alone, and never prints a body.
+_blockedPost: {method: "POST", url: *"https://app.example/auth/oidc/google/start" | string, body: *"id_token_hint=SECRET-GUEST-TOKEN&return=%2F%3Fref%3DABCD1234" | string}
+cases: "a refused post is judged by its body, each part alone, and a failure never prints the body": {
+	suite: "harness"
+	steps: [
+		{call: "harness.blockedAsked", args: [[_blockedPost], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: true, why: "the return path is in the body of the post, not in its address"},
+		{call: "harness.blockedAsked", args: [[_blockedPost & {body: "id_token_hint=SECRET-GUEST-TOKEN&return=%2F"}], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: false, why: "a post whose body lacks the invite is not the one asked for"},
+		{call: "harness.blockedAsked", args: [[_blockedPost & {body: "id_token_hint=SECRET-GUEST-TOKEN&return=%2F"}], _blockedPath, "return=%2F%3Fref%3DABCD1234", "SECRET-GUEST-TOKEN"]},
+		{get: "at", expect: ["POST /auth/oidc/google/start (body not shown)"], why: "the failure says the method, the path and that there was a body"},
+		{call: "harness.blockedAsked", args: [[_blockedPost & {body: "id_token_hint=SECRET-GUEST-TOKEN&return=%2F"}], _blockedPath, "return=%2F%3Fref%3DABCD1234", "SECRET-GUEST-TOKEN"]},
+		{get: "leaks", expect: false, why: "the token in the body is in no failure text"},
+		{call: "harness.blockedAsked", args: [[_blockedPost], _blockedPath, "return=%2F%3Fref%3DABCD1234", "SECRET-GUEST-TOKEN"]},
+		{get: "leaks", expect: false, why: "nor when the post matches"},
+		{call: "harness.blockedAsked", args: [[_blockedPost & {url: "https://app.example/other"}], _blockedPath, "return=%2F%3Fref%3DABCD1234"]},
+		{get: "holds", expect: false, why: "a body counts only at the path asked for"},
+		{call: "harness.blockedAsked", args: [[{method: "POST", url: "https://app.example/auth/oidc/google/start?a=x", body: "y=1"}], _blockedPath, "a=xy=1"]},
+		{get: "holds", expect: false, why: "the query and the body are tested apart: no pattern holds across the two joined"},
+		{call: "harness.blockedAsked", args: [[{method: "POST", url: "https://app.example/auth/oidc/google/start?a=x", body: "y=1"}], _blockedPath, "y=1"]},
+		{get: "holds", expect: true, why: "each alone still holds: the body"},
+		{call: "harness.blockedAsked", args: [[{method: "POST", url: "https://app.example/auth/oidc/google/start?a=x", body: "y=1"}], _blockedPath, "a=x"]},
+		{get: "holds", expect: true, why: "each alone still holds: the address, whatever the body"},
+		{call: "harness.blockedAsked", args: [[{method: "GET", url: "https://app.example/auth/oidc/google/start?a=x"}], _blockedPath, "null"]},
+		{get: "holds", expect: false, why: "no body is no text: a request without one is not tested as \"null\""},
+		{call: "harness.blockedAsked", args: [[{method: "GET", url: "https://app.example/auth/oidc/google/start?a=x"}], _blockedPath, "undefined"]},
+		{get: "holds", expect: false, why: "nor as \"undefined\""},
+		{call: "harness.blockedAsked", args: [[_blockedPost, {method: "GET", url: "https://app.example/auth/oidc/google/start?a=x"}], _blockedPath, "a=x"]},
+		{get: "recordedFirst", expect: true, why: "each request is kept before it is refused, so a step that polls sees it as soon as the page has left"},
+		{call: "harness.blockedAsked", args: [[{method: "GET", url: "https://app.example/auth/oidc/google/start?a=x", body: ""}], _blockedPath, "a=x"]},
+		{get: "at", expect: ["GET /auth/oidc/google/start?a=x"], why: "an empty body is no body"},
 	]
 }

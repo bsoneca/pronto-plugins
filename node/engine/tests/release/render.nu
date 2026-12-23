@@ -317,6 +317,32 @@ HEALTHCHECK --interval=1s CMD [\"pg_isready\"]
 	assert equal (do $generated ($bayt | str replace 'b.sql ./' 'b.sql ../') "") null "a copy outside the workspace"
 	assert equal (do $generated ($bayt + "WORKDIR /usr/lib\nCOPY --parents raw-migrations/a.sql ./\n") "") null "a later WORKDIR ends the exception"
 	assert equal (do $generated ($bayt + "COPY --parents x.so ./\n") "") null "only migration sources"
+	# Where an app keeps its SQL is its own: every stage below is the shape an app's Bayt Dockerfile has, with the sources it copies.
+	let sql_of = {|sources: list<string>|
+		$head + "ARG BAYT_DIR\nWORKDIR /monorepo\nWORKDIR ./${BAYT_DIR}\nCOPY --parents " + ($sources | str join " ") + " ./\n"
+	}
+	let apps = [
+		{app: "migrations folder", sources: [".pronto/database/migrations/000_extensions.sql" "raw-migrations/a_1.sql"]}
+		{app: "a spec folder beside the migrations", sources: [".pronto/database/migrations/005_create_tables.sql" "spec/690_flag_change.sql" "spec/700_family.sql"]}
+		{app: "services/database/migrations", sources: ["services/database/migrations/000_extensions.sql" "services/database/migrations/900_seed.sql"]}
+		{app: "services/database/sql", sources: ["services/database/sql/011_clear_writes.sql" "services/database/sql/038_recover_turn.sql"]}
+		{app: "a dot folder", sources: [".config/sql/1.sql"]}
+	]
+	for a in $apps { assert equal (do $generated (do $sql_of $a.sources) "") $ok $"the SQL of ($a.app) stays in /monorepo" }
+	# One source that is not a plain relative .sql path keeps the full image, wherever the others are.
+	let refused = [
+		{why: "a .sql and a .so", sources: ["spec/700_family.sql" "spec/vector.so"]}
+		{why: "a glob reaching past .sql", sources: ["spec/*"]}
+		{why: "a glob inside .sql", sources: ["spec/7*.sql"]}
+		{why: "a character class", sources: ["spec/70[0-9]_family.sql"]}
+		{why: "a source above the workspace", sources: ["../spec/700_family.sql"]}
+		{why: "a climb in the middle", sources: ["spec/../../lib/700_family.sql"]}
+		{why: "an absolute source", sources: ["/usr/share/postgresql/17/extension/vector--0.8.sql"]}
+		{why: "a source with no .sql", sources: ["spec/700_family"]}
+		{why: "a .sql directory name only", sources: ["spec/700.sql/x.so"]}
+		{why: "a variable", sources: ["spec/$X.sql"]}
+	]
+	for r in $refused { assert equal (do $generated (do $sql_of $r.sources) "") null $"($r.why) keeps the full image" }
 	assert equal (do $generated ($bayt + "COPY x.so ./\n") "") null "an unrelated relative copy"
 	assert ((do $with $"($head)WORKDIR /usr/lib/postgresql/17/lib\nCOPY vector.so .\n" $"docker-image://($base)") | is-empty) "a relative COPY after a WORKDIR into postgres's lib"
 	assert ((do $with $"($head)WORKDIR /usr/share/postgresql/17/extension\nCOPY vector.control ./\n" $"docker-image://($base)") | is-empty) "a relative COPY with a trailing ./ after a WORKDIR into postgres's share"
@@ -356,6 +382,29 @@ def test_the_clusters_spec_does_not_move_with_the_databases_files [] {
 	let full = (do $render (do $pushed "a" null))
 	assert ((do $cluster $full | get spec.imageName) | str contains $"aprende-database:17@sha256:('a' | fill -c a -w 64)") (do $cluster $full | get spec.imageName)
 	rm -rf $w.dir
+}
+
+# The check that a release which changes no database spec leaves the Cluster, and so its generation, alone: an app's own database stage (fixtures/database-stage is a Bayt
+# stage as an app generates it, copying SQL from folders beside the migrations) goes through the engine's rule for the primary's image, then two releases whose SQL differs,
+# and so whose full image's digest differs, are rendered. A Cluster that renders the same is a server-side apply that changes nothing, and the apiserver bumps no generation.
+def test_a_release_that_changes_only_sql_leaves_the_cluster_unchanged [] {
+	print "test an app's real database stage keeps the Cluster on the base, so two releases that change only its SQL render the same Cluster..."
+	let w = (sandbox)
+	let dir = (mktemp -d -t node-dbstage.XXXXXX | str trim)
+	cp (release-input fixtures/database-stage/Dockerfile.cabana) ($dir | path join Dockerfile.database)
+	let base = $"bonitao/mecha-database:0.63.0@sha256:('b' | fill --character b --width 64)"
+	let compose = {services: {database: {build: {context: $dir, dockerfile: "Dockerfile.database", target: "database", args: {BAYT_DIR: ""}, additional_contexts: {libraries_mecha-database-image: $"docker-image://($base)"}}}}} | to yaml
+	let found = ($compose | render database-base)
+	# what the push step makes of the stage: the base's own digest where it is a base, nothing where it is not
+	let pushed = {|db: string| (["database" "crud" "electric" "auth" "caddy" "migrate"] | each {|s| [$s {tag: (if $s == "database" { "17" } else { "release" }), digest: ("sha256:" + ($db | fill -c $db -w 64))}] } | into record) | if ($found | is-empty) { $in } else { $in | insert "database-base" {tag: "17", digest: ($found.ref | split row "@" | last)} } }
+	let render = {|p| let r = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts ($p | to nuon) ''\) '' | to json --raw")); assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"; $r.stdout | from json }
+	let cluster = {|objs| $objs | where kind == Cluster | first }
+	let one = (do $render (do $pushed "a"))
+	let two = (do $render (do $pushed "e"))
+	assert equal (do $cluster $one) (do $cluster $two) "the Cluster differs between two releases that change only the database's SQL: a release would roll its primary"
+	assert ($found | is-not-empty) "the stage names its base"
+	assert ((do $cluster $one | get spec.imageName) | str ends-with $"@sha256:('b' | fill -c b -w 64)") (do $cluster $one | get spec.imageName)
+	rm -rf $w.dir $dir
 }
 
 def test_the_initdb_job_replays_the_apps_raw_migrations [] {

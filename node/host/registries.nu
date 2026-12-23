@@ -179,7 +179,7 @@ def healthy [node: string]: nothing -> bool {
 }
 
 # Polls until k3s answers, up to $polls times.
-def settled [node: string, polls: int, pause: duration, lock: string]: nothing -> bool {
+def settled [node: string, polls: int, pause: duration, lock: any]: nothing -> bool {
 	for _ in 1..$polls {
 		k3s-apply beat $label $node $lock
 		if (healthy $node) { return true }
@@ -205,7 +205,7 @@ export def apply-registries [r: record, --check, --node: string = "", --root: st
 	k3s-apply with-lock $label $node $root $"($root)($dir)" $pause $"($root)($file).pending" $"($root)($dir)/config.yaml.d/max-pods.yaml.pending" "kubelet.nu" {|lock| apply-locked $t $lock --node $node --root $root --polls $polls --pause $pause }
 }
 
-def apply-locked [t: record, lock: string, --check, --node: string = "", --root: string = "", --polls: int = 60, --pause: duration = 2sec]: nothing -> record {
+def apply-locked [t: record, lock: any, --check, --node: string = "", --root: string = "", --polls: int = 60, --pause: duration = 2sec]: nothing -> record {
 	let live = $root + $file
 	let prev = $"($live).prev"
 	let pending = $"($live).pending"

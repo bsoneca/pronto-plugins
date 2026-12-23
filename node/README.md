@@ -14,7 +14,9 @@ Where the database's Dockerfile stage only copies files onto a base pinned by di
 `render.nu`: no RUN, no ADD, no copy from another stage), the build copies that base into the node's registry as
 `<app>-database-base:<postgres major>` (`crane copy`, digest unchanged) and `#Manifests` points the Cluster at it;
 the Jobs keep the full image. A stage that adds anything, or a base not pinned, keeps the Cluster on the full
-image. The first release after an app moves onto the base restarts the primary once.
+image. In Bayt's generated stage the app's SQL is a `COPY --parents` of relative `.sql` paths wherever the app keeps
+them (its migrations, a `spec/` or a `sql/` folder); one source that is not a plain relative `.sql` path (a glob, a
+`..`, a `.so`) keeps the full image. The first release after an app moves onto the base restarts the primary once.
 
 `node/engine/` is the release of an app whose `release.cue` holds `Node: node.#Release`. It runs on the
 Mac (a runner, release-cron), never on the node; kubectl reaches the node's API over an ssh tunnel it opens
@@ -30,7 +32,7 @@ change what a release deploys (the digests of its own build, unless an app's Doc
 closing that needs registry authentication.
 
 The app pins in its mise the tools the engine runs: `kubectl`, `docker` (the CLI, never a
-daemon) with its compose plugin (`aqua:docker/compose`, linked into a docker config of the call's own), `buildx` (`aqua:docker/buildx@0.39.1`, whose binary aqua names `docker-cli-plugin-docker-buildx`; run against the node's buildkit v0.29 it loads aprende's 7,933-path context and builds database, crud, electric and auth with the digests 0.33.0 gave. Not older than 0.39.1 once Go 1.27 builds it: buildx sends a Dockerfile's COPY sources as gRPC header values, one per path, and Go 1.27's net/http refuses more than 500 of them, fixed in 0.39.1, so Homebrew's 0.38.0 and the official 0.39.0 lose the session with `PROTOCOL_ERROR` or `431`; 0.33.0, built with Go 1.25, also works; the engine takes the buildx whose folder is first on the PATH, so the pin wins over Homebrew's), `sops` (when it has a SOPS file) and
+daemon) with its compose plugin (`github:docker/compose` with `bin: "docker-compose"`, linked into a docker config of the call's own), `buildx` (`github:docker/buildx` 0.39.1 with `bin: "docker-buildx"`; run against the node's buildkit v0.29 it loads aprende's 7,933-path context and builds database, crud, electric and auth with the digests 0.33.0 gave. Not older than 0.39.1 once Go 1.27 builds it: buildx sends a Dockerfile's COPY sources as gRPC header values, one per path, and Go 1.27's net/http refuses more than 500 of them, fixed in 0.39.1, so Homebrew's 0.38.0 and the official 0.39.0 lose the session with `PROTOCOL_ERROR` or `431`; 0.33.0, built with Go 1.25, also works; the engine takes the buildx whose folder is first on the PATH, so the pin wins over Homebrew's), `sops` (when it has a SOPS file) and
 `crane` (a release that builds, or `--check --build`). The preflight fails at once on a missing one,
 and on a pronto runtime that is not in `validated_pins` (runtime.nu, held by contract_test.nu). An existing
 namespace the release did not label (`pronto.dev/release=<app>`) is refused, `--adopt` takes it (and then applies every object
@@ -104,11 +106,15 @@ that sets none gets upstream's render as it is, which the contract test holds):
 - `crudPool` (default 32) is crud's `PGRST_DB_POOL`, appended after the container's own variables (upstream's render sets none, so crud ran PostgREST's
   default of 10): `componentEnv` may not name it, and a pool past three quarters of `database.parameters.max_connections` (upstream's 200), counting a
   rollout's surge pod(s) with the crud replicas, in production and in previews, is refused (PRONTO-3734).
-- `database: {instances, storage, parameters, synchronous, smartShutdown, enablePDB, haSlots, logins, backup}`:
+- `database: {instances, storage, parameters, synchronous, smartShutdown, enablePDB, haSlots, stopElectric, primaryLease, logins, backup}`:
   the CloudNativePG Cluster's instances, volume (with a WAL cap per slot of a quarter of it), Postgres parameters,
   synchronous replication, PodDisruptionBudget and slots; with standbys a switchover, not a restart, moves the
   primary, which waits at most `switchoverDelay` 120 s (written with standbys; CloudNativePG's default is 3600 s) for the old one to stop. The stop settings (`smartShutdown`, with `stopDelay` 120) are written only where named or with standbys, so
   a bare `database: {}` leaves CloudNativePG's defaults and restarts nothing; `haSlots: false` is written with standbys.
+  `stopElectric: true` makes a release that restarts the database (a new image, or a parameter that differs) stop Electric first: a fast shutdown waits for every walsender, and the logical one Electric holds does not finish while Electric stays connected, so the stop lasts as long as the Pod's grace (`stopDelay`: 1800 s, or 120 s where `smartShutdown` is named or there are standbys) and then ends in an immediate shutdown and a crash recovery; CloudNativePG has no hook that ends a walsender first. The release scales `<name>-electric` to 0 before the Cluster is written (its replicas recorded in the `pronto.dev/quiesced-replicas` annotation, as `quiesce` does; it waits for the pods to go, at most `quiesce.seconds`), and puts it back when the primary is ready on the new image (not waiting for the standbys; where no image changes, when every instance runs the new configuration); any failure puts it back, and so does the next release or `--unquiesce` after one that died. After an in-place restart (one instance) Electric keeps its replication slot and resumes from it; after a switchover the logical slot is on the old primary unless failover-slot sync is on, so Electric starts over from a new one. Not named (the default), the release does not touch Electric.
+  What it does not cover: a restart CloudNativePG starts on its own (a node drain, an operator upgrade), and a change that rolls the pods with no new image and no parameter that differs, such as `resources`, `stopDelay` or `smartShutdown` (turning `smartShutdown` on is the likely one), `affinity`, `priorityClassName` or a removed parameter: those do not stop Electric and can still hang as before.
+  Where no image changes, the release waits for every instance to run the new configuration before it puts Electric back; on a cluster that is unhealthy for another reason (a standby rebuilding, say) that wait fails the release, with Electric back at its replicas and the parameters applied. A release killed part-way leaves Electric at 0 until the next release or `--unquiesce`, and the replication slot keeps WAL while Electric is away: name `storage` or `slotWalKeepMB` with `stopElectric`, or `max_slot_wal_keep_size` is not bounded. A tenant's release refuses the field.
+  `primaryLease: {leaseDurationSeconds, renewDeadlineSeconds, retryPeriodSeconds}` sets the timings of the primary's Lease (CloudNativePG's `spec.primaryLease`; its own are 15, 10 and 2). It is written only where named, all three together, so a database that names none renders exactly as before. Longer timings tolerate a slow API server and renew the Lease less often (each renewal is a write to the cluster's datastore), but a primary lost without releasing its Lease is replaced after `leaseDurationSeconds`, not 15 s. A running primary reads them when it acquires the Lease, so it takes them after its pod next restarts. Values CloudNativePG would refuse (`leaseDurationSeconds` > `renewDeadlineSeconds` > 1.2 x `retryPeriodSeconds`) are refused at render. A tenant app's database cannot set it: the node's tenant checks and admission policy refuse the field.
   A login named for one of upstream's roles (postgres, streaming_replica, electric, authenticator) is refused. A `logins` entry is a managed role with a generated password in a Secret of its own
   (`<app>-<login>-db`, which also carries the `url` a service reads). `backup` is `backups` (one emitter, `#Backups`).
   The release waits for the primary (`waits.primary`; a failure puts the old image back, unless it is the image the database already had, and then waits for the old image again, up to `waits.primary` more plus an old pod's stop, so the release can take twice `waits.primary` to fail; the error says whether the database came back), then for every instance
@@ -147,6 +153,37 @@ The app's own services, the blob plane and the metrics export are Deployments th
   internet (`0.0.0.0/0` but 10/8, 172.16/12, 192.168/16 and 169.254/16), for a door that proxies https upstreams past the cluster (Bonk
   Chess's umami and errors hosts): upstream's caddy policy has no egress past the cluster. The schema has no list of the door's upstreams,
   so it is a flag. A tenant's release that sets it is refused.
+
+A service's `clock` is the Deployment `<app>-<name>-clock` (PRONTO-3841): one pod, Recreate, that sleeps to the next tick of its
+`schedule` (every minute, or every N minutes for an N that divides the hour, on the UTC clock), reads the service token from the mounted
+Secret `<app>-service-token` at each tick (so a rotated key reaches it without a restart) and POSTs `path` once with `curl -m 50`. A
+poke that fails is logged and not retried, and a tick it missed (a restart, a poke that ran long) is not caught up, as a CronJob's was;
+it never has two pokes in flight. It carries small requests (5m, 8Mi) and no Dapr sidecar. The release waits for its rollout.
+
+*Handover from an earlier engine's CronJob.* A release that finds the CronJob `<app>-<name>-clock` first reads it and the pod: a clock whose pod is
+available and whose CronJob is suspended (a handover killed after the scale-up) is finished, not undone: the CronJob stays suspended, the pod is left running, and
+the CronJob is deleted at 14b. Every other clock is held right after a leftover quiesce is put back and before anything can stop the release (`quiesce.when`, the dry run, the first write): its pod is scaled to 0 first (a pod that was asked for but is
+not available counts as not running), then its CronJob is resumed if it was suspended, so a release that stops after that point, for any reason, leaves the earlier clock. A release that stops before it (the Lease, the leftover-quiesce restore, a failed read of the CronJob or the pod) changes nothing here: after a handover killed after the suspend, resume by hand, only when no release is running, first scaling the pod to 0 with `kubectl -n <namespace> scale deployment/<app>-<name>-clock --replicas=0` and then with `kubectl -n <namespace> patch cronjob.batch <app>-<name>-clock --type merge -p '{"spec":{"suspend":false}}'` (only with the pod at 0). Every clock is tried (the scale-down is retried as a revert's is); the failures are listed together, with the clocks that may have none running. The Deployment is
+applied at 0 replicas (the pod never starts beside the CronJob). At 14b, after every rollout and check, each held clock is handed over: suspend the CronJob, let
+a poke in flight finish (up to 70 s), scale the pod to 1, wait for its rollout, delete the CronJob; if a `retire` entry already deleted the CronJob, only the scale-up
+and the wait are done. The namespace Lease is renewed before every step and before the delete; when it is lost nothing more is written and nothing is put back. A
+step that fails scales the pod back to 0 (retried three times) and only when that worked resumes the CronJob, and the error says which clock runs; if the scale-down
+cannot be done the CronJob is left suspended (the pod may run: read both), and if the resume cannot be done it says NO CLOCK RUNS and how to resume. If only the
+delete fails, the pod runs and the CronJob stays suspended: one clock. A release that fails before 14b deletes the Deployment it created (rollback.nu) and leaves
+the CronJob running. A tick or two is missed in a handover, as in a restart. On the handover release a quiesce that names the clock's Deployment does not stop
+the CronJob, which keeps poking until 14b. `scale` may not name a clock (one pod).
+
+*Going back to a release from before this change.* That release's engine applies the CronJob again and knows nothing of the Deployment, which it never prunes:
+both poke, once a tick each (the handlers are idempotent, and nothing stops the two overlapping). Its apply never sets `spec.suspend`, so a CronJob left suspended by
+a handover stays suspended. Read both: `kubectl -n <namespace> get cronjob,deployment | grep clock` and `kubectl -n <namespace> get cronjob.batch <app>-<name>-clock
+-o jsonpath='{.spec.suspend}'`; two POSTs of the service's path each interval in its log (both send `caller=k8s-cronjob`) say both run. If the old release is to
+stay: first `kubectl -n <namespace> patch cronjob.batch <app>-<name>-clock --type merge -p '{"spec":{"suspend":false}}'` and confirm it prints `false`, and only then
+`kubectl -n <namespace> delete deployment <app>-<name>-clock` (deleting the pod first, with the CronJob suspended, leaves no clock). Going forward again makes the
+handover above and needs nothing by hand.
+
+Name the clock's Deployment in
+`quiesce.deployments` to stop it, a poke in flight included (TERM ends the loop and its curl), with the writers during a flip. A tenant's
+release sets no clock: it was a CronJob its publisher may not write, and as a standing pod it is not allowed to a tenant until the operator decides it.
 
 After the Deployments the release waits for each of the services' rollouts and checks their sidecars. A service that leaves
 `Node.services` leaves its objects behind until `retire` names them (a Deployment, Service, CronJob, ConfigMap, ServiceAccount or
@@ -292,8 +329,9 @@ with a site block that lacks the bind. A phone on the LAN testing a host stack o
 
 `#Backups` emits the ObjectStore `<app>-backup`, the Cluster's plugin and the ScheduledBackup `<app>-nightly`
 (production only, so a preview never archives into production's path). `nu node/restore.nu drill` takes a base
-backup now, restores it into the namespace `restore-drill` and compares every table's rows; `restore --to
+backup now, counts every table's rows and reads the WAL position at the same instant (no lock: it needs a moment when nothing is in flight and the position has not moved, and says the database was too busy when it finds none), restores that backup into the namespace `restore-drill` up to, not including, that position (a recovery target `targetLSN` with `exclusive: true`; the drill has no `--target-lsn` option of its own, only `recovery-cluster` does) once the WAL holding it is archived, and compares every table exactly, in both directions: an empty table that did not come back, a table that only came back, or any other count fails; `restore --to
 <namespace> [--target-time <ts>]` makes a recovery Cluster for a real incident.
+A drill interrupted by SIGTERM (or killed) leaves its namespace `restore-drill`, which holds the restored data and a copy of the store's S3 credentials Secret: delete it by hand with `kubectl delete namespace restore-drill`. Until then the next drill refuses to start. Unlogged tables are not compared (their rows are never in the WAL), and equal row counts do not prove equal contents.
 The lake's Parquet files are on the writer's volume, which no backup holds, while its catalog (the database `lake`) is in the database. So for an app that runs
 events a restore is refused unless given `--drop-lake`: it waits for the recovery Cluster and drops the restored `lake` database, which the next release makes
 again, empty. A restore is also refused when the Cluster still manages the role `lake` (a first release that failed leaves the database in the backups with no Deployment). `--drop-lake` touches the database only: the old Parquet
@@ -385,9 +423,9 @@ quiesce: {
 hooks: beforeJobs: [["nu", "node/hooks/timers.nu", "adopt"]]
 ```
 
-Before the release's first write (never under `--check`), right after a leftover quiesce is put back, the engine runs `quiesce.when` in the app's folder, which prints exactly one word; `busy` or a bad word therefore stops it with nothing applied or scaled, and `skip` goes on without scaling. Between `copy-schema` and the Jobs, on `quiesce`, the engine scales each named
+Before the release's first write (never under `--check`), right after a leftover quiesce is put back, the engine runs `quiesce.when` in the app's folder, which prints exactly one word; `busy` or a bad word therefore stops it with nothing applied and no Deployment quiesced (a clock held for a handover may already have been scaled to 0 or its CronJob resumed, which only leaves the earlier clock), and `skip` goes on without scaling. Between `copy-schema` and the Jobs, on `quiesce`, the engine scales each named
 Deployment that exists to 0, writing its replica count in the annotation `pronto.dev/quiesced-replicas` in the same patch, and waits until no pod of its selector is left
-(`seconds` for all, then the release fails). `skip` scales nothing. `busy`, any other word, or a failed command fails the release with nothing scaled. Then
+(`seconds` for all, then the release fails). `skip` scales nothing. `busy`, any other word, or a failed command fails the release with no Deployment quiesced (a clock's hold, above, comes first). Then
 `hooks.beforeJobs` run (also on `skip`), like `hooks.afterJobs` and with the same environment.
 
 Every failure path puts the recorded replicas back and drops the annotation (one patch each), before `rollout undo`: a failed `when`, scale, wait, hook,
@@ -567,8 +605,14 @@ so a bound every node needs is written here once, with defaults, and each reposi
   6. *Roll back:* set the values to `false` (or remove them) and apply again: the file loses its `kube-apiserver-arg` block and its `seccomp-default` arg, and k3s restarts once more. If the node does not come back, the previous file is the `.prev` beside it (`/etc/rancher/k3s/config.yaml.d/max-pods.yaml.prev`) while a `.pending` marker exists: `apply` finishes or undoes it.
 - `k3s-apply.nu` (PRONTO-896): what `kubelet.nu` and `registries.nu` share, once, because both write one file k3s reads only at its start
   and must never leave the only node with a file its k3s did not take. **One lock for both** (`/etc/rancher/k3s/pronto-host.lock`, a
-  directory holding the node's boot id and touched at every poll and restart; taken over after a reboot or when untouched for twice the
-  longest gap, never under 10 minutes), so a kubelet apply and a registries apply never restart k3s over each other; the lock older copies of
+  directory holding the node's boot id and this apply's own token, touched at every poll and restart; taken over after a reboot or when
+  untouched for twice the longest gap, never under 10 minutes), so a kubelet apply and a registries apply never restart k3s over each other.
+  **Two takeovers of one stale lock never both win** (PRONTO-2110): taking, touching and releasing the lock each run under a node-side `flock`
+  (`pronto-host.lock.takeover`, held for those few commands, never for the apply: every step of an apply is its own ssh login, so a flock
+  of the whole run would need a connection or a daemon kept open on the node), so judging a lock stale and replacing it is one step, and a
+  second takeover finds the winner's fresh lock and is refused. **An apply that lost its lock stops**: the token is checked on every touch
+  and every release, so a run whose lock was taken over (it sat untouched past the limit) stops at its next heartbeat with an error, and
+  never removes the winner's lock. Without `flock` on the node the apply refuses, nothing changed. The lock older copies of
   `kubelet.nu` take (`config.yaml.d/max-pods.yaml.lock`) is taken first, with it, and both are released on every exit (it can go once no
   older copy is in use); and **an apply refuses while the other script's `.pending` marker exists** (its file was installed and never checked,
   and this restart would load it), naming the script to run first, unless this script's own marker exists too (each then finishes its own file); the install (the backup
