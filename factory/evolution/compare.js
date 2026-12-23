@@ -3,11 +3,12 @@ import { median } from '../spike/spike.js';
 // The controller supplies the planned defects, even when both attempts are missing.
 export function compare(defects, baseline, candidate, minimumMs) {
   const gained = [], lost = [], incomplete = [], rejected = [], retained = [];
-  const complete = (run) => ['verified', 'failed', 'rejected'].includes(run?.verdict);
+  const complete = (run) => typeof run?.independent === 'boolean' &&
+    (run.verdict === 'verified' ? run.independent : ['failed', 'rejected'].includes(run.verdict));
   for (const id of defects) {
     const before = baseline[id], after = candidate[id];
     if (after?.verdict === 'rejected') rejected.push(id);
-    if (!complete(before) || !complete(after)) {
+    if (!complete(before) || before.verdict === 'rejected' || !complete(after)) {
       incomplete.push(id);
       continue;
     }

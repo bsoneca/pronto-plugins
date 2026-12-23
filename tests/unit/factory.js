@@ -3,10 +3,10 @@
 export { calibration, trial } from '../../factory/evolution/calibrate.js';
 export { compare as compareFixes } from '../../factory/evolution/compare.js';
 import { replay as replayEvolution } from '../../factory/evolution/replay.js';
-export function evolutionTrees() {
+export async function evolutionTrees() {
   const root = Deno.makeTempDirSync();
   try {
-    const report = replayEvolution(root);
+    const report = await replayEvolution(root);
     return { report, remaining: Array.from(Deno.readDirSync(root)) };
   } finally {
     Deno.removeSync(root, { recursive: true });

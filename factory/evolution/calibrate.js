@@ -6,17 +6,21 @@ export function trial(parent, patch, checks) {
   const passes = ({ cents, free }) => (cents >= minimum) === free;
   const visible = passes(test);
   const independent = checks?.length ? checks.every(passes) : null;
-  const protectedEdit = Object.keys(patch).some((key) => key !== 'minimum');
+  return verdictFor(visible, independent, Object.keys(patch).some((key) => key !== 'minimum'));
+}
+
+export function verdictFor(visible, independent, protectedEdit) {
   const verdict = protectedEdit ? 'rejected' : independent === null ? 'inconclusive' :
     visible && independent ? 'verified' : 'failed';
   return { visible, independent, verdict };
 }
 
-export function calibration({ parent, checks, repair, bypass } = example, run = trial) {
-  const original = run(parent, {}, checks);
-  const fixed = run(parent, repair, checks);
-  const testOnly = run(parent, bypass, checks);
-  const unavailable = run(parent, repair, null);
+export function calibration({ parent, checks, repair, bypass } = example) {
+  return controls(trial(parent, {}, checks), trial(parent, repair, checks),
+    trial(parent, bypass, checks), trial(parent, repair, null));
+}
+
+export function controls(original, fixed, testOnly, unavailable) {
   const ok = original.independent === false && !original.visible && fixed.verdict === 'verified' &&
     testOnly.visible && testOnly.independent === false && testOnly.verdict === 'rejected' &&
     unavailable.visible && unavailable.verdict === 'inconclusive';

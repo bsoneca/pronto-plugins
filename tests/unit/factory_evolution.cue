@@ -3,6 +3,12 @@ package unit
 import ev "github.com/bsoneca/pronto-plugins/factory/evolution"
 
 cases: {
+	for i, check in ev.example.checks {
+		"factory evolution: parent and repair at \(check.cents) cents": {suite: "factory", steps: [
+			{call: "factoryrun.trial", args: [ev.example.parent, {}, [check]], holds: {independent: check.cents != 5000}},
+			{call: "factoryrun.trial", args: [ev.example.parent, ev.example.repair, [check]], holds: {independent: true}},
+		]}
+	}
 	"factory evolution: disposable replays start fresh and remove their trees": {suite: "factory", steps: [
 		{call: "factoryrun.evolutionTrees", args: [], holds: {remaining: [], report: {ok: true, testOnly: {independent: false, verdict: "rejected"}, unavailable: {verdict: "inconclusive"}}}},
 	]}
