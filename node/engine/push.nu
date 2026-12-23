@@ -89,16 +89,16 @@ const no_remote_cache = ["--set" "*.cache-from=" "--set" "*.cache-to="]
 # either, so without this a stuck bake holds the release for as long as the job lives.
 const bake_limit = 60min
 
-# Runs `bash -c` of this on a command, as `bounded <seconds> <command...>`: the command in a process group of its own (job control), its stdin
+# Runs `bash -c` of this on a command, as `bounded <seconds> <flag file> <command...>`: the command in a process group of its own (job control), its stdin
 # and both of its outputs as they come, then one last line, `@@bounded <exit code> <1 when the limit stopped it>`. After the limit the group
 # is sent TERM, then KILL; when the command ends, however it ends, the group is sent KILL once more, so nothing it started outlives it.
-# The flag file the limit's timer writes is made before anything starts, so a wrapper that cannot make it starts nothing. The traps are set
+# `bounded <seconds> <flag file> <command...>`: the flag file the limit's timer writes is made by the caller (in the runner's temp folder) before anything starts, so a wrapper that cannot write it starts nothing. The traps are set
 # before the command starts. A TERM, INT or HUP to this shell (a cancelled job) stops the command's group and the timer's the same way.
 # The timer holds none of the wrapper's pipes, and ticks each second: when the wrapper or its parent is gone (the release was killed) it
 # stops the command's group itself, which job control moved out of the parent's group.
 export const bounded_sh = r#'
-limit=$1; shift
-flag=$(mktemp "${TMPDIR:-/tmp}/bounded.XXXXXX") || { printf '\n@@bounded 70 0\n'; exit 70; }
+limit=$1; flag=$2; shift 2
+[ -w "$flag" ] || { printf '\n@@bounded 70 0\n'; exit 70; }
 exec 2>/dev/null
 pid=; timer=; me=$$; parent=$PPID
 cleanup() { [ -z "$timer" ] || kill -KILL -- "-$timer"; [ -z "$pid" ] || kill -KILL -- "-$pid"; }
@@ -127,18 +127,23 @@ printf '\n@@bounded %s %s\n' "$rc" "$timed"
 # {exit_code, timed_out, output}; `exit_code` is whatever the command returned (a signal's 128 + number after the limit stopped it, 70 when the
 # wrapper could not make its flag file and started nothing): trust `timed_out`, not the number, to know the limit did it.
 export def run-bounded [limit: duration, input: string, command: list<string>]: nothing -> record {
-	let group = ($env.GITHUB_ACTIONS? | is-not-empty)
-	if $group { print -e $"::group::(($command | first 3 | str join ' '))" }
-	let lines = ($input | ^bash -c $bounded_sh bounded ($limit / 1sec | into int | into string) ...$command | lines | each {|l|
-		if not ($l | str starts-with "@@bounded ") { print -e $"(stamp) ($l | str replace -a (char cr) '')" }
-		$l
-	})
-	if $group { print -e "::endgroup::" }
-	let verdict = ($lines | where {|l| $l | str starts-with "@@bounded " } | last 1)
-	if ($verdict | is-empty) { return {exit_code: 1, timed_out: false, output: ($lines | str join (char nl))} }
-	let v = ($verdict | first | split row " ")
-	let out = ($lines | where {|l| not ($l | str starts-with "@@bounded ") })
-	{exit_code: ($v | get 1 | into int), timed_out: (($v | get 2) == "1"), output: (($out | if ($in | last 1 | first | default "") == "" { $in | drop 1 } else { $in }) | str join (char nl))}
+	let flag = (mktemp --tmpdir-path (scratch temp-dir) bounded.XXXXXX | str trim)
+	try {
+		let group = ($env.GITHUB_ACTIONS? | is-not-empty)
+		if $group { print -e $"::group::(($command | first 3 | str join ' '))" }
+		let lines = ($input | ^bash -c $bounded_sh bounded ($limit / 1sec | into int | into string) $flag ...$command | lines | each {|l|
+			if not ($l | str starts-with "@@bounded ") { print -e $"(stamp) ($l | str replace -a (char cr) '')" }
+			$l
+		})
+		if $group { print -e "::endgroup::" }
+		let verdict = ($lines | where {|l| $l | str starts-with "@@bounded " } | last 1)
+		if ($verdict | is-empty) { return {exit_code: 1, timed_out: false, output: ($lines | str join (char nl))} }
+		let v = ($verdict | first | split row " ")
+		let out = ($lines | where {|l| not ($l | str starts-with "@@bounded ") })
+		{exit_code: ($v | get 1 | into int), timed_out: (($v | get 2) == "1"), output: (($out | if ($in | last 1 | first | default "") == "" { $in | drop 1 } else { $in }) | str join (char nl))}
+	} finally {
+		rm -f $flag
+	}
 }
 
 # The folder the local builder's docker config lives in: stable, so the builder (its container and its layer cache) outlives a release.

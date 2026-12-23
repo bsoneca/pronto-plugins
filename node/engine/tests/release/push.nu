@@ -53,18 +53,15 @@ def test_a_bake_that_never_ends_is_stopped_with_everything_it_started [] {
 }
 
 def test_a_bake_is_not_started_when_the_limit_cannot_be_set_up [] {
-	print "test a bake whose wrapper cannot make its flag file (no usable TMPDIR) is never started..."
+	print "test a bake whose flag file cannot be made (the runner's temp folder is missing) is never started, and the reason is said..."
 	let dir = (mktemp -d | str trim | path expand)
 	"#!/bin/sh\ntouch \"$T/ran\"\n" | save -f ($dir | path join run.sh)
 	^chmod +x ($dir | path join run.sh)
 	let body = $"use ($engine_dir | path join push.nu); $env.GCP_T0 = \(date now\); print \(push run-bounded 30sec 'compose' ['($dir | path join run.sh)'] | to json --raw\)"
-	let r = (with-env {T: $dir, TMPDIR: ($dir | path join does-not-exist)} { ^$nu.current-exe --no-config-file -c $body | complete })
-	assert equal $r.exit_code 0 $r.stderr
-	let a = ($r.stdout | lines | last | from json)
-	assert equal $a.exit_code 70
-	assert (not $a.timed_out) "no limit ran"
+	let r = (with-env {T: $dir, RUNNER_TEMP: ($dir | path join does-not-exist)} { ^$nu.current-exe --no-config-file -c $body | complete })
+	assert ($r.exit_code != 0) "the release does not go on"
 	assert (not ($dir | path join ran | path exists)) "the command was never started"
-	assert ($r.stderr | str contains "mktemp") $"mktemp's own message reaches stderr: ($r.stderr)"
+	assert ($r.stderr | str contains "does-not-exist") $"the reason reaches stderr: ($r.stderr)"
 	rm -rf $dir
 }
 
@@ -73,7 +70,7 @@ def test_a_signal_to_the_wrapper_stops_the_bake_and_the_timer_at_once [] {
 	let dir = (mktemp -d | str trim | path expand)
 	"#!/bin/sh\nsleep 300 &\necho $! > \"$T/child.pid\"\necho $$ > \"$T/self.pid\"\nwait\n" | save -f ($dir | path join run.sh)
 	^chmod +x ($dir | path join run.sh)
-	let body = $"use ($engine_dir | path join push.nu) bounded_sh; $env.S = $bounded_sh; $env.H = '($dir | path join run.sh)'; let t0 = \(date now\); let r = \(^bash -c 'bash -c \"$S\" bounded 60 \"$H\" & w=$!; sleep 1; kill -TERM $w; wait $w; echo rc=$?' | complete\); print \({secs: \(\(\(date now\) - $t0\) / 1sec\), out: $r.stdout} | to json --raw\)"
+	let body = $"use ($engine_dir | path join push.nu) bounded_sh; $env.S = $bounded_sh; $env.H = '($dir | path join run.sh)'; $env.F = '($dir | path join flag)'; '' | save -f $env.F; let t0 = \(date now\); let r = \(^bash -c 'bash -c \"$S\" bounded 60 \"$F\" \"$H\" & w=$!; sleep 1; kill -TERM $w; wait $w; echo rc=$?' | complete\); print \({secs: \(\(\(date now\) - $t0\) / 1sec\), out: $r.stdout} | to json --raw\)"
 	let r = (with-env {T: $dir} { ^$nu.current-exe --no-config-file -c $body | complete })
 	assert equal $r.exit_code 0 $r.stderr
 	let a = ($r.stdout | lines | last | from json)
