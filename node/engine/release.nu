@@ -204,7 +204,7 @@ def clock-handover [app: string, namespace: string, clock: string, rollout_secon
 				error make {msg: $"the clock ($clock): could not ($step.what): ($e.msg); the pod ($pod) is at 0 again and the CronJob is gone: NO CLOCK RUNS until a release or `kubectl -n ($namespace) scale ($pod) --replicas=1`"}
 			}
 			let resumed = (^kubectl patch cronjob.batch $name -n $namespace --type merge -p '{"spec":{"suspend":false}}' | complete)
-			let state = if $resumed.exit_code == 0 { $"the earlier clock, cronjob/($name), runs again and the pod ($pod) is at 0" } else { $"the pod ($pod) is at 0 but cronjob/($name) could not be resumed \(($resumed.stderr | str trim)\): no clock runs until it is" }
+			let state = if $resumed.exit_code == 0 { $"the earlier clock, cronjob/($name), runs again and the pod ($pod) is at 0" } else { $"the pod ($pod) is at 0 but cronjob/($name) could not be resumed \(($resumed.stderr | str trim)\): NO CLOCK RUNS until it is resumed: kubectl -n ($namespace) patch cronjob.batch ($name) --type merge -p '{\"spec\":{\"suspend\":false}}'" }
 			error make {msg: $"the clock ($clock): could not ($step.what): ($e.msg); ($state)"}
 		}
 	}
