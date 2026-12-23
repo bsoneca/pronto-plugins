@@ -824,11 +824,14 @@ import (
 		port!: int & >1024 & <65536 & #FreePort
 		path:  *"/metrics" | =~"^/"
 	}
-	// A CronJob that POSTs to `path` on its port each `schedule` (five fields, UTC) with the service role's token as its
-	// bearer, as Cloud Scheduler pokes mecha's ticker on Cloud Run. A missed minute is the next one's: no retry.
+	// A standing pod that POSTs to `path` on its port at each `schedule` (UTC) with the service role's token as its bearer, as Cloud Scheduler
+	// pokes mecha's ticker on Cloud Run. A missed tick is the next one's: no retry, no catch-up. It is one Deployment `<release>-<service>-clock` of
+	// one pod that sleeps to the next boundary, never two pokes at once, and not a CronJob: a CronJob made a pod for every tick (1,728 a day for
+	// Bonk Chess and Aprende, PRONTO-3841), each with its sandbox, network-policy wait and Job and Event objects in the datastore. The schedule is an
+	// interval the loop can hold: every minute, or every N minutes for an N that divides the hour.
 	clock?: {
-		schedule: *"* * * * *" | string
-		// No quote, $, backtick, space, ? or # (PRONTO-2272): the CronJob also hands it to sh as an argument, never inside the script.
+		schedule: *"* * * * *" | =~"^(\\*|\\*/(1|2|3|4|5|6|10|12|15|20|30)) \\* \\* \\* \\*$"
+		// No quote, $, backtick, space, ? or # (PRONTO-2272): the script also gets it as an argument, never inside it.
 		path:     *"/poke" | =~"^/[A-Za-z0-9._~/-]*$"
 	}
 	// Connects to the app's own database as one of `database.logins`, its URL in the variable `env` (an exporter's
@@ -1547,7 +1550,7 @@ import (
 
 	// Then the tunings of the release: replicas, the database's settings, the containers' resources, over everything
 	// above (a Deployment or the Cluster, whoever added it).
-	// The app's own services, the blob plane and the metrics export: Deployments, Services, a clock's CronJob and what they read.
+	// The app's own services, the blob plane and the metrics export: Deployments, Services, a clock's Deployment and what they read.
 	_services: [for o in (#ServiceObjects & {"release": release, "app": app}).out if !(publisher && o.kind == "NetworkPolicy") {o}]
 
 	// The managed roles a tenant's Cluster is rendered with (#TuneClusterOwner), which its initdb waits for. A database login's own role follows later, with its Secret.
@@ -1693,7 +1696,7 @@ import (
 		[if publisher if !production {"a tenant's release (\(release.namespace)) is never a preview"}],
 		[if publisher if release.backups != _|_ {"a tenant's release writes no backups: database.backup and backups are the operator's"}],
 		[if publisher if len(release.tenant.egress) > 0 {"a tenant's release writes no NetworkPolicy: tenant.egress is its namespace's provisioner's"}],
-		[if publisher for n, s in release.services if s.clock != _|_ {"a tenant's service \(n) sets clock, a CronJob its publisher may not write"}],
+		[if publisher for n, s in release.services if s.clock != _|_ {"a tenant's service \(n) sets clock, which a tenant's release does not get: it was a CronJob its publisher may not write, and as a standing pod it is not allowed to a tenant until the operator decides it"}],
 		[if publisher if release.blobs != _|_ {"a tenant's release runs no blob plane: it signs in to Google as the operator's account"}],
 		[if publisher if release.metricsExport != _|_ {"a tenant's release runs no metrics export: it signs in to Google as the operator's account"}],
 		[if publisher if app.externalSecrets != _|_ if app.externalSecrets.enabled {"a tenant's release reads no ClusterSecretStore: the app's externalSecrets must be off"}],
@@ -1815,7 +1818,10 @@ import (
 			"services.\(n).env names \(s.database.env), which its database login fills"
 		}],
 		[for n, s in release.services if s.clock != _|_ if len("\(release.name)-\(n)-clock") > 52 {
-			"services.\(n).clock would be the CronJob \(release.name)-\(n)-clock, whose name a Job's pods cannot carry past 52 characters"
+			"services.\(n).clock would be the Deployment \(release.name)-\(n)-clock, whose name stays within 52 characters, the limit the CronJob's pods had"
+		}],
+		[for n, _ in release.scale for sn, sv in release.services if sv.clock != _|_ if n == "\(release.name)-\(sn)-clock" {
+			"scale names \(n), a clock: it is one pod, and two would poke at once (PRONTO-3841)"
 		}],
 		[for n, _ in release.scale if n == "\(release.name)-metrics-export" {
 			"scale names \(n), a single writer: two collectors would write the same series"
@@ -2222,43 +2228,49 @@ import (
 				}]
 			}
 		}],
-		// The clock: each schedule, a pod that POSTs to the service's path with the service role's token.
+		// The clock: one pod that POSTs to the service's path with the service role's token at each tick (PRONTO-3841).
 		[if s.clock != _|_ {
-			apiVersion: "batch/v1"
-			kind:       "CronJob"
+			let sched = s.clock.schedule
+			let seconds = [if sched == "* * * * *" {60}, strconv.Atoi(strings.TrimPrefix(strings.Split(sched, " ")[0], "*/")) * 60][0]
+			apiVersion: "apps/v1"
+			kind:       "Deployment"
 			metadata:   {name: "\(release.name)-\(n)-clock", namespace: ns, labels: appLabels & {"app.kubernetes.io/component": "\(n)-clock"}}
 			spec: {
-				schedule:                   s.clock.schedule
-				timeZone:                   "Etc/UTC"
-				concurrencyPolicy:          "Forbid"
-				startingDeadlineSeconds:    50
-				successfulJobsHistoryLimit: 1
-				failedJobsHistoryLimit:     3
-				jobTemplate: spec: {
-					backoffLimit:            0
-					activeDeadlineSeconds:   60
-					ttlSecondsAfterFinished: 600
-					template: {
-						// It carries the app's name label, which the services' network policy admits on their ports.
-						metadata: labels: appLabels & {"app.kubernetes.io/component": "\(n)-clock"}
-						spec: {
-							restartPolicy:      "Never"
-							enableServiceLinks: false
-							containers: [{
-								name:  "poke"
-								image: #External[1]
-								env:   [{name: "SERVICE_JWT", valueFrom: secretKeyRef: {name: "\(release.name)-service-token", key: "SERVICE_JWT"}}]
-								// A new pod's address reaches the network policies a few seconds after it starts (k3s's
-								// kube-router refuses it until then): it waits, up to 30s, for the service to take a connection,
-								// then pokes once.
-								command: ["sh", "-c", """
-									u=http://\(n).\(ns).svc.cluster.local:\(s.port)
-									for i in $(seq 10); do [ "$(curl -s -o /dev/null -m 1 -w '%{http_code}' "$u/")" != 000 ] && break; sleep 2; done
-									exec curl -fsS -m 50 -X POST -H "Authorization: Bearer $SERVICE_JWT" "$u$1?caller=k8s-cronjob"
-									""", "clock", s.clock.path]
-								resources: limits: {cpu: "100m", memory: "32Mi"}
-							}]
-						}
+				// One pod, and the old one gone before the new starts: no two pokes at once, a release included.
+				replicas: 1
+				strategy: type: "Recreate"
+				selector: matchLabels: (selects & {component: "\(n)-clock"}).out
+				template: {
+					// It carries the app's name label, which the services' network policy admits on their ports. No Dapr annotation: a bare pod that dials the Service.
+					metadata: labels: appLabels & {"app.kubernetes.io/component": "\(n)-clock"}
+					spec: {
+						enableServiceLinks:           false
+						automountServiceAccountToken: false
+						// TERM stops the loop and a poke in flight (the trap below); a quiesce waits for the pod to be gone.
+						terminationGracePeriodSeconds: 5
+						containers: [{
+							name:  "poke"
+							image: #External[1]
+							// A new pod's address reaches the network policies a few seconds after it starts (k3s's kube-router refuses it
+							// until then): it waits once, up to 30s, for the service to take a connection. Then each tick: sleep to the next
+							// multiple of the interval (UTC, so a tick that ran long, or a restart, skips the ticks it missed), read the token
+							// again (the Secret's file is refreshed by the kubelet: a rotated key reaches the loop without a restart), poke once.
+							command: ["sh", "-c", """
+								trap 'kill $p 2>/dev/null; exit 0' TERM INT
+								u=http://\(n).\(ns).svc.cluster.local:\(s.port)
+								for i in $(seq 10); do [ "$(curl -s -o /dev/null -m 1 -w '%{http_code}' "$u/")" != 000 ] && break; sleep 2; done
+								while :; do
+								  sleep $(($2 - $(date +%s) % $2)) &
+								  p=$!; wait $p
+								  curl -fsS -m 50 -o /dev/null -X POST -H "Authorization: Bearer $(cat /var/run/clock/SERVICE_JWT)" "$u$1?caller=k8s-cronjob" &
+								  p=$!; wait $p || echo "clock: the poke of $1 failed"
+								done
+								""", "clock", s.clock.path, "\(seconds)"]
+							// Small requests so it is not a BestEffort pod (the limits are the CronJob's).
+							resources: {requests: {cpu: "5m", memory: "8Mi"}, limits: {cpu: "100m", memory: "32Mi"}}
+							volumeMounts: [{name: "service-token", mountPath: "/var/run/clock", readOnly: true}]
+						}]
+						volumes: [{name: "service-token", secret: secretName: "\(release.name)-service-token"}]
 					}
 				}
 			}
