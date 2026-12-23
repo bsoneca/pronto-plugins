@@ -3,6 +3,9 @@ package unit
 import ev "github.com/bsoneca/pronto-plugins/factory/evolution"
 
 cases: {
+	"factory evolution: disposable replays start fresh and remove their trees": {suite: "factory", steps: [
+		{call: "factoryrun.evolutionTrees", args: [], holds: {remaining: [], report: {ok: true, testOnly: {independent: false, verdict: "rejected"}, unavailable: {verdict: "inconclusive"}}}},
+	]}
 	"factory evolution: the shipped example matches CUE and separates a repair from a test edit": {suite: "factory", steps: [
 		{call: "factoryrun.evolutionExample", args: [], expect: ev.example},
 		{call: "factoryrun.calibration", args: [], expect: {

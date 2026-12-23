@@ -12,11 +12,11 @@ export function trial(parent, patch, checks) {
   return { visible, independent, verdict };
 }
 
-export function calibration({ parent, checks, repair, bypass } = example) {
-  const original = trial(parent, {}, checks);
-  const fixed = trial(parent, repair, checks);
-  const testOnly = trial(parent, bypass, checks);
-  const unavailable = trial(parent, repair, null);
+export function calibration({ parent, checks, repair, bypass } = example, run = trial) {
+  const original = run(parent, {}, checks);
+  const fixed = run(parent, repair, checks);
+  const testOnly = run(parent, bypass, checks);
+  const unavailable = run(parent, repair, null);
   const ok = original.independent === false && !original.visible && fixed.verdict === 'verified' &&
     testOnly.visible && testOnly.independent === false && testOnly.verdict === 'rejected' &&
     unavailable.visible && unavailable.verdict === 'inconclusive';

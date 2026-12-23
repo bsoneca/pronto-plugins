@@ -1,6 +1,16 @@
 // What the factory's cases call beyond the pure JS modules (tests/unit/factory_*.cue, namespace `factoryrun`):
 // records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
 export { calibration, trial } from '../../factory/evolution/calibrate.js';
+import { replay as replayEvolution } from '../../factory/evolution/replay.js';
+export function evolutionTrees() {
+  const root = Deno.makeTempDirSync();
+  try {
+    const report = replayEvolution(root);
+    return { report, remaining: Array.from(Deno.readDirSync(root)) };
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+  }
+}
 import example from '../../factory/evolution/example.json' with { type: 'json' };
 export const evolutionExample = () => example;
 import { dedupe, fallbackHopsOf, ledgerRow, priceRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
