@@ -187,8 +187,10 @@ can change without invalidating every group. The harness templates are independe
 the selector and store that CI imports from `tests/unit` remain shared.
 
 CI installs the tools and resolves fixture modules before comparing any group. It hashes
-the installed tools, runtimes and CUE cache, then runs against that cache offline. The
-release summary reports actual skips and wall time including planning. On eligible PRs,
+the installed tools, runtimes and CUE cache, then runs up to two groups at a time
+against that cache offline on the same runner. Rehearsals and runs without a fingerprint
+stay serial. The release summary reports actual skips and wall time including planning;
+the sum of group times can exceed wall time when groups overlap. On eligible PRs,
 `cold` means there was no fresh green for this group in the reusable format, even if a
 cache restored. `invalidated` means a fresh green had different inputs. Compare with
 a full run on the same inputs. `potential_seconds` measures executed hits only.
