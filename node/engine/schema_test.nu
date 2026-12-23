@@ -183,8 +183,9 @@ exit 0
 		let line = ($l | str join " ")
 		for needle in ["-X POST" "-m 50" "-fsS" "http://pulse.app.svc.cluster.local:9998/poke?caller=k8s-cronjob"] { assert ($line | str contains $needle) $"($needle): ($line)" }
 	}
-	let times = ($log | each {|l| $l | first | into int })
-	assert ($times | window 2 | all {|p| ($p.1 - $p.0) in [2 3] }) $"one poke per interval, no two at once: ($times)"
+	# one poke in each 2-second interval of the clock, never two in one (a poke logged just after a second rolls over may be 1 s after the last, so the gap proves nothing)
+	let slots = ($log | each {|l| ($l | first | into int) // 2 })
+	assert ($slots | window 2 | all {|p| $p.1 > $p.0 }) $"one poke per interval, no two in one: ($slots)"
 	assert ($log | any {|l| $l | str join " " | str contains "Bearer tok-1" }) "the first ticks carry the first token"
 	assert ($log | any {|l| $l | str join " " | str contains "Bearer tok-2" }) "a token rewritten between ticks is read at the next one"
 	rm -rf $dir

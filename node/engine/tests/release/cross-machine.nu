@@ -653,6 +653,21 @@ def test_a_suspended_cronjob_with_the_pod_at_0_is_resumed_before_anything_else_i
 	rm -rf $w.dir
 }
 
+def test_a_release_the_server_refuses_leaves_a_resumed_clock [] {
+	print "test a release that stops at the server's dry run, before the hold would once have run, still leaves the earlier clock running (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w --suspend
+	"Deployment" | save -f ($w.state | path join reject)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release is refused"
+	let log = (calls $w)
+	assert (not ($log | any {|c| $c =~ "^apply .* <- Deployment/aprende-crud," })) "nothing of the release was applied"
+	assert equal (clock-state $w).cronjob {suspend: false}
+	assert equal (clocks-running $w) 1 "the CronJob, resumed before the dry run, is the clock that runs"
+	rm -rf $w.dir
+}
+
 def test_a_revert_that_cannot_scale_the_pod_down_leaves_the_cronjob_suspended [] {
 	print "test a failed handover whose pod cannot be scaled down is retried, and the CronJob is resumed only when it worked (PRONTO-3841)..."
 	# the pod is up and its rollout fails, and no scale-down works: the CronJob stays suspended, one clock (the pod), never two
