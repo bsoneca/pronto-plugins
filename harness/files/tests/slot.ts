@@ -2320,7 +2320,10 @@ export const requeues = (why: string) => why === "pressure" || why === "total";
 // past its claim is not let in beside the same neighbours; null when it is not queued again (a second kill, a kill
 // for its own size, a job without a memory claim, or one that did not die of SIGKILL).
 export const retryClaim = (attempt: number, claimed: number, signal: string | null, why: string, peak: number): number | null =>
-  claimed > 0 && attempt === 1 && signal === "SIGKILL" && requeues(why) ? Math.max(claimed, peak) : null;
+  claimed > 0 && attempt === 1 && signal === "SIGKILL" && requeues(why) ? recordMem(claimed, peak) : null;
+// The memory a cue claim's record says (GB, two decimals as the sampler writes it): what it holds when that is more than it
+// claimed, and never less than the claim it was admitted with.
+export const recordMem = (claimed: number, resident: number) => Math.round(Math.max(claimed, resident) * 100) / 100;
 const killedFor = (pid: number) => {
   const dir = Deno.env.get("CUE_WATCHDOG_DIR") ?? `${Deno.env.get("HOME")}/.cache/pronto/cue-watchdog`;
   // Read once and removed: a later process given the same pid is not taken for it.
@@ -3402,7 +3405,8 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
     let running = true, spawned = 0, childPid = 0;
     // A cue claim's record also says what it holds if that is more than it claimed, so the budget counts it at its real size.
     const record = `${held.dir}/weight`;
-    let written = mem;
+    const claimedMem = claimMem;
+    let written = claimedMem;
     // The sampler keeps the reservation true to what the command holds. Only a record that is gone once the run is over (confirmed teardown)
     // says it was released; any other failure (a full disk, a permission, a record gone while the command runs) leaves a smaller claim
     // visible while the command occupies more, so others would be admitted against memory it holds: it is the job's failure. The command
@@ -3425,8 +3429,8 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
         const level = await freeMemoryPct();
         if (level !== null) lowestFree = lowestFree === null ? level : Math.min(lowestFree, level);
       }
-      const want = Math.round(Math.max(mem, r.gb) * 100) / 100;
-      if (mem > 0 && want !== written) {
+      const want = recordMem(claimedMem, r.gb);
+      if (claimedMem > 0 && want !== written) {
         try {
           const text = await Deno.readTextFile(record);
           if (text.includes(" mem=")) {
