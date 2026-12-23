@@ -1,0 +1,35 @@
+#!/bin/sh
+# cue, through the machine's memory budget: the plain `cue` name of a Mac (PRONTO-3027), for a process whose PATH has no mise.
+# plain-cue shim: what `bin/pronto-machine plain-cue` writes at Homebrew's cue; `status` compares it with this file.
+# A process that does not come through mise (a login shell without mise's env, a launchd job, a script that
+# sets its own PATH, an agent's tool shell) finds Homebrew's cue, which claims nothing: enough of them at once hold
+# more memory than the Mac has. `bin/pronto-machine plain-cue` unlinks Homebrew's cue and puts this file at its
+# place, so the name every PATH reaches is the wrapper again; `plain-cue --remove` puts Homebrew's back.
+#
+# It is the wrapper's front door and nothing else. The cue it runs is the one that ran before: Homebrew's, which
+# `brew unlink` leaves in its keg at <prefix>/opt/cue (this file is <prefix>/bin/cue), handed to the wrapper as
+# CUE_BUDGET_REAL. It is not looked for on the PATH: this file is on that PATH, and mise's own cue is pinned per
+# folder, so one run from a folder that pins none (a home folder, a launchd job's /) would find no cue at all.
+# Without the keg (brew uninstall cue) mise's shims go on the end of the PATH and the wrapper starts itself again
+# through `mise exec`, which gives the folder's pinned cue or none. This file's second line is what the wrapper
+# looks for in a file named cue to leave it out of that search: a wrapper that did not recognise it would pick it
+# as the real cue and run it for ever.
+#
+# Missing budget: it stops (127) and says so, never running a cue unbudgeted: that is what it is here to prevent.
+# The budget folder and mise's folder are the installer's (CUE_BUDGET_DIR, MISE_DATA_DIR name others).
+budget=${CUE_BUDGET_DIR:-${HOME:?}/.local/share/pronto/cue-budget}
+if [ ! -x "$budget/cue" ]; then
+  echo "cue: the memory budget's wrapper is missing ($budget/cue): run bin/pronto-machine install, or bin/pronto-machine plain-cue --remove to put Homebrew's cue back" >&2
+  exit 127
+fi
+if [ -z "${CUE_BUDGET_REAL:-}" ]; then
+  keg=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/opt/cue/bin/cue
+  if [ -x "$keg" ]; then
+    CUE_BUDGET_REAL=$keg
+    export CUE_BUDGET_REAL
+  else
+    PATH=$PATH:${MISE_DATA_DIR:-${HOME:?}/.local/share/mise}/shims
+    export PATH
+  fi
+fi
+exec "$budget/cue" "$@"

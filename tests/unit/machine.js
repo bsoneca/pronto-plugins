@@ -1472,7 +1472,7 @@ sed -e "s|__DIR__|${tmp}/home/.local/share/pronto/cue-budget|g" -e "s|__HOME__|$
     const run = async (dir, env = {}) => {
       const o = await new Deno.Command("/bin/sh", {
         args: [`${machine}status.sh`], clearEnv: true,
-        env: { PATH: `${tmp}/bin:${Deno.env.get("PATH") ?? "/usr/bin:/bin"}`, HOME: `${tmp}/home`, CUE_BUDGET_DIR: `${tmp}/${dir}`, ...env }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(60_000),
+        env: { PATH: `${tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: `${tmp}/home`, CUE_BUDGET_DIR: `${tmp}/${dir}`, CUE_PLAIN_DIRS: "", ...env }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(60_000),
       }).output();
       return { code: o.code, out: decode(o.stdout), err: decode(o.stderr) };
     };
@@ -1484,5 +1484,70 @@ sed -e "s|__DIR__|${tmp}/home/.local/share/pronto/cue-budget|g" -e "s|__HOME__|$
     await Deno.writeTextFile(plist, (await Deno.readTextFile(plist)).replace("<integer>10</integer>", "<integer>30</integer>"));
     const oldPlist = await run("current");
     return { current, stale, missing, unloaded, oldPlist, none: await run("none") };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// PRONTO-3027: `bin/pronto-machine plain-cue` against a prefix, a budget folder and a home of its own, Homebrew's
+// cue a stand-in (its link, its keg, a brew that unlinks and links as brew does and refuses to link over a file that is
+// no link). It takes the plain cue over, the script calls the wrapper with that keg's cue (stdin, arguments and the
+// exit code pass through, the claim is made), it fails closed without the wrapper, it finds no loop when the keg is
+// gone and mise has to give the cue, `status` says when the plain cue is unbudgeted, and `--remove` puts Homebrew's back.
+export async function plainCue() {
+  const tmp = await sh("mktemp -d");
+  const machine = new URL("../../machine/", import.meta.url).pathname;
+  const prefix = `${tmp}/prefix`;
+  try {
+    await sh(`mkdir -p '${prefix}/bin' '${prefix}/Cellar/cue/0.18.0/bin' '${tmp}/budget' '${tmp}/home' '${tmp}/tools' '${tmp}/mise/shims' '${tmp}/work'
+for f in cue slot.ts vetted.ts watchdog.sh; do cp -L '${machine}'$f '${tmp}/budget/'$f; done
+ln -s '${Deno.execPath()}' '${tmp}/tools/deno'
+mkdir -p '${prefix}/opt' && ln -s ../Cellar/cue/0.18.0 '${prefix}/opt/cue'
+ln -s ../Cellar/cue/0.18.0/bin/cue '${prefix}/bin/cue'
+printf '#!/bin/sh\\necho "real cue ($0) $*"\\n[ "$3" = - ] && cat\\nexit "\${FAKE_EXIT:-0}"\\n' > '${prefix}/Cellar/cue/0.18.0/bin/cue'
+chmod +x '${prefix}/Cellar/cue/0.18.0/bin/cue'
+printf '#!/bin/sh\\necho "$*" >> "$FAKE_BREW_LOG"\\ncase "$1" in\\n  --prefix) echo "$FAKE_PREFIX" ;;\\n  list) echo "cue 0.18.0" ;;\\n  unlink) [ -L "$FAKE_PREFIX/bin/cue" ] && rm "$FAKE_PREFIX/bin/cue" ;;\\n  link) [ -e "$FAKE_PREFIX/bin/cue" ] && { echo "Could not symlink bin/cue" >&2; exit 1; }; ln -s ../Cellar/cue/0.18.0/bin/cue "$FAKE_PREFIX/bin/cue" ;;\\nesac\\n' > '${tmp}/tools/brew'
+chmod +x '${tmp}/tools/brew'`);
+    // mise exec, as the wrapper starts it again: the budget's folder, then Homebrew's keg, first on the PATH; and mise's shims dir has a cue shim.
+    await Deno.writeTextFile(`${tmp}/tools/mise`, `#!/bin/sh\necho x >> '${tmp}/mise-calls'\n[ "$1" = exec ] && shift\n[ "$1" = -- ] && shift\nPATH='${tmp}/budget:${prefix}/Cellar/cue/0.18.0/bin:${tmp}/tools:/usr/bin:/bin:/usr/sbin:/sbin' exec "$@"\n`);
+    await Deno.writeTextFile(`${tmp}/mise/shims/cue`, "#!/bin/sh\necho shim; exit 9\n");
+    await sh(`chmod +x '${tmp}/tools/mise' '${tmp}/mise/shims/cue'`);
+    const env = (more = {}) => ({
+      PATH: `${tmp}/tools:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: `${tmp}/home`, STACK_POOL: `${tmp}/pool`, CUE_MIN_FREE_PCT: "0", CUE_UNKNOWN_GB: "1",
+      CUE_BUDGET_DIR: `${tmp}/budget`, CUE_SHIM_DIR: `${prefix}/bin`, MISE_DATA_DIR: `${tmp}/mise`, FAKE_BREW_LOG: `${tmp}/brew.log`, FAKE_PREFIX: prefix, CUE_PLAIN_DIRS: "", ...more,
+    });
+    const run = async (cmd, args, more = {}, stdin = "") => {
+      const c = new Deno.Command(cmd, { args, cwd: `${tmp}/work`, clearEnv: true, env: env(more), stdin: "piped", stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(30_000) }).spawn();
+      const w = c.stdin.getWriter(); await w.write(new TextEncoder().encode(stdin)); await w.close();
+      const o = await c.output();
+      return { code: o.code, out: decode(o.stdout), err: decode(o.stderr) };
+    };
+    const installer = (...a) => run("/bin/sh", [`${machine}plain-cue.sh`, ...a]);
+    const plain = (more, stdin) => run(`${prefix}/bin/cue`, ["export", "./spec", "-"], { PATH: `${prefix}/bin:${tmp}/tools:/usr/bin:/bin:/usr/sbin:/sbin`, ...more }, stdin);
+    const status = () => run("/bin/sh", [`${machine}status.sh`], { PATH: `${prefix}/bin:${tmp}/tools:/usr/bin:/bin:/usr/sbin:/sbin` });
+    const brewLog = async () => (await Deno.readTextFile(`${tmp}/brew.log`).catch(() => "")).trim().split("\n").filter(Boolean);
+    const out = {};
+    out.unbudgeted = await status();
+    out.install = await installer();
+    out.afterInstallLog = await brewLog();
+    out.same = (await sh(`cmp '${machine}cue-plain' '${prefix}/bin/cue' && echo same`));
+    out.isLink = await sh(`[ -L '${prefix}/bin/cue' ] && echo link || echo file`);
+    out.again = await installer();
+    out.againLog = await brewLog();
+    out.run = await plain({ FAKE_EXIT: "7" }, "from stdin\n");
+    out.statusAfter = await status();
+    out.statusAfterClean = !/not budgeted/.test(out.statusAfter.out);
+    out.closed = await plain({ CUE_BUDGET_DIR: `${tmp}/nobudget` });
+    // The keg is gone (brew uninstall cue keeps this script): mise's shims go last on the PATH, mise exec gives the cue, once, no loop.
+    await sh(`rm '${prefix}/opt/cue' 2>/dev/null; rm -rf '${prefix}/opt'`);
+    out.noKeg = await plain({});
+    out.miseCalls = (await Deno.readTextFile(`${tmp}/mise-calls`).catch(() => "")).trim().split("\n").filter(Boolean).length;
+    out.remove = await installer("--remove");
+    out.removeLog = await brewLog();
+    out.afterRemove = await sh(`readlink '${prefix}/bin/cue'`);
+    out.removeAgain = await installer("--remove");
+    // A cue that is neither Homebrew's link nor this script is left alone, by both.
+    await sh(`rm '${prefix}/bin/cue'; printf '#!/bin/sh\\necho mine\\n' > '${prefix}/bin/cue'; chmod +x '${prefix}/bin/cue'`);
+    out.foreign = await installer();
+    out.foreignRemove = await installer("--remove");
+    out.foreignKept = await sh(`cat '${prefix}/bin/cue'`);
+    return out;
   } finally { await sh(`rm -rf '${tmp}'`); }
 }

@@ -179,6 +179,7 @@ memory and cores from a budget of its own through `tests/slot.ts --mem <GB> --co
 
 ```sh
 bin/pronto-machine install        # wrapper and watchdog; again after a change to machine/ or slot.ts
+bin/pronto-machine plain-cue      # the plain `cue` (Homebrew's) through the wrapper too; --remove undoes it
 sudo bin/pronto-machine shm       # postgres shared memory, once per Mac
 ```
 

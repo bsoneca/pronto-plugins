@@ -18,6 +18,8 @@ plist="$HOME/Library/LaunchAgents/$label.plist"
 line="_.path = [\"$dest\"]"
 
 if [ "${1:-}" = --remove ]; then
+  # The plain cue's script (plain-cue.sh) calls the wrapper removed below: it goes first, Homebrew's cue back.
+  sh "$here/plain-cue.sh" --remove || true
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   rm -f "$plist"
   if [ -f "$mise_config" ]; then grep -vxF "$line" "$mise_config" > "$mise_config.tmp" && mv "$mise_config.tmp" "$mise_config"; fi
