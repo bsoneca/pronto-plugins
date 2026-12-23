@@ -1,6 +1,9 @@
 package unit
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // The scenarios' flake filing (harness/files/tests/scenarios/flakes.ts) on a fake board (PRONTO-649): filing
 // is said first, then a board that refuses is thrown (the runner throws it after its report), leaving no marker.
@@ -1108,6 +1111,66 @@ cases: "the image check takes the project's name from bayt.json on the old layou
 		{call: "harness.lintIn", args: ["image", _layImageApp & {"bayt.json": json.Marshal({name: "x", targets: {}})}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "lib/ is in the parent image x-base, found by the project's name"},
 		{call: "harness.lintIn", args: ["image", _layImageApp & {".pronto/manifest.json": _layManifest, ".pronto/bayt/project.json": json.Marshal({name: "x"}), ".pronto/bayt/targets/integrate.json": "{}"}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "the same, on the new layout"},
 		{call: "harness.lintIn", args: ["image", _layImageApp & {".pronto/manifest.json": _layManifest, ".pronto/bayt/project.json": "{}"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  integrate: lib/h.ts is read by tests/run.ts but is not in the image"}, why: "a project with no name finds no parent, so the file is missing: the new layout is what is read"},
+	]
+}
+
+// A service image holds what its COPYs put where its entrypoint runs, not what `COPY --parents ... ./` puts in /monorepo for the build's
+// hash (PRONTO-1832, #1847: Studio's builder imported shell/hatches/interview/project.js, which its image did not hold, and crashed at its
+// first start). Its roots are every script the stage starts or caches (builder.ts by ENTRYPOINT, job.ts by `RUN deno cache`).
+_svcProject: "shell/hatches/interview/project.js"
+_svcApp: {
+	"bayt.json":              json.Marshal({name: "x"})
+	"builder/builder.ts":     "export {};\n"
+	"builder/job.ts":         "import { project } from \"../shell/hatches/interview/project.js\";\nexport const p = project;\n"
+	(_svcProject):            "export const project = 1;\n"
+}
+_svcBuilder: """
+	FROM denoland/deno:debian-2.9.7 AS builder
+	WORKDIR /monorepo
+	WORKDIR ./${BAYT_DIR}
+	COPY builder/*.ts /app/builder/
+	%s
+	RUN deno cache --no-config /app/builder/builder.ts /app/builder/job.ts
+	ENTRYPOINT ["deno","run","--no-config","/app/builder/builder.ts"]
+
+	FROM busybox:musl AS builder_ctxs
+	COPY --parents builder/*.ts shell/hatches/interview/project.js ./
+
+	"""
+_svcMissing: "lint image: 1 problem(s)|  builder: builder/job.ts imports ../shell/hatches/interview/project.js: shell/hatches/interview/project.js is not in the image (/app/shell/hatches/interview/project.js)"
+cases: "a service image that lacks a file its script imports fails, and names the service, the import and the missing file": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["image", _svcApp & {".bayt/Dockerfile.builder": strings.Replace(_svcBuilder, "%s", "COPY --parents builder/*.ts ./", 1)}], expect: {code: 1, out: "", err: _svcMissing}, why: "#1847: job.ts is a root only because the image caches it; its import is in no COPY"},
+		{call: "harness.lintIn", args: ["image", _svcApp & {".bayt/Dockerfile.builder": strings.Replace(_svcBuilder, "%s", "COPY --parents builder/*.ts shell/hatches/interview/project.js ./", 1)}], expect: {code: 1, out: "", err: _svcMissing + "; the image holds it only at /monorepo/shell/hatches/interview/project.js, not where /app/builder/job.ts runs"}, why: "control: held under /monorepo (and in the _ctxs stage) is not held where the entrypoint runs"},
+		{call: "harness.lintIn", args: ["image", _svcApp & {".bayt/Dockerfile.builder": strings.Replace(_svcBuilder, "%s", "COPY shell/hatches/interview/project.js /app/shell/hatches/interview/", 1)}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "the file in a folder of /app: the import resolves"},
+		{call: "harness.lintIn", args: ["image", _svcApp & {".bayt/Dockerfile.builder": strings.Replace(_svcBuilder, "%s", "COPY shell/hatches/interview/project.js /app/shell/hatches/interview/project.js", 1)}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "the file to its own name"},
+		{call: "harness.lintIn", args: ["image", _svcApp & {".bayt/Dockerfile.builder": strings.Replace(_svcBuilder, "%s", "COPY shell/hatches/interview/*.js /app/shell/hatches/interview/", 1), ".dockerignore": "shell/hatches/interview/project.js\n"}], expect: {code: 1, out: "", err: _svcMissing}, why: ".dockerignore still applies to a COPY glob"},
+		{call: "harness.lintIn", args: ["image", _svcApp & {".bayt/Dockerfile.builder": strings.Replace(_svcBuilder, "%s", "COPY shell/hatches/interview/project.js /app/elsewhere.js", 1)}], expect: {code: 1, out: "", err: _svcMissing + "; the image holds it only at /app/elsewhere.js, not where /app/builder/job.ts runs"}, why: "a file copied to a new name is not at its own"},
+	]
+}
+
+_svcKeys: """
+	FROM denoland/deno:alpine-2.5.0 AS keys
+	COPY keys/main.ts /app/keys/
+	ENTRYPOINT ["sh","-c","exec deno run --no-config --allow-net /app/keys/main.ts"]
+	"""
+cases: "a script inside sh -c is read, and so are export-from, import() with a literal and a deno.json import map; a computed import() and a bare name no map resolves are told": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": _svcKeys, "keys/main.ts": "export * from \"./lib.ts\";\n"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/main.ts imports ./lib.ts: keys/lib.ts is not in the image (/app/keys/lib.ts)"}, why: "wrapped in sh -c, through export ... from"},
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": _svcKeys, "keys/main.ts": "const m = await import(\"./lib.ts\");\n"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/main.ts imports ./lib.ts: keys/lib.ts is not in the image (/app/keys/lib.ts)"}, why: "import() with a literal path"},
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": _svcKeys, "keys/main.ts": "import { x } from \"@lib/x.ts\";\n"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/main.ts imports \"@lib/x.ts\", a bare name no import map in the image resolves (deno fails at start)"}, why: "--no-config: no map"},
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": strings.Replace(strings.Replace(_svcKeys, "--no-config", "--config /app/deno.json", 1), "COPY keys/main.ts /app/keys/", "COPY keys/main.ts /app/keys/\n\tCOPY deno.json /app/", 1), "deno.json": json.Marshal({imports: {"@lib/": "./lib/"}}), "keys/main.ts": "import { x } from \"@lib/x.ts\";\n", "lib/x.ts": "export const x = 1;\n"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/main.ts imports @lib/x.ts: /app/lib/x.ts is not in the image"}, why: "the import map resolves the bare name, and the file it names is not copied"},
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.keys": _svcKeys, "keys/main.ts": "const f = \"a\"; await import(`./${f}.ts`); await import(f);\n"}], expect: {code: 0, out: "lint image: ok\nlimit: keys: keys/main.ts:1 imports a computed path; not followed", err: ""}, why: "a computed import() is a limit, said on every run"},
+	]
+}
+
+cases: "an image built outside the app is a stated limit when it is a library or plugin image, and a failure when it is unknown": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.auth": "FROM libraries_mecha-auth-image AS auth\nWORKDIR /app\nENTRYPOINT [\"deno\",\"run\",\"/app/main.ts\"]\n"}], expect: {code: 0, out: "lint image: ok\nlimit: auth: entrypoint /app/main.ts is in image libraries_mecha-auth-image (built outside this app: its files are not in the checkout); its imports are not checked", err: ""}, why: "named, with its reason"},
+		{call: "harness.lintIn", args: ["image", {"bayt.json": json.Marshal({name: "x"}), ".bayt/Dockerfile.auth": "FROM somewhere/else:1 AS auth\nWORKDIR /app\nENTRYPOINT [\"deno\",\"run\",\"/app/main.ts\"]\n"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  auth: entrypoint /app/main.ts is in image somewhere/else:1, an image this check does not know how to read: teach tests/lint.ts to read it, or build it from the app's own files"}, why: "a new unreadable image does not pass unnoticed"},
 	]
 }
 

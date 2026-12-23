@@ -39,6 +39,8 @@
 // job's own. Reads are followed statically: relative imports, and any string literal that names
 // a file or folder of the app (resolved from the reading file, or from the app's folder).
 //
+// A service image (a stage with an ENTRYPOINT or CMD that starts a script) is checked the same way from its own scripts: see "service images" below.
+//
 // tests: tests are data (AGENTS.md): a unit test is a case in tests/unit/*.cue, an acceptance a scenario in
 // tests/scenarios/*.cue. A git-tracked *.test.ts or *.test.js in the app is a hand-written test, and fails,
 // except under a node_modules or vendor folder (code that is not the app's).
@@ -250,9 +252,13 @@ async function image(project: string, name: string, seen = new Set<string>()): P
   return out;
 }
 
-// Strings of a source file outside its comments, and whether each is an import specifier.
-function literals(src: string): [string, boolean][] {
-  const out: [string, boolean][] = [];
+// Strings of a source file outside its comments, whether each is an import specifier, and whether it is a path
+// resolved from the file itself (`new URL("./x", import.meta.url)`); and the lines of an import() whose argument
+// is computed (a variable or a template with ${}), which no static read can follow.
+function scan(src: string): { lits: [string, boolean, boolean][]; computed: number[] } {
+  const lits: [string, boolean, boolean][] = [];
+  const computed: number[] = [];
+  const line = (at: number) => src.slice(0, at).split("\n").length;
   let i = 0;
   while (i < src.length) {
     const c = src[i];
@@ -265,14 +271,19 @@ function literals(src: string): [string, boolean][] {
         if (c !== "`" && src[j] === "\n") break;
         s += src[j++];
       }
-      if (!(c === "`" && s.includes("${"))) out.push([s, /\b(from|import)\s*\(?\s*$/.test(src.slice(Math.max(0, i - 20), i))]);
+      const before = src.slice(Math.max(0, i - 20), i);
+      const imported = /\b(from|import)\s*\(?\s*$/.test(before);
+      if (c === "`" && s.includes("${")) { if (/\bimport\s*\(\s*$/.test(before)) computed.push(line(i)); }
+      else lits.push([s, imported, /^\s*,\s*import\.meta\.url\b/.test(src.slice(j + 1, j + 40))]);
       i = j + 1;
       continue;
     }
+    if (c === "i" && /^import\s*\(\s*[^\s"'`)]/.test(src.slice(i, i + 40)) && !/[\w$.]/.test(src[i - 1] ?? "")) computed.push(line(i));
     i++;
   }
-  return out;
+  return { lits, computed };
 }
+const literals = (src: string): [string, boolean][] => scan(src).lits.map(([s, imported]) => [s, imported]);
 
 const norm = (p: string): string | null => {
   const out: string[] = [];
@@ -413,6 +424,263 @@ export async function missingFromImages(): Promise<string[]> {
   }
   return [...new Set(bad)];
 }
+
+// ---- service images -----------------------------------------------------------------------
+
+// A service starts from a script (ENTRYPOINT or CMD of its stage in .bayt/Dockerfile.<target>), and what that script
+// imports must be in the image at the place it runs from. That place is where a COPY puts a file (`COPY a/*.ts /app/a/`),
+// not the folders the stage's `COPY --parents ... ./` copies into /monorepo for the build's hash: a file held only there
+// is not where the entrypoint looks (PRONTO-1832, #1847: a builder importing shell/hatches/interview/project.js crashed
+// at its first start). So this models the stage's files by their destination (COPY of a file, a folder, globs, several
+// sources, --parents, --exclude, .dockerignore, heredocs, and the parent stages it is FROM or COPY --from), takes every
+// script the stage starts or caches (`RUN deno cache|run|check ...`) as a root, follows static imports (relative, absolute,
+// through the deno.json the command reads, `export ... from`, import("literal"), new URL("./f", import.meta.url)), and
+// names each import whose file the image lacks.
+//
+// What it cannot read it says, as "limit:" lines on every run, never silently: an image built elsewhere (a library or
+// plugin image, the omnishell runtime: files not in the checkout), an image it does not know (a failure: a new unreadable
+// image must be taught here), an import() with a computed argument, npm:/jsr:/https: imports (fetched, not copied), a
+// generated or heredoc file whose own imports are not read, and an entrypoint that is not a script.
+
+type Opaque = { prefix: string; image: string; why: string; known: boolean };
+type Fs = { files: Map<string, string | null>; opaque: Opaque[] };
+type Stage = { name: string; from: string; instrs: { op: string; args: string }[] };
+
+const emptyBase = /^(scratch|busybox|alpine|debian|ubuntu|node|denoland\/deno|mcr\.microsoft\.com\/playwright)([:@/-]|$)/;
+const builtElsewhere = /^(libraries_|plugins_|ghcr\.io\/bsoneca\/|bonitao\/)/;
+
+async function stagesOf(target: string): Promise<Stage[] | null> {
+  const df = await text(`.bayt/Dockerfile.${target}`);
+  if (df === null) return null;
+  const out: Stage[] = [];
+  const lines = df.replace(/\\\n/g, " ").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith("#")) continue;
+    const [, op, args] = line.match(/^(\w+)\s*(.*)$/) ?? [];
+    if (!op) continue;
+    const heredoc = args.match(/<<-?(["']?)(\w+)\1/);
+    if (heredoc) { while (i + 1 < lines.length && lines[++i].trim() !== heredoc[2]); }
+    if (op.toUpperCase() === "FROM") {
+      const m = args.match(/^(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i);
+      out.push({ name: m?.[2] ?? "", from: m?.[1] ?? "", instrs: [] });
+    } else out.at(-1)?.instrs.push({ op: op.toUpperCase(), args: args.replace(/\$\{?BAYT_DIR\}?/g, "") });
+  }
+  return out;
+}
+
+const here = (wd: string, p: string) => "/" + (norm(p.startsWith("/") ? p : `${wd}/${p}`) ?? "");
+const literalPrefix = (g: string) => g.split("/").filter((_, i, a) => !a.slice(0, i + 1).some((s) => /[*?[]/.test(s))).join("/");
+
+// The files a COPY source names: from the checkout, or (an exact path the checkout lacks) generated.
+function expand(src: string, tree: string[]): { f: string; rel: string; generated: boolean }[] {
+  src = norm(src) ?? src;
+  if (src === "") return tree.map((f) => ({ f, rel: f, generated: false }));
+  if (!/[*?[]/.test(src)) {
+    const dirFiles = tree.filter((f) => f.startsWith(`${src}/`));
+    if (dirFiles.length) return dirFiles.map((f) => ({ f, rel: f.slice(src.length + 1), generated: false }));
+    return [{ f: src, rel: src.split("/").pop()!, generated: !tree.includes(src) }];
+  }
+  const re = globRe(src), pre = literalPrefix(src);
+  return tree.filter((f) => covers([src], f)).map((f) => {
+    if (src.includes("**")) return { f, rel: f.slice(pre.length ? pre.length + 1 : 0), generated: false };
+    const parts = f.split("/");
+    const at = parts.findIndex((_, i) => re.test(parts.slice(0, i + 1).join("/")));
+    const hit = parts.slice(0, at + 1).join("/");
+    return { f, rel: hit === f ? parts.at(-1)! : f.slice(hit.length + 1), generated: false };
+  });
+}
+
+type Ctx = { project: string; tree: string[]; ignore: (f: string) => boolean };
+
+// The files and unreadable parts of target `name`'s own stage, built up from its parent stages and COPYs.
+async function stageFs(cx: Ctx, target: string, stageName: string, seen = new Set<string>()): Promise<{ fs: Fs; stage: Stage } | null> {
+  const key = `${target}/${stageName}`;
+  if (seen.has(key)) return null;
+  seen.add(key);
+  const stage = (await stagesOf(target))?.find((s) => s.name === stageName);
+  if (!stage) return null;
+  const fs: Fs = { files: new Map(), opaque: [] };
+  const internal = (ref: string) => {
+    if (!ref.startsWith(`${cx.project}-`)) return null;
+    const st = ref.slice(cx.project.length + 1);
+    return { target: st.replace(/(_bayt)?(_srcs|_ctxs|_bayt)?$/, ""), stage: st };
+  };
+  const parent = internal(stage.from);
+  const sub = parent ? await stageFs(cx, parent.target, parent.stage, seen) : null;
+  if (sub) { for (const [k, v] of sub.fs.files) fs.files.set(k, v); fs.opaque.push(...sub.fs.opaque); }
+  else if (!emptyBase.test(stage.from)) {
+    const known = builtElsewhere.test(stage.from) || parent !== null;
+    fs.opaque.push({ prefix: "/", image: stage.from, known, why: known ? "built outside this app: its files are not in the checkout" : "an image this check does not know how to read" });
+  }
+  let wd = "/";
+  for (const { op, args } of stage.instrs) {
+    if (op === "WORKDIR") { wd = here(wd, args.trim()); continue; }
+    if (op !== "COPY" && op !== "ADD") continue;
+    const words = args.split(/\s+/).filter(Boolean);
+    const flags = words.filter((w) => w.startsWith("--"));
+    const rest = words.filter((w) => !w.startsWith("--"));
+    const dest = rest.at(-1) ?? "";
+    const srcs = rest.slice(0, -1);
+    const from = flags.find((f) => f.startsWith("--from="))?.slice(7);
+    const parents = flags.includes("--parents");
+    const excludes = flags.filter((f) => f.startsWith("--exclude=")).map((f) => f.slice(10));
+    const dir = dest.endsWith("/") || srcs.length > 1 || srcs.some((s) => /[*?[]/.test(s));
+    const at = here(wd, dest);
+    if (srcs.some((s) => s.startsWith("<<"))) { // a heredoc: a file written inline
+      fs.files.set(dest.endsWith("/") ? `${at}/${srcs[0].replace(/^<<-?["']?|["']$/g, "")}` : at, null);
+      continue;
+    }
+    if (from !== undefined) {
+      const other = internal(from);
+      const osub = other ? await stageFs(cx, other.target, other.stage, new Set(seen)) : null;
+      if (osub && !osub.fs.opaque.length) {
+        for (const s of srcs) for (const [p, v] of osub.fs.files) {
+          if (!covers([s.replace(/^\//, "")], p.slice(1))) continue;
+          const rel = /[*?[]/.test(s) || s.endsWith("/") || p === s ? p.split("/").pop()! : p.slice(s.length + 1);
+          fs.files.set(dir ? `${at}/${rel}` : at, v);
+        }
+      } else for (const s of srcs) fs.opaque.push({ prefix: here(at, parents ? literalPrefix(s).replace(/^\//, "") : at === "/" ? literalPrefix(s).split("/").pop()! : ""), image: from, known: !osub && builtElsewhere.test(from) || osub !== null, why: osub ? "copied from a stage that is itself built elsewhere" : "built outside this app: its files are not in the checkout" });
+      continue;
+    }
+    for (const s of srcs) {
+      const hits = expand(s, cx.tree);
+      for (const { f, rel, generated } of hits) {
+        if (cx.ignore(f) || excludes.some((e) => covers([e], f))) continue;
+        const into = parents ? `${at}/${f}` : dir ? `${at}/${rel}` : at;
+        fs.files.set(here("/", into), generated ? `generated:${f}` : f);
+      }
+    }
+  }
+  return { fs, stage };
+}
+
+type Root = { path: string; config: string | null | "none" };
+const codeWord = /^[\w@./-]+\.(ts|js|mjs|mts|tsx|jsx)$/;
+
+// Every script a stage starts (its own ENTRYPOINT or CMD) or caches (RUN deno cache|run|check|eval), as container paths.
+function rootsOf(stage: Stage): { roots: Root[]; startsScript: boolean; startup: string } {
+  const roots: Root[] = [];
+  let wd = "/", startsScript = false, startup = "";
+  for (const { op, args } of stage.instrs) {
+    if (op === "WORKDIR") { wd = here(wd, args.trim()); continue; }
+    const start = op === "ENTRYPOINT" || op === "CMD";
+    if (!start && !(op === "RUN" && /\bdeno\s+(cache|run|check|test|serve|eval|install)\b/.test(args))) continue;
+    let words: string[];
+    try { words = start && args.trim().startsWith("[") ? (JSON.parse(args) as string[]).flatMap((a) => a.split(/[\s"'`;&|()]+/)) : args.split(/[\s"'`;&|()]+/); } catch { words = args.split(/[\s"'`;&|()]+/); }
+    words = words.filter(Boolean);
+    if (start) startup = words.join(" ").slice(0, 80);
+    const cfgAt = words.findIndex((w) => w === "--config" || w === "--import-map");
+    const config = words.includes("--no-config") ? "none" : cfgAt >= 0 ? here(wd, words[cfgAt + 1] ?? "") : words.find((w) => /^--(config|import-map)=/.test(w))?.replace(/^[^=]+=/, "") ?? null;
+    const found = words.filter((w) => codeWord.test(w)).map((w) => here(wd, w));
+    if (op === "RUN" && /\bdeno\s+eval\b/.test(args)) for (const m of args.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{0,2}\/[^"']+)["']/g)) found.push(here(wd, m[1]));
+    for (const path of found) roots.push({ path, config: config === null ? null : config === "none" ? "none" : here(wd, config) });
+    if (start && found.length) startsScript = true;
+  }
+  return { roots, startsScript, startup };
+}
+
+export async function serviceImages(): Promise<{ bad: string[]; limits: string[] }> {
+  const bad: string[] = [], limits: string[] = [];
+  if (await exists(".bayt") !== "dir") return { bad, limits };
+  const project: string = (await baytGraph()).name ?? "";
+  const tree = await walk("");
+  const rules = (await text(".dockerignore") ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const ignore = (f: string) => rules.reduce((hit, r) => r.startsWith("!") ? (covers([r.slice(1)], f) ? false : hit) : (covers([r], f) ? true : hit), false);
+  const cx: Ctx = { project, tree, ignore };
+  const targets = [...Deno.readDirSync(`${app}/.bayt`)].map((e) => e.name.match(/^Dockerfile\.(.+)$/)?.[1]).filter((n): n is string => !!n).sort(byteOrder);
+  for (const name of targets) {
+    const built = await stageFs(cx, name, name);
+    if (!built) continue;
+    const { fs, stage } = built;
+    if (!stage.instrs.some((i) => i.op === "ENTRYPOINT" || i.op === "CMD")) continue; // not a service
+    const { roots, startsScript, startup } = rootsOf(stage);
+    const base = fs.opaque.find((o) => o.prefix === "/");
+    if (!startsScript) {
+      limits.push(`limit: ${name}: starts \`${startup}\`, not a script this check reads${base ? ` (image ${base.image}: ${base.why})` : ""}`);
+      continue;
+    }
+    const sourceOf = (c: string) => fs.files.get(c);
+    const unreadable = (c: string) => fs.opaque.find((o) => c === o.prefix || o.prefix === "/" || c.startsWith(o.prefix.replace(/\/$/, "") + "/"));
+    const seen = new Set<string>();
+    const remote = new Set<string>();
+    const note = (o: Opaque, c: string, what: string) => {
+      if (o.known) limits.push(`limit: ${name}: ${what} ${c} is in image ${o.image} (${o.why}); its imports are not checked`);
+      else bad.push(`${name}: ${what} ${c} is in image ${o.image}, ${o.why}: teach tests/lint.ts to read it, or build it from the app's own files`);
+    };
+    for (const root of roots) {
+      const queue: { c: string; by: string | null; byC: string | null; spec: string | null; read?: boolean }[] = [{ c: root.path, by: null, byC: null, spec: null }];
+      while (queue.length) {
+        const { c, by, byC, spec, read } = queue.pop()!;
+        if (seen.has(c)) continue;
+        seen.add(c);
+        const src = sourceOf(c);
+        if (src === undefined) {
+          const o = unreadable(c);
+          if (o) { note(o, c, by ? "import" : "entrypoint"); continue; }
+          if (read && [...fs.files.keys()].some((k) => k.startsWith(`${c}/`))) continue; // a folder the image holds files of
+          const want = by && spec?.startsWith(".") ? norm(`${dirOf(by)}/${spec}`) : null; // the file in the checkout
+          const elsewhere = want ? [...fs.files].filter(([, s]) => s === want).map(([k]) => k) : [];
+          bad.push(`${name}: ${by ? `${by} ${read ? "reads" : "imports"} ${spec}: ${want ?? c}` : `its entrypoint ${c}`} is not in the image${want ? ` (${c})` : ""}${elsewhere.length ? `; the image holds it only at ${elsewhere.join(", ")}, not where ${byC} runs` : ""}`);
+          continue;
+        }
+        if (src === null || src.startsWith("generated:") || !code.test(c)) {
+          if (src === null || src.startsWith("generated:")) limits.push(`limit: ${name}: ${c} is ${src === null ? "written inline" : `generated (${src.slice(10)} is not in the checkout)`}; its imports are not checked`);
+          continue;
+        }
+        const body = await text(src);
+        if (body === null) continue;
+        const { lits, computed } = scan(body);
+        for (const ln of computed) limits.push(`limit: ${name}: ${src}:${ln} imports a computed path; not followed`);
+        const cfg = await importMap(fs, c, root.config);
+        for (const [lit, imported, rel] of lits) {
+          if (!imported && !rel) continue;
+          if (!imported && !(lit.startsWith("./") || lit.startsWith("../"))) continue;
+          let target: string;
+          if (/^(npm|jsr|https?|data|file):/.test(lit)) { remote.add(lit.split(":")[0] + ":"); continue; }
+          if (lit.startsWith("node:")) continue;
+          if (lit.startsWith("./") || lit.startsWith("../")) target = "/" + (norm(`${dirOf(c)}/${lit}`) ?? "");
+          else if (lit.startsWith("/")) target = lit;
+          else {
+            const mapped = cfg === "unreadable" ? "unreadable" : cfg === null ? null : mapBare(cfg, lit);
+            if (mapped === "unreadable") { limits.push(`limit: ${name}: ${src} imports bare "${lit}", resolved by a deno.json this check cannot read`); continue; }
+            if (mapped === null) { bad.push(`${name}: ${src} imports "${lit}", a bare name no import map in the image resolves (deno fails at start)`); continue; }
+            if (/^(npm|jsr|https?):/.test(mapped)) { remote.add(mapped.split(":")[0] + ":"); continue; }
+            target = mapped.startsWith("/") ? mapped : "/" + (norm(`${dirOf((cfg as { at: string }).at.slice(1))}/${mapped}`) ?? "");
+          }
+          queue.push({ c: target, by: src, byC: c, spec: lit, read: !imported });
+        }
+      }
+    }
+    if (remote.size) limits.push(`limit: ${name}: ${[...remote].sort().join(", ")} imports are fetched, not copied: not checked`);
+  }
+  return { bad: [...new Set(bad)], limits: [...new Set(limits)] };
+}
+
+// The imports of the deno.json a command reads: named by --config, else the nearest deno.json[c] above the script
+// that the image holds, none with --no-config.
+async function importMap(fs: Fs, script: string, config: string | null): Promise<{ at: string; imports: Record<string, string> } | "unreadable" | null> {
+  let at: string | null = null;
+  if (config === "none") return null;
+  if (config) at = config;
+  else for (let d = dirOf(script.slice(1)); ; d = dirOf(d)) {
+    const hit = ["deno.json", "deno.jsonc"].map((n) => `/${d ? d + "/" : ""}${n}`).find((p) => fs.files.has(p));
+    if (hit) { at = hit; break; }
+    if (!d) break;
+  }
+  if (!at) return null;
+  const src = fs.files.get(at);
+  if (!src) return "unreadable";
+  try {
+    const j = JSON.parse((await text(src))!.replace(/^\s*\/\/.*$/gm, ""));
+    return { at, imports: j.imports ?? {} };
+  } catch { return "unreadable"; }
+}
+const mapBare = (m: { imports: Record<string, string> }, lit: string): string | null => {
+  if (lit in m.imports) return m.imports[lit];
+  const key = Object.keys(m.imports).filter((k) => k.endsWith("/") && lit.startsWith(k)).sort((a, b) => b.length - a.length)[0];
+  return key ? m.imports[key] + lit.slice(key.length) : null;
+};
 
 // ---- schema --------------------------------------------------------------------------------
 
@@ -711,8 +979,9 @@ if (import.meta.main) {
     tests: "Tests are data: write the case in tests/unit/*.cue (held to tests/unit/schema.cue, its calls in tests/unit/registry.js) or the scenario in tests/scenarios/*.cue, and delete the *.test.ts / *.test.js file.",
     image: "Add the file to the check's srcs in program.cue (build: checks: \"<name>\": srcs: [...]), then run ./saytw generate: the image the rc runs holds only what its Dockerfile copies.",
   };
+  let svc: { bad: string[]; limits: string[] } = { bad: [], limits: [] };
   const ceiling = which === "run" ? parseCeiling(Deno.args[1]) : 0;
-  const bad = ceiling === null ? null : which === "generated" ? [...await generated(), ...await sharedDiffers()] : which === "image" ? await missingFromImages() : which === "schema" ? await schemaProblems() : which === "run" ? await runArgProblems(ceiling) : which === "tests" ? await testsProblems() : null;
+  const bad = ceiling === null ? null : which === "generated" ? [...await generated(), ...await sharedDiffers()] : which === "image" ? [...await missingFromImages(), ...(svc = await serviceImages()).bad] : which === "schema" ? await schemaProblems() : which === "run" ? await runArgProblems(ceiling) : which === "tests" ? await testsProblems() : null;
   if (bad === null) { console.error("usage: tests/lint.ts generated|image|schema|run|tests [ceiling: whole bytes, 1 to 131071, default 65536]"); Deno.exit(2); }
   if (bad.length) {
     console.error(`lint ${which}: ${bad.length} problem(s)`);
@@ -728,8 +997,10 @@ if (import.meta.main) {
         if (diff) console.error(diff.split("\n").slice(0, 40).join("\n"));
       }
     }
+    for (const l of svc.limits) console.error(l);
     console.error(fix[which]);
     Deno.exit(1);
   }
   console.log(`lint ${which}: ok`);
+  for (const l of svc.limits) console.log(l);
 }

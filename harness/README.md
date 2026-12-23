@@ -23,7 +23,7 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/unit/schema.cue` | what a unit case may say, among it a `sessions` step: real Postgres sessions with overlap (see below) |
 | `tests/gate/upgrade-from-released.ts` | the last release's database, carried forward for `integrate@local`'s gate (from the runtime that has one, else this copy) |
 | `tests/browser.ts` | the browsers a run launches, shut down however it ends |
-| `tests/lint.ts` | the release guards `test` runs: generated files, the image's files, the schema, hand-written `*.test.ts`/`*.test.js` (`tests`: tests are data), the size of a Dockerfile instruction's argument (`run [bytes]`, default 65,536; the app's check passes its own ceiling) |
+| `tests/lint.ts` | the release guards `test` runs: generated files, the image's files (a check driver's reads, and each service image's own imports: what its entrypoint and `deno cache` roots import must be where a COPY puts it; what the check cannot read it prints as `limit:` lines, and an unknown image fails), the schema, hand-written `*.test.ts`/`*.test.js` (`tests`: tests are data), the size of a Dockerfile instruction's argument (`run [bytes]`, default 65,536; the app's check passes its own ceiling) |
 | `tests/scenarios.ts` | runs an app's scenarios (`tests/scenarios/*.cue`) in browsers against its door |
 | `tests/scenarios/schema.cue` | what a scenario may say, and the facts the runner reads beside the scenarios |
 | `tests/scenarios/select.ts` | which scenarios the runner runs: their inputs as at their last green run |
