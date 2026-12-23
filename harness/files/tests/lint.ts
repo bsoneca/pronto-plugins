@@ -499,7 +499,17 @@ async function stagesOf(target: string): Promise<Stage[] | null> {
   return out;
 }
 
-const here = (wd: string, p: string) => "/" + (norm(p.startsWith("/") ? p : `${wd}/${p}`) ?? "");
+// A container path from a base and an import: `..` stops at / as it does in the container.
+const inContainer = (from: string, spec: string): string => {
+  const out: string[] = [];
+  for (const part of `${spec.startsWith("/") ? "" : from + "/"}${spec}`.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") out.pop(); else out.push(part);
+  }
+  return "/" + out.join("/");
+};
+
+const here = inContainer;
 const literalPrefix = (g: string) => g.split("/").filter((_, i, a) => !a.slice(0, i + 1).some((s) => /[*?[]/.test(s))).join("/");
 
 // What a COPY source names among `list` (paths without a leading slash): each file with where it goes under the destination
@@ -579,7 +589,7 @@ async function stageFsOf(cx: Ctx, target: string, stageName: string, seen: Set<s
     const exclude = flags.filter((f) => f.startsWith("--exclude=")).map((f) => coverer(f.slice(10)));
     const at = here(wd, dest);
     if (srcs.some((s) => s.startsWith("<<"))) { // a heredoc: a file written inline
-      fs.files.set(dest.endsWith("/") ? `${at}/${srcs[0].replace(/^<<-?["']?|["']$/g, "")}` : at, null);
+      fs.files.set(dest.endsWith("/") ? here("/", `${at}/${srcs[0].replace(/^<<-?["']?|["']$/g, "")}`) : at, null);
       continue;
     }
     // Where each hit goes: under a folder, or as the one file the destination names.
@@ -616,22 +626,40 @@ const valueFlags = new Set(["--out", "--output", "-o", "--outfile", "--out-file"
 
 // Every script a stage starts (its last ENTRYPOINT and CMD) or caches (RUN deno cache|run|check|eval|...), as container paths,
 // with the command's own config flags; a literal `cd` before deno moves what is relative. Also what starts it, for a limit.
-function rootsOf(instrs: Instr[]): { roots: Root[]; startup: string; startsWith: string; notes: string[]; any: boolean } {
+function rootsOf(instrs: Instr[]): { roots: Root[]; startup: string; startsWith: string; notes: string[]; any: boolean; startGave: boolean } {
   const roots: Root[] = [], notes: string[] = [];
   let wd = "/", startup = "", startsWith = "ENTRYPOINT", any = false;
   const lastOf = (op: string) => instrs.map((i) => i.op).lastIndexOf(op);
   const lastEntry = lastOf("ENTRYPOINT"), lastCmd = lastOf("CMD");
+  const split = (a: string, exec: boolean): string[] => {
+    try { if (exec && a.trim().startsWith("[")) return (JSON.parse(a) as string[]).flatMap((x) => x.split(/[\s"'`;&|()]+/)).filter(Boolean); } catch { /* shell form */ }
+    return a.split(/[\s"'`;&|()]+/).filter(Boolean);
+  };
+  // What starts the container: the ENTRYPOINT, with the CMD after it when the ENTRYPOINT is in exec form, else the CMD alone.
+  const entryArgs = lastEntry >= 0 ? instrs[lastEntry].args : null;
+  const entryExec = entryArgs !== null && entryArgs.trim().startsWith("[");
+  const startIdx = Math.max(lastEntry, lastCmd);
+  const startWords = entryArgs !== null ? [...split(entryArgs, true), ...entryExec && lastCmd >= 0 ? split(instrs[lastCmd].args, true) : []] : lastCmd >= 0 ? split(instrs[lastCmd].args, true) : [];
+  let startGave = false;
   instrs.forEach(({ op, args }, idx) => {
     if (op === "WORKDIR") { wd = here(wd, args.trim()); return; }
-    const start = (op === "ENTRYPOINT" && idx === lastEntry) || (op === "CMD" && idx === lastCmd);
+    const start = idx === startIdx && (op === "ENTRYPOINT" || op === "CMD");
     if (!start && !(op === "RUN" && /\bdeno\s+(cache|run|check|test|serve|eval|install)\b/.test(args))) return;
     if (start) any = true;
-    let words: string[];
-    try { words = start && args.trim().startsWith("[") ? (JSON.parse(args) as string[]).flatMap((a) => a.split(/[\s"'`;&|()]+/)) : args.split(/[\s"'`;&|()]+/); } catch { words = args.split(/[\s"'`;&|()]+/); }
-    words = words.filter(Boolean);
-    if (start && (op === "ENTRYPOINT" || lastEntry < 0)) { startup = words.join(" ").slice(0, 80); startsWith = op; }
+    const words = start ? startWords : split(args, false);
+    if (start) { startup = (entryArgs !== null ? split(entryArgs, true) : words).join(" ").slice(0, 80); startsWith = entryArgs !== null ? "ENTRYPOINT" : "CMD"; }
     let cwd: string | null = wd, sub = "", cfg: string[] | null = null, typed = false, took = false;
     const found: Root[] = [];
+    // `deno eval` imports are roots too, from the cd and with the config flags in force at that command.
+    let evalAt: { cwd: string | null; cfg: string[] | null } | null = null;
+    const finishEval = () => {
+      if (!evalAt) return;
+      for (const m of args.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{0,2}\/[^"']+)["']/g)) {
+        if (evalAt.cwd === null && !m[1].startsWith("/")) { notes.push(`limit: deno eval imports ${m[1]}, relative to a computed \`cd\`: not read`); continue; }
+        found.push({ path: here(evalAt.cwd ?? "/", m[1]), typed: false, cfg: evalAt.cfg });
+      }
+      evalAt = null;
+    };
     for (let i = 0; i < words.length; i++) {
       const w = words[i];
       if (w === "cd" && i + 1 < words.length) {
@@ -639,27 +667,29 @@ function rootsOf(instrs: Instr[]): { roots: Root[]; startup: string; startsWith:
         if (/[$`]/.test(p)) { cwd = null; notes.push(`limit: a \`cd ${p}\` is computed: scripts after it that are relative are not read`); } else if (cwd !== null) cwd = here(cwd, p);
         continue;
       }
-      if (w === "deno") { sub = words[i + 1] ?? ""; cfg = null; typed = sub === "check"; took = false; continue; }
-      if (w === "--no-config") { cfg = ["--no-config"]; continue; }
+      if (w === "deno" || w.endsWith("/deno")) { finishEval(); sub = words[i + 1] ?? ""; cfg = null; typed = sub === "check"; took = false; if (sub === "eval") evalAt = { cwd, cfg: null }; continue; }
+      if (w === "--no-config") { cfg = ["--no-config"]; if (evalAt) evalAt.cfg = cfg; continue; }
       if (w === "--check" || w.startsWith("--check=")) { typed = true; continue; }
       const eq = w.match(/^--(config|import-map)=(.+)$/);
       const flag = w === "--config" || w === "--import-map" ? w : eq ? `--${eq[1]}` : null;
       if (flag) {
         const v = eq ? eq[2] : words[++i] ?? "";
         if (cwd !== null) cfg = [flag, here(cwd, v)];
+        if (evalAt) evalAt.cfg = cfg;
         continue;
       }
       if (valueFlags.has(w)) { i++; continue; }
-      if (!codeWord.test(w) || sub === "") continue;
+      if (!codeWord.test(w) || sub === "" || sub === "eval") continue; // an eval's imports are read from its code
       if (took && /^(run|serve|test|eval)$/.test(sub)) continue; // an argument of the script, not another script
       took = true;
       if (cwd === null && !w.startsWith("/")) { notes.push(`limit: ${w} is relative to a computed \`cd\`: not read`); continue; }
       found.push({ path: here(cwd ?? "/", w), typed, cfg });
     }
-    if (op === "RUN" && /\bdeno\s+eval\b/.test(args)) for (const m of args.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{0,2}\/[^"']+)["']/g)) found.push({ path: here(wd, m[1]), typed: false, cfg: null });
+    finishEval();
+    if (start && found.length) startGave = true;
     roots.push(...found);
   });
-  return { roots, startup, startsWith, notes, any };
+  return { roots, startup, startsWith, notes, any, startGave };
 }
 
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -702,16 +732,6 @@ async function layOut(root: string, files: Map<string, string | null>): Promise<
 type Dep = { specifier: string; code?: { specifier?: string; error?: string }; type?: { specifier?: string; error?: string } };
 type Mod = { specifier: string; error?: string; dependencies?: Dep[] };
 
-// A container path from a base and an import: `..` stops at / as it does in the container.
-const inContainer = (from: string, spec: string): string => {
-  const out: string[] = [];
-  for (const part of `${spec.startsWith("/") ? "" : from + "/"}${spec}`.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === "..") out.pop(); else out.push(part);
-  }
-  return "/" + out.join("/");
-};
-
 export async function serviceImages(): Promise<{ bad: string[]; limits: string[] }> {
   const bad: string[] = [], limits: string[] = [];
   if (await exists(".bayt") !== "dir") return { bad, limits };
@@ -736,7 +756,10 @@ export async function serviceImages(): Promise<{ bad: string[]; limits: string[]
       const json = JSON.parse(await text(`.bayt/bayt.${name}.json`) ?? JSON.stringify(graph[name] ?? {}));
       const isService = "entrypoint" in json && !Array.isArray(json.compose?.command);
       const ownStage = stages?.find((s) => s.name === name);
-      if (!isService && !ownStage?.instrs.some((i) => i.op === "ENTRYPOINT" || i.op === "CMD")) continue; // build or check tooling: not a service
+      // Build and check tooling (a target whose JSON lists outs or state, and no entrypoint) is no service; anything else is read.
+      // A check driver (a compose command) is the driver check's.
+      const tooling = Array.isArray(json.compose?.command) || !("entrypoint" in json) && ("outs" in json || "state" in json);
+      if (tooling && !ownStage?.instrs.some((i) => i.op === "ENTRYPOINT" || i.op === "CMD")) continue;
       const built = await stageFs(cx, name, name);
       if (!built) {
         if (isService || stages?.some((s) => s.instrs.some((i) => i.op === "ENTRYPOINT" || i.op === "CMD"))) limits.push(`limit: ${name}: .bayt/Dockerfile.${name} has no stage named ${name} (it has ${stages?.map((s) => s.name || "<unnamed>").join(", ") || "none"}): not read`);
@@ -747,10 +770,8 @@ export async function serviceImages(): Promise<{ bad: string[]; limits: string[]
       const base = fs.opaque.find((o) => o.prefix === "/");
       for (const n of r.notes) limits.push(`limit: ${name}: ${n.slice(7)}`);
       if (!r.any) { limits.push(`limit: ${name}: no ENTRYPOINT or CMD of its own or from a parent stage in the app: it runs ${base?.image ?? built.stage.from}'s, not read`); continue; }
-      if (!r.roots.length) {
-        limits.push(`limit: ${name}: ${r.startsWith} \`${r.startup}\` is not a script this check reads${base ? ` (image ${base.image}: ${base.why})` : ""}`);
-        continue;
-      }
+      if (!r.startGave) limits.push(`limit: ${name}: ${r.startsWith} \`${r.startup}\` is not a script this check reads${base ? ` (image ${base.image}: ${base.why})` : ""}`);
+      if (!r.roots.length) continue;
       const unreadable = (c: string) => fs.opaque.find((o) => c === o.prefix || o.prefix === "/" || c.startsWith(o.prefix.replace(/\/$/, "") + "/"));
       const note = (o: Opaque, c: string, what: string) => {
         if (o.known) limits.push(`limit: ${name}: ${what} ${c} is in image ${o.image} (${o.why}); its imports are not checked`);
@@ -816,7 +837,8 @@ export async function serviceImages(): Promise<{ bad: string[]; limits: string[]
           }
           const m = byUrl.get(url);
           if (!m) { bad.push(`${name}: deno info did not report ${c}, which ${bySrc ?? rt.path} reaches`); continue; }
-          if (m.error) { missing(c, bySrc, byC, spec); continue; }
+          // On a Mac the scratch folder ignores letter case; the container does not: the file must be there under this name.
+          if (m.error || !fs.files.has(c)) { missing(c, bySrc, byC, spec); continue; }
           const src = fs.files.get(c);
           for (const d of m.dependencies ?? []) {
             for (const e of rt.typed ? [d.code, d.type] : [d.code]) {
@@ -836,6 +858,8 @@ export async function serviceImages(): Promise<{ bad: string[]; limits: string[]
           const reads = [...sc.lits.filter(([l, imp, rel]) => !imp && rel && (l.startsWith("./") || l.startsWith("../"))).map(([l]) => l), ...sc.dirReads];
           for (const lit of reads) {
             const t = inContainer(dirOf(c), lit);
+            // A script the module starts or loads (a Worker, a subprocess) runs from the image too: its imports are read.
+            if (fs.files.has(t) && code.test(t)) pending.push({ path: t, typed: false, cfg: rt.cfg });
             if (fs.files.has(t) || [...fs.files.keys()].some((k) => k.startsWith(`${t}/`))) continue;
             missing(t, src, c, lit, "reads");
           }

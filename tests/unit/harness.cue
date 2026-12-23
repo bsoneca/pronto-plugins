@@ -1102,6 +1102,7 @@ _layImageApp: {
 	".bayt/bayt.integrate.json": json.Marshal({name: "integrate", compose: {command: ["deno", "run", "tests/run.ts"]}})
 	".bayt/Dockerfile.integrate": "FROM x-base AS integrate\nCOPY tests tests\n"
 	".bayt/Dockerfile.base":      "FROM scratch AS base\nCOPY lib lib\n"
+	".bayt/bayt.base.json":       json.Marshal({outs: []})
 	"tests/run.ts":               "import \"../lib/h.ts\";\n"
 	"lib/h.ts":                   "export {};\n"
 }
@@ -1205,7 +1206,7 @@ cases: "a folder COPY keeps its structure with or without a trailing slash, in J
 		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys /app/keys\n" + _svcRunKeys, "keys/main.ts": "import \"./sub/lib.ts\";\n", "keys/sub/lib.ts": _svcLib}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "COPY keys /app/keys"},
 		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY [\"keys/\", \"/app/keys/\"]\n" + _svcRunKeys, "keys/main.ts": "import \"./sub/lib.ts\";\n", "keys/sub/lib.ts": _svcLib}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "JSON form, trailing slashes"},
 		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY . /app\n" + _svcRunKeys, "keys/main.ts": "import \"./sub/lib.ts\";\n", "keys/sub/lib.ts": _svcLib}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "COPY . /app"},
-		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY --from=x-src /out/keys /app/keys\n" + _svcRunKeys, ".bayt/Dockerfile.src": "FROM busybox:musl AS src\nCOPY keys /out/keys\n", "keys/main.ts": "import \"./sub/lib.ts\";\n", "keys/sub/lib.ts": _svcLib}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "COPY --from a stage of the app, folder without a slash"},
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY --from=x-src /out/keys /app/keys\n" + _svcRunKeys, ".bayt/Dockerfile.src": "FROM busybox:musl AS src\nCOPY keys /out/keys\n", ".bayt/bayt.src.json": json.Marshal({outs: []}), "keys/main.ts": "import \"./sub/lib.ts\";\n", "keys/sub/lib.ts": _svcLib}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "COPY --from a stage of the app, folder without a slash"},
 		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys/** /app/keys/\n" + _svcRunKeys, "keys/main.ts": "import \"./sub/lib.ts\";\n", "keys/sub/lib.ts": _svcLib}], expect: {code: 1, out: "", err: _svcDeep + "; the image holds it only at /app/keys/lib.ts, not where /app/keys/main.ts runs"}, why: "BuildKit: without --parents `**` is `*`, and sub's contents land in /app/keys (checked with a docker build)"},
 		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys/*.ts /app/keys/\n" + _svcRunKeys, "keys/main.ts": "import \"./sub/lib.ts\";\n", "keys/sub/lib.ts": _svcLib}], expect: {code: 1, out: "", err: _svcDeep}, why: "`*` stays in one level"},
 		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY --parents keys/** /app/\n" + _svcRunKeys, "keys/main.ts": "import \"./sub/lib.ts\";\n", "keys/sub/lib.ts": _svcLib}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "with --parents the structure is kept"},
@@ -1252,6 +1253,53 @@ cases: "an import deno resolves outside the image is mapped to its container pat
 		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys/main.ts deno.json /app/\nENTRYPOINT [\"deno\",\"run\",\"--config\",\"/app/deno.json\",\"/app/keys/main.ts\"]\n", "deno.json": "{ not json", "keys/main.ts": _svcLib}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: its script /app/keys/main.ts is not in the image"}, why: "the root is missing (main.ts landed in /app): said, never read as no missing modules"},
 		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys/main.ts /app/keys/\nCOPY deno.json /app/\nENTRYPOINT [\"deno\",\"run\",\"--config\",\"/app/deno.json\",\"/app/keys/main.ts\"]\n", "deno.json": "{ not json", "keys/main.ts": _svcLib}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: deno info could not read the graph of /app/keys/main.ts: error: Failed deserializing config file 'file:///app/deno.json'."}, why: "deno's own failure is the check's, with its message"},
 		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys/main.ts /app/keys/\n" + "ENTRYPOINT [\"deno\",\"run\",\"/app/keys/main.ts\"]\n", "deno.json": json.Marshal({imports: {"@lib/": "./lib/"}}), "lib/x.ts": _svcLib, "keys/main.ts": "import \"@lib/x.ts\";\n"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/main.ts imports \"@lib/x.ts\", which deno cannot resolve in the image (Import \"@lib/x.ts\" not a dependency)"}, why: "the app's deno.json is not in the image, so it does not resolve the name"},
+	]
+}
+
+// Reviewed holes of the module walk: a script a module loads is read too, letter case counts, an unreadable start is said even when a RUN gave
+// a root, deno eval follows its cd and its config, two roots keep their own configs, and no scratch folder is left behind.
+_svcCopy2: "COPY keys/main.ts keys/seed.ts /app/keys/\n"
+cases: "a script a service loads (a read, a Worker) has its own imports checked": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + _svcCopy2 + _svcRunKeys, "keys/main.ts": "import { join } from \"node:path\";\nconst p = join(import.meta.dirname!, \"seed.ts\");\n", "keys/seed.ts": "import \"./nope.ts\";\n", "keys/nope.ts": _svcLib}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/seed.ts imports ./nope.ts: keys/nope.ts is not in the image (/app/keys/nope.ts)"}, why: "Studio's builder starts seedsayt.ts this way: present is not enough"},
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + _svcCopy2 + _svcRunKeys, "keys/main.ts": "new Worker(new URL(\"./seed.ts\", import.meta.url));\n", "keys/seed.ts": "import \"./nope.ts\";\n", "keys/nope.ts": _svcLib}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/seed.ts imports ./nope.ts: keys/nope.ts is not in the image (/app/keys/nope.ts)"}, why: "a Worker"},
+	]
+}
+
+cases: "an import in the wrong letter case fails, as in the Linux container": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys/main.ts keys/lib.ts /app/keys/\n" + _svcRunKeys, "keys/main.ts": "import \"./Lib.ts\";\n", "keys/lib.ts": _svcLib}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/main.ts imports ./Lib.ts: keys/Lib.ts is not in the image (/app/keys/Lib.ts)"}, why: "lib.ts is there, Lib.ts is not"},
+	]
+}
+
+_svcRunOk: "COPY keys/ok.ts keys/main.ts /app/keys/\nRUN deno cache --no-config /app/keys/ok.ts\n"
+cases: "a start command that gave no root is said or read even when a RUN gave one": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + _svcRunOk + "ENTRYPOINT [\"/start.sh\"]\n", "keys/ok.ts": _svcLib, "keys/main.ts": _svcLib}], expect: {code: 0, out: "lint image: ok\nlimit: keys: ENTRYPOINT `/start.sh` is not a script this check reads", err: ""}, why: "said"},
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + _svcRunOk + "ENTRYPOINT [\"/usr/bin/deno\",\"run\",\"--no-config\",\"/app/keys/main.ts\"]\n", "keys/ok.ts": _svcLib, "keys/main.ts": "import \"./lib.ts\";\n", "keys/lib.ts": _svcLib}], expect: {code: 1, out: "", err: _svcNoLib}, why: "a path ending in /deno is deno"},
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + _svcRunOk + "ENTRYPOINT [\"deno\"]\nCMD [\"run\",\"--no-config\",\"/app/keys/main.ts\"]\n", "keys/ok.ts": _svcLib, "keys/main.ts": "import \"./lib.ts\";\n", "keys/lib.ts": _svcLib}], expect: {code: 1, out: "", err: _svcNoLib}, why: "ENTRYPOINT and CMD are one command"},
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": "FROM nginx:1 AS keys\nEXPOSE 80\n"}], expect: {code: 0, out: "lint image: ok\nlimit: keys: no ENTRYPOINT or CMD of its own or from a parent stage in the app: it runs nginx:1's, not read", err: ""}, why: "a stage with no start and no JSON is said"},
+	]
+}
+
+cases: "deno eval follows the cd in force and its config; two roots keep their own configs": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys/main.ts /app/keys/\nRUN cd /app && deno eval --no-config 'import \"./keys/lib.ts\"'\n" + _svcRunKeys, "keys/main.ts": _svcLib, "keys/lib.ts": _svcLib}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: its script /app/keys/lib.ts is not in the image"}, why: "relative to the cd before it"},
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys/main.ts /app/keys/\nRUN cd $D && deno eval --no-config 'import \"./keys/lib.ts\"'\n" + _svcRunKeys, "keys/main.ts": _svcLib}], expect: {code: 0, out: "lint image: ok\nlimit: keys: a `cd $D` is computed: scripts after it that are relative are not read\nlimit: keys: deno eval imports ./keys/lib.ts, relative to a computed `cd`: not read", err: ""}, why: "a computed cd is a limit"},
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys/ /app/keys/\nCOPY a.json b.json /app/\nCOPY ax /app/ax\nRUN deno cache --config /app/a.json /app/keys/a.ts\nRUN deno cache --config /app/b.json /app/keys/b.ts\nENTRYPOINT [\"true\"]\n", "a.json": json.Marshal({imports: {"@x/": "./ax/"}}), "b.json": json.Marshal({imports: {"@x/": "./bx/"}}), "keys/a.ts": "import \"@x/f.ts\";\n", "keys/b.ts": "import \"@x/f.ts\";\n", "ax/f.ts": _svcLib, "bx/f.ts": _svcLib}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  keys: keys/b.ts imports @x/f.ts: /app/bx/f.ts is not in the image"}, why: "the same name resolves through each root's own deno.json"},
+		{call: "harness.lintIn", args: ["image", _svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY <<../../../../x.ts /app/\nCOPY keys/main.ts /app/keys/\n" + _svcRunKeys, "keys/main.ts": "import \"/x.ts\";\n"}], expect: {code: 0, out: "lint image: ok\nlimit: keys: /x.ts is written inline; its imports are not checked", err: ""}, why: "a heredoc name climbing out stays inside the image"},
+	]
+}
+
+cases: "no scratch folder is left behind, when the check passes or fails": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintLeft", args: [_svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys/main.ts /app/keys/\n" + _svcRunKeys, "keys/main.ts": _svcLib}], expect: {code: 0, left: []}, why: "passes"},
+		{call: "harness.lintLeft", args: [_svcX & {".bayt/Dockerfile.keys": _svcHead + "COPY keys/main.ts /app/keys/\n" + _svcRunKeys, "keys/main.ts": "import \"./lib.ts\";\n"}], expect: {code: 1, left: []}, why: "fails"},
 	]
 }
 

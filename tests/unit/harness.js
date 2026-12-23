@@ -482,6 +482,16 @@ export const lintIn = (which, files) => standIn(files, async (dir) => {
   const say = new TextDecoder();
   return { code: out.code, out: say.decode(out.stdout).trim(), err: say.decode(out.stderr).split("\n").slice(0, 2).join("|") };
 });
+// `lint image` on a stand-in app with a TMPDIR of its own: the exit code, and what the run left in that folder (its scratch folder goes, ok or not).
+export const lintLeft = (files) => standIn(files, async (dir) => {
+  const tmp = await Deno.makeTempDir();
+  try {
+    const out = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", lintFile, "image"], cwd: dir, env: { TMPDIR: tmp }, stdout: "null", stderr: "null" }).output();
+    return { code: out.code, left: [...Deno.readDirSync(tmp)].map((e) => e.name) };
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
+});
 export const generatedIn = (tracked, loose) => standIn({ ...tracked, ...loose }, async (dir) => {
   const git = (...args) => new Deno.Command("git", { args, cwd: dir, stdout: "null", stderr: "null" }).output();
   await git("init", "-q");
