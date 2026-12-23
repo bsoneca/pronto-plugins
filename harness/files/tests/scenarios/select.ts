@@ -334,15 +334,15 @@ export function cueCalls(text: string): { runs: boolean; names: Set<string>; dir
 export function stackProcesses(compose: string, own: string[] = [], ready = "launch"): string | null {
   const lines = compose.split("\n");
   const start = lines.findIndex((l) => /^processes:\s*$/.test(l));
-  if (start < 0 || /^\s*<<\s*:|:\s+[&*]\w|^\s*-\s+[&*]\w|["']?\bextends\b["']?\s*:/m.test(compose)) return null;
+  if (start < 0 || /^\s*<<\s*:|:\s+[&*]\w|^\s*-\s+[&*]\w|["']?\bextends\b["']?\s*:|(^|[\s\[{,])&[^\s&,\[\]{}]|^\s*(\?\s+)?"[^"\n]*\\[^"\n]*"\s*:/m.test(compose)) return null;
   let end = lines.findIndex((l, i) => i > start && /^\S/.test(l) && !l.startsWith("#"));
   if (end < 0) end = lines.length;
   const entries: { name: string; lines: string[]; deps: string[] }[] = [];
   for (const l of lines.slice(start + 1, end)) {
-    const head = l.match(/^ {2}("[^"\\]+"|[A-Za-z0-9_.:-]+):\s*$/);
+    const head = l.match(/^ {2}("[^"]+"|[A-Za-z0-9_.:-]+):\s*$/);
     if (head) { entries.push({ name: head[1].replace(/^"|"$/g, ""), lines: [l], deps: [] }); continue; }
     if (/^\s*(#.*)?$/.test(l)) { entries.at(-1)?.lines.push(l); continue; }
-    // A line at indent 4 is a key or a list item; any other (the rest of a quoted string that spans lines) could hide a process or a dependency.
+    // A line at indent 4 is a key or a list item; any other is not placed. Known limit: the rest of a quoted string that spans lines can still look like a key at indent 4; bayt writes no such string.
     if (!entries.length || /^ {0,3}\S/.test(l) || (/^ {4}\S/.test(l) && !/^ {4}(- |[A-Za-z_][\w-]*:(\s|$)|["'][\w-]+["']:(\s|$))/.test(l))) return null;
     entries.at(-1)!.lines.push(l);
   }
@@ -357,7 +357,7 @@ export function stackProcesses(compose: string, own: string[] = [], ready = "lau
       if (!inDeps) { if (/depends_on/.test(l)) return null; continue; }
       // Inside depends_on only a blank line, a comment, a plain `name:` key and its `condition:` are read; any other form could hide a dependency.
       if (/^\s*(#.*)?$/.test(l)) continue;
-      const d = l.match(/^ {6}("[^"\\]+"|[A-Za-z0-9_.:-]+):\s*$/);
+      const d = l.match(/^ {6}("[^"]+"|[A-Za-z0-9_.:-]+):\s*$/);
       if (d) { e.deps.push(d[1].replace(/^"|"$/g, "")); underKey = true; continue; }
       if (!(underKey && /^ {8}condition:\s*\S+\s*$/.test(l))) return null;
     }
