@@ -668,6 +668,23 @@ def test_a_release_the_server_refuses_leaves_a_resumed_clock [] {
 	rm -rf $w.dir
 }
 
+def test_a_quiesce_that_answers_busy_after_a_killed_handover_leaves_the_cronjob_resumed [] {
+	print "test a release stopped by quiesce.when saying busy, over a handover killed after the suspend, still leaves the CronJob resumed (PRONTO-3841)..."
+	let w = (quiesce-world)
+	with-services $w
+	seed-cronjob $w --suspend
+	mkdir ($w.state | path join revision)
+	let change = 'upsert quiesce {deployments: ["aprende-crud"], when: ["sh" "-c" "echo busy"], seconds: 90}'
+	let r = (in-world $w -c (script $w (with-node $w $change $"release-app $app_info $node $meta $compose $facts [] (pushed-json flagd notifier rclone-s3 imgproxy)")))
+	assert ($r.exit_code != 0) "the release stops on busy"
+	assert (has $r.stderr "quiesce.when says busy") $r.stderr
+	let log = (calls $w)
+	assert (not ($log | any {|c| $c =~ "^apply .* <- Deployment/" })) "nothing of the release was applied"
+	assert equal (clock-state $w).cronjob {suspend: false}
+	assert equal (clocks-running $w) 1 "the CronJob, resumed before quiesce.when was asked, is the clock that runs"
+	rm -rf $w.dir
+}
+
 def test_a_revert_that_cannot_scale_the_pod_down_leaves_the_cronjob_suspended [] {
 	print "test a failed handover whose pod cannot be scaled down is retried, and the CronJob is resumed only when it worked (PRONTO-3841)..."
 	# the pod is up and its rollout fails, and no scale-down works: the CronJob stays suspended, one clock (the pod), never two
