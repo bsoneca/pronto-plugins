@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { bisectUnit, bindSource, mountedAt, mountedInside, bisectUnitState, previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, releaseWhy, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, productionErrors, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { stopOf, bisectUnit, bindSource, mountedAt, mountedInside, bisectUnitState, previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, releaseWhy, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, productionErrors, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -308,7 +308,7 @@ const takeLock = (): { got: true } | { got: false; pid: number } => {
 };
 // Gives the lock back (cron.js lockRelease): a lock this run holds and cannot remove throws.
 const dropLock = () => { lockRelease(lockIo, lockPath, heldStage); };
-// `install` and `uninstall` stop the scheduler's job, and what launchd or systemd gives a run to stop is bounded (cron.js EXIT_TIMEOUT) where a preview's `up` and `down` are not: while a run holds the lock they refuse.
+// `install` and `uninstall` stop the scheduler's job, and what launchd or systemd gives a run to stop is bounded (releaseCron.stop.exitTimeout) where a preview's `up` and `down` are not: while a run holds the lock they refuse.
 const refuseWhileRunning = (what: string) => {
   const pid = liveRun(lockIo, lockPath);
   if (pid) throw new Error(`${label}: a run is under way (pid ${pid}, its lock ${lockPath}): ${what} would stop it. Try again when it has ended, or stop that run with: kill ${pid} (pause first, so none starts after it: release-cron.ts ${app} pause)`);
@@ -858,7 +858,7 @@ if (verb === "install") {
   // gcloud's `pronto` configuration, never this Mac's default one, which is the owner's other work
   // and asks to sign in again where launchd cannot answer (integrate@local's check-secrets).
   const env = { PATH: path, HOME: home, ...schedulerEnv(Deno.env.toObject()) };
-  const job = { label, program: Deno.execPath(), args: ["run", "-A", `${wt}/${appRel}/release-cron/release-cron.ts`, app, "run"], poll: cron.poll };
+  const job = { label, program: Deno.execPath(), args: ["run", "-A", `${wt}/${appRel}/release-cron/release-cron.ts`, app, "run"], poll: cron.poll, exitTimeout: stopOf(cron).exitTimeout };
   if (cron.scheduler.kind === "systemd") {
     const u = systemdUnits({ ...job, log: `${state}/systemd.log`, env });
     Deno.mkdirSync(`${home}/.config/systemd/user`, { recursive: true });
@@ -892,7 +892,7 @@ const say = (s: string) => { const l = `release-cron: ${Math.round((Date.now() -
 let head = "";
 let gcp: { name: string; service: string; project: string; region: string; domain?: string; rehearsal?: { job: string } } | undefined;
 type Command = { release: string[]; preRelease?: string[]; serving: string[]; markVerified?: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
-let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string; ceiling?: number; select: "off" | "shadow" | "on" }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
+let cron!: { stop?: { grace: number; teardown: number; margin: number }; steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string; ceiling?: number; select: "off" | "shadow" | "on" }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
 let before: string | null = null;
 const steps: Record<string, number> = {};
 let mark = Date.now();
@@ -1168,8 +1168,9 @@ const children = new Map<number, string>();
 // The wrapped children alive now, by tag: the wrapper's stop is asked only for these, with this run's app and pid.
 const wrappedLive = new Map<string, number>();
 const stopWrapped = () => { if (keyless) sh("/usr/bin/sudo", wrapStop(keyless.n, app, Deno.pid), undefined, {}, 60); };
-// The ms a stopped child gets before KILL, and a preview's `down` after them (it is tagged "down", never stopped by a signal).
-const STOP_GRACE = 60_000, TEARDOWN_GRACE = 300_000;
+// The ms a stopped child gets before KILL (STOP_GRACE), and TEARDOWN_GRACE: the rehearsal's grace when the driver itself stops it, and on a signal the extra time the driver waits. Neither is time for a preview's `down`, which a signal never stops.
+// From releaseCron.stop (schema.cue), set once the config is read; a signal before that is given the schema's defaults (stopOf).
+let STOP_GRACE = stopOf(undefined).grace * 1000, TEARDOWN_GRACE = stopOf(undefined).teardown * 1000;
 // Stopped: every child's group stopped and gone (killed after a minute) before the run ends and its
 // lock goes, so the next run never starts beside what this one started.
 // The lock goes last (signalStep): after the children are gone (bounded) and a preview has finished its `up` and its `down` (not bounded: its remote
@@ -1534,6 +1535,7 @@ try {
     Deno.exit(again.code);
   }
   ({ gcp, cron } = config(wt));
+  STOP_GRACE = stopOf(cron).grace * 1000; TEARDOWN_GRACE = stopOf(cron).teardown * 1000;
   run.gap = cron.gap;
   // What production serves: the commit the target's serving command prints, else Cloud Run's traffic.
   const target = cron.target.kind === "command" ? cron.target : undefined;
