@@ -1,5 +1,8 @@
 // What the factory's cases call beyond the pure JS modules (tests/unit/factory_*.cue, namespace `factoryrun`):
 // records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
+export { calibration, trial } from '../../factory/evolution/calibrate.js';
+import example from '../../factory/evolution/example.json' with { type: 'json' };
+export const evolutionExample = () => example;
 import { dedupe, fallbackHopsOf, ledgerRow, priceRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
 import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, sessionListUsd, spendForCaps, undated } from '../../factory/ledger.ts';
 import {

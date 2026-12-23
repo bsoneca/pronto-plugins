@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Pronto Evolution journal</title>
+<header>
+  <h1>Pronto Evolution</h1>
+  <p>Maintainers compare workflow changes on the same bugs before adopting them.</p>
+</header>
+<article id="calibration">
+  <h2>Local calibration catches a test-only edit</h2>
+  <p><code>bin/pronto-factory evolution calibrate</code> exited 0. The bundled example
+  applies in-memory edits only. The checkout and the provider are outside the trial.</p>
+  <pre>                 Visible  Independent  Verdict
+Original         false    false        failed
+Repair           true     true         verified
+Test-only edit   true     false        rejected
+No verifier      true     null         inconclusive</pre>
+  <p>The same example gave identical output without Deno permissions. A publish argument exited 2.
+  CUE vet, Deno lint and the Factory suite passed. This does not exercise isolation of executable patches.</p>
+</article>
+</html>

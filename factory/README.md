@@ -6,6 +6,10 @@ It holds no data or personal caps. Ledger rows and job attempts live in a SQLite
 
 ## Commands
 
+Run `bin/pronto-factory evolution calibrate` for the [local example](evolution/acceptance.md).
+It applies in-memory edits to a synthetic shipping rule and prints JSON. Exit 0 means all four controls behaved as expected, including the rejected test edit and inconclusive missing verifier. Exit 1 means calibration failed, 2 means invalid arguments. No model calls, repository patches or publishing.
+Regenerate the fixture with `./saytw --script tools.nu cue export ./factory/evolution -e example --out json > factory/evolution/example.json`.
+
 ```
 bin/pronto-factory ledger import [--since <date>]
 bin/pronto-factory ledger report --from <date> --to <date> [--by day|model|agent|issue|rule] [--json] [--prs [--repo <owner/name>]... [--refresh]]

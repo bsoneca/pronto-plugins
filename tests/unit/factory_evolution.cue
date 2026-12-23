@@ -1,0 +1,24 @@
+package unit
+
+import ev "github.com/bsoneca/pronto-plugins/factory/evolution"
+
+cases: {
+	"factory evolution: the shipped example matches CUE and separates a repair from a test edit": {suite: "factory", steps: [
+		{call: "factoryrun.evolutionExample", args: [], expect: ev.example},
+		{call: "factoryrun.calibration", args: [], expect: {
+			ok: true
+			original: {visible: false, independent: false, verdict: "failed"}
+			fixed: {visible: true, independent: true, verdict: "verified"}
+			testOnly: {visible: true, independent: false, verdict: "rejected"}
+			unavailable: {visible: true, independent: null, verdict: "inconclusive"}
+		}},
+	]}
+	"factory evolution: a too-low threshold passes the visible case but fails the adjacent control": {suite: "factory", steps: [
+		{call: "factoryrun.trial", args: [ev.example.parent, {minimum: 4999}, ev.example.checks], expect: {visible: true, independent: false, verdict: "failed"}},
+		{call: "factoryrun.trial", args: [ev.example.parent, ev.example.repair, []], holds: {verdict: "inconclusive"}},
+		{call: "factoryrun.trial", args: [ev.example.parent, {minimum: 5000, test: ev.example.parent.test}, ev.example.checks], holds: {verdict: "rejected"}},
+	]}
+	"factory evolution: a passing parent cannot calibrate a repair": {suite: "factory", steps: [
+		{call: "factoryrun.calibration", args: [{parent: {minimum: 5000, test: ev.example.parent.test}, checks: ev.example.checks, repair: ev.example.repair, bypass: ev.example.bypass}], holds: {ok: false}},
+	]}
+}
