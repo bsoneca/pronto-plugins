@@ -540,7 +540,7 @@ jobs:
           CONTRACT_PIN=1.37.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_37" engine contract || exit 1
       - name: The machine's cue wrapper against a fake cue
         run: |
-          sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine
+          sh -n machine/install.sh && sh -n machine/status.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine
           deno run --no-config -A .github/scripts/check-shadow.js wrapper deno test --no-config -A machine/tests/cue_test.ts machine/tests/slot_wedge_test.ts machine/tests/slot_port_base_test.ts machine/tests/slot_ports_test.ts
       - name: Test the Android host
         run: deno test --allow-read --allow-env android/test/host_test.ts android/test/bound_test.ts
