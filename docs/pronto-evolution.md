@@ -2,7 +2,7 @@
 
 **Decision:** use GEPA for skill instructions and OpenEvolve for executable tools in the proposed `factory` replay lab.
 Start with OpenEvolve on a source lookup. Once the lookup is fixed, use GEPA to improve when the engineer calls it.
-Approve a capped experiment separately before spending model calls. The lab has no path to publish a fix or change a live workflow.
+Use spare subscription capacity for replay. Regular engineering work takes priority. The lab has no path to publish a fix or change a live workflow.
 
 ## We can measure a delay without knowing how to remove it
 
@@ -20,7 +20,7 @@ Bug fixes come first because we can often demonstrate the failure on the parent 
 | Question | What changes | Evidence |
 |---|---|---|
 | Did the engineer fix the bug? | App code | The original failure disappears and the app still passes its gate. |
-| Did we improve the workflow? | A skill, tool or choice of context | The new workflow fixes unfamiliar bugs at lower cost without losing fixes. |
+| Did we improve the workflow? | A skill, tool or choice of context | The new workflow fixes more unfamiliar bugs, or fixes the same bugs faster. |
 | Did we improve the improver? | How the lab chooses and designs experiments | A later improver produces better workflows from the same starting point and budget. |
 
 Only the third question tests recursive self-improvement (RSI). We can ship a useful workflow change even if the third answer is no.
@@ -29,7 +29,7 @@ Training model weights, changing board policy and automating releases are outsid
 ## Use existing search engines and keep the verdict in Factory
 
 Choose the engine by what it edits. We won't benchmark optimizers against each other or build our own search engine.
-The evidence comes from users working on similar tasks. Their results don't predict savings for Pronto.
+The evidence comes from users working on similar tasks. Their results don't predict gains for Pronto.
 
 | Engine | What it can change | Why we chose it |
 |---|---|---|
@@ -37,7 +37,7 @@ The evidence comes from users working on similar tasks. Their results don't pred
 | [Standalone GEPA](https://github.com/gepa-ai/gepa) | The skill paragraph explaining when to consult the lookup | A [bug-fixing user](https://tim.waldin.net/blog/2026-04-19-hone-haiku-20pp) reported a mean score of 0.65 to 0.85 on nine unseen bugs over three runs. An [adapted GEPA agent](https://heyalexchoi.com/exo) lost three points on its final test despite validation gains. Keep the audit private. |
 
 Run the pinned Python packages in lab workers only. The Deno controller sends a seed and opaque development case IDs.
-The worker submits candidate text for evaluation. Factory returns a per-case verdict, cost and a sanitized failure category.
+The worker submits candidate text for evaluation. Factory returns a per-case verdict, elapsed time and a sanitized failure category.
 Route proposal and reflection calls through the same budget as execution. Refuse a run if the provider cannot be metered.
 
 For OpenEvolve, supply a working ranking function inside `EVOLVE-BLOCK` markers. Factory checks the diff independently of those markers.
@@ -45,7 +45,7 @@ Never import generated code into the controller. Run it in the disposable actor 
 For GEPA, implement `GEPAAdapter.evaluate` with the same replay request. Build `make_reflective_dataset` from development failures and tool-use counts only.
 The lookup stays identical on both sides of the skill trial. Neither optimizer sees audit scores or writes to the installed skill.
 
-Give a failed fix zero and a verified fix one plus the unused fraction of its attempt budget.
+Score each verified fix as one and each failure as zero. Break ties by shorter median time on cases both workflows solved.
 This score guides search only. Factory applies the stricter decision rule below to the frozen finalist.
 
 ## Run one experiment from observation to decision
@@ -97,25 +97,24 @@ Run untrusted app code in isolation from the process that scores it. Never retur
 
 Run the app's required [Sayt gate](../harness/README.md), including its integration or rehearsal requirements, plus the private regression case.
 If the environment cannot run a required check, mark the pair inconclusive. Never substitute a smaller gate.
-A candidate timeout, invalid patch or exhausted budget counts as a failed attempt. An infrastructure outage invalidates the pair and still costs money.
+A candidate timeout, invalid patch or exhausted budget counts as a failed attempt. An infrastructure outage invalidates the pair. Record the usage anyway.
 
-## Decide on verified fixes per budget
+## Fix more bugs without crowding out regular work
 
-Use the same model revision, starting files, tool permissions, context allowance and per-attempt limits in both arms.
-Pin the [price table](../factory/prices.cue) for the experiment. Report list-price cost separately from cash spend, machine time and queue wait.
+Use the same model revision, starting files, permissions, context and time limits. Count verified fixes first.
+A workflow that fixes nine bugs instead of eight can win even if it uses more tokens, provided it retains all eight fixes.
 
-**Cost per verified fix** divides total attempt cost, including failures, by verified successes. With no successes the arm is ineligible.
-For example, a baseline costing $40 for eight fixes beats a candidate costing $30 for five: $5 versus $6 per fix.
-Report lost and gained fixes separately so easier wins cannot hide regressions.
+**Subscription capacity is a constraint, not the score.** Factory’s [list prices](../factory/prices.cue) estimate equivalent API usage.
+They do not measure the subscription bill or remaining quota. Keep existing meter limits as safeguards.
 
-For the pilot, require no lost baseline successes on paired trials, no protected-file violations and lower cost per fix.
-Repeat the unchanged baseline against itself first. If its variation can explain the savings, report an inconclusive result.
-Predeclare the sample size, repetitions and minimum worthwhile saving before opening the audit. Group repeated trials by defect when estimating uncertainty.
-Missing cost data or an incomplete audit blocks a recommendation. A pass earns human review only.
+Before each dispatch, check the [dev-flow usage reading](../devflow/usage.ts) for the configured subscription.
+Pause new experiments if the reading is missing, stale or past reset, the reserve is reached, or regular work needs the slot.
+Route every model call, including GEPA reflection and OpenEvolve proposals, through a confirmed subscription-backed path.
+If coverage is unknown, stop. Never fall back to a paid API without approval.
 
-Charge the full search separately: proposal calls, losing branches, calibration, verification and retries.
-Divide that cost by the net saving per comparable fix to estimate how many future fixes repay the experiment.
-If the expected workload cannot repay it, keep the finding and stop the rollout.
+Require no lost baseline fixes or protected-file violations. If both solve the same nonempty set, compare median time from dispatch through verification, excluding queue wait.
+Set repetitions and a meaningful time difference before the audit. Repeat the baseline to measure noise.
+An incomplete audit or a gain within that noise is inconclusive. A pass earns human review only.
 
 ## Let the improver compete with its original version
 
@@ -133,7 +132,7 @@ Run two comparisons:
 2. **Same start.** Freeze early and late improvers. Give each the same unfamiliar starting workflow, development evidence and budget.
    Compare the gains their proposed workflows deliver on a separate audit. Repeat with independent runs.
 
-If only the first comparison wins, the archive may explain the gain. If only the second wins, discovery may cost more than it saves.
+If only the first comparison wins, the archive may explain the gain. If only the second wins, the full search may consume too much of the available capacity.
 Keep the fixed improver unless the later one wins both. A single win gives no evidence of sustained acceleration.
 
 ## Roll out in reversible steps
@@ -142,18 +141,19 @@ Keep the fixed improver unless the later one wins both. A single win gives no ev
 |---|---|
 | Calibrate | A synthetic defect fails before and passes after repair. A test-only bypass fails. Replay cannot publish or mutate the board. |
 | Establish noise | Repeated baseline runs on curated bugs reconcile with the ledger and quantify variation. |
-| Test the lookup | A maintainer can reproduce the paired verdict and inspect the losses, savings and payback estimate. |
+| Test the lookup | A maintainer can reproduce the verdict and inspect gained and lost fixes, time and usage. |
 | Tune the skill | With the chosen lookup frozen, the reviewer can attribute any further change to GEPA's instruction edit. |
 | Test recursion | A fixed improver has produced a useful change. Both comparisons above can run under an approved cap. |
 
-The controller refuses to start without a budget and reserves each attempt's maximum before dispatch.
+The controller limits attempts and runtime independently of the subscription reading.
 Stop by disabling admission and cancelling remaining actors. Existing dev-flow work continues unchanged.
 For an adopted change, restore the previous workflow revision through normal review and retain the failed experiment's record.
 
 Keep results in a private store outside Git with restricted access and an explicit expiry. Retain counts and identifiers, never transcripts, credentials or customer data.
-If the controller cannot enforce isolation, retention or spending limits, it admits no work.
+If the controller cannot enforce isolation, retention or usage limits, it admits no work.
 
-## Decisions before the first paid replay
+## Decisions before the first live model call
 
-The factory maintainer must set the total spend cap and retention period. The app maintainer must approve the case set and minimum worthwhile saving.
+The factory maintainer must confirm subscription coverage, set the usage reserve, reading freshness, run limits and retention period.
+The app maintainer must approve the cases and minimum meaningful speedup.
 Until then, only synthetic calibration is in scope. The first deliverable is a trustworthy comparison, even if it tells us to keep today's workflow.
