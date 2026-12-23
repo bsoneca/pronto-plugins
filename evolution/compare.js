@@ -1,4 +1,8 @@
-import { median } from '../spike/spike.js';
+function median(times) {
+  times.sort((a, b) => a - b);
+  const mid = Math.floor(times.length / 2);
+  return times.length % 2 ? times[mid] : (times[mid - 1] + times[mid]) / 2;
+}
 
 // The controller supplies the planned defects, even when both attempts are missing.
 export function compare(defects, baseline, candidate, minimumMs) {

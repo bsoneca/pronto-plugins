@@ -1,11 +1,11 @@
 package unit
 
-import ev "github.com/bsoneca/pronto-plugins/factory/evolution"
+import ev "github.com/bsoneca/pronto-plugins/evolution"
 
 cases: {
 	"factory evolution: carry only approved bytes and every trusted gate step into verification": {suite: "factory", steps: [
 		{call: "factoryrun.evolutionAdmission", args: ["repair"], expect: {
-			commands: ["(cd apps/shipping && ./saytw test)", "(cd apps/shipping && ./saytw integrate)"]
+			commands: ["./saytw test", "./saytw integrate"]
 			paths: ["apps/shipping/policy.cue"]
 			text: "minimum: 5000"
 		}},
@@ -14,7 +14,7 @@ cases: {
 		empty:   "Empty patch", mode:            "Changed file mode", oversized: "Oversized edit"
 		add:     "Added entry", delete:          "Deleted entry", protected:     "Protected edit"
 		symlink: "Linked or non-file", hardlink: "Linked or non-file"
-		missing: "Missing app gate", unchecked:  "private checks", excluded: "missing trusted"
+		missing: "Missing app gate", unchecked:  "private checks", excluded: "Missing trusted"
 	} {
 		"factory evolution: refuse \(change) before verification": {suite: "factory", steps: [
 			{call: "factoryrun.evolutionAdmission", args: [change], throws: reason},

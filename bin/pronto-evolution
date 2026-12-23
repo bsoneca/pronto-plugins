@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+case "${1:-}:$#" in
+  calibrate:1|replay:1|lookup:1) exec ./saytw --script ./evolution/run.nu "$1" ;;
+  *) echo 'usage: pronto-evolution calibrate|replay|lookup' >&2; exit 2 ;;
+esac

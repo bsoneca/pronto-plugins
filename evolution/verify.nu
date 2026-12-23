@@ -3,18 +3,18 @@ def main [] {
     if $nu.os-info.name == 'macos' {
         ^./saytw --script tools.nu mise exec deno@2.5.0 -- /bin/sh evolution/native-check.sh
     }
-    let script = './factory/evolution/run.nu'
+    let script = './evolution/run.nu'
     let owners = ^./saytw --script $script lookup | from json
-    if ($owners != (^bin/pronto-factory evolution lookup | from json)) or (
+    if ($owners != (^bin/pronto-evolution lookup | from json)) or (
         $owners != {'shipping.js': [generate.cue policy.cue], 'behavior.js': [behavior.js]}) {
         error make {msg: 'Unexpected source lookup for the two shipping bugs'}
     }
     let original = ^./saytw --script $script calibrate | from json
     let first = do {
-        cd factory
-        ^../saytw --script ./evolution/run.nu replay
+        cd evolution
+        ^../saytw --script ./run.nu replay
     }
-    let second = ^bin/pronto-factory evolution replay
+    let second = ^bin/pronto-evolution replay
     let report = $first | from json
     if ($first != $second) or (not $original.ok) or (($report | reject comparisons) != $original) {
         error make {msg: 'Replay differs between runs or disagrees with calibration'}
@@ -26,7 +26,7 @@ def main [] {
         error make {msg: 'Unexpected paired verdicts'}
     }
     let extra = do { ^./saytw --script $script replay extra } | complete
-    let publish = do { ^bin/pronto-factory evolution replay --publish } | complete
+    let publish = do { ^bin/pronto-evolution replay --publish } | complete
     if ($extra.exit_code != 2) or ($publish.exit_code != 2) {
         error make {msg: 'Expected usage exit 2 for extra arguments'}
     }

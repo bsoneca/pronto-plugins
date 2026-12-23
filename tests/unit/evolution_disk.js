@@ -1,4 +1,4 @@
-import { replay, runTree } from '../../factory/evolution/replay.js';
+import { replay, runTree } from '../../evolution/replay.js';
 
 const [root, input] = Deno.args;
 const [patch, checks, probe] = JSON.parse(input);

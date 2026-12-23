@@ -1,4 +1,4 @@
-import { reach } from '../../graph/select.js';
+import { reach } from '../graph/select.js';
 
 // Only the pinned build describes ownership. Never infer it from a suffix or
 // read a path supplied by a candidate. Intermediate outputs are not edits.

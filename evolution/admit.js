@@ -1,16 +1,15 @@
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
-import { buildProntoWorkflowCommands } from '../substrate.js';
 
 // Compare two controller-owned, quiescent exports. Never walk a live actor's
 // writable filesystem or run a gate in its tree. Copy only the returned bytes.
-export function prepareVerification(base, candidate, { targetConfig, target, editable, privateChecks }) {
+export function prepareVerification(base, candidate, { gates, target, editable, privateChecks }) {
   if (!target || !Array.isArray(privateChecks) || !privateChecks.length || privateChecks.some(id => typeof id !== 'string' || !id.trim())) {
     throw new Error('Missing target or private checks');
   }
-  const { steps } = buildProntoWorkflowCommands('pronto', { targetConfig, targets: [target] });
-  const gate = targetConfig.admittedTargets.find(t => t.admitted === true && t.path === target);
-  if (!steps.length || !gate || gate.verbs.some(v => !v.trim())) throw new Error('Missing app gate');
+  if (!Object.hasOwn(gates, target)) throw new Error('Missing trusted target');
+  const steps = gates[target];
+  if (!Array.isArray(steps) || !steps.length || steps.some(v => typeof v !== 'string' || !v.trim())) throw new Error('Missing app gate');
   const edits = new Map();
   function visit(path) {
     const before = join(base, path), after = join(candidate, path);

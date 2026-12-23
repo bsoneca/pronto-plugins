@@ -22,7 +22,7 @@ Try the example before proposing your next workflow change. Keep the current wor
 
 **Can it change my app or merge a patch?** No. Replay works on disposable copies. It cannot claim an issue, publish a patch or change an installed skill. A maintainer decides what goes through normal review.
 
-**Where does it run and what does it use?** Run it on a supported Factory host. Live experiments use spare subscription capacity and yield to regular work. If the lab cannot confirm coverage or available capacity, it stops. It never switches to a paid API on its own.
+**Where does it run and what does it use?** Run it on a Mac with the pinned Sayt tools. Live experiments use spare subscription capacity and yield to regular work. If the lab cannot confirm coverage or available capacity, it stops. It never switches to a paid API on its own.
 
 **What leaves the machine?** Live runs send the task and relevant source context to the approved model provider. The lab keeps private checks out of model requests. It stores results outside Git with an expiry and excludes transcripts, credentials and customer data.
 
@@ -36,4 +36,4 @@ Try the example before proposing your next workflow change. Keep the current wor
 
 **What counts as shipped?** A maintainer can reproduce a report from pinned inputs, identify lost fixes, and reject an inconclusive result. The recursive comparison accounts for the full search under the same limits as the fixed process. Neither process can change the checks or approve itself.
 
-**What stays out?** Model training, automatic adoption, production changes and a competition between optimizers. The [design](../../docs/pronto-evolution.md) defines the evaluation rules.
+**What stays out?** Model training, automatic adoption, production changes and a competition between optimizers. The [design](../docs/pronto-evolution.md) defines the evaluation rules.

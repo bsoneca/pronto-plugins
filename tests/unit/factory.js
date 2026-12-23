@@ -1,11 +1,11 @@
 // What the factory's cases call beyond the pure JS modules (tests/unit/factory_*.cue, namespace `factoryrun`):
 // records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
-export { calibration, trial } from '../../factory/evolution/calibrate.js';
-export { sources } from '../../factory/evolution/lookup.js';
-export { free as generatedFree } from '../../factory/evolution/shipping/shipping.js';
-export { free as handwrittenFree } from '../../factory/evolution/shipping/behavior.js';
-export { compare as compareFixes } from '../../factory/evolution/compare.js';
-import { prepareVerification } from '../../factory/evolution/admit.js';
+export { calibration, trial } from '../../evolution/calibrate.js';
+export { sources } from '../../evolution/lookup.js';
+export { free as generatedFree } from '../../evolution/shipping/shipping.js';
+export { free as handwrittenFree } from '../../evolution/shipping/behavior.js';
+export { compare as compareFixes } from '../../evolution/compare.js';
+import { prepareVerification } from '../../evolution/admit.js';
 export function evolutionAdmission(change) {
   const root = Deno.makeTempDirSync();
   try {
@@ -30,11 +30,11 @@ export function evolutionAdmission(change) {
       else Deno.linkSync(`${root}/outside`, source);
     }
     const verbs = change === 'missing' ? [] : ['./saytw test', './saytw integrate'];
-    const targetConfig = { admittedTargets: [{ path: target, admitted: change !== 'excluded', verbs }] };
+    const gates = change === 'excluded' ? {} : { [target]: verbs };
     const { steps, edits } = prepareVerification(base, candidate, {
-      targetConfig, target, editable: [path], privateChecks: change === 'unchecked' ? [] : ['boundary'],
+      gates, target, editable: [path], privateChecks: change === 'unchecked' ? [] : ['boundary'],
     });
-    return { commands: steps.map(step => step.cmd), paths: [...edits.keys()], text: new TextDecoder().decode(edits.get(path)) };
+    return { commands: steps, paths: [...edits.keys()], text: new TextDecoder().decode(edits.get(path)) };
   } finally {
     Deno.removeSync(root, { recursive: true });
   }
@@ -56,7 +56,7 @@ export async function evolutionTrees(...args) {
     Deno.removeSync(root, { recursive: true });
   }
 }
-import example from '../../factory/evolution/example.json' with { type: 'json' };
+import example from '../../evolution/example.json' with { type: 'json' };
 export const evolutionExample = () => example;
 import { dedupe, fallbackHopsOf, ledgerRow, priceRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
 import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, sessionListUsd, spendForCaps, undated } from '../../factory/ledger.ts';

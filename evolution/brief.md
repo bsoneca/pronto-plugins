@@ -12,8 +12,8 @@ The [launch promise](prfaq.md) is a comparison a maintainer can trust. A new fix
 ## Sprint 2: rank candidate source files
 
 1. Trace generated outputs to their generator and inputs on a pinned example. Keep a behavior bug as a counterexample.
-2. Establish an isolated Factory run with the real app gate and private checks. Refuse a missing gate or an unapproved input.
-3. Wire OpenEvolve to a ranking function. Reject candidates that add, drop or duplicate paths. Confirm [live admission](../../docs/pronto-evolution.md#decisions-before-the-first-live-model-call) before any model call.
+2. Establish a native, isolated run with the real app gate and private checks. Refuse a missing gate or an unapproved input.
+3. Wire OpenEvolve to a ranking function. Reject candidates that add, drop or duplicate paths. Confirm [live admission](../docs/pronto-evolution.md#decisions-before-the-first-live-model-call) before any model call.
 4. Freeze the finalist and compare with the original lookup on unseen defects. Publish only the verdict for review, never a candidate patch.
 
 ## Following sprints

@@ -6,26 +6,7 @@ It holds no data or personal caps. Ledger rows and job attempts live in a SQLite
 
 ## Commands
 
-Run the [Evolution example](evolution/acceptance.md) from the repository root:
-
-```sh
-./saytw --script ./factory/evolution/run.nu calibrate
-./saytw --script ./factory/evolution/run.nu replay
-./saytw --script ./factory/evolution/run.nu lookup
-./saytw --script ./factory/evolution/verify.nu
-```
-
-`bin/pronto-factory evolution calibrate` and `replay` call the same Sayt script. Calibration checks the shipping rule in memory. Replay creates a fresh directory per trial and runs a bundled JavaScript rule in a worker. Only a numeric threshold can change the program. The controller scores the answers against its own checks and removes the tree. Exit 0 means calibration passed, 1 means failure and 2 means invalid command or extra positional arguments. Verification checks that both entry points agree.
-
-Read `comparisons` in the replay JSON. `review` invites human review, `keep` retains the baseline and `inconclusive` withholds a recommendation. A lost fix or protected edit blocks review. Only identical nonempty sets of verified fixes can win on time, given a declared minimum difference. The synthetic example reports no invented timings.
-
-`bin/pronto-factory evolution lookup` shows the baseline candidates relative to [the pinned shipping example](evolution/shipping). Both JavaScript files deny free shipping at exactly 5000 cents. The lookup checks `shipping.js` against a fresh CUE export and traces it to the generator and policy. The handwritten `behavior.js` owns its own comparison. The list is alphabetical, not a prediction of which edit will fix the bug.
-
-Once Sayt, mise, CUE and Deno are cached, the example runs offline. It takes no user-supplied code or repository, credentials, board connection or publish option.
-
-On macOS, run verification directly. Replay starts Deno under `sandbox-exec` with a clean environment, read-only staged modules and a disposable writable home. It stops if macOS cannot apply the profile, including inside another `sandbox-exec`. Verification tests the profile with Deno's own restrictions lifted. Other platforms retain the bundled Deno worker checks only. This tests trusted calibration code, not untrusted patches or the full app gate.
-
-Regenerate the fixture with `./saytw --script tools.nu cue export ./factory/evolution -e example --out json > factory/evolution/example.json`.
+`bin/pronto-factory evolution` forwards to [Pronto Evolution](../evolution/README.md), which also runs independently.
 
 ```
 bin/pronto-factory ledger import [--since <date>]
