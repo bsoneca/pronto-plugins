@@ -125,7 +125,7 @@ printf '\n@@bounded %s %s\n' "$rc" "$timed"
 # `command` (its first word the program) run through `bounded_sh` in the current folder, `input` on its stdin, each line of its output printed on stderr
 # as it arrives, behind the release's own clock, and inside a collapsed group of the job's log when it runs in one. Answers
 # {exit_code, timed_out, output}; `exit_code` is whatever the command returned (a signal's 128 + number after the limit stopped it, 70 when the
-# wrapper could not make its flag file and started nothing): trust `timed_out`, not the number, to know the limit did it.
+# wrapper found its flag file not writable and started nothing): trust `timed_out`, not the number, to know the limit did it.
 export def run-bounded [limit: duration, input: string, command: list<string>]: nothing -> record {
 	let flag = try {
 		mktemp --tmpdir-path (scratch temp-dir) bounded.XXXXXX | str trim
