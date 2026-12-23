@@ -1326,8 +1326,14 @@ const answering = async (door: number) => {
 };
 // What listens in the range from `door`, named: its command, pid and parent (`under`). Without lsof or
 // ps (a sandbox), the ports alone.
-const runOut = (cmd: string, args: string[]) => new Deno.Command(cmd, { args, stdout: "piped", stderr: "null" }).output()
-  .then((o) => new TextDecoder().decode(o.stdout), () => "");
+// lsof is /usr/sbin/lsof on a Mac, which a PATH without /usr/sbin (cron's) does not reach. A tool that cannot be started gives "":
+// Deno throws from output() itself, before it has a promise to catch.
+export const runOut = async (cmd: string, args: string[]) => {
+  try {
+    const bin = cmd === "lsof" && Deno.build.os === "darwin" ? "/usr/sbin/lsof" : cmd;
+    return new TextDecoder().decode((await new Deno.Command(bin, { args, stdout: "piped", stderr: "null" }).output()).stdout);
+  } catch { return ""; }
+};
 const nameListeners = async (ls: ReturnType<typeof listenersIn>) => {
   const named = [];
   for (const l of ls) {

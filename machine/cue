@@ -75,8 +75,8 @@ if [ -z "$real" ]; then
     case "$d" in */mise/shims) [ -x "$d/cue" ] && sawshim=1; continue ;; esac
     [ -f "$d/cue" ] && [ -x "$d/cue" ] || continue
     if [ "$(head -c 2 "$d/cue")" = '#!' ] && head -n 2 "$d/cue" | grep -q "^# cue, through the machine's memory budget"; then
-      # A plain-cue script (machine/cue-plain) stands at Homebrew's cue name: its keg, beside it, is the cue it fronts.
-      [ -z "$plain" ] && sed -n 3p "$d/cue" | grep -q '^# plain-cue shim' && plain=$d
+      # A plain-cue script (machine/cue-plain) stands at Homebrew's cue name: its keg, beside it, is the cue it fronts (one without a keg is passed over for the next).
+      [ -z "$plain" ] && [ -x "$d/../opt/cue/bin/cue" ] && sed -n 3p "$d/cue" | grep -q '^# plain-cue shim' && plain=$d
       continue
     fi
     real=$d/cue; break

@@ -1256,11 +1256,24 @@ Deno.test("on a PATH without /sbin and /usr/sbin (cron's) the wrapper learns und
   assertMatch(names[0], /^[0-9a-f]{32}$/, "the learned peak's id is the md5 of its key");
 });
 
-Deno.test("slot.ts reads the memory level on a PATH without /usr/sbin, and an unstartable tool is no crash", async () => {
-  const probe = `const s = await import(${JSON.stringify(new URL("../slot.ts", import.meta.url).href)}); console.log(JSON.stringify(await s.freeMemoryPct()))`;
+Deno.test("slot.ts reads the memory level and names a listener on a PATH without /usr/sbin, and a tool that cannot start gives the fallback, no crash", async () => {
+  const probe = `const s = await import(${JSON.stringify(new URL("../slot.ts", import.meta.url).href)});
+    console.log(JSON.stringify({ level: await s.freeMemoryPct(), listeners: await s.listeningOn([1]), missing: await s.runOut("/nonexistent/tool", []) }))`;
   const o = await new Deno.Command(Deno.execPath(), { args: ["eval", "--no-config", "--no-lock", probe], env: { PATH: "/usr/bin:/bin", HOME: await Deno.makeTempDir() }, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
-  const out = new TextDecoder().decode(o.stdout).trim();
   assertEquals(o.code, 0, new TextDecoder().decode(o.stderr));
-  if (Deno.build.os === "darwin") assert.ok(Number(out) >= 0 && Number(out) <= 100, `the level read as ${out}`);
-  else assertEquals(out, "null");
+  const r = JSON.parse(new TextDecoder().decode(o.stdout));
+  if (Deno.build.os === "darwin") assert.ok(r.level >= 0 && r.level <= 100, `the level read as ${r.level}`);
+  else assertEquals(r.level, null);
+  assertEquals(r.missing, "", "a tool that cannot be started answers nothing");
+  assertEquals(r.listeners.map((l: { port: number }) => l.port), [1], "listeningOn names what it can and shows the port alone otherwise");
+});
+
+Deno.test("a plain cue without a keg ahead of one with a keg is passed over", async () => {
+  const dir = await Deno.makeTempDir();
+  await plainMac(dir, false);
+  await Deno.rename(`${dir}/prefix`, `${dir}/nokeg`);
+  await plainMac(dir);
+  const r = await run(dir, ["export", "./spec"], { PATH: `${runtime}:${dir}/nokeg/bin:${dir}/prefix/bin:${deno}:${sysPath}`, CUE_UNKNOWN_GB: "1" });
+  assertEquals(r.code, 0, r.stderr);
+  assertMatch(r.stdout, /^keg cue export \.\/spec/);
 });
