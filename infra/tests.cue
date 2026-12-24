@@ -91,8 +91,9 @@ _softPlan: #Plan & {
 			"kept": _softBucket & {softDeleteDays: 30, keepNoncurrentDays: 90}
 			"both-rules": _softBucket & {deleteAfterDays: 7, keepNoncurrentDays: 90}
 			"plain": _softBucket
+			"newest": _softBucket & {keepNewerVersions: 50}
 		}
-		adopt: buckets: ["soft-only", "kept", "both-rules", "plain"]
+		adopt: buckets: ["soft-only", "kept", "both-rules", "plain", "newest"]
 	}
 }
 _softTofu: _softPlan.tofu.resource.google_storage_bucket
@@ -101,6 +102,9 @@ softOnlyHasNoRule: (_softTofu.soft_only.lifecycle_rule == _|_) & true
 noncurrentRuleOnly: _softTofu.kept.lifecycle_rule & [{action: type: "Delete", condition: {with_state: "ARCHIVED", days_since_noncurrent_time: 90}}]
 noncurrentTurnsOnVersioning: _softTofu.kept.versioning.enabled & true
 bothRules: _softTofu.both_rules.lifecycle_rule & [{action: type: "Delete", condition: age: 7}, {action: type: "Delete", condition: {with_state: "ARCHIVED", days_since_noncurrent_time: 90}}]
+newestVersionsRule: _softTofu.newest.lifecycle_rule & [{action: type: "Delete", condition: {with_state: "ARCHIVED", num_newer_versions: 50}}]
+newestTurnsOnVersioning: _softTofu.newest.versioning.enabled & true
+newestNeedsACount: _ok & {buckets: "my-app-assets": _softBucket & {keepNewerVersions: 0}} & matchN(0, [#Project])
 plainHasNeither: [_softTofu.plain.soft_delete_policy == _|_, _softTofu.plain.lifecycle_rule == _|_] & [true, true]
 softDeleteTooShort: _ok & {buckets: "my-app-assets": _softBucket & {softDeleteDays: 6}} & matchN(0, [#Project])
 softDeleteTooLong: _ok & {buckets: "my-app-assets": _softBucket & {softDeleteDays: 91}} & matchN(0, [#Project])
