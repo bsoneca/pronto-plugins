@@ -1322,7 +1322,7 @@ Deno.test("with no real deno anywhere, cue runs as asked and says it is unbudget
 // The cue guard (machine/guard) kills a cue with SIGKILL and logs the line after it, with the ancestors of the process it killed
 // (anc=). The fake cue here does both to itself: the line first, naming its ancestors as the process table does (the wrapper is
 // among them), or another wrapper's, or from before this run, or no line at all; then SIGKILL.
-type Line = "own" | "other" | "stale" | "none" | "alone";
+type Line = "own" | "other" | "stale" | "none" | "alone" | "rounded" | "only";
 const guardKilled = async (dir: string, line: Line) => {
   await Deno.mkdir(`${dir}/bin`, { recursive: true });
   await Deno.writeTextFile(`${dir}/bin/cue`, `#!/bin/sh
@@ -1330,7 +1330,7 @@ p=$$; anc=
 for i in 1 2 3 4 5 6 7 8; do p=$(ps -o ppid= -p $p | tr -d ' '); [ "\${p:-0}" -gt 1 ] || break; anc="$anc\${anc:+,}$p"; done
 [ ${line === "other" ? 1 : 0} = 1 ] && anc=999999,999998
 t=$(date +%s); [ ${line === "stale" ? 1 : 0} = 1 ] && t=$((t - 3600))
-[ ${line === "none" ? 1 : 0} = 1 ] || echo "2026-12-24T11:20:20-0300 t=$t stopped pid=$$ reason=memory count=3 totalGiB=${line === "alone" ? "50.0" : "47.4"} limitGiB=44.0 workerGiB=${line === "alone" ? "50.0" : "9.0"} ppid=1 anc=$anc cwd=\"/x\" cmd=\"cue vet\"" >> "${dir}/guard.log"
+[ ${line === "none" ? 1 : 0} = 1 ] || echo "2026-12-24T11:20:20-0300 t=$t stopped pid=$$ reason=memory count=${line === "only" ? 1 : 3} totalGiB=${line === "alone" ? "50.0" : line === "rounded" ? "44.4" : line === "only" ? "44.1" : "47.4"} limitGiB=44.0 workerGiB=${line === "alone" ? "50.0" : line === "rounded" ? "44.0" : line === "only" ? "44.1" : "9.0"} ppid=1 anc=$anc cwd=\"/x\" cmd=\"cue vet\"" >> "${dir}/guard.log"
 kill -9 $$
 `);
   await Deno.chmod(`${dir}/bin/cue`, 0o755);
@@ -1355,14 +1355,17 @@ for (const [path, env] of [["claimed", { CUE_UNKNOWN_GB: "1" }], ["direct", {}]]
     assertMatch(r.stderr, /cue: stopped by the cue guard \(dev\.pronto\.cue-guard, log .*\/guard\.log\): the cues on this Mac together held 47\.4 GiB, over its limit of 44\.0 GiB \(memory\), and this one held 9\.0 GiB\. The exit code stays as the run had it; run it again when other evaluations have finished\./);
   });
 
-  Deno.test(`a cue that alone held more than the limit is not told to run again, but that it needs a higher limit (${path} path)`, async () => {
-    const dir = await fresh();
-    await guardKilled(dir, "alone");
-    const r = await run(dir, ["vet", "./spec"], { ...env, CUE_GUARD_LOG: `${dir}/guard.log` });
-    assertEquals(r.code, killedCode(path), r.stderr);
-    assertMatch(r.stderr, /cue: stopped by the cue guard \(dev\.pronto\.cue-guard, log .*\/guard\.log\): this evaluation alone held 50\.0 GiB, more than the guard's limit of 44\.0 GiB, so running it again stops it again\. It needs a higher limit with the virtual machines off \(PRONTO-4905\)\./);
-    assertEquals(r.stderr.includes("run it again when"), false, r.stderr);
-  });
+  // The log rounds to a tenth of a GiB: a run of 44.0 beside a limit of 44.0 held the limit, and the only cue stopped did it alone.
+  for (const line of ["alone", "rounded", "only"] as const) {
+    Deno.test(`a cue that alone held the limit is not told to run again, but that it needs a higher limit: ${line} (${path} path)`, async () => {
+      const dir = await fresh();
+      await guardKilled(dir, line);
+      const r = await run(dir, ["vet", "./spec"], { ...env, CUE_GUARD_LOG: `${dir}/guard.log` });
+      assertEquals(r.code, killedCode(path), r.stderr);
+      assertMatch(r.stderr, /cue: stopped by the cue guard \(dev\.pronto\.cue-guard, log .*\/guard\.log\): this evaluation alone held \d\d\.\d GiB, which reaches the guard's limit of 44\.0 GiB, so running it again stops it again\. It needs a higher limit with the virtual machines off \(PRONTO-4905\)\./);
+      assertEquals(r.stderr.includes("run it again when"), false, r.stderr);
+    });
+  }
 
   for (const line of ["other", "stale", "none"] as const) {
     Deno.test(`a kill the guard did not cause is not blamed on it: ${line === "other" ? "another run's line" : line === "stale" ? "a line from before this run" : "no line"} (${path} path)`, async () => {

@@ -31,7 +31,7 @@ int main(int argc, char **argv) {
     if (argc != 5 && argc != 6) return 2;
     const char *name = argv[1];
     double seconds = atof(argv[2]), limit = atof(argv[3]), scale = atof(argv[4]), ceiling = argc == 6 ? atof(argv[5]) : 0, above = 0;
-    double t0 = now(), prev = t0, max = 0, maxreal = 0, over = 0, drain = scale / SECONDS_PER_GIB; // MiB freed a second
+    double t0 = now(), prev = t0, max = 0, maxreal = 0, maxflight = 0, flight_s = 0, over = 0, drain = scale / SECONDS_PER_GIB; // MiB freed a second
     int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_UID, (int)getuid()}, maxproc, most = 0;
     size_t len = sizeof maxproc;
     sysctlbyname("kern.maxproc", &maxproc, &len, NULL, 0);
@@ -46,7 +46,11 @@ int main(int argc, char **argv) {
         int n = 0;
         for (size_t i = 0; i < len / sizeof *table && n < MAXP; i++) {
             struct rusage_info_v2 r;
-            if (strcmp(table[i].kp_proc.p_comm, name) || proc_pid_rusage(table[i].kp_proc.p_pid, RUSAGE_INFO_V2, (rusage_info_t *)&r)) continue;
+            struct proc_bsdinfo info;
+            // As the guard reads a process (measure() in guard.c): a process that is dying, a zombie that the table still lists with no memory, is not there.
+            if (strcmp(table[i].kp_proc.p_comm, name) ||
+                proc_pidinfo(table[i].kp_proc.p_pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info || info.pbi_status == SZOMB ||
+                proc_pid_rusage(table[i].kp_proc.p_pid, RUSAGE_INFO_V2, (rusage_info_t *)&r)) continue;
             after[n].pid = table[i].kp_proc.p_pid;
             after[n].mib = r.ri_phys_footprint / 1048576.0;
             sum += after[n].mib;
@@ -70,12 +74,14 @@ int main(int argc, char **argv) {
         nbefore = n;
         if (sum > max) max = sum;
         if (sum + inflight > maxreal) maxreal = sum + inflight;
+        if (inflight > maxflight) maxflight = inflight;
+        if (inflight > 0) flight_s += t - prev;
         if (n > most) most = n;
         if (sum > limit) over += t - prev;
         if (ceiling > 0 && sum + inflight > ceiling) above += t - prev;
         prev = t;
         usleep(1000);
     }
-    printf("max_total_MiB=%.1f max_real_MiB=%.1f max_procs=%d over_limit_s=%.3f over_ceiling_s=%.3f\n", max, maxreal, most, over, above);
+    printf("max_total_MiB=%.1f max_real_MiB=%.1f max_inflight_MiB=%.1f inflight_s=%.3f max_procs=%d over_limit_s=%.3f over_ceiling_s=%.3f\n", max, maxreal, maxflight, flight_s, most, over, above);
     return 0;
 }

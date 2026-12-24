@@ -66,7 +66,7 @@ configured and not running at that moment: the factory VM 24 GiB and the release
 forty cues growing at 3.5 GiB/s each (`overshoot`). The limit has to be at most 53 − 8 = 45 GiB, and is 44.
 
 **The range**, then, is above 40.3 and at most 45 GiB: not empty, but one the limit has to be chosen in with care. It is empty if cues
-grow faster: at 8 GiB/s each the overshoot is 14 to 17.5, the limit would have to be 35 or lower, below the pool's 40; no record of a
+grow faster: at 8 GiB/s each the overshoot is 15 to 17.5, the limit would have to be 35 or lower, below the pool's 40; no record of a
 real cue comes near that (below).
 
 **A large evaluation.** One that holds more than the limit by itself, such as the 60.8 GiB one in the records, does not fit beside the VMs.
@@ -92,37 +92,41 @@ runtime is the same in both, which only makes a look of the fixture longer). `..
 The most memory that can appear between two looks is `processes × growth × (interval + look + stops)`: 40 × 3.5 × 0.051 = 7 GiB.
 
 A killed process leaves the process table, and so the guard's view, in 1 to 3 ms, but the kernel frees its memory afterwards: about 16 ms a GiB (a 2 GiB
-process 33 ms, a 12 GiB one 136 ms to be reaped). The sampler of the tests (`../tests/guard/total.c`) therefore counts a process that vanished as still holding
-what it held at the last look, draining at that rate, and reports two peaks: the one the guard sees and the one the Mac holds. Forty cues growing together
-with the limit at 44 (five runs each at 50 ms; three at 200 ms), highest total of the Mac, in GiB:
+process 33 ms, a 6 GiB one 86 ms, a 12 GiB one 136 ms to be reaped). The sampler of the tests (`../tests/guard/total.c`) therefore counts a process that vanished
+(by the same reading the guard makes of one: `proc_pidinfo`, not a zombie, a footprint) as still holding what it held at the last look, draining at 16 ms a GiB, and reports
+two peaks: the one the guard sees and the one the Mac holds. A test kills one stand-in under a sampler and holds that the count drains over the time the kernel takes.
+Forty cues growing together, limit 44, 50 ms (five runs each; three at 200 ms), highest total the Mac holds, in GiB, and how long it was over the 53 GiB left for cue:
 
-| growth of each | predicted | peak at 50 ms | peak at 200 ms |
-|---|---|---|---|
-| 1 GiB/s | 46 | 46.0 to 47.5 | |
-| 3.5 GiB/s | 51 | 50.5 to 51.5 | 67 |
-| 8 GiB/s | 60 | 57.5 to 62.5 | 90 to 104 |
+| growth of each | predicted | peak at 50 ms | over 53 GiB | peak at 200 ms |
+|---|---|---|---|---|
+| 1 GiB/s | 46 | 45.8 to 46.2 | never | |
+| 3.5 GiB/s | 51 | 50.2 to 53.5 | once, by 0.5 GiB for 11 ms | 68.0 to 69.2 |
+| 8 GiB/s | 60 | 59.0 to 61.5 | 60 to 100 ms, by up to 8.5 GiB | 100.5 to 102.0 |
 
-Counting the memory still being freed adds at most 0.5 GiB for forty growing cues: the peak comes before the kills, and a round of kills frees faster than the
-survivors regrow. It matters only beside **one large victim**, whose memory stays held for about 16 ms a GiB after the guard has stopped it while the growing cues
-beside it climb back toward the limit. Measured the same way, forty cues growing at 3.5 GiB/s beside one cue held at a fixed size:
+With forty equal cues the memory still being freed adds up to 1 GiB: the peak comes before the kills, and a round of kills frees faster than the survivors regrow. It is large beside
+**one large victim**. Its memory stays held for about 16 ms a GiB after the guard has stopped it, while the growing cues beside it climb back to the limit,
+and the guard sees none of it. Forty cues growing at 3.5 GiB/s beside one cue held at a fixed size (ten runs each):
 
-| the large cue | runs | highest total of the Mac | over the 53 GiB left for cue |
-|---|---|---|---|
-| 30 GiB | 21 | 50.2 to 54.0 in 20 runs, 57.2 in one | in two runs: by 1 GiB for 11 ms, by 4 GiB once |
-| 40 GiB | 6 | 51.5 in one; 59.5 to 62.2 in five | by 6.5 to 9 GiB for 18 to 38 ms |
-| none | 5 | 50.5 to 51.5 | never |
+| the large cue | highest total the Mac holds | over the 53 GiB left for cue |
+|---|---|---|
+| 30 GiB | 64.8 to 67.8 GiB (the guard sees 50.0 to 52.8) | 0.29 to 0.40 s, by up to 14.8 GiB |
+| 40 GiB | 75.5 to 79.8 GiB (the guard sees 55.5 to 65.0) | 0.54 to 0.61 s, by up to 26.8 GiB |
+| none | 50.2 to 53.5 GiB | once, by 0.5 GiB for 11 ms |
 
-So in this rare case (a large evaluation and a burst of forty growing cues together) the Mac goes over what is left for cue **for a moment, by up to 9 GiB for
-under 40 ms, when both VMs are on**: it is in memory pressure, with 128 GiB in all, not out of memory. The limit cannot go lower to prevent it: the pool admits 40, and the range is empty
-for that case (it would have to be 36 or lower).
+**The 44 GiB limit was chosen on forty equal cues and does not cover this case.** A large evaluation, held while forty unbudgeted cues grow at the fastest rate a real one has
+reached, takes the Mac over what is left for cue **by 15 to 27 GiB for about half a second**. With the other 75 GiB held (both VMs on, the rest of the Mac busy) that is 140 to 155 GiB of
+128: the Mac swaps and is under pressure for that half second, and the watchdog's pressure rule, not this guard, is what acts if it lasts. No limit fixes it: the range of limits is empty
+(at 3.5 GiB/s it would have to be 29 or lower beside a 30 GiB cue and 17 or lower beside a 40 GiB one, below the pool's 40). What would change the case is for the guard to count a stopped
+process's memory as held until it is freed, which stops more healthy cues for memory that is about to come back; that is not done here.
 
-At every other case measured the peak stays under the 53 GiB. At 200 ms it would not (67 at 3.5 GiB/s), which is why the interval is 50 ms.
+The same holds at 8 GiB/s with forty equal cues: 59 to 61.5 GiB, over the 53 for 60 to 100 ms, and the range is empty there too (the limit would have to be 35 or lower). At 200 ms instead of 50 ms
+the forty equal cues at 3.5 GiB/s peak at 68 to 69, which is why the interval is 50 ms.
 
 ## Install and go back
 
 ```sh
-bin/pronto-machine guard install    # build guard.c, keep the old files, install the new ones, check the new version is the one running
-bin/pronto-machine guard restore    # put the kept files back, and check them the same way
+bin/pronto-machine guard install    # build guard.c, start the new guard beside the old, stop the old when the new has proved itself
+bin/pronto-machine guard restore    # the same with the version that was kept
 bin/pronto-machine guard check      # is the installed guard this checkout's? exit 0 current, 1 stale, 3 not installed
 bin/pronto-machine guard limits     # the limit, the pool's budget and what the Mac has left; exit 1 when they do not fit
 bin/pronto-machine guard build      # only the build
@@ -131,42 +135,47 @@ bin/pronto-machine guard build      # only the build
 Run them as the owner, never with `sudo`: `install` and `restore` ask for sudo themselves, and only for `install`, `mv`, `rm` and
 `launchctl` on the fixed paths below. Nothing from this checkout runs as root.
 
-`install`: first the limit is checked against the pool's budget and the Mac (above; before sudo is asked). It builds `guard.c` with
-`cc -Wall -Wextra -Werror -DLIMIT_GIB=<limit>`, version = the first 12 hex digits of the SHA-256 of the source and the limit (so a changed
-source or limit is a new version), checks that the build it just made runs (`--audit`, `--version`), and prints the SHA-256 of what it will install. If
-this version is already running it stops there. Otherwise it copies the installed binary and plist to
-`/private/var/db/dev.pronto.cue-guard/previous/` (one generation: an install of a version already in place keeps the older one), puts the new
-ones in place by rename, and restarts the daemon (`launchctl kickstart -k`, or bootout and bootstrap when the plist changed, since launchd
-reads a plist only when it loads the job). Then it checks, for up to 20 s, that launchd runs a process other than the one it replaced,
-whose program is the installed binary; for up to 10 s more, that the log has that pid's line `started version=<this version>`; and that the
-installed file is the built one. If any of that fails it puts the old files back by the same steps and checks them (the same pid test;
-the first guard did not say its version, so it is checked by SHA-256). The restart leaves about 2 to 3 seconds (`ThrottleInterval`)
-without a guard.
+**Two labels.** The guard is one of two launchd jobs, `dev.pronto.cue-guard` and `dev.pronto.cue-guard.b`, each with its own binary and plist and the one log. `install` and `restore`
+put the new guard under the label that is not the current one, start it, and wait until it has proved itself: the same process alive for `stable` seconds, longer than the plist's
+`ThrottleInterval` (2 s) after which launchd would start a guard that died, and, for a guard that says its version, its `started version=` line in the log. Only then is it recorded as current
+(`/private/var/db/dev.pronto.cue-guard/current`, root-owned), the guard it replaces copied to `previous/`, and the old job stopped and its files removed. Until then the old guard has never been stopped, so a failure,
+a signal or a kill at any step leaves a guard running, and the way back is only to stop and remove the new one. The next `install` or `restore` removes whatever the other label still holds
+(a leftover of one that did not finish) before it starts, and always loads the new plist afresh, so a plist placed and never loaded is never mistaken for a loaded one.
+A guard the owner removed before is not started again: a failed install with no guard before it leaves no file and starts nothing.
 
-`restore` is the same last step on its own, and works whether or not the new guard runs.
+Two guards run side by side for the seconds a guard proves itself. That is harmless: each stops the largest cue while the sum is over its own limit, so the stricter limit wins, a victim the
+other has already stopped is found gone and skipped without a line, and both write to the one log (each its own `started` line; a stop is logged by the one that made it).
+
+`previous/` is only ever a guard that had proved itself and been recorded as current, so a build that never ran cannot replace it. `restore` is an install of that guard, and keeps the one it replaces in turn.
+A kept guard that no longer starts replaces nothing: the running guard stays.
+
+`install` first checks the limit against the pool's budget and the Mac (above; before sudo is asked). It builds `guard.c` with `cc -Wall -Wextra -Werror -DLIMIT_GIB=<limit>`, version = the first 12 hex digits of the SHA-256 of the source and the limit,
+checks that the build it just made runs (`--audit`, `--version`), and prints the SHA-256 of what it will install; each file is checked against that digest before and after its copy. If this version is already current and running it stops there.
+
+**An installed binary is never run to ask its version.** `check`, `install` and `restore` read the version out of the file (a `cue-guard-version=<12 hex>` string built in), and the first guard, which has none, is known by its SHA-256 (`09691c20…`, the one its own installer pins). Its source returns 2 on any argument but `--audit` before it reads a single process, so even run with `--version` it would not have entered its loop; a binary that is neither is an unknown version and is not run.
 
 ### What root runs and who can change it
 
 | path | owner and mode | checked |
 |---|---|---|
-| `/Library/PrivilegedHelperTools/dev.pronto.cue-guard` | root:wheel 0755 | before and after: not a link, no setuid, no group or other write, no ACL |
-| `/Library/LaunchDaemons/dev.pronto.cue-guard.plist` | root:wheel 0644 | the same, and its content: one argument, the binary above; no environment, other program, user, folder or watch; its log is `/var/log/dev.pronto.cue-guard.log` |
-| `/private/var/db/dev.pronto.cue-guard/previous/{guard,plist}` | root:wheel 0755, 0644, in folders 0755 | the same, before they are restored |
+| `/Library/PrivilegedHelperTools/dev.pronto.cue-guard`, `….b` | root:wheel 0755 | before and after: not a link, no setuid, no group or other write, no ACL |
+| `/Library/LaunchDaemons/dev.pronto.cue-guard.plist`, `….b.plist` | root:wheel 0644 | the same, and its content: its own label, one argument, its own binary; no environment, other program, user, folder or watch; its log is `/var/log/dev.pronto.cue-guard.log` |
+| `/private/var/db/dev.pronto.cue-guard/{current,previous/guard,previous/plist}` | root:wheel 0644, 0755, 0644, in folders 0755 | the same, before they are used |
 | every folder above these | owned by root, not writable by the group or others | up to `/`, links resolved |
 
-Every file reaches its place as a root-owned copy beside it (`.<name>.new`), compared with its source by SHA-256, and renamed over
-the target. The daemon reads and runs nothing a user can write: the process table and the processes' own names, folders and command
-lines (data it escapes), and the files above; its limit is a number fixed at build. The checkout, the build folder and the wrapper are never run or read by root.
+Every file reaches its place as a root-owned copy beside it (`.<name>.new`), compared with the printed digest, and renamed over the target. The daemon reads and runs nothing a user can write: the process table and the processes' own names, folders and command lines (data it escapes), and the files above; its limit is a number fixed at build. The checkout, the build folder and the wrapper are never run or read by root.
 What a same-user attacker can do: swap the build between the build and the copy (the copy is compared with the build's SHA-256, which the install prints
 for the owner to compare with the source), or edit this script before it is run: both are the owner's own trust, since sudo asks
 for the password. They cannot change what the daemon runs afterwards.
 
 ## Tests
 
-`deno test -A machine/tests/guard_test.ts`: the guard's decisions in C (which workers, a start time that no longer matches, a pid that is
-another program, a process that exits while it is read, the escaping); stand-ins for a runaway beside a small one, the fewest stopped,
-thirty small ones left alone, another name left alone; the log's fields and a hostile command line; forty growing stand-ins at 3.5 and 8
-GiB/s; the limit against the pool's budget (the same figure as slot.ts's own `cueMemBudget` in thirteen ways of setting it) and the Mac;
-and the install in a folder that stands for the machine's root (with a `launchctl` that runs the built guard as an ordinary process):
-install, install again, restore, a new guard that does not start, a changed plist, no guard installed, and each refusal above.
-`machine/tests/cue_test.ts` holds the wrapper's message and the cases where it must stay quiet.
+`deno test -A machine/tests/guard_test.ts`: the daemon. The guard's decisions in C (which workers, a start time that no longer matches, a name or a user that is not a cue's, a pid that is another program, a process that
+exits while it is read, the escaping); stand-ins for a runaway beside a small one, the fewest stopped, thirty small ones left alone, another name left alone; the log's fields and a hostile command line; the sampler's count of memory
+still being freed; forty growing stand-ins at 3.5 and 8 GiB/s. Each run names its stand-ins itself, so two runs on one Mac do not touch each other.
+
+`deno test -A machine/tests/guard_install_test.ts`: the install, restore and check, in a folder that stands for the machine's root with a `launchctl` that runs the built guard as an ordinary process, one per label. A TERM or a KILL at each of the
+eight steps of an install and seven of a restore (and a second signal during the rollback) with, after each, a guard running and the next install finishing; a new guard that fails to bootstrap, never says it started, or dies after a second; no guard before it; a source or a copy that
+changes after its digest was printed; a kept guard or plist that is not root-owned; the refusals above; the limit against the pool's budget (the same figure as slot.ts's `cueMemBudget` in thirteen ways of setting it) and the Mac.
+
+`machine/tests/cue_test.ts` holds the wrapper's messages and the cases where it must stay quiet.

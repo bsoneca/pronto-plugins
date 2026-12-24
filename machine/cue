@@ -74,16 +74,17 @@ guardnote() {
     gline=$(tail -n 300 "$glog" 2>/dev/null | awk -v me="$$" -v since="$2" '
       function kv(k,   i) { for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) return substr($i, length(k) + 2); return "" }
       / stopped pid=/ && kv("t") + 0 >= since + 0 && ("," kv("anc") ",") ~ ("," me ",") {
-        line = kv("workerGiB") " " kv("totalGiB") " " kv("limitGiB") " " kv("reason") " " ((kv("workerGiB") + 0 > kv("limitGiB") + 0) ? "alone" : "shared") }
+        line = kv("workerGiB") " " kv("totalGiB") " " kv("limitGiB") " " kv("reason") " " ((kv("count") + 0 == 1 || kv("workerGiB") + 0 >= kv("limitGiB") + 0) ? "alone" : "shared") }
       END { print line }')
     [ -n "$gline" ] && break
     gtry=$((gtry - 1)); [ "$gtry" -gt 0 ] && sleep 0.2
   done
   [ -n "$gline" ] || return 0
   set -- $gline
-  # A run that held more than the limit by itself is stopped again whenever it is run again: it is not told to wait.
+  # A run that held the limit by itself is stopped again whenever it is run again: it is not told to wait. The log rounds to a tenth of a GiB, so a
+  # worker of 44.0 beside a limit of 44.0 is one that held it, and a stop of the only cue (count=1) is one that did alone.
   if [ "$5" = alone ]; then
-    echo "cue: stopped by the cue guard (dev.pronto.cue-guard, log $glog): this evaluation alone held $1 GiB, more than the guard's limit of $3 GiB, so running it again stops it again. It needs a higher limit with the virtual machines off (PRONTO-4905). The exit code stays as the run had it." >&2
+    echo "cue: stopped by the cue guard (dev.pronto.cue-guard, log $glog): this evaluation alone held $1 GiB, which reaches the guard's limit of $3 GiB, so running it again stops it again. It needs a higher limit with the virtual machines off (PRONTO-4905). The exit code stays as the run had it." >&2
   else
     echo "cue: stopped by the cue guard (dev.pronto.cue-guard, log $glog): the cues on this Mac together held $2 GiB, over its limit of $3 GiB ($4), and this one held $1 GiB. The exit code stays as the run had it; run it again when other evaluations have finished." >&2
   fi
