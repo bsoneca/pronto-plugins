@@ -79,12 +79,13 @@ select: {
 	live: [...string] | *[]
 	outside: [...string] | *[]
 }
-// The stack's database, for a `database` step (POSTGRES_DB, where set, wins).
+
 // What a page error does to a run: by default it fails its scenario. `reportOnly` is for an app that cannot yet: it names at least one
 // issue key (the open bug behind it), the errors are printed with those keys and no longer fail. A declared error (`expectPageErrors`) that
 // did not come, and a page that did not answer, still fail.
 pageErrors: {reportOnly?: [=~"^[A-Z][A-Z0-9]*-[0-9]+$", ...=~"^[A-Z][A-Z0-9]*-[0-9]+$"]}
 
+// The stack's database, for a `database` step (POSTGRES_DB, where set, wins).
 database?: string
 // The app's passkey sign-in, for a `signIn` step: what opens it (the first of them shown) and its
 // passkey's button.

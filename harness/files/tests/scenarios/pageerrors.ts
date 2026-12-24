@@ -80,3 +80,6 @@ export const settlePageErrors = (entries: PageErrorEntry[], reportOnly?: string[
     printed: entries.length ? `page errors${reportOnly ? ` (report only, not failing: ${reportOnly.join(", ")})` : ""}:\n${entries.map((e) => e.line).join("\n")}` : "",
   };
 };
+
+// A failed scenario is run again alone for a flake only when no page error blocks the run: a printed (report-only) error does not stop it.
+export const flakeRerunAllowed = (entries: PageErrorEntry[], reportOnly?: string[]) => settlePageErrors(entries, reportOnly).blocking.length === 0;

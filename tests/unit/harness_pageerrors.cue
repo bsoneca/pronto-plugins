@@ -101,4 +101,14 @@ cases: {
 		{call: "harness.reportOnlyRefused", args: [[]], matches: "pageErrors", why: "an empty list hides errors without naming why"},
 		{call: "harness.reportOnlyRefused", args: [["soon"]], matches: "pageErrors"},
 	]}
+
+	// A failed scenario is run again alone for a flake unless a page error blocks the run.
+	"a report-only app with a thrown error still reruns its failed scenarios for a flake": {suite: "harness", steps: [
+		{call: "harness.flakeRerun", args: [[_thrown], ["PRONTO-4801"]], expect: true, why: "the error is only printed"},
+	]}
+	"a blocking page error prevents the flake rerun, by default and in a report-only app": {suite: "harness", steps: [
+		{call: "harness.flakeRerun", args: [[_thrown]], expect: false},
+		{call: "harness.flakeRerun", args: [[{id: "s2", kind: "missing", line: "s2/tess: declared"}], ["PRONTO-4801"]], expect: false},
+		{call: "harness.flakeRerun", args: [[]], expect: true},
+	]}
 }

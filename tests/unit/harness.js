@@ -1078,7 +1078,7 @@ export const declaredMatches = (declared, run, thrown) => declaredErrors(declare
 export const declaredNever = (declared, run, thrown) => declaredErrors(declared, run).filter((m) => !thrown.includes(m));
 
 // What a run does with the page errors it counted (pageerrors.ts settlePageErrors), and what the schema says of pageErrors.reportOnly.
-import { settlePageErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
+import { flakeRerunAllowed, settlePageErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
 export const pageErrorsSettled = (entries, reportOnly) => settlePageErrors(entries, reportOnly);
 export async function reportOnlyRefused(reportOnly) {
   const dir = await Deno.makeTempDir();
@@ -1089,3 +1089,4 @@ export async function reportOnlyRefused(reportOnly) {
     return r.success ? null : new TextDecoder().decode(r.stderr).split("\n").find((l) => l.includes("pageErrors")) ?? "refused";
   } finally { await Deno.remove(dir, { recursive: true }); }
 }
+export const flakeRerun = (entries, reportOnly) => flakeRerunAllowed(entries, reportOnly);
