@@ -802,8 +802,8 @@ jobs:
           sayt test@android
           grep -ho 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' android/app/build/test-results/testDebugUnitTest/*.xml
 
-  # The terminal mode's JVM tests (the seal of its sealed storage): a terminal app is written beside
-  # the example's toolchain config, then Gradle runs its unit tests.
+  # Start with only the counter's web program and toolchain. Its checked-in
+  # Android project uses vault mode and must never supply the terminal's UI.
   android-terminal:
     runs-on: ubuntu-24.04
     steps:
@@ -812,23 +812,33 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/install-sayt
       - uses: ./.github/actions/gradle-cache
-      - name: Write the terminal host into a scratch app
+      - name: Generate and refresh the terminal from a web-only app
         run: |
           app=$RUNNER_TEMP/term
           mkdir -p "$app/.config/mise"
           printf 'package term\n' > "$app/program.cue"
           cp -r examples/hello-android/.config/mise/. "$app/.config/mise/"
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" ./bin/pronto-android "$app" term
+          cp -r examples/hello-android/{.mise.toml,mise.lock,shell,messages} "$app/"
+          for pass in generate refresh; do
+            echo "$pass"
+            "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" ./bin/pronto-android "$app"
+            test ! -e "$app/android/app/src/main/assets/screen.js"
+            diff -r examples/hello-android/shell "$app/shell"
+            diff -r examples/hello-android/messages "$app/messages"
+          done
           echo "APP=$app" >> "$GITHUB_ENV"
+      - name: Build the APK and verify the zero-code portability contract
+        working-directory: ${{ env.APP }}
+        run: |
+          sayt --script tools.nu mise trust .mise.toml
+          sayt --script tools.nu mise trust .config/mise/conf.d/android.toml
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install java android-sdk gradle github:denoland/deno github:FiloSottile/mkcert github:bonisoft3/omnishell
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt setup@android
+          sayt build@android
+          bash "$GITHUB_WORKSPACE/android/test/portability.sh"
       - name: Run the terminal's Kotlin unit tests
         working-directory: ${{ env.APP }}
         run: |
-          sayt --script tools.nu mise trust .config/mise/conf.d/android.toml
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install java android-sdk gradle
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt setup@android
-          # The debug manifest names the network config build@android's bundle writes; a unit test needs only that it exists.
-          mkdir -p android/app/build/generated/debug-res/xml
-          printf '<?xml version="1.0" encoding="utf-8"?>\n<network-security-config/>\n' > android/app/build/generated/debug-res/xml/local_stack.xml
           sayt test@android
           grep -ho 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' android/app/build/test-results/testDebugUnitTest/*.xml
 

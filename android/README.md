@@ -2,13 +2,23 @@
 
 A native Android host for a pronto app: no WebView. The program's own handlers run under SES in QuickJS, screens are drawn by DivKit, and the toolchain is pinned through mise.
 
+## Zero-code Android portability contract
+
+**An app using supported Mecha views ships one implementation.** Start with the working web app and run [the generator and build](#use). The app supplies no Kotlin, Android layouts, DivKit cards, alternate HTML, or phone-only handlers. The plugin owns the entire native renderer and runtime. App identity, service URL, signing, optional capabilities and test scenarios are configuration.
+
+- Generate and refresh must leave the web program, screens, styles, messages and handlers untouched. A change to a shared view reaches the next Android build without a second edit. The build may inline CSS imports, convert fonts and assemble the split shell in its output directory.
+- The same user actions must reach the same handlers and produce the same navigation, validation and state changes. Verify a representative web journey on Android, including a state change and its visible result. Native typography and controls may differ; clipped content or an unreachable action is a failure.
+- Treat missing CSS, DOM or device behavior as a shared host gap. Reproduce it in a framework test and fix it here, without branching on an app or screen name. Report unsupported behavior until it works. A successful APK build alone does not establish parity.
+
+This contract covers the default terminal, not arbitrary browser APIs or a standalone HTML file. A [hatch](#hatches) requiring a separate renderer (for example WebGL) must be identified as an exception. Keep existing vault screens on refresh; never create one to bypass a terminal gap.
+
 ## What it adds
 
 - `android/`: a Gradle project from [`template/`](template), its package `dev.pronto.<name>`.
 - `.say.json` rules `setup`, `build`, `test` and `launch`, each answering `@android`.
 - `.config/mise/conf.d/android.toml`: Temurin JDK, the SDK's cmdline-tools, Gradle.
 - The bridges [a native terminal](../docs/native-terminal.md) names: sealed **storage** for `device` tables (built: SQLite, every value AES-256/GCM under an AndroidKeyStore key, see below), a **Keystore** key behind one biometric prompt (built for the terminal mode, opt-in: see Biometric unlock below), and an **autofill** service that runs the app's handler over its logins (built for both modes; opt-in in the terminal: see Autofill below).
-- `screen.js` and `autofill.json`, written once and then the app's.
+- `android/android.json` in terminal mode, seeded with an empty scenario list. The legacy vault mode keeps its own `screen.js` and `autofill.json`.
 
 ## Two modes
 
@@ -27,7 +37,7 @@ Beyond the basics, three things the app's stylesheets use are drawn, and the res
 
 ### The whole screen
 
-A page asks for the whole screen by setting `data-display="fullscreen"` on its `<html>`, as a web app's manifest says `display: fullscreen`. The terminal draws such a page edge to edge: `MainActivity` hides the status and navigation bars (a swipe shows them for a moment), lets the page draw into a cutout's short edges, and keeps only the cutout and the keyboard clear. `display.js` gives that page its viewport's height as well as its width, so `vh`, `vmin` and the height media queries resolve against the space it has; a rotation or a size change resizes it. A page that does not ask is drawn inside the bars, as before, and `vh` stays unsupported there, since a scrolled page has no height of its own. Its scenarios can assert `{fills: {of: selector, within?: 0.1}}`: the display is fullscreen and the element spans at least 90% of the screen along one axis (the driver's `{"display": true}`).
+A page requests edge-to-edge display with `<html data-display="fullscreen">`. `MainActivity` hides the system bars and keeps the cutout and keyboard clear. Other pages scroll inside the bars. Both modes resolve viewport units and height media queries against the available space and update on resize. A fullscreen scenario can assert `{fills: {of: selector, within?: 0.1}}` to check that the element spans at least 90% of one screen axis.
 
 ### The rehearsal build, versions and production (PRONTO-488)
 
@@ -100,7 +110,7 @@ A debug or rehearsal build takes other origins from the start extra `health_orig
 
 ### Hatches
 
-A web hatch is a host-DOM module (three.js, a canvas, Web Audio) that the phone cannot draw. The phone runs the hatch the way the Unity host does: through the app's binding under the hatch contract (pronto-csharp `docs/pronto-unity-hatch-contract.md`, v2). That binding is the app's `binding.json` and its pure module (`init`, `view`, `gesture`, `tick`, `ad`), and Unity runs the same files.
+A host-DOM module that uses supported APIs runs unchanged, including playback of packaged MP3s. A hatch that needs an unsupported renderer can use the Unity host's binding contract (pronto-csharp `docs/pronto-unity-hatch-contract.md`, v2). That binding is the app's `binding.json` and its pure module (`init`, `view`, `gesture`, `tick`, `ad`), and Unity runs the same files.
 
 - **Declaring one:** `android/android.json` names the bindings, for example `"hatches": {"battle": {"binding": "unity/hatches/battle/binding.json"}}`.
 - **Building:** `build@android` turns every host-DOM hatch the shell declares into one module of its own, with the hatch's imports inlined, because QuickJS resolves no relative import between the app's files. `TerminalEngine` registers each module at the hatch's web address, so omnishell mounts, pauses and stops it unchanged. A bound hatch's module is [`bound.js`](template/terminal/bound.js) over the app's pure module, and the web's module is never loaded.
@@ -163,11 +173,12 @@ From a bootstrapped pronto app whose four verbs are green:
 ./saytw launch@android
 ```
 
-`bin/pronto-android` exports [`host.cue`](host.cue)'s files with this repo's pinned CUE and writes them. The mise steps between are in the [root README](../README.md#pronto-android). The [`pronto-android` skill](../skills/pronto-android/SKILL.md) adds or refreshes the host and writes the phone screens. A working app: [`examples/hello-android`](../examples/hello-android).
+`bin/pronto-android` exports [`host.cue`](host.cue)'s files with this repo's pinned CUE and writes them. The mise steps between are in the [root README](../README.md#pronto-android). The [`pronto-android` skill](../skills/pronto-android/SKILL.md) adds or refreshes the host. Use `./saytw build@android` to build without launching.
 
 ## Tests
 
 - [`tests.cue`](tests.cue): the host's exported files, checked with `cue vet`.
+- The `android-terminal` CI job generates and refreshes a host from only the web counter and toolchain in [`hello-android`](../examples/hello-android). It checks for source changes, builds the APK and runs [`test/portability.sh`](test/portability.sh) against the original fixture. The separate `android-host` job exercises its legacy vault project.
 - [`test/host_test.ts`](test/host_test.ts): Deno tests of the template's `host.js`.
 - [`test/bound_test.ts`](test/bound_test.ts): Deno tests of the hatch driver `bound.js` over linkedom.
 - [`test/autofill`](test/autofill): the terminal autofill scenario on an emulator (see Autofill); the runner's pure parts (`nativeNodes`, `findNative`, `nativeHolds`) are cases in `tests/unit/android_scenarios.cue`.
