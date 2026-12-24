@@ -1705,10 +1705,14 @@ import (
 			"crudPool \(release.crudPool) x \(total) crud pods (\(r) and \(surge) in a rollout) exceeds three quarters of max_connections (\(_crudMax[0]))"
 		}],
 		// The probes' final numbers (PRONTO-4900): a readiness timeout at or over its period is two probes at once. Refused unless upstream's own probe is so and has not been changed here.
-		[for o in _all if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.readinessProbe != _|_ if c.readinessProbe.timeoutSeconds >= c.readinessProbe.periodSeconds
-			let was = [for u in _up if u.kind == "Deployment" && u.metadata.name == o.metadata.name for uc in u.spec.template.spec.containers if uc.name == c.name && uc.readinessProbe != _|_ {uc.readinessProbe}]
-			if !(len(was) > 0 && was[0].timeoutSeconds != _|_ && was[0].periodSeconds != _|_ && was[0].timeoutSeconds == c.readinessProbe.timeoutSeconds && was[0].periodSeconds == c.readinessProbe.periodSeconds) {
-			"\(o.metadata.name): container \(c.name)'s readiness timeout \(c.readinessProbe.timeoutSeconds) is not below its period \(c.readinessProbe.periodSeconds): a slow answer would be two probes at once"
+		[for o in _with if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.readinessProbe != _|_
+			let mine = [if c.name != _|_ if release.containerProbes[c.name] != _|_ if release.containerProbes[c.name].readiness != _|_ {release.containerProbes[c.name].readiness}, {}][0]
+			let final = (#TuneProbe & {in: c.readinessProbe, def: release.probes.readiness, own: mine, podGrace: 0}).out
+			let upT = [if c.readinessProbe.timeoutSeconds != _|_ {c.readinessProbe.timeoutSeconds}, -1][0]
+			let upP = [if c.readinessProbe.periodSeconds != _|_ {c.readinessProbe.periodSeconds}, -1][0]
+			if final.timeoutSeconds >= final.periodSeconds
+			if !(final.timeoutSeconds == upT && final.periodSeconds == upP) {
+			"\(o.metadata.name): container \(c.name)'s readiness timeout \(final.timeoutSeconds) is not below its period \(final.periodSeconds): a slow answer would be two probes at once"
 		}],
 		// containerProbes does something or is refused: a container of the render, a probe it has, one handler.
 		[for n, _ in release.containerProbes if len([for u in _with if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n {uc}]) == 0 {
