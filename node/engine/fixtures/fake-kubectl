@@ -23,9 +23,9 @@
 # pods, asked by its selector `fake-quiesce=<name>`, are one while its replicas are above 0.
 #
 # Rollout evidence (PRONTO-4872): evidence/<deployment>.json is what a Deployment whose rollout fails and its pods say when the engine reads them:
-# {"deployment": {...its JSON}, "pods": [...their JSON], "events": {"<pod>": [...]}, "logs": {"<pod>/<container>": text, "<pod>/<container>/previous": text},
-# "top": the lines `top nodes` prints, "refuse": [reads the API refuses: deployment, pods, events, logs, top], "hang": [reads that never answer]}. `kubectl logs` of a
-# container with no entry says the container is not available, as an API server does.
+# {"deployment": {...its JSON}, "replicasets": [...their JSON], "pods": [...their JSON], "events": {"<pod>": [...]}, "logs": {"<pod>/<container>": text, "<pod>/<container>/previous": text},
+# "top": the lines `top nodes` prints, "refuse": [reads the API refuses: deployment, replicasets, pods, events, logs, top], "hang": [reads that never answer]}. `kubectl logs` of a
+# container with no entry says the container is not available, as an API server does; `--tail` and `--limit-bytes` cut a log as the API server does (the last lines, then the first bytes of those).
 import json, os, sys
 
 d = os.environ["FAKE_DIR"]
@@ -514,6 +514,11 @@ if verb == "get" and exists("evidence") and len(args) > 1:
             if ev["deployment"]["metadata"]["name"] == args[1].split("/")[1]:
                 evidence_read(ev, "deployment")
                 out(ev["deployment"])
+    if args[1] == "replicasets" and opt("-l"):
+        for ev in evidence_files():
+            if ",".join(f"{k}={v}" for k, v in ev["deployment"]["spec"]["selector"]["matchLabels"].items()) == opt("-l"):
+                evidence_read(ev, "replicasets")
+                out({"items": ev.get("replicasets", [])})
     if args[1] == "pods" and opt("-l"):
         for ev in evidence_files():
             if ",".join(f"{k}={v}" for k, v in ev["deployment"]["spec"]["selector"]["matchLabels"].items()) == opt("-l"):
@@ -533,7 +538,13 @@ if verb == "logs" and exists("evidence"):
             key = args[1] + "/" + opt("-c") + ("/previous" if "--previous" in args else "")
             if key not in ev.get("logs", {}):
                 fail(f'Error from server (BadRequest): container "{opt("-c")}" in pod "{args[1]}" is waiting to start: ContainerCreating')
-            print(ev["logs"][key], end="")
+            text = ev["logs"][key]
+            flags = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in args if a.startswith("--") and "=" in a}
+            if "--tail" in flags:
+                text = "".join(text.splitlines(True)[-int(flags["--tail"]):])
+            if "--limit-bytes" in flags:
+                text = text.encode()[:int(flags["--limit-bytes"])].decode("utf-8", "ignore")
+            print(text, end="")
             sys.exit(0)
 
 if verb == "top" and exists("evidence"):

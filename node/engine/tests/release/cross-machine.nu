@@ -191,8 +191,19 @@ def test_a_failed_rollout_undoes_only_the_changed_deployments [] {
 	rm -rf $w.dir
 }
 
+# The environment of a run that fails a rollout and reads its evidence: a folder of its own to keep the app's logs in (none when `noHome`), the two time bounds when a case sets them.
+def evidence-env [w: record, c: record]: nothing -> record {
+	let bounds = if ($c | get -o bounds | default {} | is-empty) { {} } else { {PRONTO_EVIDENCE_SECONDS: ($c.bounds.seconds | into string), PRONTO_EVIDENCE_CALL_SECONDS: ($c.bounds.call | into string)} }
+	{PRONTO_EVIDENCE_DIR: (if ($c | get -o noHome | default false) { "off" } else { $w.dir | path join evidence })} | merge $bounds
+}
+
+# The mode of a file or folder, as octal digits.
+def mode-of [path: string]: nothing -> string {
+	^python3 -I -c 'import os,sys;print(format(os.stat(sys.argv[1]).st_mode & 0o777, "o"))' $path | str trim
+}
+
 def test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back [] {
-	print "test a failed rollout wait prints each unready pod's conditions, containers, events, logs and the server's usage before anything is rolled back, bounded, masked and honest about what it could not read (tests/rollout_evidence.cue)..."
+	print "test a failed rollout wait prints each unready pod's conditions, containers, events and the server's usage before anything is rolled back, bounded, masked, with the app's own text in a private file, and honest about what it could not read or left out (tests/rollout_evidence.cue)..."
 	let r = (test-data rolloutEvidence)
 	assert equal $r.exit_code 0 $r.stderr
 	mut failed = []
@@ -202,15 +213,21 @@ def test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back [] {
 		"aprende-electric" | save -f ($w.state | path join rollout_fail)
 		mkdir ($w.state | path join evidence)
 		$c.spec.scenario | to json | save -f ($w.state | path join evidence aprende-electric.json)
-		let bounds = if ($c.spec.bounds | is-empty) { {} } else { {PRONTO_EVIDENCE_SECONDS: ($c.spec.bounds.seconds | into string), PRONTO_EVIDENCE_CALL_SECONDS: ($c.spec.bounds.call | into string)} }
 		let started = (date now)
-		let run = (with-env $bounds { in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)") })
+		let run = (with-env (evidence-env $w $c.spec) { in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)") })
 		let took = ((date now) - $started)
 		let failure = (try {
 			let out = $"($run.stdout)\n($run.stderr)"
 			assert ($run.exit_code != 0) $"($c.name): the release failed: ($out)"
 			for t in $c.spec.says { assert (has $out $t) $"($c.name): the output says ($t)\n($out)" }
-			for t in $c.spec.silent { assert (not (has $out $t)) $"($c.name): the output does not say ($t)\n($out)" }
+			# the text as it is, not as `has` flattens it: `# #[` and `##[` differ only in a space
+			for t in $c.spec.silent { assert (not ($out | str contains $t)) $"($c.name): the output does not say ($t)\n($out)" }
+			mut at = -1
+			for t in $c.spec.order {
+				let i = ($run.stderr | str index-of $t)
+				assert ($i > $at) $"($c.name): ($t) comes after the one before it in the output\n($run.stderr)"
+				$at = $i
+			}
 			assert ($took < ($c.spec.maxSeconds * 1sec)) $"($c.name): took ($took), bound ($c.spec.maxSeconds) s"
 			# the evidence comes before the account of the failure, which keeps kubectl's own error, and before the rollback, which still happens
 			assert (($run.stderr | str index-of "did not finish its rollout") < ($run.stderr | str index-of "the release failed")) $"($c.name): the evidence comes first"
@@ -222,13 +239,77 @@ def test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back [] {
 			let between = ($log | skip ($failed_at + 1) | first ($undone_at - $failed_at - 1))
 			assert ($between | where {|k| ($k | split row " " | first) in [get logs top] } | is-not-empty) $"($c.name): the evidence was read before the rollback"
 			assert equal ($between | where {|k| ($k | split row " " | first) not-in [get logs top] }) [] $"($c.name): only reads between the failed wait and the rollback"
-			assert equal ($between | where {|k| $k | str contains "secret" }) [] $"($c.name): no Secret was read"
+			assert equal ($between | where {|k| $k =~ "secret" }) [] $"($c.name): no Secret was read"
+			# every log is read as its last lines and its first bytes, never whole
+			for l in ($between | where {|k| $k | str starts-with "logs " }) { assert ($l | str contains "--tail=200 --limit-bytes=262144") $"($c.name): a log is read with its limits: ($l)" }
+			# the app's own text: one file, readable by the release user alone, outside the repository
+			let dir = ($w.dir | path join evidence)
+			let files = if ($dir | path exists) { glob $"($dir)/*" } else { [] }
+			if $c.spec.noFile {
+				assert equal $files [] $"($c.name): no file of the app's text"
+			} else if not ($c.spec.fileSays | is-empty) or not ($c.spec.fileSilent | is-empty) {
+				assert equal ($files | length) 1 $"($c.name): one file of the app's text: ($files)"
+				let f = ($files | first)
+				assert equal (mode-of $f) "600" $"($c.name): the file is the release user's alone"
+				assert equal (mode-of $dir) "700" $"($c.name): so is its folder"
+				assert (has $run.stderr $f) $"($c.name): the output names the file"
+				let text = (open --raw $f)
+				for t in $c.spec.fileSays { assert (has $text $t) $"($c.name): the file says ($t)\n($text)" }
+				for t in $c.spec.fileSilent { assert (not (has $text $t)) $"($c.name): the file does not say ($t)\n($text)" }
+			}
 			null
 		} catch {|e| $e.msg })
 		if $failure != null { $failed = ($failed | append $"($c.name): ($failure | lines | first)") }
 		rm -rf $w.dir
 	}
 	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
+def test_every_rollout_wait_of_the_flow_prints_the_evidence_of_its_failure [] {
+	print "test each of the four waits for a Deployment's rollout (runtime services, components, clocks, a clock's handover) prints the evidence of a Deployment only it waits for, before the failure is reported (tests/rollout_evidence.cue)..."
+	let r = (test-data rolloutWaits)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (sandbox)
+		let dep = $c.spec.dep
+		if $c.spec.world == "ticker" {
+			let p = ($w.dir | path join compose.json)
+			open $p | update services {|s| $s.services | merge {ticker: {environment: {SERVICE_JWT: "x", TICK: "1"}}} } | to json | save -f $p
+		}
+		if $c.spec.world in [clock handover] { with-services $w }
+		if $c.spec.world == "handover" { seed-cronjob $w }
+		let pushed = if $c.spec.world == "ticker" { pushed-json ticker } else if $c.spec.world in [clock handover] { pushed-json flagd notifier rclone-s3 imgproxy } else { pushed-json }
+		$dep | save -f ($w.state | path join rollout_fail)
+		mkdir ($w.state | path join evidence)
+		$c.spec.scenario | to json | save -f ($w.state | path join evidence $"($dep).json")
+		let run = (with-env (evidence-env $w {}) { in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] ($pushed)") })
+		let failure = (try {
+			assert ($run.exit_code != 0) $"($c.name): the release failed"
+			assert (has $run.stderr $"deployment/($dep) in aprende did not finish its rollout") $"($c.name): the evidence of ($dep)\n($run.stderr)"
+			assert (has $run.stderr $"pod ($dep)-aaa [new ReplicaSet]: phase Running") $"($c.name): its pod\n($run.stderr)"
+			assert (has $run.stderr $"the evidence of deployment/($dep) is complete") $"($c.name): complete\n($run.stderr)"
+			assert (has $run.stderr $"exceeded its progress deadline") $"($c.name): kubectl's own error\n($run.stderr)"
+			assert (not (has $run.stderr "app text")) $"($c.name): the app's text is not in the output"
+			let log = (calls $w)
+			let waited = ($log | enumerate | where {|e| $e.item | str starts-with $"rollout status deployment/($dep) " } | get index | first)
+			let read = ($log | enumerate | where {|e| $e.item | str starts-with $"get deployment/($dep) " } | get index | first)
+			assert ($read == $waited + 1) $"($c.name): the evidence is read right after the failed wait"
+			null
+		} catch {|e| $e.msg })
+		if $failure != null { $failed = ($failed | append $"($c.name): ($failure | lines | first)") }
+		rm -rf $w.dir
+	}
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
+def test_the_evidence_limits_are_the_documented_ones [] {
+	print "test the evidence's limits are 60 s in all, 10 s a read, 4 pods, 6 containers, 8 events, 240 characters a line, 200 log lines and 256 KiB of a log..."
+	let w = (sandbox)
+	let r = (in-world $w -c (script $w "evidence-limits | to json --raw"))
+	assert equal $r.exit_code 0 $r.stderr
+	assert equal ($r.stdout | from json) {seconds: 60, call: 10, pods: 4, containers: 6, events: 8, width: 240, logLines: 200, logBytes: 262144}
+	rm -rf $w.dir
 }
 
 def test_a_new_deployment_has_nothing_to_undo [] {
