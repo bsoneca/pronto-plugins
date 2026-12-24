@@ -921,12 +921,13 @@ let previews = 0, interrupted = false;
 let flaked: string[] = [];
 let flakedTold = false;
 // A flake is told to the PR that added or last changed the scenario, once per scenario (its own ledger, apart from the new-feature one):
-// the rerun is never a fix. end() calls it, so a run that fails or stops early (the rehearsal, the preview) tells too, and the bisect
-// (undecidable) sees run.flaked. It never throws: whatever is wrong is said, and the run ends.
+// the rerun is never a fix. end() calls it last, after the run's record (which holds run.flaked, for the bisect's undecidable) and `last` are
+// written, because each notice can take minutes (two gh calls of up to 120 s), and a run killed meanwhile must still have left its record.
+// Its lock is dropped only after the notices, so a run killed then keeps it; the next run takes over the lock of a dead run. The gh calls are
+// synchronous, so a signal that arrives during the notices is not seen until they finish (no `await` between them: the signal handler would call
+// end() again and write a second record). A run already stopped by a signal tells no one. It never throws: whatever is wrong is said, and the run ends.
 const tellFlaked = () => {
-  if (!flaked.length) return;
-  run.flaked = flaked;
-  if (flakedTold || !mutates(dry) || !head) return;
+  if (!flaked.length || flakedTold || !mutates(dry) || !head || interrupted) return;
   flakedTold = true;
   try {
     const repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], gitHere());
@@ -934,12 +935,13 @@ const tellFlaked = () => {
     const ledger = `${state}/flaked.jsonl`;
     const merged = merges(must("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H %s", "-200", head]).split("\n"));
     const touched = Object.fromEntries(flaked.map((name) => [name, Object.fromEntries(merged.map((m: { sha: string }) => [m.sha, sh("git", ["--git-dir", repo, "diff", "--name-only", `${m.sha}^1`, m.sha, "--", `${appRel}/tests/scenarios/${name}.cue`]).out !== ""]))]));
-    for (const f of flakeNotices(flaked, merged, touched, jsonl(ledger, "flaked"))) {
+    for (const f of flakeNotices(flaked, merged, touched, jsonl(ledger, "flaked"))) try {
       const info = prInfo(slug, f.pr);
       const msg = `release-cron (${app}): the scenario ${f.scenario} (added or last changed by PR #${f.pr}${f.branch ? `, ${f.branch}` : ""}) flaked, and passed only on its one rerun. Fix it at its cause: the rerun is never a fix. Log: ${state}/runs/${started}.log`;
       const told = tellPr(slug, cron.notify, f.pr, info, msg, `release-cron-flaked-${f.scenario.replace(/[^0-9A-Za-z-]/g, "")}.md`, `scenario ${f.scenario} (PR #${f.pr}) flaked in release-cron ${app}`);
-      if (told.includes("comment")) ledgerAppend(ledger, { ...f, told, at: local(Date.now()) });
-    }
+      // Whatever reached someone besides the log is recorded, so it is not told again; a notice that fails leaves the others and the run's end alone.
+      if (told.split(", ").some((t) => t && t !== "logged")) ledgerAppend(ledger, { ...f, told, at: local(Date.now()) });
+    } catch (e) { say(`flaked scenario ${f.scenario} not told: ${(e as Error).message.split("\n")[0]}`); }
   } catch (e) { say(`flaked scenarios not told: ${(e as Error).message.split("\n")[0]}`); }
 };
 // A rehearsal with no verdict (exit 3 and the other noVerdictExit codes) releases nothing and starts no bisect, so nobody else would learn of it: the lead is told, once for a commit and exit (the same
@@ -959,7 +961,7 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   // The machine is given back first, whatever the outcome; only a file this run wrote is removed.
   try { if (JSON.parse(Deno.readTextFileSync(activePath)).pid === Deno.pid) Deno.removeSync(activePath); } catch { /* none, or not ours */ }
   Object.assign(run, { outcome, why: why || undefined, ...(cause ? { cause } : {}), ended: local(Date.now()) });
-  tellFlaked();
+  if (flaked.length) run.flaked = flaked;
   // Inside the steps: the rehearsal's and the release's own records of this commit, since this run began.
   if (run.commit && (cron && (cron.steps.rehearse in steps || cron.steps.beside in steps || cron.steps.release in steps))) {
     const d = detail(jsonl(`${home}/.cache/pronto/rehearsals/${app}.jsonl`), gcp ? jsonl(`${home}/.cache/pronto/releases/${gcp.name}.jsonl`) : [], run.commit, new Date(t0).toISOString());
@@ -1047,6 +1049,7 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   // The last 50 runs' output kept.
   const logs = [...Deno.readDirSync(`${state}/runs`)].map((e) => e.name).sort();
   for (const old of logs.slice(0, -50)) Deno.removeSync(`${state}/runs/${old}`);
+  tellFlaked();
   dropLock();
   Deno.exit(code);
 };
