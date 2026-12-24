@@ -29,15 +29,16 @@ def --wrapped k [...args: string]: any -> string {
 
 def --wrapped kj [...args: string]: nothing -> any { k ...$args -o json | from json }
 
-# `schema.table count` for every table, sorted: what a restore must have back. An unlogged table is left out: its rows are never in the WAL, so a restore never has them.
+# One JSON line `{"table": "schema.table", "rows": n}` for every table, sorted: what a restore must have back. JSON, so a name with a space or a newline in it is one line and one value, never two lines or a
+# line that reads as `lsn` or `end`. An unlogged table is left out: its rows are never in the WAL, so a restore never has them.
 def count-sql []: nothing -> string {
-	"SELECT format('%I.%I', table_schema, table_name), (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name), false, true, '')))[1]::text FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema') AND table_schema NOT LIKE 'pgroll%' AND (SELECT relpersistence FROM pg_class WHERE oid = format('%I.%I', table_schema, table_name)::regclass) <> 'u' ORDER BY 1"
+	"SELECT json_build_object('table', format('%I.%I', table_schema, table_name), 'rows', ((xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name), false, true, '')))[1]::text)::bigint)::text FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema') AND table_schema NOT LIKE 'pgroll%' AND (SELECT relpersistence FROM pg_class WHERE oid = format('%I.%I', table_schema, table_name)::regclass) <> 'u' ORDER BY table_schema, table_name"
 }
 
 # The cluster's databases that are not a template: the ones counted, and those that refuse connections (`datallowconn = false`), which cannot be and are said. (`postgres` is counted too:
 # nothing says it stays empty.)
 def databases [namespace: string, pod: string]: nothing -> record<counted: list<string>, skipped: list<string>> {
-	let rows = (k -n $namespace exec $pod -c postgres -- psql -U postgres -XAtF ' ' -c "SELECT datname, datallowconn FROM pg_database WHERE NOT datistemplate ORDER BY 1" | lines | where {|l| $l | str trim | is-not-empty } | each {|l| let m = ($l | parse --regex '^(?<name>.+) (?<allow>[tf])$'); {name: $m.0.name, allow: ($m.0.allow == "t")} })
+	let rows = (k -n $namespace exec $pod -c postgres -- psql -U postgres -XAtc "SELECT json_build_object('name', datname, 'allow', datallowconn)::text FROM pg_database WHERE NOT datistemplate ORDER BY datname" | lines | where {|l| $l | str trim | is-not-empty } | each {|l| $l | from json })
 	{counted: ($rows | where allow | get name), skipped: ($rows | where {|r| not $r.allow } | get name)}
 }
 
@@ -49,7 +50,13 @@ export def flat [database: string, rows: table]: nothing -> table<table: string,
 # The tables' rows now, no matter the instant, in every database: what the restored cluster holds, and which databases there are (a database with no table counts for nothing, so its absence would not show).
 def counts [namespace: string, pod: string]: nothing -> record {
 	let dbs = (databases $namespace $pod)
-	{databases: $dbs.counted, skipped: $dbs.skipped, rows: ($dbs.counted | each {|db| flat $db (parse-counts ($"(count-sql);\n\\echo end\n" | k -n $namespace exec -i $pod -c postgres -- psql -U postgres -d $db -qXAtF ' ' -v ON_ERROR_STOP=1)).rows } | flatten | sort-by table)}
+	# a loop, not `each`: an error raised in a closure reaches the caller as "Eval block failed", without its message
+	mut rows = []
+	for db in $dbs.counted {
+		let out = ($"(count-sql);\n\\echo end\n" | k -n $namespace exec -i $pod -c postgres -- psql -U postgres -d $db -qXAtF ' ' -v ON_ERROR_STOP=1)
+		$rows = ($rows | append (flat $db (parse-counts $out).rows))
+	}
+	{databases: $dbs.counted, skipped: $dbs.skipped, rows: ($rows | sort-by table)}
 }
 
 # Every database read at one position: `reads` is each database's `counts-try` answer (null for a retry). They agree only when none is a retry and all carry the same WAL position, since a
@@ -64,7 +71,9 @@ export def agree [reads: table, skipped: list = []]: nothing -> any {
 # One try at the whole cluster: the databases' counts, which `agree` accepts only when all were read at one position.
 export def counts-all [namespace: string, pod: string]: nothing -> any {
 	let dbs = (databases $namespace $pod)
-	agree ($dbs.counted | each {|db| {db: $db, answer: (counts-try $namespace $pod $db)} }) $dbs.skipped
+	mut reads = []
+	for db in $dbs.counted { $reads = ($reads | append {db: $db, answer: (counts-try $namespace $pod $db)}) }
+	agree $reads $dbs.skipped
 }
 
 # One try at the rows and the WAL position of the same instant, without a lock (a lock would stop the app's writes). The WAL position L1 is read in a statement of its own, then it checks that
@@ -100,8 +109,7 @@ export def consistent [attempt: closure, --tries: int = 60, --wait: duration = 5
 	error make {msg: $"the database was too busy for an exact count: no quiet instant in ($tries) tries \(a transaction always in flight\). Writes may be too many; but a prepared transaction nobody finished, or a session idle in a transaction, gives the same, and waiting for fewer writes will not help: look at pg_prepared_xacts and pg_stat_activity \(backend_xid\) for one"}
 }
 
-# What `counts-try` read: null when it said `retry`, else the `lsn <position>` line and a `schema.table count` line for each table, then `end`. A table's name may hold spaces (`public."a 5 b" 7`), so the
-# count is what follows the last space, and `lsn` is a line only in the form of a position.
+# What `counts-try` read: null when it said `retry`, else the `lsn <position>` line, a JSON line `{"table", "rows"}` for each table, then `end`.
 export def parse-counts [out: string]: nothing -> any {
 	let lines = ($out | lines | each {|l| $l | str trim } | where {|l| $l | is-not-empty })
 	if ($lines | any {|l| $l == "retry" }) { return null }
@@ -111,12 +119,11 @@ export def parse-counts [out: string]: nothing -> any {
 	let lsn_lines = ($lines | where {|l| $l =~ '^lsn [0-9A-F]+/[0-9A-F]+$' })
 	mut rows = []
 	for l in ($lines | where {|l| $l not-in $lsn_lines }) {
-		let m = ($l | parse --regex '^(?<table>.+) (?<rows>[0-9]+)$')
-		if ($m | is-empty) { error make {msg: $"a count line that is no `<table> <rows>`: ($l)"} }
-		$rows = ($rows | append {table: $m.0.table, rows: ($m.0.rows | into int)})
+		let r = (try { $l | from json } catch { null })
+		if not (($r | describe) =~ '^record') or ($r.table? | default null) == null or ($r.rows? | default null) == null { error make {msg: $"a count line that is no JSON `\{table, rows\}`: ($l)"} }
+		$rows = ($rows | append {table: $r.table, rows: ($r.rows | into int)})
 	}
-	let rows = ($rows | sort-by table)
-	{lsn: ($lsn_lines | get -o 0 | default null | if $in == null { null } else { $in | str replace "lsn " "" }), rows: $rows}
+	{lsn: ($lsn_lines | get -o 0 | default null | if $in == null { null } else { $in | str replace "lsn " "" }), rows: ($rows | sort-by table)}
 }
 
 # Whether the WAL segment `seg` (or a later one of its timeline) is the last that the archiver archived: what a restore to a point in it needs. The last file may be a segment's backup label or partial file (`<segment>.00000028.backup`): its first 24 characters name the segment.
@@ -161,6 +168,14 @@ export def mismatch-databases [before: list, after: list]: nothing -> list<strin
 	$lost | append $extra
 }
 
+# The application database, its owner and its Secret, from the block the source was bootstrapped by: `initdb`, else `recovery` (a source that was itself restored), else `pg_basebackup` (which
+# names none). Read from one place only, a restored source would lose them and CloudNativePG would make an extra `app` database.
+export def bootstrap-of [source: record]: nothing -> record {
+	let b = ($source.spec.bootstrap? | default {})
+	let block = if ($b.initdb? | default null) != null { $b.initdb } else if ($b.recovery? | default null) != null { $b.recovery } else if ($b.pg_basebackup? | default null) != null { $b.pg_basebackup } else { {} }
+	{database: ($block.database? | default null), owner: ($block.owner? | default null), secret: ($block.secret?.name? | default null)}
+}
+
 # The recovery Cluster: the source's image, ids and storage; bootstrapped from the store's latest state
 # (that backup and the WAL after it), the moment `target_time` names, or the WAL position `target_lsn` names (exclusive: only what is before it is replayed, which is what a position read as the next record's start means), from the backup `backup_id` names; it writes no archive unless `archive_as` names the folder it writes.
 # What the apps sign in with comes from the source: the application database, its owner and password Secret (without them CloudNativePG makes an extra `app` database), `enableSuperuserAccess` and its
@@ -171,11 +186,12 @@ export def recovery-cluster [source: record, name: string, origin: string, store
 	if ($target_time | is-not-empty) and ($target_lsn | is-not-empty) { error make {msg: "a recovery has one target: --target-time or --target-lsn"} }
 	if ($backup_id | is-not-empty) and ($target_lsn | is-empty) { error make {msg: "--backup-id goes with --target-lsn: for a position, the newest backup that ended before it is taken, which may not be the one just made"} }
 	# recoveryTarget's fields are the CRD's (cnpg 1.30.1): backupID, exclusive, targetImmediate, targetLSN, targetName, targetTLI, targetTime, targetXID. There is no targetInclusive.
-	let initdb = ($source.spec.bootstrap?.initdb? | default {})
+	let login = (bootstrap-of $source)
+	# A drill's scratch cluster keeps the database and its owner (else CloudNativePG makes an `app` database) but none of production's logins: its owner's password is its own, and it has no superuser access.
 	let recovery = ({source: "origin"}
-		| merge (if ($initdb.database? | default null) == null { {} } else { {database: $initdb.database} })
-		| merge (if ($initdb.owner? | default null) == null { {} } else { {owner: $initdb.owner} })
-		| merge (if ($initdb.secret? | default null) == null { {} } else { {secret: {name: $initdb.secret.name}} })
+		| merge (if $login.database == null { {} } else { {database: $login.database} })
+		| merge (if $login.owner == null { {} } else { {owner: $login.owner} })
+		| merge (if $login.secret == null or $drill { {} } else { {secret: {name: $login.secret}} })
 		| merge (if ($target_time | is-not-empty) { {recoveryTarget: {targetTime: $target_time}} } else if ($target_lsn | is-not-empty) { {recoveryTarget: ({targetLSN: $target_lsn, exclusive: true} | merge (if ($backup_id | is-empty) { {} } else { {backupID: $backup_id} }))} } else { {} }))
 	let storage = ({size: $source.spec.storage.size} | merge (if ($source.spec.storage.storageClass? | default null) == null { {} } else { {storageClass: $source.spec.storage.storageClass} }))
 	let spec = {
@@ -192,16 +208,16 @@ export def recovery-cluster [source: record, name: string, origin: string, store
 		| merge (if ($archive_as | is-empty) { {} } else { {plugins: [{name: "barman-cloud.cloudnative-pg.io", isWALArchiver: true, parameters: {barmanObjectName: $store, serverName: $archive_as}}]} })
 		| merge (if $google == null { {} } else { {projectedVolumeTemplate: $google.projectedVolumeTemplate, env: $google.env} })
 		| merge (if ($roles | is-empty) { {} } else { {managed: {roles: $roles}} })
-		| merge (if ($source.spec.enableSuperuserAccess? | default null) == null { {} } else { {enableSuperuserAccess: $source.spec.enableSuperuserAccess} })
-		| merge (if ($source.spec.superuserSecret? | default null) == null { {} } else { {superuserSecret: {name: $source.spec.superuserSecret.name}} })
+		| merge (if $drill or ($source.spec.enableSuperuserAccess? | default null) == null { {} } else { {enableSuperuserAccess: $source.spec.enableSuperuserAccess} })
+		| merge (if $drill or ($source.spec.superuserSecret? | default null) == null { {} } else { {superuserSecret: {name: $source.spec.superuserSecret.name}} })
 		| merge (if ($source.spec.postgresql?.parameters? | default null) == null { {} } else { {postgresql: {parameters: $source.spec.postgresql.parameters}} }))
 	let metadata = ({name: $name} | merge (if $drill { {annotations: {"cnpg.io/reconcilePodSpec": "disabled"}} } else { {} }))
 	{apiVersion: "postgresql.cnpg.io/v1", kind: "Cluster", metadata: $metadata, spec: $spec}
 }
 
-# The Secrets the source's Cluster names, which its recovery must have beside it: the superuser's, the application user's, and its managed roles' passwords.
+# The Secrets the source's Cluster names, which a restore (never a drill) must have beside it: the superuser's, the application user's, and its managed roles' passwords.
 export def source-secrets [source: record]: nothing -> list<string> {
-	[$source.spec.superuserSecret?.name? $source.spec.bootstrap?.initdb?.secret?.name?]
+	[$source.spec.superuserSecret?.name? (bootstrap-of $source).secret]
 		| append ($source.spec.managed?.roles? | default [] | each {|r| $r.passwordSecret?.name? })
 		| compact | uniq
 }
@@ -224,10 +240,17 @@ export def find-store [namespace: string, source: record, cluster: string, expli
 		let p = ((barman-plugin $source).parameters?.barmanObjectName? | default "")
 		if ($p | is-not-empty) { [$p] } else { [$"($cluster)-backup" $"($cluster | str replace -r '-db$' '')-backup"] | uniq }
 	}
-	for n in $named {
-		if (^kubectl -n $namespace get objectstore $n -o name | complete).exit_code == 0 { return $n }
-	}
-	error make {msg: $"no ObjectStore of ($cluster) in ($namespace): looked for ($named | str join ', ')"}
+	let found = ($named | where {|n| exists-in $namespace $"objectstore/($n)" })
+	if ($found | length) > 1 { error make {msg: $"both ($found | str join ' and ') exist in ($namespace) and the Cluster's plugin names none: say which with --store"} }
+	if ($found | is-empty) { error make {msg: $"no ObjectStore of ($cluster) in ($namespace): looked for ($named | str join ', ')"} }
+	$found.0
+}
+
+# Whether `kind/name` exists in `namespace`: only the answer of kubectl says so (`--ignore-not-found` gives an empty answer for none); a failed read, a network error included, is an error and never "absent".
+def exists-in [namespace: string, object: string]: nothing -> bool {
+	let r = (^kubectl -n $namespace get $object -o name --ignore-not-found | complete)
+	if $r.exit_code != 0 { error make {msg: $"reading ($object) in ($namespace) failed: ($r.stderr | str trim)"} }
+	($r.stdout | str trim | is-not-empty)
 }
 
 # The restored database's own names (docs/designs/PRONTO-4922.md, A real restore; infra/gcp/backups.cue `recovery`): the cluster `<app>-restore`, which CloudNativePG gives an account of that name, where the
@@ -277,7 +300,7 @@ def store-objects [obj: record]: nothing -> list<string> {
 
 # Refuses, before any write, when one of `objects` (`kind/name`) already exists in `namespace`. Everything written there is made with `create`, so nothing is ever overwritten either.
 def refuse-existing [namespace: string, objects: list<string>] {
-	let there = ($objects | where {|o| (^kubectl -n $namespace get $o -o name | complete).exit_code == 0 })
+	let there = ($objects | where {|o| exists-in $namespace $o })
 	if ($there | is-not-empty) { error make {msg: $"($there | str join ', ') already exist in ($namespace): a restore never writes over what is there, so it is a second restore into this namespace, or an earlier one's leftovers. Nothing was written"} }
 }
 
@@ -295,25 +318,27 @@ def copy-secret [from: string, to: string, name: string] {
 	{apiVersion: $s.apiVersion, kind: $s.kind, type: $s.type, data: $s.data, metadata: {name: $s.metadata.name}} | to json | k -n $to create -f - | ignore
 }
 
-# The Cluster's keyless wiring read from the live source and its store, or null when the store is not keyless. `account` is the login to read as (empty: the source's).
+# The Cluster's token wiring (volume, variables, credential file) read from the live source, or null when the store is neither keyless nor has the Cluster a token volume. A keyless store signs in with
+# the token; a store with a stored key may carry the token pieces too (`google: {token}`), and a recovery Cluster has them whenever the source does. `account` is the login to read as (empty: the source's).
 def wiring-of [namespace: string, cluster: string, store: string, --account: string = ""]: nothing -> any {
-	if (store-kind (kj -n $namespace get objectstore $store)) != "keyless" { return null }
+	let keyless = ((store-kind (kj -n $namespace get objectstore $store)) == "keyless")
 	let c = (kj -n $namespace get cluster $cluster)
+	if not $keyless and ($c.spec.projectedVolumeTemplate? | default null) == null { return null }
 	let name = ($c.spec.projectedVolumeTemplate?.sources? | default [] | each {|s| $s.configMap?.name? } | compact | get -o 0)
-	if $name == null { error make {msg: $"($store) is a keyless store but ($cluster) has no token volume with a credential file"} }
+	if $name == null { error make {msg: $"($store) ($cluster) has a token volume or a keyless store but no credential file in it: ($cluster) has no token volume with a credential file"} }
 	google-wiring $c (kj -n $namespace get configmap $name) --account $account
 }
 
 # The point a drill of a named backup restores to: the backup, the WAL position and the counts saved at it, all three or none. The saved counts are
-# `{lsn, databases: [name], tables: [{table: "<database>/<schema.table>", rows}]}` (the databases too: one with no table counts for nothing) and name their own position, which must be the one asked for. Null when none is given: the drill then takes its own.
+# `{lsn, databases: [name], skipped: [name], tables: [{table: "<database>/<schema.table>", rows}]}` (all three required: `databases` because one with no table counts for nothing, `skipped` the ones that refuse connections) and name their own position, which must be the one asked for. Null when none is given: the drill then takes its own.
 export def given-point [backup_id: string, target_lsn: string, counts_file: string]: nothing -> any {
 	let given = [$backup_id $target_lsn $counts_file] | where {|x| $x | is-not-empty } | length
 	if $given == 0 { return null }
 	if $given != 3 { error make {msg: "a drill of a named backup needs --backup-id, --target-lsn and --counts together: the backup, the position and the counts saved at that position"} }
 	let saved = (open --raw $counts_file | from json)
 	if $saved.lsn != $target_lsn { error make {msg: $"the counts in ($counts_file) were read at ($saved.lsn), not at ($target_lsn)"} }
-	if ($saved.databases? | default null) == null { error make {msg: $"the counts in ($counts_file) name no `databases`: a database with no table would not be missed"} }
-	{backup_id: $backup_id, lsn: $target_lsn, databases: ($saved.databases | sort), skipped: ($saved.skipped? | default []), rows: ($saved.tables | sort-by table)}
+	if ($saved.databases? | default null) == null or ($saved.skipped? | default null) == null { error make {msg: $"the counts in ($counts_file) name no `databases` or no `skipped`: a database with no table, or one that refuses connections, would not be missed"} }
+	{backup_id: $backup_id, lsn: $target_lsn, databases: ($saved.databases | sort), skipped: ($saved.skipped | sort), rows: ($saved.tables | sort-by table)}
 }
 
 # The drill: how long a backup and a restore take, and whether every table of every database came back with its rows, counted exactly at one recovery point.
@@ -354,7 +379,6 @@ export def drill [app: string, namespace: string, --cluster: string = "", --stor
 	k create namespace $scratch | ignore
 	let failure = (try {
 		copy-store $namespace $scratch $store
-		for sec in (source-secrets $source) { copy-secret $namespace $scratch $sec }
 		if $google != null { $google.configmap | to json | k -n $scratch create -f - | ignore }
 		recovery-cluster $source "drill-db" $origin $store --target-lsn $point.lsn --backup-id $backup_id --google $google --drill | to json | k -n $scratch create -f - | ignore
 		let t1 = (date now)
@@ -369,7 +393,8 @@ export def drill [app: string, namespace: string, --cluster: string = "", --stor
 		let size = (k -n $scratch exec drill-db-1 -c postgres -- psql -U postgres -XAtc "SELECT pg_size_pretty(sum(pg_database_size(datname))) FROM pg_database" | str trim)
 		print $"backup ($backup_id): ($backup_s)s; restore of ($cluster) \(($size)\): ($restore_s)s; databases: ($point.databases | length); tables: ($before | length)"
 		if ($point.skipped | is-not-empty) { print $"NOT COMPARED: ($point.skipped | str join ', ') refuse connections \(datallowconn = false\), so their tables cannot be counted" }
-		let differ = ((mismatch-databases $point.databases $after.databases) | append (mismatch $before $after.rows))
+		# a database that refuses connections is in neither list of counted ones, so the lists of all databases are compared: one lost is lost whatever it allowed
+		let differ = ((mismatch-databases ($point.databases | append $point.skipped | uniq | sort) ($after.databases | append $after.skipped | uniq | sort)) | append (mismatch $before $after.rows))
 		if ($differ | is-not-empty) { error make {msg: $"the restore at ($point.lsn) differs from the database there:\n($differ | str join "\n")\nA table counted as 0 that came back with rows may have been truncated during the count: run the drill again. Fewer rows restored than counted, or a missing table, is a real difference"} }
 		print $"every table of every database has exactly the rows it had at ($point.lsn)"
 		null
@@ -385,8 +410,8 @@ export def drill [app: string, namespace: string, --cluster: string = "", --stor
 	if $cleanup != null { error make {msg: $cleanup} }
 }
 
-# Waits for a Backup to complete: at most an hour, then it is said, never waited for ever.
-def wait-backup [namespace: string, name: string] {
+# Waits for a Backup to complete: at most `limit` (an hour), then it is said, never waited for ever.
+export def wait-backup [namespace: string, name: string, --limit: duration = 1hr, --poll: duration = 5sec] {
 	let t = (date now)
 	loop {
 		let phase = (k -n $namespace get backup $name -o "jsonpath={.status.phase}" | str trim)
@@ -395,8 +420,8 @@ def wait-backup [namespace: string, name: string] {
 			let why = (k -n $namespace get backup $name -o "jsonpath={.status.error}" | str trim)
 			error make {msg: $"backup ($name) failed: ($why)"}
 		}
-		if ((date now) - $t) > 1hr { error make {msg: $"backup ($name) was not completed in an hour"} }
-		sleep 5sec
+		if ((date now) - $t) > $limit { error make {msg: $"backup ($name) was not completed in ($limit)"} }
+		sleep $poll
 	}
 }
 
@@ -413,7 +438,7 @@ export def lake-refusal [app: string, runs_events: bool, drop_lake: bool]: nothi
 # never does. For an app that runs events (its lake writer's Deployment is there), only with `drop_lake`: the restored `lake` database is then dropped.
 # A restore never writes over anything: when the Cluster, its first Backup or any Secret, store or credential file it would make is already in `to` it stops before the first write, since a second restore
 # would otherwise point a running recovered database at a new, empty folder (and, with --drop-lake, drop its `lake`). What it writes it makes with `create`.
-export def restore-to [app: string, from: string, to: string, --cluster: string = "", --store: string = "", --target-time: string = "", --server-name: string = "", --drop-lake] {
+export def restore-to [app: string, from: string, to: string, --cluster: string = "", --store: string = "", --target-time: string = "", --server-name: string = "", --drop-lake, --ready-limit: duration = 1hr, --poll: duration = 5sec] {
 	if $to == $from { error make {msg: $"--to is the namespace the database lives in (($from)): restore into another"} }
 	let cluster = if ($cluster | is-empty) { $"($app)-db" } else { $cluster }
 	let source = (kj -n $from get cluster $cluster)
@@ -433,25 +458,43 @@ export def restore-to [app: string, from: string, to: string, --cluster: string 
 	let recovery = (recovery-cluster $source $restored $origin $store --target-time $target_time --google $google --archive-as $server --roles $roles)
 	let first = $"($restored)-first"
 	let secrets = (source-secrets $source)
-	refuse-existing $to ([$"cluster/($restored)" $"backup/($first)"] | append (store-objects (kj -n $from get objectstore $store)) | append ($secrets | each {|n| $"secret/($n)" }) | append (if $google == null { [] } else { [$"configmap/($google.configmap.metadata.name)"] }) | uniq)
-	copy-store $from $to $store
-	for name in ($secrets | where {|n| $n != (store-secret (kj -n $from get objectstore $store)) }) { copy-secret $from $to $name }
-	if $google != null { $google.configmap | to json | k -n $to create -f - | ignore }
-	$recovery | to json | k -n $to create -f - | ignore
+	let store_obj = (kj -n $from get objectstore $store)
+	let planned = ((store-objects $store_obj) | append ($secrets | each {|n| $"secret/($n)" }) | append (if $google == null { [] } else { [$"configmap/($google.configmap.metadata.name)"] }) | uniq)
+	refuse-existing $to ([$"cluster/($restored)" $"backup/($first)"] | append $planned)
+	# Nothing of these existed a moment ago, so what exists now was made by this run: a failure before the Cluster exists takes exactly those away, and leaves the namespace as it found it.
+	let backup = {apiVersion: "postgresql.cnpg.io/v1", kind: "Backup", metadata: {name: $first, namespace: $to}, spec: {cluster: {name: $restored}, method: "plugin", pluginConfiguration: {name: "barman-cloud.cloudnative-pg.io"}}} | to json
+	let failed = (try {
+		copy-store $from $to $store
+		for name in ($secrets | where {|n| $n != (store-secret $store_obj) }) { copy-secret $from $to $name }
+		if $google != null { $google.configmap | to json | k -n $to create -f - | ignore }
+		$recovery | to json | k -n $to create -f - | ignore
+		null
+	} catch {|e| $e.msg })
+	if $failed != null {
+		let undone = ($planned | each {|o| let r = (^kubectl -n $to delete $o --ignore-not-found | complete); if $r.exit_code != 0 { $"($o) (could not be deleted: ($r.stderr | str trim))" } } | compact)
+		let left = if ($undone | is-empty) { "what this run had made in the namespace was deleted" } else { $"left in ($to): ($undone | str join '; ')" }
+		error make {msg: $"the restore stopped before the Cluster existed: ($failed); ($left)"}
+	}
+	# From here the Cluster exists, and a failure leaves it as it is, with the steps that remain.
+	let remaining = ([
+		$"1. wait until ($restored) in ($to) is ready: kubectl -n ($to) get cluster ($restored)"
+		(if $runs_events { $"2. drop the restored lake database: kubectl -n ($to) exec ($restored)-1 -c postgres -- psql -U postgres -XAtc 'DROP DATABASE IF EXISTS lake WITH \(FORCE\)'" })
+		$"3. take its first base backup: echo '($backup)' | kubectl create -f -   \(and wait for it to complete\)"
+		"4. a restored database counts as backed up only after that backup and a passed drill"
+	] | compact | str join "\n")
 	let t = (date now)
 	loop {
 		if (k -n $to get cluster $restored -o "jsonpath={.status.readyInstances}" | str trim) == "1" { break }
-		if ((date now) - $t) > 1hr { error make {msg: $"the restore was not ready in an hour, so ($restored) took no base backup and its lake database, if any, was not dropped"} }
-		sleep 5sec
+		if ((date now) - $t) > $ready_limit { error make {msg: $"the restore was not ready in ($ready_limit): ($restored) in ($to) exists, and no base backup was taken. What remains:\n($remaining)"} }
+		sleep $poll
 	}
 	if $runs_events {
 		k -n $to exec $"($restored)-1" -c postgres -- psql -U postgres -XAtc "DROP DATABASE IF EXISTS lake WITH (FORCE)" | ignore
 		print $"the restored lake database of ($app) is dropped: the next release makes it again, empty. Its Parquet files stay on the volume ($app)-lake: see the README"
 	}
 	# The restored database counts as backed up only after its own base backup (and a passed drill).
-	{apiVersion: "postgresql.cnpg.io/v1", kind: "Backup", metadata: {name: $first, namespace: $to}, spec: {cluster: {name: $restored}, method: "plugin", pluginConfiguration: {name: "barman-cloud.cloudnative-pg.io"}}}
-		| to json | k create -f - | ignore
-	wait-backup $to $first
+	$backup | k create -f - | ignore
+	try { wait-backup $to $first --limit $ready_limit --poll $poll } catch {|e| error make {msg: $"($e.msg). What remains: wait for backup/($first) in ($to) to complete, then run a drill: a restored database counts as backed up only after both"} }
 	print $"cluster/($restored) in ($to) is recovering from ($store)(if ($target_time | is-not-empty) { $' up to ($target_time)' }), archives as ($server) and took its first base backup; switching ($app) to it is a human step"
 }
 
@@ -483,7 +526,7 @@ def main [
 	--keep                     # drill: leave the scratch namespace
 	--backup-id: string = ""   # drill: restore this backup, not a new one; with --target-lsn and --counts
 	--target-lsn: string = ""  # drill: the WAL position to restore to (exclusive)
-	--counts: string = ""      # drill: a file of the counts saved at that position: {lsn, tables: [{table, rows}]}
+	--counts: string = ""      # drill: a file of the counts saved at that position: {lsn, databases: [name], skipped: [name], tables: [{table: "<db>/<schema.table>", rows}]}, all required
 	--drop-lake                # restore: for an app that runs events, drop the restored lake database (its files are not backed up)
 ] {
 	if $verb not-in [drill restore] { error make {msg: $"unknown verb ($verb): drill | restore"} }

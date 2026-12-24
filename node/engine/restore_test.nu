@@ -5,7 +5,7 @@
 # one. The drill itself needs a cluster and a bucket: it runs on adoption of each app (README.md).
 
 use std/assert
-use restore.nu [mismatch-databases refuse-options source-secrets origin-folder find-store barman-plugin mismatch parse-counts consistent archived recovery-cluster restore-to lake-refusal agree flat store-kind store-secret google-wiring recovery-name given-point]
+use restore.nu [bootstrap-of wait-backup mismatch-databases refuse-options source-secrets origin-folder find-store barman-plugin mismatch parse-counts consistent archived recovery-cluster restore-to lake-refusal agree flat store-kind store-secret google-wiring recovery-name given-point]
 
 def main [] {
 	print "Running node restore tests...\n"
@@ -46,6 +46,16 @@ def main [] {
 	test_the_folder_and_the_store_are_the_plugins
 	test_a_verb_refuses_the_options_of_the_other
 	test_the_restore_reads_what_a_restored_cluster_archives_to
+	test_the_verbs_refuse_each_others_options_from_the_command_line
+	test_a_drill_has_none_of_productions_logins
+	test_a_source_bootstrapped_by_a_recovery_is_restored_with_its_database_and_secret
+	test_counts_cut_short_fail_the_drill_on_either_side
+	test_a_backup_is_waited_for_an_hour_at_most
+	test_a_restore_that_fails_before_its_cluster_exists_undoes_what_it_made
+	test_a_restore_that_stops_after_its_cluster_exists_says_what_remains
+	test_a_store_is_found_and_never_guessed_from_a_failed_read
+	test_a_database_that_refuses_connections_and_is_lost_fails_the_drill
+	test_a_stored_key_store_with_the_token_pieces_gets_them_in_the_recovery_cluster
 	print "\nAll node restore tests passed."
 }
 
@@ -84,9 +94,14 @@ def test_nothing_counted_fails [] {
 	assert (mismatch [] [{table: "public.a", rows: 1}] | is-not-empty)
 }
 
+# What the counts script prints: the position, one JSON line per table, `end`.
+def count-out [lsn: string, tables: list]: nothing -> string {
+	([$lsn] | append ($tables | each {|t| $t | to json -r }) | append "end" | str join "\n") + "\n"
+}
+
 def test_counts_carry_the_wal_position [] {
 	print "test the counts transaction's output gives the WAL position and the sorted tables, and a retry gives nothing..."
-	let r = (parse-counts "lsn 0/5000060\npublic.b 5\npublic.a 0\nend\n")
+	let r = (parse-counts (count-out "lsn 0/5000060" [{table: "public.b", rows: 5} {table: "public.a", rows: 0}]))
 	assert equal $r {lsn: "0/5000060", rows: [{table: "public.a", rows: 0} {table: "public.b", rows: 5}]}
 	assert equal (parse-counts "retry\n") null
 }
@@ -188,26 +203,34 @@ echo "$*" >> "$d/calls.log"
 case "$*" in *"jsonpath='"*) echo "jsonpath with quotes: $*" >&2; exit 9 ;; esac
 n=$(wc -l < "$d/calls.log" | tr -d ' ')
 case "$*" in *" apply "*|"apply "*|*" create "*|"create "*) cat > "$d/stdin.$n" ;; esac
+case "$*" in *"-n scratch get"*"-o name"*) [ -f "$d/scratcherr" ] && { echo "Unable to connect to the server" >&2; exit 1; } ;; esac
+case "$*" in *" create "*|"create "*) if [ -f "$d/failcluster" ] && grep -Eq '"kind": ?"Cluster"' "$d/stdin.$n"; then echo "admission webhook refused" >&2; exit 1; fi ;; esac
 case "$*" in
-  *"-n scratch get cluster/app-restore"*"-o name"*) [ -f "$d/rerun" ] && exit 0; exit 1 ;;
-  *"-n scratch get backup/app-restore-first"*"-o name"*) [ -f "$d/rerun" ] && exit 0; exit 1 ;;
-  *"-n scratch get"*"-o name"*) exit 1 ;;
+  *"-n scratch get cluster/app-restore"*"-o name"*) [ -f "$d/rerun" ] && echo cluster.postgresql.cnpg.io/app-restore; exit 0 ;;
+  *"-n scratch get backup/app-restore-first"*"-o name"*) [ -f "$d/rerun" ] && echo backup.postgresql.cnpg.io/app-restore-first; exit 0 ;;
+  *"-n scratch get"*"-o name"*) exit 0 ;;
+  *"get objectstore/"*"-o name"*)
+    [ -f "$d/neterr" ] && { echo "Unable to connect to the server" >&2; exit 1; }
+    name=$(echo "$*" | sed 's/.*get objectstore\/\([^ ]*\).*/\1/')
+    if [ -f "$d/stores" ]; then grep -qx "$name" "$d/stores" && echo "objectstore.barmancloud.cnpg.io/$name"; exit 0; fi
+    [ "$name" = app-backup ] && echo "objectstore.barmancloud.cnpg.io/$name"; exit 0 ;;
   *"get deployment"*) [ -f "$d/lake_deployment" ] && echo deployment.apps/app-lake ;;
   *"get cluster app-db"*"-o json"*)
     if [ -f "$d/cluster.json" ]; then cat "$d/cluster.json"; exit 0; fi
     if [ -f "$d/lake_role" ]; then roles='[{"name":"authenticator"},{"name":"lake","passwordSecret":{"name":"lake-pw"}}]'; else roles='[{"name":"authenticator"}]'; fi
     k=''
-    [ -f "$d/keyless" ] && k=',"projectedVolumeTemplate":{"sources":[{"serviceAccountToken":{"path":"token","audience":"p","expirationSeconds":3600}},{"configMap":{"name":"app-backup-google","items":[{"key":"credentials.json","path":"credentials.json"}]}}]},"env":[{"name":"GOOGLE_APPLICATION_CREDENTIALS","value":"/projected/credentials.json"},{"name":"GOOGLE_CLOUD_PROJECT","value":"proj"}]'
+    { [ -f "$d/keyless" ] || [ -f "$d/keytoken" ]; } && k=',"projectedVolumeTemplate":{"sources":[{"serviceAccountToken":{"path":"token","audience":"p","expirationSeconds":3600}},{"configMap":{"name":"app-backup-google","items":[{"key":"credentials.json","path":"credentials.json"}]}}]},"env":[{"name":"GOOGLE_APPLICATION_CREDENTIALS","value":"/projected/credentials.json"},{"name":"GOOGLE_CLOUD_PROJECT","value":"proj"}]'
     printf '{"spec":{"imageName":"i","postgresUID":999,"postgresGID":999,"storage":{"size":"1Gi","storageClass":"local-path"},"managed":{"roles":%s}%s}}' "$roles" "$k" ;;
   *"get objectstore"*)
     if [ -f "$d/stores" ]; then name=$(echo "$*" | sed 's/.*get objectstore \([^ ]*\).*/\1/'); grep -qx "$name" "$d/stores" || exit 1; echo "{\"apiVersion\":\"barmancloud.cnpg.io/v1\",\"kind\":\"ObjectStore\",\"metadata\":{\"name\":\"$name\"},\"spec\":{\"configuration\":{\"s3Credentials\":{\"accessKeyId\":{\"name\":\"creds\"}}}}}"; exit 0; fi
     case "$*" in *"get objectstore app-backup"*) ;; *) exit 1 ;; esac
-    if [ -f "$d/keyless" ]; then echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"retentionPolicy":"30d","configuration":{"destinationPath":"gs://b/app","googleCredentials":{"gkeEnvironment":true}}}}'
+    if [ -f "$d/keytoken" ]; then echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"retentionPolicy":"21d","configuration":{"destinationPath":"gs://b/app","googleCredentials":{"applicationCredentials":{"name":"app-backup-gcs","key":"credentials.json"}}}}}'
+    elif [ -f "$d/keyless" ]; then echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"retentionPolicy":"30d","configuration":{"destinationPath":"gs://b/app","googleCredentials":{"gkeEnvironment":true}}}}'
     else echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"configuration":{"s3Credentials":{"accessKeyId":{"name":"creds"}}}}}'; fi ;;
   *"get configmap"*) echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"app-backup-google"},"data":{"credentials.json":"{\"type\":\"external_account\",\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/q\",\"service_account_impersonation_url\":\"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/backup-app@proj.iam.gserviceaccount.com:generateAccessToken\"}"}}' ;;
-  *"get backup"*phase*) printf completed ;;
+  *"get backup"*phase*) if [ -f "$d/backup_running" ]; then printf running; else printf completed; fi ;;
   *"get secret"*) echo '{"apiVersion":"v1","kind":"Secret","type":"Opaque","data":{},"metadata":{"name":"creds"}}' ;;
-  *"jsonpath"*readyInstances*) echo 1 ;;
+  *"jsonpath"*readyInstances*) if [ -f "$d/notready" ]; then echo 0; else echo 1; fi ;;
 esac
 exit 0
 '# | str trim --left | save -f ($d | path join kubectl)
@@ -266,28 +289,24 @@ case "$*" in *"jsonpath='"*) echo "jsonpath with quotes: $*" >&2; exit 9 ;; esac
 n=$(wc -l < "$d/calls.log" | tr -d ' ')
 case "$*" in *" apply "*|"apply "*|*" create "*|"create "*|*"exec -i app-db-1"*) cat > "$d/stdin.$n" ;; esac
 case "$*" in
-  *"-n restore-drill get"*"-o name"*) exit 1 ;;
   *"get namespace"*) exit 1 ;;
   *pg_size_pretty*) echo 8MB ;;
-  *datname*) printf 'app t\nother t\n'; [ -f "$d/skipdb" ] && printf 'locked f\n' ;;
+  *datname*) printf '{"name":"app","allow":true}\n{"name":"other","allow":true}\n'; [ -f "$d/skipdb" ] && printf '{"name":"locked","allow":false}\n'; exit 0 ;;
   *readyInstances*) echo 1 ;;
   *"get backup"*phase*) printf completed ;;
   *"get backup"*backupId*) echo b1 ;;
-  *"exec -i app-db-1"*) printf 'lsn 0/5000060
-public.a 3
-public.e 0
-end
-' ;;
-  *"exec -i drill-db-1"*) printf 'public.a 3
-public.e 0
-end
-' ;;
+  *"exec -i app-db-1"*) printf 'lsn 0/5000060\n{"table":"public.a","rows":3}\n{"table":"public.e","rows":0}\n'; [ -f "$d/noend_live" ] || echo end ;;
+  *"exec -i drill-db-1"*) printf '{"table":"public.a","rows":3}\n{"table":"public.e","rows":0}\n'; [ -f "$d/noend_drill" ] || echo end ;;
+  *"get objectstore/"*"-o name"*)
+    name=$(echo "$*" | sed 's/.*get objectstore\/\([^ ]*\).*/\1/')
+    [ "$name" = app-backup ] && echo "objectstore.barmancloud.cnpg.io/$name"; exit 0 ;;
   *pg_walfile_name*) echo 000000010000000000000005 ;;
   *last_archived_wal*) echo 000000010000000000000005 ;;
   *"get objectstore"*)
     if [ -f "$d/stores" ]; then name=$(echo "$*" | sed 's/.*get objectstore \([^ ]*\).*/\1/'); grep -qx "$name" "$d/stores" || exit 1; echo "{\"apiVersion\":\"barmancloud.cnpg.io/v1\",\"kind\":\"ObjectStore\",\"metadata\":{\"name\":\"$name\"},\"spec\":{\"configuration\":{\"s3Credentials\":{\"accessKeyId\":{\"name\":\"creds\"}}}}}"; exit 0; fi
     case "$*" in *"get objectstore app-backup"*) ;; *) exit 1 ;; esac
-    if [ -f "$d/keyless" ]; then echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"retentionPolicy":"30d","configuration":{"destinationPath":"gs://b/app","googleCredentials":{"gkeEnvironment":true}}}}'
+    if [ -f "$d/keytoken" ]; then echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"retentionPolicy":"21d","configuration":{"destinationPath":"gs://b/app","googleCredentials":{"applicationCredentials":{"name":"app-backup-gcs","key":"credentials.json"}}}}}'
+    elif [ -f "$d/keyless" ]; then echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"retentionPolicy":"30d","configuration":{"destinationPath":"gs://b/app","googleCredentials":{"gkeEnvironment":true}}}}'
     else echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"configuration":{"s3Credentials":{"accessKeyId":{"name":"creds"}}}}}'; fi ;;
   *"get configmap"*) echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"app-backup-google"},"data":{"credentials.json":"{\"type\":\"external_account\",\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/q\",\"service_account_impersonation_url\":\"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/backup-app@proj.iam.gserviceaccount.com:generateAccessToken\"}"}}' ;;
   *"get backup"*phase*) printf completed ;;
@@ -295,7 +314,7 @@ end
   *"get cluster app-db"*)
     if [ -f "$d/cluster.json" ]; then cat "$d/cluster.json"; exit 0; fi
     k=''
-    [ -f "$d/keyless" ] && k=',"projectedVolumeTemplate":{"sources":[{"serviceAccountToken":{"path":"token","audience":"p","expirationSeconds":3600}},{"configMap":{"name":"app-backup-google","items":[{"key":"credentials.json","path":"credentials.json"}]}}]},"env":[{"name":"GOOGLE_APPLICATION_CREDENTIALS","value":"/projected/credentials.json"},{"name":"GOOGLE_CLOUD_PROJECT","value":"proj"}]'
+    { [ -f "$d/keyless" ] || [ -f "$d/keytoken" ]; } && k=',"projectedVolumeTemplate":{"sources":[{"serviceAccountToken":{"path":"token","audience":"p","expirationSeconds":3600}},{"configMap":{"name":"app-backup-google","items":[{"key":"credentials.json","path":"credentials.json"}]}}]},"env":[{"name":"GOOGLE_APPLICATION_CREDENTIALS","value":"/projected/credentials.json"},{"name":"GOOGLE_CLOUD_PROJECT","value":"proj"}]'
     printf '{"status":{"currentPrimary":"app-db-1"},"spec":{"imageName":"i","postgresUID":999,"postgresGID":999,"storage":{"size":"1Gi","storageClass":"local-path"}%s}}' "$k" ;;
 esac
 exit 0
@@ -425,7 +444,7 @@ def test_the_restored_names_are_the_ones_the_sign_in_rule_admits [] {
 def test_a_named_backup_needs_its_position_and_its_counts [] {
 	print "test a drill of a named backup takes the backup, the position and the counts together, and the counts must be those of that position..."
 	let f = (mktemp -t counts.XXXXXX)
-	{lsn: "0/5000060", databases: ["b" "a"], tables: [{table: "b/public.t", rows: 2} {table: "a/public.t", rows: 1}]} | to json | save -f $f
+	{lsn: "0/5000060", databases: ["b" "a"], skipped: [], tables: [{table: "b/public.t", rows: 2} {table: "a/public.t", rows: 1}]} | to json | save -f $f
 	assert equal (given-point "" "" "") null "none given: the drill takes its own"
 	let p = (given-point "20261101T030000" "0/5000060" $f)
 	assert equal $p {backup_id: "20261101T030000", lsn: "0/5000060", databases: ["a" "b"], skipped: [], rows: [{table: "a/public.t", rows: 1} {table: "b/public.t", rows: 2}]}
@@ -454,7 +473,7 @@ def test_a_drill_of_a_named_backup_writes_nothing_to_the_live_database [] {
 	print "test a drill of a named backup and position makes no backup, counts nothing and closes no WAL on the live database, and restores that backup to that position, comparing the saved counts..."
 	let d = (fake-drill-world)
 	let f = ($d | path join counts.json)
-	{lsn: "0/5000060", databases: ["app" "other"], tables: [{table: "app/public.a", rows: 3} {table: "app/public.e", rows: 0} {table: "other/public.a", rows: 3} {table: "other/public.e", rows: 0}]} | to json | save -f $f
+	{lsn: "0/5000060", databases: ["app" "other"], skipped: [], tables: [{table: "app/public.a", rows: 3} {table: "app/public.e", rows: 0} {table: "other/public.a", rows: 3} {table: "other/public.e", rows: 0}]} | to json | save -f $f
 	let r = (run-nu $d $"use restore.nu [drill given-point]; drill app prod --named \(given-point 20261101T030000 0/5000060 ($f)\)")
 	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
 	let log = (open --raw ($d | path join calls.log) | lines)
@@ -463,7 +482,7 @@ def test_a_drill_of_a_named_backup_writes_nothing_to_the_live_database [] {
 	let applied = (open --raw ($d | path join $"stdin.($recovery + 1)") | from json)
 	assert equal $applied.spec.bootstrap.recovery.recoveryTarget {targetLSN: "0/5000060", exclusive: true, backupID: "20261101T030000"}
 	# a saved count that the restore does not have fails the drill
-	{lsn: "0/5000060", databases: ["app" "other"], tables: [{table: "app/public.a", rows: 4}]} | to json | save -f $f
+	{lsn: "0/5000060", databases: ["app" "other"], skipped: [], tables: [{table: "app/public.a", rows: 4}]} | to json | save -f $f
 	let bad = (run-nu $d $"use restore.nu [drill given-point]; drill app prod --named \(given-point 20261101T030000 0/5000060 ($f)\)")
 	assert ($bad.exit_code != 0) "a difference fails"
 	assert ($bad.stderr | str contains "app/public.a: 4 rows at the recovery point, 3 restored") $bad.stderr
@@ -520,14 +539,18 @@ def src-cluster [extra: record = {}]: nothing -> record {
 
 def test_a_table_name_with_spaces_is_counted_with_its_own_rows [] {
 	print "test a table whose name holds spaces keeps its name and its own count, and a loss in it is seen..."
-	let r = (parse-counts "lsn 0/5000060\npublic.\"a 5 b\" 7\npublic.\"x 9\" 0\npublic.t 3\nend\n")
+	let r = (parse-counts (count-out "lsn 0/5000060" [{table: "public.\"a 5 b\"", rows: 7} {table: "public.\"x 9\"", rows: 0} {table: "public.t", rows: 3}]))
 	assert equal $r.lsn "0/5000060"
 	assert equal $r.rows [{table: "public.\"a 5 b\"", rows: 7} {table: "public.\"x 9\"", rows: 0} {table: "public.t", rows: 3}]
 	assert equal (mismatch $r.rows [{table: "public.\"a 5 b\"", rows: 5} {table: "public.\"x 9\"", rows: 0} {table: "public.t", rows: 3}]) ["public.\"a 5 b\": 7 rows at the recovery point, 5 restored"]
-	let cut = (try { parse-counts "lsn 0/5000060\npublic.a 3\n"; "no error" } catch {|e| $e.msg })
+	let cut = (try { parse-counts "lsn 0/5000060\n{\"table\":\"public.a\",\"rows\":3}\n"; "no error" } catch {|e| $e.msg })
 	assert ($cut | str contains "cut short") $cut
 	let bad = (try { parse-counts "lsn 0/5000060\nnot a count line\nend\n"; "no error" } catch {|e| $e.msg })
-	assert ($bad | str contains "no `<table> <rows>`") $bad
+	assert ($bad | str contains "no JSON") $bad
+	# a table named like a control line stays a table: JSON keeps it on one line and one value
+	let sly = (parse-counts (count-out "lsn 0/5000060" [{table: "lsn 0/1", rows: 2} {table: "end", rows: 1} {table: "a\nend", rows: 4}]))
+	assert equal $sly.lsn "0/5000060"
+	assert equal ($sly.rows | get table | sort) ["a\nend" "end" "lsn 0/1"]
 }
 
 def test_a_database_with_no_tables_cannot_vanish [] {
@@ -537,7 +560,7 @@ def test_a_database_with_no_tables_cannot_vanish [] {
 	assert equal (mismatch-databases [app other] [other app]) []
 	let d = (fake-drill-world)
 	let f = ($d | path join counts.json)
-	{lsn: "0/5000060", databases: ["app" "empty" "other"], tables: [{table: "app/public.a", rows: 3} {table: "app/public.e", rows: 0} {table: "other/public.a", rows: 3} {table: "other/public.e", rows: 0}]} | to json | save -f $f
+	{lsn: "0/5000060", databases: ["app" "empty" "other"], skipped: [], tables: [{table: "app/public.a", rows: 3} {table: "app/public.e", rows: 0} {table: "other/public.a", rows: 3} {table: "other/public.e", rows: 0}]} | to json | save -f $f
 	let r = (run-nu $d $"use restore.nu [drill given-point]; drill app prod --named \(given-point 20261101T030000 0/5000060 ($f)\)")
 	assert ($r.exit_code != 0) "the restore has no database `empty`, and the drill must not pass"
 	assert ((squash $r.stderr) | str contains "database empty: at the recovery point, missing after the restore") $r.stderr
@@ -682,5 +705,170 @@ def test_the_restore_reads_what_a_restored_cluster_archives_to [] {
 	let made = (applied $d | where kind == "Cluster" | last)
 	assert equal $made.spec.externalClusters.0.plugin.parameters.serverName "app-restore-1"
 	assert equal $made.spec.plugins.0.parameters.serverName "app-restore-2"
+	rm -rf $d
+}
+
+def test_the_verbs_refuse_each_others_options_from_the_command_line [] {
+	print "test the script itself refuses the options of the other verb before it touches anything..."
+	for args in [[restore --to x --keep] [drill --to x]] {
+		let r = (do { cd $env.FILE_PWD; ^$nu.current-exe --no-config-file restore.nu ...$args | complete })
+		assert ($r.exit_code != 0) $"($args | str join ' ') ran"
+		assert ((squash $r.stderr) | str contains $"do not belong to `($args.0)`") $r.stderr
+	}
+}
+
+def test_a_drill_has_none_of_productions_logins [] {
+	print "test a drill's Cluster has no recovery Secret, no superuser access and no superuser Secret, and none of those Secrets is copied; a restore has them all..."
+	let src = (src-cluster {spec: {enableSuperuserAccess: true, superuserSecret: {name: "su"}, bootstrap: {initdb: {database: "appdb", owner: "appuser", secret: {name: "app-pw"}}}}})
+	let c = (recovery-cluster $src "drill-db" "app-db" "app-backup" --drill)
+	assert equal $c.spec.bootstrap.recovery {source: "origin", database: "appdb", owner: "appuser"}
+	assert (($c.spec | columns | where {|f| $f in [enableSuperuserAccess superuserSecret] }) | is-empty) "no superuser fields"
+	let r = (recovery-cluster $src "app-restore" "app-db" "app-backup")
+	assert equal $r.spec.bootstrap.recovery.secret {name: "app-pw"}
+	assert equal $r.spec.superuserSecret {name: "su"}
+	let d = (fake-drill-world)
+	$src | to json | save -f ($d | path join cluster.json)
+	let run = (run-nu $d "use restore.nu [drill]; drill app prod")
+	assert equal $run.exit_code 0 $"($run.stdout)($run.stderr)"
+	let log = (open --raw ($d | path join calls.log) | lines)
+	assert (not ($log | any {|l| $l =~ "get secret (su|app-pw)" })) $"a login Secret was copied: ($log | str join '; ')"
+	let made = (applied $d | where kind == "Cluster" | last)
+	assert equal $made.metadata.annotations {"cnpg.io/reconcilePodSpec": "disabled"}
+	assert ($made.spec | get -o superuserSecret | is-empty)
+	rm -rf $d
+}
+
+def test_a_source_bootstrapped_by_a_recovery_is_restored_with_its_database_and_secret [] {
+	print "test a source that was itself restored (bootstrap.recovery) or taken from a base backup keeps its database, owner and Secret from the one block it has, and the Secret is copied..."
+	let block = {database: "appdb", owner: "appuser", secret: {name: "app-pw"}}
+	assert equal (bootstrap-of (src-cluster {spec: {bootstrap: {recovery: $block}}})) {database: "appdb", owner: "appuser", secret: "app-pw"}
+	assert equal (bootstrap-of (src-cluster {spec: {bootstrap: {initdb: $block}}})) {database: "appdb", owner: "appuser", secret: "app-pw"}
+	assert equal (bootstrap-of (src-cluster {spec: {bootstrap: {pg_basebackup: {source: "x"}}}})) {database: null, owner: null, secret: null}
+	assert equal (bootstrap-of (src-cluster)) {database: null, owner: null, secret: null}
+	let src = (src-cluster {spec: {bootstrap: {recovery: ($block | merge {source: "origin"})}}})
+	let c = (recovery-cluster $src "app-restore" "app-db" "app-backup")
+	assert equal $c.spec.bootstrap.recovery {source: "origin", database: "appdb", owner: "appuser", secret: {name: "app-pw"}}
+	assert equal (source-secrets $src) ["app-pw"]
+	let d = (fake-world)
+	$src | to json | save -f ($d | path join cluster.json)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	assert (open --raw ($d | path join calls.log) | str contains "get secret app-pw") "the owner's Secret is copied"
+	rm -rf $d
+}
+
+def test_counts_cut_short_fail_the_drill_on_either_side [] {
+	print "test a live count, or a restored count, that ends without its `end` line fails the drill and is never read as the tables before the cut..."
+	for flag in [noend_live noend_drill] {
+		let d = (fake-drill-world)
+		"" | save -f ($d | path join $flag)
+		let r = (run-nu $d "use restore.nu [drill]; drill app prod")
+		assert ($r.exit_code != 0) $"($flag): passed"
+		assert ((squash $r.stderr) | str contains "cut short") $"($flag): ($r.stderr)"
+		rm -rf $d
+	}
+}
+
+def test_a_backup_is_waited_for_an_hour_at_most [] {
+	print "test a Backup that stays running is given up on at the limit, saying so..."
+	let d = (fake-world)
+	"" | save -f ($d | path join backup_running)
+	let r = (run-nu $d "use restore.nu [wait-backup]; wait-backup scratch b --limit 50ms --poll 10ms")
+	assert ($r.exit_code != 0)
+	assert ((squash $r.stderr) | str contains "backup b was not completed in 50ms") $r.stderr
+	let ok = (run-nu (do { rm -f ($d | path join backup_running); $d }) "use restore.nu [wait-backup]; wait-backup scratch b --limit 50ms --poll 10ms")
+	assert equal $ok.exit_code 0 $"($ok.stdout)($ok.stderr)"
+	rm -rf $d
+}
+
+def test_a_restore_that_fails_before_its_cluster_exists_undoes_what_it_made [] {
+	print "test a restore whose Cluster is refused deletes the store and Secrets it copied, and never waits for a Cluster..."
+	let d = (fake-world)
+	"" | save -f ($d | path join failcluster)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert ($r.exit_code != 0)
+	assert ((squash $r.stderr) | str contains "stopped before the Cluster existed") $r.stderr
+	assert ((squash $r.stderr) | str contains "was deleted") $r.stderr
+	let log = (open --raw ($d | path join calls.log) | lines)
+	for o in [objectstore/app-backup secret/creds] { assert ($log | any {|l| $l =~ $"-n scratch delete ($o) --ignore-not-found" }) $"($o) not deleted: ($log | str join '; ')" }
+	assert (not ($log | any {|l| $l =~ "readyInstances" })) "it waited for a Cluster that does not exist"
+	rm -rf $d
+}
+
+def test_a_restore_that_stops_after_its_cluster_exists_says_what_remains [] {
+	print "test a restore whose Cluster is never ready, or whose first backup never completes, leaves the Cluster and lists the steps that remain..."
+	let d = (fake-world)
+	"" | save -f ($d | path join notready)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch --ready-limit 50ms --poll 10ms")
+	assert ($r.exit_code != 0)
+	let e = (squash $r.stderr)
+	assert ($e | str contains "was not ready in 50ms") $e
+	assert ($e | str contains "What remains") $e
+	assert (not (open --raw ($d | path join calls.log) | str contains " delete ")) "the Cluster is left, not deleted"
+	rm -rf $d
+	let d = (fake-world)
+	"" | save -f ($d | path join backup_running)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch --ready-limit 100ms --poll 10ms")
+	assert ($r.exit_code != 0)
+	assert ((squash $r.stderr) | str contains "a restored database counts as backed up only after both") $r.stderr
+	rm -rf $d
+}
+
+def test_a_store_is_found_and_never_guessed_from_a_failed_read [] {
+	print "test a Cluster whose plugin names no store and whose namespace holds both default names is refused, and a failed read of kubectl is an error, never an absent store or an absent object..."
+	let d = (fake-world)
+	"app-db-backup\napp-backup\n" | save -f ($d | path join stores)
+	with-env {PATH: ([$d] | append $env.PATH)} {
+		let both = (try { find-store prod (src-cluster) "app-db" ""; "no error" } catch {|e| $e.msg })
+		assert ($both | str contains "both app-db-backup and app-backup exist") $both
+		assert equal (find-store prod (src-cluster) "app-db" "app-backup") "app-backup" "--store says which"
+		"" | save -f ($d | path join neterr)
+		let net = (try { find-store prod (src-cluster) "app-db" ""; "no error" } catch {|e| $e.msg })
+		assert ($net | str contains "failed: Unable to connect") $net
+	}
+	rm -rf $d
+	let d = (fake-world)
+	"" | save -f ($d | path join scratcherr)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert ($r.exit_code != 0)
+	assert ((squash $r.stderr) | str contains "failed: Unable to connect") $r.stderr
+	assert (not (open --raw ($d | path join calls.log) | str contains " create ")) "nothing was written"
+	rm -rf $d
+}
+
+def test_a_database_that_refuses_connections_and_is_lost_fails_the_drill [] {
+	print "test a database that refused connections at the recovery point and is gone after the restore fails the drill..."
+	let d = (fake-drill-world)
+	let f = ($d | path join counts.json)
+	{lsn: "0/5000060", databases: ["app" "other"], skipped: ["gone"], tables: [{table: "app/public.a", rows: 3} {table: "app/public.e", rows: 0} {table: "other/public.a", rows: 3} {table: "other/public.e", rows: 0}]} | to json | save -f $f
+	let r = (run-nu $d $"use restore.nu [drill given-point]; drill app prod --named \(given-point 20261101T030000 0/5000060 ($f)\)")
+	assert ($r.exit_code != 0)
+	assert ((squash $r.stderr) | str contains "database gone: at the recovery point, missing after the restore") $r.stderr
+	{lsn: "0/5000060", databases: ["app" "other"], tables: []} | to json | save -f $f
+	let old = (try { use restore.nu given-point; given-point 20261101T030000 0/5000060 $f; "no error" } catch {|e| $e.msg })
+	assert ($old | str contains "no `skipped`") $old
+	rm -rf $d
+}
+
+def test_a_stored_key_store_with_the_token_pieces_gets_them_in_the_recovery_cluster [] {
+	print "test a store with a stored key whose Cluster also has the token volume and variables (google: {token}) gives the drill's and the restore's Cluster those pieces, and copies the key..."
+	let d = (fake-world)
+	"" | save -f ($d | path join keytoken)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch --server-name app-restore-1")
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	let made = (applied $d)
+	let cluster = ($made | where kind == "Cluster" | first)
+	assert equal ($cluster.spec.env | get name) [GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CLOUD_PROJECT]
+	assert equal ($cluster.spec.projectedVolumeTemplate.sources | length) 2
+	assert ($made | where kind == "ConfigMap" | is-not-empty) "the credential file is made in the target namespace"
+	assert (open --raw ($d | path join calls.log) | str contains "get secret app-backup-gcs") "the store's key is copied as before"
+	rm -rf $d
+	let d = (fake-drill-world)
+	"" | save -f ($d | path join keytoken)
+	let r = (run-nu $d "use restore.nu [drill]; drill app prod")
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	let cluster = (applied $d | where kind == "Cluster" | last)
+	assert equal ($cluster.spec.env | get name) [GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CLOUD_PROJECT]
+	assert equal ($cluster.spec.projectedVolumeTemplate.sources | length) 2
 	rm -rf $d
 }
