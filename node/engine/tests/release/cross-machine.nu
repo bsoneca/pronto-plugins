@@ -191,6 +191,46 @@ def test_a_failed_rollout_undoes_only_the_changed_deployments [] {
 	rm -rf $w.dir
 }
 
+def test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back [] {
+	print "test a failed rollout wait prints each unready pod's conditions, containers, events, logs and the server's usage before anything is rolled back, bounded, masked and honest about what it could not read (tests/rollout_evidence.cue)..."
+	let r = (test-data rolloutEvidence)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (sandbox)
+		for n in [crud electric auth caddy] { "3" | save -f ($w.state | path join revision $"aprende-($n)") }
+		"aprende-electric" | save -f ($w.state | path join rollout_fail)
+		mkdir ($w.state | path join evidence)
+		$c.spec.scenario | to json | save -f ($w.state | path join evidence aprende-electric.json)
+		let bounds = if ($c.spec.bounds | is-empty) { {} } else { {PRONTO_EVIDENCE_SECONDS: ($c.spec.bounds.seconds | into string), PRONTO_EVIDENCE_CALL_SECONDS: ($c.spec.bounds.call | into string)} }
+		let started = (date now)
+		let run = (with-env $bounds { in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)") })
+		let took = ((date now) - $started)
+		let failure = (try {
+			let out = $"($run.stdout)\n($run.stderr)"
+			assert ($run.exit_code != 0) $"($c.name): the release failed: ($out)"
+			for t in $c.spec.says { assert (has $out $t) $"($c.name): the output says ($t)\n($out)" }
+			for t in $c.spec.silent { assert (not (has $out $t)) $"($c.name): the output does not say ($t)\n($out)" }
+			assert ($took < ($c.spec.maxSeconds * 1sec)) $"($c.name): took ($took), bound ($c.spec.maxSeconds) s"
+			# the evidence comes before the account of the failure, which keeps kubectl's own error, and before the rollback, which still happens
+			assert (($run.stderr | str index-of "did not finish its rollout") < ($run.stderr | str index-of "the release failed")) $"($c.name): the evidence comes first"
+			assert (has $run.stderr "the release failed: kubectl rollout status deployment/aprende-electric: error: deployment \"aprende-electric\" exceeded its progress deadline") $"($c.name): the error is kubectl's own\n($run.stderr)"
+			assert (has $run.stderr "rolled back aprende-crud, aprende-electric") $"($c.name): the rollback was not skipped\n($run.stderr)"
+			let log = (calls $w)
+			let failed_at = ($log | enumerate | where {|e| $e.item | str starts-with "rollout status deployment/aprende-electric " } | get index | first)
+			let undone_at = ($log | enumerate | where {|e| $e.item | str starts-with "rollout undo" } | get index | first)
+			let between = ($log | skip ($failed_at + 1) | first ($undone_at - $failed_at - 1))
+			assert ($between | where {|k| ($k | split row " " | first) in [get logs top] } | is-not-empty) $"($c.name): the evidence was read before the rollback"
+			assert equal ($between | where {|k| ($k | split row " " | first) not-in [get logs top] }) [] $"($c.name): only reads between the failed wait and the rollback"
+			assert equal ($between | where {|k| $k | str contains "secret" }) [] $"($c.name): no Secret was read"
+			null
+		} catch {|e| $e.msg })
+		if $failure != null { $failed = ($failed | append $"($c.name): ($failure | lines | first)") }
+		rm -rf $w.dir
+	}
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
 def test_a_new_deployment_has_nothing_to_undo [] {
 	print "test a first release that fails has no earlier revision to go back to..."
 	let w = (sandbox)

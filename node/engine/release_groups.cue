@@ -85,6 +85,7 @@ groups: {
 		"test_a_failed_put_back_of_another_deployment_does_not_hide_the_one_of_electric",
 	]
 	"cross-machine": cases: [
+		"test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back",
 		"test_a_failed_read_is_never_taken_for_absent",
 		"test_schema_from_is_refused_where_it_cannot_be_read",
 		"test_no_scratch_file_is_made_outside_the_runners_temp_folder",
