@@ -620,6 +620,122 @@ def lease-age-of [w: record, name: string]: nothing -> int {
 	((date now) - $at) | into int | $in / 1_000_000_000 | into int
 }
 
+# A registry that answers what the prune asks of it for the images the cluster names (a HEAD, a manifest GET and a manifest PUT each), with one
+# repository holding the tags `tags`, for as long as `body` runs. Each of those requests takes `delay` seconds and ages the collector's lock by
+# `aging` seconds more, as a registry that answers slowly would (the engine reads the Lease's age, so the lock runs out without the test
+# waiting out its hold). It logs every request to `requests` and every DELETE to `deleted` in the sandbox dir. {port} to the body.
+def with-slow-registry [w: record, aging: int, delay: float, tags: list<string>, body: closure]: nothing -> any {
+	let script = ($w.dir | path join slowregistry.py)
+	r#'
+import http.server, json, os, time, datetime
+STATE, DIR, AGING, DELAY, TAGS = '@STATE@', '@DIR@', @AGING@, @DELAY@, @TAGS@
+def age_lock():
+    p = STATE + '/lease/registry-gc-lock'
+    if os.path.exists(p):
+        o = json.load(open(p))
+        t = datetime.datetime.fromisoformat(o['spec']['renewTime'].replace('Z', '+00:00')) - datetime.timedelta(seconds=AGING)
+        o['spec']['renewTime'] = t.astimezone(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+        json.dump(o, open(p, 'w'))
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def reply(self, code, body=b"", ctype="application/json"):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        if self.command != "HEAD": self.wfile.write(body)
+    def slow(self):
+        time.sleep(DELAY); age_lock()
+        open(DIR + '/requests', 'a').write(self.command + ' ' + self.path + '\n')
+    def do_HEAD(self):
+        self.slow(); self.reply(200)
+    def do_GET(self):
+        if self.path.startswith('/v2/_catalog'): self.reply(200, json.dumps({"repositories": ["r"]}).encode())
+        elif self.path.endswith('/tags/list'): self.reply(200, json.dumps({"name": "r", "tags": TAGS}).encode())
+        else:
+            self.slow(); self.reply(200, b"{}", "application/vnd.oci.image.manifest.v1+json")
+    def do_PUT(self):
+        self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        self.slow(); self.reply(201)
+    def do_DELETE(self):
+        open(DIR + '/deleted', 'a').write(self.path + "\n")
+        self.reply(202)
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+open(DIR + '/port', 'w').write(str(s.server_address[1]))
+s.serve_forever()
+'# | str replace '@TAGS@' ($tags | to json --raw) | str replace '@AGING@' ($aging | into string) | str replace '@DELAY@' ($delay | into string) | str replace '@STATE@' $w.state | str replace -a '@DIR@' $w.dir | save -f $script
+	^sh -c $"python3 ($script) & echo $! > ($w.dir)/pid"
+	mut tries = 0
+	while not ($w.dir | path join port | path exists) and $tries < 50 { sleep 100ms; $tries += 1 }
+	let pid = (open --raw ($w.dir | path join pid) | str trim)
+	try {
+		let r = (do $body (open --raw ($w.dir | path join port) | str trim))
+		^kill $pid
+		$r
+	} catch {|e|
+		^kill $pid
+		error make {msg: $e.msg}
+	}
+}
+
+# The prune of a sandbox whose registry listens on `port`, its lock renewed every second of the engine's own clock.
+def prune-slow [w: record, port: string]: nothing -> record {
+	with-env {PRONTO_TEST_REGISTRY_RENEW_SECONDS: "1"} {
+		in-world $w -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:($port)' $build"
+	}
+}
+
+# How many of the registry's requests a sandbox logged, by verb.
+def requests-of [w: record, verb: string]: nothing -> int {
+	let f = ($w.dir | path join requests)
+	if not ($f | path exists) { return 0 }
+	open --raw $f | lines | where {|l| $l | str starts-with $verb } | length
+}
+
+def test_a_prune_longer_than_one_hold_keeps_its_lock_and_a_lost_one_stops [] {
+	print "test a prune whose protection of the live images outlasts the lock's hold renews it throughout, and one that lost the lock, whose renewal is refused or fails, stops before it deletes or collects anything..."
+	let images = {|n| 0..<$n | each {|i| $"127.0.0.1:5000/app-($i):release@sha256:($i | into string | fill -a right -c '0' -w 64)" } | str join " " }
+	let stale = ["keep-0123456789abcdef" "latest"]
+	# 8 images, three requests each, every one of them 150 s of the lock's age: 3600 s of work against a hold of 600 s, 450 s between renewals
+	let w = (sandbox)
+	do $images 8 | save -f ($w.state | path join inuse)
+	let long = (with-slow-registry $w 150 0.5 $stale {|port| prune-slow $w $port })
+	assert equal $long.exit_code 0 $"($long.stdout)($long.stderr)"
+	assert equal (requests-of $w PUT) 8 "every live image is protected"
+	# one line per phase, with its counts and seconds, and no image's name
+	for line in ["the prune read the cluster: 8 kinds, 8 live images, " "the prune protected the live images: 8 of 8 tagged, " "the prune swept the keep tags: 1 repositories, 1 deleted, " "the prune checked the registry before its collection: "] {
+		assert (has $long.stdout $line) $long.stdout
+	}
+	assert (not (has $long.stdout "app-0")) "which names no image"
+	assert equal (open --raw ($w.dir | path join deleted) | lines) ["/v2/r/manifests/keep-0123456789abcdef"] "the keep tag nothing names is deleted, once"
+	assert ((calls $w) | any {|c| $c | str contains "garbage-collect" }) "and the collection runs"
+	assert (((calls $w) | where {|c| $c | str starts-with "patch lease registry-gc-lock" } | length) >= 8) "the lock was renewed inside the protection of the images, not only around it"
+	assert (not (($w.state | path join lease registry-gc-lock) | path exists)) "and the lock is released at the end"
+	rm -rf $w.dir
+	# the same prune whose renewal inside the protection is refused (another collector took the lock) or fails (the API is down): it stops after
+	# the image in hand, with nothing deleted and nothing collected
+	for refusal in [["lease_patch_conflict_from" "no longer holds the registry's collection lock"] ["lease_patch_fail_from" "was not renewed, so the collection stops"]] {
+		let x = (sandbox)
+		do $images 8 | save -f ($x.state | path join inuse)
+		"2" | save -f ($x.state | path join $refusal.0)
+		let r = (with-slow-registry $x 1 0.5 $stale {|port| prune-slow $x $port })
+		assert ($r.exit_code != 0) $"a renewal that ($refusal.0) stops the prune"
+		assert (has $r.stderr $refusal.1) $r.stderr
+		assert ((requests-of $x PUT) <= 1) "at the first image's end, not the last"
+		assert (not (($x.dir | path join deleted) | path exists)) "no keep tag is deleted"
+		assert (not ((calls $x) | any {|c| $c | str starts-with "exec" })) "and nothing is collected"
+		rm -rf $x.dir
+	}
+	# a lock that really ran out, though renewed on time before: the first image alone takes 2100 s of its age, and the next renewal refuses it
+	let o = (sandbox)
+	do $images 3 | save -f ($o.state | path join inuse)
+	let lapsed = (with-slow-registry $o 700 0.5 $stale {|port| prune-slow $o $port })
+	assert ($lapsed.exit_code != 0) "a lock that ran out stops the prune"
+	assert (has $lapsed.stderr "its hold of 600 s ran out") $lapsed.stderr
+	assert ((requests-of $o PUT) <= 1) "at the first image's end"
+	assert (not (($o.dir | path join deleted) | path exists)) "no keep tag is deleted"
+	assert (not ((calls $o) | any {|c| $c | str starts-with "exec" })) "and nothing is collected"
+	rm -rf $o.dir
+}
+
 def test_the_lock_is_released_against_what_was_read_and_its_failure_is_told [] {
 	print "test the collector's lock is deleted against the uid and version read, a refused delete is told, an empty registry has nothing to collect, and a prune reads the cluster only under the lock..."
 	let w = (sandbox)

@@ -37,6 +37,8 @@ const delete_need = 60sec
 # The longest a collection is renewed for (a 20G registry took 7 min).
 const gc_max = 1hr
 const restart_need = 180sec
+# What the protection of one live image needs left on the renewed hold: its HEAD, the manifest's GET and its PUT, each bounded (30 s), and a margin.
+const tag_need = 100sec
 # The annotation on the registry's Deployment that says its restart is owed: a collection deleted blobs and could not restart (its
 # lock was lost or not renewed), so a cache that still lists them may serve images that are gone (PRONTO-1868).
 const pending_key = "pronto.dev/restart-pending"
@@ -103,8 +105,13 @@ def protect-live-images [registry: string, build: record, holder: string] {
 	# A kind whose CRD is not on the node names no image; any other failure of a read stops the prune, since
 	# an image its objects name would look unused and be collected.
 	# (a `for`, not `each`: nushell reports an error raised inside an `each` closure as "Eval block failed" once a `try` catches it)
+	# The lock is renewed between the reads, and between the images below, whenever a renewal period has gone by: how long a read of the cluster
+	# or a request to the registry takes depends on the node's load and on how many images it names, and the hold does not wait for it.
+	let began = (date now)
+	mut last = $began
 	mut parts = []
 	for k in $kinds {
+		$last = (renew-due $build $holder $last)
 		let r = (^kubectl get $k -A -o json | complete)
 		if $r.exit_code == 0 { $parts = ($parts | append $r.stdout) } else if not ($r.stderr =~ "the server doesn't have a resource type") {
 			error make {msg: $"kubectl get ($k) -A failed, so the prune stops before it deletes anything: ($r.stderr | str trim)"}
@@ -112,16 +119,25 @@ def protect-live-images [registry: string, build: record, holder: string] {
 	}
 	let objects = ($parts | str join "\n")
 	let used = (in-use $objects $build.registry.host)
+	print $"node: (stamp) the prune read the cluster: ($kinds | length) kinds, ($used | length) live images, (seconds-since $began) s"
 	lock-renew $build $holder --strict
+	let tagging = (date now)
+	$last = $tagging
+	mut tagged = 0
 	for it in $used {
+		# A renewal that is refused or fails stops the prune here, before this image's keep tag is written.
+		$last = (renew-due $build $holder $last $tag_need)
 		# 200: protect it. 404: the registry does not hold it, so there is nothing to protect. Any other answer (a 503) means
 		# a live image was not confirmed protected, and nothing is deleted.
 		let there = (http head --max-time 30sec --full --allow-errors --headers {Accept: $accept} $"http://($registry)/v2/($it.repo)/manifests/($it.digest)" | get status)
-		if $there == 200 { tag-digest $registry $it.repo $it.digest (keep-tag $it.digest) } else if $there != 404 {
+		if $there == 200 { tag-digest $registry $it.repo $it.digest (keep-tag $it.digest); $tagged += 1 } else if $there != 404 {
 			error make {msg: $"the registry answered ($there) for the live image ($it.repo)@($it.digest), so the prune stops before it deletes anything"}
 		}
 	}
+	print $"node: (stamp) the prune protected the live images: ($tagged) of ($used | length) tagged, (seconds-since $tagging) s"
 	lock-renew $build $holder --strict
+	let sweeping = (date now)
+	mut deleted = 0
 	let catalog = (http get --max-time 30sec $"http://($registry)/v2/_catalog?n=1000" | get repositories)
 	for repo in $catalog {
 		lock-renew $build $holder --strict --need $delete_need
@@ -135,9 +151,22 @@ def protect-live-images [registry: string, build: record, holder: string] {
 			lock-renew $build $holder --strict --need $delete_need
 			# a delete that timed out or failed may still be applied by the registry: the lock is kept to expire, not released under it
 			try { http delete --max-time 30sec $"http://($registry)/v2/($repo)/manifests/($t)" | ignore } catch {|e| error make {msg: $"($keep_marker) the delete of ($repo):($t) did not complete, and may still be applied, so the lock is kept until it expires: ($e.msg)"} }
+			$deleted += 1
 		}
 	}
+	print $"node: (stamp) the prune swept the keep tags: ($catalog | length) repositories, ($deleted) deleted, (seconds-since $sweeping) s"
 }
+
+# `last`, when the lock's latest renewal is less than a renewal period (`renew-seconds`) old; else the lock renewed, strictly (a lock that is
+# no longer this collector's, or that cannot be renewed, stops the prune), with `need` left of its new hold, and the time now.
+def renew-due [build: record, holder: string, last: datetime, need: duration = 0sec]: nothing -> datetime {
+	if ((date now) - $last) < (renew-seconds) { return $last }
+	lock-renew $build $holder --strict --need $need
+	date now
+}
+
+# Whole seconds since `t`.
+def seconds-since [t: datetime]: nothing -> int { ((date now) - $t) // 1sec }
 
 # The blob descriptor cache the registry serves with (storage.cache.blobdescriptor): the deployment's env
 # override, else the config the image runs on. `none` when it is disabled. Reads only.
@@ -563,6 +592,11 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 	# `find` itself is checked (no pipe to hide its exit): a scan that fails stops the collection, it does not read as no upload.
 	# A registry that has never been pushed to has no repositories directory: nothing to collect.
 	let repos = "/var/lib/registry/docker/registry/v2/repositories"
+	# The lock was renewed just before (the prune's last renewal) or taken just before (a collection alone); what runs before the renewal that
+	# opens the collection (its scans of the registry's pod, and the `du` of its disk, which a busy node answers slowly) is renewed between
+	# its commands, as the prune is, so no one of them has to fit in what is left of the hold.
+	let began = (date now)
+	mut last = $began
 	let has_repos = (^kubectl exec -n $ns $target -- find $repos -maxdepth 0 -print -quit | complete)
 	if $has_repos.exit_code != 0 {
 		if ($has_repos.stderr =~ "No such file or directory") {
@@ -571,12 +605,14 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 		}
 		error make {msg: $"looking for the registry's repositories failed: ($has_repos.stderr | str trim)"}
 	}
+	$last = (renew-due $build $holder $last)
 	let uploads = (open-upload $ns $target)
 	if ($uploads | is-not-empty) {
 		let why = "an upload is open (a push outside the leases, or a dead one)"
 		print $"node: (stamp) the node's registry: ($why): its garbage collection waits for the next release"
 		return $why
 	}
+	$last = (renew-due $build $holder $last)
 	let cache = (blob-cache $build)
 	let cached = ($cache != "none" and $cache != "disabled")
 	# A restart an earlier collection could not make is made now, first: under the lock, with no lease and no open upload.
@@ -585,12 +621,14 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 		print $"node: (stamp) the node's registry: an earlier collection left its restart owed, restarting it first"
 		restart $build
 	}
+	$last = (renew-due $build $holder $last)
 	let before = (kubectl-out exec -n $ns $target -- du -sh /var/lib/registry | split row "\t" | first)
 	# The pod's clock is sampled before the renewal that confirms the lock: the collection's first stamp, a time the renewal had not
 	# yet begun, so that however late the command reaches the pod it never dates the deadline later than the renewal.
 	let pod = (registry-pod $ns $target)
 	let first_stamp = (pod-clock $ns $pod)
 	if $first_stamp == null { error make {msg: "the registry pod's clock was not read, so the collection does not start"} }
+	print $"node: (stamp) the prune checked the registry before its collection: (seconds-since $began) s"
 	lock-renew $build $holder --strict
 	# The first stamp is written here, before the renewer starts and by a command of its own: the collection's script only reads it, so
 	# a start delivered late cannot replace a newer renewal's stamp with this older one. Without it the collection does not start.
