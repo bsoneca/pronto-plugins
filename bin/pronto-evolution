@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-if [ "$#" -ne 1 ]; then echo 'usage: pronto-evolution calibrate|replay|lookup|bonk' >&2; exit 2; fi
+if [ "$#" -ne 1 ]; then echo 'usage: pronto-evolution calibrate|replay|lookup|bonk|academy' >&2; exit 2; fi
 case "$1" in
   calibrate|replay|lookup) ;;
   *[!a-z0-9-]*|-*|'') exit 2 ;;
