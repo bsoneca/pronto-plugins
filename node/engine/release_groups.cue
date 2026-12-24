@@ -82,6 +82,7 @@ groups: {
 		"test_a_terminating_pod_on_the_new_grace_still_has_electric_stopped",
 		"test_electric_stays_stopped_while_a_pod_on_the_new_grace_is_still_terminating",
 		"test_a_missing_quiesce_command_and_a_failed_put_back_both_show_in_the_error",
+		"test_a_failed_put_back_of_another_deployment_does_not_hide_the_one_of_electric",
 	]
 	"cross-machine": cases: [
 		"test_a_failed_read_is_never_taken_for_absent",

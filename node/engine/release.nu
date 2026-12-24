@@ -873,8 +873,8 @@ def stale-pods [app: string, namespace: string, grace: int]: nothing -> bool {
 	let read = (try { {items: (kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items), error: ""} } catch {|e| {items: [], error: $e.msg} })
 	if $read.error != "" {
 		# only now (a failed read) is Electric's held state asked: the extra read is no cost to a release whose pods read fine
-		let held = (try { held-value (kubectl-json get deployment $"($app)-electric" -n $namespace) } catch { null })
-		let held_note = if $held != null { $"; ($app)-electric is still stopped \(held at 0 by an earlier release\): `release.nu --unquiesce` puts it back" } else { "" }
+		let held = (try { let d = (kubectl-json get deployment $"($app)-electric" -n $namespace); if (held-value $d) != null and ($d | get -o spec.replicas) == 0 { true } else { null } } catch { null })
+		let held_note = if $held != null { $"; ($app)-electric is still stopped \(held at 0 by an earlier release\): once no other release is running, `release.nu --unquiesce` puts it back" } else { "" }
 		error make {msg: $"the instance pods of cluster/($app)-db in ($namespace) could not be read, so whether one has still to roll for its stopDelay is unknown, and Electric cannot be left running or stopped on a guess: ($read.error)($held_note)"}
 	}
 	$read.items | any {|p| $p.metadata.deletionTimestamp? != null or (($p.spec.terminationGracePeriodSeconds? | default $grace) != $grace) }
@@ -2054,13 +2054,13 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		let note = if $stops_electric and $electric_restart {
 			let verdict = if $ns_lease == "" { "ours" } else { try { nslease verdict $ns $ns_lease } catch { "unknown" } }
 			if $verdict != "ours" {
-				print -e $"node: (stamp) warning: ($electric) may still be stopped: the pronto-release Lease of ($ns) is not this release's, so it was not put back; `release.nu --unquiesce` puts it back"
-				$"; ($electric) may still be stopped \(the namespace is not this release's\): `release.nu --unquiesce` puts it back"
+				print -e $"node: (stamp) warning: ($electric) may still be stopped: the pronto-release Lease of ($ns) is not this release's, so it was not put back; once the other release has ended, `release.nu --unquiesce` puts it back if it is still at 0"
+				$"; ($electric) may still be stopped \(the namespace is not this release's\): once the other release has ended, `release.nu --unquiesce` puts it back if it is still at 0"
 			} else {
 				try { unquiesce-retry $ns [$electric] | ignore; "" } catch {|q|
 					print -e $"node: (stamp) warning: ($electric) was not put back: ($q.msg); `release.nu --unquiesce` puts it back"
 					# the failure path of the database step has said it already: once is enough
-					if ($e.msg | str contains "not put back") { "" } else { $"; ($electric) was not put back, `release.nu --unquiesce` puts it back: ($q.msg)" }
+					if ($e.msg | str contains "the quiesced Deployments were not put back") { "" } else { $"; ($electric) was not put back, `release.nu --unquiesce` puts it back: ($q.msg)" }
 				}
 			}
 		} else { "" }

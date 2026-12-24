@@ -288,7 +288,7 @@ if verb == "patch" and len(args) > 2 and args[1] == "deployment":
             print(f"deployment.apps/{name} patched")
             sys.exit(0)
         fail("Error from server (BadRequest): the fake takes only the strategy's JSON patch")
-    if read("patch_fail_restore") == name and body.get("metadata", {}).get("annotations", {}).get("pronto.dev/quiesced-replicas", "x") is None:
+    if name in read("patch_fail_restore").split() and body.get("metadata", {}).get("annotations", {}).get("pronto.dev/quiesced-replicas", "x") is None:
         fail("Unable to connect to the server: net/http: TLS handshake timeout")
     os.makedirs(d + "/replicas", exist_ok=True)
     os.makedirs(d + "/quiesced", exist_ok=True)
