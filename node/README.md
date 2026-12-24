@@ -93,8 +93,11 @@ that sets none gets upstream's render as it is, which the contract test holds):
 - `probes: {readiness, liveness}: {period, timeout, threshold}` (readiness 5 s, 3 s, 3; liveness 10 s, 5 s, 3 and `grace` 10 s; PRONTO-4900): the timing of the readiness and liveness probes of every container of
   upstream's Deployments that has them. A timeout is raised to the one here where it is lower (a patient probe's own longer one stays), a period or threshold upstream left unset is filled, and upstream's
   handler is kept. A pod leaves its Service after about `period` x (`threshold` - 1) + `timeout` seconds of misses. A failed liveness probe first sends SIGTERM, which a hung process ignores, and the kubelet then
-  waits the grace before it kills the container: the probe's own `terminationGracePeriodSeconds` (`grace`, never longer than the pod's own, which a normal rollout keeps), so a hung container restarts after
-  `period` x (`threshold` - 1) + `timeout` + `grace` seconds at the soonest and `period` x `threshold` + `timeout` + `grace` at the latest (with the defaults 25 to 35 s; without the probe's grace it would be
+  waits the grace before it kills the container: the probe's own `terminationGracePeriodSeconds` (`grace`; the kubelet uses it as it is, the engine renders it never longer than the pod's own, which a normal
+  rollout keeps). The kill runs the container's preStop hook first and takes its time off the grace, then gives the stop at least 2 s: with no preStop, SIGTERM comes at once and the kill `grace` seconds later;
+  with a preStop sleep at least as long as the grace (the engine's Dapr drain on a meshed service), the container keeps sleeping until the grace ends, gets SIGTERM only then and is killed 2 s later, so a slow
+  process, not a hung one, has 2 s to finish. A hung container restarts after `period` x (`threshold` - 1) + `timeout` + `grace` seconds at the soonest and `period` x `threshold` + `timeout` + `grace` at the latest
+  (with the defaults 25 to 35 s, and 27 to 37 s with such a sleep; without the probe's grace it would be
   that plus the pod's whole grace period). A readiness probe whose final timeout is not below its final period is a violation, unless upstream's own probe is so and nothing here changed it.
 - `containerProbes: <container>: {readiness?, liveness?}`: one container's own `period`, `timeout` and `threshold` (and `grace` for liveness), which beat upstream's and `probes`; and, for a container with no
   liveness probe, the handler of one (`liveness: {httpGet: {path, port}}` or `{tcpSocket: {port}}`, one of them). The engine adds no liveness probe of its own: an app names one only where its handler answers

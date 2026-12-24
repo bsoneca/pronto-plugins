@@ -9,8 +9,10 @@
 # restartCount rising). Each is printed with the window its probe's numbers allow, read from the Deployment itself:
 #   a probe that misses `threshold` times in a row, asked every `period`, each ask waiting at most `timeout`, fires between
 #   (threshold - 1) x period + timeout and threshold x period + timeout seconds after the stop (the first ask may come up to one period after it).
-#   A liveness probe then sends SIGTERM, which the frozen process ignores, so the container is killed (and restarted) only when its grace ends: the probe's own
-#   terminationGracePeriodSeconds, else the pod's (30 s where it sets none), never longer than the pod's. The restart's window is the probe's plus that grace.
+#   A liveness probe then kills the container (kubelet's killContainer): it runs the container's preStop hook first and takes its time off the grace, then gives the stop
+#   at least 2 s. The grace is the probe's own terminationGracePeriodSeconds, used as it is (the kubelet does not cap it at the pod's; the engine's render does), else the pod's
+#   (30 s where it sets none). A frozen process ignores SIGTERM, so it is killed (and restarted) when that stop ends: with no preStop at `grace`; with a preStop sleep of `s` seconds
+#   at min(s, grace) + max(grace - min(s, grace), 2), that is grace + 2 s when the sleep is at least the grace. The restart's window is the probe's plus that delay.
 # `stall` freezes it for a few seconds only (2 by default) and says whether the pod stayed Ready and the container was never restarted.
 #
 # It acts on one pod of one Deployment and only in the namespace it is given, and refuses a namespace that does not end in `-rc` unless it is run with
@@ -27,12 +29,19 @@ def node [ssh: string, kubeconfig: string, script: string]: nothing -> string {
 	$r.stdout
 }
 
-# The window of one probe, `grace` the seconds a frozen container is waited for after the probe fires (0 for a readiness probe, which kills nothing).
-def window [probe: record, grace: int]: nothing -> record {
+# The seconds from the probe firing to a frozen container being killed: its preStop sleep (`prestop`, 0 for none) runs first, bounded by the grace and taken off it, and the
+# stop then gets at least 2 s (kubelet's killContainer).
+def kill-delay [grace: int, prestop: int]: nothing -> int {
+	let slept = ([$prestop $grace] | math min)
+	$slept + ([($grace - $slept) 2] | math max)
+}
+
+# The window of one probe, `delay` the seconds a frozen container is waited for after the probe fires (0 for a readiness probe, which kills nothing).
+def window [probe: record, delay: int]: nothing -> record {
 	let p = ($probe.periodSeconds? | default 10)
 	let t = ($probe.timeoutSeconds? | default 1)
 	let f = ($probe.failureThreshold? | default 3)
-	{period: $p, timeout: $t, threshold: $f, grace: $grace, least: (($f - 1) * $p + $t + $grace), most: ($f * $p + $t + $grace)}
+	{period: $p, timeout: $t, threshold: $f, delay: $delay, least: (($f - 1) * $p + $t + $delay), most: ($f * $p + $t + $delay)}
 }
 
 def main [
@@ -55,13 +64,16 @@ def main [
 	let dep = (node $node $kubeconfig $"kubectl get deployment ($deployment) -n ($namespace) -o json" | from json)
 	let spec = ($dep.spec.template.spec.containers | where name == $container | first)
 	let pod_grace = ($dep.spec.template.spec.terminationGracePeriodSeconds? | default 30)
+	let prestop = ($spec.lifecycle?.preStop? | default {})
+	if ($prestop | is-not-empty) and ($prestop.sleep? | is-empty) { print "note: the container's preStop is not a sleep: its time is not modelled, the restart window assumes none" }
+	let sleep_s = ($prestop.sleep?.seconds? | default 0)
 	let ready = (window $spec.readinessProbe 0)
 	let live = if ($spec.livenessProbe? | is-empty) { null } else {
-		window $spec.livenessProbe ([$pod_grace ($spec.livenessProbe.terminationGracePeriodSeconds? | default $pod_grace)] | math min)
+		window $spec.livenessProbe (kill-delay ($spec.livenessProbe.terminationGracePeriodSeconds? | default $pod_grace) $sleep_s)
 	}
 	print $"readiness: every ($ready.period) s, ($ready.timeout) s, ($ready.threshold) misses: the pod leaves its Service ($ready.least) to ($ready.most) s after the stop"
 	if $live == null { print "liveness: none on this container, so it is never restarted" } else {
-		print $"liveness: every ($live.period) s, ($live.timeout) s, ($live.threshold) misses, then ($live.grace) s of grace for a process that ignores SIGTERM: the container is restarted ($live.least) to ($live.most) s after the stop"
+		print $"liveness: every ($live.period) s, ($live.timeout) s, ($live.threshold) misses, then ($live.delay) s of preStop and grace for a process that ignores SIGTERM: the container is restarted ($live.least) to ($live.most) s after the stop"
 	}
 	# One ready pod of the Deployment, and its container's process on the node (crictl's pid), by the pod's own name: nothing else is touched.
 	let sel = ($dep.spec.selector.matchLabels | transpose k v | each {|r| $"($r.k)=($r.v)" } | str join ",")

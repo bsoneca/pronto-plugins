@@ -106,6 +106,20 @@ cases: {
 			pods:     "billing"
 		}
 	}
+	"an app's own service takes the probes' defaults and a liveness the app names, and is a container containerProbes may name (PRONTO-4900)": {
+		_s: (_withServices & {release: {services: billing: port: 8688, containerProbes: billing: liveness: {httpGet: {path: "/health", port: 8688}}}})
+		_c: _s.named["Deployment/app-billing"].spec.template.spec.containers[0]
+		_got: {
+			violations: _s.violations
+			ready:      _c.readinessProbe
+			live:       _c.livenessProbe
+		}
+		_want: {
+			violations: []
+			ready:      {periodSeconds: 5, tcpSocket: {port: 8688}, timeoutSeconds: 3, failureThreshold: 3}
+			live:       {httpGet: {path: "/health", port: 8688}, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3, terminationGracePeriodSeconds: 10}
+		}
+	}
 	"a service's default render is unchanged by clusterCa and kubeToken: no volume, no mount, no automount setting (PRONTO-2275)": {
 		_default: (_withServices & {release: services: billing: port: 8688}).named["Deployment/app-billing"]
 		_explicit: (_withServices & {release: services: billing: {port: 8688, kubeToken: true}}).named["Deployment/app-billing"]
