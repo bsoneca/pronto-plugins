@@ -273,6 +273,19 @@ class TerminalEngine(
         val locale = ULocale.forLanguageTag(tag.ifEmpty { Locale.getDefault().toLanguageTag() })
         return when (kind) {
             "canonical" -> locale.toLanguageTag()
+            "locale" -> {
+                val parsed = try { ULocale.Builder().setLanguageTag(tag).build() }
+                    catch (_: android.icu.util.IllformedLocaleException) { return "null" }
+                JSONObject().apply {
+                    put("tag", parsed.toLanguageTag())
+                    put("baseName", ULocale(parsed.baseName).toLanguageTag())
+                    put("language", parsed.language.ifEmpty { "und" })
+                    if (parsed.script.isNotEmpty()) put("script", parsed.script)
+                    if (parsed.country.isNotEmpty()) put("region", parsed.country)
+                    put("textInfo", JSONObject().put("direction", if (parsed.isRightToLeft) "rtl" else "ltr"))
+                }.toString()
+            }
+            "maximize" -> ULocale.addLikelySubtags(locale).toLanguageTag()
             "plural" -> PluralRules.forLocale(locale).select(value.toDouble())
             "number" -> NumberFormat.getInstance(locale).apply {
                 if (o.has("maximumFractionDigits")) maximumFractionDigits = o.getInt("maximumFractionDigits")
@@ -326,7 +339,11 @@ class TerminalEngine(
         // imports inlined, a bound one the hatch contract's driver; so they are named so here. QuickJS
         // evaluates a module as it is added, and a hatch may read the browser (window, navigator) at its
         // top, so they are added once terminal.js has set it up; then the shell boots (main.js __boot).
-        for (name in hatches("modules/hatches")) qjs.addModule("$base/shell/${name.removePrefix("modules/")}", asset(name))
+        for (name in hatches("modules/hatches")) {
+            val url = "$base/shell/${name.removePrefix("modules/")}"
+            // QuickJS leaves import.meta empty. Hatches resolve sibling assets against their web URL.
+            qjs.addModule(url, "import.meta.url = ${JSONObject.quote(url)};\n${asset(name)}")
+        }
         qjs.evaluate<Any?>("__boot(); undefined", "boot.js", false)
     }
 

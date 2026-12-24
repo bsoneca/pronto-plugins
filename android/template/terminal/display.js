@@ -1,5 +1,6 @@
 // The page, drawn: on any DOM change the document compiles to a DivKit card and
 // goes to the host; a native gesture comes back as the DOM event it is on the web.
+import { dispatchGesture } from "./browser.js";
 import { compile, elementOf, idOf } from "./compile.js";
 
 // The sheets are the web's: the stylesheets the app's shell/index.html links, in its order, then
@@ -51,18 +52,18 @@ globalThis.__onInput = (id, value) => {
   const el = elementOf(id);
   if (!el || el.value === value) return;
   el.value = value;
-  el.dispatchEvent(new Event("input", { bubbles: true }));
-  el.dispatchEvent(new Event("change", { bubbles: true }));
+  dispatchGesture(el, new Event("input", { bubbles: true }));
+  dispatchGesture(el, new Event("change", { bubbles: true }));
 };
 const HELD = new Set(["pointerdown", "pointerup"]);
 const press = (kind, el) => {
-  if (el.type === "checkbox") { el.checked = !el.checked; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); }
-  if (el.type === "radio") { el.checked = true; el.dispatchEvent(new Event("change", { bubbles: true })); }
+  if (el.type === "checkbox") { el.checked = !el.checked; dispatchGesture(el, new Event("input", { bubbles: true })); dispatchGesture(el, new Event("change", { bubbles: true })); }
+  if (el.type === "radio") { el.checked = true; dispatchGesture(el, new Event("change", { bubbles: true })); }
   // A press start and end (a ticked hatch's held control) are pointerdown and pointerup; a long tap a contextmenu.
   const type = HELD.has(kind) || kind === "contextmenu" ? kind : "click";
   const ev = new CustomEvent(type, { bubbles: true, cancelable: true, composed: true });
   ev.button = kind === "contextmenu" ? 2 : 0;
-  el.dispatchEvent(ev);
+  dispatchGesture(el, ev);
   // A link's own action, which no handler took: one to another origin leaves for the system
   // browser; one of the app's is the shell's (its router took it, or it is a route).
   const a = type === "click" && !ev.defaultPrevented ? el.closest("a[href]") : null;

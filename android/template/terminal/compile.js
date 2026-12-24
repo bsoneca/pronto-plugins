@@ -547,6 +547,7 @@ function outerBox(el, st, pctx, C, type, hint) {
     const w = { type: "wrap_content" };
     if (wrapMin !== null) w.min_size = { value: round(wrapMin) };
     if (wrapMax !== null) { w.max_size = { value: round(wrapMax) }; w.constrained = true; }
+    if (kind === "row" && type === "text" && p["flex-shrink"] !== "0" && !wv) w.constrained = true;
     if (type === "image" && /^100%$/.test((p["max-width"] || "").trim())) w.constrained = true;
     fields.width = w;
   }
@@ -960,9 +961,9 @@ function trackSizes(v, lctx) {
   return out;
 }
 
-// A row can wrap one trailing value before sharing the rest among its weighted cells.
-const unequalTracks = (tracks) => tracks && tracks.length > 1 && !tracks.slice(0, -1).some((t) => t.auto)
-  && !tracks.every((t) => t.fr !== undefined && t.fr === tracks[0].fr);
+// DivKit grids can collapse match_parent cells to zero. Give explicit tracks
+// weights even when equal. A row can wrap one trailing auto value.
+const weightedTracks = (tracks) => tracks && tracks.length > 1 && !tracks.slice(0, -1).some((t) => t.auto);
 
 function gridColumns(st, gap, avail, el, C) {
   const v = (st.p["grid-template-columns"] || "").trim().toLowerCase();
@@ -1035,11 +1036,14 @@ function containerElement(el, st, pctx, C, kind) {
     else if (reverse && !jc) div[row ? "content_alignment_horizontal" : "content_alignment_vertical"] = row ? "right" : "bottom";
     items = childItems(el, st, childCtx, C, true, id);
   } else if (kind === "grid") {
-    const tracks = trackSizes(p["grid-template-columns"] || "", lctx);
-    const weighted = unequalTracks(tracks);
-    const cols = weighted ? tracks.length : gridColumns(st, colGap, b.contentW, el, C);
-    if (weighted) {
-      // Tracks of unequal size: each grid row is a horizontal container, its cells a fixed width or a weight.
+    const template = p["grid-template-columns"] || "";
+    let tracks = trackSizes(template, lctx);
+    const cols = weightedTracks(tracks) ? tracks.length : gridColumns(st, colGap, b.contentW, el, C);
+    if (cols > 1 && /^repeat\(\s*auto-(fit|fill)\s*,/i.test(template.trim())) {
+      tracks = Array(cols).fill({ fr: 1 });
+    }
+    if (weightedTracks(tracks)) {
+      // Each grid row is a horizontal container, its cells a fixed width or a weight.
       // A weight is the cell's width in dp (its tracks and the gaps between them): DivKit shares what the row's
       // fixed cells and margins leave in proportion to the weights, so each cell comes out as the track would.
       const frs = tracks.reduce((a, t) => a + (t.fr || 0), 0);
@@ -1084,7 +1088,7 @@ function containerElement(el, st, pctx, C, kind) {
         const start = !row || at + sp > cols ? 0 : at;
         const cellCtx = Object.assign({}, childCtx, { avail: Math.max(0, spanPx(start, sp)) });
         const contents = layoutKind(nst) === "contents";
-        if (contents) C.rep("display: contents inside a grid of tracks of unequal size", desc(n));
+        if (contents) C.rep("display: contents inside a weighted grid", desc(n));
         let divs = [];
         try { divs = convert(n, cellCtx, C); } catch (e) { C.rep("compile error: " + (e && e.message), desc(n)); }
         place(divs, contents ? 1 : sp);

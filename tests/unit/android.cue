@@ -252,16 +252,22 @@ cases: {
 		{call: "android.repeats", args: [#"<div class="x"><p>t</p><input name="q" value="v"></div>"#, ".x { padding: 4px }"], expect: true, why: "the same page is the same card"},
 	]}
 
-	"a grid of equal tracks becomes a grid view with its gaps as margins": {suite: "android", steps: [
+	"window capture can claim a nested link before the target and stop a later tap": {suite: "android", steps: [
+		{call: "android.linkTaps", args: [], expect: ["/next", true, "document", "span", false, "document"]},
+	]}
+
+	"equal grid tracks share the row even on a short last line": {suite: "android", steps: [
 		{call: "android.render", args: [#"<div class="g"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div></div>"#, ".g { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px }"]},
 		{get: "items.0"},
-		{value: "$", holds: {type: "grid", column_count: 2}},
-		{pick: ["items.0.margins", "items.1.margins", "items.2.margins", "items.3.margins", "items.4.margins", "items.length"], expect: [{right: 10, bottom: 10}, {bottom: 10}, {right: 10, bottom: 10}, {bottom: 10}, {right: 10}, 5]},
+		{value: "$", holds: {type: "container", orientation: "vertical", item_spacing: 10}},
+		{pick: ["items.length", "items.0.orientation", "items.0.items.0.margins", "items.0.items.1.margins", "items.0.items.0.width.weight", "items.0.items.1.width.weight", "items.2.items.0.width.weight", "items.2.items.1.width.weight"], expect: [3, "horizontal", {right: 10}, null, 192.5, 192.5, 192.5, 192.5]},
+		{call: "android.render", args: [#"<div><button>1</button><button>2</button><button>3</button><button style="grid-column: 1 / -1">next</button></div>"#, "div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px }"]},
+		{pick: ["items.0.items.0.items.length", "items.0.items.0.items.2.width.weight", "items.0.items.1.items.length", "items.0.items.1.items.0.width.weight"], expect: [3, 125, 1, 395]},
 	]}
 
 	"repeat(auto-fit, minmax(x, 1fr)) is as many columns as the width holds": {suite: "android", steps: [
 		{call: "android.render", args: [#"<div class="g"><p>1</p><p>2</p><p>3</p><p>4</p></div>"#, ".g { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 16px }", {width: 411}]},
-		{get: "items.0.column_count", expect: 3, why: "floor((411 + 16) / (120 + 16))"},
+		{pick: ["items.0.items.length", "items.0.items.0.items.length", "items.0.items.0.items.0.width.weight"], expect: [2, 3, 121], why: "395 dp holds three tracks of 121 with two 16 dp gaps"},
 		{call: "android.render", args: [#"<div class="g"><p>1</p><p>2</p></div>"#, ".g { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: 1rem }", {width: 300}]},
 		{get: "items.0.type", expect: "container", why: "14rem = 224 and 300 holds one column: a vertical container, not a grid"},
 	]}
@@ -291,7 +297,7 @@ cases: {
 		{keep: "page"},
 		{get: "items.0.items.length", expect: 2},
 		{use: "page"},
-		{call: "android.reported", args: ["$"], expect: ["display: contents inside a grid of tracks of unequal size | div"]},
+		{call: "android.reported", args: ["$"], expect: ["display: contents inside a weighted grid | div"]},
 	]}
 
 	"on a fullscreen page, position: fixed with every inset is a layer over the screen; one edge pinned is pinned; the rest is reported": {suite: "android", steps: [
