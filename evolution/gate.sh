@@ -63,12 +63,14 @@ step verify verified "$payload"
 git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'Pinned calibration'
 mkdir -p "$repo/$app/.pronto/development" "$root/tmp"
 mv "$root/$pg" "$repo/$app/.pronto/development/"
-path=/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:/opt/homebrew/bin
+# The shared scheduler reads memory pressure with /usr/sbin/sysctl.
+system_path=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin
+path=/Library/Developer/CommandLineTools/usr/bin:$system_path
 if [[ $bundle == "$root/bundle" ]]; then
   mkdir "$home"
   prepare=$PWD/evolution/prepare.sh
   # Use Apple's compiler shims during setup so xcrun selects the active SDK.
-  setup=(env -i HOME="$home" PATH=/usr/bin:/bin:/opt/homebrew/bin MISE_TRUSTED_CONFIG_PATHS="$repo/$app" DENO_NO_UPDATE_CHECK=1)
+  setup=(env -i HOME="$home" PATH="$system_path" MISE_TRUSTED_CONFIG_PATHS="$repo/$app" DENO_NO_UPDATE_CHECK=1)
   pushd "$repo/$app" >/dev/null
   "${setup[@]}" ./saytw --script tools.nu mise install github:denoland/deno
   run_slot "${setup[@]}" "$home/.local/share/mise/installs/github-denoland-deno/2.9.7/deno" run -A --no-config --cached-only tests/slot.ts \
