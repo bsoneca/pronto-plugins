@@ -20,6 +20,7 @@ package evolution
 	candidate!: #Digest
 	model!:     #ID
 	tools!:     #Digest
+	isolation!: #Digest
 	editable!: [string & =~"^[a-zA-Z0-9_-]+[.]js$", ...string & =~"^[a-zA-Z0-9_-]+[.]js$"]
 	repetitions!: #Limit
 	minimumMs!:   #Limit

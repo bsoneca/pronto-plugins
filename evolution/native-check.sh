@@ -27,6 +27,7 @@ env -i HOME="$PWD" DENO_DIR="$PWD/cache" DENO_NO_UPDATE_CHECK=1 \
     await denied(() => Deno.readTextFileSync("link"));
     await denied(() => Deno.writeTextFileSync("../src/input", "changed"));
     await denied(() => Deno.writeTextFileSync("../other", "changed"));
+    await denied(() => Deno.makeTempFileSync({dir: "/cores"}));
     await denied(() => Deno.connect({hostname: "127.0.0.1", port: 1}));
     await denied(() => new Deno.Command("/bin/sh", {args: ["-c", "exit 0"]}).output());
   '
@@ -49,6 +50,7 @@ env -i HOME="$PWD" DENO_DIR="$PWD/cache" DENO_NO_UPDATE_CHECK=1 \
       () => Deno.connect({ hostname: "192.0.2.1", port: 1 }),
       () => Deno.readTextFileSync("../other"),
       () => Deno.writeTextFileSync("link", "changed"),
+      () => Deno.makeTempFileSync({dir: "/cores"}),
       ...Deno.args.map(file => () => Deno.writeTextFileSync(file, "changed")),
     ]) {
       try { await action(); } catch (error) {

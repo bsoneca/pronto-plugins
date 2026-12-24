@@ -6,6 +6,12 @@ import example from './example.json' with { type: 'json' };
 
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+export function isolationDigest() {
+  const files = ['evolution/native.sh', 'evolution/native.sb'];
+  if (!files.every(path => Deno.lstatSync(path).isFile)) return null;
+  return digest(files.map(path => createHash('sha256').update(Deno.readFileSync(path)).digest('hex')));
+}
+
 export function validate(type, value) {
   const check = spawnSync('cue', ['vet', '-c', 'evolution/records.cue', '-d', `#${type}`, 'json:', '-'], {
     input: JSON.stringify(value), timeout: 10000,
@@ -30,11 +36,21 @@ export function sweep(store, now) {
     if (dir === dirname(dir)) break;
   }
   for (const { name } of Deno.readDirSync(store)) {
-    const match = /^(\d+)-[0-9a-f]{64}-\d+\.json$/.exec(name);
-    if (!match) throw new Error('Unexpected store entry');
     const path = join(store, name);
     privateEntry(path, false);
-    if (Number(match[1]) <= now) Deno.removeSync(path);
+    if (/^[0-9a-f]{64}\.expired$/.test(name)) continue;
+    const match = /^(\d+)-([0-9a-f]{64})-\d+\.json$/.exec(name);
+    if (!match) throw new Error('Unexpected store entry');
+    if (Number(match[1]) <= now) {
+      // Retire the plan before freeing any attempts, even across a clock rollback.
+      const marker = join(store, `${match[2]}.expired`);
+      try { Deno.writeTextFileSync(marker, '', { createNew: true, mode: 0o600 }); }
+      catch (error) {
+        if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
+        privateEntry(marker, false);
+      }
+      Deno.removeSync(path);
+    }
   }
 }
 
@@ -46,8 +62,11 @@ export function dispatch(plan, { approval, capacity, store, trace }) {
   const hash = digest(plan);
   sweep(store, Date.now());
   const prefix = `${e.expiresMs}-${hash}-`;
-  const count = Array.from(Deno.readDirSync(store)).filter(entry => entry.name.startsWith(prefix)).length;
+  const names = Array.from(Deno.readDirSync(store), entry => entry.name);
+  const count = names.filter(name => name.startsWith(prefix)).length;
   const arm = count % 2 ? 'candidate' : 'baseline';
+  const prior = arm === 'candidate' && Deno.readTextFileSync(join(store, `${prefix}${count - 1}.json`));
+  const incomplete = arm === 'candidate' && (!prior || JSON.parse(prior).verdict === 'inconclusive');
   const patch = arm === 'baseline' ? {} : example.repair;
   const verifier = Deno.readTextFileSync('evolution/calibrate.js');
   const { coverage, reading, available } = capacity() ?? {};
@@ -63,18 +82,19 @@ export function dispatch(plan, { approval, capacity, store, trace }) {
     covered: coverage === 'subscription',
     capacity: available === true && !!usage && age >= 0 && age < e.freshnessMs &&
       now < Date.parse(usage.resets) && usage.used < 100 - e.reserve,
-    budget: count < e.attempts && count < 2 * e.repetitions && now >= e.startsMs && now < deadline,
+    budget: !names.includes(`${hash}.expired`) && !incomplete && count < e.attempts &&
+      count < 2 * e.repetitions && now >= e.startsMs && now < deadline,
     isolated: Deno.build.os === 'darwin' && Deno.statSync('/usr/bin/sandbox-exec').isFile &&
-      Deno.lstatSync('evolution/native.sb').isFile && Deno.lstatSync('evolution/native.sh').isFile,
+      isolationDigest() === e.isolation,
   };
-  const admitted = Object.values(payload).every(Boolean);
-  trace({ machine: 'experiment', key: 1, from: 'empty', to: admitted ? 'admitted' : 'refused', at: 0, event: 'dispatch', payload });
-  if (!admitted) return null;
-
+  const record = to => trace({ machine: 'experiment', key: 1, from: 'empty', to, at: 0, event: 'dispatch', payload });
+  if (!Object.values(payload).every(Boolean)) { record('refused'); return null; }
   const path = join(store, `${prefix}${count}.json`);
   using file = Deno.openSync(path, { createNew: true, write: true, mode: 0o600 });
+  record('admitted');
   const source = Deno.makeTempDirSync({ dir: '/private/tmp' });
-  let status;
+  let status = { code: 127, success: false };
+  let finished;
   try {
     const scratch = join(source, 'scratch');
     Deno.mkdirSync(scratch, { mode: 0o700 });
@@ -87,15 +107,20 @@ export function dispatch(plan, { approval, capacity, store, trace }) {
       if (result.verdict !== 'verified') Deno.exit(42);
     `);
     const remaining = deadline - Date.now();
-    if (remaining <= 0) return null;
-    status = new Deno.Command('gtimeout', {
-      args: ['-s', 'KILL', `${remaining / 1000}`, '/bin/sh', 'evolution/native.sh', source, scratch, 'check.js'],
-      stdin: 'null', stdout: 'null', stderr: 'null',
-    }).outputSync();
+    if (remaining > 0) {
+      try {
+        status = new Deno.Command('gtimeout', {
+          args: ['-s', 'KILL', `${remaining / 1000}`, '/bin/sh', 'evolution/native.sh', source, scratch, 'check.js'],
+          stdin: 'null', stdout: 'null', stderr: 'null',
+        }).outputSync();
+      } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+      }
+    }
+    finished = Date.now();
   } finally { Deno.removeSync(source, { recursive: true }); }
-  const finished = Date.now();
   const gateExit = status.signal === 'SIGKILL' ? 137 : status.code;
-  const timedOut = finished >= deadline || gateExit === 137 || gateExit === 124;
+  const timedOut = finished >= deadline;
   const result = {
     experiment: e.id, caseId: e.caseId, arm, repetition: Math.floor(count / 2) + 1,
     patch: e[arm], gateExit, tokens: 0, elapsedMs: finished - now,

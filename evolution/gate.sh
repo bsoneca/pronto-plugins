@@ -119,6 +119,7 @@ unused=$(jq -er '.unusedTools | join(",")' "$spec")
 result=0
 # shellcheck disable=SC2016
 run_slot /usr/bin/env -i HOME="$control/scheduler" PRONTO_CUE_MEM_FILE="$mem_file" PATH="$path" STACK_MEM_MIN_WEIGHT=2 DENO_NO_UPDATE_CHECK=1 "$deno" run -A --no-config --cached-only "$repo/$app/tests/slot.ts" --weight 2 --mem "$mem" --what "$1 native gate" -- gtimeout -k 10 1800 \
+  /bin/bash -o pipefail -c 'log=$1; shift; "$@" 2>&1 | /bin/cat > "$log"' capture "$control/gate.log" \
   /usr/bin/env -i HOME="$home" TMPDIR="$root/tmp/" OPENSSL_CONF="$home/openssl.cnf" \
   STACK_POOL="$home/units" STACK_BUDGET=2 UNIT_ALL=1 GIT_CONFIG_NOSYSTEM=1 GOMEMLIMIT=3000MiB \
   MISE_DISABLE_TOOLS="$unused" \
@@ -135,7 +136,7 @@ run_slot /usr/bin/env -i HOME="$control/scheduler" PRONTO_CUE_MEM_FILE="$mem_fil
     fi
     ./saytw --script bayt-task.nu lint --generate
     ./saytw --script bayt-task.nu test --generate
-  ' gate "$repo/$app" > "$control/gate.log" 2>&1 || result=$?
+  ' gate "$repo/$app" || result=$?
 complete=false
 if [[ -f $home/admitted ]]; then
   step sandbox running

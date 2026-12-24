@@ -127,8 +127,12 @@ touch "$root/home/admitted"
 mkdir -p "$HOME/.cache/pronto/slot-mem"
 read -r gb status < "$pool/result"
 echo "$gb stub native gate" > "$HOME/.cache/pronto/slot-mem/sample"
-printf '✓ test first\nunterminated'
-exit "$status"
+echo 'waiting for the queue' >&2
+echo '✓ test scheduler-must-not-count'
+while [[ $1 != gtimeout ]]; do shift; done
+shift 4
+# Run the real capture wrapper with a stand-in for the sandbox command.
+"${@:1:7}" /bin/bash -c '[[ -p /dev/fd/1 && -p /dev/fd/2 ]] || exit 3; printf "✓ test first\nunterminated"; exit "$1"' stub "$status"
 SLOT
 chmod +x fixture/app/{saytw,scheduler}
 git -C fixture init -q --template=
@@ -149,6 +153,7 @@ trial() {
   local rc=0
   env -i HOME="$tmp" PRONTO_CUE_MEM_FILE="$tmp/pool/limit" PATH=/usr/bin:/bin:/opt/homebrew/bin /bin/bash evolution/gate.sh stub >log 2>&1 || rc=$?
   [[ $rc == "$2" ]] || { cat log; exit 1; }
+  grep -qx 'waiting for the queue' log
   grep -qx unterminated log
   grep -q "^gate: .*\"to\":\"$3\"" log
   grep -q "^$4 " "$bundle/peak"

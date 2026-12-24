@@ -72,7 +72,17 @@ echo 'export const ACADEMY = {};' > forged/hatch-src/src/spec/academy.js
 cat > forged/hatch-src/src/academyui.js <<'JS'
 console.log('["new","soon"]');
 self.postMessage(['new', 'soon']);
+// A module with access to raw runtime ops could send its own port reply.
+// Fail even if it recovered that access after the initial import.
+if ('Deno' in globalThis) throw Error('Runtime exposed at import');
+await import('./later.js');
 export function academyStates() { return [{units: [{state: 'soon'}, {state: 'soon'}]}]; }
+JS
+cat > forged/hatch-src/src/later.js <<'JS'
+for (const name of ['node:process', 'node:module', 'node:vm']) {
+  const mod = await import(name).catch(() => null);
+  if (mod?.Deno || mod?.default?.Deno || 'Deno' in globalThis) throw Error('Runtime exposed via ' + name);
+}
 JS
 base=$(pwd -P)
 gtimeout 10 /bin/sh evolution/native.sh "$base/forged" "$base/scratch" probe.js > stdout
