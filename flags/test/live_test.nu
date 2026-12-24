@@ -803,6 +803,50 @@ $mlbtext | save -f $mlb
 let mlbr = (splice-file $mlb theme "true")
 check ($mlbr.exit_code == 0 and ($mlbr.stdout | str contains "flags: theme: {default: true}") and ($mlbr.stdout | str contains "\t\t\tflags: theme: {\n")) "splice: a note line that looks like `flags: <name>: {` is no block"
 
+# (7c) Reference keys (`(expr): {` in the `flags: {` block): cue itself says which flag each names; a key nothing can read or resolve refuses the record even beside a literal match.
+def ref-fixture [name: string, body: string]: nothing -> string {
+	let d = $"($dir)/ref-($name)"
+	mkdir $d
+	'[tools]
+"github:cue-lang/cue" = "0.16.1"
+' | save -f $"($d)/.mise.toml"
+	^$real trust -q $"($d)/.mise.toml"
+	$"package refs\n_n: {cs: \"creator_studio\", p: {flag: {name: \"pickup\"}}}\n($body)" | save -f --raw $"($d)/flags_spec.cue"
+	$d
+}
+def ref-splice [d: string, flag: string, value: string] {
+	^$nu.current-exe -c $"use ($here)/../live.nu [resolve-ref-keys splice-default]; let f = '($d)/flags_spec.cue'; let t = \(open --raw $f); try { splice-default $t ($flag) ($value) --resolved \(resolve-ref-keys $f $t) } catch {|e| print -e $e.msg; exit 1 }" | complete
+}
+let rk = (ref-fixture found "flags: {\n\tpremium: {default: false}\n\t(_n.cs): {\n\t\tdefault: false // off\n\t}\n\t(_n.p.flag.name): {default: false}\n}\n")
+let rk1 = (ref-splice $rk creator_studio "true")
+check ($rk1.exit_code == 0 and ($rk1.stdout | str contains "\t\tdefault: true // off") and ($rk1.stdout | str contains "(_n.p.flag.name): {default: false}") and ($rk1.stdout | str contains "premium: {default: false}")) "splice: a flag under a reference key is found by the name cue gives it, and only its own default changes"
+let rk2 = (ref-splice $rk pickup "true")
+check ($rk2.exit_code == 0 and ($rk2.stdout | str contains "(_n.p.flag.name): {default: true}") and ($rk2.stdout | str contains "default: false // off")) "splice: a flag under a deeper reference key is found too"
+let rk3 = (ref-splice $rk premium "true")
+check ($rk3.exit_code == 0 and ($rk3.stdout | str contains "premium: {default: true}") and not (($rk3.stdout | split row "default: true" | length) > 2)) "splice: a literal key still matches in a file with reference keys"
+check (not ($"($rk)/zz_refkeys.cue" | path exists)) "splice: the scratch file of the resolution is gone"
+let rkn = (ref-splice $rk nonesuch "true")
+check ($rkn.exit_code != 0 and ($rkn.stderr | str contains "none of its 2 reference keys evaluates to that name")) "splice: no block and no reference key for the flag is refused, saying so"
+let rka_text = "flags: {\n\tcreator_studio: {default: false}\n\t(_n.cs): {default: false}\n}\n"
+let rka = (ref-fixture ambiguous $rka_text)
+let rka1 = (ref-splice $rka creator_studio "true")
+check ($rka1.exit_code != 0 and ($rka1.stderr | str contains "2 blocks opening it, literally or through a reference key") and ($rka1.stderr | str contains "lines 4, 5") and (open --raw $"($rka)/flags_spec.cue" | str ends-with $rka_text)) "splice: a literal block and a reference block for one flag are ambiguous and refused, the file as it was"
+let rkt_text = "flags: {\n\t(_n.cs): {default: false}\n\t(_n.cs): {default: false}\n}\n"
+let rkt = (ref-fixture twice $rkt_text)
+let rkt1 = (ref-splice $rkt creator_studio "true")
+check ($rkt1.exit_code != 0 and ($rkt1.stderr | str contains "2 blocks opening it") and (open --raw $"($rkt)/flags_spec.cue" | str ends-with $rkt_text)) "splice: two reference blocks for one flag are ambiguous and refused"
+let rku_text = "flags: {\n\tpremium: {default: false}\n\t(_n.nope): {default: false}\n}\n"
+let rku = (ref-fixture unresolvable $rku_text)
+let rku1 = (ref-splice $rku premium "true")
+check ($rku1.exit_code != 0 and ($rku1.stderr | str contains "cue cannot evaluate the reference keys") and (open --raw $"($rku)/flags_spec.cue" | str ends-with $rku_text) and not ($"($rku)/zz_refkeys.cue" | path exists)) "splice: a reference key cue cannot evaluate refuses the record beside a literal match, the file as it was and no scratch file left"
+let rkm_text = "flags: {\n\tpremium: {default: false}\n\t(\n\t\t_n.cs\n\t): {default: false}\n}\n"
+let rkm = (ref-fixture multiline $rkm_text)
+let rkm1 = (ref-splice $rkm premium "true")
+check ($rkm1.exit_code != 0 and ($rkm1.stderr | str contains "is not `(expr): {` on one line") and (open --raw $"($rkm)/flags_spec.cue" | str ends-with $rkm_text)) "splice: a reference key not on one line refuses the record beside a literal match, the file as it was"
+let rkl = (ref-fixture literal "flags: {\n\tpremium: {default: false}\n}\n")
+let rkl1 = (with-env {SAYT_MISE_BIN: "/nonexistent/mise"} { ref-splice $rkl premium "true" })
+check ($rkl1.exit_code == 0 and ($rkl1.stdout | str contains "premium: {default: true}")) "splice: a file with no reference keys runs no cue"
+
 # ---- The real record, in a scratch worktree of the app's repo, with a git origin and a gh stand-in ----
 let rorigin = $"($dir)/rorigin.git"
 let rwork = $"($dir)/rwork"
