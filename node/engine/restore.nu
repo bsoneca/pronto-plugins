@@ -38,7 +38,7 @@ def count-sql []: nothing -> string {
 # The cluster's databases that are not a template: the ones counted, and those that refuse connections (`datallowconn = false`), which cannot be and are said. (`postgres` is counted too:
 # nothing says it stays empty.)
 def databases [namespace: string, pod: string]: nothing -> record<counted: list<string>, skipped: list<string>> {
-	let rows = (k -n $namespace exec $pod -c postgres -- psql -U postgres -XAtc "SELECT json_build_object('name', datname, 'allow', datallowconn)::text FROM pg_database WHERE NOT datistemplate ORDER BY datname" | lines | where {|l| $l | str trim | is-not-empty } | each {|l| $l | from json })
+	let rows = (k -n $namespace exec $pod -c postgres -- env PGCLIENTENCODING=UTF8 psql -U postgres -XAtc "SELECT json_build_object('name', datname, 'allow', datallowconn)::text FROM pg_database WHERE NOT datistemplate ORDER BY datname" | lines | where {|l| $l | str trim | is-not-empty } | each {|l| $l | from json })
 	{counted: ($rows | where allow | get name), skipped: ($rows | where {|r| not $r.allow } | get name)}
 }
 
@@ -53,7 +53,7 @@ def counts [namespace: string, pod: string]: nothing -> record {
 	# a loop, not `each`: an error raised in a closure reaches the caller as "Eval block failed", without its message
 	mut rows = []
 	for db in $dbs.counted {
-		let out = ($"(count-sql);\n\\echo end\n" | k -n $namespace exec -i $pod -c postgres -- psql -U postgres -d $db -qXAtF ' ' -v ON_ERROR_STOP=1)
+		let out = ($"(count-sql);\n\\echo end\n" | k -n $namespace exec -i $pod -c postgres -- env PGCLIENTENCODING=UTF8 psql -U postgres -d $db -qXAtF ' ' -v ON_ERROR_STOP=1)
 		$rows = ($rows | append (flat $db (parse-counts $out).rows))
 	}
 	{databases: $dbs.counted, skipped: $dbs.skipped, rows: ($rows | sort-by table)}
@@ -94,7 +94,7 @@ SELECT (:busy = 0 AND pg_current_wal_insert_lsn() = :'l1') AS ok \gset
 \endif
 ROLLBACK;
 '# | str replace "@@COUNT@@" (count-sql))
-	let r = (parse-counts ($script | k -n $namespace exec -i $pod -c postgres -- psql -U postgres -d $db -qXAtF ' ' -v ON_ERROR_STOP=1))
+	let r = (parse-counts ($script | k -n $namespace exec -i $pod -c postgres -- env PGCLIENTENCODING=UTF8 psql -U postgres -d $db -qXAtF ' ' -v ON_ERROR_STOP=1))
 	if $r != null and $r.lsn == null { error make {msg: "the counts carry no WAL position"} }
 	$r
 }
@@ -293,7 +293,7 @@ export def google-wiring [cluster: record, cm: record, --account: string = ""]: 
 	}
 }
 
-# The objects `copy-store` and `copy-secret` will make in `to`, as `kind/name`: refused before any write when one exists, so a second restore into the same namespace never overwrites what the first made.
+# The objects `store-docs` and `secret-doc` will make in `to`, as `kind/name`: refused before any write when one exists, so a second restore into the same namespace never overwrites what the first made.
 def store-objects [obj: record]: nothing -> list<string> {
 	[$"objectstore/($obj.metadata.name)"] | append (if (store-secret $obj) == null { [] } else { [$"secret/(store-secret $obj)"] })
 }
@@ -304,18 +304,51 @@ def refuse-existing [namespace: string, objects: list<string>] {
 	if ($there | is-not-empty) { error make {msg: $"($there | str join ', ') already exist in ($namespace): a restore never writes over what is there, so it is a second restore into this namespace, or an earlier one's leftovers. Nothing was written"} }
 }
 
-# The store and its credentials' Secret copied into `namespace`, a restore reading them there. A keyless store has none: its Cluster's token volume and credential file go with `google-wiring`.
-def copy-store [from: string, to: string, store: string] {
+# The documents of the store and its credentials' Secret, to be made in another namespace (a keyless store has no Secret: its Cluster's token volume and credential file go with `google-wiring`).
+# No retentionPolicy: a store another namespace reads must never prune the one it copies.
+def store-docs [from: string, store: string]: nothing -> list {
 	let obj = (kj -n $from get objectstore $store)
 	let secret = (store-secret $obj)
-	if $secret != null { copy-secret $from $to $secret }
-	# no retentionPolicy: a store another namespace reads must never prune the one it copies
-	{apiVersion: $obj.apiVersion, kind: $obj.kind, spec: ($obj.spec | reject -o retentionPolicy), metadata: {name: $obj.metadata.name}} | to json | k -n $to create -f - | ignore
+	(if $secret != null { [(secret-doc $from $secret)] } else { [] }) | append {apiVersion: $obj.apiVersion, kind: $obj.kind, spec: ($obj.spec | reject -o retentionPolicy), metadata: {name: $obj.metadata.name}}
 }
 
-def copy-secret [from: string, to: string, name: string] {
+def secret-doc [from: string, name: string]: nothing -> record {
 	let s = (kj -n $from get secret $name)
-	{apiVersion: $s.apiVersion, kind: $s.kind, type: $s.type, data: $s.data, metadata: {name: $s.metadata.name}} | to json | k -n $to create -f - | ignore
+	{apiVersion: $s.apiVersion, kind: $s.kind, type: $s.type, data: $s.data, metadata: {name: $s.metadata.name}}
+}
+
+# Makes each document in `to` with `create` and says what it made: `made` (`kind/name` with the UID the create answered) and, when a create failed, `failed` (its `kind/name` and the error). An object whose create
+# failed is never counted as made: its answer may have been lost, or it may be someone else's.
+def create-docs [to: string, docs: list]: nothing -> record {
+	mut made = []
+	for d in $docs {
+		let ref = $"($d.kind | str lowercase)/($d.metadata.name)"
+		let r = ($d | to json | ^kubectl -n $to create -f - -o json | complete)
+		if $r.exit_code != 0 { return {made: $made, failed: {ref: $ref, error: ($r.stderr | str trim)}} }
+		$made = ($made | append {ref: $ref, uid: (try { $r.stdout | from json | get metadata.uid } catch { "" })})
+	}
+	{made: $made, failed: null}
+}
+
+# Undoes a run that failed before its Cluster was known to exist, touching only what it made. The Cluster is read first: when it exists, or the read fails, nothing is deleted (another run may have made
+# the rest, or the answer to this run's own create was lost). Otherwise each object made by this run is deleted only when its UID is still the one the create answered. Returns what to tell.
+def undo-creates [to: string, restored: string, made: list, failed: any]: nothing -> string {
+	let unsure = if $failed == null { "" } else { $"; ($failed.ref) failed to be made \(($failed.error)\) and may have been left behind, or be someone else's: not deleted" }
+	let c = (^kubectl -n $to get $"cluster/($restored)" -o name --ignore-not-found | complete)
+	if $c.exit_code != 0 { return $"nothing was deleted: reading cluster/($restored) failed \(($c.stderr | str trim)\), so whose the objects in ($to) are is unknown($unsure)" }
+	if ($c.stdout | str trim | is-not-empty) { return $"nothing was deleted: cluster/($restored) exists in ($to), made by this run or another, and the objects it reads must stay($unsure)" }
+	mut notes = []
+	for m in $made {
+		let u = (^kubectl -n $to get $m.ref --ignore-not-found -o "jsonpath={.metadata.uid}" | complete)
+		if $u.exit_code != 0 { $notes = ($notes | append $"($m.ref) not deleted: reading it failed"); continue }
+		let now = ($u.stdout | str trim)
+		if $now == "" { continue }
+		if $now != $m.uid or $m.uid == "" { $notes = ($notes | append $"($m.ref) not deleted: it is not the one this run made"); continue }
+		let d = (^kubectl -n $to delete $m.ref --ignore-not-found | complete)
+		if $d.exit_code != 0 { $notes = ($notes | append $"($m.ref) could not be deleted: ($d.stderr | str trim)") }
+	}
+	let left = if ($notes | is-empty) { "" } else { $", except: ($notes | str join ', ')" }
+	$"what this run made in ($to) was deleted($left)($unsure)"
 }
 
 # The Cluster's token wiring (volume, variables, credential file) read from the live source, or null when the store is neither keyless nor has the Cluster a token volume. A keyless store signs in with
@@ -323,7 +356,9 @@ def copy-secret [from: string, to: string, name: string] {
 def wiring-of [namespace: string, cluster: string, store: string, --account: string = ""]: nothing -> any {
 	let keyless = ((store-kind (kj -n $namespace get objectstore $store)) == "keyless")
 	let c = (kj -n $namespace get cluster $cluster)
-	if not $keyless and ($c.spec.projectedVolumeTemplate? | default null) == null { return null }
+	# An unrelated projected volume is no token: the Google variables say it is one.
+	let has_vars = (($c.spec.env? | default [] | where {|e| $e.name in [GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CLOUD_PROJECT] } | length) == 2)
+	if not $keyless and not ($has_vars and ($c.spec.projectedVolumeTemplate? | default null) != null) { return null }
 	let name = ($c.spec.projectedVolumeTemplate?.sources? | default [] | each {|s| $s.configMap?.name? } | compact | get -o 0)
 	if $name == null { error make {msg: $"($store) ($cluster) has a token volume or a keyless store but no credential file in it: ($cluster) has no token volume with a credential file"} }
 	google-wiring $c (kj -n $namespace get configmap $name) --account $account
@@ -378,7 +413,7 @@ export def drill [app: string, namespace: string, --cluster: string = "", --stor
 	# 2. The restore, into a scratch Cluster that reads the store and writes none.
 	k create namespace $scratch | ignore
 	let failure = (try {
-		copy-store $namespace $scratch $store
+		for d in (store-docs $namespace $store) { $d | to json | k -n $scratch create -f - | ignore }
 		if $google != null { $google.configmap | to json | k -n $scratch create -f - | ignore }
 		recovery-cluster $source "drill-db" $origin $store --target-lsn $point.lsn --backup-id $backup_id --google $google --drill | to json | k -n $scratch create -f - | ignore
 		let t1 = (date now)
@@ -461,40 +496,40 @@ export def restore-to [app: string, from: string, to: string, --cluster: string 
 	let store_obj = (kj -n $from get objectstore $store)
 	let planned = ((store-objects $store_obj) | append ($secrets | each {|n| $"secret/($n)" }) | append (if $google == null { [] } else { [$"configmap/($google.configmap.metadata.name)"] }) | uniq)
 	refuse-existing $to ([$"cluster/($restored)" $"backup/($first)"] | append $planned)
-	# Nothing of these existed a moment ago, so what exists now was made by this run: a failure before the Cluster exists takes exactly those away, and leaves the namespace as it found it.
 	let backup = {apiVersion: "postgresql.cnpg.io/v1", kind: "Backup", metadata: {name: $first, namespace: $to}, spec: {cluster: {name: $restored}, method: "plugin", pluginConfiguration: {name: "barman-cloud.cloudnative-pg.io"}}} | to json
-	let failed = (try {
-		copy-store $from $to $store
-		for name in ($secrets | where {|n| $n != (store-secret $store_obj) }) { copy-secret $from $to $name }
-		if $google != null { $google.configmap | to json | k -n $to create -f - | ignore }
-		$recovery | to json | k -n $to create -f - | ignore
-		null
-	} catch {|e| $e.msg })
-	if $failed != null {
-		let undone = ($planned | each {|o| let r = (^kubectl -n $to delete $o --ignore-not-found | complete); if $r.exit_code != 0 { $"($o) (could not be deleted: ($r.stderr | str trim))" } } | compact)
-		let left = if ($undone | is-empty) { "what this run had made in the namespace was deleted" } else { $"left in ($to): ($undone | str join '; ')" }
-		error make {msg: $"the restore stopped before the Cluster existed: ($failed); ($left)"}
-	}
-	# From here the Cluster exists, and a failure leaves it as it is, with the steps that remain.
 	let remaining = ([
 		$"1. wait until ($restored) in ($to) is ready: kubectl -n ($to) get cluster ($restored)"
 		(if $runs_events { $"2. drop the restored lake database: kubectl -n ($to) exec ($restored)-1 -c postgres -- psql -U postgres -XAtc 'DROP DATABASE IF EXISTS lake WITH \(FORCE\)'" })
 		$"3. take its first base backup: echo '($backup)' | kubectl create -f -   \(and wait for it to complete\)"
 		"4. a restored database counts as backed up only after that backup and a passed drill"
 	] | compact | str join "\n")
-	let t = (date now)
-	loop {
-		if (k -n $to get cluster $restored -o "jsonpath={.status.readyInstances}" | str trim) == "1" { break }
-		if ((date now) - $t) > $ready_limit { error make {msg: $"the restore was not ready in ($ready_limit): ($restored) in ($to) exists, and no base backup was taken. What remains:\n($remaining)"} }
-		sleep $poll
+	# Everything is made with `create`, one document at a time, and an object counts as made only when its own create answered (with its UID). Nothing of these existed a moment ago, but another restore
+	# may be running: a failure before the Cluster is known to exist deletes only what this run made (undo-creates), and never what it cannot tell is its own.
+	let docs = ((store-docs $from $store)
+		| append ($secrets | where {|n| $n != (store-secret $store_obj) } | each {|n| secret-doc $from $n })
+		| append (if $google == null { [] } else { [$google.configmap] })
+		| append $recovery)
+	let r = (create-docs $to $docs)
+	if $r.failed != null {
+		let said = (undo-creates $to $restored $r.made $r.failed)
+		error make {msg: $"the restore stopped before the Cluster was made: ($r.failed.ref): ($r.failed.error); ($said)\nWhat remains, if cluster/($restored) exists in ($to):\n($remaining)"}
 	}
-	if $runs_events {
-		k -n $to exec $"($restored)-1" -c postgres -- psql -U postgres -XAtc "DROP DATABASE IF EXISTS lake WITH (FORCE)" | ignore
-		print $"the restored lake database of ($app) is dropped: the next release makes it again, empty. Its Parquet files stay on the volume ($app)-lake: see the README"
-	}
-	# The restored database counts as backed up only after its own base backup (and a passed drill).
-	$backup | k create -f - | ignore
-	try { wait-backup $to $first --limit $ready_limit --poll $poll } catch {|e| error make {msg: $"($e.msg). What remains: wait for backup/($first) in ($to) to complete, then run a drill: a restored database counts as backed up only after both"} }
+	# From here the Cluster exists, and a failure leaves it as it is, with the steps that remain.
+	try {
+		let t = (date now)
+		loop {
+			if (k -n $to get cluster $restored -o "jsonpath={.status.readyInstances}" | str trim) == "1" { break }
+			if ((date now) - $t) > $ready_limit { error make {msg: $"the restore was not ready in ($ready_limit)"} }
+			sleep $poll
+		}
+		if $runs_events {
+			k -n $to exec $"($restored)-1" -c postgres -- psql -U postgres -XAtc "DROP DATABASE IF EXISTS lake WITH (FORCE)" | ignore
+			print $"the restored lake database of ($app) is dropped: the next release makes it again, empty. Its Parquet files stay on the volume ($app)-lake: see the README"
+		}
+		# The restored database counts as backed up only after its own base backup (and a passed drill).
+		$backup | k create -f - | ignore
+		wait-backup $to $first --limit $ready_limit --poll $poll
+	} catch {|e| error make {msg: $"($e.msg). cluster/($restored) in ($to) exists. What remains \(from the first step not done\):\n($remaining)"} }
 	print $"cluster/($restored) in ($to) is recovering from ($store)(if ($target_time | is-not-empty) { $' up to ($target_time)' }), archives as ($server) and took its first base backup; switching ($app) to it is a human step"
 }
 

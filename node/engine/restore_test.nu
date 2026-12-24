@@ -51,11 +51,12 @@ def main [] {
 	test_a_source_bootstrapped_by_a_recovery_is_restored_with_its_database_and_secret
 	test_counts_cut_short_fail_the_drill_on_either_side
 	test_a_backup_is_waited_for_an_hour_at_most
-	test_a_restore_that_fails_before_its_cluster_exists_undoes_what_it_made
+	test_a_restore_that_fails_before_its_cluster_exists_undoes_only_what_it_made
 	test_a_restore_that_stops_after_its_cluster_exists_says_what_remains
 	test_a_store_is_found_and_never_guessed_from_a_failed_read
 	test_a_database_that_refuses_connections_and_is_lost_fails_the_drill
 	test_a_stored_key_store_with_the_token_pieces_gets_them_in_the_recovery_cluster
+	test_an_unrelated_projected_volume_is_not_a_token
 	print "\nAll node restore tests passed."
 }
 
@@ -203,10 +204,19 @@ echo "$*" >> "$d/calls.log"
 case "$*" in *"jsonpath='"*) echo "jsonpath with quotes: $*" >&2; exit 9 ;; esac
 n=$(wc -l < "$d/calls.log" | tr -d ' ')
 case "$*" in *" apply "*|"apply "*|*" create "*|"create "*) cat > "$d/stdin.$n" ;; esac
+case "$*" in *"exec app-restore-1"*) [ -f "$d/dropfail" ] && { echo "connection refused" >&2; exit 1; } ;; esac
 case "$*" in *"-n scratch get"*"-o name"*) [ -f "$d/scratcherr" ] && { echo "Unable to connect to the server" >&2; exit 1; } ;; esac
-case "$*" in *" create "*|"create "*) if [ -f "$d/failcluster" ] && grep -Eq '"kind": ?"Cluster"' "$d/stdin.$n"; then echo "admission webhook refused" >&2; exit 1; fi ;; esac
+case "$*" in *" create "*|"create "*)
+  if [ -f "$d/failcluster" ] && grep -Eq '"kind": ?"Cluster"' "$d/stdin.$n"; then echo "admission webhook refused" >&2; exit 1; fi
+  if [ -f "$d/racestore" ] && grep -Eq '"kind": ?"ObjectStore"' "$d/stdin.$n"; then echo "Error from server (AlreadyExists): objectstores already exists" >&2; exit 1; fi
+  if [ -f "$d/failsecret" ] && grep -Eq '"name": ?"lake-pw"' "$d/stdin.$n"; then echo "Error from server (AlreadyExists): secrets \"lake-pw\" already exists" >&2; exit 1; fi ;; esac
 case "$*" in
-  *"-n scratch get cluster/app-restore"*"-o name"*) [ -f "$d/rerun" ] && echo cluster.postgresql.cnpg.io/app-restore; exit 0 ;;
+  *"-n scratch get cluster/app-restore"*"-o name"*)
+    created=no; grep -q ' create ' "$d/calls.log" && created=yes
+    if [ "$created" = yes ] && [ -f "$d/lateerr" ]; then echo "Unable to connect to the server" >&2; exit 1; fi
+    if [ -f "$d/rerun" ] || { [ -f "$d/winner" ] && [ "$created" = yes ]; }; then echo cluster.postgresql.cnpg.io/app-restore; fi; exit 0 ;;
+  *"-o jsonpath={.metadata.uid}"*) if [ -f "$d/uidchanged" ]; then echo replaced; else echo uid-1; fi; exit 0 ;;
+  *" create "*"-o json"*) echo '{"metadata":{"uid":"uid-1"}}'; exit 0 ;;
   *"-n scratch get backup/app-restore-first"*"-o name"*) [ -f "$d/rerun" ] && echo backup.postgresql.cnpg.io/app-restore-first; exit 0 ;;
   *"-n scratch get"*"-o name"*) exit 0 ;;
   *"get objectstore/"*"-o name"*)
@@ -229,7 +239,7 @@ case "$*" in
     else echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"configuration":{"s3Credentials":{"accessKeyId":{"name":"creds"}}}}}'; fi ;;
   *"get configmap"*) echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"app-backup-google"},"data":{"credentials.json":"{\"type\":\"external_account\",\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/q\",\"service_account_impersonation_url\":\"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/backup-app@proj.iam.gserviceaccount.com:generateAccessToken\"}"}}' ;;
   *"get backup"*phase*) if [ -f "$d/backup_running" ]; then printf running; else printf completed; fi ;;
-  *"get secret"*) echo '{"apiVersion":"v1","kind":"Secret","type":"Opaque","data":{},"metadata":{"name":"creds"}}' ;;
+  *"get secret"*) name=$(echo "$*" | sed 's/.*get secret \([^ ]*\).*/\1/'); case "$*" in *"get secret app-backup-gcs"*) name=creds ;; esac; echo "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"type\":\"Opaque\",\"data\":{},\"metadata\":{\"name\":\"$name\"}}" ;;
   *"jsonpath"*readyInstances*) if [ -f "$d/notready" ]; then echo 0; else echo 1; fi ;;
 esac
 exit 0
@@ -287,7 +297,7 @@ echo "$*" >> "$d/calls.log"
 # nu hands a `--wrapped` command's quotes on to kubectl, which prints the quotes back: a quoted jsonpath is what the real one would answer wrongly
 case "$*" in *"jsonpath='"*) echo "jsonpath with quotes: $*" >&2; exit 9 ;; esac
 n=$(wc -l < "$d/calls.log" | tr -d ' ')
-case "$*" in *" apply "*|"apply "*|*" create "*|"create "*|*"exec -i app-db-1"*) cat > "$d/stdin.$n" ;; esac
+case "$*" in *" apply "*|"apply "*|*" create "*|"create "*|*"exec -i app-db-1"*|*"exec -i drill-db-1"*) cat > "$d/stdin.$n" ;; esac
 case "$*" in
   *"get namespace"*) exit 1 ;;
   *pg_size_pretty*) echo 8MB ;;
@@ -295,8 +305,8 @@ case "$*" in
   *readyInstances*) echo 1 ;;
   *"get backup"*phase*) printf completed ;;
   *"get backup"*backupId*) echo b1 ;;
-  *"exec -i app-db-1"*) printf 'lsn 0/5000060\n{"table":"public.a","rows":3}\n{"table":"public.e","rows":0}\n'; [ -f "$d/noend_live" ] || echo end ;;
-  *"exec -i drill-db-1"*) printf '{"table":"public.a","rows":3}\n{"table":"public.e","rows":0}\n'; [ -f "$d/noend_drill" ] || echo end ;;
+  *"exec -i app-db-1"*) printf 'lsn 0/5000060\n{"table":"public.a","rows":3}\n{"table":"public.e","rows":0}\n'; [ -f "$d/noend_live" ] || ! grep -q 'echo end' "$d/stdin.$n" || echo end ;;
+  *"exec -i drill-db-1"*) printf '{"table":"public.a","rows":3}\n{"table":"public.e","rows":0}\n'; [ -f "$d/noend_drill" ] || ! grep -q 'echo end' "$d/stdin.$n" || echo end ;;
   *"get objectstore/"*"-o name"*)
     name=$(echo "$*" | sed 's/.*get objectstore\/\([^ ]*\).*/\1/')
     [ "$name" = app-backup ] && echo "objectstore.barmancloud.cnpg.io/$name"; exit 0 ;;
@@ -310,7 +320,7 @@ case "$*" in
     else echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"configuration":{"s3Credentials":{"accessKeyId":{"name":"creds"}}}}}'; fi ;;
   *"get configmap"*) echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"app-backup-google"},"data":{"credentials.json":"{\"type\":\"external_account\",\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/q\",\"service_account_impersonation_url\":\"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/backup-app@proj.iam.gserviceaccount.com:generateAccessToken\"}"}}' ;;
   *"get backup"*phase*) printf completed ;;
-  *"get secret"*) echo '{"apiVersion":"v1","kind":"Secret","type":"Opaque","data":{},"metadata":{"name":"creds"}}' ;;
+  *"get secret"*) name=$(echo "$*" | sed 's/.*get secret \([^ ]*\).*/\1/'); case "$*" in *"get secret app-backup-gcs"*) name=creds ;; esac; echo "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"type\":\"Opaque\",\"data\":{},\"metadata\":{\"name\":\"$name\"}}" ;;
   *"get cluster app-db"*)
     if [ -f "$d/cluster.json" ]; then cat "$d/cluster.json"; exit 0; fi
     k=''
@@ -342,6 +352,7 @@ def test_the_drill_takes_the_backup_then_the_counts_then_restores_to_that_positi
 	let archive = (do $at "last_archived_wal")
 	let recovery = ($log | enumerate | where {|e| $e.item =~ "^-n restore-drill create -f -" } | last | get index)
 	assert ($backup < $counted) "the counts are taken after the backup"
+	assert ($log | where {|l| $l =~ "exec -i" } | all {|l| $l =~ "env PGCLIENTENCODING=UTF8 psql" }) "the counting psql reads names as UTF-8"
 	assert (($log | get $backup) =~ "apply") "the backup is applied"
 	assert ($counted < $point and $point < $switch and $switch < $archive and $archive < $recovery) $"order: ($log | str join '; ')"
 	let applied = (open --raw ($d | path join $"stdin.($recovery + 1)") | from json)
@@ -568,7 +579,7 @@ def test_a_database_with_no_tables_cannot_vanish [] {
 }
 
 # an error nu draws in a box, as one line
-def squash [t: string]: nothing -> string { $t | str replace -a -r '[|\n]' ' ' | str replace -a -r '\s+' ' ' }
+def squash [t: string]: nothing -> string { $t | str replace -a -r '[|\n]' ' ' | str replace -a -r '\s+' ' ' | str replace -a -r '([a-z0-9])- ([a-z0-9])' '${1}-${2}' }
 
 def test_a_database_that_refuses_connections_is_said_not_skipped_silently [] {
 	print "test a database with datallowconn off is listed as not compared, in the drill's output..."
@@ -781,17 +792,68 @@ def test_a_backup_is_waited_for_an_hour_at_most [] {
 	rm -rf $d
 }
 
-def test_a_restore_that_fails_before_its_cluster_exists_undoes_what_it_made [] {
-	print "test a restore whose Cluster is refused deletes the store and Secrets it copied, and never waits for a Cluster..."
+# What a restore deleted, from the stand-in's log.
+def deleted [d: string]: nothing -> list<string> {
+	open --raw ($d | path join calls.log) | lines | where {|l| $l =~ "^-n scratch delete " } | each {|l| $l | split row " " | get 3 }
+}
+
+def test_a_restore_that_fails_before_its_cluster_exists_undoes_only_what_it_made [] {
+	print "test a restore whose Cluster is refused deletes the store and Secrets it made, and never waits for a Cluster; but with the Cluster there, or unreadable, nothing is deleted, and neither is an object whose create failed or that is no longer the one made..."
+	# the plain failure: the Cluster is refused and absent, so what this run made is deleted (by UID)
 	let d = (fake-world)
 	"" | save -f ($d | path join failcluster)
 	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
 	assert ($r.exit_code != 0)
-	assert ((squash $r.stderr) | str contains "stopped before the Cluster existed") $r.stderr
-	assert ((squash $r.stderr) | str contains "was deleted") $r.stderr
-	let log = (open --raw ($d | path join calls.log) | lines)
-	for o in [objectstore/app-backup secret/creds] { assert ($log | any {|l| $l =~ $"-n scratch delete ($o) --ignore-not-found" }) $"($o) not deleted: ($log | str join '; ')" }
-	assert (not ($log | any {|l| $l =~ "readyInstances" })) "it waited for a Cluster that does not exist"
+	let e = (squash $r.stderr)
+	assert ($e | str contains "stopped before the Cluster was made") $e
+	assert equal (deleted $d | sort) [objectstore/app-backup secret/creds]
+	assert (not (open --raw ($d | path join calls.log) | str contains "readyInstances")) "it waited for a Cluster that does not exist"
+	assert ($e | str contains "cluster/app-restore failed to be made") "the Cluster whose create failed is named, not deleted"
+	rm -rf $d
+	# 1. two restores at once: the other made the store and has the Cluster; this one lost the race on the store
+	let d = (fake-world)
+	"" | save -f ($d | path join racestore)
+	"" | save -f ($d | path join winner)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert ($r.exit_code != 0)
+	assert equal (deleted $d) [] $"the winner's objects were deleted: ($r.stderr)"
+	assert ((squash $r.stderr) | str contains "nothing was deleted: cluster/app-restore exists") $r.stderr
+	rm -rf $d
+	# 2. the answer to the Cluster's create was lost: the Cluster exists, and the store and Secrets it reads stay
+	let d = (fake-world)
+	"" | save -f ($d | path join failcluster)
+	"" | save -f ($d | path join winner)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert ($r.exit_code != 0)
+	assert equal (deleted $d) [] $"what the Cluster reads was deleted: ($r.stderr)"
+	assert ((squash $r.stderr) | str contains "may have been left behind") $r.stderr
+	rm -rf $d
+	# the Cluster cannot be read: whose the objects are is unknown
+	let d = (fake-world)
+	"" | save -f ($d | path join failcluster)
+	"" | save -f ($d | path join lateerr)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert ($r.exit_code != 0)
+	assert equal (deleted $d) []
+	assert ((squash $r.stderr) | str contains "reading cluster/app-restore failed") $r.stderr
+	rm -rf $d
+	# 3. a Secret that was already there (someone else's) is named and never deleted; what this run made before it goes
+	let d = (fake-world)
+	"" | save -f ($d | path join failsecret)
+	"" | save -f ($d | path join lake_role)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch --drop-lake")
+	assert ($r.exit_code != 0)
+	assert equal (deleted $d | sort) [objectstore/app-backup secret/creds]
+	assert ((squash $r.stderr) | str contains "secret/lake-pw failed to be made") $r.stderr
+	rm -rf $d
+	# an object replaced since it was made is not the one this run made
+	let d = (fake-world)
+	"" | save -f ($d | path join failcluster)
+	"" | save -f ($d | path join uidchanged)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert ($r.exit_code != 0)
+	assert equal (deleted $d) []
+	assert ((squash $r.stderr) | str contains "is not the one this run made") $r.stderr
 	rm -rf $d
 }
 
@@ -810,7 +872,17 @@ def test_a_restore_that_stops_after_its_cluster_exists_says_what_remains [] {
 	"" | save -f ($d | path join backup_running)
 	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch --ready-limit 100ms --poll 10ms")
 	assert ($r.exit_code != 0)
-	assert ((squash $r.stderr) | str contains "a restored database counts as backed up only after both") $r.stderr
+	assert ((squash $r.stderr) | str contains "What remains") $r.stderr
+	assert ((squash $r.stderr) | str contains "not completed in") $r.stderr
+	rm -rf $d
+	# the lake drop that fails after the Cluster is ready says what remains too
+	let d = (fake-world)
+	"" | save -f ($d | path join dropfail)
+	"" | save -f ($d | path join lake_role)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch --drop-lake")
+	assert ($r.exit_code != 0)
+	assert ((squash $r.stderr) | str contains "What remains") $r.stderr
+	assert ((squash $r.stderr) | str contains "drop the restored lake database") $r.stderr
 	rm -rf $d
 }
 
@@ -870,5 +942,21 @@ def test_a_stored_key_store_with_the_token_pieces_gets_them_in_the_recovery_clus
 	let cluster = (applied $d | where kind == "Cluster" | last)
 	assert equal ($cluster.spec.env | get name) [GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CLOUD_PROJECT]
 	assert equal ($cluster.spec.projectedVolumeTemplate.sources | length) 2
+	rm -rf $d
+}
+
+def test_an_unrelated_projected_volume_is_not_a_token [] {
+	print "test a stored-key store whose Cluster has a projected volume but not the Google variables is restored without it, and a keyless one without them is refused..."
+	let d = (fake-world)
+	{status: {}, spec: {imageName: "i", postgresUID: 999, postgresGID: 999, storage: {size: "1Gi"}, projectedVolumeTemplate: {sources: [{secret: {name: "other"}}]}}} | to json | save -f ($d | path join cluster.json)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	assert (applied $d | where kind == "Cluster" | first | get spec | get -o projectedVolumeTemplate | is-empty) "the unrelated volume is not carried"
+	rm -rf $d
+	let d = (fake-world)
+	"" | save -f ($d | path join keyless)
+	{status: {}, spec: {imageName: "i", postgresUID: 999, postgresGID: 999, storage: {size: "1Gi"}, projectedVolumeTemplate: {sources: [{secret: {name: "other"}}]}}} | to json | save -f ($d | path join cluster.json)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert ($r.exit_code != 0) "a keyless store with no token pieces is refused"
 	rm -rf $d
 }
