@@ -508,4 +508,8 @@ def test_a_service_is_only_what_it_says [] {
 		let r = (cue-in export ./node/engine/tests/refused -e $e --out json)
 		assert ($r.exit_code != 0) $"($e) was not refused"
 	}
+	# PRONTO-2058: a service named for a Service CloudNativePG makes for the database Cluster is refused with the reason; one that collides with nothing is not
+	assert ((refused serviceNamedDbRw) | str contains "which CloudNativePG makes for cluster app-db") "serviceNamedDbRw"
+	let near = (cue-in export ./node/engine/tests/refused -e serviceNearDb --out json)
+	assert equal $near.exit_code 0 $near.stderr
 }
