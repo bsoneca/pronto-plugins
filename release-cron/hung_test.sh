@@ -271,7 +271,7 @@ cat > "$T/bin/gh" <<'EOS'
 #!/bin/sh
 s=$HOME/.cache/pronto/release-cron/demo
 case "$*" in
-  *"pr view"*) echo '{"body":"","url":"","title":""}' ;;
+  *"pr view"*) if [ "${VIEWNULL:-}" = "$3" ]; then echo null; else echo '{"body":"","url":"","title":""}'; fi ;;
   *"pr comment"*)
     n=$3
     echo "comment $n record=$(grep -c '"flaked":\["gold","online","orphan"\]' "$s/runs.jsonl" 2>/dev/null) last=$([ -s "$s/last" ] && echo yes || echo no) lock=$([ -e "$s/lock" ] && echo yes || echo no)" >> "$GHLOG"
@@ -287,6 +287,25 @@ grep -q '^comment 8 record=1 last=yes lock=yes$' "$GHLOG" || { cat "$GHLOG" >&2;
 [ "$(wc -l < "$GHLOG")" -eq 2 ] || { cat "$GHLOG" >&2; fail "the scenario with no PR was told, or a notice was repeated"; }
 fl=$HOME/.cache/pronto/release-cron/demo/flaked.jsonl
 grep -q '"scenario":"online"' "$fl" && ! grep -q '"scenario":"gold"' "$fl" || { cat "$fl" >&2; fail "the ledger holds a notice that failed, or lacks the one that went"; }
+# 14d. The ledger takes a notice that reached anyone besides the log: with a claude-session notify, gold's PR comment fails but its note is written, so gold is in the ledger (a rule that needs
+# the comment tells it again on every run). osascript is stubbed: no toast reaches the machine.
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/osascript"; chmod +x "$T/bin/osascript"
+: > "$GHLOG"
+NOTIFY='{"kind": "claude-session", "lead": "lead"}' runcase "a notice that only wrote its note is in the ledger" "" 0 failed 60
+fl=$HOME/.cache/pronto/release-cron/demo/flaked.jsonl
+grep -q '"scenario":"gold"' "$fl" && grep -q '"scenario":"online"' "$fl" || { cat "$fl" >&2; fail "a notice whose comment failed but whose note was written is not in the ledger"; }
+# 14e. A notice that throws (gh gives `null` for PR #7's `pr view`, and the claude-session note reads its body) leaves the next PR told and the run ended normally, recorded, its lock dropped.
+: > "$GHLOG"
+VIEWNULL=7 NOTIFY='{"kind": "claude-session", "lead": "lead"}' runcase "a notice that throws stops no other" "" 0 failed 60
+fl=$HOME/.cache/pronto/release-cron/demo/flaked.jsonl
+grep -q '^comment 8 ' "$GHLOG" && grep -q '"scenario":"online"' "$fl" || { cat "$GHLOG" "$fl" >&2; fail "a notice that threw stopped the next PR's"; }
+grep -q 'flaked scenario gold not told' "$T/out$n" || { cat "$T/out$n" >&2; fail "a notice that threw is not said"; }
+# 14f. A run stopped by a signal after it printed flakes keeps its record (with them) and tells no one.
+: > "$GHLOG"
+fake 'echo "rehearse: 12s scenarios, pass 2: running (flaked, passed on its one retry: gold, online, orphan)"; sleep 60 & echo $! >> "$PIDFILE"; wait'
+SIGNAL_AFTER=4 NOTIFY='{"kind": "github-comment"}' runcase "a run stopped by a signal tells no flake and keeps its record" "" 0 signal 60
+[ ! -s "$GHLOG" ] || { cat "$GHLOG" >&2; fail "a run stopped by a signal told a flake"; }
+grep '^{' "$HOME/.cache/pronto/release-cron/demo/runs.jsonl" | tail -1 | grep -q '"flaked":\["gold","online","orphan"\]' || fail "the stopped run's record lacks its flakes"
 
 # 15. `install` and `uninstall` refuse while a run holds the lock (a stop of theirs gives the run only ExitTimeOut seconds), and touch neither launchd nor the plist.
 cat > "$T/bin/launchctl" <<'EOS'

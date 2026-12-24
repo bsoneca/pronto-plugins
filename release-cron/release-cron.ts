@@ -922,8 +922,10 @@ let flaked: string[] = [];
 let flakedTold = false;
 // A flake is told to the PR that added or last changed the scenario, once per scenario (its own ledger, apart from the new-feature one):
 // the rerun is never a fix. end() calls it last, after the run's record (which holds run.flaked, for the bisect's undecidable) and `last` are
-// written, because each notice can take minutes (two gh calls of up to 120 s), and a run killed meanwhile must still have left its record and
-// dropped its lock. A run stopped by a signal tells no one. It never throws: whatever is wrong is said, and the run ends.
+// written, because each notice can take minutes (two gh calls of up to 120 s), and a run killed meanwhile must still have left its record.
+// Its lock is dropped only after the notices, so a run killed then keeps it; the next run takes over the lock of a dead run. The gh calls are
+// synchronous, so a signal that arrives during the notices is not seen until they finish (no `await` between them: the signal handler would call
+// end() again and write a second record). A run already stopped by a signal tells no one. It never throws: whatever is wrong is said, and the run ends.
 const tellFlaked = () => {
   if (!flaked.length || flakedTold || !mutates(dry) || !head || interrupted) return;
   flakedTold = true;
