@@ -196,7 +196,7 @@ noCeilingUnderTen: [if (#Cron & {watch: ["x"], probes: {}, rehearsal: ceiling: 9
 noCeilingZero: [if (#Cron & {watch: ["x"], probes: {}, rehearsal: ceiling: 0}) == _|_ {"refused"}, "accepted"][0] & "refused"
 noRenamedCause: [if (#Cron & {watch: ["x"], probes: {}, causes: noVerdict: "no verdict"}) == _|_ {"refused"}, "accepted"][0] & "refused"
 noNewCause: [if (#Cron & {watch: ["x"], probes: {}, causes: other: "x"}) == _|_ {"refused"}, "accepted"][0] & "refused"
-// causes.js, which cron.js and release-cron.ts import, is releaseCron.causes emitted from the schema: the committed file is that text, and an app's copy too.
+// causes.js, which cron.js and release-cron.ts import, holds releaseCron.causes, releaseCron.outcomes and the defaults of releaseCron.stop, emitted from the schema: the committed file is that text, and an app's copy too.
 causesModule: (_causesFile == _causesJS && _t.files["release-cron/causes.js"].text == _causesJS) & true
 // The outcome names are fixed (records on disk carry them) and closed like the causes.
 outcomeNames: _defaults.outcomes & {released: "released", failed: "failed", skipped: "skipped", dry: "dry", bisect: "bisect", stopped: "stopped"}
@@ -207,3 +207,15 @@ _preT: #Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving:
 preReleaseNone: (_preT.target.preRelease == _|_) & true
 preReleaseSet:  (#Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: ["sh", "-c", "check"]}}).target.preRelease & ["sh", "-c", "check"]
 preReleaseEmptyRefused: [if (#Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: []}}) == _|_ {"refused"}, "accepted"][0] & "refused"
+
+// The stop's limits are written once (PRONTO-1182): the defaults are today's 60, 300 and 600 s; the exit timeout is derived from the grace, the teardown and the margin.
+_stopDefault: #Cron & {watch: ["x"], probes: {}}
+stopDefaults: _stopDefault.stop & {grace: 60, teardown: 300, margin: 240, exitTimeout: 600}
+_stopOwn: #Cron & {watch: ["x"], probes: {}, stop: {grace: 30, teardown: 100, margin: 120}}
+stopDerived: _stopOwn.stop.exitTimeout & 250
+// An exit timeout shorter than the sum, or any other than the derived one, is refused.
+stopShortRefused: [if (#Cron & {watch: ["x"], probes: {}, stop: exitTimeout: 400}) == _|_ {"refused"}, "accepted"][0] & "refused"
+stopLongerRefused: [if (#Cron & {watch: ["x"], probes: {}, stop: {grace: 30, teardown: 100, margin: 120, exitTimeout: 251}}) == _|_ {"refused"}, "accepted"][0] & "refused"
+stopZeroGraceRefused: [if (#Cron & {watch: ["x"], probes: {}, stop: grace: 0}) == _|_ {"refused"}, "accepted"][0] & "refused"
+stopMarginLeastRefused: [if (#Cron & {watch: ["x"], probes: {}, stop: margin: 119}) == _|_ {"refused"}, "accepted"][0] & "refused"
+stopMarginLeastAccepted: (#Cron & {watch: ["x"], probes: {}, stop: margin: 120}).stop.exitTimeout & 480

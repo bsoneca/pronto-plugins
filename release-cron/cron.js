@@ -1,4 +1,4 @@
-import { causes, outcomes } from "./causes.js"; // releaseCron.causes and .outcomes, emitted from release-cron/schema.cue (host.cue)
+import { causes, outcomes, stopDefaults } from "./causes.js"; // releaseCron.causes, .outcomes and .stop (its defaults), emitted from release-cron/schema.cue (host.cue)
 
 // release-cron's rules, apart from what they act on (release-cron.ts runs git, the rehearsal, the
 // release and curl): whether a run is due, whether a change is the app's, which commit is serving,
@@ -315,14 +315,20 @@ export const report = (runs) => {
     ...(last.detail?.flaked?.length ? [`  flaked, passed on retry: ${last.detail.flaked.join(", ")}`] : []), ...cost, ...bisected].join("\n");
 };
 
+// The stop's limits (releaseCron.stop, schema.cue) of a config the driver read, in seconds. A config made by an older schema has no `stop` (the driver of a newer pin
+// can read one: `install` run from a checkout ahead of main's, a trial ref, the hand-over to main's script): it gets the schema's defaults, which causes.js emits from the schema (tests.cue checks the file).
+export const stopOf = (cron) => {
+  const { grace, teardown, margin } = { ...stopDefaults, ...(cron && cron.stop) };
+  return { grace, teardown, exitTimeout: grace + teardown + margin };
+};
+
 // The launchd job (a LaunchAgent's plist): `program` with `args`, every `poll` minutes (launchd
 // never starts it while it runs, and after a sleep runs it once), its output appended to `log`,
 // with PATH and the variables in `env`. `ExitTimeOut`: the seconds launchd waits after its TERM before it KILLs the driver (its default is far shorter than a stop's
-// grace of 60 s and a rehearsal's teardown of 5 minutes, release-cron.ts), so a stop launchd asked for is let finish: the keyless wrapper's stop (60 s), the signal loop (STOP_GRACE
-// and a teardown, 360 s) and the reads and the end of the run round them. A preview's `up` and `down` have no limit of their own, so a run's end can still pass it: `install` and `uninstall`
-// refuse while a run holds the lock (release-cron.ts), so no stop of theirs cuts one. The systemd unit's TimeoutStopSec is the same number.
-export const EXIT_TIMEOUT = 600;
-export const plist = ({ label, program, args, poll, log, env }) => {
+// grace and a rehearsal's teardown), so a stop launchd asked for is let finish. `exitTimeout` is releaseCron.stop.exitTimeout (schema.cue), derived there from the same grace, teardown and margin
+// the driver stops its children by. A preview's `up` and `down` have no limit of their own, so a run's end can still pass it: the record `<state>/lock.preview` then stays and the next run stops on it;
+// `install` and `uninstall` refuse while a run holds the lock (release-cron.ts), so no stop of theirs cuts one. The systemd unit's TimeoutStopSec is the same number.
+export const plist = ({ label, program, args, poll, exitTimeout, log, env }) => {
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const str = (s) => `<string>${esc(s)}</string>`;
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -333,7 +339,7 @@ export const plist = ({ label, program, args, poll, log, env }) => {
 	<key>ProgramArguments</key>
 	<array>${[program, ...args].map(str).join("")}</array>
 	<key>StartInterval</key><integer>${poll * 60}</integer>
-	<key>ExitTimeOut</key><integer>${EXIT_TIMEOUT}</integer>
+	<key>ExitTimeOut</key><integer>${exitTimeout}</integer>
 	<key>EnvironmentVariables</key>
 	<dict>${Object.entries(env).map(([k, v]) => `<key>${esc(k)}</key>${str(v)}`).join("")}</dict>
 	<key>StandardOutPath</key>${str(log)}
@@ -348,7 +354,7 @@ export const plist = ({ label, program, args, poll, log, env }) => {
 // scheduler's: the service runs `program` with `args` once and its output is appended to `log`, with the
 // variables in `env`; the timer starts it `poll` minutes after the last start (OnUnitActiveSec; systemd never
 // starts a service while it runs) and once a minute after boot, so a run follows a restart.
-export const systemdUnits = ({ label, program, args, poll, log, env }) => {
+export const systemdUnits = ({ label, program, args, poll, exitTimeout, log, env }) => {
   // A word of a unit file in double quotes: \ and " escaped, and % and $ doubled (specifiers, variables).
   const q = (s) => `"${String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/\$/g, "$$$$")}"`;
   const service = `[Unit]
@@ -356,7 +362,7 @@ Description=release-cron ${label}
 
 [Service]
 Type=oneshot
-TimeoutStopSec=${EXIT_TIMEOUT}
+TimeoutStopSec=${exitTimeout}
 KillMode=mixed
 ExecStart=${[program, ...args].map(q).join(" ")}
 ${Object.entries(env).map(([k, v]) => `Environment=${q(`${k}=${v}`)}\n`).join("")}StandardOutput=append:${log}
