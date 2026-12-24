@@ -699,6 +699,12 @@ def stop-delay-world [--named = true, --live-stop-delay: int = 0, --params-diffe
 	$img.stdout | str trim | save -f ($w.state | path join previous_image)
 	if $named { "\nNode: database: smartShutdown: 15\n" | save --append ($w.app | path join release.cue) }
 	if $params_differ { "\nNode: database: parameters: log_min_duration_statement: \"60000\"\n" | save --append ($w.app | path join release.cue) }
+	# the instances already run the parameters the render names, unless the case says they differ: an apply then loads no new configuration (the hash is of the parameters only)
+	if not $params_differ {
+		let params = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts (pushed-json) ''\) '' | where kind == Cluster | first | get spec.postgresql.parameters | to json --raw"))
+		assert equal $params.exit_code 0 $params.stderr
+		$params.stdout | str trim | save -f ($w.state | path join cluster_params)
+	}
 	if $live_stop_delay > 0 { $"($live_stop_delay)" | save -f ($w.state | path join cluster_stop_delay) }
 	$"($roll_reads)" | save -f ($w.state | path join roll_reads)
 	$"($terminating_reads)" | save -f ($w.state | path join roll_terminating_reads)
@@ -712,7 +718,8 @@ def pod-reads [log: list<string>, from: int, to: int]: nothing -> int {
 def test_electric_stays_stopped_until_the_pods_roll_for_a_stop_delay_that_changes_alone [] {
 	print "test a release that only names smartShutdown (stopDelay 120, no new hash) stops Electric before the Cluster is written and puts it back only once the pods are the rolled ones..."
 	let w = (stop-delay-world)
-	let r = (electric-release $w)
+	# a stopDelay-only change loads no new configuration: a wait that required a new hash would fail within 3 s
+	let r = (electric-release $w --waits 2)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let log = (calls $w)
 	let write = (first-cluster-write $log)
@@ -819,10 +826,14 @@ def test_a_release_whose_instance_pods_cannot_be_read_stops_before_anything_is_w
 	print "test with stopElectric, a failed read of the instance pods stops the release naming them, with nothing written and Electric untouched..."
 	let w = (stop-delay-world --live-stop-delay 120)
 	"" | save -f ($w.state | path join read_fail_pods)
+	mkdir ($w.state | path join quiesced)
+	"1" | save -f ($w.state | path join quiesced aprende-electric)
 	let r = (electric-release $w)
 	assert ($r.exit_code != 0) "the release passed"
 	assert (has $r.stderr "instance pods of cluster/aprende-db") $r.stderr
 	assert (has $r.stderr "could not be read") $r.stderr
+	# the evaluated name: the error's source excerpt also shows the template's own words
+	assert (has $r.stderr "aprende-electric is still stopped") $"it says Electric is still held: ($r.stderr)"
 	assert equal (writes $w) [] $"nothing was written: (writes $w | to nuon)"
 	assert equal (patches $w) [] "Electric is untouched"
 	rm -rf $w.dir
@@ -868,4 +879,90 @@ def test_a_retry_with_electric_held_at_zero_keeps_it_there_until_its_own_stop_an
 	assert equal (replicas-of $e electric) "1" "Electric is back at its replicas"
 	assert equal (cluster-applies $e | where not dry | length) 0 "nothing of the Cluster was written"
 	rm -rf $e.dir
+}
+
+def test_an_error_before_the_database_step_keeps_its_full_text_for_an_app_without_stop_electric [] {
+	print "test an app without stopElectric whose quiesce.when names a missing command fails with the command named, not a shortened error..."
+	let w = (database-world --image-only)
+	let change = 'upsert quiesce {deployments: ["aprende-auth"], when: ["no-such-quiesce-cmd"], seconds: 1}'
+	let r = (in-world $w -c (script $w (with-node $w $change $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")))
+	assert ($r.exit_code != 0) "the release passed"
+	assert (has $r.stderr "no-such-quiesce-cmd") $"the command is named: ($r.stderr)"
+	rm -rf $w.dir
+}
+
+def test_a_failed_put_back_of_electric_is_in_the_error_and_comes_before_the_rollback [] {
+	print "test with stopElectric, a database that never comes up and an Electric that cannot be put back: the error says so, and the put-back is tried before the rollback..."
+	let w = (database-world --image-only)
+	"" | save -f ($w.state | path join noprimary)
+	"aprende-electric" | save -f ($w.state | path join patch_fail_restore)
+	let r = (electric-release $w --waits 1)
+	assert ($r.exit_code != 0) "the release passed"
+	assert (has $r.stderr "were not put back") $"the failed put-back is in the release's error: ($r.stderr)"
+	let log = (calls $w)
+	let tried = (at $log '^patch deployment aprende-electric .*"replicas":1')
+	let undo = (at $log '^rollout undo')
+	assert ($tried >= 0) $"the put-back was tried: ($log | to nuon)"
+	assert ($undo >= 0) $"the rollback ran: ($log | to nuon)"
+	assert ($tried < $undo) $"the put-back comes before the rollback: ($log | to nuon)"
+	rm -rf $w.dir
+}
+
+def test_an_exit_before_the_database_step_leaves_electric_alone_when_the_lease_is_not_the_releases [] {
+	print "test a retry that fails before the database step after another release took the Lease does not touch Electric, and says it may still be stopped..."
+	let w = (stop-delay-world --live-stop-delay 120)
+	"1800" | save -f ($w.state | path join pod_grace)
+	mkdir ($w.state | path join quiesced)
+	"1" | save -f ($w.state | path join quiesced aprende-electric)
+	"0" | save -f ($w.state | path join replicas aprende-electric)
+	"Service" | save -f ($w.state | path join reject)
+	"" | save -f ($w.state | path join lease_steal_on_reject)
+	let r = (electric-release $w --replicas "0")
+	assert ($r.exit_code != 0) "the release failed"
+	assert equal (replicas-of $w electric) "0" "Electric is left as it was: the namespace is another release's"
+	assert (has $r.stderr "may still be stopped") $"and it says so: ($r.stderr)"
+	rm -rf $w.dir
+}
+
+def test_a_terminating_pod_on_the_new_grace_still_has_electric_stopped [] {
+	print "test a retry whose pod is Terminating on the Cluster's own grace (120 s, stopDelay applied) stops Electric before anything is written..."
+	let w = (stop-delay-world --live-stop-delay 120 --roll-reads 0 --terminating-reads 0)
+	"1" | save -f ($w.state | path join pod_terminating_reads)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let off = (at $log '^patch deployment aprende-electric .*"replicas":0')
+	assert ($off >= 0 and $off < (first-cluster-write $log)) $"Electric is stopped before the write: ($log | to nuon)"
+	rm -rf $w.dir
+}
+
+def test_electric_stays_stopped_while_a_pod_on_the_new_grace_is_still_terminating [] {
+	print "test after the apply, a pod that already has the new grace but is Terminating keeps Electric stopped until it is replaced..."
+	let w = (stop-delay-world --roll-reads 0 --terminating-reads 0)
+	"4" | save -f ($w.state | path join pod_terminating_after_reads)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let write = (first-cluster-write $log)
+	let back = (at $log ('^' + ($electric_back | str replace -a '+' '\\+')))
+	assert ((pod-reads $log $write $back) >= 6) $"Electric returns only after the Terminating pod was replaced: ($log | to nuon)"
+	rm -rf $w.dir
+}
+
+def test_a_missing_quiesce_command_and_a_failed_put_back_both_show_in_the_error [] {
+	print "test an exit before the database step whose cause is a missing command, with an Electric that cannot be put back, shows the command and the failed put-back..."
+	let w = (stop-delay-world --live-stop-delay 120)
+	"1800" | save -f ($w.state | path join pod_grace)
+	mkdir ($w.state | path join quiesced)
+	"1" | save -f ($w.state | path join quiesced aprende-electric)
+	"0" | save -f ($w.state | path join replicas aprende-electric)
+	mkdir ($w.state | path join revision)
+	"5" | save -f ($w.state | path join revision aprende-electric)
+	"aprende-electric" | save -f ($w.state | path join patch_fail_restore)
+	let change = 'upsert database.stopElectric true | upsert quiesce {deployments: ["aprende-auth"], when: ["no-such-quiesce-cmd"], seconds: 1}'
+	let r = (in-world $w -c (script $w (with-node $w $change $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")))
+	assert ($r.exit_code != 0) "the release failed"
+	assert (has $r.stderr "no-such-quiesce-cmd") $"the missing command is named: ($r.stderr)"
+	assert (has $r.stderr "was not put back") $"and the failed put-back too: ($r.stderr)"
+	rm -rf $w.dir
 }

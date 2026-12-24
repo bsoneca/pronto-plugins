@@ -871,7 +871,12 @@ export def restarts-database [rendered: any, live: any]: nothing -> bool {
 # before anything is written (as config-hashes does): taking it for "no" would bring the stall back on a retry, the time the node's API stalls most.
 def stale-pods [app: string, namespace: string, grace: int]: nothing -> bool {
 	let read = (try { {items: (kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items), error: ""} } catch {|e| {items: [], error: $e.msg} })
-	if $read.error != "" { error make {msg: $"the instance pods of cluster/($app)-db in ($namespace) could not be read, so whether one has still to roll for its stopDelay is unknown, and Electric cannot be left running or stopped on a guess: ($read.error)"} }
+	if $read.error != "" {
+		# only now (a failed read) is Electric's held state asked: the extra read is no cost to a release whose pods read fine
+		let held = (try { held-value (kubectl-json get deployment $"($app)-electric" -n $namespace) } catch { null })
+		let held_note = if $held != null { $"; ($app)-electric is still stopped \(held at 0 by an earlier release\): `release.nu --unquiesce` puts it back" } else { "" }
+		error make {msg: $"the instance pods of cluster/($app)-db in ($namespace) could not be read, so whether one has still to roll for its stopDelay is unknown, and Electric cannot be left running or stopped on a guess: ($read.error)($held_note)"}
+	}
 	$read.items | any {|p| $p.metadata.deletionTimestamp? != null or (($p.spec.terminationGracePeriodSeconds? | default $grace) != $grace) }
 }
 
@@ -1819,8 +1824,10 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		let quiescing = ($node.quiesce.deployments | is-not-empty)
 		# PRONTO-4323: Electric, which `database.stopElectric` stops around a restart of the database, is put back the same way.
 		# A release that stops Electric again (electric_restart) leaves the one a dead release held at 0 until its own stop: putting it back here would let the operator delete the pod in the window before that stop.
-		let held_names = ($node.quiesce.deployments | append (if $stops_electric and not $electric_restart { [$electric] } else { [] }))
-		if ($held_names | is-not-empty) and (unquiesce $ns --only $held_names | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
+		# The failure path below puts back every name in `held_names`, Electric included; only this first put-back leaves it out.
+		let held_names = ($node.quiesce.deployments | append (if $stops_electric { [$electric] } else { [] }))
+		let early_names = ($node.quiesce.deployments | append (if $stops_electric and not $electric_restart { [$electric] } else { [] }))
+		if ($early_names | is-not-empty) and (unquiesce $ns --only $early_names | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
 		# The services' clocks (PRONTO-3841), and those an earlier engine's CronJob still pokes for (read here, right after the leftover quiesce is put back and before anything can stop the release).
 		let clocks = ($node.services? | default {} | transpose name svc | where {|r| ($r.svc.clock? | default null) != null } | get name)
 		let legacy_clocks = (clock-cronjobs $app $ns $clocks)
@@ -2042,9 +2049,22 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# 15. record
 		record-release $app_info.dir $node $pushed --tenant=$tenant
 	} catch {|e|
-		# An exit before the database step (the clocks, quiesce.when, the dry run, the secrets) leaves an Electric an earlier release held at 0: it is put back here. After that step the failure path above has done it already (nothing is held then).
-		if $stops_electric and $electric_restart and ($ns_lease == "" or (try { nslease verdict $ns $ns_lease } catch { "unknown" }) == "ours") { try { unquiesce-retry $ns [$electric] | ignore } }
-		error make {msg: $e.msg}
+		# An exit before the database step (the clocks, quiesce.when, the dry run, the secrets) leaves an Electric an earlier release held at 0, which the failure path of the database step never sees:
+		# it is put back here, when the namespace is still this release's. After that step the failure path has done it already, and this finds nothing held. A restore that does not happen or fails is said.
+		let note = if $stops_electric and $electric_restart {
+			let verdict = if $ns_lease == "" { "ours" } else { try { nslease verdict $ns $ns_lease } catch { "unknown" } }
+			if $verdict != "ours" {
+				print -e $"node: (stamp) warning: ($electric) may still be stopped: the pronto-release Lease of ($ns) is not this release's, so it was not put back; `release.nu --unquiesce` puts it back"
+				$"; ($electric) may still be stopped \(the namespace is not this release's\): `release.nu --unquiesce` puts it back"
+			} else {
+				try { unquiesce-retry $ns [$electric] | ignore; "" } catch {|q|
+					print -e $"node: (stamp) warning: ($electric) was not put back: ($q.msg); `release.nu --unquiesce` puts it back"
+					# the failure path of the database step has said it already: once is enough
+					if ($e.msg | str contains "not put back") { "" } else { $"; ($electric) was not put back, `release.nu --unquiesce` puts it back: ($q.msg)" }
+				}
+			}
+		} else { "" }
+		if $note == "" { error make $e.raw } else { error make {msg: ((error-text $e) + $note)} }
 	} finally {
 		# the Lease goes whatever happened (after the undo, and after the record): nothing but this release's own is deleted
 		if $ns_lease != "" { try { nslease free $ns $ns_lease } catch {|d| print -e $"node: (stamp) warning: the release Lease of ($ns) was not deleted, it expires in ($seconds) s: ($d.msg)" } }

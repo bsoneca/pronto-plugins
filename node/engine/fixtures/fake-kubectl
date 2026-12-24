@@ -6,7 +6,7 @@
 # State (all optional): namespaces/<ns> (exists), revision/<deployment> (an int; apply of a Deployment
 # bumps it), stuck_image (the image the database's primary runs until the Cluster's image is patched), stuck_after_patch (once the Cluster's image is patched the old pod is Terminating past its grace), lease_steal_on_patch (the Lease is taken over by the patch), new_image (the image the last apply set: what new_pod_stopping's pod runs), history/<deployment> (the revisions it has had, space-separated, written on each apply: `rollout undo --to-revision=N` fails when N is not in it), reject (a Kind that a server dry run refuses), job_fail, rollout_fail (a name),
 # cluster_stop_delay (the Cluster's spec.stopDelay and the pods' terminationGracePeriodSeconds; absent: 1800), roll_reads and roll_terminating_reads (counts, after a real apply of the Cluster: the instance pods are still the old ones, then Terminating, while the instance's hash and phase are already the new ones),
-# read_fail_pods (every read of the instance pods fails), pod_grace (the instance pods' grace until the roll, before and after an apply of the Cluster),
+# pod_terminating_after_reads (a count of instance-pod reads after the apply that answer a Terminating pod on the new grace), lease_steal_on_reject (the Lease is taken as the server dry run is refused), pod_terminating_reads (a count of instance-pod reads before the apply that answer a Terminating pod on the Cluster's grace), read_fail_pods (every read of the instance pods fails), pod_grace (the instance pods' grace until the roll, before and after an apply of the Cluster),
 # lake_role_missing (the database Cluster's managed roles lack `lake`), pvc/<name> (the storage a live volume claim asks for), bare (pods without daprd), cluster_instances_ready (how many of the database's instances are ready, a number: all of the Cluster's by default), operators.json (image tags by deployment), noprimary, old_pod_stopping (the instance pod is Terminating past its grace), standby_on_new (a second instance runs the new image), stopping_reads (a count: the old pod is Terminating inside its grace for that many instance-pod reads), noprimary_reads (a count: no primary for that many reads), lease_get_fail_pods (the first instance-pod read makes the Lease unreadable), new_pod_stopping (a new-image instance is Terminating inside its grace), lease_steal_pods (the first instance-pod read finds the release's Lease taken over), buildkit_down and
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace,
@@ -364,6 +364,9 @@ if verb == "apply":
         if dry and o.get("kind") == "Job" and o["metadata"]["name"] in read("existing_jobs").split():
             fail(f'The Job "{o["metadata"]["name"]}" is invalid: spec.template: Invalid value: field is immutable')
         if dry and o.get("kind") == read("reject"):
+            # lease_steal_on_reject: another release takes the namespace just as the dry run is refused
+            if exists("lease_steal_on_reject"):
+                steal()
             fail(f'Error from server: admission webhook denied the request: {o.get("kind")}/{o["metadata"]["name"]}')
     if not dry:
         # fail_apply_deployments: the Deployments' apply is refused before anything is written (PRONTO-3841)
@@ -412,7 +415,9 @@ if verb == "apply":
             if kind == "Cluster" and not o.get("_yaml"):
                 open(d + "/cluster_image", "w").write(o["spec"]["imageName"])
                 open(d + "/new_image", "w").write(o["spec"]["imageName"])
-                if "parameters" in o["spec"].get("postgresql", {}):
+                # the hash is of the parameters only: an apply that names the parameters the instances already have loads no new configuration
+                same_params = exists("cluster_params") and json.loads(read("cluster_params")) == o["spec"].get("postgresql", {}).get("parameters")
+                if "parameters" in o["spec"].get("postgresql", {}) and not same_params:
                     open(d + "/cluster_params_before", "w").write(read("cluster_params"))
                     open(d + "/cluster_params", "w").write(json.dumps(o["spec"]["postgresql"]["parameters"], sort_keys=True))
                 # stopDelay: what the pods' terminationGracePeriodSeconds will be (absent or 0: CloudNativePG's 1800); `stop_delay_before` is what they were
@@ -680,6 +685,18 @@ if verb == "get":
                 left = int(read(what)) - 1
                 open(d + "/" + what, "w").write(str(left))
                 return True
+            # pod_terminating_reads: a count; before any apply of the Cluster the pods are Terminating, on the Cluster's own grace (the pod was already recreated for it)
+            if not exists("cluster_applied") and int(read("pod_terminating_reads", "0")) > 0:
+                import datetime
+                left_t = int(read("pod_terminating_reads")) - 1
+                open(d + "/pod_terminating_reads", "w").write(str(left_t))
+                soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                out({"items": [{"metadata": {"name": "db-%d" % i, "deletionTimestamp": soon}, "spec": {"terminationGracePeriodSeconds": grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}} for i in range(1, n + 1)]})
+            # pod_terminating_after_reads: a count; after a real apply of the Cluster the pods are Terminating on the Cluster's own grace (so only the Terminating check can hold the wait)
+            if spend_roll("pod_terminating_after_reads"):
+                import datetime
+                soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                out({"items": [{"metadata": {"name": "db-%d" % i, "deletionTimestamp": soon}, "spec": {"terminationGracePeriodSeconds": grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}} for i in range(1, n + 1)]})
             if spend_roll("roll_reads"):
                 out({"items": [{"metadata": {"name": "db-%d" % i}, "spec": {"terminationGracePeriodSeconds": old_grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
             if spend_roll("roll_terminating_reads"):
