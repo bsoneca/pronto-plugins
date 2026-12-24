@@ -1806,6 +1806,13 @@ import (
 		[for o in _services if len([for u in _pre if u.kind == o.kind && u.metadata.name == o.metadata.name {u}]) > 0 {
 			"services, blobs or metricsExport would emit \(o.kind)/\(o.metadata.name), which the render already has"
 		}],
+		// PRONTO-2058: CloudNativePG owns a Service `<cluster>-r`, `-ro`, `-rw` and `-any` for each Cluster, which the render does not hold, so the rule above cannot see them (`-any` is off by default, but the
+		// operator checks the name on every pass and stops reconciling when a Service of that name is not its own: v1.30.1, internal/controller/cluster_create.go). A service's Service is named `<name>` alone, so the names
+		// that collide are those four; a Deployment, `<app>-<name>`, is another kind, and `db` or `x-db` collides with nothing. `db` is safe only while no service but Studio's builder may set `google`, which renders
+		// ServiceAccount `<app>-<name>`, and CloudNativePG makes the ServiceAccount `<app>-db`.
+		[for c in _pre if c.kind == "Cluster" for o in _services if o.kind == "Service" for x in ["r", "ro", "rw", "any"] if o.metadata.name == "\(c.metadata.name)-\(x)" {
+			"services, blobs or metricsExport would emit Service/\(o.metadata.name), which CloudNativePG makes for cluster \(c.metadata.name) (its -\(x) Service): name the service otherwise"
+		}],
 		[for n, s in release.services if s.database != _|_ if release.database == _|_ || release.database.logins[s.database.login] == _|_ {
 			"services.\(n).database names the login \(s.database.login), which database.logins does not declare"
 		}],

@@ -330,6 +330,24 @@ cases: {
 		_got:  [for v in (_named & {release: services: "a-service-with-long-name": {port: 9998, clock: {}}}).violations if v =~ "clock would be" {v}]
 		_want: [=~"^services.a-service-with-long-name.clock would be the Deployment a-release-named-at-its-limit-a-service-with-long-name-clock, "]
 	}
+	"a service named for a Service CloudNativePG makes for the database Cluster is refused, a near miss is not (PRONTO-2058)": {
+		_names: ["app-db-r", "app-db-ro", "app-db-rw", "app-db-any", "db", "x-db", "app-db-rwx", "app-db-r2", "app-db"]
+		_got: {for n in _names {
+			(n): [for v in (_withServices & {appExtra: image: pushed: (n): {tag: "release", digest: "sha256:\(_d)"}, release: services: (n): port: 9998}).violations {v}]
+		}}
+		_want: {
+			"app-db-r":  ["services, blobs or metricsExport would emit Service/app-db-r, which CloudNativePG makes for cluster app-db (its -r Service): name the service otherwise"]
+			"app-db-ro": ["services, blobs or metricsExport would emit Service/app-db-ro, which CloudNativePG makes for cluster app-db (its -ro Service): name the service otherwise"]
+			"app-db-rw": ["services, blobs or metricsExport would emit Service/app-db-rw, which CloudNativePG makes for cluster app-db (its -rw Service): name the service otherwise"]
+			"app-db-any": ["services, blobs or metricsExport would emit Service/app-db-any, which CloudNativePG makes for cluster app-db (its -any Service): name the service otherwise"]
+			// the Deployment `app-db` is another kind than the Cluster, and the Service is `db`, not `app-db`: nothing collides
+			"db": []
+			"x-db": []
+			"app-db-rwx": []
+			"app-db-r2": []
+			"app-db": []
+		}
+	}
 	"a clock is one pod: scale cannot name it (PRONTO-3841)": {
 		_got:  [for v in (_withServices & {release: {services: pulse: {port: 9998, clock: {}}, scale: "app-pulse-clock": replicas: 3}}).violations if v =~ "a clock" {v}]
 		_want: ["scale names app-pulse-clock, a clock: it is one pod, and two would poke at once (PRONTO-3841)"]
