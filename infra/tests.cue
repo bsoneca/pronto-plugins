@@ -42,6 +42,8 @@ shortProjectID: "abc" & matchN(0, [#ProjectID])
 goodProjectID: "example-project-123" & #ProjectID
 badBilling: "012345" & matchN(0, [#Billing])
 badMember: "someone@example.com" & matchN(0, [#Member])
+ownerMember: "projectOwner:example-project-123" & #Member
+bareOwnerMember: "projectOwner" & matchN(0, [#Member])
 badBucket: "A" & matchN(0, [#BucketName])
 badApi: "run" & matchN(0, [=~"^[a-z0-9-]+\\.googleapis\\.com$"])
 
