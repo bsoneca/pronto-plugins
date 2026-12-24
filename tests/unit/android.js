@@ -39,7 +39,12 @@ export function linkTaps() {
 export function render(body, css, opts) {
   const o = opts ?? {};
   const { document } = pageOf(body, o.base, o.fullscreen);
-  const { card, unsupported } = compile(document, { sheets: asSheets(css), width: o.width ?? 411, height: o.height, scheme: o.scheme });
+  // Omnishell retains the binding template but removes an empty URL from the DOM.
+  if (o.emptyHref) for (const a of document.querySelectorAll('a[href="{url}"]')) {
+    a._prontoAttrs = { href: a.getAttribute("href") };
+    a.removeAttribute("href");
+  }
+  const { card, unsupported } = compile(document, { sheets: asSheets(css), width: o.width ?? 411, height: o.height, fonts: new Set(o.fonts), scheme: o.scheme });
   const root = card.states[0].div;
   const top = root.items[0] ?? { items: [] };
   return { card, root, body: top, items: top.items ?? [], vars: Object.fromEntries(card.variables.map((v) => [v.name, v.value])), unsupported, whats: unsupported.map((u) => u.what) };

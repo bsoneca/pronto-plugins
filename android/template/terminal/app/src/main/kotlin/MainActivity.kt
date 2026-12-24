@@ -3,6 +3,7 @@ package __APPLICATION_ID__
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,6 +25,7 @@ import com.yandex.div.core.DivActionHandler
 import com.yandex.div.core.DivConfiguration
 import com.yandex.div.core.DivViewFacade
 import com.yandex.div.core.expression.variables.DivVariableController
+import com.yandex.div.core.font.DivVariableTypefaceProvider
 import com.yandex.div.core.view2.Div2View
 import com.yandex.div.data.DivParsingEnvironment
 import com.yandex.div.data.Variable
@@ -76,7 +78,13 @@ open class MainActivity : AppCompatActivity() {
         val path = ownPath(intent.data) ?: options?.getStringExtra("path") ?: "/"
         val actor = options?.getStringExtra("actor") ?: "me"
 
+        val fonts = assets.open("terminal-fonts.json").bufferedReader().use { JSONObject(it.readText()) }
         val configuration = DivConfiguration.Builder(GlideDivImageLoader(this))
+            .additionalTypefaceProviders(fonts.keys().asSequence().associateWith { family ->
+                object : DivVariableTypefaceProvider(this@MainActivity) {
+                    override val typeface: Typeface by lazy { Typeface.Builder(assets, fonts.getString(family)).build() ?: Typeface.DEFAULT }
+                }
+            })
             .divVariableController(fields)
             .divCustomContainerViewAdapter(SceneAdapter(this))
             .actionHandler(object : DivActionHandler() {
@@ -232,6 +240,16 @@ open class MainActivity : AppCompatActivity() {
         }
         divView.setData(DivData(DivParsingEnvironment(ParsingErrorLogger.LOG), card), DivDataTag("screen"))
         frames++
+    }
+
+    override fun onStart() {
+        super.onStart()
+        engine?.audio?.foreground(true)
+    }
+
+    override fun onStop() {
+        engine?.audio?.foreground(false)
+        super.onStop()
     }
 
     override fun onDestroy() {

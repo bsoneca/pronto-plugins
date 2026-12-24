@@ -1032,6 +1032,14 @@ function addEntry(sel, rule, st) {
   const spec = specificity(s);
   s = s.replace(INTERACTION, ":not(*)").replace(/:popover-open(?![\w-])/g, "[data-popover-open]").replace(/:(?:any-link|link)(?![\w-])/g, ":is(a,area)[href]");
   const entry = { sel: s, spec, rule, pseudo, dead: false, stamp: 0 };
+  // Omnishell removes empty bound URLs but keeps their templates. A descendant
+  // guard can still test that value without restoring a navigable attribute.
+  const guard = /:has\(\s*([\w-]*)\[\s*(href|src|action|formaction|poster|srcset)\s*=\s*(?:""|'')\s*\]\s*\)$/.exec(s);
+  if (guard) {
+    let subject = s.slice(0, guard.index);
+    if (!subject || /[\s>+~]$/.test(subject)) subject += "*";
+    entry.emptyUrl = { subject, tag: guard[1] || "*", attr: guard[2] };
+  }
   if (pseudo) { st.pseudo.push(entry); return; }
   for (const key of keysOf(s)) {
     if (key === "*") st.universal.push(entry);
@@ -1124,7 +1132,15 @@ export function createStyler(rules, env) {
   };
 
   const matches = (el, entry) => {
-    try { return el.matches(entry.sel); } catch (_) {
+    try {
+      if (el.matches(entry.sel)) return true;
+      const guard = entry.emptyUrl;
+      if (!guard || !el.matches(guard.subject)) return false;
+      for (const child of el.querySelectorAll(guard.tag)) {
+        if (child._prontoAttrs?.[guard.attr] && !child.hasAttribute(guard.attr)) return true;
+      }
+      return false;
+    } catch (_) {
       entry.dead = true;
       rules.reports.add("selector not understood", entry.sel);
       return false;
@@ -1224,7 +1240,10 @@ export function createStyler(rules, env) {
       const px = length(ls, { fs });
       p["letter-spacing"] = px === null ? "normal" : px + "px";
     }
-    s = { p, fs, scope, el };
+    const family = env.fonts?.size && p["font-family"]
+      ? splitTop(p["font-family"], ",").map((f) => f.trim().replace(/^["']|["']$/g, "").toLowerCase()).find((f) => env.fonts.has(f))
+      : undefined;
+    s = { p, fs, scope, el, family };
     memo.set(el, s);
     return s;
   }

@@ -9,6 +9,7 @@ import { TextEncoder as TE, TextDecoder as TD } from "npm:fastestsmallesttextenc
 
 import { atobOf, btoaOf, optionsToJson, credentialOf, errorOf } from "./passkeys.js";
 import { windowEvents } from "./events.js";
+import { installAudio } from "./audio.js";
 
 const g = globalThis;
 g.URL ??= URLImpl;
@@ -200,11 +201,16 @@ class Headers {
   entries() { return this.m.entries(); } keys() { return this.m.keys(); } values() { return this.m.values(); }
   [Symbol.iterator]() { return this.m.entries(); }
 }
+const audioClip = typeof __native_audio === "function" ? installAudio(g, __native_audio) : null;
 class Response {
   constructor(body, init = {}) {
     this._body = body ?? ""; this.status = init.status ?? 200; this.statusText = init.statusText ?? ""; this.headers = new Headers(init.headers); this.url = init.url ?? ""; this.ok = this.status >= 200 && this.status < 300; this.redirected = false; this.type = "basic"; this.body = null; this.bodyUsed = false;
   }
   text() { return Promise.resolve(this._body); }
+  async blob() {
+    if (audioClip && this.headers.get("content-type") === "audio/mpeg") return audioClip(this.url, Number(this.headers.get("content-length")));
+    throw new TypeError("Only packaged audio blobs are supported");
+  }
   json() { return Promise.resolve().then(() => JSON.parse(this._body)); }
   clone() { return new Response(this._body, this); }
 }

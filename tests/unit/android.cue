@@ -5,6 +5,31 @@
 package unit
 
 cases: {
+	"a URL binding cleared by the shell matches an empty href guard, not an ordinary placeholder": {suite: "android", steps: [
+		{call: "android.render", args: [#"<p><a href="{url}">bound</a></p><p><a href="">empty</a></p><p><a>plain</a></p><p><a href="/page">open</a></p>"#, #"p:has(a[href=""]) { display: none }"#, {emptyHref: true}]},
+		{pick: ["items.length", "items.0.text", "items.1.items.0.text", "whats"], expect: [2, "plain", "open", []]},
+	]}
+
+	"auto-fit collapses only unused tracks, while auto-fill reserves them": {suite: "android", steps: [
+		{call: "android.render", args: [#"<div><button>A</button><button hidden>B</button><button>C</button><button>D</button></div>"#, "div { display:grid; grid-template-columns:repeat(auto-fit,minmax(64px,1fr)); gap:16px }", {width: 372}]},
+		{pick: ["items.0.items.0.items.length", "items.0.items.0.items.0.width.weight", "items.0.items.0.items.2.margins"], expect: [3, 108, null]},
+		{call: "android.render", args: ["<div><button>A</button><button>B</button></div>", "div { display:grid; grid-template-columns:repeat(auto-fill,minmax(64px,1fr)); gap:16px }", {width: 372}]},
+		{pick: ["items.0.items.0.items.length", "items.0.items.0.items.0.width.weight"], expect: [3, 77]},
+		{call: "android.render", args: ["<div><button>A</button><button>B</button></div>", "div { display:grid; grid-template-columns:repeat(auto-fit,minmax(64px,1fr)); gap:16px } button:first-child { grid-column:span 2 }", {width: 372}]},
+		{pick: ["items.0.items.0.items.length", "items.0.items.0.items.0.width.weight"], expect: [2, 232]},
+	]}
+
+	"a viewport minimum allows scrolling and flex growth consumes space before auto margins": {suite: "android", steps: [
+		{call: "android.render", args: ["<main><section><header>title</header><article>body</article><footer>next</footer></section></main>", "main, section { display:flex; flex-direction:column; gap:16px } main { min-height:100dvh; box-sizing:border-box; padding:16px } section, article { flex:1 } footer { margin-top:auto }", {height: 780}]},
+		{get: "items.0.items.0"},
+		{value: "$", holds: {height: {type: "wrap_content", min_size: {value: 748}}, content_alignment_vertical: "space-between", items: [{item_spacing: 16, items: [{text: "title"}, {text: "body", height: {type: "wrap_content"}}]}, {text: "next"}]}},
+	]}
+
+	"a packaged fallback font and tiled stripes follow the sheet": {suite: "android", steps: [
+		{call: "android.render", args: ["<p>hello</p>", "p { font-family: Missing, 'Round Face', sans-serif; background-image: linear-gradient(#aaa 1px, transparent 1px); background-size: 24px 20px }", {fonts: ["round face"], height: 50}]},
+		{pick: ["items.0.font_family", "items.0.background.0.color_map.4.position", "items.0.background.0.color_map.11.position", "whats"], expect: ["round face", 0.4, 1, []]},
+	]}
+
 	"a bar takes its percentage of the chart content height": {suite: "android", steps: [
 		{call: "android.render", args: [#"<div><div style="height:25%"></div><div style="height:0%"></div></div>"#, "body > div { display: flex; align-items: flex-end; height: 140px; padding: 10px; box-sizing: border-box } div div { flex: 1; min-height: 2px; background: blue }"]},
 		{pick: ["items.0.items.0.height", "items.0.items.0.alignment_vertical", "items.0.items.1.height", "whats"], expect: [{type: "fixed", value: 30}, "bottom", {type: "fixed", value: 2}, []]},
@@ -759,9 +784,9 @@ cases: {
 		]},
 	]}
 
-	"a page that fills the screen is given its height: vh lengths resolve, and only then": {suite: "android", steps: [
+	"vh lengths resolve only with a known viewport": {suite: "android", steps: [
 		{call: "android.render", args: [#"<div class="b">x</div>"#, ":root { --cell: min(calc(100vw / 9), calc(100vh / 12)) } .b { width: var(--cell); height: var(--cell) }"]},
-		{get: "whats", expect: ["width: min(calc(100vw / 9), calc(100vh / 12))", "height: min(calc(100vw / 9), calc(100vh / 12))"], why: "a scrolled page has no height of its own (display.js gives none): unsupported, as before"},
+		{get: "whats", expect: ["width: min(calc(100vw / 9), calc(100vh / 12))", "height: min(calc(100vw / 9), calc(100vh / 12))"], why: "without either height the compiler cannot resolve vh"},
 		{call: "android.render", args: [#"<div class="b">x</div>"#, ":root { --cell: min(calc(100vw / 9), calc(100vh / 12)) } .b { width: var(--cell); height: var(--cell) }", {height: 800}]},
 		{get: "items"},
 		{map: {pick: ["width", "height"]}},
