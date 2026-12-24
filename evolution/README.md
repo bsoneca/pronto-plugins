@@ -29,6 +29,8 @@ On macOS, `verify.nu` also runs a capped pair against the bundled shipping fixtu
 
 The plan pins the native launcher and sandbox profile by content. The controller reserves an attempt before reporting admission. Both arms share one deadline. A timeout counts as a failure. An early kill or missing runner leaves the result inconclusive. A missing or inconclusive baseline leaves the pair incomplete and blocks all remaining attempts in the plan.
 
+Each attempt uses the harness’s macOS process owner without claiming another scheduler slot. If the controller, timer or launcher dies, the owner stops descendants even if they ignore TERM or start a new session. The controller measures duration with a monotonic clock. If it detects a backward wall-clock step during an attempt, it records an inconclusive result and retires the plan.
+
 Each result lives in an owner-only file in a dedicated private directory outside Git. On access, the controller removes expired results and keeps only an empty marker named for the plan digest. Moving the clock back cannot reopen that plan. The example removes its whole temporary store on exit. There is no background cleanup service.
 
 To compare the recorded decisions with the [Spectron rules](spectron/experiment/experiment.cue), run:

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { ownSys } from '../harness/files/tests/slot.ts';
 import { digest, dispatch, isolationDigest, sweep, validate } from './experiment.js';
 import example from './example.json' with { type: 'json' };
 
@@ -86,6 +87,10 @@ try {
   Deno.removeSync(link);
   sweep(store, experiment.expiresMs - 1);
   assert.equal(entries().length, 2);
+  // A crash after retirement and removal of just the first record.
+  Deno.writeTextFileSync(`${store}/${digest(plan)}.expired`, '', { mode: 0o600 });
+  Deno.removeSync(files[0]);
+  refuse('budget');
   sweep(store, experiment.expiresMs);
   assert.deepEqual(entries(), [`${store}/${digest(plan)}.expired`]);
   refuse('budget'); // Clock back inside the original admission window.
@@ -139,6 +144,26 @@ try {
       assert.equal(missing.gateExit, 127);
       assert.equal(missing.verdict, 'inconclusive');
     } finally { Deno.env.set('PATH', path); }
+    Deno.writeTextFileSync('evolution/native.sh', 'echo done > completed\n');
+    const rollback = change({ id: 'rollback', attempts: 4, isolation: isolationDigest() });
+    const pair = { ...options, approval: digest(rollback) };
+    assert.equal(dispatch(rollback, pair).verdict, 'verified');
+    Deno.removeSync('completed');
+    const clock = Date.now;
+    try {
+      Date.now = () => {
+        try { Deno.statSync('completed'); return clock() - 60000; }
+        catch (error) { if (error instanceof Deno.errors.NotFound) return clock(); throw error; }
+      };
+      const result = dispatch(rollback, pair);
+      assert.equal(result.gateExit, 0);
+      assert.equal(result.verdict, 'inconclusive');
+      assert.ok(result.elapsedMs > 0);
+    } finally { Date.now = clock; }
+    refuse('budget', rollback);
+    for (const target of ['timer', 'controller', 'launcher']) {
+      await interrupt(target);
+    }
     Deno.writeTextFileSync('evolution/native.sh', 'exec /bin/sleep 20\n');
     const short = change({ startsMs: Date.now(), runtimeMs: 1500, isolation: isolationDigest() });
     const timeout = dispatch(short, { ...options, approval: digest(short) });
@@ -154,3 +179,58 @@ try {
   }
   console.log('OK: admission, native pair, attempt cap and expiry');
 } finally { Deno.removeSync(store, { recursive: true }); }
+
+// Publish identities only after the descendant has left the process group.
+async function interrupt(target) {
+  Deno.writeTextFileSync('evolution/native.sh', `
+    trap '' TERM
+    /usr/bin/python3 -c '
+import os, signal, sys, time
+os.setsid()
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open("ready", "w") as f: print(*sys.argv[1:], os.getpid(), file=f)
+os.rename("ready", "pids")
+time.sleep(30)' "$PPID" "$$" &
+    wait
+  `);
+  const input = change({ id: target, isolation: isolationDigest() });
+  const controller = new Deno.Command(Deno.execPath(), {
+    args: ['eval', '--no-config', `
+      import { dispatch, digest } from '${new URL('./experiment.js', import.meta.url)}';
+      const plan = ${JSON.stringify(input)};
+      dispatch(plan, { store: '${store}', approval: digest(plan), capacity: () => (${JSON.stringify(capacity())}),
+        trace: row => console.log('experiment: ' + JSON.stringify(row)) });
+    `], stdout: 'inherit', stderr: 'inherit',
+  }).spawn();
+  const sys = ownSys();
+  const starts = new Map([[controller.pid, sys.row(controller.pid).start]]);
+  const alive = pid => starts.has(pid) && sys.row(pid).start === starts.get(pid);
+  const wait = () => new Promise(resolve => setTimeout(resolve, 50));
+  const pids = { controller: controller.pid };
+  try {
+    for (let i = 0; i < 200; i++) {
+      try {
+        [pids.timer, pids.launcher, pids.child] = Deno.readTextFileSync('pids').trim().split(' ').map(Number);
+        break;
+      } catch (error) { if (!(error instanceof Deno.errors.NotFound)) throw error; }
+      await wait();
+    }
+    assert.ok(pids.child > 1);
+    for (const pid of Object.values(pids)) {
+      assert.ok(pid > 1);
+      const start = sys.row(pid).start;
+      assert.ok(start);
+      starts.set(pid, start);
+    }
+    Deno.removeSync('pids');
+    assert.equal(sys.signal(pids[target], starts.get(pids[target]), 'SIGKILL'), 'sent');
+    for (let i = 0; i < 100 && Object.values(pids).some(alive); i++) await wait();
+    assert.deepEqual(Object.keys(pids).filter(key => alive(pids[key])), [], `survivors after killing ${target}`);
+    const status = await controller.status;
+    if (target !== 'controller') assert.equal(status.code, 0);
+    refuse('budget', input);
+  } finally {
+    for (const [pid, start] of starts) sys.signal(pid, start, 'SIGKILL');
+    await controller.status;
+  }
+}
