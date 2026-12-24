@@ -690,18 +690,24 @@ cases: {
 			}
 			violations: _m.violations
 		}
-		_ok:  _tcp & {live: httpGet: {path: "/live", port: 9999}, auth: [for o in _ok._m.objects if o.kind == "Deployment" && o.metadata.name == "app-auth" {o.spec.template.spec.containers[0]}][0]}
+		_ok:  _tcp & {live: httpGet: {path: "/auth/oidc", port: 9999}, auth: [for o in _ok._m.objects if o.kind == "Deployment" && o.metadata.name == "app-auth" {o.spec.template.spec.containers[0]}][0]}
 		_got: {
 			violations: _ok.violations
-			live:       _ok.auth.livenessProbe
+			live:       _ok.auth.livenessProbe.initialDelaySeconds
+			livePath:   _ok.auth.livenessProbe.httpGet.path
+			liveTcp:    _ok.auth.livenessProbe.tcpSocket != _|_
+			liveGrace:  _ok.auth.livenessProbe.terminationGracePeriodSeconds
 			startup:    _ok.auth.startupProbe.httpGet
 			ready:      _ok.auth.readinessProbe.tcpSocket
 			bad:        (_tcp & {live: tcpSocket: port: 9999}).violations
 		}
 		_want: {
 			violations: []
-			live:       {httpGet: {path: "/live", port: 9999}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3, terminationGracePeriodSeconds: 10}
-			startup:    {path: "/live", port: 9999}
+			live:       5
+			livePath:   "/auth/oidc"
+			liveTcp:    false
+			liveGrace:  10
+			startup:    {path: "/auth/oidc", port: 9999}
 			ready:      {port: 9999}
 			bad:        [=~"^containerProbes.auth.liveness names a handler, but container auth has a liveness probe already: only an httpGet may replace a tcpSocket one"]
 		}

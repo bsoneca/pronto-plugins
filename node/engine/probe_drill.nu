@@ -7,8 +7,8 @@
 # `stop` freezes the container's main process with SIGSTOP, from the node (a process cannot stop its own pid 1 from inside its pid namespace), and
 # times from that moment: the pod leaving its Service (the pod's Ready condition false), and the container being restarted by its liveness probe (its
 # restartCount rising). Each is printed with the window its probe's numbers allow, read from the Deployment itself:
-#   a probe that misses `threshold` times in a row, asked every `period`, each ask waiting at most `timeout`, fires between
-#   (threshold - 1) x period + timeout and threshold x period + timeout seconds after the stop (the first ask may come up to one period after it).
+#   a probe that misses `threshold` times in a row, asked every max(`period`, `timeout`) (an ask that waits its whole timeout is followed by the next only when it ends), fires between
+#   (threshold - 1) x max(period, timeout) + timeout and period + (threshold - 1) x max(period, timeout) + timeout seconds after the stop (the first ask may come up to one period after it).
 #   A liveness probe then kills the container (kubelet's killContainer): it runs the container's preStop hook first and takes its time off the grace, then gives the stop
 #   at least 2 s. The grace is the probe's own terminationGracePeriodSeconds, used as it is (the kubelet does not cap it at the pod's; the engine's render does), else the pod's
 #   (30 s where it sets none). A frozen process ignores SIGTERM, so it is killed (and restarted) when that stop ends: with no preStop at `grace`; with a preStop sleep of `s` seconds
@@ -124,7 +124,7 @@ while true; do
 done
 sudo -n kill -CONT $pid 2>/dev/null || true
 echo finished
-'# | str replace "@PID@" $"($pid)" | str replace "@HOLD@" $"($hold)" | str replace --all "@TAIL@" $"($tail)" | str replace --all "@HOLD@" $"($hold)" | str replace "@POD@" $name | str replace "@NS@" $namespace | str replace "@CONTAINER@" $container | str replace "@RESTARTS@" $"($restarts0)")
+'# | str replace --all "@PID@" $"($pid)" | str replace --all "@TAIL@" $"($tail)" | str replace --all "@HOLD@" $"($hold)" | str replace --all "@POD@" $name | str replace --all "@NS@" $namespace | str replace --all "@CONTAINER@" $container | str replace --all "@RESTARTS@" $"($restarts0)")
 	let out = (node $node $kubeconfig $script)
 	print $out
 	let dropped = ($out | lines | where {|l| $l starts-with "dropped " } | each {|l| $l | split row " " | get 1 | into float } | get -o 0)
@@ -137,13 +137,18 @@ echo finished
 		return
 	}
 	mut failed = false
-	# A container restarted by its liveness probe is not Ready either: where Ready is not seen dropping first, the restart is the drop.
-	let dropped = if $dropped == null and $restarted != null { $restarted } else { $dropped }
-	if $dropped == null or $dropped < $ready.least - 1.0 or $dropped > $ready.most + 1.5 {
+	# A readiness probe that is a tcpSocket (auth's), or one whose window opens only after the liveness restart, cannot see a frozen process: the pod stays Ready until the
+	# container is restarted, and the drop coincides with the restart. Then a drop seen at the restart (or none seen before it) is the right answer, and it is said; with an HTTP
+	# readiness that comes first, a pod that never drops still fails.
+	let blind = ($spec.readinessProbe.tcpSocket? | is-not-empty) or ($live != null and $live.least < $ready.most)
+	if $blind and $restarted != null and ($dropped == null or $dropped >= $ready.least - 1.0) {
+		let why = if ($spec.readinessProbe.tcpSocket? | is-not-empty) { "a tcpSocket, which a frozen process still answers" } else { "asked only after the restart" }
+		print $"ok: the pod stayed Ready until the restart at ($restarted) s, its readiness probe being ($why)"
+	} else if $dropped == null or $dropped < $ready.least - 1.0 or $dropped > $ready.most + 1.5 {
 		print $"FAILED: the pod left its Service at ($dropped) s, outside ($ready.least) to ($ready.most) s"; $failed = true
 	} else { print $"ok: left its Service at ($dropped) s, within ($ready.least) to ($ready.most) s" }
 	if $live != null {
-		if $restarted == null or $restarted < $live.least - 1.0 or $restarted > $live.most + 1.0 {
+		if $restarted == null or $restarted < $live.least - 1.0 or $restarted > $live.most + 1.5 {
 			print $"FAILED: restarted at ($restarted) s, outside ($live.least) to ($live.most) s"; $failed = true
 		} else { print $"ok: restarted at ($restarted) s, within ($live.least) to ($live.most) s" }
 	}

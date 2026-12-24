@@ -1045,12 +1045,12 @@ import (
 	startupProbe: {period: int & >=1 | *5, timeout: int & >=1 | *5, threshold: int & >=1 | *30}
 	// The readiness and liveness probes of every container of upstream's Deployments that has them (PRONTO-4900): their timeout is at least `timeout` (a probe
 	// that already waits longer, such as a patient one, keeps its own), and a period or threshold upstream left unset is the one here. A pod leaves its Service after about
-	// `period` x (`threshold` - 1) + `timeout` seconds of misses. A liveness probe also states its `grace`, the probe's own terminationGracePeriodSeconds, which the kubelet
+	// `max(period, timeout)` x (`threshold` - 1) + `timeout` seconds of misses (`period` more at the latest). A liveness probe also states its `grace`, the probe's own terminationGracePeriodSeconds, which the kubelet
 	// uses as the container's grace when this probe kills it (it does not cap it at the pod's: the engine does, below). The kill runs the container's preStop hook first and takes
 	// its time off the grace, then gives the stop at least 2 s: a container with no preStop gets SIGTERM at once and is killed `grace` seconds later, even if a hung process
 	// ignores SIGTERM; one whose preStop sleeps at least `grace` seconds (the engine's Dapr drain on a meshed service) keeps sleeping until the grace ends, gets SIGTERM only
-	// then, and is killed 2 s later. So a hung container restarts after `period` x (`threshold` - 1) + `timeout` + `grace` (+ 2 s with such a sleep) seconds at the soonest, and
-	// `period` x `threshold` + `timeout` + `grace` (+ 2 s) at the latest. The grace the engine renders is never longer than the pod's own.
+	// then, and is killed 2 s later. So a hung container restarts after `max(period, timeout)` x (`threshold` - 1) + `timeout` + `grace` (+ 2 s with such a sleep) seconds at the soonest, and
+	// `period` more than that at the latest. The grace the engine renders is never longer than the pod's own.
 	// A readiness probe whose final timeout is not below its final period is refused, unless upstream itself has it so and nothing here changed it.
 	probes: {
 		readiness: {period: int & >=1 | *5, timeout: int & >=1 | *3, threshold: int & >=1 | *3}
