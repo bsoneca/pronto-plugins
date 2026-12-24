@@ -1699,42 +1699,81 @@ def flags-inner [lines: list<string>, depths: list<record<d: int, ml: bool>>]: n
 	$inner
 }
 
-# The flags written under a reference key, `(expr): {` at depth 1 of the `flags: {` block: {line, expr}. `expr` is null
-# for a key that opens with `(` but is not `(expr): {` on one line, which nothing here can resolve.
+# The flags written under a reference key: `(expr): {` at depth 1 of the `flags: {` block, as {line, expr}. `expr` is
+# null for a key whose name this tool does not read, so that the record refuses instead of passing over it: a key that
+# opens with `(` but is not `(expr): {` on one line (the expression runs over several lines, or a field follows the
+# colon), an interpolated string key (`"\(expr)": {`) in the block, and the column-0 form `flags: (expr): {`. Other
+# spellings of a computed name (an alias, a comprehension, a key in another file) are not found at all and stay
+# refused only as "no such block". The expression is read up to the first `): {` of the line, so a later one in a
+# comment does not widen it.
 export def ref-keys [text: string]: nothing -> list<record<line: int, expr: any>> {
 	let lines = ($text | split row "\n")
-	flags-inner $lines (line-depths $lines) | where {|l| $l.text =~ '^\s*\(' } | each {|l|
-		let m = ($l.text | parse -r '^\s*\((?<e>.+)\)\s*:\s*\{')
+	let depths = (line-depths $lines)
+	let inner = (flags-inner $lines $depths | where {|l| $l.text =~ '^\s*(\(|"[^"]*\\\()' } | each {|l|
+		let m = ($l.text | parse -r '^\s*\((?<e>.+?)\)\s*:\s*\{')
 		{line: $l.index, expr: (if ($m | is-empty) { null } else { $m.0.e | str trim })}
-	}
+	})
+	let top = ($lines | enumerate | where {|l| (not ($depths | get $l.index).ml) and (($depths | get $l.index).d == 0) and $l.item =~ '^flags:\s+\(' } | each {|l| {line: $l.index, expr: null} })
+	$inner | append $top | sort-by line
 }
 
 # The names cue gives the reference keys of `text` (flags_spec.cue's text, at `file`): {line, name} for each. One
 # evaluation, of a scratch file in the file's package that holds the keys' expressions as a list (`cue -e` cannot see a
 # file's imports, so the file carries the imports the expressions use). The scratch file is removed on every outcome.
-# Refused where a key cannot be read or cue cannot evaluate. No reference key: no cue run.
+# Refused where a key cannot be read or cue cannot evaluate, or a zz_refkeys.cue is there already. No reference key: no
+# cue run. The expressions are evaluated at the package's top level, not inside `flags`: a name that `flags` itself
+# shadows would resolve another way here than in the spec, and `record-verify` (the flagd document moves at the
+# flipped defaults alone) is the guard that stops a record built on it.
 export def resolve-ref-keys [file: path, text: string]: nothing -> list<record<line: int, name: any>> {
 	let keys = (ref-keys $text)
 	if ($keys | is-empty) { return [] }
 	let bad = ($keys | where {|k| $k.expr == null })
-	if ($bad | is-not-empty) { error make {msg: $"flags: record: the reference key at line ($bad | each {|k| $k.line + 1 } | str join ', ') of ($file | path basename) is not `\(expr): \{` on one line, so its name cannot be resolved: refused"} }
+	if ($bad | is-not-empty) { error make {msg: $"flags: record: the reference key at line ($bad | each {|k| $k.line + 1 } | str join ', ') of ($file | path basename) is not a `\(expr): \{` key of the `flags: {` block on one line, so its name cannot be read: refused"} }
 	let pkg = ($text | parse -r '(?m)^package\s+(?<p>\w+)' | get -o 0.p)
 	if $pkg == null { error make {msg: $"flags: record: ($file | path basename) names no package, so its reference keys cannot be resolved: refused"} }
 	let exprs = ($keys | get expr)
-	# The imports (`import "p"`, `import a "p"`, or an `import (...)` block) that an expression names by their alias.
-	let head = ($text | split row "\n" | skip until {|l| $l =~ '^import\b' } | take while {|l| $l =~ '^(import\b|\)|\s|$)' } | str join "\n")
-	let imports = ($head | parse -r '(?m)^\s*(?:import\s+)?(?<alias>[A-Za-z_]\w*\s+)?"(?<path>[^"\n]+)"\s*$' | each {|i|
-		let base = ($i.path | split row "/" | last | split row ":" | last)
+	# The imports (`import "p"`, `import a "p"`, or an `import (...)` block, with comments and blank lines among them) that an expression names by their alias.
+	mut head = []
+	mut inblock = false
+	mut started = false
+	for raw in ($text | split row "\n") {
+		let l = (if ($raw | str contains '"') { $raw | str replace -r '("[^"]*")\s*//.*$' '$1' } else { $raw | str replace -r '\s*//.*$' '' } | str trim)
+		if $inblock {
+			if $l =~ '^\)' { $inblock = false } else { $head = ($head | append $l) }
+		} else if $l =~ '^import\s*\(' {
+			$started = true
+			$inblock = true
+		} else if $l =~ '^import\b' {
+			$started = true
+			$head = ($head | append ($l | str replace -r '^import\s+' ''))
+		} else if $started and $l != "" { break }
+	}
+	let imports = ($head | where {|l| $l != "" } | parse -r '^(?<alias>[A-Za-z_]\w*\s+)?"(?<path>[^"]+)"$' | each {|i|
+		let tail = ($i.path | split row "/" | last)
+		let base = (if ($tail | str contains ":") { $tail | split row ":" | last } else { $tail | str replace -r '@v\d+$' '' })
 		let al = ($i.alias | default "" | str trim)
 		{alias: (if $al == "" { $base } else { $al }), line: $"import ($al) \"($i.path)\""}
-	} | where {|i| $exprs | any {|e| $e =~ ('(^|[^\w.])' + (re-escape $i.alias) + '\.') } })
-	let body = $"package ($pkg)\n\n($imports | get line | str join "\n")\n\n_zzRefKeys: [\n($exprs | each {|e| $"\t\(($e)),\n" } | str join)]\n"
+	} | where {|i| $exprs | any {|e| $e =~ ('(^|[^\w.])' + (re-escape $i.alias) + '[.\[]') } })
+	let top = ([$"package ($pkg)", ""] | append ($imports | get line) | append ["", "_zzRefKeys: ["])
+	let first = (($top | length) + 1)
+	let body = (($top | append ($exprs | each {|e| $"\t\(($e))," }) | append ["]", ""]) | str join "\n")
 	let dir = ($file | path dirname)
 	let scratch = ($dir | path join "zz_refkeys.cue")
+	if ($scratch | path exists) { error make {msg: $"flags: record: ($scratch) is there already, and the resolution would overwrite it: refused"} }
 	$body | save -f --raw $scratch
-	let got = try { cue-of $dir _zzRefKeys } catch {|e| rm -f $scratch; error make {msg: $"flags: record: cue cannot evaluate the reference keys of ($file | path basename): ($e.msg): refused"} }
+	let r = (try { do { cd $dir; ^$env.SAYT_MISE_BIN exec -- cue export . -e _zzRefKeys --out json } | complete } catch {|e| rm -f $scratch; error make {msg: $"flags: record: cue cannot be run to evaluate the reference keys of ($file | path basename): ($e.msg): refused"} })
 	rm -f $scratch
-	if $got == null or ($got | describe | str starts-with "list") == false or ($got | length) != ($keys | length) {
+	if $r.exit_code != 0 {
+		# cue names the scratch file's line; the key it stands for is the one at that source line.
+		let at = ($r.stderr | parse -r 'zz_refkeys\.cue:(?<n>\d+)' | get -o 0.n)
+		let which = if $at == null { "" } else {
+			let i = (($at | into int) - $first)
+			if $i >= 0 and $i < ($keys | length) { $" \(the key at line (($keys | get $i).line + 1))" } else { "" }
+		}
+		error make {msg: $"flags: record: cue cannot evaluate the reference keys of ($file | path basename)($which): ($r.stderr | str trim): refused"}
+	}
+	let got = ($r.stdout | from json)
+	if ($got | describe | str starts-with "list") == false or ($got | length) != ($keys | length) {
 		error make {msg: $"flags: record: cue cannot evaluate the reference keys of ($file | path basename) to names: refused"}
 	}
 	$keys | enumerate | each {|k| {line: $k.item.line, name: ($got | get $k.index)} }
@@ -1944,7 +1983,8 @@ def record-work [at: record, app: path, version: string, cases: string, want: li
 	let src = (record-source $wapp $trust)
 	let file = ($wapp | path join $src)
 	mut text = (open --raw $file)
-	let refs = (resolve-ref-keys $file $text)
+	let read = $text
+	let refs = (with-env $trust { resolve-ref-keys $file $read })
 	for d in $diffs { $text = (splice-default $text $d.flag $d.live --resolved $refs) }
 	$text | save -f --raw $file
 	let declared = (($file | path expand) != ($wapp | path join "flags_spec.cue" | path expand))
