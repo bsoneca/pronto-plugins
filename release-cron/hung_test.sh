@@ -72,11 +72,12 @@ runcase() {
   export KILLLOG=$T/killlog$n STALE=$T/stale$n REUSE=$T/reuse$n PSFAIL=$T/psfail$n ZONEFILE=$T/zone$n PSHANG=$T/pshang$n PSDOWN=$T/psdown$n PSLATE=$T/pslate$n
   mkdir -p "$HOME" "$STACK_POOL"; : > "$CALLS"
   local state=$HOME/.cache/pronto/release-cron/demo; mkdir -p "$state"
+  local nk='{"kind": "none"}'; [ -z "${NOTIFY:-}" ] || nk=$NOTIFY
   local c="" pv=""; [ -z "$ceiling" ] || c=", \"ceiling\": $ceiling"; [ -z "${PV:-}" ] || pv=", \"preview\": $PV"
   cat > "$CONFIG" <<EOJ
 {"cron": {"steps": {"prepare":"prepare","slot":"slot","rehearse":"rehearse","android":"android","preview":"preview","beside":"rehearse+preview","preRelease":"pre-release","release":"release","confirm":"confirm","error":"error"},
  "scheduler": {"kind": "launchd"}, "target": {"kind": "command", "release": ["$T/bin/release.sh"], "serving": ["$T/bin/serving.sh"], "servingAfterRelease": false, "origin": "https://x.example"$pv},
- "rehearsal": {"command": ["$T/bin/rehearse.sh"], "slot": true, "holder": "x"$c}, "notify": {"kind": "none"}, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "stop": {"grace": 6, "teardown": 2, "margin": 2, "exitTimeout": 10}, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "x"}, "probes": {}}}
+ "rehearsal": {"command": ["$T/bin/rehearse.sh"], "slot": true, "holder": "x"$c}, "notify": $nk, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "stop": {"grace": 6, "teardown": 2, "margin": 2, "exitTimeout": 10}, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "x"}, "probes": {}}}
 EOJ
   [ -z "${SIGNAL_AFTER:-}${SIGNAL_ON:-}" ] || ( until [ -s "$PIDFILE" ]; do sleep 0.2; done; d=$(ps -o ppid= -p "$(head -1 "$PIDFILE")" | tr -d ' ')
     if [ -n "${SIGNAL_ON:-}" ]; then w=0; until grep -q "$SIGNAL_ON" "$T/out$n" 2>/dev/null || [ $w -ge 1200 ]; do sleep 0.05; w=$((w + 1)); done; else sleep "$SIGNAL_AFTER"; fi; kill -TERM "$d" ) &
@@ -258,6 +259,35 @@ runcase "a KILL that misses because ps fails is sent again" 0.1 0 hung 60
 fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$ESCAPED"; trap '"'"'echo $(( $(date +%s) + 60 )) > "$PSDOWN"; exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
 runcase "what a KILL could not reach is said" 0.1 0 hung 60
 grep -q "still running after the kill" "$T/out$n" || fail "what is left after the retries is not said"
+# 14c. Notices come after the run's record (PRONTO-1836): a flake is told to the PR that changed its scenario with `gh`, which can take minutes, so a run killed meanwhile must already have left
+# its record (holding `flaked`, which the bisect reads) and `last`. The stub `gh` writes what it finds at each comment: the record, `last`, and the lock. Gold's PR (#7) fails to comment and must not
+# stop online's (#8); online alone reaches the ledger, which gold's must not enter. A scenario with no PR (a merge naming none, pr null) is told to no one.
+mkdir -p apps/demo/tests/scenarios
+echo gold > apps/demo/tests/scenarios/gold.cue; git add -A; git -c user.email=t@t -c user.name=t commit -qm "gold (#7)"
+echo online > apps/demo/tests/scenarios/online.cue; git add -A; git -c user.email=t@t -c user.name=t commit -qm "online (#8)"
+echo orphan > apps/demo/tests/scenarios/orphan.cue; git add -A; git -c user.email=t@t -c user.name=t commit -qm "orphan with no pr"
+git push -q origin main; head=$(git rev-parse HEAD)
+cat > "$T/bin/gh" <<'EOS'
+#!/bin/sh
+s=$HOME/.cache/pronto/release-cron/demo
+case "$*" in
+  *"pr view"*) echo '{"body":"","url":"","title":""}' ;;
+  *"pr comment"*)
+    n=$3
+    echo "comment $n record=$(grep -c '"flaked":\["gold","online","orphan"\]' "$s/runs.jsonl" 2>/dev/null) last=$([ -s "$s/last" ] && echo yes || echo no) lock=$([ -e "$s/lock" ] && echo yes || echo no)" >> "$GHLOG"
+    [ "$n" = 7 ] && exit 1 ;;
+esac
+exit 0
+EOS
+chmod +x "$T/bin/gh"; export GHLOG=$T/ghlog; : > "$GHLOG"
+fake 'echo "rehearse: 12s scenarios, pass 2: failed (flaked, passed on its one retry: gold, online, orphan)"; exit 1'
+NOTIFY='{"kind": "github-comment"}' runcase "a failed run's flakes are told after its record is written" "" 0 failed 60
+grep -q '^comment 7 record=1 last=yes lock=yes$' "$GHLOG" || { cat "$GHLOG" >&2; fail "a notice went out before the run's record and last were written"; }
+grep -q '^comment 8 record=1 last=yes lock=yes$' "$GHLOG" || { cat "$GHLOG" >&2; fail "a notice that failed stopped the next one"; }
+[ "$(wc -l < "$GHLOG")" -eq 2 ] || { cat "$GHLOG" >&2; fail "the scenario with no PR was told, or a notice was repeated"; }
+fl=$HOME/.cache/pronto/release-cron/demo/flaked.jsonl
+grep -q '"scenario":"online"' "$fl" && ! grep -q '"scenario":"gold"' "$fl" || { cat "$fl" >&2; fail "the ledger holds a notice that failed, or lacks the one that went"; }
+
 # 15. `install` and `uninstall` refuse while a run holds the lock (a stop of theirs gives the run only ExitTimeOut seconds), and touch neither launchd nor the plist.
 cat > "$T/bin/launchctl" <<'EOS'
 #!/bin/sh

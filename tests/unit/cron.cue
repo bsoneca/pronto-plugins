@@ -490,7 +490,7 @@ cases: {
 		{call: "cron.flakeNotices", args: [["gold"], [{sha: "a", pr: 1, branch: "x"}, {sha: "b", pr: 2, branch: "y"}], {gold: {a: true, b: true}}, []], expect: [{scenario: "gold", pr: 2, branch: "y"}], why: "a flake in a failed rehearsal gives one notice, to the newest merge that changed the scenario"},
 		{call: "cron.flakeNotices", args: [["gold"], [{sha: "a", pr: 1, branch: "x"}], {gold: {a: true}}, [{scenario: "gold", pr: 1, told: "PR #1 comment"}]], expect: [], why: "a scenario already in the ledger gives none"},
 		{call: "cron.flakeNotices", args: [["gold"], [{sha: "a", pr: 1, branch: "x"}], {gold: {a: false}}, []], expect: [], why: "no merge changed it: no PR found"},
-		{call: "cron.flakeNotices", args: [["gold"], [{sha: "a", pr: 0, branch: ""}], {gold: {a: true}}, []], expect: [], why: "a merge naming no PR"},
+		{call: "cron.flakeNotices", args: [["gold"], [{sha: "a", pr: null, branch: null}], {gold: {a: true}}, []], expect: [], why: "a merge naming no PR"},
 		{call: "cron.flakeNotices", args: [["gold", "online"], [{sha: "a", pr: 1, branch: "x"}], {gold: {a: true}}, []], expect: [{scenario: "gold", pr: 1, branch: "x"}], why: "a scenario with no touched map gives none, not an error"},
 		{call: "cron.flakeNotices", args: [[], [{sha: "a", pr: 1, branch: "x"}], {}, []], expect: []},
 	]}
