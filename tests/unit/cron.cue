@@ -522,15 +522,32 @@ cases: {
 
 cases: {
 	"the launchd job is the plist it always was, with the time a stop is given before launchd kills the driver (PRONTO-3268)": {suite: "cron", steps: [
-		{call: "cron.plist", args: [{"label": "dev.pronto.release-cron.brawl-chess", "program": "/usr/bin/deno", "args": ["run", "-A", "/wt/apps/brawl-chess/release-cron/release-cron.ts", "brawl-chess", "run"], "poll": 10, "log": "/c/launchd.log", "env": {"PATH": "/usr/bin:/bin", "HOME": "/Users/me"}}], expect: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key><string>dev.pronto.release-cron.brawl-chess</string>\n\t<key>ProgramArguments</key>\n\t<array><string>/usr/bin/deno</string><string>run</string><string>-A</string><string>/wt/apps/brawl-chess/release-cron/release-cron.ts</string><string>brawl-chess</string><string>run</string></array>\n\t<key>StartInterval</key><integer>600</integer>\n\t<key>ExitTimeOut</key><integer>600</integer>\n\t<key>EnvironmentVariables</key>\n\t<dict><key>PATH</key><string>/usr/bin:/bin</string><key>HOME</key><string>/Users/me</string></dict>\n\t<key>StandardOutPath</key><string>/c/launchd.log</string>\n\t<key>StandardErrorPath</key><string>/c/launchd.log</string>\n\t<key>ProcessType</key><string>Standard</string>\n</dict>\n</plist>\n", why: "the launchd scheduler's output, unchanged by the systemd one beside it (PRONTO-141)"},
+		{call: "cron.plist", args: [{"label": "dev.pronto.release-cron.brawl-chess", "program": "/usr/bin/deno", "args": ["run", "-A", "/wt/apps/brawl-chess/release-cron/release-cron.ts", "brawl-chess", "run"], "poll": 10, "exitTimeout": 600, "log": "/c/launchd.log", "env": {"PATH": "/usr/bin:/bin", "HOME": "/Users/me"}}], expect: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key><string>dev.pronto.release-cron.brawl-chess</string>\n\t<key>ProgramArguments</key>\n\t<array><string>/usr/bin/deno</string><string>run</string><string>-A</string><string>/wt/apps/brawl-chess/release-cron/release-cron.ts</string><string>brawl-chess</string><string>run</string></array>\n\t<key>StartInterval</key><integer>600</integer>\n\t<key>ExitTimeOut</key><integer>600</integer>\n\t<key>EnvironmentVariables</key>\n\t<dict><key>PATH</key><string>/usr/bin:/bin</string><key>HOME</key><string>/Users/me</string></dict>\n\t<key>StandardOutPath</key><string>/c/launchd.log</string>\n\t<key>StandardErrorPath</key><string>/c/launchd.log</string>\n\t<key>ProcessType</key><string>Standard</string>\n</dict>\n</plist>\n", why: "the launchd scheduler's output, unchanged by the systemd one beside it (PRONTO-141)"},
+	]}
+	"the scheduler's wait is the number the contract derives, in the launchd job and the systemd unit alike (PRONTO-1182)": {suite: "cron", steps: [
+		{call: "cron.plist", args: [{"label": "l", "program": "/p", "args": [], "poll": 10, "exitTimeout": 777, "log": "/l", "env": {}}], matches: "<key>ExitTimeOut</key><integer>777</integer>", why: "launchd's ExitTimeOut is the exitTimeout given, not a constant of the plugin"},
+		{call: "cron.systemdUnits", args: [{"label": "l", "program": "/p", "args": [], "poll": 10, "exitTimeout": 777, "log": "/l", "env": {}}]},
+		{get: "service", matches: "\nTimeoutStopSec=777\n", why: "the systemd unit's TimeoutStopSec is the same number"},
+	]}
+	"a config of an older schema, with no stop, is given the schema's defaults, and an own stop derives its exit timeout (PRONTO-1182)": {suite: "cron", steps: [
+		{call: "cron.stopOf", args: [{"poll": 10}]},
+		{get: "grace", expect: 60, why: "the schema's default grace, the one the driver stopped its children by before the contract"},
+		{call: "cron.stopOf", args: [{"stop": {"grace": 60, "teardown": 300, "margin": 240, "exitTimeout": 600}}]},
+		{get: "exitTimeout", expect: 600, why: "grace + teardown + margin, as the schema derives it"},
+		{call: "cron.stopOf", args: [{"poll": 10}]},
+		{get: "exitTimeout", expect: 600, why: "grace + teardown + the default margin: the fallback margin is held, not only the grace"},
+		{call: "cron.stopOf", args: [{"poll": 10}]},
+		{get: "teardown", expect: 300, why: "the default rehearsal teardown"},
+		{call: "cron.stopOf", args: [{"stop": {"grace": 30, "teardown": 100, "margin": 120, "exitTimeout": 250}}]},
+		{get: "exitTimeout", expect: 250, why: "an own stop derives its exit timeout from its own numbers"},
 	]}
 	"the systemd job is a oneshot service and a timer from the same inputs": {suite: "cron", steps: [
-		{call: "cron.systemdUnits", args: [{"label": "dev.pronto.release-cron.brawl-chess", "program": "/usr/bin/deno", "args": ["run", "-A", "/wt/apps/brawl-chess/release-cron/release-cron.ts", "brawl-chess", "run"], "poll": 10, "log": "/c/systemd.log", "env": {"PATH": "/usr/bin:/bin", "HOME": "/Users/me"}}]},
+		{call: "cron.systemdUnits", args: [{"label": "dev.pronto.release-cron.brawl-chess", "program": "/usr/bin/deno", "args": ["run", "-A", "/wt/apps/brawl-chess/release-cron/release-cron.ts", "brawl-chess", "run"], "poll": 10, "exitTimeout": 600, "log": "/c/systemd.log", "env": {"PATH": "/usr/bin:/bin", "HOME": "/Users/me"}}]},
 		{keep: "u"},
 		{get: "service", expect: "[Unit]\nDescription=release-cron dev.pronto.release-cron.brawl-chess\n\n[Service]\nType=oneshot\nTimeoutStopSec=600\nKillMode=mixed\nExecStart=\"/usr/bin/deno\" \"run\" \"-A\" \"/wt/apps/brawl-chess/release-cron/release-cron.ts\" \"brawl-chess\" \"run\"\nEnvironment=\"PATH=/usr/bin:/bin\"\nEnvironment=\"HOME=/Users/me\"\nStandardOutput=append:/c/systemd.log\nStandardError=append:/c/systemd.log\n", why: "the service runs the program once, its output appended to the log"},
 		{use: "u"},
 		{get: "timer", expect: "[Unit]\nDescription=release-cron dev.pronto.release-cron.brawl-chess, every 10 min\n\n[Timer]\nOnBootSec=1min\nOnUnitActiveSec=10min\nUnit=dev.pronto.release-cron.brawl-chess.service\n\n[Install]\nWantedBy=timers.target\n", why: "OnUnitActiveSec is the poll minutes, OnBootSec starts a run after a restart"},
-		{call: "cron.systemdUnits", args: [{"label": "dev.pronto.release-cron.brawl-chess", "program": "/usr/bin/deno", "args": ["a b", "50%$HOME", "q\"x"], "poll": 10, "log": "/l", "env": {"N": "a%b"}}]},
+		{call: "cron.systemdUnits", args: [{"label": "dev.pronto.release-cron.brawl-chess", "program": "/usr/bin/deno", "args": ["a b", "50%$HOME", "q\"x"], "poll": 10, "exitTimeout": 600, "log": "/l", "env": {"N": "a%b"}}]},
 		{get: "service", expect: "[Unit]\nDescription=release-cron dev.pronto.release-cron.brawl-chess\n\n[Service]\nType=oneshot\nTimeoutStopSec=600\nKillMode=mixed\nExecStart=\"/usr/bin/deno\" \"a b\" \"50%%$$HOME\" \"q\\\"x\"\nEnvironment=\"N=a%%b\"\nStandardOutput=append:/l\nStandardError=append:/l\n", why: "words quoted, a quote escaped, % and $ doubled: a unit file expands both"},
 	]}
 	"a finding reaches the channels its notify names": {suite: "cron", steps: [

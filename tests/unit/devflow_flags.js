@@ -40,11 +40,49 @@ export async function appEnvUnder(vars) {
   try {
     for (const [key, value] of Object.entries(vars)) Deno.env.set(key, value);
     const env = appEnv(dir);
-    return { home: env.HOME === before.HOME, ...Object.fromEntries(Object.keys(vars).map(k => [k, env[k] ?? null])) };
+    // The clone's own folder is this run's temp path: written `dir`.
+    return { home: env.HOME === before.HOME, ...Object.fromEntries(Object.keys(vars).map(k => [k, (env[k] ?? null) === dir ? 'dir' : env[k] ?? null])) };
   } finally {
     for (const k of Object.keys(vars)) {
       if (before[k] === undefined) Deno.env.delete(k); else Deno.env.set(k, before[k]);
     }
     await Deno.remove(dir, { recursive: true });
+  }
+}
+
+/** What the modules build and the cue export of an app in a fresh clone run with, under a caller whose own MISE_TRUSTED_CONFIG_PATHS is
+ * `caller` (none when null): `build` and `cue` are that variable, `buildPinned` and `cuePinned` whether the PATH starts with the app's
+ * pinned CUE install. `pinned`: the app's .mise.toml pins a CUE that is installed (under a temporary MISE_DATA_DIR), else it has none.
+ * The clone is a temp folder with a .git, the app two folders down, and the clone's root is written `clone`: an app's folder is never
+ * the one trusted. */
+export async function trustedPaths(caller = null, pinned = false) {
+  const clone = await Deno.makeTempDir({ prefix: 'pronto-flags-trust-' });
+  const data = await Deno.makeTempDir({ prefix: 'pronto-flags-data-' });
+  const dir = `${clone}/apps/x`;
+  await Deno.mkdir(`${clone}/.git`);
+  await Deno.mkdir(`${dir}/modules`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/modules/build.nu`, '');
+  if (pinned) {
+    await Deno.writeTextFile(`${dir}/.mise.toml`, `[tools]\n"github:cue-lang/cue" = "9.9.9"\n`);
+    await Deno.mkdir(`${data}/installs/github-cue-lang-cue/9.9.9`, { recursive: true });
+    await Deno.writeTextFile(`${data}/installs/github-cue-lang-cue/9.9.9/cue`, '');
+  }
+  const seen = {};
+  const run = (c, _args, _cwd, env) => {
+    const k = c.endsWith('/saytw') ? 'build' : 'cue';
+    seen[k] = (env?.MISE_TRUSTED_CONFIG_PATHS ?? null)?.replaceAll(clone, 'clone') ?? null;
+    seen[`${k}Pinned`] = (env?.PATH ?? '').startsWith(`${data}/installs/github-cue-lang-cue/9.9.9:`);
+    return { ok: true, out: '{}', err: '' };
+  };
+  const keep = Object.fromEntries(['MISE_TRUSTED_CONFIG_PATHS', 'MISE_DATA_DIR'].map(k => [k, Deno.env.get(k)]));
+  try {
+    if (caller === null) Deno.env.delete('MISE_TRUSTED_CONFIG_PATHS'); else Deno.env.set('MISE_TRUSTED_CONFIG_PATHS', caller);
+    Deno.env.set('MISE_DATA_DIR', data);
+    await exportOf(dir, '.', 'flags', run);
+    return seen;
+  } finally {
+    for (const [k, v] of Object.entries(keep)) { if (v === undefined) Deno.env.delete(k); else Deno.env.set(k, v); }
+    await Deno.remove(clone, { recursive: true });
+    await Deno.remove(data, { recursive: true });
   }
 }
