@@ -1391,3 +1391,65 @@ Deno.test("a failing cue that no guard touched pays nothing for the guard's log"
   assertEquals(r.stderr.includes("cue guard"), false);
   assert.ok(performance.now() - t0 < 1500, "no wait for a line that cannot be there");
 });
+
+// A run that ends by a signal leaves one line in cue-signals.log and says so; an exit of 1 is no signal, a run that does not fail is not looked at.
+const signalKilled = async (dir: string, sig: string) => {
+  await Deno.mkdir(`${dir}/bin`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/bin/cue`, sig === "none" ? "#!/bin/sh\nexit 1\n" : `#!/bin/sh\nkill -${sig} $$\n`);
+  await Deno.chmod(`${dir}/bin/cue`, 0o755);
+};
+for (const [path, env] of [["claimed", { CUE_UNKNOWN_GB: "1" }], ["direct", {}]] as const) {
+  for (const sig of ["TERM", "SEGV", "KILL"]) {
+    // Outside the pool `time` reports a SIGKILL as exit 1: not readable as a signal.
+    const seen = !(path === "direct" && sig === "KILL");
+    Deno.test(`a run ended by ${sig} ${seen ? "is logged and said on stderr" : "outside the pool is an exit of 1 and is not logged"}, exit code kept (${path} path)`, async () => {
+      const dir = await Deno.makeTempDir();
+      await fake(dir);
+      if (path === "direct") await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1" });
+      await signalKilled(dir, sig);
+      const r = await run(dir, ["vet", "./spec"], { ...env, CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: `${dir}/signals.log`, CUE_WATCHDOG_DIR: `${dir}/wd` });
+      const text = await Deno.readTextFile(`${dir}/signals.log`).catch(() => "");
+      if (!seen) { assertEquals(text, ""); assertEquals(r.stderr.includes("ended by signal"), false); return; }
+      const code = ({ TERM: 143, SEGV: 139, KILL: 137 } as Record<string, number>)[sig];
+      assertEquals(r.code, code, r.stderr);
+      assertMatch(r.stderr, new RegExp(`cue: ended by signal ${sig} \\(exit ${code}\\)`));
+      const lines = text.trim().split("\n");
+      assertEquals(lines.length, 1, text);
+      const f = lines[0].split("\t");
+      assertEquals(f.length, 10, text);
+      assertMatch(f[0], /^\d+$/); assertMatch(f[1], /^\d{4}-\d\d-\d\dT/);
+      assertMatch(f[2], /^\d+$/); assertEquals(f[3], sig);
+      assertMatch(f[4], new RegExp(`${dir.split("/").pop()}$`));
+      assertEquals(f[5], "vet ./spec");
+      assertMatch(f[6], /^\d+:/, "its parents");
+      assertEquals(f[8], "none"); assertEquals(f[9], "no");
+    });
+  }
+}
+
+Deno.test("the watchdog's marker written during the run is in the line, and a run the guard stopped says it in the guard's words only", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await signalKilled(dir, "KILL");
+  await Deno.mkdir(`${dir}/wd/killed`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/wd/killed/4242`, "total 9.5\n");
+  const r = await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: `${dir}/signals.log`, CUE_WATCHDOG_DIR: `${dir}/wd` });
+  assertEquals(r.code, 137);
+  assertEquals((await Deno.readTextFile(`${dir}/signals.log`)).split("\t")[8], "4242:total");
+  const gd = await Deno.makeTempDir(); // a folder of its own: what the first run learned would send this one outside the pool
+  await fake(gd);
+  await guardKilled(gd, "own");
+  const g = await run(gd, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_GUARD_LOG: `${gd}/guard.log`, CUE_SIGNAL_LOG: `${gd}/signals2.log`, CUE_WATCHDOG_DIR: `${gd}/none` });
+  assertMatch(g.stderr, /stopped by the cue guard/);
+  assertEquals(g.stderr.includes("ended by signal"), false, g.stderr);
+  assertEquals((await Deno.readTextFile(`${gd}/signals2.log`)).trim().split("\t")[9], "guard");
+});
+
+Deno.test("an ordinary failure and a success leave no signal line", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await signalKilled(dir, "none");
+  const r = await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_SIGNAL_LOG: `${dir}/signals.log` });
+  assertEquals(r.code, 1);
+  assertEquals(await Deno.stat(`${dir}/signals.log`).then(() => true, () => false), false);
+});

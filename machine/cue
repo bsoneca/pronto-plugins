@@ -80,6 +80,7 @@ guardnote() {
     gtry=$((gtry - 1)); [ "$gtry" -gt 0 ] && sleep 0.2
   done
   [ -n "$gline" ] || return 0
+  guardhit=1
   set -- $gline
   # A run that held the limit by itself is stopped again whenever it is run again: it is not told to wait. The log rounds to a tenth of a GiB, so a
   # worker of 44.0 beside a limit of 44.0 is one that held it, and a stop of the only cue (count=1) is one that did alone.
@@ -135,6 +136,7 @@ if [ -z "$real" ]; then
 fi
 [ -n "$CUE_BUDGET_WRAPPED" ] && exec "$real" "$@"
 export CUE_BUDGET_WRAPPED=1
+orig_args=$*
 
 case "$1" in vet|export|eval|def|cmd|trim) ;; *) exec "$real" "$@" ;; esac
 [ "$CUE_BUDGET" = off ] && exec "$real" "$@"
@@ -290,6 +292,36 @@ cachelog() {
   } 2>/dev/null
   return 0
 }
+# signalnote <exit code> <epoch it started> <peak GB or empty>: a run that ended by a signal (an exit of 128 plus its number: a claimed run's 137, what
+# `time` re-raises outside the pool) leaves one line in ~/.cache/pronto/cue-signals.log (rotated at 1 MB), tab-separated: epoch, time, this wrapper's
+# pid, the signal, the folder, the arguments, its parents (pid:name, up to 8), the peak memory (GB), the watchdog's markers written since the run began
+# (cue pid:reason, any cue's, since a marker is named by the killed cue's pid, which this wrapper does not hold) and whether the cue guard's line was found.
+# It says so on stderr unless the guard's message already did. Best effort: the exit code is never changed and nothing is run again. An exit of 1 is not
+# read as a signal: outside the pool `time` reports a SIGKILL as exit 1, which no failure of cue's own can be told from here.
+signalnote() {
+  { [ "$1" -gt 128 ] && [ "$1" -le 159 ]; } 2>/dev/null || return 0
+  { sn_sig=$(kill -l $(( $1 - 128 )) 2>/dev/null); sn_sig=${sn_sig:-$(( $1 - 128 ))}
+    sn_par=; sn_p=$$; sn_i=0
+    while [ "$sn_i" -lt 8 ] && [ "${sn_p:-0}" -gt 1 ]; do
+      sn_row=$(ps -o ppid=,comm= -p "$sn_p" 2>/dev/null) || break
+      [ -n "$sn_row" ] || break
+      sn_par="$sn_par${sn_par:+ }$sn_p:$(basename "${sn_row#* }" 2>/dev/null)"
+      sn_p=${sn_row%% *}; sn_p=${sn_p:-0}; sn_i=$((sn_i + 1))
+    done
+    sn_dir=${CUE_WATCHDOG_DIR:-${HOME:-/tmp}/.cache/pronto/cue-watchdog}/killed
+    sn_min=$(( ( $(date +%s) - $2 ) / 60 + 1 ))
+    sn_wd=
+    for sn_f in $(find "$sn_dir" -type f -mmin "-$sn_min" 2>/dev/null | head -5); do sn_wd="$sn_wd${sn_wd:+ }${sn_f##*/}:$(cut -d' ' -f1 "$sn_f" 2>/dev/null)"; done
+    sn_log=${CUE_SIGNAL_LOG:-${HOME:-${TMPDIR:-/tmp}}/.cache/pronto/cue-signals.log}
+    mkdir -p "${sn_log%/*}"
+    sn_sz=$(wc -c < "$sn_log" 2>/dev/null | tr -d ' ')
+    [ "${sn_sz:-0}" -gt 1048576 ] && mv -f "$sn_log" "$sn_log.1"
+    sn_args=$(printf '%s' "$orig_args" | tr '\t\n' '  ')
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$$" "$sn_sig" "$(printf '%s' "$(pwd)" | tr '\t\n' '  ')" "$sn_args" "$sn_par" "${3:-unknown}" "${sn_wd:-none}" "$([ "${guardhit:-}" = 1 ] && echo guard || echo no)" >> "$sn_log"
+  } 2>/dev/null
+  [ "${guardhit:-}" = 1 ] || echo "cue: ended by signal $sn_sig (exit $1): one line with the time, folder, arguments, parents, peak memory and the watchdog's markers is in ${sn_log:-$HOME/.cache/pronto/cue-signals.log}. The exit code stays as it is and nothing is run again." >&2
+  return 0
+}
 logkind=; outcome=unkeyed; saved=0
 vetted=$self/cue-budget/vetted.ts
 [ -f "$vetted" ] || vetted=$self/vetted.ts
@@ -374,6 +406,7 @@ if [ "$mem" = 0 ]; then
     if [ -s "$learned.cores.$$" ]; then mv "$learned.cores.$$" "$learned.cores" 2>/dev/null; fi
     foldernote
   fi
+  signalnote "$code" "$started" "${measured%% *}"
   rm -f "$t" "$learned.$$" "$learned.secs.$$" "$learned.cores.$$" 2>/dev/null
   if [ -n "$exportpath" ]; then
     took=$(printf '%s\n' "$measured" | awk '{ print $2 }')
@@ -448,6 +481,7 @@ trap 'kill -TERM "$pid" 2>/dev/null' TERM INT HUP
 wait "$pid"; code=$?
 while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
 guardnote "$code" "$started"
+signalnote "$code" "$started" "$(cut -d' ' -f1 "$learned" 2>/dev/null)"
 took=$(( $(date +%s) - started ))
 waited=$(cat "$waitfile" 2>/dev/null); waited=${waited:-0}
 [ "$waitfile" = /dev/null ] || rm -f "$waitfile"
