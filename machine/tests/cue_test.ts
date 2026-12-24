@@ -1330,7 +1330,7 @@ p=$$; anc=
 for i in 1 2 3 4 5 6 7 8; do p=$(ps -o ppid= -p $p | tr -d ' '); [ "\${p:-0}" -gt 1 ] || break; anc="$anc\${anc:+,}$p"; done
 [ ${line === "other" ? 1 : 0} = 1 ] && anc=999999,999998
 t=$(date +%s); [ ${line === "stale" ? 1 : 0} = 1 ] && t=$((t - 3600))
-[ ${line === "none" ? 1 : 0} = 1 ] || echo "2026-12-24T11:20:20-0300 t=$t stopped pid=$$ reason=memory count=${line === "only" ? 1 : 3} totalGiB=${line === "alone" ? "50.0" : line === "rounded" ? "44.4" : line === "only" ? "44.1" : "47.4"} limitGiB=44.0 workerGiB=${line === "alone" ? "50.0" : line === "rounded" ? "44.0" : line === "only" ? "44.1" : "9.0"} ppid=1 anc=$anc cwd=\"/x\" cmd=\"cue vet\"" >> "${dir}/guard.log"
+[ ${line === "none" ? 1 : 0} = 1 ] || echo "2027-01-15T09:30:00-0300 t=$t stopped pid=$$ reason=memory count=${line === "only" ? 1 : 3} totalGiB=${line === "alone" ? "50.0" : line === "rounded" ? "44.4" : line === "only" ? "44.1" : "47.4"} limitGiB=44.0 workerGiB=${line === "alone" ? "50.0" : line === "rounded" ? "44.0" : line === "only" ? "44.1" : "9.0"} ppid=1 anc=$anc cwd=\"/x\" cmd=\"cue vet\"" >> "${dir}/guard.log"
 kill -9 $$
 `);
   await Deno.chmod(`${dir}/bin/cue`, 0o755);

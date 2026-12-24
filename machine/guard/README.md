@@ -22,7 +22,7 @@ dies halfway. A victim that exited meanwhile, or whose pid is another program's 
 The log, `/var/log/dev.pronto.cue-guard.log` (one line per event, written by launchd from the guard's stderr):
 
 ```
-2027-01-15T09:30:00-0300 t=1799000000 started version=6f621d99231a pid=24814 limitGiB=44.0 intervalMs=50
+2027-01-15T09:30:00-0300 t=1799000000 started version=6f621d99231a pid=4242 limitGiB=44.0 intervalMs=50
 2027-01-15T09:30:01-0300 t=1799000001 stopped pid=6965 reason=memory count=7 totalGiB=47.4 limitGiB=44.0 workerGiB=9.0 ppid=6930 anc=6930,6811,6810 cwd="/path/of/the/run" cmd="cue vet ./..."
 ```
 
