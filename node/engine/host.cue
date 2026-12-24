@@ -36,6 +36,7 @@ _rollback: _ @embed(file="rollback.nu", type=text)
 _restore:  _ @embed(file="restore.nu", type=text)
 _cluster:  _ @embed(file="cluster.nu", type=text)
 _layout:   _ @embed(file="layout.nu", type=text)
+_mask:     _ @embed(file="mask.nu", type=text)
 _schema:   _ @embed(file="schema/node.cue", type=text)
 
 // The engine's files, from the app's root.
@@ -55,6 +56,7 @@ _schema:   _ @embed(file="schema/node.cue", type=text)
 	"node/restore.nu":      _restore
 	"node/cluster.nu":      _cluster
 	"node/layout.nu":       _layout
+	"node/mask.nu":         _mask
 	"node/schema/node.cue": _schema
 }
 

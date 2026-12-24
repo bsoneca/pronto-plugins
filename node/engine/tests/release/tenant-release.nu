@@ -16,6 +16,29 @@ def test_a_tenant_two_step_database_needs_the_pod_proxy [] {
 	rm -rf $w.dir
 }
 
+def test_a_tenants_failed_rollout_reads_no_node_usage_and_keeps_no_file [] {
+	print "test a tenant's release whose rollout fails prints the evidence it may read, leaves out the node's usage and the logs, and writes no file even where PRONTO_EVIDENCE_DIR is a real folder (tests/rollout_evidence.cue)..."
+	let r = (test-data tenantEvidence)
+	assert equal $r.exit_code 0 $r.stderr
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (tenant-world)
+		let dep = $c.spec.scenario.dep
+		let folder = ($w.dir | path join evidence)
+		mkdir $folder
+		$dep | save -f ($w.state | path join rollout_fail)
+		mkdir ($w.state | path join evidence)
+		$c.spec.scenario | to json | save -f ($w.state | path join evidence $"($dep).json")
+		let run = (with-env {PRONTO_EVIDENCE_DIR: $folder} { tenant-release $w })
+		assert ($run.exit_code != 0) $"($c.name): the release failed\n($run.stdout)\n($run.stderr)"
+		for t in $c.spec.says { assert (has $run.stderr $t) $"($c.name): the output says ($t)\n($run.stderr)" }
+		for t in $c.spec.silent { assert (not ($run.stderr | str contains $t)) $"($c.name): the output does not say ($t)\n($run.stderr)" }
+		assert equal (glob $"($folder)/*") [] $"($c.name): no file was written"
+		let asked = (calls $w | where {|k| $k =~ "^(top |logs [a-z])" })
+		assert equal $asked [] $"($c.name): no node usage and no log was read"
+		rm -rf $w.dir
+	}
+}
+
 def test_a_tenant_may_not_ask_for_door_egress [] {
 	print "test a tenant's release that sets Node.doorEgress is refused, not ignored..."
 	let w = (tenant-world)

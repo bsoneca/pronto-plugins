@@ -51,6 +51,8 @@ use registry.nu
 use nslease.nu
 use tenant.nu
 use cluster.nu
+export use mask.nu [mask-credentials mask-message]
+const mask_module = (path self mask.nu)
 
 # The operators the preflight reads: where each runs and the image tag that states its version.
 const operator_pods = [
@@ -77,6 +79,430 @@ def --wrapped kubectl-json [...args: string]: nothing -> any {
 	let r = (^kubectl ...$args -o json | complete)
 	if $r.exit_code != 0 { error make {msg: $"kubectl ($args | first 3 | str join ' '): ($r.stderr | str trim)"} }
 	$r.stdout | from json
+}
+
+# --- what a rollout that did not finish leaves behind (PRONTO-4872) ---
+# A rollout wait that fails is followed by the rollback, which deletes the pods that did not become ready, so without this nothing says whether the node
+# was slow or the pod had a fault. `rollout-wait` is every wait of a Deployment's rollout in the flow: when it fails it first reads what the Deployment's pods that
+# are not ready say (`rollout-evidence`, which only reads), then fails with kubectl's own error, unchanged.
+# What goes to the CI output: the Deployment's and the pods' conditions and states, reasons, exit codes, restart counts, events and the node usage the metrics
+# API answers. Never what the app wrote: its logs and a container's termination message go to a file the release user alone can read (mode 0600, in a folder of
+# mode 0700 outside the repository; `evidence-keep`), masked, and the output says its path and line count. A release with nowhere lasting to write (a tenant's,
+# which runs in a pod) does not read the logs and says so. An event can quote the app (a failed probe's body), so events are masked, and so is every message taken
+# from the API (`mask-message`), before a line is cut. Nothing is read from a Secret, and no environment value is printed: the pod's JSON is read whole, and only
+# its node name, container names, status and labels are used.
+# Order: the Deployment, its ReplicaSets, its pods and each pod's events first (the cheapest and the most useful), then the node usage, the logs last: a log read that
+# hangs uses up the time bound, and what is read before it is already printed.
+# Bounds (`evidence-limits`): all reads together take `seconds` at most, each one `call` seconds at most (a process of its own, killed when it hangs), an answer is read
+# up to 1 MiB; at most `pods` pods and `containers` containers each are described, `events` events a pod, and a line is cut at `width` characters; a log is read as its
+# last `logLines` lines and at most `logBytes` bytes (`kubectl logs --tail --limit-bytes`). The two time bounds can be shortened by PRONTO_EVIDENCE_SECONDS and
+# PRONTO_EVIDENCE_CALL_SECONDS, and the program that runs kubectl bounded named by PRONTO_EVIDENCE_PYTHON (python3) and the program that copies the file (PRONTO_EVIDENCE_CAT, cat): the tests use them. Each answer is parsed on its
+# own, so one that is broken or too big is NOT READ and the rest goes on. A read that fails, times out or is skipped prints `NOT READ`, a part the bounds left out
+# says so, and the closing line counts both: "complete" is said only when nothing was missed.
+const evidence_seconds = 60
+const evidence_call_seconds = 10
+const evidence_pods = 4
+const evidence_containers = 6
+const evidence_log_lines = 200
+const evidence_log_bytes = 262144
+const evidence_events = 8
+const evidence_width = 240
+
+export def evidence-limits []: nothing -> record {
+	{seconds: $evidence_seconds, call: $evidence_call_seconds, pods: $evidence_pods, containers: $evidence_containers, events: $evidence_events, width: $evidence_width, logLines: $evidence_log_lines, logBytes: $evidence_log_bytes}
+}
+
+def evidence-bound [name: string, default: int]: nothing -> int { $env | get -o $name | default $default | into int }
+
+# Where a release's evidence files go: PRONTO_EVIDENCE_DIR ("off": nowhere), else the release user's state folder; "" when there is no home to keep it in.
+export def evidence-dir []: nothing -> string {
+	let set = ($env.PRONTO_EVIDENCE_DIR? | default "")
+	if $set == "off" { return "" }
+	if $set != "" { return $set }
+	let home = ($env.HOME? | default "")
+	if not ($home | str starts-with "/") { return "" }
+	$home | path join .local state pronto-release evidence
+}
+
+# Writes `text` as the new file `name` in the evidence folder `dir`: {ok, why}. The folder must be an absolute path, not a symbolic link (chmod would change what it
+# points at; a trailing `/` or `/.` is taken off before that test) and the release user's own; it is made mode 0700 and the file is mode 0600. A write that fails
+# or takes longer than `seconds` leaves no partial file. Then the folder's own evidence files (this exact name: pronto-evidence-<namespace>-<what>-<yyyymmddThhmmss>-<pid>.log)
+# older than 14 days are deleted, and nothing else.
+export def evidence-keep [dir: string, name: string, text: string, seconds: float = 10.0]: nothing -> record {
+	let script = 'd="$1"
+while :; do case "$d" in ?*/) d="${d%/}" ;; ?*/.) d="${d%/.}" ;; *) break ;; esac; done
+case "$d" in /*) ;; *) echo "the folder is not an absolute path" >&2; exit 3 ;; esac
+if [ -L "$d" ]; then echo "the folder is a symbolic link" >&2; exit 3; fi
+umask 077
+mkdir -p "$d" || exit 4
+if [ ! -d "$d" ] || [ ! -O "$d" ]; then echo "the folder is not a folder of the release user" >&2; exit 3; fi
+chmod 700 "$d" || exit 4
+f="$d/$2"
+if ! ${PRONTO_EVIDENCE_CAT:-cat} > "$f"; then rm -f "$f"; echo "the write failed" >&2; exit 5; fi
+find "$d" -maxdepth 1 -type f -mtime +14 -name "pronto-evidence-*.log" 2>/dev/null | grep -E "/pronto-evidence-[a-z0-9._-]+-[0-9]{8}T[0-9]{6}-[0-9]+[.]log$" | while IFS= read -r old; do rm -f "$old"; done
+exit 0'
+	# the write has the evidence's time bound too (a folder on a stuck disk): a process of its own, killed with its children, its partial file removed
+	let runner = 'import subprocess,sys,os,signal
+t=float(sys.argv[1]); d=sys.argv[3]; n=sys.argv[4]
+p=subprocess.Popen(["sh","-c",sys.argv[2],"sh",d,n],stdin=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+try:
+    _,err=p.communicate(sys.stdin.buffer.read(),timeout=t)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid,signal.SIGKILL); p.communicate()
+    try: os.remove(os.path.join(d.rstrip("/"),n))
+    except OSError: pass
+    sys.stderr.write("the write took longer than its time bound and was stopped"); sys.exit(124)
+sys.stderr.write(err.decode("utf-8","replace")); sys.exit(p.returncode)'
+	let python = ($env.PRONTO_EVIDENCE_PYTHON? | default "python3")
+	let w = if (which $python | is-empty) {
+		$text | ^sh -c $script sh $dir $name | complete
+	} else {
+		$text | ^$python -I -c $runner ($seconds | into string) $script $dir $name | complete
+	}
+	{ok: ($w.exit_code == 0), why: (mask-message ($w.stderr | str trim))}
+}
+
+# The text with what the CI runner would read as a command broken up: `##[` (read anywhere in a line) and `::`.
+def break-commands [text: string]: nothing -> string {
+	$text | str replace -a '##[' '# #[' | str replace -r -a ':{2,}' ': :'
+}
+
+# kubectl, run in a process that is killed after `seconds` (124 and a word of it) or when the evidence's deadline has passed (125); an answer over 1 MiB is not read (126); no
+# python3 is 127. The last 4 KiB of stderr are kept (the first, partial line dropped, and a line says so).
+def --wrapped bounded-kubectl [deadline: datetime, ...args: string]: nothing -> record {
+	let left = (($deadline - (date now)) / 1sec)
+	if $left <= 0 { return {exit_code: 125, stdout: "", stderr: $"skipped: the evidence's time budget was spent"} }
+	let python = ($env.PRONTO_EVIDENCE_PYTHON? | default "python3")
+	if (which $python | is-empty) { return {exit_code: 127, stdout: "", stderr: $"($python) is missing, so no read can be bounded"} }
+	let secs = ([$left (evidence-bound PRONTO_EVIDENCE_CALL_SECONDS $evidence_call_seconds)] | math min | into string)
+	let script = 'import subprocess,sys
+t=float(sys.argv[1])
+try:
+    r=subprocess.run(["kubectl"]+sys.argv[2:],capture_output=True,timeout=t,stdin=subprocess.DEVNULL)
+except subprocess.TimeoutExpired:
+    sys.stderr.write("no answer in %s s: killed" % sys.argv[1]); sys.exit(124)
+if len(r.stdout)>1048576:
+    sys.stderr.write("the answer was over 1 MiB, so it was not read"); sys.exit(126)
+err=r.stderr
+cut=len(err)>4096
+if cut:
+    err=err[-4096:]
+    i=err.find(b"\n")
+    err=err[i+1:] if i>=0 else b""
+sys.stdout.write(r.stdout.decode("utf-8","replace")); sys.stderr.write(err.decode("utf-8","replace")+("\n[stderr was cut to its last 4 KiB]" if cut else "")); sys.exit(r.returncode)'
+	^$python -I -c $script $secs ...$args | complete
+}
+
+# One line of evidence on stderr (where the release's own account of a failure goes). Any text taken from the API or the app was masked before it got here
+# (`mask-message`), so the cut can never leave half a secret that its mask no longer recognises. Line breaks are joined, the line is cut, then broken up for the runner.
+def evidence-line [text: string] {
+	let one = ($text | str replace -r -a '\s*[\r\n]+\s*' ' / ')
+	print -e (break-commands (if ($one | str length -g) > $evidence_width { $"($one | str substring -g 0..<$evidence_width)..." } else { $one }))
+}
+
+# What a failed read said, in a line (masked before it is cut).
+def evidence-why [r: record]: nothing -> string {
+	# the whole of stderr is masked first (a name on an earlier line hides what follows it), and only then shortened to its last two lines; the word that it was cut is added after
+	let marker = "[stderr was cut to its last 4 KiB]"
+	let all = ($r.stderr | str trim | lines | where {|l| $l | str trim | is-not-empty })
+	let cut = ($all | any {|l| $l == $marker })
+	let said = ($all | where {|l| $l != $marker } | str join " / ")
+	let masked = (if ($said | is-empty) { "" } else { mask-message $said })
+	let short = ($masked | split row " / " | last 2 | str join " / ")
+	let short = (if $cut { ([$short $marker] | where {|t| $t != "" } | str join " / ") } else { $short })
+	$"exit ($r.exit_code)(if ($short | is-empty) { '' } else { ': ' + $short })"
+}
+
+# The app's text masked in a child process (nu, or PRONTO_EVIDENCE_NU), bounded like a read: {ok, text, why}. A regex that fails inside it (the regex engine's backtracking limit is a panic,
+# which no `try` catches) ends the child, never the release; a child that fails, takes too long or cannot be started gives no text at all, so none of the unmasked text is ever printed or kept.
+def mask-child [text: string, mode: string, deadline: datetime]: nothing -> record {
+	let left = (($deadline - (date now)) / 1sec)
+	if $left <= 0 { return {ok: false, text: "", why: "skipped: the evidence's time budget was spent"} }
+	let python = ($env.PRONTO_EVIDENCE_PYTHON? | default "python3")
+	if (which $python | is-empty) { return {ok: false, text: "", why: $"($python) is missing, so the masking cannot be bounded"} }
+	let child = ($env.PRONTO_EVIDENCE_NU? | default $nu.current-exe)
+	let secs = ([$left (evidence-bound PRONTO_EVIDENCE_CALL_SECONDS $evidence_call_seconds)] | math min | into string)
+	let fn = if $mode == "message" { "mask-message" } else { "mask-credentials" }
+	let script = $"use '($mask_module)' ($fn); let t = \(open --raw /dev/stdin | decode utf-8); ($fn) $t"
+	let runner = 'import subprocess,sys,os,signal
+t=float(sys.argv[1])
+p=subprocess.Popen(sys.argv[2:],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+try:
+    out,_=p.communicate(sys.stdin.buffer.read(),timeout=t)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid,signal.SIGKILL)
+    try: p.communicate(timeout=2)
+    except Exception: pass
+    sys.exit(124)
+sys.stdout.buffer.write(out); sys.exit(p.returncode)'
+	let r = (try { $text | ^$python -I -c $runner $secs $child --no-config-file -c $script | complete } catch { {exit_code: 127, stdout: "", stderr: ""} })
+	if $r.exit_code == 0 { {ok: true, text: ($r.stdout | str trim --right), why: ""} } else if $r.exit_code == 124 { {ok: false, text: "", why: "the masking took longer than its time bound and was stopped"} } else { {ok: false, text: "", why: $"the masking failed \(exit ($r.exit_code)), so the text was not kept"} }
+}
+
+# A read's answer as JSON, parsed on its own: {ok, value, why}. A read that failed, or an answer that is not JSON, is not read.
+def evidence-answer [r: record, --items]: nothing -> record {
+	if $r.exit_code != 0 { return {ok: false, value: null, why: (evidence-why $r)} }
+	let v = (try { {value: ($r.stdout | from json)} } catch { null })
+	if $v == null { return {ok: false, value: null, why: "the answer was not JSON, so it was not read"} }
+	# a list answer must be a record that holds a list of items: `{}` is not an empty list
+	if $items and not ((($v.value | describe) | str starts-with "record") and (($v.value | get -o items | describe) =~ '^(list|table)')) {
+		return {ok: false, value: null, why: "the answer had no list of items, so it was not read"}
+	}
+	{ok: true, value: $v.value, why: ""}
+}
+
+# A container's state or last state in a line: its kind, reason, exit code and times. A termination message is the app's own text and goes to the file (`state-message`).
+def evidence-state [s: any]: nothing -> string {
+	if ($s | describe) !~ '^record' or ($s | is-empty) { return "none" }
+	let kind = ($s | columns | first)
+	let d = ($s | get $kind)
+	match $kind {
+		"waiting" => $"waiting \(($d.reason? | default '?')): (mask-message ($d.message? | default ''))"
+		"running" => $"running since ($d.startedAt? | default '?')"
+		"terminated" => $"terminated \(exit ($d.exitCode? | default '?'), ($d.reason? | default 'no reason'), signal ($d.signal? | default 0)), started ($d.startedAt? | default '?'), finished ($d.finishedAt? | default '?')"
+		_ => $kind
+	}
+}
+
+# The termination message of a container's state, or "".
+def state-message [s: any]: nothing -> string {
+	if ($s | describe) !~ '^record' or ($s | is-empty) { return "" }
+	$s | get -o terminated.message | default ""
+}
+
+# Whether a pod is ready (its Ready condition is True).
+def pod-ready [pod: record]: nothing -> bool {
+	(($pod.status?.conditions? | default []) | where type == "Ready" | get -o 0.status | default "") == "True"
+}
+
+# Prints what the Deployment's pods that are not ready say, never failing and never waiting past its bounds; answers nothing. `ev` is {keep: the folder for the app's logs, "" where
+# there is none, tenant: whether this is a tenant's release}.
+def rollout-evidence [target: string, ns: string, why: string, ev: record] {
+	try { rollout-evidence-read $target $ns $why $ev } catch {|e|
+		evidence-line $"node: (stamp) the evidence of ($target) stopped early and is INCOMPLETE: (mask-message $e.msg)"
+	}
+}
+
+def rollout-evidence-read [target: string, ns: string, why: string, ev: record] {
+	let keep = $ev.keep
+	let deadline = ((date now) + ((evidence-bound PRONTO_EVIDENCE_SECONDS $evidence_seconds) * 1sec))
+	mut unread = 0
+	mut left = 0
+	mut file = []
+	mut described = []
+	evidence-line $"node: (stamp) ($target) in ($ns) did not finish its rollout \((mask-message ($why | str trim | lines | get -o 0 | default ''))): what its pods that are not ready say, read before anything is rolled back or deleted"
+	let d = (evidence-answer (bounded-kubectl $deadline get $target -n $ns -o json))
+	if not $d.ok {
+		evidence-line $"  NOT READ: ($target): ($d.why)"
+		evidence-line $"node: (stamp) the evidence of ($target) is INCOMPLETE: the Deployment was not read, so its pods are not known"
+		return
+	}
+	let dep = $d.value
+	let st = ($dep.status? | default {})
+	evidence-line $"  deployment: replicas ($dep.spec?.replicas? | default '?'), updated ($st.updatedReplicas? | default 0), ready ($st.readyReplicas? | default 0), available ($st.availableReplicas? | default 0), unavailable ($st.unavailableReplicas? | default 0)"
+	for c in ($st.conditions? | default []) { evidence-line $"  deployment condition: ($c.type)=($c.status) \(($c.reason? | default '')): (mask-message ($c.message? | default ''))" }
+	let revision = (($dep.metadata?.annotations? | default {}) | get -o "deployment.kubernetes.io/revision" | default "")
+	let labels = ($dep.spec?.selector?.matchLabels? | default {})
+	if ($labels | is-empty) {
+		evidence-line "  NOT READ: the pods: the Deployment has no matchLabels selector"
+		$unread += 1
+	} else {
+		let sel = ($labels | items {|k, v| $"($k)=($v)" } | str join ",")
+		# the new ReplicaSet is the one at the Deployment's revision: its pods are the ones the failed rollout made, and come first
+		let rs = (evidence-answer --items (bounded-kubectl $deadline get replicasets -n $ns -l $sel -o json))
+		let new_hash = if $rs.ok {
+			try { $rs.value | get -o items | default [] | where {|r| $revision != "" and ((($r.metadata?.annotations? | default {}) | get -o "deployment.kubernetes.io/revision" | default "") == $revision) } | get -o 0 | default {} | get -o metadata.labels | default {} | get -o "pod-template-hash" | default "" } catch { "" }
+		} else { "" }
+		if not $rs.ok {
+			evidence-line $"  NOT READ: the ReplicaSets \(-l ($sel)): ($rs.why); the pods follow newest first, the new ReplicaSet's not known"
+			$unread += 1
+		} else if $new_hash == "" {
+			evidence-line "  NOT READ: the new ReplicaSet was not found among the Deployment's ReplicaSets; the pods follow newest first"
+			$unread += 1
+		}
+		let nh = $new_hash
+		let p = (evidence-answer --items (bounded-kubectl $deadline get pods -n $ns -l $sel -o json))
+		if not $p.ok {
+			evidence-line $"  NOT READ: the pods \(-l ($sel)): ($p.why)"
+			$unread += 1
+		} else {
+			let all = ($p.value | get -o items | default [])
+			let waiting = ($all | where {|x| ($x.status?.phase? | default "") != "Succeeded" and not (pod-ready $x) })
+			let is_new = {|x| $nh != "" and ((($x.metadata?.labels? | default {}) | get -o "pod-template-hash" | default "") == $nh) }
+			let fresh = ($waiting | where {|x| do $is_new $x } | sort-by {|x| $x.metadata.creationTimestamp? | default "" } --reverse)
+			let older = ($waiting | where {|x| not (do $is_new $x) } | sort-by {|x| $x.metadata.creationTimestamp? | default "" } --reverse)
+			let ordered = ($fresh | append $older)
+			let of_new = if $nh != "" { $", ($fresh | length) of the new ReplicaSet" } else { "" }
+			let capped = if ($waiting | length) > $evidence_pods { $", the first ($evidence_pods) follow: the new ReplicaSet's pods first, then the newest" } else { "" }
+			evidence-line $"  pods: ($all | length), not ready: ($waiting | length)($of_new)($capped)"
+			if ($all | is-empty) {
+				evidence-line "  the Deployment has no pods"
+			} else if ($waiting | is-empty) {
+				evidence-line "  every pod of the Deployment is ready now: the failure is the Deployment's own (see its conditions above)"
+			}
+			if ($waiting | length) > $evidence_pods {
+				$left += (($waiting | length) - $evidence_pods)
+				evidence-line $"  (($waiting | length) - $evidence_pods) more pod\(s) that are not ready LEFT OUT by the limit"
+			}
+			for pod in ($ordered | first $evidence_pods) {
+				let r = (try { pod-evidence $pod $ns $deadline (do $is_new $pod) ($nh != "") } catch {|e|
+					evidence-line $"  pod ($pod.metadata?.name? | default '?'): NOT READ: its account stopped early: (mask-message $e.msg)"
+					{unread: 1, left: 0, terms: [], containers: [], name: ($pod.metadata?.name? | default "")}
+				})
+				$unread += $r.unread
+				$left += $r.left
+				$described = ($described | append $r)
+			}
+		}
+	}
+	# the server: its load average is not read (the release has no login on it but the tunnel); what the metrics API answers is, where the release may ask
+	if $ev.tenant {
+		evidence-line "  server load: LEFT OUT: a tenant's release does not read the node's usage (its publisher has no right to)"
+		$left += 1
+	} else {
+		let top = (bounded-kubectl $deadline top nodes --no-headers)
+		if $top.exit_code == 0 {
+			evidence-line "  server load: the load average is NOT READ (the release has no shell on the server); node usage by the metrics API (name, CPU, CPU%, memory, memory%):"
+			for l in ($top.stdout | lines | where {|l| $l | str trim | is-not-empty }) { evidence-line $"    ($l)" }
+		} else {
+			evidence-line $"  server load: NOT READ: kubectl top nodes: (evidence-why $top)"
+			$unread += 1
+		}
+	}
+	# what the app wrote comes last, in a file, never in the output; with nowhere to keep it, it is not read at all
+	if ($described | is-not-empty) {
+		if $keep == "" {
+			evidence-line "  container logs and termination messages: NOT KEPT, this release has nowhere lasting to write them (a tenant's release runs in a pod, or the folder is off), so they were not read"
+			$left += 1
+		} else {
+			for pd in $described {
+				for t in ($pd.terms? | default []) {
+					let tm = (mask-child $t.text "message" $deadline)
+					if $tm.ok { $file = ($file | append $"=== ($t.who) termination message\n($tm.text)") } else {
+						evidence-line $"    termination message of ($t.who): NOT READ: ($tm.why)"
+						$unread += 1
+					}
+				}
+				if ($pd.containers | is-empty) { continue }
+				evidence-line $"  logs of pod ($pd.name):"
+				for c in $pd.containers {
+					let cur = (bounded-kubectl $deadline logs $pd.name -n $ns -c $c.name $"--tail=($evidence_log_lines)" $"--limit-bytes=($evidence_log_bytes)")
+					let got = (evidence-log $"container ($c.name) log \(current)" $cur $deadline)
+					$unread += $got.unread
+					if $got.text != "" { $file = ($file | append $"=== ($pd.name)/($c.name) log \(current)\n($got.text)") }
+					if $c.restarts > 0 {
+						let prev = (bounded-kubectl $deadline logs $pd.name -n $ns -c $c.name --previous $"--tail=($evidence_log_lines)" $"--limit-bytes=($evidence_log_bytes)")
+						let gone = (evidence-log $"container ($c.name) log \(previous run)" $prev $deadline)
+						$unread += $gone.unread
+						if $gone.text != "" { $file = ($file | append $"=== ($pd.name)/($c.name) log \(previous run)\n($gone.text)") }
+					} else {
+						evidence-line $"    container ($c.name) log \(previous run): none, the container has not restarted"
+					}
+				}
+			}
+			if ($file | is-not-empty) {
+				let name = $"pronto-evidence-($ns)-($target | str replace -a '/' '-')-(date now | format date '%Y%m%dT%H%M%S')-($nu.pid).log"
+				let text = ($file | str join "\n")
+				let w = (evidence-keep $keep $name $text ([(($deadline - (date now)) / 1sec) 2.0] | math max))
+				if $w.ok {
+					evidence-line $"  container logs and termination messages: ($text | lines | length) lines, masked, mode 0600, in ($keep | path join $name)"
+				} else {
+					evidence-line $"  container logs and termination messages: NOT KEPT, writing ($keep) failed: ($w.why)"
+					$unread += 1
+				}
+			}
+		}
+	}
+	if $unread == 0 and $left == 0 {
+		evidence-line $"node: (stamp) the evidence of ($target) is complete: every part was read and none left out"
+	} else {
+		evidence-line $"node: (stamp) the evidence of ($target) is INCOMPLETE: ($unread) part\(s) NOT READ and ($left) item\(s) LEFT OUT by the limits, listed above"
+	}
+}
+
+# One pod's account: its conditions, containers (state and last state) and recent events. The termination messages of its containers go to the returned `file` lines, and the
+# containers whose logs are read after (`containers`: name and restarts). Answers {name, unread, left, file, containers}: the parts not read, the items the limits left out.
+def pod-evidence [pod: record, ns: string, deadline: datetime, is_new: bool, known: bool]: nothing -> record {
+	let name = $pod.metadata.name
+	mut unread = 0
+	mut left = 0
+	mut terms = []
+	mut containers = []
+	let which = if not $known { "" } else if $is_new { " [new ReplicaSet]" } else { " [older ReplicaSet]" }
+	let ending = if ($pod.metadata?.deletionTimestamp? | default null) != null { $" TERMINATING since ($pod.metadata.deletionTimestamp)" } else { "" }
+	evidence-line $"  pod ($name)($which)($ending): phase ($pod.status?.phase? | default '?'), node ($pod.spec?.nodeName? | default 'none yet'), created ($pod.metadata.creationTimestamp? | default '?'), started ($pod.status?.startTime? | default 'never')"
+	for c in ($pod.status?.conditions? | default []) {
+		evidence-line $"    condition ($c.type)=($c.status)(if ($c.reason? | default '' | is-empty) { '' } else { ' (' + $c.reason + ')' }) since ($c.lastTransitionTime? | default '?')(if ($c.message? | default '' | is-empty) { '' } else { ': ' + (mask-message $c.message) })"
+	}
+	let statuses = (($pod.status?.initContainerStatuses? | default []) | each {|s| $s | insert kind init } | append (($pod.status?.containerStatuses? | default []) | each {|s| $s | insert kind main }))
+	let names = (($pod.spec?.initContainers? | default [] | each {|c| {name: $c.name, kind: init} }) | append ($pod.spec?.containers? | default [] | each {|c| {name: $c.name, kind: main} }))
+	if ($names | length) > $evidence_containers {
+		$left += (($names | length) - $evidence_containers)
+		evidence-line $"    only the first ($evidence_containers) of ($names | length) containers are shown: (($names | length) - $evidence_containers) LEFT OUT by the limit"
+	}
+	for c in ($names | first $evidence_containers) {
+		let s = ($statuses | where name == $c.name | get -o 0)
+		if $s == null {
+			evidence-line $"    container ($c.name) \(($c.kind)): no status yet"
+			$containers = ($containers | append {name: $c.name, restarts: 0})
+		} else {
+			evidence-line $"    container ($c.name) \(($c.kind)): ready ($s.ready? | default false), restarts ($s.restartCount? | default 0), image ($s.image? | default '?')"
+			evidence-line $"      state: (evidence-state ($s.state? | default {}))"
+			evidence-line $"      last state: (evidence-state ($s.lastState? | default {}))"
+			for m in [(state-message ($s.state? | default {})) (state-message ($s.lastState? | default {}))] {
+				if $m != "" { $terms = ($terms | append {who: $"($name)/($c.name)", text: $m}) }
+			}
+			$containers = ($containers | append {name: $c.name, restarts: ($s.restartCount? | default 0)})
+		}
+	}
+	let ev = (evidence-answer --items (bounded-kubectl $deadline get events -n $ns --field-selector $"involvedObject.kind=Pod,involvedObject.name=($name)" -o json))
+	if not $ev.ok {
+		evidence-line $"    events: NOT READ: ($ev.why)"
+		$unread += 1
+	} else {
+		let events = (try { $ev.value | get -o items | default [] | sort-by {|e| $e.lastTimestamp? | default ($e.eventTime? | default ($e | get -o metadata.creationTimestamp | default "")) } } catch { null })
+		if $events == null {
+			evidence-line "    events: NOT READ: the answer was not a list of events"
+			$unread += 1
+		} else if ($events | is-empty) {
+			evidence-line "    events: none recorded"
+		} else {
+			let older = ([(($events | length) - $evidence_events) 0] | math max)
+			$left += $older
+			evidence-line $"    events \(the last ([($events | length) $evidence_events] | math min) of ($events | length)(if $older > 0 { ', ' + ($older | into string) + ' older LEFT OUT by the limit' } else { '' })):"
+			for e in ($events | last $evidence_events) {
+				evidence-line $"      ($e.lastTimestamp? | default ($e.eventTime? | default '?')) ($e.type? | default '') ($e.reason? | default '') x($e.count? | default 1): (mask-message ($e.message? | default ''))"
+			}
+		}
+	}
+	{name: $name, unread: $unread, left: $left, terms: $terms, containers: $containers}
+}
+
+# A log read: {unread: 1 when it was not read, text: its masked text for the file}. The output says only whether it was read and how long.
+def evidence-log [label: string, r: record, deadline: datetime]: nothing -> record {
+	if $r.exit_code != 0 {
+		evidence-line $"    ($label): NOT READ: (evidence-why $r)"
+		return {unread: 1, text: ""}
+	}
+	let lines = ($r.stdout | lines | where {|l| $l | str trim | is-not-empty })
+	if ($lines | is-empty) { evidence-line $"    ($label): read, and empty"; return {unread: 0, text: ""} }
+	let m = (mask-child ($lines | str join "\n") "log" $deadline)
+	if not $m.ok {
+		evidence-line $"    ($label): NOT READ: ($m.why)"
+		return {unread: 1, text: ""}
+	}
+	evidence-line $"    ($label): ($lines | length) lines read \(their text is in the file named below)"
+	{unread: 0, text: $m.text}
+}
+
+# `kubectl rollout status` of a Deployment (or a pod's workload) with the evidence of a failure printed first: the error is kubectl's own, as `kubectl-ok` makes it.
+# `ev` is {keep, tenant} (`rollout-evidence`).
+def rollout-wait [target: string, ns: string, seconds: int, ev: record] {
+	try { kubectl-ok rollout status $target -n $ns $"--timeout=($seconds)s" } catch {|e|
+		# its own try: nothing it does (a stderr that cannot be written to) may replace kubectl's error
+		try { rollout-evidence $target $ns $e.msg $ev } catch { null }
+		error make {msg: $e.msg}
+	}
 }
 
 # A clock's CronJob of an earlier engine (PRONTO-3841), or null when there is none: {suspended, active} (the pokes running now). A failed read is an
@@ -171,7 +597,7 @@ def clock-wait-idle [name: string, namespace: string] {
 # back to 0 (retried) and, only when that worked, the CronJob back to running, and the error says which clock runs; when the Lease is no longer ours nothing is
 # reverted. A CronJob already gone (a `retire` named it) needs no suspend: the pod is scaled up and waited for. If the delete fails, the pod runs and the CronJob
 # stays suspended: one clock.
-def clock-handover [app: string, namespace: string, clock: string, rollout_seconds: int, lease: string] {
+def clock-handover [app: string, namespace: string, clock: string, rollout_seconds: int, lease: string, evidence: record] {
 	let name = $"($app)-($clock)-clock"
 	let pod = $"deployment/($name)"
 	let present = try { (clock-cronjob $name $namespace) != null } catch {|e|
@@ -179,7 +605,7 @@ def clock-handover [app: string, namespace: string, clock: string, rollout_secon
 	}
 	let up = [
 		{what: "scale the pod to 1", run: {|| kubectl-ok scale $pod -n $namespace --replicas=1 }}
-		{what: "wait for the pod", run: {|| kubectl-ok rollout status $pod -n $namespace $"--timeout=($rollout_seconds)s" }}
+		{what: "wait for the pod", run: {|| rollout-wait $pod $namespace $rollout_seconds $evidence }}
 	]
 	let steps = if $present {
 		[
@@ -1770,6 +2196,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let ns = $node.namespace
 	let tenant_ns = (if $tenant { $node.namespace } else { "" })
 	let tenant_host = (if $tenant { $node.host } else { "" })
+	# where the logs of pods that fail a rollout are kept (a tenant's release runs in a pod: nowhere lasting)
+	let evidence = {keep: (if $tenant { "" } else { evidence-dir }), tenant: $tenant}
 	# The app's cluster part (4b) is the live release's alone: the schema refuses it for a preview or a tenant, and this refuses it again
 	let clustered = (($node.clusterPart? | default null) != null)
 	if $clustered and ($tenant or ($node.preview | is-not-empty)) { error make {msg: "Node.clusterPart is applied by the live release alone, never a preview's or a tenant's"} }
@@ -2011,7 +2439,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			ensure-replicas ($quiesced | where {|n| $n not-in $held_clock_names }) $ns
 			let runtime_names = ($runtime_services | columns)
 			for name in $runtime_names {
-				kubectl-ok rollout status $"deployment/($app)-($name)" -n $ns $"--timeout=($node.waits.rollout * 5)s"
+				rollout-wait $"deployment/($app)-($name)" $ns ($node.waits.rollout * 5) $evidence
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
 			# Where the app runs events, upstream's own `rollouts` names what is waited on: vector beside its sidecar, the lake writer (which only vector dials) bare.
@@ -2021,13 +2449,13 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			# the metrics export has no sidecar: its rollout alone
 			for d in ($components | append $rolled_out.bare | each {|c| $"deployment/($app)-($c)" } | append (if ($node.metricsExport? | default null) != null { [$"deployment/($app)-metrics-export"] } else { [] })) {
 				print $"node: (stamp) waiting for ($d) rollout"
-				kubectl-ok rollout status $d -n $ns $"--timeout=($node.waits.rollout)s"
+				rollout-wait $d $ns $node.waits.rollout $evidence
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
 			# a clock has no sidecar and no probe: its pod running is all there is to wait for (one held at 0 for a CronJob is waited for at step 14b)
 			for c in ($clocks | where {|c| $c not-in ($held_clocks | each {|l| $l.clock }) }) {
 				print $"node: (stamp) waiting for deployment/($app)-($c)-clock rollout"
-				kubectl-ok rollout status $"deployment/($app)-($c)-clock" -n $ns $"--timeout=($node.waits.rollout)s"
+				rollout-wait $"deployment/($app)-($c)-clock" $ns $node.waits.rollout $evidence
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
 			# the Deployments are out at the render's replicas: their record is spent
@@ -2070,7 +2498,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			kubectl-ok delete $r.resource $r.name -n $ns --ignore-not-found
 		}
 		# 14b. a clock that replaces an earlier engine's CronJob: the handover (clock-handover), a clock at a time
-		for c in $held_clocks { clock-handover $app $ns $c.clock $node.waits.rollout $ns_lease }
+		for c in $held_clocks { clock-handover $app $ns $c.clock $node.waits.rollout $ns_lease $evidence }
 		for c in $finishing_clocks { clock-finish $app $ns $c.clock $ns_lease }
 		# 15. record
 		record-release $app_info.dir $node $pushed --tenant=$tenant
