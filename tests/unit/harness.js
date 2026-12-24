@@ -1237,3 +1237,46 @@ export async function nestedTimerMisses(times = 30) {
     return { missed };
   } finally { await browser.close(); await server.shutdown(); }
 }
+
+// A click whose handler fetches and then navigates (`location.href`), the server answering /nav after `delay` ms, then the flush, then `goto` (or `reload`): the error
+// the next navigation fails with, or null (scenarios/pageerrors.ts flush: a turn the page's own navigation rejects).
+export async function flushThenNavigate({ delay = 50, then = "goto" } = {}) {
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, async (r) => {
+    const path = new URL(r.url).pathname;
+    if (path === "/nav") await new Promise((res) => setTimeout(res, delay));
+    return new Response(path === "/" ? "<!doctype html><button id=go onclick=\"(async () => { await fetch('/x'); location.href = '/nav' })()\">x</button>" : "<!doctype html><p>" + path, { headers: { "content-type": "text/html" } });
+  });
+  const { chromium } = await import("npm:playwright@1.65.1");
+  const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
+  try {
+    const url = `http://127.0.0.1:${server.addr.port}/`;
+    let failures = 0, last = null;
+    for (let i = 0; i < 5; i++) {
+      const page = await browser.newPage();
+      const watch = await watchPageErrors(page, () => {}, url.slice(0, -1));
+      await page.goto(url);
+      await page.click("#go");
+      await watch.flush(5000);
+      try { await (then === "reload" ? page.reload() : page.goto(url + "next")); } catch (e) { failures++; last = String(e.message).split("\n")[0]; }
+      await page.close().catch(() => {});
+    }
+    return { failures, last };
+  } finally { await browser.close(); await server.shutdown(); }
+}
+
+// What the flush answers when the page is closed, has crashed, or the browser is gone, and how long it took.
+export async function flushOfGone(kind) {
+  const { chromium } = await import("npm:playwright@1.65.1");
+  const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
+  try {
+    const page = await browser.newPage();
+    const watch = await watchPageErrors(page, () => {}, "http://127.0.0.1:1");
+    await page.goto("about:blank");
+    if (kind === "closed") await page.close();
+    if (kind === "crashed") { const crashed = new Promise((r) => page.once("crash", r)); page.goto("chrome://crash").catch(() => {}); await crashed; }
+    if (kind === "disconnected") await browser.close();
+    const t0 = Date.now();
+    const answer = await watch.flush(20_000);
+    return { answer, quick: Date.now() - t0 < 10_000 };
+  } finally { await browser.close().catch(() => {}); }
+}

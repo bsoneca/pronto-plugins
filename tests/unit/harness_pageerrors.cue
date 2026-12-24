@@ -218,4 +218,24 @@ cases: {
 		{call: "harness.nestedTimerMisses", args: [30]},
 		{get: "missed", expect: 0, why: "on one message turn alone it was missed in about nine of ten clicks"},
 	]}
+
+	// A click whose handler fetches and then navigates, the server answering /nav after 50 ms: the page's own navigation rejects a turn of the flush, and the next `open` or `reload` must not collide with it.
+	"a flush during the page's own slow navigation does not make the next goto fail": {suite: "harness", steps: [
+		{call: "harness.flushThenNavigate", args: [{delay: 50, then: "goto"}]},
+		{get: "failures", expect: 0, why: "on one retry-less turn after the sleep, every goto was interrupted by the page's navigation"},
+	]}
+	"a flush during the page's own slow navigation does not make the next reload fail": {suite: "harness", steps: [
+		{call: "harness.flushThenNavigate", args: [{delay: 50, then: "reload"}]},
+		{get: "failures", expect: 0},
+	]}
+	// What the retry does when there is nothing to ask: a closed or a crashed page answers at once, and a gone browser (covered above) is silent.
+	"a closed page answers the flush at once": {suite: "harness", steps: [
+		{call: "harness.flushOfGone", args: ["closed"]},
+		{get: "answer", expect: "answered"},
+	]}
+	"a crashed page answers the flush without waiting for its limit": {suite: "harness", steps: [
+		{call: "harness.flushOfGone", args: ["crashed"]},
+		{keep: "r"}, {get: "answer", expect: "answered"},
+		{use: "r"}, {get: "quick", expect: true},
+	]}
 }

@@ -60,6 +60,8 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
   // own queue has not reached yet (a rejected promise, an async handler, a throw in a 0 ms timer) is reported in a later task than a plain evaluate answers in.
   // So the call waits for one MessageChannel turn (which comes after the tasks queued before it), sleeps 10 ms here in the runner, not in the page (a page that
   // replaces or pauses setTimeout is still answered), and waits for a second turn, which catches an error that a 0 ms timer's own 0 ms timer throws.
+  // A turn that rejects (the page began a navigation of its own during the sleep) is asked once more. A page waiting for a slow navigation does not answer until the server
+  // does: `open` and `reload`, which flush for 5 s at most, can wait that long, and a final flush whose navigation hangs for a minute is reported as silent.
   // A limit: a timer set for longer than that wait, or a chain of more timers, can still be missed. A sandboxed page whose scripts are off runs no call at all, and is not flushed.
   // A page that does not answer within `ms` is "silent" (the runner gives it the minute wedged() gives a page, then treats it as wedged).
   return {
@@ -69,7 +71,7 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
       let timer: ReturnType<typeof setTimeout> | undefined;
       const turn = () => page.evaluate(() => new Promise<number>((r) => { const ch = new MessageChannel(); ch.port1.onmessage = () => r(0); ch.port2.postMessage(0); }));
       const silent = new Promise<"silent">((r) => { timer = setTimeout(() => r("silent"), ms); });
-      try { return await Promise.race([turn().then(() => new Promise((r) => setTimeout(r, 10))).then(turn).then(() => "answered" as const, () => (page.context().browser()?.isConnected() === false ? "silent" as const : "answered" as const)), silent]); }
+      try { return await Promise.race([turn().then(() => new Promise((r) => setTimeout(r, 10))).then(turn).catch(turn).then(() => "answered" as const, () => (page.context().browser()?.isConnected() === false ? "silent" as const : "answered" as const)), silent]); }
       finally { clearTimeout(timer); }
     },
   };
