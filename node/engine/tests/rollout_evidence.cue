@@ -91,6 +91,10 @@ _secretUrl: "postgres://app:Zq9straddlePasswordValue1234567890abcd@db:5432/x"
 	refuseText: *"" | string
 	garble: *[] | [...string]
 	big: *[] | [...string]
+	// the reads that answer `{}`, which is not a list of items
+	empty: *[] | [...string]
+	// what the failed `rollout status` adds to its message
+	rolloutText: *"" | string
 }
 
 #RolloutEvidence: {
@@ -104,6 +108,10 @@ _secretUrl: "postgres://app:Zq9straddlePasswordValue1234567890abcd@db:5432/x"
 	noHome: *false | bool
 	// the program that bounds the reads (PRONTO_EVIDENCE_PYTHON), none for the engine's own
 	python: *"" | string
+	// a `cat` that never ends: the file's write hangs
+	slowCat: *false | bool
+	// text the first line of the evidence (the one that quotes kubectl's error) does not have
+	firstLineSilent: *[] | [...string]
 	// text the output has, and text it has not; `order` appears in that order
 	says: [...string]
 	silent: [...string]
@@ -320,7 +328,7 @@ rolloutEvidence: "a credential in an event, a log and a termination message": {
 			(#Pod & {
 				name: "aprende-electric-hhh", restarts: 1, created: "2026-01-01T00:00:03Z"
 				state: waiting: {reason: "CrashLoopBackOff", message: "back-off 40s restarting failed container=electric"}
-				lastState: terminated: {exitCode: 1, reason: "Error", message: "dial postgres://app:termsecret@db:5432/app failed\nsecond line"}
+				lastState: terminated: {exitCode: 1, reason: "Error", message: "dial postgres://app:termsecret@db:5432/app failed\nPASSWORD=termpw8\nlater termtail9"}
 			}).out,
 			(#Pod & {name: "aprende-electric-hhi", created: "2026-01-01T00:00:02Z"}).out,
 			(#Pod & {name: "aprende-electric-hhj", created: "2026-01-01T00:00:01Z"}).out,
@@ -349,9 +357,9 @@ rolloutEvidence: "a credential in an event, a log and a termination message": {
 		"Warning Failed x1: session=***",
 		"container logs and termination messages:",
 	]
-	silent: list.Concat([_formSecrets, ["laterline26secret", "hunter2", "tok-abcdef123456", "abcdefghijklmnop", "two words", "termsecret", "envsecret", "app-secrets", "rsabody16", "dial postgres://app", "second line"]])
+	silent: list.Concat([_formSecrets, ["termpw8", "termtail9", "laterline26secret", "hunter2", "tok-abcdef123456", "abcdefghijklmnop", "two words", "termsecret", "envsecret", "app-secrets", "rsabody16", "dial postgres://app", "second line"]])
 	fileSays: ["connecting to postgres://***@db:5432/app", "DATABASE_PASSWORD=***", "Authorization: ***", "password: ***", "***private key***", "dial postgres://***@db:5432/app failed"]
-	fileSilent: list.Concat([_formSecrets, ["hunter2", "tok-abcdef123456", "abcdefghijklmnop", "two words", "termsecret", "rsabody16"]])
+	fileSilent: list.Concat([_formSecrets, ["termpw8", "termtail9", "hunter2", "tok-abcdef123456", "abcdefghijklmnop", "two words", "termsecret", "rsabody16"]])
 }
 
 rolloutEvidence: "a credential across the column the line is cut at": {
@@ -603,7 +611,7 @@ tenantEvidence: "a tenant's failed rollout": {
 // The evidence folder of a release (`evidence-keep`): how it is found and what is left after a write of the file `ns-x-20260101T000000-1.log`.
 #Keep: {
 	why: string
-	folder: "new" | "mode0755" | "symlink" | "relative"
+	folder: "new" | "mode0755" | "symlink" | "symlinkSlash" | "symlinkDot" | "relative" | "others"
 	// files already in the folder (or in what a symlink points at), and how many days old
 	old: *[] | [...{name: string, days: int}]
 	// a `cat` that writes part of the file and fails
@@ -640,17 +648,31 @@ evidenceKeep: "a write that fails part-way": {
 	folder: "mode0755", failingCat: true, ok: false, says: "the write failed", dirMode: "700", newFile: false
 }
 evidenceKeep: "old files of ours": {
-	why: "ours older than 14 days go; a recent one of ours, a .log of another name and any other file stay"
+	why: "only our own pronto-evidence- files older than 14 days go: one 13 days old, a recent one, a .log of another name (even one in our date form) and any other file stay"
 	folder: "mode0755"
 	old: [
-		{name: "ns-deployment-aprende-electric-20250101T000000-1.log", days: 20},
-		{name: "ns-deployment-aprende-crud-20250101T000000-2.log", days: 3},
+		{name: "pronto-evidence-ns-deployment-aprende-electric-20250101T000000-1.log", days: 15},
+		{name: "pronto-evidence-ns-deployment-aprende-crud-20250101T000000-2.log", days: 13},
+		{name: "pronto-evidence-ns-deployment-aprende-auth-20250101T000000-3.log", days: 3},
+		{name: "backup-20250101T000000-1.log", days: 30},
 		{name: "notes.log", days: 30},
 		{name: "other.txt", days: 30},
-		{name: "ns-x-2025-01-01-1.log", days: 30},
+		{name: "pronto-evidence-ns-x-2025-01-01-1.log", days: 30},
 	]
 	ok: true, dirMode: "700", fileMode: "600", newFile: true
-	files: ["notes.log", "ns-deployment-aprende-crud-20250101T000000-2.log", "ns-x-2025-01-01-1.log", "other.txt"]
+	files: ["backup-20250101T000000-1.log", "notes.log", "other.txt", "pronto-evidence-ns-deployment-aprende-auth-20250101T000000-3.log", "pronto-evidence-ns-deployment-aprende-crud-20250101T000000-2.log", "pronto-evidence-ns-x-2025-01-01-1.log"]
+}
+evidenceKeep: "a symbolic link with a slash after it": {
+	why: "refused: `link/` does not get past the test for a link"
+	folder: "symlinkSlash", ok: false, says: "the folder is a symbolic link", dirMode: "755", newFile: false
+}
+evidenceKeep: "a symbolic link with a dot after it": {
+	why: "refused: `link/.` neither"
+	folder: "symlinkDot", ok: false, says: "the folder is a symbolic link", dirMode: "755", newFile: false
+}
+evidenceKeep: "a folder of another user": {
+	why: "refused before anything is changed (a folder the release user does not own)"
+	folder: "others", ok: false, says: "the folder is not a folder of the release user", dirMode: "755", newFile: false
 }
 
 // Where the folder is (`evidence-dir`): the variable, its "off", else the release user's state folder, and none where there is no absolute home.
@@ -660,3 +682,110 @@ evidenceDir: "off": {env: {PRONTO_EVIDENCE_DIR: "off", HOME: "/h"}, want: ""}
 evidenceDir: "the state folder": {env: {PRONTO_EVIDENCE_DIR: "", HOME: "/h"}, want: "/h/.local/state/pronto-release/evidence"}
 evidenceDir: "no home": {env: {PRONTO_EVIDENCE_DIR: "", HOME: ""}, want: ""}
 evidenceDir: "a relative home": {env: {PRONTO_EVIDENCE_DIR: "", HOME: "relative/home"}, want: ""}
+
+rolloutEvidence: "a secret on an earlier line of a refused read's stderr": {
+	why: "the name is on a line before the last two: the whole of stderr is masked before it is shortened, so the value two lines later is not printed"
+	scenario: {
+		pods: [(#Pod & {name: "aprende-electric-ttt"}).out]
+		refuse: ["events"]
+		refuseText: ":\nAuthorization:\n  abcshort99\n  second line"
+	}
+	says: ["events: NOT READ: exit 1:", "Authorization:***"]
+	silent: ["abcshort99", "second line"]
+	noFile: true
+}
+
+rolloutEvidence: "a stderr longer than 4 KiB": {
+	why: "kubectl's stderr is kept as its last 4 KiB without its partial first line (here the only line, whose name is gone), and the output says it was cut"
+	scenario: {
+		pods: [(#Pod & {name: "aprende-electric-uuu"}).out]
+		refuse: ["events"]
+		refuseText: ": Authorization: " + strings.Repeat("partialsecret ", 400)
+	}
+	says: ["events: NOT READ: exit 1: [stderr was cut to its last 4 KiB]"]
+	silent: ["partialsecret"]
+	noFile: true
+}
+
+_digest: "3636" + strings.Repeat("ab", 30)
+
+rolloutEvidence: "a failed image pull keeps the image name and tag readable": {
+	why: "the userinfo rule must not take the registry host, the name and the tag of an image for user:pass; the digest alone is masked"
+	scenario: {
+		pods: [(#Pod & {name: "aprende-electric-vvv"}).out]
+		events: "aprende-electric-vvv": [(#Ev & {msg: "Failed to pull image \"127.0.0.1:5000/brawl-chess-database:18@sha256:\(_digest)\": rpc error: not found"}).out]
+		logs: "aprende-electric-vvv/electric": "x\n"
+	}
+	says: ["Failed to pull image \"127.0.0.1:5000/brawl-chess-database:18@sha256:***\": rpc error: not found"]
+	silent: [_digest, "/***@sha256"]
+}
+
+rolloutEvidence: "an answer that is not a list of items": {
+	why: "`{}` for the pods is not an empty list: it is NOT READ, and the evidence is not complete"
+	scenario: {
+		pods: [(#Pod & {name: "aprende-electric-www"}).out]
+		empty: ["pods"]
+	}
+	says: [
+		"NOT READ: the pods (-l app=aprende-electric): the answer had no list of items, so it was not read",
+		"INCOMPLETE: 1 part(s) NOT READ",
+	]
+	silent: ["is complete: every part was read", "the Deployment has no pods"]
+	noFile: true
+}
+
+rolloutEvidence: "a secret in kubectl's own error": {
+	why: "the first line of the evidence quotes kubectl's error: it is masked (the final account of the failure keeps kubectl's message whole)"
+	scenario: {
+		pods: [(#Pod & {name: "aprende-electric-xxx"}).out]
+		rolloutText: " password=firstsecret5"
+	}
+	says: ["did not finish its rollout"]
+	firstLineSilent: ["firstsecret5"]
+}
+
+rolloutEvidence: "a name and its value on the next line": {
+	why: "an environment dump names DB_PASSWORD on one line and gives its value on the next, in an event and in a log"
+	scenario: {
+		pods: [(#Pod & {name: "aprende-electric-yyy"}).out]
+		events: "aprende-electric-yyy": [(#Ev & {msg: "dump: name: DB_PASSWORD\nvalue: pairsecret10"}).out, (#Ev & {msg: "{\"name\":\"API_TOKEN\",\"value\":\"pairsecret12\"}", ts: "2026-01-01T00:01:01Z"}).out]
+		logs: "aprende-electric-yyy/electric": "- name: DB_PASSWORD\n  value: pairlogsecret11\n"
+	}
+	says: ["the evidence of deployment/aprende-electric is complete"]
+	silent: ["pairsecret10", "pairsecret12", "pairlogsecret11"]
+	fileSays: ["name: DB_PASSWORD"]
+	fileSilent: ["pairlogsecret11"]
+}
+
+rolloutEvidence: "a write of the file that never ends": {
+	why: "a stuck disk: the write is stopped at the time bound with its partial file removed, the output says it was not kept, and the release still fails and rolls back"
+	scenario: {
+		pods: [(#Pod & {name: "aprende-electric-zzz"}).out]
+		logs: "aprende-electric-zzz/electric": "the app said hello\n"
+	}
+	slowCat: true
+	bounds: {seconds: 3, call: 2}
+	maxSeconds: 40
+	says: ["container logs and termination messages: NOT KEPT, writing", "the write took longer than its time bound", "INCOMPLETE: 1 part(s) NOT READ"]
+	silent: ["the app said hello", "is complete: every part was read"]
+	noFile: true
+}
+
+// What an engineer needs stays readable: each of these comes out of the mask exactly as it went in.
+maskReadable: [
+	"failed to start container \"auth\": Error response from daemon: failed to create task: exec: \"/app/auth\": executable file not found in $PATH",
+	"deployment/aprende-auth in aprende did not finish its rollout (kubectl rollout status deployment/aprende-auth: error: deployment \"aprende-auth\" exceeded its progress deadline)",
+	"Failed to pull image \"127.0.0.1:5000/aprende-auth:release\": rpc error: code = NotFound desc = failed to pull and unpack image",
+	"Error: secret \"aprende-service-token\" not found",
+	"Error from server (NotFound): secrets \"aprende-service-token\" not found",
+	"signal: killed, author: bob, design: x, signature algorithm unsupported",
+	"MountVolume.SetUp failed for volume \"jwt-config\": secret \"aprende-jwt\" not found",
+]
+
+// Masking a long run that holds no secret takes milliseconds: a log of 256 KiB in each shape that made a rule slow, under `seconds`.
+maskTimed: [string]: {unit: string, times: int, seconds: int}
+maskTimed: "dashes":   {unit: "a-a-a-", times: 43000, seconds: 3}
+maskTimed: "colons":   {unit: "a:a:a:", times: 43000, seconds: 3}
+maskTimed: "dots":     {unit: "a.b.c.", times: 43000, seconds: 3}
+maskTimed: "key runs": {unit: "a-key-", times: 43000, seconds: 3}
+maskTimed: "ats":      {unit: "a@a@", times: 65000, seconds: 3}

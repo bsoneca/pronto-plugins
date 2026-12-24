@@ -88,6 +88,8 @@ groups: {
 		"test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back",
 		"test_every_rollout_wait_of_the_flow_prints_the_evidence_of_its_failure",
 		"test_the_evidence_limits_are_the_documented_ones",
+		"test_the_mask_keeps_what_an_engineer_needs_and_stays_fast",
+		"test_a_stderr_that_cannot_be_written_never_replaces_kubectls_error",
 		"test_the_evidence_folder_is_private_refuses_a_link_and_prunes_only_its_own_old_files",
 		"test_a_failed_read_is_never_taken_for_absent",
 		"test_schema_from_is_refused_where_it_cannot_be_read",

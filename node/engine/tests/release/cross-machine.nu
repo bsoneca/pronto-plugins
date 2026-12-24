@@ -195,7 +195,7 @@ def test_a_failed_rollout_undoes_only_the_changed_deployments [] {
 def evidence-env [w: record, c: record]: nothing -> record {
 	let bounds = if ($c | get -o bounds | default {} | is-empty) { {} } else { {PRONTO_EVIDENCE_SECONDS: ($c.bounds.seconds | into string), PRONTO_EVIDENCE_CALL_SECONDS: ($c.bounds.call | into string)} }
 	let python = if ($c | get -o python | default "" | is-empty) { {} } else { {PRONTO_EVIDENCE_PYTHON: $c.python} }
-	{PRONTO_EVIDENCE_DIR: (if ($c | get -o noHome | default false) { "off" } else { $w.dir | path join evidence })} | merge $bounds | merge $python
+	{PRONTO_EVIDENCE_DIR: (if ($c | get -o noHome | default false) { "off" } else { $w.dir | path join evidence })} | merge $bounds | merge $python | merge (if ($c | get -o slowCat | default false) { {PRONTO_EVIDENCE_CAT: ($w.dir | path join bin slowcat)} } else { {} })
 }
 
 # The mode of a file or folder, as octal digits.
@@ -214,6 +214,8 @@ def test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back [] {
 		"aprende-electric" | save -f ($w.state | path join rollout_fail)
 		mkdir ($w.state | path join evidence)
 		$c.spec.scenario | to json | save -f ($w.state | path join evidence aprende-electric.json)
+		$c.spec.scenario.rolloutText | save -f ($w.state | path join rollout_fail_text)
+		if $c.spec.slowCat { "#!/bin/sh\nsleep 30\n" | save -f ($w.dir | path join bin slowcat); ^chmod +x ($w.dir | path join bin slowcat) }
 		let started = (date now)
 		let run = (with-env (evidence-env $w $c.spec) { in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)") })
 		let took = ((date now) - $started)
@@ -223,6 +225,8 @@ def test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back [] {
 			for t in $c.spec.says { assert (has $out $t) $"($c.name): the output says ($t)\n($out)" }
 			# the text as it is, not as `has` flattens it: `# #[` and `##[` differ only in a space
 			for t in $c.spec.silent { assert (not ($out | str contains $t)) $"($c.name): the output does not say ($t)\n($out)" }
+			let first = ($run.stderr | lines | where {|l| $l | str contains "did not finish its rollout (" } | get -o 0 | default "")
+			for t in $c.spec.firstLineSilent { assert (not ($first | str contains $t)) $"($c.name): the first line does not say ($t)\n($first)" }
 			mut at = -1
 			for t in $c.spec.order {
 				let i = ($run.stderr | str index-of $t)
@@ -274,20 +278,23 @@ def keep-case [name: string, c: record] {
 		"new" => $real
 		"mode0755" => { mkdir $real; ^chmod 755 $real; $real }
 		"symlink" => { let target = ($w.dir | path join elsewhere); mkdir $target; ^chmod 755 $target; ^ln -s $target $real; $real }
+		"symlinkSlash" => { let target = ($w.dir | path join elsewhere); mkdir $target; ^chmod 755 $target; ^ln -s $target $real; $"($real)/" }
+		"symlinkDot" => { let target = ($w.dir | path join elsewhere); mkdir $target; ^chmod 755 $target; ^ln -s $target $real; $"($real)/." }
+		"others" => "/usr"
 		"relative" => "evidence-relative"
 	}
-	let at = if $c.folder == "symlink" { $w.dir | path join elsewhere } else { $real }
+	let at = if $c.folder in [symlink symlinkSlash symlinkDot] { $w.dir | path join elsewhere } else if $c.folder == "others" { "/usr" } else { $real }
 	for o in $c.old {
 		let f = ($at | path join $o.name)
 		"old" | save -f $f
 		^touch -t ((date now) - ($o.days * 1day) | format date "%Y%m%d%H%M") $f
 	}
 	if $c.failingCat { "#!/bin/sh\nprintf part\nexit 1\n" | save -f ($w.dir | path join bin cat); ^chmod +x ($w.dir | path join bin cat) }
-	let file = "ns-x-20260101T000000-1.log"
+	let file = "pronto-evidence-ns-x-20260101T000000-1.log"
 	let r = (in-world $w -c (script $w $"evidence-keep '($dir)' '($file)' 'the text' | to json --raw"))
 	let got = if $r.exit_code == 0 { $r.stdout | from json } else { {ok: null, why: $r.stderr} }
 	let there = ($at | path join $file)
-	let left = (if ($at | path exists) { ls -a $at | get name | path basename | where {|n| $n not-in [. .. $file] } | sort } else { [] })
+	let left = (if ($at | path exists) and $c.folder != "others" { ls -a $at | get name | path basename | where {|n| $n not-in [. .. $file] } | sort } else { [] })
 	let facts = {
 		ok: $got.ok
 		says: ($got.why | str contains $c.says)
@@ -321,6 +328,41 @@ def test_the_evidence_folder_is_private_refuses_a_link_and_prunes_only_its_own_o
 	}
 	rm -rf $w.dir
 	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
+def test_the_mask_keeps_what_an_engineer_needs_and_stays_fast [] {
+	print "test an error that names the auth Deployment, a missing Secret or an image stays readable, and masking 256 KiB of each shape that made a rule slow takes milliseconds (tests/rollout_evidence.cue)..."
+	let readable = (test-data maskReadable)
+	assert equal $readable.exit_code 0 $readable.stderr
+	let w = (sandbox)
+	let cases = ($readable.stdout | from json)
+	let r = (with-env {MASK_IN: ($cases | to json --raw)} { in-world $w -c (script $w '$env.MASK_IN | from json | each {|t| mask-message $t } | to json --raw') })
+	assert equal $r.exit_code 0 $r.stderr
+	assert equal ($r.stdout | from json) $cases "what an engineer needs was masked"
+	let timed = (test-data maskTimed)
+	assert equal $timed.exit_code 0 $timed.stderr
+	for c in ($timed.stdout | from json | transpose name spec) {
+		let t = (with-env {MASK_UNIT: $c.spec.unit, MASK_N: ($c.spec.times | into string)} {
+			in-world $w -c (script $w 'let t = (1..($env.MASK_N | into int) | each {$env.MASK_UNIT} | str join); let d = (timeit { mask-credentials $t | ignore }); {bytes: ($t | str length), ms: (($d / 1ms) | math round | into int)} | to json --raw')
+		})
+		assert equal $t.exit_code 0 $t.stderr
+		let got = ($t.stdout | from json)
+		print $"  ($c.name): ($got.bytes) bytes masked in ($got.ms) ms"
+		assert ($got.ms < ($c.spec.seconds * 1000)) $"($c.name): ($got.bytes) bytes took ($got.ms) ms, bound ($c.spec.seconds) s"
+	}
+	rm -rf $w.dir
+}
+
+def test_a_stderr_that_cannot_be_written_never_replaces_kubectls_error [] {
+	print "test the evidence of a failed wait, run with a stderr nobody reads (a broken pipe), still ends with kubectl's own error..."
+	let w = (sandbox)
+	"aprende-electric" | save -f ($w.state | path join rollout_fail)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let body = $"source ($release_nu); try { rollout-wait 'deployment/aprende-electric' aprende 1 {keep: '', tenant: false} } catch {|e| print $e.msg }"
+	let r = (with-env {PATH: $path, FAKE_DIR: $w.state} { do { cd $w.app; ^sh -c '{ "$0" --no-config-file -c "$1" 2>&1 1>&3 3>&- | true; } 3>&1' $nu.current-exe $body } | complete })
+	assert (has $r.stdout "exceeded its progress deadline") $"kubectl's error was replaced: ($r.stdout)"
+	assert (not (has $r.stdout "I/O error")) $r.stdout
+	rm -rf $w.dir
 }
 
 def test_every_rollout_wait_of_the_flow_prints_the_evidence_of_its_failure [] {

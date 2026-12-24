@@ -94,7 +94,7 @@ def --wrapped kubectl-json [...args: string]: nothing -> any {
 # Bounds (`evidence-limits`): all reads together take `seconds` at most, each one `call` seconds at most (a process of its own, killed when it hangs), an answer is read
 # up to 1 MiB; at most `pods` pods and `containers` containers each are described, `events` events a pod, and a line is cut at `width` characters; a log is read as its
 # last `logLines` lines and at most `logBytes` bytes (`kubectl logs --tail --limit-bytes`). The two time bounds can be shortened by PRONTO_EVIDENCE_SECONDS and
-# PRONTO_EVIDENCE_CALL_SECONDS, and the program that runs kubectl bounded named by PRONTO_EVIDENCE_PYTHON (python3): the tests use them. Each answer is parsed on its
+# PRONTO_EVIDENCE_CALL_SECONDS, and the program that runs kubectl bounded named by PRONTO_EVIDENCE_PYTHON (python3) and the program that copies the file (PRONTO_EVIDENCE_CAT, cat): the tests use them. Each answer is parsed on its
 # own, so one that is broken or too big is NOT READ and the rest goes on. A read that fails, times out or is skipped prints `NOT READ`, a part the bounds left out
 # says so, and the closing line counts both: "complete" is said only when nothing was missed.
 const evidence_seconds = 60
@@ -123,41 +123,67 @@ export def evidence-dir []: nothing -> string {
 }
 
 # Writes `text` as the new file `name` in the evidence folder `dir`: {ok, why}. The folder must be an absolute path, not a symbolic link (chmod would change what it
-# points at) and the release user's own; it is made mode 0700 and the file is mode 0600. A write that fails leaves no partial file. Then the folder's own evidence
-# files (this exact name: <namespace>-<what>-<yyyymmddThhmmss>-<pid>.log) older than 14 days are deleted, and nothing else.
-export def evidence-keep [dir: string, name: string, text: string]: nothing -> record {
-	let script = 'case "$1" in /*) ;; *) echo "the folder is not an absolute path" >&2; exit 3 ;; esac
-if [ -L "$1" ]; then echo "the folder is a symbolic link" >&2; exit 3; fi
+# points at; a trailing `/` or `/.` is taken off before that test) and the release user's own; it is made mode 0700 and the file is mode 0600. A write that fails
+# or takes longer than `seconds` leaves no partial file. Then the folder's own evidence files (this exact name: pronto-evidence-<namespace>-<what>-<yyyymmddThhmmss>-<pid>.log)
+# older than 14 days are deleted, and nothing else.
+export def evidence-keep [dir: string, name: string, text: string, seconds: float = 10.0]: nothing -> record {
+	let script = 'd="$1"
+while :; do case "$d" in ?*/) d="${d%/}" ;; ?*/.) d="${d%/.}" ;; *) break ;; esac; done
+case "$d" in /*) ;; *) echo "the folder is not an absolute path" >&2; exit 3 ;; esac
+if [ -L "$d" ]; then echo "the folder is a symbolic link" >&2; exit 3; fi
 umask 077
-mkdir -p "$1" || exit 4
-if [ ! -d "$1" ] || [ ! -O "$1" ]; then echo "the folder is not a folder of the release user" >&2; exit 3; fi
-chmod 700 "$1" || exit 4
-f="$1/$2"
-if ! cat > "$f"; then rm -f "$f"; echo "the write failed" >&2; exit 5; fi
-find "$1" -maxdepth 1 -type f -mtime +14 -name "*.log" 2>/dev/null | grep -E "/[a-z0-9._-]+-[0-9]{8}T[0-9]{6}-[0-9]+[.]log$" | while IFS= read -r old; do rm -f "$old"; done
+mkdir -p "$d" || exit 4
+if [ ! -d "$d" ] || [ ! -O "$d" ]; then echo "the folder is not a folder of the release user" >&2; exit 3; fi
+chmod 700 "$d" || exit 4
+f="$d/$2"
+if ! ${PRONTO_EVIDENCE_CAT:-cat} > "$f"; then rm -f "$f"; echo "the write failed" >&2; exit 5; fi
+find "$d" -maxdepth 1 -type f -mtime +14 -name "pronto-evidence-*.log" 2>/dev/null | grep -E "/pronto-evidence-[a-z0-9._-]+-[0-9]{8}T[0-9]{6}-[0-9]+[.]log$" | while IFS= read -r old; do rm -f "$old"; done
 exit 0'
-	let w = ($text | ^sh -c $script sh $dir $name | complete)
+	# the write has the evidence's time bound too (a folder on a stuck disk): a process of its own, killed with its children, its partial file removed
+	let runner = 'import subprocess,sys,os,signal
+t=float(sys.argv[1]); d=sys.argv[3]; n=sys.argv[4]
+p=subprocess.Popen(["sh","-c",sys.argv[2],"sh",d,n],stdin=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+try:
+    _,err=p.communicate(sys.stdin.buffer.read(),timeout=t)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid,signal.SIGKILL); p.communicate()
+    try: os.remove(os.path.join(d.rstrip("/"),n))
+    except OSError: pass
+    sys.stderr.write("the write took longer than its time bound and was stopped"); sys.exit(124)
+sys.stderr.write(err.decode("utf-8","replace")); sys.exit(p.returncode)'
+	let python = ($env.PRONTO_EVIDENCE_PYTHON? | default "python3")
+	let w = if (which $python | is-empty) {
+		$text | ^sh -c $script sh $dir $name | complete
+	} else {
+		$text | ^$python -I -c $runner ($seconds | into string) $script $dir $name | complete
+	}
 	{ok: ($w.exit_code == 0), why: (mask-message ($w.stderr | str trim))}
 }
 
 # The text with credentials hidden. A pattern cannot know every form, so it errs toward hiding: from a sensitive name (password, secret, token, cookie, session,
 # signature, credential, authorization, dsn, key, and a name that holds one: `AWS_SECRET_ACCESS_KEY`, `db_key`; and `auth`, `_auth`, `jwt`, `sig` as whole names) through the
 # separator that follows it (`=`, `:`, `,`, `=>`, `%3D`, `%3A`, or whitespace and a quote, with a quote or an escaped quote before it) to the end of the line is hidden; so is a URL's userinfo up to the last
-# `@` of its token (with a scheme or without: `user:pass@host`), an email address, a flag's value (`--password x`), a bearer or basic header, a JSON web token, the well
+# `@` of its token (with a scheme or without: `user:pass@host`, but never the `@` of an image's `@sha256:` digest, which is masked as a long token alone), an email address, a flag's value (`--password x`), a bearer or basic header, a JSON web token, the well
 # known token prefixes, any run of 40 or more token characters, and a private key block. Control characters go too (a log's colours). What it does not cover is said in node/README.md.
 export def mask-credentials [text: string]: nothing -> string {
 	$text
 	| str replace -r -a '\x1b\[[0-9;]*[A-Za-z]' ''
 	| str replace -r -a '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]' ' '
 	| str replace -r -a r#'(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----|$)'# '***private key***'
-	| str replace -r -a r#'(?i)([a-z][a-z0-9+.-]*://)\S*@'# '${1}***@'
-	| str replace -r -a r#'(?i)\b[a-z0-9._~%+-]+:[^\s@/]+@'# '***@'
-	| str replace -r -a r#'(?i)[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+'# '***@***'
-	| str replace -r -a r#'(?i)(--?[a-z0-9_-]*(?:pass|pwd|secret|token|key|cookie|session|signature|credential|dsn)[a-z0-9_-]*[ =]+)\S+'# '${1}***'
-	| str replace -r -a r#'(?i)((?:[a-z0-9_.-]*(?:pass|pwd|secret|token|cookie|session|signature|credential|authorization|dsn|key)[a-z0-9_.-]*|(?:[a-z0-9.-]*[_-])?(?:auth|jwt|sig))(?:\\*["'])?\s*(?:=>|[:=,]|%3[ad]|\s["']))[^\n]*'# '${1}***'
+	| str replace -a '@sha256:' (char -u e000)
+	| str replace -r -a r#'(?i)([a-z][a-z0-9+.-]{0,30}://)\S{0,512}@'# '${1}***@'
+	| str replace -r -a r#'(?i)\b[a-z0-9._~%+-]{1,64}:[^\s@/]{1,256}@'# '***@'
+	| str replace -r -a r#'(?i)[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,8}'# '***@***'
+	| str replace -r -a r#'(?i)(--?[a-z0-9_-]{0,48}(?:pass|pwd|secret|token|key|cookie|session|signature|credential|dsn)[a-z0-9_-]{0,48}[ =]+)\S+'# '${1}***'
+	| str replace -r -a r#'(?i)(\bname["']?\s*[:=]\s*["']?[a-z0-9_.-]{0,64}(?:pass|pwd|secret|token|key|cookie|session|signature|credential|authorization|dsn)[a-z0-9_.-]{0,64}["']?\s*[,/;]?\s*["']?value["']?\s*[:=]\s*)[^\n]*'# '${1}***'
+	| str replace -r -a r#'(?i)([a-z0-9_.-]{0,64}(?:pass|pwd|secret|token|cookie|session|signature|credential|authorization|dsn|key)[a-z0-9_.-]{0,64}(?:\\{0,3}["'])?\s*(?:=>|[:=,]|%3[ad]))[^\n]*'# '${1}***'
+	| str replace -r -a r#'(?i)([a-z0-9_.-]{0,64}(?:pass|pwd|token)[a-z0-9_.-]{0,64}\s+["'])[^\n]*'# '${1}***'
+	| str replace -r -a r#'(?i)([a-z0-9._-]{0,64}(?:auth|jwt|sig)\s*(?:=|%3[ad]))[^\n]*'# '${1}***'
+	| str replace -r -a r#'(?i)([a-z0-9.]{0,64}_auth\s*:|\\{0,3}"(?:auth|jwt|sig)\\{0,3}"\s*:\s*\\{0,3}["'])[^\n]*'# '${1}***'
 	| str replace -r -a r#'(?i)\b(bearer|basic|token)\s+[a-z0-9._~+/=-]{8,}'# '${1} ***'
 	| str replace -r -a r#'\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|sk-|sk_live_|pk_live_|AKIA|ASIA|AIza)[A-Za-z0-9_-]{8,}'# '***'
 	| str replace -r -a r#'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*'# '***'
+	| str replace -a (char -u e000) '@sha256:'
 	| str replace -r -a r#'[A-Za-z0-9+/_-]{40,}={0,2}'# '***'
 }
 
@@ -172,7 +198,7 @@ def break-commands [text: string]: nothing -> string {
 }
 
 # kubectl, run in a process that is killed after `seconds` (124 and a word of it) or when the evidence's deadline has passed (125); an answer over 1 MiB is not read (126); no
-# python3 is 127. The last 4 KiB of stderr are kept.
+# python3 is 127. The last 4 KiB of stderr are kept (the first, partial line dropped, and a line says so).
 def --wrapped bounded-kubectl [deadline: datetime, ...args: string]: nothing -> record {
 	let left = (($deadline - (date now)) / 1sec)
 	if $left <= 0 { return {exit_code: 125, stdout: "", stderr: $"skipped: the evidence's time budget was spent"} }
@@ -187,7 +213,13 @@ except subprocess.TimeoutExpired:
     sys.stderr.write("no answer in %s s: killed" % sys.argv[1]); sys.exit(124)
 if len(r.stdout)>1048576:
     sys.stderr.write("the answer was over 1 MiB, so it was not read"); sys.exit(126)
-sys.stdout.write(r.stdout.decode("utf-8","replace")); sys.stderr.write(r.stderr[-4096:].decode("utf-8","replace")); sys.exit(r.returncode)'
+err=r.stderr
+cut=len(err)>4096
+if cut:
+    err=err[-4096:]
+    i=err.find(b"\n")
+    err=err[i+1:] if i>=0 else b""
+sys.stdout.write(r.stdout.decode("utf-8","replace")); sys.stderr.write(err.decode("utf-8","replace")+("\n[stderr was cut to its last 4 KiB]" if cut else "")); sys.exit(r.returncode)'
 	^$python -I -c $script $secs ...$args | complete
 }
 
@@ -200,14 +232,27 @@ def evidence-line [text: string] {
 
 # What a failed read said, in a line (masked before it is cut).
 def evidence-why [r: record]: nothing -> string {
-	let said = ($r.stderr | str trim | lines | where {|l| $l | str trim | is-not-empty } | last 2 | str join " / ")
-	$"exit ($r.exit_code)(if ($said | is-empty) { '' } else { ': ' + (mask-message $said) })"
+	# the whole of stderr is masked first (a name on an earlier line hides what follows it), and only then shortened to its last two lines; the word that it was cut is added after
+	let marker = "[stderr was cut to its last 4 KiB]"
+	let all = ($r.stderr | str trim | lines | where {|l| $l | str trim | is-not-empty })
+	let cut = ($all | any {|l| $l == $marker })
+	let said = ($all | where {|l| $l != $marker } | str join " / ")
+	let masked = (if ($said | is-empty) { "" } else { mask-message $said })
+	let short = ($masked | split row " / " | last 2 | str join " / ")
+	let short = (if $cut { ([$short $marker] | where {|t| $t != "" } | str join " / ") } else { $short })
+	$"exit ($r.exit_code)(if ($short | is-empty) { '' } else { ': ' + $short })"
 }
 
 # A read's answer as JSON, parsed on its own: {ok, value, why}. A read that failed, or an answer that is not JSON, is not read.
-def evidence-answer [r: record]: nothing -> record {
+def evidence-answer [r: record, --items]: nothing -> record {
 	if $r.exit_code != 0 { return {ok: false, value: null, why: (evidence-why $r)} }
-	try { {ok: true, value: ($r.stdout | from json), why: ""} } catch { {ok: false, value: null, why: "the answer was not JSON, so it was not read"} }
+	let v = (try { {value: ($r.stdout | from json)} } catch { null })
+	if $v == null { return {ok: false, value: null, why: "the answer was not JSON, so it was not read"} }
+	# a list answer must be a record that holds a list of items: `{}` is not an empty list
+	if $items and not ((($v.value | describe) | str starts-with "record") and (($v.value | get -o items | describe) =~ '^(list|table)')) {
+		return {ok: false, value: null, why: "the answer had no list of items, so it was not read"}
+	}
+	{ok: true, value: $v.value, why: ""}
 }
 
 # A container's state or last state in a line: its kind, reason, exit code and times. A termination message is the app's own text and goes to the file (`state-message`).
@@ -268,7 +313,7 @@ def rollout-evidence-read [target: string, ns: string, why: string, ev: record] 
 	} else {
 		let sel = ($labels | items {|k, v| $"($k)=($v)" } | str join ",")
 		# the new ReplicaSet is the one at the Deployment's revision: its pods are the ones the failed rollout made, and come first
-		let rs = (evidence-answer (bounded-kubectl $deadline get replicasets -n $ns -l $sel -o json))
+		let rs = (evidence-answer --items (bounded-kubectl $deadline get replicasets -n $ns -l $sel -o json))
 		let new_hash = if $rs.ok {
 			try { $rs.value | get -o items | default [] | where {|r| $revision != "" and ((($r.metadata?.annotations? | default {}) | get -o "deployment.kubernetes.io/revision" | default "") == $revision) } | get -o 0 | default {} | get -o metadata.labels | default {} | get -o "pod-template-hash" | default "" } catch { "" }
 		} else { "" }
@@ -280,7 +325,7 @@ def rollout-evidence-read [target: string, ns: string, why: string, ev: record] 
 			$unread += 1
 		}
 		let nh = $new_hash
-		let p = (evidence-answer (bounded-kubectl $deadline get pods -n $ns -l $sel -o json))
+		let p = (evidence-answer --items (bounded-kubectl $deadline get pods -n $ns -l $sel -o json))
 		if not $p.ok {
 			evidence-line $"  NOT READ: the pods \(-l ($sel)): ($p.why)"
 			$unread += 1
@@ -354,9 +399,9 @@ def rollout-evidence-read [target: string, ns: string, why: string, ev: record] 
 				}
 			}
 			if ($file | is-not-empty) {
-				let name = $"($ns)-($target | str replace -a '/' '-')-(date now | format date '%Y%m%dT%H%M%S')-($nu.pid).log"
+				let name = $"pronto-evidence-($ns)-($target | str replace -a '/' '-')-(date now | format date '%Y%m%dT%H%M%S')-($nu.pid).log"
 				let text = ($file | str join "\n")
-				let w = (evidence-keep $keep $name $text)
+				let w = (evidence-keep $keep $name $text ([(($deadline - (date now)) / 1sec) 2.0] | math max))
 				if $w.ok {
 					evidence-line $"  container logs and termination messages: ($text | lines | length) lines, masked, mode 0600, in ($keep | path join $name)"
 				} else {
@@ -408,7 +453,7 @@ def pod-evidence [pod: record, ns: string, deadline: datetime, is_new: bool, kno
 			$containers = ($containers | append {name: $c.name, restarts: ($s.restartCount? | default 0)})
 		}
 	}
-	let ev = (evidence-answer (bounded-kubectl $deadline get events -n $ns --field-selector $"involvedObject.kind=Pod,involvedObject.name=($name)" -o json))
+	let ev = (evidence-answer --items (bounded-kubectl $deadline get events -n $ns --field-selector $"involvedObject.kind=Pod,involvedObject.name=($name)" -o json))
 	if not $ev.ok {
 		evidence-line $"    events: NOT READ: ($ev.why)"
 		$unread += 1
@@ -447,7 +492,8 @@ def evidence-log [label: string, r: record]: nothing -> record {
 # `ev` is {keep, tenant} (`rollout-evidence`).
 def rollout-wait [target: string, ns: string, seconds: int, ev: record] {
 	try { kubectl-ok rollout status $target -n $ns $"--timeout=($seconds)s" } catch {|e|
-		rollout-evidence $target $ns $e.msg $ev
+		# its own try: nothing it does (a stderr that cannot be written to) may replace kubectl's error
+		try { rollout-evidence $target $ns $e.msg $ev } catch { null }
 		error make {msg: $e.msg}
 	}
 }

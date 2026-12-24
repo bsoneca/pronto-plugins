@@ -24,7 +24,7 @@
 #
 # Rollout evidence (PRONTO-4872): evidence/<deployment>.json is what a Deployment whose rollout fails and its pods say when the engine reads them:
 # {"deployment": {...its JSON}, "replicasets": [...their JSON], "pods": [...their JSON], "events": {"<pod>": [...]}, "logs": {"<pod>/<container>": text, "<pod>/<container>/previous": text},
-# "top": the lines `top nodes` prints, "refuse": [reads the API refuses: deployment, replicasets, pods, events, logs, top], "refuseText": what a refusal adds to its message, "garble"/"big": [reads that answer something that is not JSON, or over 1 MiB], "hang": [reads that never answer]}. `kubectl logs` of a
+# "top": the lines `top nodes` prints, "refuse": [reads the API refuses: deployment, replicasets, pods, events, logs, top], "refuseText": what a refusal adds to its message, "garble"/"big"/"empty": [reads that answer something that is not JSON, over 1 MiB, or `{}`], and the file rollout_fail_text: what a failed `rollout status` adds to its message, "hang": [reads that never answer]}. `kubectl logs` of a
 # container with no entry says the container is not available, as an API server does; `--tail` and `--limit-bytes` cut a log as the API server does (the last lines, then the first bytes of those).
 import json, os, sys
 
@@ -506,6 +506,9 @@ def evidence_say(ev, what, text):
     if what in ev.get("garble", []):
         print("{not json")
         sys.exit(0)
+    if what in ev.get("empty", []):
+        print("{}")
+        sys.exit(0)
     if what in ev.get("big", []):
         print(" " * 1100000 + text)
         sys.exit(0)
@@ -534,7 +537,7 @@ if verb == "get" and exists("evidence") and len(args) > 1:
         for ev in evidence_files():
             if ",".join(f"{k}={v}" for k, v in ev["deployment"]["spec"]["selector"]["matchLabels"].items()) == opt("-l"):
                 evidence_read(ev, "pods")
-                out({"items": ev["pods"]})
+                evidence_say(ev, "pods", json.dumps({"items": ev["pods"]}))
     if args[1] == "events":
         pod = opt("--field-selector").split("involvedObject.name=")[1]
         for ev in evidence_files():
@@ -923,7 +926,7 @@ if verb == "rollout":
         if exists("lease_steal"):
             steal()
         if exists("rollout_fail") and read("rollout_fail") == target.split("/")[-1]:
-            fail(f"error: deployment \"{target.split('/')[-1]}\" exceeded its progress deadline")
+            fail(f"error: deployment \"{target.split('/')[-1]}\" exceeded its progress deadline" + read("rollout_fail_text"))
         # lease_steal_on_clock_rollout: another release takes the namespace once a clock's pod is up, before the CronJob is deleted
         if exists("lease_steal_on_clock_rollout") and target.split("/")[-1].endswith("-clock"):
             steal()
