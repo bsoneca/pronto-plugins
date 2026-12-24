@@ -828,6 +828,9 @@ if verb == "exec":
             sys.stdout = io.StringIO()
         if cmd.startswith("pg_dump "):
             print("-- pgroll rows\nCOPY pgroll.migrations FROM stdin;" if "--data-only" in cmd else "CREATE TABLE public.game ();")
+        elif "row security of" in stdin:
+            # `--access`: who may read and write what (db_access, a line a fact)
+            print(read("db_access", ""))
         elif "current_setting('pronto.schema_from'" in stdin:
             print(read("db_marked/" + (ns or ""), ""))
         elif "COMMENT ON DATABASE" in stdin:
