@@ -1270,9 +1270,9 @@ export async function flushThenNavigate({ delay = 50, delay2 = 0, chain = false,
 }
 
 // What the flush answers when the page is closed, has crashed, or the browser is gone. `closed`, `crashed` and `disconnected` happen before the flush starts. For `closedDuring`
-// and `crashedDuring` the page is navigating (the server HOLDS /nav, with no timer, until the flush has returned), the flush starts, and then the page goes away: an answer can
-// only come from the page going away, never from the server answering, and a crash the flush does not see ends as "silent" at the flush's 20 s limit.
-// `at` gives the times in ms from the start: the trigger (close or crash call), the page's crash event (crashedDuring), the flush's answer.
+// and `crashedDuring` the page has requested /nav, which the server HOLDS (no timer) until the flush has returned; the flush starts after that request, and then the page goes away.
+// `at` gives the times in ms from the start: the trigger (close or crash call), the page's crash event (crashedDuring), the flush's answer; `pendingAtTrigger` is whether the flush
+// had not answered yet when the page went away (the flush waited), and `quick` whether it answered within 1 s of the page going away (for the other kinds, of its start).
 export async function flushOfGone(kind) {
   const { chromium } = await import("npm:playwright@1.65.1");
   const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
@@ -1291,20 +1291,21 @@ export async function flushOfGone(kind) {
     // The crash event is awaited after the flush has answered: an answer that comes just before the event reaches this listener is an answer at once.
     const crashEvent = new Promise((r) => page.once("crash", () => { at.crashEvent = Date.now() - start; r(); }));
     // noWaitAfter: the click starts a navigation the server holds, which Playwright would otherwise wait for (30 s) when the navigation is already scheduled as the click returns.
-    if (kind.endsWith("During")) await page.click("#go", { noWaitAfter: true });
+    // The flush starts once /nav has been requested, so it starts while the page navigates.
+    if (kind.endsWith("During")) await Promise.all([page.waitForRequest("**/nav"), page.click("#go", { noWaitAfter: true })]);
     if (kind === "closed") await page.close();
     if (kind === "crashed") { const crashed = new Promise((r) => page.once("crash", r)); page.goto("chrome://crash").catch(() => {}); await crashed; }
     if (kind === "disconnected") await browser.close();
     const flushStart = Date.now() - start;
-    const flushing = watch.flush(20_000);
-    if (kind === "closedDuring") { await new Promise((r) => setTimeout(r, 200)); at.trigger = Date.now() - start; await page.close(); }
-    if (kind === "crashedDuring") { await new Promise((r) => setTimeout(r, 200)); at.trigger = Date.now() - start; page.goto("chrome://crash").catch(() => {}); }
+    let answered = false;
+    const flushing = watch.flush(20_000).then((a) => { answered = true; at.answer = Date.now() - start; return a; });
+    if (kind === "closedDuring") { await new Promise((r) => setTimeout(r, 200)); at.trigger = Date.now() - start; at.pendingAtTrigger = !answered; await page.close(); }
+    if (kind === "crashedDuring") { await new Promise((r) => setTimeout(r, 200)); at.trigger = Date.now() - start; at.pendingAtTrigger = !answered; page.goto("chrome://crash").catch(() => {}); }
     const answer = await flushing;
-    at.answer = Date.now() - start;
-    // quick: from the moment the page goes away (the crash event, the close) for the During kinds, an answer before it counting as quick; from the flush's start, 1 s, for the others.
+    // quick: for the During kinds, an answer before the trigger is not quick; the crash event is waited for (5 s at most, timer cleared) so the answer can be measured from it.
     let quick;
-    if (kind === "crashedDuring") { await Promise.race([crashEvent, new Promise((r) => setTimeout(r, 5000))]); quick = answer === "answered" && at.crashEvent !== undefined && at.answer - at.crashEvent < 1000; }
-    else if (kind === "closedDuring") quick = at.answer - at.trigger < 1000;
+    if (kind === "crashedDuring") { let t; await Promise.race([crashEvent, new Promise((r) => { t = setTimeout(r, 5000); })]); clearTimeout(t); quick = answer === "answered" && at.crashEvent !== undefined && at.answer >= at.trigger && at.answer - at.crashEvent < 1000; }
+    else if (kind === "closedDuring") quick = at.answer >= at.trigger && at.answer - at.trigger < 1000;
     else quick = at.answer - flushStart < 1000;
     return { answer, at, quick };
   } finally { release(); await browser.close().catch(() => {}); await server.shutdown(); }

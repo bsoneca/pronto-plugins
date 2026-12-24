@@ -230,10 +230,11 @@ cases: {
 		{call: "harness.flushThenNavigate", args: [{delay: 50, then: "reload"}]},
 		{get: "failures", expect: 0},
 	]}
-	// What the asking does when the page goes away. Before the flush (closed, crashed) or while the page waits on a navigation the server HOLDS until the flush has returned (closedDuring, crashedDuring): an answer can then only come from the page going away, and a crash the flush does not see would end as silent at its 20 s limit. A gone browser (covered above) is silent.
+	// What the asking does when the page goes away. Before the flush (closed, crashed) or while the page navigates to a page the server HOLDS until the flush has returned (closedDuring, crashedDuring, the flush started after the request, pending when the page goes away). A gone browser (covered above) is silent.
 	"a closed page answers the flush at once": {suite: "harness", steps: [
 		{call: "harness.flushOfGone", args: ["closed"]},
-		{get: "answer", expect: "answered"},
+		{keep: "r"}, {get: "answer", expect: "answered"},
+		{use: "r"}, {get: "quick", expect: true},
 	]}
 	"a crashed page answers the flush without waiting for its limit": {suite: "harness", steps: [
 		{call: "harness.flushOfGone", args: ["crashed"]},
@@ -258,11 +259,13 @@ cases: {
 	"a page that closes while the flush waits on its navigation still answers": {suite: "harness", steps: [
 		{call: "harness.flushOfGone", args: ["closedDuring"]},
 		{keep: "r"}, {get: "answer", expect: "answered"},
+		{use: "r"}, {get: "at.pendingAtTrigger", expect: true, why: "the flush had to wait for the page to go away"},
 		{use: "r"}, {get: "quick", expect: true},
 	]}
 	"a page that crashes while the flush waits on its navigation still answers": {suite: "harness", steps: [
 		{call: "harness.flushOfGone", args: ["crashedDuring"]},
 		{keep: "r"}, {get: "answer", expect: "answered"},
+		{use: "r"}, {get: "at.pendingAtTrigger", expect: true, why: "the flush had to wait for the page to go away"},
 		{use: "r"}, {get: "quick", expect: true},
 	]}
 }
