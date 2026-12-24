@@ -27,8 +27,15 @@ def main [] {
     }
     let extra = do { ^./saytw --script $script replay extra } | complete
     let publish = do { ^bin/pronto-evolution replay --publish } | complete
-    if ($extra.exit_code != 2) or ($publish.exit_code != 2) {
+    let override = do { ^bin/pronto-evolution bonk HEAD } | complete
+    if ($extra.exit_code != 2) or ($publish.exit_code != 2) or ($override.exit_code != 2) {
         error make {msg: 'Expected usage exit 2 for extra arguments'}
+    }
+    if $nu.os-info.name == 'macos' {
+        let missing = with-env {PRONTO_REPO: ''} { do { ^./saytw --script $script bonk } | complete }
+        if ($missing.exit_code == 0) or ($missing.stderr not-like 'set PRONTO_REPO') {
+            error make {msg: 'Bonk must refuse to run without a prepared local checkout'}
+        }
     }
     print 'OK: calibration, repeatable replay, paired verdicts and argument refusal'
 }

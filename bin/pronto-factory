@@ -1,6 +1,6 @@
 #!/bin/sh
 # The software factory's tools (factory/README.md):
-#   bin/pronto-factory evolution calibrate|replay|lookup
+#   bin/pronto-factory evolution calibrate|replay|lookup|bonk
 #   bin/pronto-factory ledger import [--since <date>]
 #   bin/pronto-factory ledger report --from <date> --to <date> [--by day|model|agent|issue|rule] [--json] [--prs [--repo <owner/name>]...]
 #   bin/pronto-factory vm up|down|status|config [--require-gvisor] [--force]

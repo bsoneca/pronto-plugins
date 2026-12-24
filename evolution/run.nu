@@ -1,9 +1,13 @@
 def main [command?: string, ...extra: string] {
-    if ($extra | is-not-empty) or ($command not-in [calibrate replay lookup]) {
-        print --stderr 'usage: ./saytw --script ./evolution/run.nu calibrate|replay|lookup'
+    if ($extra | is-not-empty) or ($command not-in [calibrate replay lookup bonk]) {
+        print --stderr 'usage: ./saytw --script ./evolution/run.nu calibrate|replay|lookup|bonk'
         exit 2
     }
     cd ($env.FILE_PWD | path dirname)
+    if $command == 'bonk' {
+        ^/bin/bash evolution/bonk.sh
+        return
+    }
     let args = [exec deno@2.5.0 -- deno run --no-config --cached-only --no-prompt]
     if $command == 'lookup' {
         let build = ^./saytw --script tools.nu cue export ./evolution/shipping --out json | from json

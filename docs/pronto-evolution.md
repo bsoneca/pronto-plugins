@@ -86,7 +86,7 @@ Freeze one finalist before opening the audit. Retire those audit cases after the
 
 ## Keep evaluation outside the editable workflow
 
-Use `bin/pronto-evolution` and the app's own pinned Sayt commands. For trusted calibration on macOS, stage only the required files, use a disposable home and deny network access with a native sandbox. Stop if the profile cannot be applied. The calibration profile does not authorize execution of arbitrary patches.
+Use `bin/pronto-evolution` and the app's own pinned Sayt commands. For trusted calibration on macOS, stage the required files in a disposable home and deny external connections with a native sandbox. The [Bonk gate](../evolution/README.md#run-the-pinned-bonk-chess-gate) permits localhost fixtures. The ranking worker has no network access. Stop if the profile cannot be applied. Neither profile authorizes execution of arbitrary patches.
 Replay must omit publication entirely, even if a caller supplies publishing options.
 It consumes a prepared case without claiming an issue, moving the board or contacting a live repository.
 

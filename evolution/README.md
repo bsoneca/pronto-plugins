@@ -23,6 +23,22 @@ On macOS, run verification directly. Replay starts Deno under `sandbox-exec` wit
 
 Regenerate the fixture with `./saytw --script tools.nu cue export ./evolution -e example --out json > evolution/example.json`.
 
+## Run the pinned Bonk Chess gate
+
+On an Apple Silicon Mac, point `PRONTO_REPO` at an existing, prepared Pronto checkout. The runner reads the fixed revision in [bonk.sh](bonk.sh) from local Git objects, not the current branch or working files. The only app dependency read from the working directory is the checksum-verified `apps/brawl-chess/.pronto/development/mecha-pglite-6519a8c58c6a923b` runtime.
+
+```sh
+export PRONTO_REPO=/absolute/path/to/pronto
+bin/pronto-evolution bonk
+# Equivalent: ./saytw --script ./evolution/run.nu bonk
+```
+
+This is an offline replay, not an installer. Use a Mac with Xcode and Command Line Tools, Homebrew coreutils and OpenSSL 4, jq, and the pinned app dependencies already cached. That includes Sayt 0.54.0, mise 2026.12.0, the app's mise and host tools, CUE modules, Deno JSR and npm packages. The runner uses the default macOS cache locations. Missing inputs fail the run. It never downloads PGlite or starts Docker.
+
+Each invocation creates a disposable checkout and home, with no earlier Bayt results. It checks the export, queues the job on the Mac, then runs generation, a clean-tree check, lint and the full unit gate under a 30-minute deadline after admission. The inner queue shares the outer reservation. A zero exit means these checks passed. Integration, private regression checks and live proposals are separate.
+
+The [app profile](bonk.sb) is for **trusted calibration only**. It permits localhost test servers, PostgreSQL shared memory, subprocesses and read-only access to installed tools. The sandbox denies external connections and writes outside the run directory. Never run a proposed patch under this profile.
+
 ## Check the OpenEvolve adapter on macOS
 
 Install `openevolve==0.4.1` in a Python 3.12 virtual environment, activate it, then run:

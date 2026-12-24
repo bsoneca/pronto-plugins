@@ -19,7 +19,7 @@ env -i HOME="$PWD" DENO_DIR="$PWD/cache" DENO_NO_UPDATE_CHECK=1 \
         if (error instanceof Deno.errors.PermissionDenied) return;
         throw error;
       }
-      throw new Error(`Unexpected sandbox access: ${action}`);
+      throw new Error("Unexpected sandbox access: " + action);
     }
     if (Deno.readTextFileSync("../src/input").trim() !== "inside") throw new Error("Missing input");
     Deno.writeTextFileSync("output", "ok");
@@ -31,3 +31,26 @@ env -i HOME="$PWD" DENO_DIR="$PWD/cache" DENO_NO_UPDATE_CHECK=1 \
     await denied(() => new Deno.Command("/bin/sh", {args: ["-c", "exit 0"]}).output());
   '
 test "$(cat output)" = ok
+
+# The trusted app gate needs loopback fixtures, but not external addresses,
+# the original checkout or writes through a link out of the export.
+env -i HOME="$PWD" DENO_DIR="$PWD/cache" DENO_NO_UPDATE_CHECK=1 \
+  /usr/bin/sandbox-exec -D "ROOT=$PWD" -D "TOOLS=$HOME/.local/share/mise" -f "${profile%/*}/bonk.sb" \
+  "$deno" eval --no-config '
+    const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+    const client = await Deno.connect(listener.addr);
+    (await listener.accept()).close();
+    client.close();
+    listener.close();
+    for (const action of [
+      () => Deno.connect({ hostname: "192.0.2.1", port: 1 }),
+      () => Deno.readTextFileSync("../other"),
+      () => Deno.writeTextFileSync("link", "changed"),
+    ]) {
+      try { await action(); } catch (error) {
+        if (error instanceof Deno.errors.PermissionDenied) continue;
+        throw error;
+      }
+      throw new Error("Unexpected app gate access: " + action);
+    }
+  '

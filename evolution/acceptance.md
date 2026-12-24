@@ -8,3 +8,8 @@
 - PAIR-1: A repair gains the shipping fix. Replacing the repair with a test edit loses it. Removing verification leaves an incomplete pair.
 - PAIR-2: Two gains cannot offset one loss. For identical nonempty sets a speedup at the declared minimum earns review; below it the result is inconclusive.
 - OFFLINE-1: From a clean checkout with tools cached, run `./saytw --script ./evolution/verify.nu` without network or credentials. Both entry points must print the same replay report. Refuse extra positional arguments and publishing.
+
+## Native Bonk Chess calibration
+
+- BONK-1: Run the [pinned gate](README.md#run-the-pinned-bonk-chess-gate) on a prepared Mac. Start with no Bayt results. Generation leaves the export clean, lint and build succeed, and all 61 test rules pass. Remove the disposable checkout on success and failure.
+- BONK-2: Refuse a revision argument, a missing checkout or a changed PGlite runtime before scheduling the app. With the app profile active, allow a loopback connection but deny external connections, reading a sibling file and writing through a symlink outside the run.
