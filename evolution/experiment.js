@@ -110,8 +110,8 @@ export function dispatch(plan, { approval, capacity, store, trace }) {
   // A step shorter than the run can leave wall readings in order. Allow
   // five seconds of cumulative clock correction before retiring the plan.
   const rollback = launch < now || finished < launch || finished - now + 5000 < elapsedMs;
-  if (rollback) retire(store, hash);
   const timedOut = finished >= deadline || now + elapsedMs >= deadline;
+  if (rollback || timedOut) retire(store, hash);
   const failure = rollback ? 'infrastructure' : timedOut ? 'timeout' :
     gateExit === 42 ? 'regression' : status.success ? 'none' : 'infrastructure';
   const result = {

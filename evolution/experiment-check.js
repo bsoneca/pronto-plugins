@@ -155,9 +155,21 @@ try {
     } finally { Deno.env.set('PATH', path); }
     Deno.writeTextFileSync('evolution/native.sh', 'echo done > completed\n');
     checkClock('rollback', 1000, 60000, 'infrastructure');
+    checkClock('backward-finish', 1000, 2000, 'infrastructure');
     checkClock('short-step', 600000, 60000, 'infrastructure');
+    checkClock('over-tolerance', 600000, 5001, 'infrastructure');
     checkClock('drift', 3600000, 1800, 'none');
     checkClock('drift-timeout', 3600000, 1800, 'timeout', 3600000);
+    const beforeLaunch = change({ id: 'before-launch', isolation: isolationDigest() });
+    const clock = Date.now;
+    try {
+      const result = dispatch(beforeLaunch, { ...options, approval: digest(beforeLaunch), trace(row) {
+        options.trace(row);
+        Date.now = () => clock() - 2000;
+      } });
+      assert.equal(result.gateExit, 127);
+      assert.ok(entries().includes(`${store}/${digest(beforeLaunch)}.expired`));
+    } finally { Date.now = clock; }
     for (const target of ['timer', 'controller', 'launcher', 'owner']) {
       await interrupt(target);
     }
@@ -178,13 +190,13 @@ try {
 } finally { Deno.removeSync(store, { recursive: true }); }
 
 function checkClock(id, elapsed, correction, expected, runtimeMs = 5400000) {
-  const input = change({ id, attempts: 4, runtimeMs, isolation: isolationDigest() });
+  const start = Date.now();
+  const input = change({ id, attempts: 4, startsMs: start, runtimeMs, isolation: isolationDigest() });
   const pair = { ...options, approval: digest(input) };
   assert.equal(dispatch(input, pair).verdict, 'verified');
   Deno.removeSync('completed');
   const clock = Date.now;
   const monotonic = performance.now;
-  const start = clock();
   const completed = () => {
     try { Deno.statSync('completed'); return true; }
     catch (error) { if (error instanceof Deno.errors.NotFound) return false; throw error; }
@@ -197,9 +209,13 @@ function checkClock(id, elapsed, correction, expected, runtimeMs = 5400000) {
     assert.equal(result.elapsedMs, elapsed);
     assert.equal(result.failure, expected, id);
     assert.equal(result.verdict, { infrastructure: 'inconclusive', none: 'verified', timeout: 'failed' }[expected]);
+    if (expected === 'timeout') {
+      assert.ok(Date.now() < start + runtimeMs);
+      refuse('budget', input);
+    }
   } finally { Date.now = clock; performance.now = monotonic; }
   const retired = entries().includes(`${store}/${digest(input)}.expired`);
-  assert.equal(retired, expected === 'infrastructure');
+  assert.equal(retired, expected !== 'none');
   if (retired) refuse('budget', input);
 }
 
@@ -216,7 +232,7 @@ os.setsid()
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 with open("ready", "w") as f: print(*sys.argv[1:], os.getpid(), file=f)
 os.rename("ready", "pids")
-time.sleep(30)' "$PPID" "$$" &
+time.sleep(120)' "$PPID" "$$" &
     wait
   `);
   const input = change({ id: target, attempts: 4, isolation: isolationDigest() });
