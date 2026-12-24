@@ -70,8 +70,8 @@ export function dispatch(plan, { approval, capacity, store, trace }) {
   const count = names.filter(name => name.startsWith(prefix)).length;
   const arm = count % 2 ? 'candidate' : 'baseline';
   const retired = names.includes(`${hash}.expired`);
-  const prior = !retired && arm === 'candidate' && Deno.readTextFileSync(join(store, `${prefix}${count - 1}.json`));
-  const incomplete = arm === 'candidate' && (!prior || JSON.parse(prior).verdict === 'inconclusive');
+  const prior = !retired && count > 0 && Deno.readTextFileSync(join(store, `${prefix}${count - 1}.json`));
+  const incomplete = count > 0 && (!prior || JSON.parse(prior).verdict === 'inconclusive');
   const verifier = Deno.readTextFileSync('evolution/calibrate.js');
   const { coverage, reading, available } = capacity() ?? {};
   const usage = usageParse(JSON.stringify(reading)).reading;
@@ -101,15 +101,15 @@ export function dispatch(plan, { approval, capacity, store, trace }) {
   const remaining = deadline - Math.max(launch, now + performance.now() - started);
   const status = remaining > 0 && launch >= now ? new Deno.Command(Deno.execPath(), {
     args: ['run', '--no-config', '--cached-only', '-A', new URL('./attempt.js', import.meta.url).href,
-      String(Deno.pid), String(remaining), arm, plan.fixture.dependencies, e.isolation],
+      String(Deno.pid), String(remaining), arm, plan.fixture.tree, plan.fixture.dependencies, e.isolation],
     stdin: 'null', stdout: 'null', stderr: 'null',
   }).outputSync() : { code: 127, success: false };
   const elapsedMs = Math.floor(performance.now() - started);
   const finished = Date.now();
   const gateExit = status.signal === 'SIGKILL' ? 137 : status.code;
-  // Wall timestamps round to milliseconds. A backward step can be shorter
-  // than the run, so also compare the two durations.
-  const rollback = launch < now || finished < launch || finished - now + 1 < elapsedMs;
+  // A step shorter than the run can leave wall readings in order. Allow
+  // five seconds of cumulative clock correction before retiring the plan.
+  const rollback = launch < now || finished < launch || finished - now + 5000 < elapsedMs;
   if (rollback) retire(store, hash);
   const timedOut = finished >= deadline || now + elapsedMs >= deadline;
   const failure = rollback ? 'infrastructure' : timedOut ? 'timeout' :

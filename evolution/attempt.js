@@ -3,7 +3,7 @@
 import { digest, isolationDigest } from './experiment.js';
 import example from './example.json' with { type: 'json' };
 
-const [parent, budget, arm, dependencies, isolation] = Deno.args;
+const [parent, budget, arm, tree, dependencies, isolation] = Deno.args;
 const source = Deno.makeTempDirSync({ dir: '/private/tmp' });
 async function run() {
   Deno.env.set('STACK_POOL', `${source}/owner`);
@@ -11,7 +11,8 @@ async function run() {
   const sys = ownSys();
   const orphaned = () => sys.row(Deno.pid).ppid !== Number(parent);
   const verifier = Deno.readTextFileSync('evolution/calibrate.js');
-  if (orphaned() || digest(verifier) !== dependencies || isolationDigest() !== isolation) return 127;
+  if (orphaned() || digest(example) !== tree || digest(verifier) !== dependencies ||
+      isolationDigest() !== isolation) return 127;
   const patch = arm === 'baseline' ? {} : example.repair;
   const scratch = `${source}/scratch`;
   Deno.mkdirSync(scratch, { mode: 0o700 });

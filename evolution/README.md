@@ -27,9 +27,11 @@ Regenerate the fixture with `./saytw --script tools.nu cue export ./evolution -e
 
 On macOS, `verify.nu` also runs a capped pair against the bundled shipping fixture. The controller checks [closed records](records.cue), a separately supplied plan digest, the pinned inputs and a fresh synthetic dev-flow reading before each attempt. The example simulates subscription coverage. It neither confirms a real account nor calls a model.
 
-The plan pins the native launcher and sandbox profile by content. The controller reserves an attempt before reporting admission. Both arms share one deadline. A timeout counts as a failure. An early kill or missing runner leaves the result inconclusive. A missing or inconclusive baseline leaves the pair incomplete and blocks all remaining attempts in the plan.
+The owner checks the fixture, verifier, launcher and sandbox profile against the plan before staging them. The controller reserves an attempt before reporting admission. Both arms share one deadline. A timeout counts as a failure. An early kill or missing runner leaves the result inconclusive. An empty reservation or inconclusive result on either arm blocks all remaining attempts in the plan.
 
-Each attempt uses the harness’s macOS process owner without claiming another scheduler slot. If the controller, timer or launcher dies, the owner stops descendants even if they ignore TERM or start a new session. The controller measures duration with a monotonic clock. If it detects a backward wall-clock step during an attempt, it records an inconclusive result and retires the plan.
+Each attempt uses the harness’s macOS process owner without claiming another scheduler slot. If the controller, timer or launcher dies, the owner stops descendants even if they ignore TERM or start a new session. If SIGKILL stops the owner after registration, the harness keeper cleans up the processes but the staging directory can remain. Before registration, a descendant that ignores TERM can survive owner death (PRONTO-5008).
+
+The controller measures duration with a monotonic clock. It retires the plan and reports an inconclusive result when wall time moves backward between readings or falls more than five seconds behind elapsed time. This allows gradual clock correction. A backward step of five seconds or less can go undetected if the readings stay in order.
 
 Each result lives in an owner-only file in a dedicated private directory outside Git. On access, the controller removes expired results and keeps only an empty marker named for the plan digest. Moving the clock back cannot reopen that plan. The example removes its whole temporary store on exit. There is no background cleanup service.
 
