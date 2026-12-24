@@ -30,9 +30,11 @@ stage() {
       gh api "repos/bsoneca/pronto/tarball/$1" | tar -x -C "$2" --strip-components=3 -f - "bsoneca-pronto-$1/apps/brawl-chess/"{hatch-src/src,lessons}
     ' fetch "$revision" "$src"
   fi
-  [[ -d $src && ! -L $src ]]
+  [[ -d $src && ! -L $src ]] || { echo "Invalid $1 cache directory" >&2; exit 1; }
   cp -cR "$src" "$dest"
-  [[ -z $(find "$dest" \( -name .git -o \( ! -type f ! -type d \) \) -print -quit) ]]
+  local invalid
+  invalid=$(find "$dest" \( -iname .git -o \( ! -type f ! -type d \) \) -print -quit)
+  [[ -z $invalid ]] || { echo "Unexpected Git metadata or special file in $1" >&2; exit 1; }
   git -C "$dest" init -q --template=
   git -C "$dest" add -f .
   [[ $(git -C "$dest" write-tree) == "$tree" ]] || { echo "Wrong $1 tree" >&2; exit 1; }

@@ -21,10 +21,19 @@ trial() {
 trial replay 0 passed repair
 for role in parent repair; do
   if [[ $role == parent ]]; then dir=$cache/6eb5b8ecec4b20e3118ccbdad1daace692876598; else dir=$cache/fed7b68407ed403a4009ad2aaa67986dbfae70c2; fi
-  [[ -d $dir && ! -L $dir ]]
+  [[ -d $dir && ! -L $dir ]] || exit 1
   touch "$dir/extra"
   trial "$role-tampered" 1 refused inputs
   rm "$dir/extra"
+  git -C "$dir" init -q --template=
+  git -C "$dir" add -f .
+  file=hatch-src/src/academyui.js
+  git -C "$dir" update-index --assume-unchanged "$file"
+  printf '\n// Changed after indexing\n' >> "$dir/$file"
+  trial "$role-index" 1 refused inputs
+  grep -q 'Unexpected Git metadata' "$role-index.log"
+  git -C "$dir" checkout-index -f -- "$file"
+  rm -rf "$dir/.git"
 done
 rm evolution/academy-probe.js
 trial missing 1 refused inputs
@@ -34,9 +43,9 @@ echo 'console.log(JSON.stringify(["soon", "new"]))' > evolution/academy-probe.js
 trial wrong-failure 1 refused parent
 echo 'console.log(JSON.stringify(["soon", "soon"]))' > evolution/academy-probe.js
 trial unrepaired 1 refused repair
-bash "$check" --academy ./*.log
+/bin/bash "$check" --academy ./*.log
 sed '/"event":"parent"/d;s/"from":"reproduced"/"from":"verified"/' replay.log > skip.log
 rc=0
-bash "$check" --academy skip.log > negative 2>&1 || rc=$?
-[[ $rc == 1 ]]
+/bin/bash "$check" --academy skip.log > negative 2>&1 || rc=$?
+[[ $rc == 1 ]] || exit 1
 grep 'VIOLATION' negative
