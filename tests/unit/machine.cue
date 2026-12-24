@@ -1,5 +1,7 @@
 package unit
 
+import "list"
+
 // The cue wrapper and vetted.ts (machine/), against a small CUE module: what a vet and an export keep,
 // and what the wrapper replays (PRONTO-11). Moved from bsoneca/pronto's tools/machine (PRONTO-484).
 cases: "vetted.ts keeps a vet's seconds with its key and reports what a hit saves": {
@@ -54,6 +56,26 @@ cases: "the cue wrapper replays an unchanged export it ran at once, outside the 
 		{get: "changedReplayed", expect: false},
 		{use: "r"},
 		{get: "log", expect: ["export\tmiss", "export\thit", "export\tmiss"], why: "the cache log counts the direct path's exports too: a miss, the hit, the changed input's miss; what skipped the cache logs nothing"},
+	]
+}
+cases: "the engine's fake-cue, the cue wrapper, a mise shim, another fake-cue and plain-cue never run each other for ever, on any PATH or CUE_BUDGET_REAL (PRONTO-4799)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.fakeCueWithWrapper"},
+		{keep: "r"},
+		{get: "names", expect: ["fakeFirst", "wrapperFirst", "noReal", "realOnly", "plainCueKeg", "miseShim", "twoFakes", "slashes", "doubleSlash", "relative", "throughLink", "privateVar", "inheritedFake", "inheritedWrapper", "inheritedOwn", "inheritedBare", "inheritedReal"], why: "the layouts: fake-cue and the wrapper in both orders, no real cue, none of the wrapper, plain-cue with its keg, a shim that starts the wrapper, two fakes, the fake's folder with a trailing or doubled slash, relative, through a link and as /private/var, and a CUE_BUDGET_REAL that is another fake, the wrapper, the fake itself, a bare name or the real cue"},
+		{use: "r"},
+		{get: "killed", expect: [for _ in list.Range(0, 17, 1) {false}], why: "the guard, proved on 40 sleeps before the first layout, cut no run: it kills its own process group past 20 processes or 15 s"},
+		{use: "r"},
+		{get: "nogroup", expect: [for _ in list.Range(0, 17, 1) {false}], why: "every run was a process group of its own, the guard's condition to watch it"},
+		{use: "r"},
+		{get: "left", expect: [for _ in list.Range(0, 17, 1) {0}], why: "no process of a run outlived it"},
+		{use: "r"},
+		{get: "codes", expect: [0, 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], why: "the real cue's answer in every layout; at once, 127, when only wrappers are left"},
+		{use: "r"},
+		{get: "outs", expect: [for i, _ in list.Range(0, 17, 1) {[if i == 2 {""}, "answer"][0]}], why: "the real cue ran once, and fake-cue's postgres owner rewrite still applies to what it printed"},
+		{use: "r"},
+		{get: "noRealNamesIt", expect: true, why: "without a real cue it says so"},
 	]
 }
 cases: "slot.ts backfills: a lighter claim passes the head of the line when the room is idle, and the head is protected once it has waited (PRONTO-1900)": {
