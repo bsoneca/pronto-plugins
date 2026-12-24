@@ -21,7 +21,7 @@ import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
 import { databaseRefusal, openHref, placeOf, psqlEnv, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file, readRestarts, readSwap, restartsSince, loadWaits, ownLoadWait, readLoad, stepLimit, type Failure, type Restart } from "./scenarios/flakes.ts";
-import { declaredErrors, flakeRerunAllowed, settlePageErrors, watchPageErrors, type PageErrorEntry } from "./scenarios/pageerrors.ts";
+import { AttemptErrors, declaredErrors, flakeRerunAllowed, settlePageErrors, watchPageErrors, type PageErrorEntry } from "./scenarios/pageerrors.ts";
 import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
 import { gpuOutcome, gpuPolicy, PROBE, type GL } from "./scenarios/gpu.ts";
@@ -125,16 +125,7 @@ async function liveBrowser() {
 const anon: APIRequestContext = await request.newContext({ ignoreHTTPSErrors: true });
 const pageErrorEntries: PageErrorEntry[] = [];
 // The scenarios whose page threw: failed in the verdict, whatever their steps did (pageErrorEntries, settled at the end by pageerrors.ts).
-// A page's errors reach the runner as events: its flush answers after every one the page sent before (scenarios/pageerrors.ts).
-// It runs before a page is closed or navigated away for good, so an error thrown just before is counted. A page that does not
-// answer in 5 s may have thrown what the runner cannot know: that fails its scenario, never passes it.
-const watched = new Map<Page, { flush: (ms?: number) => Promise<"answered" | "silent">; id: string; key: string }>();
-const flushed = async (p: Page) => {
-  const w = watched.get(p);
-  if (w && await w.flush() === "silent") { pageErrorEntries.push({ id: w.id, kind: "silent", line: `${w.id}/${w.key}: the page did not answer in 5 s, so the page errors it threw are unknown` }); }
-};
-// The declared page errors each actor's page threw, by "scenario/actor".
-const provoked = new Map<string, Set<string>>();
+// pageErrorEntries holds the thrown errors of every attempt of every scenario; what an attempt provoked of its declared errors is on its Run (AttemptErrors).
 
 // A flag (flags_spec.cue) as the door answers it, asked once and held: a step marked with one runs
 // only where that flag is on. A flag the door says is off, disabled or not there (ofrepFlag, scenarios/select.ts)
@@ -201,6 +192,11 @@ export class Run {
   stuck = "";
   // The actors whose pages stopped answering.
   silent = new Set<string>();
+  // What this attempt provoked of its declared page errors, and each page's flush of the reports in flight (scenarios/pageerrors.ts).
+  readonly provoked = new AttemptErrors();
+  readonly flushes = new Map<Page, { flush: (ms?: number) => Promise<"answered" | "silent">; key: string }>();
+  // The declared errors that did not come, set once every step passed; the runner counts the last attempt's.
+  missingErrors: PageErrorEntry[] = [];
   // Where a silent page's main thread was when paused: its top frames, innermost first. Bounded, as
   // everything asked of a silent page is: a renderer that does not pause in 15 s says so.
   // A silent page that paused with frames is a loop in the app's own code, never a throttling wedge (which has no JS
@@ -261,6 +257,13 @@ export class Run {
   // within the step's own timeout (a click's 30 s, a check's 60 s) fails the step before the minute
   // is up. Asked again for that minute, a page that never answers is silent; one that answers failed
   // the step itself.
+  // Asks a page for the reports in flight (an answer comes after every report sent before it). A page that does not answer in the minute wedged()
+  // gives it is silent, and follows the stuck path: a throttled one is run again, an unthrottled one fails, never a pass on errors unknown.
+  async flushPage(p: Page) {
+    const w = this.flushes.get(p);
+    if (!w || this.silent.has(w.key)) return;
+    if (await w.flush(60_000) === "silent") { this.silent.add(w.key); this.stuck ||= `${w.key}'s page has not answered for a minute`; }
+  }
   // Every actor not yet silent is asked, even once one is: two pages in one game can loop together.
   async wedged(): Promise<string> {
     for (const a of this.actors.values()) {
@@ -353,10 +356,10 @@ export class Run {
     // An error this actor's scenario provokes on purpose is declared on the actor (`expectPageErrors`, its full message): it is not a failure, and not seeing it is.
     const declared = declaredErrors(a.def.expectPageErrors, this.id);
     const watch = await watchPageErrors(page, (message) => {
-      if (declared.includes(message)) { (provoked.get(`${this.s.id}/${key}`) ?? provoked.set(`${this.s.id}/${key}`, new Set()).get(`${this.s.id}/${key}`)!).add(message); return; }
+      if (declared.includes(message)) { this.provoked.provoke(key, message); return; }
       pageErrorEntries.push({ id: this.s.id, kind: "thrown", line: `${this.s.id}/${key}: ${message}` });
     });
-    watched.set(page, { flush: watch.flush, id: this.s.id, key });
+    this.flushes.set(page, { flush: watch.flush, key });
     page.on("console", (m) => { a.consoles.push(`${key} ${m.type()}: ${m.text()}`); if (a.consoles.length > 60) a.consoles.shift(); });
     hooks.tab?.(this, a);
     await cdp.send("WebAuthn.enable");
@@ -529,7 +532,8 @@ export class Run {
     if ("revisit" in st) {
       // The tab closed, and the app opened again in a new one: the tab's sessionStorage goes with it.
       const to = await this.fill(st.revisit);
-      await flushed(p);
+      await this.flushPage(p);
+      if (this.stuck) throw new Error(this.stuck);
       await p.close();
       await this.tab(a);
       await a.page.goto(openHref(to, URL_, onProduction || this.readOnly));
@@ -1138,6 +1142,8 @@ export class Run {
       (this.onHere.size ? `; steps for ${[...this.onHere].sort().join(", ")} off skipped, on here` : "");
     // Passed only once its contexts closed: a page that stops answering after its last step fails it, named.
     const { open, rejected } = await this.close();
+    // Every step passed, so a declared error that did not come is the scenario's failing; but not of a page that went silent or crashed, whose errors are unknown.
+    if (!this.silent.size && !this.crash) this.missingErrors = this.provoked.missing(this.s.id, [...this.actors.values()].map((a) => ({ key: a.key, declared: declaredErrors(a.def.expectPageErrors, this.id) })));
     if (this.refused.length) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.wrote()}`;
     // A page that crashed or went silent after the last step's answer fails it too: a crash is never a pass.
     if (this.crash || this.silent.size) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.stuck}`;
@@ -1154,12 +1160,8 @@ export class Run {
   // error): the two are kept apart, and neither is a close that finished.
   async close(wedged = false): Promise<{ open: string[]; rejected: string[] }> {
     const open: string[] = [], rejected: string[] = [];
-    if (!wedged) {
-      await Promise.all([...this.actors.values()].map((a) => flushed(a.page)));
-      for (const a of this.actors.values()) for (const message of declaredErrors(a.def.expectPageErrors, this.id)) {
-        if (!provoked.get(`${this.s.id}/${a.key}`)?.has(message)) pageErrorEntries.push({ id: this.s.id, kind: "missing", line: `${this.s.id}/${a.key}: the page error it declares did not occur: ${message}` });
-      }
-    }
+    if (!wedged) await Promise.all([...this.actors.values()].map((a) => this.flushPage(a.page)));
+    wedged ||= this.silent.size > 0;
     for (const a of this.actors.values()) {
       const c = closing(a.ctx.close(), 30_000);
       if (wedged) continue;
@@ -1293,6 +1295,8 @@ await runShared(queue, Math.min(lanes, queue.length), async (s, beside) => {
   // answering, one paused in the app's own loop, or a crashed renderer is never run again: it fails (AGENTS.md: a
   // flake is fixed at its cause; only a wedged browser is run again).
   for (let again = 0; r.stuck && r.slowed && !r.looped && !r.crash && again < 2; again++) { console.log(`↻ ${s.id}: ${r.stuck} (a throttled renderer's wedge), run again`); r = new Run(s, neighbours); f = await r.run(); }
+  // A declared error that did not come counts from the last attempt only: an earlier attempt's throws never satisfy it.
+  pageErrorEntries.push(...r.missingErrors);
   // A failure after every step passed has no step to name: its facts are taken as it is reported.
   if (f) failures.set(s.id, r.failure ?? await r.facts());
   if (r.crash || (r.silent.size > 0 && (!r.slowed || r.looped))) silentFails.add(s.id);

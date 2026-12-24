@@ -51,9 +51,9 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
   await page.addInitScript(listen);
   // A report is an event from the page that the browser delivers in order with the answer to a later
   // call on the same connection: once this call has answered, every error thrown before it is counted.
-  // A page that does not answer within `ms` is "silent": what it threw is unknown, which the runner fails on.
+  // A page that does not answer within `ms` is "silent" (the runner gives it the minute wedged() gives a page, then treats it as wedged).
   return {
-    flush: async (ms = 5000): Promise<"answered" | "silent"> => {
+    flush: async (ms = 60_000): Promise<"answered" | "silent"> => {
       if (page.isClosed()) return "answered";
       let timer: ReturnType<typeof setTimeout> | undefined;
       const silent = new Promise<"silent">((r) => { timer = setTimeout(() => r("silent"), ms); });
@@ -69,8 +69,8 @@ export const declaredErrors = (declared: string[] | undefined, run: string): str
 
 // What a run does with the page errors it counted. By default every one fails its scenario. An app may set `pageErrors.reportOnly`
 // in its scenarios CUE, a list of at least one open issue key: its thrown errors are then printed with those keys and do not fail.
-// Never hidden by it: a declared error that did not come ("missing") and a page that did not answer ("silent"), whose errors are unknown.
-export type PageErrorEntry = { id: string; line: string; kind: "thrown" | "missing" | "silent" };
+// Never hidden by it: a declared error that did not come ("missing").
+export type PageErrorEntry = { id: string; line: string; kind: "thrown" | "missing" };
 export const settlePageErrors = (entries: PageErrorEntry[], reportOnly?: string[]) => {
   const blocks = (e: PageErrorEntry) => !reportOnly || e.kind !== "thrown";
   const blocking = entries.filter(blocks);
@@ -83,3 +83,15 @@ export const settlePageErrors = (entries: PageErrorEntry[], reportOnly?: string[
 
 // A failed scenario is run again alone for a flake only when no page error blocks the run: a printed (report-only) error does not stop it.
 export const flakeRerunAllowed = (entries: PageErrorEntry[], reportOnly?: string[]) => settlePageErrors(entries, reportOnly).blocking.length === 0;
+
+// What one attempt of a scenario provoked of its declared errors. A Run owns one, and a scenario run again (a throttled wedge) gets a new Run, so
+// what an earlier attempt provoked never satisfies a later one. Errors that were thrown and undeclared are counted from every attempt (the runner's own list).
+export class AttemptErrors {
+  private provoked = new Map<string, Set<string>>();
+  provoke(actor: string, message: string) { (this.provoked.get(actor) ?? this.provoked.set(actor, new Set()).get(actor)!).add(message); }
+  // The declared errors that did not come, each as an entry. Asked only of an attempt whose every step passed: a scenario that failed first
+  // never got to throw what it declares, and its failure is the step's.
+  missing(id: string, actors: { key: string; declared: string[] }[]): PageErrorEntry[] {
+    return actors.flatMap((a) => a.declared.filter((m) => !this.provoked.get(a.key)?.has(m)).map((m) => ({ id, kind: "missing" as const, line: `${id}/${a.key}: the page error it declares did not occur: ${m}` })));
+  }
+}

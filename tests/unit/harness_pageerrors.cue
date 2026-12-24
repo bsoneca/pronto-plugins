@@ -90,10 +90,10 @@ cases: {
 		{use: "r"}, {get: "blocking", expect: []},
 		{use: "r"}, {get: "printed", expect: "page errors (report only, not failing: PRONTO-4801):\ns1/ana: boom"},
 	]}
-	"a report-only app still fails a declared error that never came, and a page that did not answer": {suite: "harness", steps: [
-		{call: "harness.pageErrorsSettled", args: [[{id: "s2", kind: "missing", line: "s2/tess: the page error it declares did not occur: x"}, {id: "s3", kind: "silent", line: "s3/ana: the page did not answer"}, _thrown], ["PRONTO-4801"]]},
+	"a report-only app still fails a declared error that never came": {suite: "harness", steps: [
+		{call: "harness.pageErrorsSettled", args: [[{id: "s2", kind: "missing", line: "s2/tess: the page error it declares did not occur: x"}, _thrown], ["PRONTO-4801"]]},
 		{keep: "r"},
-		{get: "failedIds", expect: ["s2", "s3"], why: "the thrown one, s1, is only reported"},
+		{get: "failedIds", expect: ["s2"], why: "the thrown one, s1, is only reported"},
 		{use: "r"}, {get: "printed", matches: "boom"},
 	]}
 	"reportOnly names at least one issue key: a list of keys passes, an empty list or a word is refused": {suite: "harness", steps: [
@@ -110,5 +110,25 @@ cases: {
 		{call: "harness.flakeRerun", args: [[_thrown]], expect: false},
 		{call: "harness.flakeRerun", args: [[{id: "s2", kind: "missing", line: "s2/tess: declared"}], ["PRONTO-4801"]], expect: false},
 		{call: "harness.flakeRerun", args: [[]], expect: true},
+	]}
+
+	// The runner's own use of it, on a scratch app (tests/unit/harness.js declaredRunOutput): three scenarios declare "boom".
+	"a scenario that fails before its declared throw is not also reported for the throw it never reached": {suite: "harness", steps: [
+		{call: "harness.declaredRunOutput"},
+		{keep: "r"},
+		{get: "missing", expect: ["neverThrows/ana: the page error it declares did not occur: boom"], why: "only the scenario that passed without it; failsFirst failed at step 2, its failure is the step's"},
+		{use: "r"}, {get: "summary", matches: "^scenarios: 1 passed \\(0 cached\\), 2 failed", why: "failsFirst by its step and neverThrows by its missing error; `throws`, which threw it, passes"},
+	]}
+	"a failed scenario is still run again alone for a flake when only a failure of its own step stands": {suite: "harness", steps: [
+		{call: "harness.declaredRunOutput", args: [["failsFirst", "throws"]]},
+		{get: "rerunAlone", expect: true, why: "a missing entry of the failed scenario itself must not stop the rerun of failsFirst"},
+	]}
+
+	// A scenario run again (a throttled wedge) is judged on its last attempt: what the first provoked never satisfies the second.
+	"a declared error thrown in the first attempt does not satisfy the second": {suite: "harness", steps: [
+		{call: "harness.secondAttemptMissing", args: [["boom"], ["boom"], []]},
+		{keep: "r"},
+		{get: "first", expect: []},
+		{use: "r"}, {get: "second", expect: ["s1/ana: the page error it declares did not occur: boom"], why: "the second attempt never threw it"},
 	]}
 }

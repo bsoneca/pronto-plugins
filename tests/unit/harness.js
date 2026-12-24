@@ -1090,3 +1090,51 @@ export async function reportOnlyRefused(reportOnly) {
   } finally { await Deno.remove(dir, { recursive: true }); }
 }
 export const flakeRerun = (entries, reportOnly) => flakeRerunAllowed(entries, reportOnly);
+
+// The runner itself (harness/files/tests/scenarios.ts) on a scratch app and a stand-in server, in a fresh deno and a real Chromium (PRONTO-4724): three scenarios
+// that each declare the page error "boom" (expectPageErrors). `failsFirst` fails its second step, before it could throw it; `neverThrows` passes and never throws it;
+// `throws` opens /throw, whose script throws it, and passes. What the run says of them is read from its output. One run serves every case.
+const declaredRuns = new Map();
+export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws"]) {
+  const key = ids.join();
+  if (declaredRuns.has(key)) return declaredRuns.get(key);
+  const run = (async () => {
+    const dir = await Deno.makeTempDir();
+    const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => new Response(
+      new URL(r.url).pathname === "/throw" ? '<!doctype html><title>x</title><p id=a>x<script>setTimeout(() => { throw new Error("boom") }, 20)</script>' : "<!doctype html><title>x</title><p id=a>x",
+      { headers: { "content-type": "text/html" } }));
+    try {
+      await Deno.mkdir(`${dir}/app/tests`, { recursive: true });
+      const src = new URL("../../harness/files/tests/", import.meta.url).pathname;
+      await new Deno.Command("cp", { args: ["-R", `${src}.`, `${dir}/app/tests`] }).output();
+      const actor = '{name: "Ana", expectPageErrors: ["boom"]}';
+      await Deno.writeTextFile(`${dir}/app/tests/scenarios/app.cue`, `package scenarios
+#Gestures: {}
+${ids.includes("failsFirst") ? `scenarios: failsFirst: {accepts: ["accept-a"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#nothing", timeout: 1}]}` : ""}
+${ids.includes("neverThrows") ? `scenarios: neverThrows: {accepts: ["accept-b"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5}]}` : ""}
+${ids.includes("throws") ? `scenarios: throws: {accepts: ["accept-c"], actors: ana: ${actor}, steps: [{by: "ana", open: "/throw"}, {by: "ana", see: "#a", timeout: 5}]}` : ""}
+`);
+      const r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, stdout: "piped", stderr: "piped" }).output();
+      const out = new TextDecoder().decode(r.stdout) + new TextDecoder().decode(r.stderr);
+      return {
+        exit: r.code,
+        missing: out.split("\n").filter((l) => l.includes("did not occur")),
+        rerunAlone: out.includes("failsFirst fails alone too"),
+        summary: out.split("\n").find((l) => l.startsWith("scenarios: ")) ?? "",
+        out: out.slice(-1500),
+      };
+    } finally { await server.shutdown(); await Deno.remove(dir, { recursive: true }).catch(() => {}); }
+  })();
+  declaredRuns.set(key, run);
+  return run;
+}
+
+// What a second attempt of a scenario (a throttled wedge run again) sees of the declared errors the first provoked (scenarios/pageerrors.ts AttemptErrors, one per Run).
+import { AttemptErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
+export function secondAttemptMissing(declared, provokedFirst, provokedSecond) {
+  const first = new AttemptErrors(), second = new AttemptErrors();
+  for (const m of provokedFirst) first.provoke("ana", m);
+  for (const m of provokedSecond) second.provoke("ana", m);
+  const actors = [{ key: "ana", declared }];
+  return { first: first.missing("s1", actors).map((e) => e.line), second: second.missing("s1", actors).map((e) => e.line) };
+}
