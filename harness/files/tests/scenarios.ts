@@ -195,6 +195,8 @@ export class Run {
   // What this attempt provoked of its declared page errors, and each page's flush of the reports in flight (scenarios/pageerrors.ts).
   readonly provoked = new AttemptErrors();
   readonly flushes = new Map<Page, { flush: (ms?: number) => Promise<"answered" | "silent">; key: string }>();
+  // Whether a step did not run here (a flag off, another place): a declared error then is not required.
+  skippedStep = false;
   // The declared errors that did not come, set once every step passed; the runner counts the last attempt's.
   missingErrors: PageErrorEntry[] = [];
   // Where a silent page's main thread was when paused: its top frames, innermost first. Bounded, as
@@ -358,7 +360,7 @@ export class Run {
     const watch = await watchPageErrors(page, (message) => {
       if (declared.includes(message)) { this.provoked.provoke(key, message); return; }
       pageErrorEntries.push({ id: this.s.id, kind: "thrown", line: `${this.s.id}/${key}: ${message}` });
-    });
+    }, new URL(URL_).origin);
     this.flushes.set(page, { flush: watch.flush, key });
     page.on("console", (m) => { a.consoles.push(`${key} ${m.type()}: ${m.text()}`); if (a.consoles.length > 60) a.consoles.shift(); });
     hooks.tab?.(this, a);
@@ -466,7 +468,7 @@ export class Run {
     if (g.onHere) this.onHere.add(g.onHere);
     if (g.off) this.skipped.add(g.off);
     if (g.also) this.skipped.add(g.also);
-    if (!g.run) return;
+    if (!g.run) { this.skippedStep = true; return; }
     if (g.flip && st.flag !== undefined) {
       // A flip tests its flag (FLAG, by `pronto-flags push`) as the tester, for whom alone the canary turns it on:
       // asked with the tester's session once the actor has it (the steps before its sign-in run as they are), and
@@ -532,6 +534,7 @@ export class Run {
     if ("revisit" in st) {
       // The tab closed, and the app opened again in a new one: the tab's sessionStorage goes with it.
       const to = await this.fill(st.revisit);
+      await this.heat(null);
       await this.flushPage(p);
       if (this.stuck) throw new Error(this.stuck);
       await p.close();
@@ -1140,10 +1143,13 @@ export class Run {
     if (this.readOnly) for (const a of this.actors.values()) await a.page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
     const off =(this.skipped.size ? `; steps behind ${[...this.skipped].sort().join(", ")} skipped, off here` : "") +
       (this.onHere.size ? `; steps for ${[...this.onHere].sort().join(", ")} off skipped, on here` : "");
+    // The reports of the page errors still in flight come before the pages close, with the CPU throttle off so a throttled page answers: a page that does not
+    // answer in the minute wedged() gives it is silent, and follows the stuck path below. Only a scenario whose every step passed settles them.
+    await this.heat(null);
+    await Promise.all([...this.actors.values()].map((a) => this.flushPage(a.page)));
     // Passed only once its contexts closed: a page that stops answering after its last step fails it, named.
-    const { open, rejected } = await this.close();
-    // Every step passed, so a declared error that did not come is the scenario's failing; but not of a page that went silent or crashed, whose errors are unknown.
-    if (!this.silent.size && !this.crash) this.missingErrors = this.provoked.missing(this.s.id, [...this.actors.values()].map((a) => ({ key: a.key, declared: declaredErrors(a.def.expectPageErrors, this.id) })));
+    const { open, rejected } = await this.close(this.silent.size > 0);
+    this.missingErrors = this.provoked.missing(this.s.id, [...this.actors.values()].map((a) => ({ key: a.key, declared: declaredErrors(a.def.expectPageErrors, this.id) })), { passed: true, skipped: this.skippedStep, unknown: this.silent.size > 0 || this.crash });
     if (this.refused.length) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.wrote()}`;
     // A page that crashed or went silent after the last step's answer fails it too: a crash is never a pass.
     if (this.crash || this.silent.size) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.stuck}`;
@@ -1160,8 +1166,6 @@ export class Run {
   // error): the two are kept apart, and neither is a close that finished.
   async close(wedged = false): Promise<{ open: string[]; rejected: string[] }> {
     const open: string[] = [], rejected: string[] = [];
-    if (!wedged) await Promise.all([...this.actors.values()].map((a) => this.flushPage(a.page)));
-    wedged ||= this.silent.size > 0;
     for (const a of this.actors.values()) {
       const c = closing(a.ctx.close(), 30_000);
       if (wedged) continue;

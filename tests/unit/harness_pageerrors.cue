@@ -23,8 +23,10 @@ _pageErrors: {
 	"an error in an iframe": {script: _frame, reported: ["frame"], why: "SES locks the top page only; pageerror and the listener both see it and it counts once"}
 	"an error in a worker": {script: "new Worker(\"/worker.js\")", reported: ["worker"], why: "SES traps errors only where there is a window, so a worker's reaches pageerror itself"}
 	"an error after the app deleted the binding": {script: "delete globalThis.__prontoPageError; \(_throw)", reported: ["uncaught"], why: "the listener holds the binding in its own closure"}
+	"an error of a frame of another origin that handles it itself": {script: "const f = document.createElement(\"iframe\"); f.src = location.href.replace(\"127.0.0.1\", \"localhost\").replace(/\\/$/, \"/handled\"); document.body.append(f)", reported: [], why: "a handled error does not reach pageerror, and the listener runs on the app's own origin only: another origin's is its own"}
 	// The controls: what pageerror never says stays unsaid.
 	"a broken image and a broken script": {script: "for (const [t, a] of [[\"img\", \"/missing.png\"], [\"script\", \"/missing.js\"]]) { const e = document.createElement(t); e.src = a; document.body.append(e) }", reported: [], why: "a failed resource load fires `error` at its element, not at the window"}
+	"an error event fired at an element, not at the window": {script: "const i = document.createElement(\"img\"); document.body.append(i); i.dispatchEvent(new ErrorEvent(\"error\", {error: new Error(\"elt\"), message: \"elt\"}))", reported: [], why: "only the window's own error event is a page error; the capture phase also sees an element's"}
 	"a ResizeObserver loop notice": {script: "const el = document.body.appendChild(document.createElement(\"div\")); let n = 0; new ResizeObserver(() => { el.style.height = (++n % 2 ? 10 : 20) + \"px\" }).observe(el); el.style.height = \"5px\"", reported: [], why: "Chromium raises it as an error event that pageerror never reports, with or without SES"}
 }
 
@@ -33,18 +35,18 @@ _pageErrors: [string]: {script: string, reported: [...string], why?: string}
 cases: {
 	for name, c in _pageErrors for under in ["under SES", "without SES"] {
 		"\(name), \(under)": {suite: "harness", steps: [
-			{call: "harness.pageErrors", args: [{script: c.script, ses: under == "under SES"}]},
+			{call: "harness.pageErrors", args: [{script: c.script, ses: under == "under SES", want: len(c.reported)}]},
 			{get: "reported", expect: c.reported, if c.why != _|_ {why: c.why}},
 		]}
 	}
-	// An error thrown just before the page navigates away, and one right before it is closed, still counts: the runner asks the
-	// page one more thing and the answer comes after every report the page sent before it.
-	"an error thrown just before a navigation, under SES": {suite: "harness", steps: [
-		{call: "harness.pageErrors", args: [{script: "throw new Error(\"uncaught\")", ses: true, nav: true}]},
+	// An error thrown as the page navigates away or closes is counted. These two do not isolate the flush's ordering (a report sent by a script
+	// reaches the runner before that script's own answer), only that nothing is lost on the way out.
+	"an error thrown as the page navigates away is counted, under SES": {suite: "harness", steps: [
+		{call: "harness.pageErrors", args: [{script: "throw new Error(\"uncaught\")", ses: true, nav: true, want: 1}]},
 		{get: "reported", expect: ["uncaught"]},
 	]}
-	"an error thrown just before the page is closed, under SES": {suite: "harness", steps: [
-		{call: "harness.pageErrors", args: [{script: "throw new Error(\"last\")", ses: true, close: true}]},
+	"an error thrown as the page is closed is counted, under SES": {suite: "harness", steps: [
+		{call: "harness.pageErrors", args: [{script: "throw new Error(\"last\")", ses: true, close: true, want: 1}]},
 		{get: "reported", expect: ["last"]},
 	]}
 	// What Playwright's pageerror alone says, which is all the runner counted: nothing, under SES.
@@ -116,8 +118,8 @@ cases: {
 	"a scenario that fails before its declared throw is not also reported for the throw it never reached": {suite: "harness", steps: [
 		{call: "harness.declaredRunOutput"},
 		{keep: "r"},
-		{get: "missing", expect: ["neverThrows/ana: the page error it declares did not occur: boom"], why: "only the scenario that passed without it; failsFirst failed at step 2, its failure is the step's"},
-		{use: "r"}, {get: "summary", matches: "^scenarios: 1 passed \\(0 cached\\), 2 failed", why: "failsFirst by its step and neverThrows by its missing error; `throws`, which threw it, passes"},
+		{get: "missing", expect: ["neverThrows/ana: the page error it declares did not occur: boom"], why: "only the scenario that passed without it; failsFirst failed at step 2 (its failure is the step's) and skips did not run its step"},
+		{use: "r"}, {get: "summary", matches: "^scenarios: 2 passed \\(0 cached\\), 2 failed", why: "failsFirst by its step and neverThrows by its missing error; `throws` threw it and `skips` skipped its step, both pass"},
 	]}
 	"a failed scenario is still run again alone for a flake when only a failure of its own step stands": {suite: "harness", steps: [
 		{call: "harness.declaredRunOutput", args: [["failsFirst", "throws"]]},
@@ -130,5 +132,23 @@ cases: {
 		{keep: "r"},
 		{get: "first", expect: []},
 		{use: "r"}, {get: "second", expect: ["s1/ana: the page error it declares did not occur: boom"], why: "the second attempt never threw it"},
+	]}
+
+	// Which attempts are held to their declared errors.
+	"a declared error is required only of an attempt whose every step passed and ran": {suite: "harness", steps: [
+		{call: "harness.missingWhen", args: [["boom"], {}], expect: ["s1/ana: the page error it declares did not occur: boom"]},
+		{call: "harness.missingWhen", args: [["boom"], {passed: false}], expect: [], why: "it failed before it could throw it: the failure is the step's"},
+		{call: "harness.missingWhen", args: [["boom"], {skipped: true}], expect: [], why: "the step that throws may be the one skipped (a flag off, another place)"},
+		{call: "harness.missingWhen", args: [["boom"], {unknown: true}], expect: [], why: "a silent or crashed page: what it threw is unknown, and it fails on its own"},
+	]}
+	"a browser that is gone is silent, not answered": {suite: "harness", steps: [
+		{call: "harness.pageErrors", args: [{script: "1", dead: true}]},
+		{get: "flush", expect: "silent"},
+	]}
+
+	// The flush before a page closes waits as long as the runner waits for any page (a minute), not 5 s: a page busy for 7 s after its last step answers.
+	"a page busy for 7 s still answers the flush": {suite: "harness", steps: [
+		{call: "harness.pageErrors", args: [{script: "1", busy: 7000}]},
+		{get: "flush", expect: "answered"},
 	]}
 }

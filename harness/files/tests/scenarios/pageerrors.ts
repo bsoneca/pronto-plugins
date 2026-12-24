@@ -6,9 +6,11 @@
 // so lockdown() and the app cannot take them away.
 import type { Page } from "npm:playwright@1.65.1";
 
-// Only an error event of the window itself: a failed <img>, <script> or <link> fires `error` at its
-// element, which the capture phase also sees and `pageerror` never reports.
-export const listen = `(() => {
+// Only on the app's own origin: a page of another (an embedded frame, a real Stripe page in a `pay` step) handles its own errors, which
+// Playwright's `pageerror` still reports, as before. Only an error event of the window itself: a failed <img>, <script> or <link> fires
+// `error` at its element, which the capture phase also sees and `pageerror` never reports.
+export const listen = (origin: string) => `(() => {
+  if (location.origin !== ${JSON.stringify(origin)}) return;
   const send = globalThis.__prontoPageError;
   if (typeof send !== "function") return;
   const win = globalThis, add = win.addEventListener.bind(win);
@@ -39,7 +41,9 @@ export const listen = `(() => {
 // Reports each error of the page once: Playwright's `pageerror` (a page without SES) and the listener
 // above both see an error that SES leaves alone. One error seen by both counts once, and two errors of
 // the same message count twice, each side counting its own and the larger count standing.
-export async function watchPageErrors(page: Page, report: (message: string) => void) {
+// A limit, without SES: a thrown value that pageerror and the listener word differently counts twice, under two texts (an Error with an empty
+// message, an object with a `message`, an array, a function, a bigint). It fails the scenario either way; no formatter is built for it.
+export async function watchPageErrors(page: Page, report: (message: string) => void, origin: string) {
   const native = new Map<string, number>(), listened = new Map<string, number>(), shown = new Map<string, number>();
   const note = (side: Map<string, number>, message: string) => {
     side.set(message, (side.get(message) ?? 0) + 1);
@@ -48,12 +52,13 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
   };
   page.on("pageerror", (e) => note(native, e.message));
   await page.exposeFunction("__prontoPageError", (message: string) => note(listened, String(message)));
-  await page.addInitScript(listen);
+  await page.addInitScript(listen(origin));
   // A report is an event from the page that the browser delivers in order with the answer to a later
   // call on the same connection: once this call has answered, every error thrown before it is counted.
   // A page that does not answer within `ms` is "silent" (the runner gives it the minute wedged() gives a page, then treats it as wedged).
   return {
     flush: async (ms = 60_000): Promise<"answered" | "silent"> => {
+      if (page.context().browser()?.isConnected() === false) return "silent";
       if (page.isClosed()) return "answered";
       let timer: ReturnType<typeof setTimeout> | undefined;
       const silent = new Promise<"silent">((r) => { timer = setTimeout(() => r("silent"), ms); });
@@ -89,9 +94,11 @@ export const flakeRerunAllowed = (entries: PageErrorEntry[], reportOnly?: string
 export class AttemptErrors {
   private provoked = new Map<string, Set<string>>();
   provoke(actor: string, message: string) { (this.provoked.get(actor) ?? this.provoked.set(actor, new Set()).get(actor)!).add(message); }
-  // The declared errors that did not come, each as an entry. Asked only of an attempt whose every step passed: a scenario that failed first
-  // never got to throw what it declares, and its failure is the step's.
-  missing(id: string, actors: { key: string; declared: string[] }[]): PageErrorEntry[] {
+  // The declared errors that did not come, each as an entry. Only of an attempt whose every step passed (`passed`): a scenario that failed first
+  // never got to throw what it declares, and its failure is the step's. Not when a step was skipped (`skipped`: a flag off, another place), as the
+  // step that throws may be the one skipped; not when a page went silent or crashed (`unknown`), whose errors are unknown.
+  missing(id: string, actors: { key: string; declared: string[] }[], state: { passed: boolean; skipped: boolean; unknown: boolean }): PageErrorEntry[] {
+    if (!state.passed || state.skipped || state.unknown) return [];
     return actors.flatMap((a) => a.declared.filter((m) => !this.provoked.get(a.key)?.has(m)).map((m) => ({ id, kind: "missing" as const, line: `${id}/${a.key}: the page error it declares did not occur: ${m}` })));
   }
 }

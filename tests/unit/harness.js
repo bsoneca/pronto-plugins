@@ -1065,11 +1065,12 @@ export function linkedCaseCache() {
 // `script` and then navigates away at once; `close` closes the page right after, the way a scenario's end does; `flush` is what the runner learns of the page at the end.
 import { watchPageErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
 const ses = Deno.readTextFileSync(new URL("../../native/ses.umd.min.js", import.meta.url));
-export async function pageErrors({ script, ses: locked = false, nav = false, close = false, hang = false }) {
+export async function pageErrors({ script, ses: locked = false, nav = false, close = false, hang = false, dead = false, want = 0, busy = 0 }) {
   const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => {
     const path = new URL(r.url).pathname;
     if (path === "/frame") return new Response(`<script>setTimeout(() => { throw new Error("frame") }, 10)</script>`, { headers: { "content-type": "text/html" } });
     if (path === "/worker.js") return new Response(`setTimeout(() => { throw new Error("worker") }, 10)`, { headers: { "content-type": "text/javascript" } });
+    if (path === "/handled") return new Response(`<script>addEventListener("error", (e) => e.preventDefault()); setTimeout(() => { throw new Error("handled by its frame") }, 10)</script>`, { headers: { "content-type": "text/html" } });
     if (path.startsWith("/missing")) return new Response("no", { status: 404 });
     return new Response("<!doctype html><p>x", { headers: { "content-type": "text/html" } });
   });
@@ -1080,19 +1081,24 @@ export async function pageErrors({ script, ses: locked = false, nav = false, clo
     const page = await browser.newPage();
     const native = [], reported = [];
     page.on("pageerror", (e) => native.push(e.message));
-    const watch = await watchPageErrors(page, (m) => reported.push(m));
+    const watch = await watchPageErrors(page, (m) => reported.push(m), `http://127.0.0.1:${server.addr.port}`);
     await page.goto(`http://127.0.0.1:${server.addr.port}/`);
     if (locked) { await page.addScriptTag({ content: ses }); await page.addScriptTag({ content: `lockdown({ errorTaming: "unsafe" });` }); }
     if (nav) await page.addScriptTag({ content: `setTimeout(() => { setTimeout(() => { ${script} }, 0); setTimeout(() => { location.href = "about:blank" }, 0) }, 0)` }).then(() => page.waitForURL("about:blank"));
     else await page.addScriptTag({ content: script });
-    // No wait where the case is about the runner not waiting: `nav` ends at the navigation, `close` runs a throw in the script itself.
-    if (!nav && !close) await page.waitForTimeout(150);
+    // Until the errors the case expects have arrived (`want`), up to 5 s; a case that expects none waits a fixed 150 ms, as only that shows an absence.
+    if (want > 0) { for (let i = 0; i < 100 && reported.length < want; i++) await page.waitForTimeout(50).catch(() => {}); }
+    else if (!nav && !close) await page.waitForTimeout(150);
+    if (dead) await browser.close();
     // `hang`: the page runs a loop that never ends, so it cannot answer; the flush says so after 300 ms.
     if (hang) void page.evaluate("while (true) {}").catch(() => {});
-    const flush = await watch.flush(hang ? 300 : 5000);
+    // `busy`: the page runs a task of that many ms right after the script, which the flush must wait out (the default bound, as the runner uses it).
+    if (busy) await page.addScriptTag({ content: `setTimeout(() => { const t = Date.now(); while (Date.now() - t < ${busy}); }, 0)` });
+    const flush = await (hang ? watch.flush(300) : busy ? watch.flush() : watch.flush(5000));
+    if (dead) return { native, reported, flush };
     if (close) await page.close();
     return { native, reported, flush };
-  } finally { await (hang ? browser.close().catch(() => {}) : browser.close()); await server.shutdown(); }
+  } finally { await (hang || dead ? browser.close().catch(() => {}) : browser.close()); await server.shutdown(); }
 }
 
 // expectPageErrors' {run}: the declared messages as this run counts them (scenarios/pageerrors.ts declaredErrors), and whether a thrown message is one of them.
@@ -1118,7 +1124,7 @@ export const flakeRerun = (entries, reportOnly) => flakeRerunAllowed(entries, re
 // that each declare the page error "boom" (expectPageErrors). `failsFirst` fails its second step, before it could throw it; `neverThrows` passes and never throws it;
 // `throws` opens /throw, whose script throws it, and passes. What the run says of them is read from its output. One run serves every case.
 const declaredRuns = new Map();
-export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws"]) {
+export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", "skips"]) {
   const key = ids.join();
   if (declaredRuns.has(key)) return declaredRuns.get(key);
   const run = (async () => {
@@ -1135,6 +1141,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws"])
 #Gestures: {}
 ${ids.includes("failsFirst") ? `scenarios: failsFirst: {accepts: ["accept-a"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#nothing", timeout: 1}]}` : ""}
 ${ids.includes("neverThrows") ? `scenarios: neverThrows: {accepts: ["accept-b"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5}]}` : ""}
+${ids.includes("skips") ? `scenarios: skips: {accepts: ["accept-d"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5, on: "production"}]}` : ""}
 ${ids.includes("throws") ? `scenarios: throws: {accepts: ["accept-c"], actors: ana: ${actor}, steps: [{by: "ana", open: "/throw"}, {by: "ana", see: "#a", timeout: 5}]}` : ""}
 `);
       const r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, stdout: "piped", stderr: "piped" }).output();
@@ -1158,6 +1165,8 @@ export function secondAttemptMissing(declared, provokedFirst, provokedSecond) {
   const first = new AttemptErrors(), second = new AttemptErrors();
   for (const m of provokedFirst) first.provoke("ana", m);
   for (const m of provokedSecond) second.provoke("ana", m);
-  const actors = [{ key: "ana", declared }];
-  return { first: first.missing("s1", actors).map((e) => e.line), second: second.missing("s1", actors).map((e) => e.line) };
+  const actors = [{ key: "ana", declared }], state = { passed: true, skipped: false, unknown: false };
+  return { first: first.missing("s1", actors, state).map((e) => e.line), second: second.missing("s1", actors, state).map((e) => e.line) };
 }
+// When an attempt is held to its declared errors: `state` is {passed, skipped, unknown} (every step passed, a step did not run here, a page went silent or crashed).
+export const missingWhen = (declared, state) => new AttemptErrors().missing("s1", [{ key: "ana", declared }], { passed: true, skipped: false, unknown: false, ...state }).map((e) => e.line);
