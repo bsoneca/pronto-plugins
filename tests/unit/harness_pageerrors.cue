@@ -228,13 +228,33 @@ cases: {
 		{call: "harness.flushThenNavigate", args: [{delay: 50, then: "reload"}]},
 		{get: "failures", expect: 0},
 	]}
-	// What the retry does when there is nothing to ask: a closed or a crashed page answers at once, and a gone browser (covered above) is silent.
+	// What the asking does when the page goes away: a page closed or crashed before the flush starts answers at once, one that goes away while a navigation is pending answers once the pending call fails (about the server's own delay), and a gone browser (covered above) is silent.
 	"a closed page answers the flush at once": {suite: "harness", steps: [
 		{call: "harness.flushOfGone", args: ["closed"]},
 		{get: "answer", expect: "answered"},
 	]}
 	"a crashed page answers the flush without waiting for its limit": {suite: "harness", steps: [
 		{call: "harness.flushOfGone", args: ["crashed"]},
+		{keep: "r"}, {get: "answer", expect: "answered"},
+		{use: "r"}, {get: "quick", expect: true},
+	]}
+
+	// Two navigations in a row (the page navigates again from the page it navigated to): the page rejects turns for as long as it navigates, so the asking goes on until it stops.
+	"a flush during two navigations in a row does not make the next goto fail": {suite: "harness", steps: [
+		{call: "harness.flushThenNavigate", args: [{delay: 50, delay2: 50, chain: true, times: 10}]},
+		{get: "failures", expect: 0, why: "a single retry failed 10 of 10 here"},
+	]}
+	"a flush during two navigations in a row, the second answered at once, does not make the next goto fail": {suite: "harness", steps: [
+		{call: "harness.flushThenNavigate", args: [{delay: 50, delay2: 0, chain: true, times: 10}]},
+		{get: "failures", expect: 0, why: "a single retry failed 9 of 10 here"},
+	]}
+	// Probabilistic: a page slowed 6 times, as SLOW=1 slows it more mildly. A single retry failed this in about 1 of 20 runs here (10 of 30 in the review), so it can pass on the old code by chance.
+	"a flush on a slowed page, the navigation answered at once, does not make the next goto fail": {suite: "harness", steps: [
+		{call: "harness.flushThenNavigate", args: [{delay: 0, throttle: 6, times: 40}]},
+		{get: "failures", expect: 0},
+	]}
+	"a page that closes while the flush waits on its navigation still answers": {suite: "harness", steps: [
+		{call: "harness.flushOfGone", args: ["closedDuring"]},
 		{keep: "r"}, {get: "answer", expect: "answered"},
 		{use: "r"}, {get: "quick", expect: true},
 	]}

@@ -1238,23 +1238,28 @@ export async function nestedTimerMisses(times = 30) {
   } finally { await browser.close(); await server.shutdown(); }
 }
 
-// A click whose handler fetches and then navigates (`location.href`), the server answering /nav after `delay` ms, then the flush, then `goto` (or `reload`): the error
-// the next navigation fails with, or null (scenarios/pageerrors.ts flush: a turn the page's own navigation rejects).
-export async function flushThenNavigate({ delay = 50, then = "goto" } = {}) {
+// A click whose handler fetches and then navigates (`location.href`) to /nav, which the server answers after `delay` ms (and, with `then2`, which navigates again to
+// /end, answered after `delay2` ms), `throttle` times slower when it is more than 1; then the flush, then `goto` (or `reload`): how many of `times` fresh pages the
+// next navigation failed on, and the last error (scenarios/pageerrors.ts flush: a turn the page's own navigation rejects).
+export async function flushThenNavigate({ delay = 50, delay2 = 0, chain = false, throttle = 1, times = 5, then = "goto" } = {}) {
   const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, async (r) => {
     const path = new URL(r.url).pathname;
     if (path === "/nav") await new Promise((res) => setTimeout(res, delay));
-    return new Response(path === "/" ? "<!doctype html><button id=go onclick=\"(async () => { await fetch('/x'); location.href = '/nav' })()\">x</button>" : "<!doctype html><p>" + path, { headers: { "content-type": "text/html" } });
+    if (path === "/end") await new Promise((res) => setTimeout(res, delay2));
+    const body = path === "/" ? "<button id=go onclick=\"(async () => { await fetch('/x'); location.href = '/nav' })()\">x</button>"
+      : chain && path === "/nav" ? "<script>location.href = '/end'</script>" : "<p>" + path;
+    return new Response("<!doctype html>" + body, { headers: { "content-type": "text/html" } });
   });
   const { chromium } = await import("npm:playwright@1.65.1");
   const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
   try {
     const url = `http://127.0.0.1:${server.addr.port}/`;
     let failures = 0, last = null;
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < times; i++) {
       const page = await browser.newPage();
       const watch = await watchPageErrors(page, () => {}, url.slice(0, -1));
       await page.goto(url);
+      if (throttle > 1) await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: throttle });
       await page.click("#go");
       await watch.flush(5000);
       try { await (then === "reload" ? page.reload() : page.goto(url + "next")); } catch (e) { failures++; last = String(e.message).split("\n")[0]; }
@@ -1268,15 +1273,25 @@ export async function flushThenNavigate({ delay = 50, then = "goto" } = {}) {
 export async function flushOfGone(kind) {
   const { chromium } = await import("npm:playwright@1.65.1");
   const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, async (r) => {
+    if (new URL(r.url).pathname === "/nav") await new Promise((res) => setTimeout(res, 3000));
+    return new Response("<!doctype html><button id=go onclick=\"(async () => { await fetch('/x'); location.href = '/nav' })()\">x</button>", { headers: { "content-type": "text/html" } });
+  });
   try {
+    const url = `http://127.0.0.1:${server.addr.port}/`;
     const page = await browser.newPage();
-    const watch = await watchPageErrors(page, () => {}, "http://127.0.0.1:1");
-    await page.goto("about:blank");
+    const watch = await watchPageErrors(page, () => {}, url.slice(0, -1));
+    await page.goto(url);
+    // `...During`: the flush has started, while the page is navigating, when the page goes away.
+    if (kind.endsWith("During")) await page.click("#go");
     if (kind === "closed") await page.close();
     if (kind === "crashed") { const crashed = new Promise((r) => page.once("crash", r)); page.goto("chrome://crash").catch(() => {}); await crashed; }
     if (kind === "disconnected") await browser.close();
     const t0 = Date.now();
-    const answer = await watch.flush(20_000);
+    const flushing = watch.flush(20_000);
+    if (kind === "closedDuring") { await new Promise((r) => setTimeout(r, 200)); await page.close(); }
+    if (kind === "crashedDuring") { await new Promise((r) => setTimeout(r, 200)); page.goto("chrome://crash").catch(() => {}); }
+    const answer = await flushing;
     return { answer, quick: Date.now() - t0 < 10_000 };
-  } finally { await browser.close().catch(() => {}); }
+  } finally { await browser.close().catch(() => {}); await server.shutdown(); }
 }
