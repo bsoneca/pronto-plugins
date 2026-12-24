@@ -4,7 +4,7 @@
 // A call is logged as the command's own name (the cue binary is whatever this machine pins, under an absolute path), then its
 // arguments, then the directory it ran in: that directory is written `dir`, a temp path being this run's own and the same for
 // every call exportOf makes, while a call made anywhere else would log its own path.
-import { appEnv, exportOf } from '../../devflow/flags.ts';
+import { appEnv, casesOf, exportOf } from '../../devflow/flags.ts';
 
 /** Exports `flags` from a temporary app under a fake Run, `calls` times over. `modules` writes an empty
  * `modules/build.nu` into it; `fail` is the stderr that build answers with, so the build fails; the cue calls answer
@@ -84,5 +84,21 @@ export async function trustedPaths(caller = null, pinned = false) {
     for (const [k, v] of Object.entries(keep)) { if (v === undefined) Deno.env.delete(k); else Deno.env.set(k, v); }
     await Deno.remove(clone, { recursive: true });
     await Deno.remove(data, { recursive: true });
+  }
+}
+
+/** What the flags watch reads of `names`' cases when `pronto-flags cases <app> --json` answers `out` (exit `ok`): the verdicts it keeps per name, and the
+ * command it asked (its own name, then arguments, the app's folder written `dir`). */
+export async function casesRead(out, names, ok = true) {
+  const dir = await Deno.makeTempDir({ prefix: 'pronto-flags-cases-' });
+  const calls = [];
+  const run = (c, args) => {
+    calls.push(`${c.split('/').pop()} ${args.map((a) => (a === dir ? 'dir' : a)).join(' ')}`);
+    return { ok, out, err: ok ? '' : 'cue export: boom' };
+  };
+  try {
+    return { value: await casesOf(dir, names, run), calls };
+  } finally {
+    await Deno.remove(dir, { recursive: true });
   }
 }

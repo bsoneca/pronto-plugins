@@ -68,3 +68,18 @@ cases: "the clone is trusted by whichever mise a shim runs, and nothing wider": 
 		{call: "flagsexport.trustedPaths", args: ["/caller", false], holds: {build: "clone", cue: "/caller:clone", buildPinned: false, cuePinned: false}},
 	]
 }
+
+cases: "the pending flags' cases are what pronto-flags says a flip of each is met with": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.casesRead", args: ["[{\"flag\":\"a\",\"flip\":\"unit only\"},{\"flag\":\"b\",\"flip\":\"production\"},{\"flag\":\"c\",\"flip\":\"waived\"}]", ["a", "b", "c", "gone"]], holds: {calls: ["pronto-flags cases dir --json"]}, why: "the watch asks the one tool that pushes, not a rule of its own"},
+		{get: "value", expect: {a: "unit only", b: "production", c: "waived", gone: null}, why: "a flag that pronto-flags does not list is unknown, never none"},
+	]
+}
+
+cases: "cases pronto-flags cannot read are unknown, not none": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.casesRead", args: ["", ["a"], false], expect: {value: {a: null}, calls: ["pronto-flags cases dir --json"]}, why: "an app that needs its generate step: the line says ?, never a flag with no cases"},
+	]
+}
