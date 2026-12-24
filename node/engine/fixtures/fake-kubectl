@@ -126,6 +126,18 @@ def steal():
         server_stamp(cur)
         json.dump(cur, open(lease_path("pronto-release"), "w"))
 
+# A step that takes long, as a node under load runs it: `spec` is "<seconds> <delay>", the collector's lock aged by `seconds` (its last renewal
+# moved back, as the time that passed would) after `delay` real seconds, so a test sees the lock run out without waiting out its hold.
+def age_lock(spec):
+    import datetime, time
+    seconds, delay = spec.split()
+    time.sleep(float(delay))
+    if os.path.exists(lease_path("registry-gc-lock")):
+        cur = json.load(open(lease_path("registry-gc-lock")))
+        at = datetime.datetime.fromisoformat(cur["spec"]["renewTime"].replace("Z", "+00:00")) - datetime.timedelta(seconds=float(seconds))
+        cur["spec"]["renewTime"] = at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        json.dump(cur, open(lease_path("registry-gc-lock"), "w"))
+
 if verb in ("create", "replace") and any(o.get("kind") == "Lease" for o in objs):
     os.makedirs(d + "/lease", exist_ok=True)
     for o in objs:
@@ -492,6 +504,12 @@ if verb == "get" and args[1:2] == ["--raw"] and args[2].endswith("/proxy/pg/stat
 
 if verb == "get":
     what = args[1]
+    # slow_read: "<seconds> <delay>": a read of a kind in every namespace is a slow one (age_lock)
+    if exists("slow_read") and "-A" in args:
+        age_lock(read("slow_read"))
+    # slow_leases: "<seconds> <delay>": the list of the releases' leases is a slow one (age_lock)
+    if exists("slow_leases") and what == "leases":
+        age_lock(read("slow_leases"))
     # a Dapr Configuration's uid/generation (jsonpath): dapr_config/<name> holds what it answers ("uid-<name>/1" by default), dapr_config_missing/<name> is NotFound
     if what == "configurations.dapr.io":
         if exists("dapr_config_missing/" + args[2]):
@@ -843,6 +861,9 @@ if verb == "rollout":
         if read("rollout_fail") == args[2].split("/")[-1]:
             os.remove(d + "/rollout_fail")
     if args[1] == "restart":
+        # slow_restart: "<seconds> <delay>": the restart is a slow one (age_lock)
+        if exists("slow_restart") and not exists("registry_restarted"):
+            age_lock(read("slow_restart"))
         open(d + "/registry_restarted", "w").close()
     if args[1] == "status":
         target = next((a for a in args[2:] if a.startswith("deploy/")), args[2])
@@ -961,6 +982,11 @@ if verb == "exec":
                 open(d + "/exit_late", "w").write(str(int(read("exit_late", "0")) - 1))
                 fail("error: stream reset")
         sys.exit(0)
+    # slow_exec: "<seconds> <delay>": the registry's scans (find) and its first `du` are slow ones (age_lock)
+    if exists("slow_exec") and ("find " in cmd or ("du -sh" in cmd and not exists("slow_exec_du_done"))):
+        age_lock(read("slow_exec"))
+        if "du -sh" in cmd:
+            open(d + "/slow_exec_du_done", "w").write("")
     if "find " in cmd and "-maxdepth 0" in cmd and exists("no_repositories"):
         fail("find: '/var/lib/registry/docker/registry/v2/repositories': No such file or directory")
     if "find " in cmd and exists("find_fail"):

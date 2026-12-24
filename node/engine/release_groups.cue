@@ -353,6 +353,7 @@ groups: {
 		"test_a_renewal_must_leave_the_next_step_its_time",
 		"test_the_prune_stops_before_deleting_a_tag_when_a_renewal_fails",
 		"test_every_keep_tag_delete_is_guarded_by_a_renewal",
+		"test_a_prune_longer_than_one_hold_keeps_its_lock_and_a_lost_one_stops",
 		"test_the_lock_is_released_against_what_was_read_and_its_failure_is_told",
 		"test_only_a_confirmed_absence_is_created",
 		"test_the_registry_restarts_after_its_collection_when_it_caches_blobs",
