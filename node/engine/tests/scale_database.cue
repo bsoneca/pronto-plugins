@@ -574,4 +574,60 @@ cases: {
 			cmData: [for k, v in _cm.data {"\(k)=\(v)"}]
 		}
 	}
+	// PRONTO-4900: the app containers' probes. The release's defaults (readiness 5 s period, 3 s timeout, 3 misses; liveness 10 s, 5 s, 3) raise a timeout and fill what upstream left unset; a patient probe keeps its own longer timeout and its period.
+	"the probes' defaults raise a short timeout, fill a missing period and threshold, keep a patient probe's own numbers, and add no probe": {
+		_m: (_tuned & {release: {}}).objects
+		_c: {for o in _m if o.kind == "Deployment" {(o.metadata.name): o.spec.template.spec.containers[0]}}
+		_got: {
+			caddyLive:     _c["app-caddy"].livenessProbe
+			electricLive:  _c["app-electric"].livenessProbe
+			crudReady:     _c["app-crud"].readinessProbe
+			crudLive:      _c["app-crud"].livenessProbe != _|_
+			tickerProbes:  _c["app-ticker"].readinessProbe != _|_ || _c["app-ticker"].livenessProbe != _|_
+		}
+		_want: {
+			caddyLive:    {httpGet: {path: "/health", port: 8080}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3}
+			electricLive: {httpGet: {path: "/v1/health", port: 3000}, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3}
+			crudReady:    {httpGet: {path: "/health", port: 3000}, periodSeconds: 30, timeoutSeconds: 30, failureThreshold: 3}
+			crudLive:     false
+			tickerProbes: false
+		}
+	}
+	"an app's own numbers beat upstream's and the release's, for its container alone": {
+		_m: (_tuned & {release: {probes: readiness: timeout: 2, containerProbes: {crud: readiness: {period: 4, timeout: 1, threshold: 6}, caddy: liveness: {timeout: 8, threshold: 5}}}}).objects
+		_c: {for o in _m if o.kind == "Deployment" {(o.metadata.name): o.spec.template.spec.containers[0]}}
+		_got: {
+			crudReady:  _c["app-crud"].readinessProbe
+			caddyLive:  _c["app-caddy"].livenessProbe
+			electric:   _c["app-electric"].livenessProbe
+		}
+		_want: {
+			crudReady: {httpGet: {path: "/health", port: 3000}, periodSeconds: 4, timeoutSeconds: 1, failureThreshold: 6}
+			caddyLive: {httpGet: {path: "/health", port: 8080}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 8, failureThreshold: 5}
+			electric:  {httpGet: {path: "/v1/health", port: 3000}, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3}
+		}
+	}
+	"a liveness probe is only the one an app names for a container that has none, with a startup probe of its handler: no other container gains one": {
+		_m: (_tuned & {release: containerProbes: crud: liveness: {httpGet: {path: "/live", port: 3001}, timeout: 4}}).objects
+		_c: {for o in _m if o.kind == "Deployment" {(o.metadata.name): o.spec.template.spec.containers[0]}}
+		_got: {
+			crudLive:    _c["app-crud"].livenessProbe
+			crudStartup: _c["app-crud"].startupProbe
+			crudReady:   _c["app-crud"].readinessProbe.periodSeconds
+			tickerLive:  _c["app-ticker"].livenessProbe != _|_
+		}
+		_want: {
+			crudLive:    {httpGet: {path: "/live", port: 3001}, periodSeconds: 10, timeoutSeconds: 4, failureThreshold: 3}
+			crudStartup: {httpGet: {path: "/live", port: 3001}, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 30}
+			crudReady:   30
+			tickerLive:  false
+		}
+	}
+	"a readiness timeout at or over its period is refused, in the release's defaults and in a container's own": {
+		_got: [
+			(_tuned & {release: probes: readiness: {period: 5, timeout: 5}}).violations,
+			(_tuned & {release: containerProbes: crud: readiness: {period: 3, timeout: 3}}).violations,
+		]
+		_want: [[=~"^probes.readiness.timeout 5 is not below its period 5"], [=~"^containerProbes.crud.readiness.timeout 3 is not below its period 3"]]
+	}
 }
