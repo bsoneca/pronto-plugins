@@ -1292,6 +1292,7 @@ export async function flushOfGone(kind) {
     if (kind === "closedDuring") { await new Promise((r) => setTimeout(r, 200)); await page.close(); }
     if (kind === "crashedDuring") { await new Promise((r) => setTimeout(r, 200)); page.goto("chrome://crash").catch(() => {}); }
     const answer = await flushing;
-    return { answer, quick: Date.now() - t0 < 10_000 };
+    // Only the flush is timed: the test function as a whole takes about 3 s more, as server.shutdown() waits for the unanswered /nav request.
+    return { answer, quick: Date.now() - t0 < 1000 };
   } finally { await browser.close().catch(() => {}); await server.shutdown(); }
 }

@@ -228,7 +228,7 @@ cases: {
 		{call: "harness.flushThenNavigate", args: [{delay: 50, then: "reload"}]},
 		{get: "failures", expect: 0},
 	]}
-	// What the asking does when the page goes away: a page closed or crashed before the flush starts answers at once, one that goes away while a navigation is pending answers once the pending call fails (about the server's own delay), and a gone browser (covered above) is silent.
+	// What the asking does when the page goes away: a page closed or crashed before the flush starts, or while it waits on a pending navigation, answers within a second (the flush alone is timed; the whole test takes about 3 s because server.shutdown() waits for the unanswered request), and a gone browser (covered above) is silent.
 	"a closed page answers the flush at once": {suite: "harness", steps: [
 		{call: "harness.flushOfGone", args: ["closed"]},
 		{get: "answer", expect: "answered"},
@@ -257,5 +257,10 @@ cases: {
 		{call: "harness.flushOfGone", args: ["closedDuring"]},
 		{keep: "r"}, {get: "answer", expect: "answered"},
 		{use: "r"}, {get: "quick", expect: true},
+	]}
+	"a page that crashes while the flush waits on its navigation still answers": {suite: "harness", steps: [
+		{call: "harness.flushOfGone", args: ["crashedDuring"]},
+		{keep: "r"}, {get: "answer", expect: "answered"},
+		{use: "r"}, {get: "quick", expect: true, why: "the flush alone answers within a second of the crash; the 3 s of the whole case is the server's shutdown waiting for the unanswered request"},
 	]}
 }
