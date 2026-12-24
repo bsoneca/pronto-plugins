@@ -87,8 +87,9 @@ Freeze one finalist before opening the audit. Retire those audit cases after the
 ## Keep evaluation outside the editable workflow
 
 Use `bin/pronto-evolution` and the app's own pinned Sayt commands. For trusted calibration on macOS, stage the required files in a disposable home and deny external connections with a native sandbox. The [Bonk gate](../evolution/README.md#run-the-pinned-bonk-chess-gate) permits localhost fixtures. The ranking worker has no network access. Stop if the profile cannot be applied. Neither profile authorizes execution of arbitrary patches.
-Replay must omit publication entirely, even if a caller supplies publishing options.
-It consumes a prepared case without claiming an issue, moving the board or contacting a live repository.
+The controller prepares a registered case on first use. It fetches the pinned source archive and runtime, verifies them and prepares dependencies in a separate home. A developer checkout is never an input. Only preparation needs repository access.
+
+Replay verifies a fresh copy of the cached inputs before admission. It must omit publication entirely, even if a caller supplies publishing options. It never claims an issue, moves the board or contacts a live repository. The [Spectron flow](../evolution/spectron/gate.cue) requires verification on both paths and makes refusal terminal.
 
 The implementer gets a history-free snapshot with no remotes, shared memory, credentials or access to the archive.
 Only metered model traffic may leave its sandbox. The controller rejects changes outside the case's allowed product paths.

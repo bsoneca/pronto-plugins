@@ -1,0 +1,47 @@
+{
+  "repository": "bsoneca/pronto",
+  "revision": "fed7b68407ed403a4009ad2aaa67986dbfae70c2",
+  "app": "apps/brawl-chess",
+  "include": [
+    ".gitignore", "tools/daprguard", "tools/flags", "tools/secrets", "tools/ssh",
+    "apps/studio/release-cron", "apps/studio/tests/scenarios/select.ts",
+    "apps/studio/tests/scenarios/verdict.ts", "apps/studio/tests/impact.js", "apps/studio/tests/unit/select.js"
+  ],
+  "tree": "1e13dc6b2cea4596e3c1afc09a2cdca594be9435",
+  "pglite": {
+    "image": "bonitao/mecha-pglite",
+    "manifest": "6519a8c58c6a923bda47f3e82d76d055c543dbaf2dcbe4697bd6aeccc77797d2",
+    "files": "c532a9e1d38ccb94dbede4ba8f3fb69b59a4dcc20cea9996b27cc40f4ab4ef97"
+  },
+  "tools": [
+    "github:bonisoft3/bayt", "github:bonisoft3/mecha", "github:bonisoft3/omnishell",
+    "github:bonisoft3/pronto", "github:bonisoft3/sayt", "github:bufbuild/buf",
+    "github:burningalchemist/sql_exporter", "github:caddyserver/caddy", "github:cue-lang/cue",
+    "github:denoland/deno", "github:go-task/task", "github:nushell/nushell",
+    "github:official-stockfish/Stockfish", "github:prometheus/prometheus", "github:redpanda-data/connect",
+    "github:sbdchd/squawk", "github:terrastruct/d2", "github:Z3Prover/z3", "github:getsops/sops",
+    "http:duckdb", "http:flagd"
+  ],
+  "unusedTools": [
+    "aqua:docker/buildx", "aqua:docker/compose", "aqua:getsops/sops", "aqua:google/go-containerregistry",
+    "aqua:kubernetes/kubernetes/kubectl", "aqua:vectordotdev/vector", "github:FiloSottile/mkcert",
+    "github:bsoneca/pronto-csharp", "python", "gcloud", "java", "android-sdk", "http:gradle"
+  ],
+  "hostTools": ["postgres-68ec83e04cd2", "github:xataio/pgroll", "http:vector"],
+  "locks": [
+    "github-bonisoft3-pronto/1.54.0/deno.lock",
+    "github-bonisoft3-mecha/0.71.0/packages/machine-test/deno.lock",
+    "github-bonisoft3-omnishell/0.70.0/test/deno.lock",
+    "github-bonisoft3-omnishell/0.70.0/interpreter/deno.lock",
+    "github-bonisoft3-omnishell/0.70.0/server/deno.lock"
+  ],
+  "imports": [
+    "jsr:@std/assert@1.0.11", "jsr:@std/assert@1.0.13", "jsr:@std/assert@1.0.19",
+    "jsr:@std/encoding@1.0.5/base64", "jsr:@std/encoding@1.0.7/base64", "jsr:@std/encoding@1/hex",
+    "jsr:@std/expect@1", "jsr:@std/path@1.0.8", "jsr:@std/tar@0.1.6/untar-stream", "jsr:@std/testing@1/bdd",
+    "jsr:@std/yaml@1.0.5", "jsr:@std/yaml@1.0.9", "jsr:@std/yaml@1.3.0", "jsr:@david/dax@0.50.0",
+    "npm:linkedom@0.18.4", "npm:@electric-sql/pglite@0.3.7", "npm:core-js-pure@3.45.1",
+    "npm:fastestsmallesttextencoderdecoder@1.0.22",
+    "npm:playwright@1.65.1", "npm:postgres@3.4.9", "npm:esbuild@0.25.12"
+  ]
+}

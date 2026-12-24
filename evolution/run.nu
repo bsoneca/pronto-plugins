@@ -1,11 +1,12 @@
 def main [command?: string, ...extra: string] {
-    if ($extra | is-not-empty) or ($command not-in [calibrate replay lookup bonk]) {
+    cd ($env.FILE_PWD | path dirname)
+    let registered = ($command != null and $command =~ '^[a-z][a-z0-9-]*$' and ($"evolution/cases/($command).json" | path exists))
+    if ($extra | is-not-empty) or (not $registered and $command not-in [calibrate replay lookup]) {
         print --stderr 'usage: ./saytw --script ./evolution/run.nu calibrate|replay|lookup|bonk'
         exit 2
     }
-    cd ($env.FILE_PWD | path dirname)
-    if $command == 'bonk' {
-        ^/bin/bash evolution/bonk.sh
+    if $registered {
+        ^/bin/bash evolution/gate.sh $command
         return
     }
     let args = [exec deno@2.5.0 -- deno run --no-config --cached-only --no-prompt]

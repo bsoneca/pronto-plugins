@@ -31,11 +31,12 @@ def main [] {
     if ($extra.exit_code != 2) or ($publish.exit_code != 2) or ($override.exit_code != 2) {
         error make {msg: 'Expected usage exit 2 for extra arguments'}
     }
+    let unknown = do { ^./saytw --script $script '../example' } | complete
+    if $unknown.exit_code != 2 {
+        error make {msg: 'Only registered case names are allowed'}
+    }
     if $nu.os-info.name == 'macos' {
-        let missing = with-env {PRONTO_REPO: ''} { do { ^./saytw --script $script bonk } | complete }
-        if ($missing.exit_code == 0) or ($missing.stderr not-like 'set PRONTO_REPO') {
-            error make {msg: 'Bonk must refuse to run without a prepared local checkout'}
-        }
+        ^/bin/bash evolution/gate-check.sh
     }
     print 'OK: calibration, repeatable replay, paired verdicts and argument refusal'
 }

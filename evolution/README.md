@@ -25,19 +25,32 @@ Regenerate the fixture with `./saytw --script tools.nu cue export ./evolution -e
 
 ## Run the pinned Bonk Chess gate
 
-On an Apple Silicon Mac, point `PRONTO_REPO` at an existing, prepared Pronto checkout. The runner reads the fixed revision in [bonk.sh](bonk.sh) from local Git objects, not the current branch or working files. The only app dependency read from the working directory is the checksum-verified `apps/brawl-chess/.pronto/development/mecha-pglite-6519a8c58c6a923b` runtime.
+On an Apple Silicon Mac with Xcode and Command Line Tools, Homebrew coreutils and OpenSSL 4, jq and GitHub CLI, run:
 
 ```sh
-export PRONTO_REPO=/absolute/path/to/pronto
 bin/pronto-evolution bonk
-# Equivalent: ./saytw --script ./evolution/run.nu bonk
 ```
 
-This is an offline replay, not an installer. Use a Mac with Xcode and Command Line Tools, Homebrew coreutils and OpenSSL 4, jq, and the pinned app dependencies already cached. That includes Sayt 0.54.0, mise 2026.12.0, the app's mise and host tools, CUE modules, Deno JSR and npm packages. The runner uses the default macOS cache locations. Missing inputs fail the run. It never downloads PGlite or starts Docker.
+The first run needs network access and `gh` read access to the private source repository. No local app checkout is needed. The launcher runs `./saytw --script ./evolution/run.nu bonk` without loading the plugin project's unrelated mise configuration.
+
+The [case](cases/bonk.json) selects the GitHub archive, paths, tree hash, PGlite manifest and file hashes, and tools. [Materialization](materialize.sh) extracts only the selected paths and downloads the published runtime layers over HTTPS without Docker. After verifying both inputs, [preparation](prepare.sh) installs the app dependencies in an empty home without GitHub credentials. Only register trusted cases: setup executes the pinned toolchain outside the sandbox.
+
+The controller caches private inputs under `~/Library/Caches/pronto-evolution`, keyed by the case and preparation scripts. Keep that directory private. A warm run rechecks the tree, runtime and local tool archive before use. A mismatch stops the run. Move the affected cache entry aside to prepare it again. The tool checksum detects accidental corruption, not a hostile writer with access to the cache.
 
 Each invocation creates a disposable checkout and home, with no earlier Bayt results. It checks the export, queues the job on the Mac, then runs generation, a clean-tree check, lint and the full unit gate under a 30-minute deadline after admission. The inner queue shares the outer reservation. A zero exit means these checks passed. Integration, private regression checks and live proposals are separate.
 
 The [app profile](bonk.sb) is for **trusted calibration only**. It permits localhost test servers, PostgreSQL shared memory, subprocesses and read-only access to installed tools. The sandbox denies external connections and writes outside the run directory. Never run a proposed patch under this profile.
+
+## Check admission with Spectron
+
+With Spectron on `PATH`, check the [flow](spectron/gate.cue) alone or pass one complete combined log per invocation:
+
+```sh
+bin/pronto-evolution bonk >gate.log 2>&1
+bash evolution/spectron/check.sh gate.log
+```
+
+The flow covers one invocation, from a cache miss or hit through verification and sandbox admission to success or refusal. The trace checks the recorded transitions. It cannot verify file contents or OS permissions itself. `./saytw --script ./evolution/verify.nu` exercises the cache refusal and sandbox boundaries without downloading an app.
 
 ## Check the OpenEvolve adapter on macOS
 

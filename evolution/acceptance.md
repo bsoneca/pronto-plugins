@@ -11,5 +11,6 @@
 
 ## Native Bonk Chess calibration
 
-- BONK-1: Run the [pinned gate](README.md#run-the-pinned-bonk-chess-gate) on a prepared Mac. Start with no Bayt results. Generation leaves the export clean, lint and build succeed, and all 61 test rules pass. Remove the disposable checkout on success and failure.
-- BONK-2: Refuse a revision argument, a missing checkout or a changed PGlite runtime before scheduling the app. With the app profile active, allow a loopback connection but deny external connections, reading a sibling file and writing through a symlink outside the run.
+- BONK-1: Run the [pinned gate](README.md#run-the-pinned-bonk-chess-gate) from an empty home with GitHub read access, no app checkout and no Factory. Repeat with the cache and no credentials. Neither run reuses Bayt results. Generation leaves the export clean, lint and build succeed, and all 61 test rules pass. Remove the disposable checkout on success and failure.
+- BONK-2: Refuse an extra revision, an unknown case, a changed source tree or a changed PGlite runtime before scheduling the app. With the app profile active, allow a loopback connection but deny external connections, reading a sibling file and writing through a symlink outside the run.
+- BONK-3: Check the Spectron flow and the recorded cold, warm and refusal traces. Skipping verification must violate the flow.
