@@ -7,6 +7,7 @@ source evolution/gate-lib.sh
 source evolution/graphs.sh
 mkdir -p "$tmp/evolution/cases"
 cp evolution/{gate,gate-lib,materialize,prepare,graphs}.sh "$tmp/evolution/"
+cp evolution/bonk-mktemp.sh "$tmp/evolution/"
 cp evolution/cases/bonk*.lock "$tmp/evolution/cases/"
 # A single tracked file and a single runtime file give independent good pins.
 git -C "$tmp" init -q --template=
@@ -57,13 +58,102 @@ mkfifo ready
 (
   exec 3>terminal
   trap 'print_log gate.log; echo cleanup >> order' EXIT
-  run_slot /bin/bash -c 'trap "echo stopped >> order; exit 0" TERM; echo partial > gate.log; echo ready > ready; while :; do sleep 0.1; done'
+  run_slot /bin/bash -c 'trap "echo stopped >> order; exit 0" TERM; printf partial > gate.log; echo ready > ready; while :; do sleep 0.1; done'
 ) &
 controller=$!
 read -r _ < ready
 kill -TERM "$controller"
 status=0
 wait "$controller" || status=$?
-[[ $status == 143 ]]
+[[ $status == 143 ]] || exit 1
 diff -u <(printf 'stopped\ncleanup\n') order
 diff -u <(echo partial) terminal
+
+# The setup shell has a pipeline below it. Neither stage may outlive cancellation.
+(
+  run_setup /bin/bash -c 'sleep 60 | cat & echo $! > ready; wait'
+) &
+controller=$!
+read -r descendant < ready
+SECONDS=0
+kill -TERM "$controller"
+status=0
+wait "$controller" || status=$?
+[[ $status == 143 && $SECONDS -lt 30 ]] || exit 1
+if kill -0 "$descendant" 2>/dev/null; then echo 'pipeline survived cancellation' >&2; exit 1; fi
+
+# An uncooperative bootstrap must be killed after the grace period.
+(
+  run_setup /bin/bash -c 'trap "" TERM; echo ready > ready; exec sleep 60'
+) &
+controller=$!
+read -r _ < ready
+SECONDS=0
+kill -TERM "$controller"
+status=0
+wait "$controller" || status=$?
+[[ $status == 143 && $SECONDS -lt 30 ]] || exit 1
+
+# Deliver TERM exactly between spawn and PID assignment, without a timing race.
+status=0
+(
+  set -T
+  trap 'if [[ $BASH_COMMAND == "slot_pid=\$!" ]]; then trap - DEBUG; cancel_slot 143; fi' DEBUG
+  run_slot /bin/sleep 1
+) || status=$?
+[[ $status == 143 ]] || exit 1
+
+# A private scheduler double exercises both claims through the real controller.
+mkdir -p fixture/app pool
+cat > fixture/app/saytw <<'APP'
+#!/bin/bash
+set -eu
+[[ $(ps -o pgid= -p "$$" | tr -d ' ') == "$$" ]] || exit 1
+bin=$HOME/.local/share/mise/installs/github-denoland-deno/2.9.7
+mkdir -p "$bin" "$HOME/.cache/sayt" "$HOME"/Library/Caches/{sayt,cue,deno}
+cp scheduler "$bin/deno"
+APP
+cat > fixture/app/scheduler <<'SLOT'
+#!/bin/bash
+set -eu
+pool=$(dirname "${PRONTO_CUE_MEM_FILE:?}")
+[[ -f $pool/limit ]] || exit 2
+case $HOME in
+  */setup) echo setup >> "$pool/claims"; exit 0 ;;
+esac
+echo gate >> "$pool/claims"
+root=${HOME%/scheduler}
+touch "$root/home/admitted"
+mkdir -p "$HOME/.cache/pronto/slot-mem"
+read -r gb status < "$pool/result"
+echo "$gb stub native gate" > "$HOME/.cache/pronto/slot-mem/sample"
+printf '✓ test first\nunterminated' > "$root/gate.log"
+exit "$status"
+SLOT
+chmod +x fixture/app/{saytw,scheduler}
+git -C fixture init -q --template=
+git -C fixture add app
+tree=$(git -C fixture write-tree)
+cat > evolution/materialize.sh <<'FETCH'
+set -eu
+[[ $(ps -o pgid= -p "$$" | tr -d ' ') == "$$" ]] || exit 1
+mkdir "$2/source" "$2/runtime"
+cp -R fixture/app "$2/source/"
+printf runtime > "$2/runtime/file"
+FETCH
+jq --arg tree "$tree" '.tree=$tree | .app="app" | .rules={test:["first"]}' evolution/cases/bonk.json > evolution/cases/stub.json
+touch evolution/cases/stub{,-runtime}.lock pool/limit
+bundle=$tmp/Library/Caches/pronto-evolution/$(cache_key evolution/cases/stub.json)
+trial() {
+  echo "$1 $2" > pool/result
+  local rc=0
+  env -i HOME="$tmp" PRONTO_CUE_MEM_FILE="$tmp/pool/limit" PATH=/usr/bin:/bin:/opt/homebrew/bin /bin/bash evolution/gate.sh stub >log 2>&1 || rc=$?
+  [[ $rc == "$2" ]] || { cat log; exit 1; }
+  grep -qx unterminated log
+  grep -q "^gate: .*\"to\":\"$3\"" log
+  grep -q "^$4 " "$bundle/peak"
+}
+trial 13 0 passed 13
+trial 16 124 refused 16
+trial 11 1 refused 16
+diff -u <(printf 'setup\ngate\ngate\ngate\n') pool/claims

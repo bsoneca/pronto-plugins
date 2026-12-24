@@ -6,6 +6,7 @@ cache_key() {
 print_log() {
   if [[ -f $1 ]]; then
     cat "$1" >&3
+    printf '\n' >&3
     rm "$1"
   fi
 }
@@ -15,7 +16,14 @@ print_log() {
 cancel_slot() {
   if [[ -z $slot_pid ]]; then pending=$1; return; fi
   trap '' INT TERM HUP
-  kill -TERM "$slot_pid" 2>/dev/null || :
+  kill -TERM -- "${group_prefix:-}$slot_pid" 2>/dev/null || :
+  if [[ ${group_prefix:-} == - ]]; then
+    for _ in {1..20}; do
+      kill -0 -- "-$slot_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    if kill -0 -- "-$slot_pid" 2>/dev/null; then kill -KILL -- "-$slot_pid" 2>/dev/null || :; fi
+  fi
   wait "$slot_pid" || :
   exit "$1"
 }
@@ -31,6 +39,15 @@ run_slot() {
   wait "$slot_pid" || status=$?
   trap - INT TERM HUP
   return "$status"
+}
+
+# Bash job control puts the background job in its own process group. Only
+# bootstrap needs this: the scheduler manages its own children.
+run_setup() {
+  local group_prefix=-
+  set -m
+  run_slot "$@"
+  set +m
 }
 
 check_rules() {
