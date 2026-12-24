@@ -97,6 +97,7 @@ _terminal: {
 	"terminal/compile.js":                 _ @embed(file="template/terminal/compile.js", type=text)
 	"terminal/css.js":                     _ @embed(file="template/terminal/css.js", type=text)
 	"terminal/display.js":                 _ @embed(file="template/terminal/display.js", type=text)
+	"terminal/events.js":                  _ @embed(file="template/terminal/events.js", type=text)
 	"terminal/main.js":                    _ @embed(file="template/terminal/main.js", type=text)
 	"terminal/passkeys.js":                native.sources.passkeys
 	"terminal/scenarios.ts":               _ @embed(file="template/terminal/scenarios.ts", type=text)

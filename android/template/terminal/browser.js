@@ -8,6 +8,7 @@ import URLSearchParamsImpl from "npm:core-js-pure@3.45.1/actual/url-search-param
 import { TextEncoder as TE, TextDecoder as TD } from "npm:fastestsmallesttextencoderdecoder@1.0.22";
 
 import { atobOf, btoaOf, optionsToJson, credentialOf, errorOf } from "./passkeys.js";
+import { windowEvents } from "./events.js";
 
 const g = globalThis;
 g.URL ??= URLImpl;
@@ -55,10 +56,9 @@ const base = __native_base();
 const { window, document, Event, CustomEvent, MutationObserver, HTMLElement, Element, Node, DocumentFragment, HTMLFormElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLStyleElement } = parseHTML(
   `<!doctype html><html lang="en" dir="ltr"><head><base href="${base}/shell/"><title></title></head><body><main id="app"></main></body></html>`,
 );
-const events = new Map();
-const on = (type, fn) => { events.set(type, [...(events.get(type) ?? []), fn]); };
-const off = (type, fn) => { events.set(type, (events.get(type) ?? []).filter((h) => h !== fn)); };
-g.__fireWindow = (type, event) => { for (const h of events.get(type) ?? []) h(event); };
+const { on, off, fireWindow, dispatchGesture } = windowEvents(g);
+g.__fireWindow = fireWindow;
+export { dispatchGesture };
 
 // The address: a URL the host starts at, moved by history and heard by popstate.
 let here = new URL(__native_start(), base);
@@ -273,7 +273,16 @@ g.Intl = {
   NumberFormat: callable(class { constructor(l, o) { this.l = l; this.o = o; this.format = (n) => intl("number", l, o, n); } resolvedOptions() { return { locale: this.l, ...this.o }; } }),
   PluralRules: class { constructor(l, o) { this.l = l; this.o = o; } select(n) { return intl("plural", this.l, this.o, n); } resolvedOptions() { return { locale: this.l, ...this.o }; } },
   Collator: callable(class { constructor(l) { this.l = l; this.compare = (a, b) => String(a).localeCompare(String(b)); } resolvedOptions() { return { locale: this.l }; } }),
-  Locale: class { constructor(t) { this.tag = t; const rtl = /^(ar|he|fa|ur)\b/.test(t); this.textInfo = { direction: rtl ? "rtl" : "ltr" }; } getTextInfo() { return this.textInfo; } toString() { return this.tag; } },
+  Locale: class {
+    constructor(tag) {
+      const parts = JSON.parse(intl("locale", String(tag)));
+      if (!parts) throw new RangeError("Invalid locale: " + tag);
+      Object.assign(this, parts);
+    }
+    maximize() { return new g.Intl.Locale(intl("maximize", this.tag)); }
+    getTextInfo() { return this.textInfo; }
+    toString() { return this.tag; }
+  },
   RelativeTimeFormat: class { constructor(l) { this.l = l; } format(v, u) { return `${v} ${u}`; } },
   ListFormat: class { constructor(l) { this.l = l; } format(a) { return [...a].join(", "); } },
   Segmenter: class { constructor(l) { this.l = l; } segment(s) { return [...s].map((c, i) => ({ segment: c, index: i, input: s })); } },

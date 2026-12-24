@@ -5,12 +5,35 @@ import { parseHTML } from "npm:linkedom@0.18.4";
 import { bound, checkView, elementOf as viewElement } from "../../android/template/terminal/bound.js";
 import { compile, elementOf, idOf } from "../../android/template/terminal/compile.js";
 import { inlineImports, length, parseColor } from "../../android/template/terminal/css.js";
+import { windowEvents } from "../../android/template/terminal/events.js";
 import { atobOf, b64u, btoaOf, credentialOf, errorOf, optionsToJson, unb64u } from "../../native/passkeys.js";
 
 const pageOf = (body, base, full) =>
   parseHTML(`<!doctype html><html lang="en"${full ? " data-display=\"fullscreen\"" : ""}><head>${base ? `<base href="${base}">` : ""}</head><body>${body}</body></html>`);
 
 const asSheets = (css) => (Array.isArray(css) ? css : css ? [css] : []);
+
+export function linkTaps() {
+  const win = pageOf('<a href="/next"><span>next</span></a>');
+  const { on, off, dispatchGesture } = windowEvents(win);
+  const target = win.document.querySelector("span");
+  const seen = [];
+  const bubble = (e) => seen.push(e.target.localName);
+  on("click", bubble);
+  on("click", (e) => {
+    seen.push(e.target.closest("a").getAttribute("href"));
+    e.preventDefault();
+  }, { capture: true, once: true });
+  target.addEventListener("click", (e) => seen.push(e.defaultPrevented));
+  win.document.addEventListener("click", () => seen.push("document"));
+  const tap = () => dispatchGesture(target, new win.CustomEvent("click", { bubbles: true, cancelable: true }));
+  tap();
+  off("click", bubble);
+  tap();
+  on("click", (e) => e.stopPropagation(), true);
+  tap();
+  return seen;
+}
 
 /** A page compiled: the card, its root view, the body's view and its `items`, the variables by name and what is unsupported. */
 export function render(body, css, opts) {

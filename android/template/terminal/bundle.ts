@@ -43,7 +43,8 @@ await Deno.remove(map);
 const modulesDir = `${dir}/modules`;
 await Deno.remove(modulesDir, { recursive: true }).catch(() => {});
 const declared = JSON.parse(await Deno.readTextFile("android/android.json")).hatches ?? {};
-const hostDom = ((await loadShell(".")).hostDom ?? {}) as Record<string, { src: string }>;
+const shell = await loadShell(".");
+const hostDom = (shell.hostDom ?? {}) as Record<string, { src: string }>;
 for (const name of Object.keys(declared)) {
   if (!hostDom[name]) throw new Error(`bundle: hatch ${name} is bound in android/android.json but shell.json declares no host-DOM hatch ${name}`);
 }
@@ -112,6 +113,10 @@ const sheetsOf = (sub: string): string[] => {
 };
 const cssDir = "android/app/build/generated/terminal-css";
 await Deno.remove(cssDir, { recursive: true }).catch(() => {});
+// Omnishell opens one shell.json even for split routes, schema and seed.
+// Use the same overlay so a legacy shell/shell.json cannot collide with it.
+await Deno.mkdir(cssDir, { recursive: true });
+await Deno.writeTextFile(`${cssDir}/shell.json`, JSON.stringify(shell));
 for (const path of sheetsOf("")) {
   const text = readSheet(path)!;
   if (!/@import\b/i.test(text)) continue;
