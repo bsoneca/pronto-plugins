@@ -189,4 +189,27 @@ cases: {
 		{use: "r"}, {get: "looped", expect: true, why: "the silent page is paused for its frames, so a loop in the app's own code is never run again as a wedge"},
 		{use: "r"}, {get: "summary", matches: "^scenarios: 0 passed \\(0 cached\\), 1 failed"},
 	]}
+
+	// Errors queued in the page are reported before `open` or `reload` leaves it, not only at a revisit and the end.
+	"a click that rejects, then open: counted when undeclared, provoked when declared": {suite: "harness", steps: [
+		{call: "harness.declaredRunOutput", args: [["openUndeclared", "openDeclared"]]},
+		{keep: "r"},
+		{get: "errors", expect: ["openUndeclared/ana: boom"]},
+		{use: "r"}, {get: "summary", matches: "^scenarios: 1 passed \\(0 cached\\), 1 failed"},
+	]}
+	"a click that rejects, then reload: counted when undeclared, provoked when declared": {suite: "harness", steps: [
+		{call: "harness.declaredRunOutput", args: [["reloadUndeclared", "reloadDeclared"]]},
+		{keep: "r"},
+		{get: "errors", expect: ["reloadUndeclared/ana: boom"]},
+		{use: "r"}, {get: "summary", matches: "^scenarios: 1 passed \\(0 cached\\), 1 failed"},
+	]}
+	"a page whose setTimeout never fires still answers the flush": {suite: "harness", steps: [
+		{call: "harness.pageErrors", args: [{script: "globalThis.setTimeout = () => 0", ses: true}]},
+		{get: "flush", expect: "answered", why: "the flush uses a message, not a timer"},
+	]}
+	"a declared throw is the actor's own: another actor's skipped step does not require it": {suite: "harness", steps: [
+		{call: "harness.requiredOf", args: ["boom", [{by: "ana", throw: "boom"}, {by: "bob", throw: "boom", on: "production"}], [[1]], "bob"], expect: false, why: "bob's own step was skipped"},
+		{call: "harness.requiredOf", args: ["boom", [{by: "ana", throw: "boom"}, {by: "bob", throw: "boom"}], [[1]], "ana"], expect: true, why: "ana's ran; bob's was skipped"},
+		{call: "harness.requiredOf", args: ["boom", [{by: "ana", throw: "boom"}, {by: "bob", response: {when: {throw: "boom"}}}], [[1]], "bob"], expect: false, why: "a throw inside a response takes the step's by"},
+	]}
 }

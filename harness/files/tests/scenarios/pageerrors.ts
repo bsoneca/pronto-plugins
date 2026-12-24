@@ -58,7 +58,8 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
   await page.addInitScript(listen(origin));
   // A report is an event from the page. The browser delivers it in order with the answer to a later call on the same connection, but an error that the page's
   // own queue has not reached yet (a rejected promise, an async handler, a throw in a 0 ms timer) is reported in a later task than a plain evaluate answers in:
-  // so the call waits a timer's turn and then a message's, which come after the tasks queued before them.
+  // so the call waits for a message's turn, which comes after the tasks queued before it. A MessageChannel alone, not a timer: a page that replaces or pauses
+  // setTimeout would be called silent. A limit: a sandboxed page whose scripts are off runs no call at all, and is not flushed.
   // A page that does not answer within `ms` is "silent" (the runner gives it the minute wedged() gives a page, then treats it as wedged).
   return {
     flush: async (ms = 60_000): Promise<"answered" | "silent"> => {
@@ -66,7 +67,7 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
       if (page.isClosed()) return "answered";
       let timer: ReturnType<typeof setTimeout> | undefined;
       const silent = new Promise<"silent">((r) => { timer = setTimeout(() => r("silent"), ms); });
-      try { return await Promise.race([page.evaluate(() => new Promise<number>((r) => { const ch = new MessageChannel(); setTimeout(() => { ch.port1.onmessage = () => r(0); ch.port2.postMessage(0); }, 0); })).then(() => "answered" as const, () => (page.context().browser()?.isConnected() === false ? "silent" as const : "answered" as const)), silent]); }
+      try { return await Promise.race([page.evaluate(() => new Promise<number>((r) => { const ch = new MessageChannel(); ch.port1.onmessage = () => r(0); ch.port2.postMessage(0); })).then(() => "answered" as const, () => (page.context().browser()?.isConnected() === false ? "silent" as const : "answered" as const)), silent]); }
       finally { clearTimeout(timer); }
     },
   };
@@ -107,18 +108,20 @@ export class AttemptErrors {
   }
 }
 
-// Whether a declared message is required of a scenario. The step that throws it names it in a `throw` field (a `throw` step, or a response's `when: {throw}`,
-// also inside `together` and `any`): the message is required if one of those ran (neither it nor a step around it is in `skipped`, the steps that did not run
-// here: a flag off, another place). When no step names it (the page throws it by itself), it is required only if no step at all was skipped, as the one that
-// provokes it may be. Only a `throw` field's own string counts, never other text of a step.
-export const declaredRequired = (template: string, steps: unknown[], skipped: Set<object>): boolean => {
+// Whether a declared message is required of an actor in a scenario. The step that throws it names it in a `throw` field (a `throw` step, or a response's `when: {throw}`,
+// also inside `together` and `any`) and is the actor's own (its `by`, or that of the step around it; a step with no `by` counts for everyone): the message is required
+// if one of those ran (neither it nor a step around it is in `skipped`, the steps that did not run here: a flag off, another place). When no step names it (the page
+// throws it by itself), it is required only if no step at all was skipped, as the one that provokes it may be. Only a `throw` field's own string counts, never other
+// text of a step. A `throw` inside `repeat` counts as run even if its `until` already held.
+export const declaredRequired = (template: string, steps: unknown[], skipped: Set<object>, actor?: string): boolean => {
   const sites: boolean[] = [];
-  const walk = (node: unknown, under: boolean) => {
-    if (Array.isArray(node)) { for (const x of node) walk(x, under); return; }
+  const walk = (node: unknown, under: boolean, by?: string) => {
+    if (Array.isArray(node)) { for (const x of node) walk(x, under, by); return; }
     if (node === null || typeof node !== "object") return;
     const here = under || skipped.has(node);
-    if ((node as { throw?: unknown }).throw === template) sites.push(here);
-    for (const v of Object.values(node)) walk(v, here);
+    const who = typeof (node as { by?: unknown }).by === "string" ? (node as { by: string }).by : by;
+    if ((node as { throw?: unknown }).throw === template && (actor === undefined || who === undefined || who === actor)) sites.push(here);
+    for (const v of Object.values(node)) walk(v, here, who);
   };
   for (const st of steps) walk(st, false);
   return sites.length ? sites.some((x) => !x) : skipped.size === 0;

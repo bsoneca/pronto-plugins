@@ -1158,6 +1158,11 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         skippedThrow: `{accepts: ["accept-i"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", throw: "boom", on: "production"}]}`,
         // The last step clicks a button whose async handler rejects: the report comes in a later task than the click's answer.
         rejectUndeclared: `{accepts: ["accept-j"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}]}`,
+        // The click rejects, and the next step leaves the page by `open` or `reload`.
+        openUndeclared: `{accepts: ["accept-m"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", open: "/"}]}`,
+        openDeclared: `{accepts: ["accept-n"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", open: "/"}]}`,
+        reloadUndeclared: `{accepts: ["accept-o"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", reload: true}]}`,
+        reloadDeclared: `{accepts: ["accept-p"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", reload: true}]}`,
         rejectDeclared: `{accepts: ["accept-k"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}]}`,
         // Nothing opened: the actor never gets a page, and its declared error never comes.
         noPage: `{accepts: ["accept-l"], actors: ana: ${actor}, steps: [{http: {anon: true, path: "/", expect: {status: 200}}}]}`,
@@ -1204,7 +1209,7 @@ export function secondAttemptMissing(declared, provokedFirst, provokedSecond) {
 export const missingWhen = (declared, state, required = true) => new AttemptErrors().missing("s1", [{ key: "ana", declared: declared.map((message) => ({ message, required })) }], { passed: true, unknown: false, ...state }).map((e) => e.line);
 // Whether a declared message is required, given the scenario's steps (as data) and the paths of those that did not run, each a list of keys from the steps (pageerrors.ts declaredRequired).
 import { declaredRequired } from "../../harness/files/tests/scenarios/pageerrors.ts";
-export function requiredOf(template, steps, skip = []) {
+export function requiredOf(template, steps, skip = [], actor) {
   const skipped = new Set(skip.map((path) => path.reduce((o, k) => o[k], steps)));
-  return declaredRequired(template, steps, skipped);
+  return declaredRequired(template, steps, skipped, actor);
 }

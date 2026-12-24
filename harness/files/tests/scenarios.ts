@@ -195,7 +195,7 @@ export class Run {
   // What this attempt provoked of its declared page errors, and each page's flush of the reports in flight (scenarios/pageerrors.ts).
   readonly provoked = new AttemptErrors();
   readonly flushes = new Map<Page, { flush: (ms?: number) => Promise<"answered" | "silent">; key: string }>();
-  // The steps that did not run here (a flag off, another place), by index: a declared error is required only if its own step ran (pageerrors.ts declaredRequired).
+  // The steps that did not run here (a flag off, another place), as objects: a declared error is required only if its own step, the actor's, ran (pageerrors.ts declaredRequired).
   readonly skippedSteps = new Set<object>();
   // The declared errors that did not come, set once every step passed; the runner counts the last attempt's.
   missingErrors: PageErrorEntry[] = [];
@@ -528,9 +528,11 @@ export class Run {
     if (spec.loaded.adopted && gestures.some((k) => k in st)) await this.adopted(p, t);
     // Actions.
     if ("open" in st) {
+      // Errors queued in the page are reported before it is left; one that does not answer is no failure here, so `open` can replace a hung navigation.
+      await this.flushes.get(p)?.flush(5000);
       await p.goto(openHref(await this.fill(st.open), URL_, onProduction || this.readOnly)); return this.loaded(p);
     }
-    if ("reload" in st) { await p.reload(); return this.loaded(p); }
+    if ("reload" in st) { await this.flushes.get(p)?.flush(5000); await p.reload(); return this.loaded(p); }
     if ("revisit" in st) {
       // The tab closed, and the app opened again in a new one: the tab's sessionStorage goes with it.
       const to = await this.fill(st.revisit);
@@ -1154,7 +1156,7 @@ export class Run {
     // Passed only once its contexts closed: a page that stops answering after its last step fails it, named.
     const { open, rejected } = await this.close(this.silent.size > 0);
     // Every actor the scenario names is held to its declared errors, one that never opened a page too.
-    this.missingErrors = this.provoked.missing(this.s.id, Object.entries(this.s.actors).map(([key, def]) => ({ key, declared: (def.expectPageErrors ?? []).map((t: string) => ({ message: declaredErrors([t], this.id)[0], required: declaredRequired(t, this.s.steps, this.skippedSteps) })) })), { passed: true, unknown: this.silent.size > 0 || this.crash });
+    this.missingErrors = this.provoked.missing(this.s.id, Object.entries(this.s.actors).map(([key, def]) => ({ key, declared: (def.expectPageErrors ?? []).map((t: string) => ({ message: declaredErrors([t], this.id)[0], required: declaredRequired(t, this.s.steps, this.skippedSteps, key) })) })), { passed: true, unknown: this.silent.size > 0 || this.crash });
     if (this.refused.length) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.wrote()}`;
     // A page that crashed or went silent after the last step's answer fails it too: a crash is never a pass.
     if (this.crash || this.silent.size) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.stuck}${where.length ? `\n${where.join("\n")}` : ""}`;
