@@ -534,12 +534,12 @@ def without-crud-pool []: list -> list {
 	}
 }
 
-# Every Deployment's readiness and liveness probes without their timing (period, timeout, threshold), which the engine tunes (node.cue's Release.probes, PRONTO-4900: a timeout raised, a missing
+# Every Deployment's readiness and liveness probes without their timing (period, timeout, threshold, and a liveness probe's grace), which the engine tunes (node.cue's Release.probes, PRONTO-4900: a timeout raised, a missing
 # period or threshold filled, tests/scale_database.cue holds the numbers): out of both sides, for every fixture. Their handler and every other field of them still come through as upstream's.
 def without-probe-timing []: list -> list {
 	$in | each {|o|
 		if $o.kind == "Deployment" { $o | update spec.template.spec.containers {|x| $x.spec.template.spec.containers | each {|c|
-			["readinessProbe" "livenessProbe"] | reduce -f $c {|k, acc| if ($acc | get -o $k) == null { $acc } else { $acc | update $k ($acc | get $k | reject -o periodSeconds timeoutSeconds failureThreshold) } }
+			["readinessProbe" "livenessProbe"] | reduce -f $c {|k, acc| if ($acc | get -o $k) == null { $acc } else { $acc | update $k ($acc | get $k | reject -o periodSeconds timeoutSeconds failureThreshold terminationGracePeriodSeconds) } }
 		} } } else { $o }
 	}
 }

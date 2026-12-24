@@ -1044,20 +1044,25 @@ import (
 	// it listened, and the restart began the slow start again. A container that starts at once passes it on its first ask: nothing is delayed.
 	startupProbe: {period: int & >=1 | *5, timeout: int & >=1 | *5, threshold: int & >=1 | *30}
 	// The readiness and liveness probes of every container of upstream's Deployments that has them (PRONTO-4900): their timeout is at least `timeout` (a probe
-	// that already waits longer, such as a patient one, keeps its own), and a period or threshold upstream left unset is the one here. A readiness timeout must stay
-	// below its period, so a slow answer is one miss and not two probes at once. A pod leaves its Service after about `period` x (`threshold` - 1) + `timeout` seconds of
-	// misses, and a container is restarted after the same sum of its liveness probe.
+	// that already waits longer, such as a patient one, keeps its own), and a period or threshold upstream left unset is the one here. A pod leaves its Service after about
+	// `period` x (`threshold` - 1) + `timeout` seconds of misses. A liveness probe also states its `grace`, the probe's own terminationGracePeriodSeconds: a failed
+	// liveness probe first sends SIGTERM, which a hung process ignores, and the kubelet then waits the grace before it kills the container, the pod's own grace period
+	// (long, for a normal rollout) unless the probe says less. So a hung container restarts after `period` x (`threshold` - 1) + `timeout` + `grace` seconds at the
+	// soonest and `period` x `threshold` + `timeout` + `grace` at the latest. The grace is never longer than the pod's own.
+	// A readiness probe whose final timeout is not below its final period is refused, unless upstream itself has it so and nothing here changed it.
 	probes: {
 		readiness: {period: int & >=1 | *5, timeout: int & >=1 | *3, threshold: int & >=1 | *3}
-		liveness:  {period: int & >=1 | *10, timeout: int & >=1 | *5, threshold: int & >=1 | *3}
+		liveness:  {period: int & >=1 | *10, timeout: int & >=1 | *5, threshold: int & >=1 | *3, grace: int & >=1 | *10}
 	}
-	// One container's own tunings, by container name: any of `period`, `timeout` and `threshold` of its readiness and liveness probe replace what upstream's probe
-	// and `probes` give it. `liveness` may also name the handler of a liveness probe for a container that has none (`httpGet: {path, port}` or `tcpSocket: {port}`):
-	// only a handler that answers while the process is up, and reads no database or other service, so that a stall of one of them restarts none. The engine adds no
-	// liveness probe of its own; a container with a readiness probe alone keeps no liveness until its app names one here.
+	// One container's own tunings, by the name of a container of upstream's Deployments: any of `period`, `timeout` and `threshold` of its readiness probe, and of
+	// its liveness probe with `grace`, replace what upstream's probe and `probes` give it. `liveness` may also name the handler of a liveness probe (`httpGet: {path, port}`
+	// or `tcpSocket: {port}`, one of them) for a container that has none: only a handler that answers while the process is up, and reads no database or other service, so that
+	// a stall of one of them restarts none. The engine adds no liveness probe of its own; a container with a readiness probe alone keeps no liveness until its app names one
+	// here. A name that is no container of the render, a tuning of a probe the container does not have, and a handler for a container that has a liveness probe already
+	// are refused: each would do nothing.
 	containerProbes: {[=~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"]: {
 		readiness?: {period?: int & >=1, timeout?: int & >=1, threshold?: int & >=1}
-		liveness?:  {period?: int & >=1, timeout?: int & >=1, threshold?: int & >=1, httpGet?: {path: string, port: int | string}, tcpSocket?: {port: int | string}}
+		liveness?:  {period?: int & >=1, timeout?: int & >=1, threshold?: int & >=1, grace?: int & >=1, httpGet?: {path: string, port: int | string}, tcpSocket?: {port: int | string}}
 	}}
 	// A preview yields to production on the one node they share. Its pods run under a PriorityClass below every other pod's (the engine applies the class before the
 	// preview's objects), so the scheduler and the kubelet's eviction give way to production's; and each of its containers states its CPU: the request and the limit
@@ -1696,11 +1701,30 @@ import (
 		[if _hasCrud let r = _crudReplicas[0] let surge = div(r+3, 4) let total = r + surge if release.crudPool * total * 4 > _crudMax[0] * 3 {
 			"crudPool \(release.crudPool) x \(total) crud pods (\(r) and \(surge) in a rollout) exceeds three quarters of max_connections (\(_crudMax[0]))"
 		}],
-		[if release.probes.readiness.timeout >= release.probes.readiness.period {
-			"probes.readiness.timeout \(release.probes.readiness.timeout) is not below its period \(release.probes.readiness.period): a slow answer would be two probes at once"
+		// The probes' final numbers (PRONTO-4900): a readiness timeout at or over its period is two probes at once. Refused unless upstream's own probe is so and has not been changed here.
+		[for o in _all if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.readinessProbe != _|_ if c.readinessProbe.timeoutSeconds >= c.readinessProbe.periodSeconds
+			let was = [for u in _up if u.kind == "Deployment" && u.metadata.name == o.metadata.name for uc in u.spec.template.spec.containers if uc.name == c.name && uc.readinessProbe != _|_ {uc.readinessProbe}]
+			if !(len(was) > 0 && was[0].timeoutSeconds != _|_ && was[0].periodSeconds != _|_ && was[0].timeoutSeconds == c.readinessProbe.timeoutSeconds && was[0].periodSeconds == c.readinessProbe.periodSeconds) {
+			"\(o.metadata.name): container \(c.name)'s readiness timeout \(c.readinessProbe.timeoutSeconds) is not below its period \(c.readinessProbe.periodSeconds): a slow answer would be two probes at once"
 		}],
-		[for n, c in release.containerProbes if c.readiness != _|_ if c.readiness.timeout != _|_ if c.readiness.period != _|_ if c.readiness.timeout >= c.readiness.period {
-			"containerProbes.\(n).readiness.timeout \(c.readiness.timeout) is not below its period \(c.readiness.period)"
+		// containerProbes does something or is refused: a container of the render, a probe it has, one handler.
+		[for n, _ in release.containerProbes if len([for u in _up if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n {uc}]) == 0 {
+			"containerProbes names \(n), which is no container of the render's Deployments"
+		}],
+		[for n, cp in release.containerProbes if cp.readiness != _|_ if len([for u in _up if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n if uc.readinessProbe != _|_ {uc}]) == 0 if len([for u in _up if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n {uc}]) > 0 {
+			"containerProbes.\(n).readiness tunes a readiness probe that container \(n) does not have"
+		}],
+		[for n, cp in release.containerProbes if cp.liveness != _|_ if cp.liveness.httpGet != _|_ && cp.liveness.tcpSocket != _|_ {
+			"containerProbes.\(n).liveness names httpGet and tcpSocket: one handler"
+		}],
+		[for n, cp in release.containerProbes if cp.liveness != _|_ if cp.liveness.httpGet != _|_ || cp.liveness.tcpSocket != _|_
+			if len([for u in _up if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n if uc.livenessProbe != _|_ {uc}]) > 0 {
+			"containerProbes.\(n).liveness names a handler, but container \(n) has a liveness probe already"
+		}],
+		[for n, cp in release.containerProbes if cp.liveness != _|_ if cp.liveness.httpGet == _|_ && cp.liveness.tcpSocket == _|_
+			if len([for u in _up if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n {uc}]) > 0
+			if len([for u in _up if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n if uc.livenessProbe != _|_ {uc}]) == 0 {
+			"containerProbes.\(n).liveness tunes a liveness probe that container \(n) does not have: name its handler (httpGet or tcpSocket)"
 		}],
 		[if release.database == _|_ if release.containerResources["postgres"] != _|_ {
 			"containerResources.postgres needs `database` to be set, even as {}"
@@ -2891,16 +2915,22 @@ import (
 }
 
 // One probe as the engine leaves it: upstream's handler and fields kept, the timeout raised to the release's where it is lower, a period or threshold upstream left
-// unset filled from the release's, and the app's own number for a container (`own`) beating all of these (PRONTO-4900).
+// unset filled from the release's, and the app's own number for a container (`own`) beating all of these (PRONTO-4900). A liveness probe also gets its own
+// terminationGracePeriodSeconds (the app's `grace`, else one upstream's probe sets, else the release's), never longer than the pod's (`podGrace`).
 #TuneProbe: {
-	in:  {...}
-	def: {period: int, timeout: int, threshold: int}
-	own: {period?: int, timeout?: int, threshold?: int, ...}
+	in:       {...}
+	def:      {period: int, timeout: int, threshold: int, grace?: int}
+	own:      {period?: int, timeout?: int, threshold?: int, grace?: int, ...}
+	liveness: *false | bool
+	podGrace: int
 	out: {
-		for k, v in in if !list.Contains(["periodSeconds", "timeoutSeconds", "failureThreshold"], k) {(k): v}
+		for k, v in in if !list.Contains(["periodSeconds", "timeoutSeconds", "failureThreshold", "terminationGracePeriodSeconds"], k) {(k): v}
 		periodSeconds:    [if own.period != _|_ {own.period}, if in.periodSeconds != _|_ {in.periodSeconds}, def.period][0]
 		timeoutSeconds:   [if own.timeout != _|_ {own.timeout}, list.Max([def.timeout, if in.timeoutSeconds != _|_ {in.timeoutSeconds}])][0]
 		failureThreshold: [if own.threshold != _|_ {own.threshold}, if in.failureThreshold != _|_ {in.failureThreshold}, def.threshold][0]
+		if liveness {
+			terminationGracePeriodSeconds: list.Min([podGrace, [if own.grace != _|_ {own.grace}, if in.terminationGracePeriodSeconds != _|_ {in.terminationGracePeriodSeconds}, def.grace][0]])
+		}
 	}
 }
 
@@ -2969,6 +2999,8 @@ import (
 				let block = list.Max([propagation + dnsTTL + addressCache, if ann["dapr.io/block-shutdown-duration"] != _|_ {div(time.ParseDuration(ann["dapr.io/block-shutdown-duration"])+second-1, second)}])
 				let graceful = list.Max([5, if ann["dapr.io/graceful-shutdown-seconds"] != _|_ {strconv.Atoi(ann["dapr.io/graceful-shutdown-seconds"])}])
 				let appSleep = list.Max([block + graceful + 1, for c in appContainers if c.lifecycle.preStop.sleep.seconds != _|_ {c.lifecycle.preStop.sleep.seconds}])
+				// The pod's own grace period (what a normal rollout waits): the one set below, upstream's, or Kubernetes's 30 s.
+				let podWait = [if invoked {list.Max([appSleep + 15, if in.spec.template.spec.terminationGracePeriodSeconds != _|_ {in.spec.template.spec.terminationGracePeriodSeconds}])}, if in.spec.template.spec.terminationGracePeriodSeconds != _|_ {in.spec.template.spec.terminationGracePeriodSeconds}, 30][0]
 				if in.spec.template.metadata != _|_ {
 					metadata: {
 						for k, v in meta if k != "annotations" {(k): v}
@@ -3000,10 +3032,10 @@ import (
 						let addedHandler = {for k, v in ownLive if k == "httpGet" || k == "tcpSocket" {(k): v}}
 						let liveIn = [if c.livenessProbe != _|_ {c.livenessProbe}, if len(addedHandler) > 0 {addedHandler}][0]
 						if c.readinessProbe != _|_ {
-							readinessProbe: (#TuneProbe & {in: c.readinessProbe, def: release.probes.readiness, own: ownReady}).out
+							readinessProbe: (#TuneProbe & {in: c.readinessProbe, def: release.probes.readiness, own: ownReady, podGrace: podWait}).out
 						}
 						if liveIn != _|_ {
-							livenessProbe: (#TuneProbe & {in: liveIn, def: release.probes.liveness, own: ownLive}).out
+							livenessProbe: (#TuneProbe & {in: liveIn, def: release.probes.liveness, own: ownLive, liveness: true, podGrace: podWait}).out
 						}
 						if invoked {
 							lifecycle: {

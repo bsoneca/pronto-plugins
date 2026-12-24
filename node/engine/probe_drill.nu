@@ -9,6 +9,8 @@
 # restartCount rising). Each is printed with the window its probe's numbers allow, read from the Deployment itself:
 #   a probe that misses `threshold` times in a row, asked every `period`, each ask waiting at most `timeout`, fires between
 #   (threshold - 1) x period + timeout and threshold x period + timeout seconds after the stop (the first ask may come up to one period after it).
+#   A liveness probe then sends SIGTERM, which the frozen process ignores, so the container is killed (and restarted) only when its grace ends: the probe's own
+#   terminationGracePeriodSeconds, else the pod's (30 s where it sets none), never longer than the pod's. The restart's window is the probe's plus that grace.
 # `stall` freezes it for a few seconds only (2 by default) and says whether the pod stayed Ready and the container was never restarted.
 #
 # It acts on one pod of one Deployment and only in the namespace it is given, and refuses a namespace that does not end in `-rc` unless it is run with
@@ -25,11 +27,12 @@ def node [ssh: string, kubeconfig: string, script: string]: nothing -> string {
 	$r.stdout
 }
 
-def window [probe: record]: nothing -> record {
+# The window of one probe, `grace` the seconds a frozen container is waited for after the probe fires (0 for a readiness probe, which kills nothing).
+def window [probe: record, grace: int]: nothing -> record {
 	let p = ($probe.periodSeconds? | default 10)
 	let t = ($probe.timeoutSeconds? | default 1)
 	let f = ($probe.failureThreshold? | default 3)
-	{period: $p, timeout: $t, threshold: $f, least: (($f - 1) * $p + $t), most: ($f * $p + $t)}
+	{period: $p, timeout: $t, threshold: $f, grace: $grace, least: (($f - 1) * $p + $t + $grace), most: ($f * $p + $t + $grace)}
 }
 
 def main [
@@ -51,11 +54,14 @@ def main [
 	}
 	let dep = (node $node $kubeconfig $"kubectl get deployment ($deployment) -n ($namespace) -o json" | from json)
 	let spec = ($dep.spec.template.spec.containers | where name == $container | first)
-	let ready = (window $spec.readinessProbe)
-	let live = if ($spec.livenessProbe? | is-empty) { null } else { window $spec.livenessProbe }
+	let pod_grace = ($dep.spec.template.spec.terminationGracePeriodSeconds? | default 30)
+	let ready = (window $spec.readinessProbe 0)
+	let live = if ($spec.livenessProbe? | is-empty) { null } else {
+		window $spec.livenessProbe ([$pod_grace ($spec.livenessProbe.terminationGracePeriodSeconds? | default $pod_grace)] | math min)
+	}
 	print $"readiness: every ($ready.period) s, ($ready.timeout) s, ($ready.threshold) misses: the pod leaves its Service ($ready.least) to ($ready.most) s after the stop"
 	if $live == null { print "liveness: none on this container, so it is never restarted" } else {
-		print $"liveness: every ($live.period) s, ($live.timeout) s, ($live.threshold) misses: the container is restarted ($live.least) to ($live.most) s after the stop"
+		print $"liveness: every ($live.period) s, ($live.timeout) s, ($live.threshold) misses, then ($live.grace) s of grace for a process that ignores SIGTERM: the container is restarted ($live.least) to ($live.most) s after the stop"
 	}
 	# One ready pod of the Deployment, and its container's process on the node (crictl's pid), by the pod's own name: nothing else is touched.
 	let sel = ($dep.spec.selector.matchLabels | transpose k v | each {|r| $"($r.k)=($r.v)" } | str join ",")

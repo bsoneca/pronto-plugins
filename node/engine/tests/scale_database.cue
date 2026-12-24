@@ -586,15 +586,15 @@ cases: {
 			tickerProbes:  _c["app-ticker"].readinessProbe != _|_ || _c["app-ticker"].livenessProbe != _|_
 		}
 		_want: {
-			caddyLive:    {httpGet: {path: "/health", port: 8080}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3}
-			electricLive: {httpGet: {path: "/v1/health", port: 3000}, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3}
+			caddyLive:    {httpGet: {path: "/health", port: 8080}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3, terminationGracePeriodSeconds: 10}
+			electricLive: {httpGet: {path: "/v1/health", port: 3000}, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3, terminationGracePeriodSeconds: 10}
 			crudReady:    {httpGet: {path: "/health", port: 3000}, periodSeconds: 30, timeoutSeconds: 30, failureThreshold: 3}
 			crudLive:     false
 			tickerProbes: false
 		}
 	}
 	"an app's own numbers beat upstream's and the release's, for its container alone": {
-		_m: (_tuned & {release: {probes: readiness: timeout: 2, containerProbes: {crud: readiness: {period: 4, timeout: 1, threshold: 6}, caddy: liveness: {timeout: 8, threshold: 5}}}}).objects
+		_m: (_tuned & {release: {probes: readiness: timeout: 2, containerProbes: {crud: readiness: {period: 4, timeout: 1, threshold: 6}, caddy: liveness: {timeout: 8, threshold: 5, grace: 4}}}}).objects
 		_c: {for o in _m if o.kind == "Deployment" {(o.metadata.name): o.spec.template.spec.containers[0]}}
 		_got: {
 			crudReady:  _c["app-crud"].readinessProbe
@@ -603,8 +603,8 @@ cases: {
 		}
 		_want: {
 			crudReady: {httpGet: {path: "/health", port: 3000}, periodSeconds: 4, timeoutSeconds: 1, failureThreshold: 6}
-			caddyLive: {httpGet: {path: "/health", port: 8080}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 8, failureThreshold: 5}
-			electric:  {httpGet: {path: "/v1/health", port: 3000}, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3}
+			caddyLive: {httpGet: {path: "/health", port: 8080}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 8, failureThreshold: 5, terminationGracePeriodSeconds: 4}
+			electric:  {httpGet: {path: "/v1/health", port: 3000}, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3, terminationGracePeriodSeconds: 10}
 		}
 	}
 	"a liveness probe is only the one an app names for a container that has none, with a startup probe of its handler: no other container gains one": {
@@ -617,17 +617,51 @@ cases: {
 			tickerLive:  _c["app-ticker"].livenessProbe != _|_
 		}
 		_want: {
-			crudLive:    {httpGet: {path: "/live", port: 3001}, periodSeconds: 10, timeoutSeconds: 4, failureThreshold: 3}
+			crudLive:    {httpGet: {path: "/live", port: 3001}, periodSeconds: 10, timeoutSeconds: 4, failureThreshold: 3, terminationGracePeriodSeconds: 10}
 			crudStartup: {httpGet: {path: "/live", port: 3001}, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 30}
 			crudReady:   30
 			tickerLive:  false
 		}
 	}
-	"a readiness timeout at or over its period is refused, in the release's defaults and in a container's own": {
+	"a liveness probe's grace is the probe's own terminationGracePeriodSeconds, never longer than the pod's": {
+		_m: (_tuned & {release: probes: liveness: grace: 90}).objects
+		_c: {for o in _m if o.kind == "Deployment" {(o.metadata.name): o.spec.template.spec.containers[0]}}
+		_got: {
+			caddy:    _c["app-caddy"].livenessProbe.terminationGracePeriodSeconds
+			podGrace: [for o in _m if o.kind == "Deployment" && o.metadata.name == "app-caddy" {[if o.spec.template.spec.terminationGracePeriodSeconds != _|_ {o.spec.template.spec.terminationGracePeriodSeconds}, 30][0]}][0]
+		}
+		_want: {caddy: 30, podGrace: 30}
+	}
+	"a readiness probe passes whose numbers are upstream's own, equal as they are (timeout and period both 30), and a release that tunes nothing is clean": {
+		_got:  (_tuned & {release: {}}).violations
+		_want: []
+	}
+	"a readiness timeout at or over its period is refused by the final numbers: an app's timeout alone, a default that raises it, and a period lowered under it": {
 		_got: [
-			(_tuned & {release: probes: readiness: {period: 5, timeout: 5}}).violations,
-			(_tuned & {release: containerProbes: crud: readiness: {period: 3, timeout: 3}}).violations,
+			(_tuned & {release: containerProbes: crud: readiness: timeout: 31}).violations,
+			(_tuned & {release: probes: readiness: timeout: 40}).violations,
+			(_tuned & {release: containerProbes: crud: readiness: period: 2}).violations,
 		]
-		_want: [[=~"^probes.readiness.timeout 5 is not below its period 5"], [=~"^containerProbes.crud.readiness.timeout 3 is not below its period 3"]]
+		_want: [
+			[=~"^app-crud: container crud's readiness timeout 31 is not below its period 30"],
+			[=~"^app-crud: container crud's readiness timeout 40 is not below its period 30"],
+			[=~"^app-crud: container crud's readiness timeout 30 is not below its period 2"],
+		]
+	}
+	"containerProbes refuses what would do nothing: an unknown container, a tuning of a probe the container lacks, a handler for a container that has a liveness probe, and two handlers": {
+		_got: [
+			(_tuned & {release: containerProbes: nope: readiness: timeout: 2}).violations,
+			(_tuned & {release: containerProbes: electric: readiness: timeout: 2}).violations,
+			(_tuned & {release: containerProbes: crud: liveness: timeout: 3}).violations,
+			(_tuned & {release: containerProbes: caddy: liveness: httpGet: {path: "/x", port: 8080}}).violations,
+			(_tuned & {release: containerProbes: crud: liveness: {httpGet: {path: "/live", port: 3001}, tcpSocket: port: 3001}}).violations,
+		]
+		_want: [
+			[=~"^containerProbes names nope, which is no container of the render's Deployments"],
+			[=~"^containerProbes.electric.readiness tunes a readiness probe that container electric does not have"],
+			[=~"^containerProbes.crud.liveness tunes a liveness probe that container crud does not have: name its handler"],
+			[=~"^containerProbes.caddy.liveness names a handler, but container caddy has a liveness probe already"],
+			[=~"^containerProbes.crud.liveness names httpGet and tcpSocket: one handler"],
+		]
 	}
 }

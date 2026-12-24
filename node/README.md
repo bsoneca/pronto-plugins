@@ -90,13 +90,16 @@ that sets none gets upstream's render as it is, which the contract test holds):
   {replicas, preview}` for the one named (upstream's full name; an unknown name, and `<app>-electric`, are refused). A preview without a number keeps upstream's one pod.
 - `daprProbes: {liveness, readiness}: {period, timeout, threshold}`: the Dapr sidecar's probes, as pod annotations on every
   Deployment that joins the mesh (a tenant's pods are left alone). Dapr's own fail on a node whose load outruns its cores.
-- `probes: {readiness, liveness}: {period, timeout, threshold}` (readiness 5 s, 3 s, 3; liveness 10 s, 5 s, 3; PRONTO-4900): the timing of the readiness and liveness probes of every container of upstream's
-  Deployments that has them. A timeout is raised to the one here where it is lower (a patient probe's own longer one stays), a period or threshold upstream left unset is filled, and upstream's handler
-  is kept. The readiness timeout must stay below its period (a violation otherwise). A pod leaves its Service after about `period` x (`threshold` - 1) + `timeout` seconds of misses, and a container
-  is restarted after the same sum of its liveness probe.
-- `containerProbes: <container>: {readiness?, liveness?}`: one container's own `period`, `timeout` and `threshold`, which beat upstream's and `probes`; and, for a container with no liveness probe,
-  the handler of one (`liveness: {httpGet: {path, port}}` or `{tcpSocket: {port}}`). The engine adds no liveness probe of its own: an app names one only where its handler answers while the process
-  is up and reads no database or other service, so that a stall of one of them restarts none. `node/engine/probe_drill.nu` freezes a pod's process and times the readiness and the restart against these numbers.
+- `probes: {readiness, liveness}: {period, timeout, threshold}` (readiness 5 s, 3 s, 3; liveness 10 s, 5 s, 3 and `grace` 10 s; PRONTO-4900): the timing of the readiness and liveness probes of every container of
+  upstream's Deployments that has them. A timeout is raised to the one here where it is lower (a patient probe's own longer one stays), a period or threshold upstream left unset is filled, and upstream's
+  handler is kept. A pod leaves its Service after about `period` x (`threshold` - 1) + `timeout` seconds of misses. A failed liveness probe first sends SIGTERM, which a hung process ignores, and the kubelet then
+  waits the grace before it kills the container: the probe's own `terminationGracePeriodSeconds` (`grace`, never longer than the pod's own, which a normal rollout keeps), so a hung container restarts after
+  `period` x (`threshold` - 1) + `timeout` + `grace` seconds at the soonest and `period` x `threshold` + `timeout` + `grace` at the latest (with the defaults 25 to 35 s; without the probe's grace it would be
+  that plus the pod's whole grace period). A readiness probe whose final timeout is not below its final period is a violation, unless upstream's own probe is so and nothing here changed it.
+- `containerProbes: <container>: {readiness?, liveness?}`: one container's own `period`, `timeout` and `threshold` (and `grace` for liveness), which beat upstream's and `probes`; and, for a container with no
+  liveness probe, the handler of one (`liveness: {httpGet: {path, port}}` or `{tcpSocket: {port}}`, one of them). The engine adds no liveness probe of its own: an app names one only where its handler answers
+  while the process is up and reads no database or other service, so that a stall of one of them restarts none. A name that is no container of the render, a tuning of a probe the container does not have, and a handler
+  for a container that has a liveness probe already are violations. `node/engine/probe_drill.nu` freezes a pod's process and times the readiness and the restart against these numbers.
 - `startupProbe: {period, timeout, threshold}` (5 s, 5 s, 30: 150 s, under the 180 s `waits.rollout`, so a container that never starts is restarted before the rollout wait ends): a startup probe on every container of upstream's
   Deployments that has a liveness probe and no startup probe (a readiness-only container is never killed by a probe, and stays so), asking the same handler, so liveness and readiness
   begin once the container listens. A container starved of CPU (Caddy, Electric) takes about a minute to start on a loaded node,
