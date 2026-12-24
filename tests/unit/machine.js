@@ -1706,6 +1706,10 @@ exit "\${FAKE_EXIT:-0}"
     out.noDeno = await installer({ PATH: `${tmp}/nodeno:/usr/bin:/bin:/usr/sbin:/sbin` });
     out.noDenoLog = await brewLog();
     out.noDenoLink = await sh(`readlink '${prefix}/bin/cue'`);
+    // A script named deno is no runtime: the check passes it over, as the wrapper does, and finds none.
+    await sh(`mkdir -p '${tmp}/standin' && ln -sf '${tmp}/tools/brew' '${tmp}/standin/brew' && printf '#!/bin/sh\\necho stand-in\\n' > '${tmp}/standin/deno' && chmod +x '${tmp}/standin/deno'`);
+    out.standInDeno = await installer({ PATH: `${tmp}/standin:/usr/bin:/bin:/usr/sbin:/sbin` });
+    out.standInDenoLink = await sh(`readlink '${prefix}/bin/cue'`);
     // The check fails (a budget whose cue fails): before anything of Homebrew's is touched, so no brew call, and the link stays.
     await sh(`mkdir '${tmp}/badbudget' && printf '#!/bin/sh\\nexit 1\\n' > '${tmp}/badbudget/cue' && cp '${tmp}/budget/slot.ts' '${tmp}/badbudget/' && chmod +x '${tmp}/badbudget/cue'`);
     out.firstFail = await installer({ CUE_BUDGET_DIR: `${tmp}/badbudget` });
