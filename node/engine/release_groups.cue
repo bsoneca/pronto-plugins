@@ -5,7 +5,7 @@ required: ["release_test.nu", "release_groups.cue", "release.nu", "fixtures/fake
 // Non-module reads: sandbox copies a whole app; cue export evaluates a
 // package, including tests/tenant.cue's import of tests/externalsecret.
 _game:    ["tenant", "tenant-release", "push", "release"]
-_package: ["cluster-rollout", "cross-machine", "registry-recovery"]
+_package: ["cluster-rollout", "cross-machine", "registry-recovery", "tenant-release"]
 readers: {
 	// Subprocesses import engine code dynamically, beyond Nu's view files, nested modules too.
 	"^(?!tests/|fixtures/).*[.]nu$": [for name, _ in groups {name}]
@@ -88,6 +88,7 @@ groups: {
 		"test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back",
 		"test_every_rollout_wait_of_the_flow_prints_the_evidence_of_its_failure",
 		"test_the_evidence_limits_are_the_documented_ones",
+		"test_the_evidence_folder_is_private_refuses_a_link_and_prunes_only_its_own_old_files",
 		"test_a_failed_read_is_never_taken_for_absent",
 		"test_schema_from_is_refused_where_it_cannot_be_read",
 		"test_no_scratch_file_is_made_outside_the_runners_temp_folder",
@@ -198,6 +199,7 @@ groups: {
 	]
 	"tenant-release": cases: [
 		"test_a_tenant_two_step_database_needs_the_pod_proxy",
+		"test_a_tenants_failed_rollout_reads_no_node_usage_and_keeps_no_file",
 		"test_a_tenant_may_not_ask_for_door_egress",
 		"test_a_tenant_release_runs_as_its_publisher_alone",
 		"test_a_tenant_builds_only_on_the_tenants_buildkitd",

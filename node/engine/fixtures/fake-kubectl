@@ -24,7 +24,7 @@
 #
 # Rollout evidence (PRONTO-4872): evidence/<deployment>.json is what a Deployment whose rollout fails and its pods say when the engine reads them:
 # {"deployment": {...its JSON}, "replicasets": [...their JSON], "pods": [...their JSON], "events": {"<pod>": [...]}, "logs": {"<pod>/<container>": text, "<pod>/<container>/previous": text},
-# "top": the lines `top nodes` prints, "refuse": [reads the API refuses: deployment, replicasets, pods, events, logs, top], "hang": [reads that never answer]}. `kubectl logs` of a
+# "top": the lines `top nodes` prints, "refuse": [reads the API refuses: deployment, replicasets, pods, events, logs, top], "refuseText": what a refusal adds to its message, "garble"/"big": [reads that answer something that is not JSON, or over 1 MiB], "hang": [reads that never answer]}. `kubectl logs` of a
 # container with no entry says the container is not available, as an API server does; `--tail` and `--limit-bytes` cut a log as the API server does (the last lines, then the first bytes of those).
 import json, os, sys
 
@@ -501,12 +501,23 @@ def evidence_files():
         return []
     return [json.load(open(d + "/evidence/" + f)) for f in sorted(os.listdir(d + "/evidence"))]
 
+def evidence_say(ev, what, text):
+    # garble: the read answers something that is not JSON; big: more than 1 MiB of it
+    if what in ev.get("garble", []):
+        print("{not json")
+        sys.exit(0)
+    if what in ev.get("big", []):
+        print(" " * 1100000 + text)
+        sys.exit(0)
+    print(text)
+    sys.exit(0)
+
 def evidence_read(ev, what):
     if what in ev.get("hang", []):
         import time
         time.sleep(3600)
     if what in ev.get("refuse", []):
-        fail(f"Error from server (Forbidden): {what} is forbidden: User cannot list resource")
+        fail(f"Error from server (Forbidden): {what} is forbidden: User cannot list resource" + ev.get("refuseText", ""))
 
 if verb == "get" and exists("evidence") and len(args) > 1:
     if args[1].startswith("deployment/"):
@@ -518,7 +529,7 @@ if verb == "get" and exists("evidence") and len(args) > 1:
         for ev in evidence_files():
             if ",".join(f"{k}={v}" for k, v in ev["deployment"]["spec"]["selector"]["matchLabels"].items()) == opt("-l"):
                 evidence_read(ev, "replicasets")
-                out({"items": ev.get("replicasets", [])})
+                evidence_say(ev, "replicasets", json.dumps({"items": ev.get("replicasets", [])}))
     if args[1] == "pods" and opt("-l"):
         for ev in evidence_files():
             if ",".join(f"{k}={v}" for k, v in ev["deployment"]["spec"]["selector"]["matchLabels"].items()) == opt("-l"):
@@ -529,7 +540,7 @@ if verb == "get" and exists("evidence") and len(args) > 1:
         for ev in evidence_files():
             if any(p["metadata"]["name"] == pod for p in ev["pods"]):
                 evidence_read(ev, "events")
-                out({"items": ev.get("events", {}).get(pod, [])})
+                evidence_say(ev, "events", json.dumps({"items": ev.get("events", {}).get(pod, [])}))
 
 if verb == "logs" and exists("evidence"):
     for ev in evidence_files():

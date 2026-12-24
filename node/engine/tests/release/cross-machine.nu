@@ -194,7 +194,8 @@ def test_a_failed_rollout_undoes_only_the_changed_deployments [] {
 # The environment of a run that fails a rollout and reads its evidence: a folder of its own to keep the app's logs in (none when `noHome`), the two time bounds when a case sets them.
 def evidence-env [w: record, c: record]: nothing -> record {
 	let bounds = if ($c | get -o bounds | default {} | is-empty) { {} } else { {PRONTO_EVIDENCE_SECONDS: ($c.bounds.seconds | into string), PRONTO_EVIDENCE_CALL_SECONDS: ($c.bounds.call | into string)} }
-	{PRONTO_EVIDENCE_DIR: (if ($c | get -o noHome | default false) { "off" } else { $w.dir | path join evidence })} | merge $bounds
+	let python = if ($c | get -o python | default "" | is-empty) { {} } else { {PRONTO_EVIDENCE_PYTHON: $c.python} }
+	{PRONTO_EVIDENCE_DIR: (if ($c | get -o noHome | default false) { "off" } else { $w.dir | path join evidence })} | merge $bounds | merge $python
 }
 
 # The mode of a file or folder, as octal digits.
@@ -262,6 +263,63 @@ def test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back [] {
 		if $failure != null { $failed = ($failed | append $"($c.name): ($failure | lines | first)") }
 		rm -rf $w.dir
 	}
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
+# The mode of a path, and its files: what a case of the evidence folder looks at afterwards.
+def keep-case [name: string, c: record] {
+	let w = (sandbox)
+	let real = ($w.dir | path join evidence)
+	let dir = match $c.folder {
+		"new" => $real
+		"mode0755" => { mkdir $real; ^chmod 755 $real; $real }
+		"symlink" => { let target = ($w.dir | path join elsewhere); mkdir $target; ^chmod 755 $target; ^ln -s $target $real; $real }
+		"relative" => "evidence-relative"
+	}
+	let at = if $c.folder == "symlink" { $w.dir | path join elsewhere } else { $real }
+	for o in $c.old {
+		let f = ($at | path join $o.name)
+		"old" | save -f $f
+		^touch -t ((date now) - ($o.days * 1day) | format date "%Y%m%d%H%M") $f
+	}
+	if $c.failingCat { "#!/bin/sh\nprintf part\nexit 1\n" | save -f ($w.dir | path join bin cat); ^chmod +x ($w.dir | path join bin cat) }
+	let file = "ns-x-20260101T000000-1.log"
+	let r = (in-world $w -c (script $w $"evidence-keep '($dir)' '($file)' 'the text' | to json --raw"))
+	let got = if $r.exit_code == 0 { $r.stdout | from json } else { {ok: null, why: $r.stderr} }
+	let there = ($at | path join $file)
+	let left = (if ($at | path exists) { ls -a $at | get name | path basename | where {|n| $n not-in [. .. $file] } | sort } else { [] })
+	let facts = {
+		ok: $got.ok
+		says: ($got.why | str contains $c.says)
+		dirMode: (if ($at | path exists) { mode-of $at } else { "" })
+		fileMode: (if ($there | path exists) { mode-of $there } else { "" })
+		newFile: ($there | path exists)
+		files: $left
+	}
+	let want = {ok: $c.ok, says: true, dirMode: $c.dirMode, fileMode: $c.fileMode, newFile: $c.newFile, files: ($c.files | sort)}
+	rm -rf $w.dir
+	$want | merge {name: $name} | ignore
+	if $facts != $want { error make {msg: $"($name): wanted ($want | to nuon), got ($facts | to nuon) \(why: ($got.why))"} }
+}
+
+def test_the_evidence_folder_is_private_refuses_a_link_and_prunes_only_its_own_old_files [] {
+	print "test the evidence folder is made 0700 with 0600 files, a symbolic link or a relative path is refused, a failed write leaves no partial file, only our own evidence files older than 14 days are deleted, and the folder is found as documented (tests/rollout_evidence.cue)..."
+	let r = (test-data evidenceKeep)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let f = (try { keep-case $c.name $c.spec; null } catch {|e| $e.msg })
+		if $f != null { $failed = ($failed | append ($f | lines | first)) }
+	}
+	let d = (test-data evidenceDir)
+	assert equal $d.exit_code 0 $d.stderr
+	let w = (sandbox)
+	for c in ($d.stdout | from json | transpose name spec) {
+		let run = (with-env $c.spec.env { in-world $w -c (script $w "evidence-dir | to json --raw") })
+		let got = if $run.exit_code == 0 { $run.stdout | from json } else { $run.stderr }
+		if $got != $c.spec.want { $failed = ($failed | append $"($c.name): wanted ($c.spec.want | to nuon), got ($got | to nuon)") }
+	}
+	rm -rf $w.dir
 	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
 }
 

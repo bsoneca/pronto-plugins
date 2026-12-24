@@ -19,6 +19,7 @@ _secretUrl: "postgres://app:Zq9straddlePasswordValue1234567890abcd@db:5432/x"
 	hash:       *"6d5f" | string
 	created:    *"2026-01-01T00:00:00Z" | string
 	deleted?:   string
+	readyMessage: *"containers with unready status: [electric]" | string
 	restarts:   *0 | int
 	ready:      *false | bool
 	phase:      *"Running" | string
@@ -37,7 +38,7 @@ _secretUrl: "postgres://app:Zq9straddlePasswordValue1234567890abcd@db:5432/x"
 			startTime: "2026-01-01T00:00:05Z"
 			conditions: [
 				{type: "Initialized", status: "True", lastTransitionTime: "2026-01-01T00:00:06Z"},
-				{type: "Ready", status: [if ready {"True"}, "False"][0], lastTransitionTime: "2026-01-01T00:00:07Z", if !ready {reason: "ContainersNotReady", message: "containers with unready status: [electric]"}},
+				{type: "Ready", status: [if ready {"True"}, "False"][0], lastTransitionTime: "2026-01-01T00:00:07Z", if !ready {reason: "ContainersNotReady", message: readyMessage}},
 			]
 			containerStatuses: [for c in names {
 				name:         c
@@ -60,6 +61,7 @@ _secretUrl: "postgres://app:Zq9straddlePasswordValue1234567890abcd@db:5432/x"
 
 #Scenario: {
 	dep: *"aprende-electric" | string
+	depMessage: *"ReplicaSet \"\(dep)-6d5f\" has timed out progressing." | string
 	deployment: {
 		metadata: {name: dep, annotations: "deployment.kubernetes.io/revision": "4"}
 		spec: {
@@ -69,7 +71,7 @@ _secretUrl: "postgres://app:Zq9straddlePasswordValue1234567890abcd@db:5432/x"
 		}
 		status: {
 			replicas: 1, updatedReplicas: 1, unavailableReplicas: 1
-			conditions: [{type: "Progressing", status: "False", reason: "ProgressDeadlineExceeded", message: "ReplicaSet \"\(dep)-6d5f\" has timed out progressing."}]
+			conditions: [{type: "Progressing", status: "False", reason: "ProgressDeadlineExceeded", message: depMessage}]
 		}
 	}
 	replicasets: *[
@@ -85,6 +87,10 @@ _secretUrl: "postgres://app:Zq9straddlePasswordValue1234567890abcd@db:5432/x"
 	// the reads the API refuses, and the ones that never answer
 	refuse: *[] | [...string]
 	hang: *[] | [...string]
+	// what a refusal adds to its message (stderr), and the reads that answer something that is not JSON, or over 1 MiB
+	refuseText: *"" | string
+	garble: *[] | [...string]
+	big: *[] | [...string]
 }
 
 #RolloutEvidence: {
@@ -96,6 +102,8 @@ _secretUrl: "postgres://app:Zq9straddlePasswordValue1234567890abcd@db:5432/x"
 	maxSeconds: *60 | int
 	// the release has no home to keep the app's logs in (a tenant's release pod)
 	noHome: *false | bool
+	// the program that bounds the reads (PRONTO_EVIDENCE_PYTHON), none for the engine's own
+	python: *"" | string
 	// text the output has, and text it has not; `order` appears in that order
 	says: [...string]
 	silent: [...string]
@@ -255,9 +263,9 @@ rolloutEvidence: "evidence past its time budget": {
 	bounds: {seconds: 3, call: 2}
 	maxSeconds: 30
 	says: [
-		"log (current): NOT READ: exit 124: no answer in 2",
-		"events: NOT READ: exit 124: no answer in",
-		"server load: NOT READ: kubectl top nodes: exit 125: skipped: the evidence's time budget was spent",
+		"events: NOT READ: exit 124: no answer in 2",
+		"server load: NOT READ: kubectl top nodes: exit 124: no answer in",
+		"log (current): NOT READ: exit 125: skipped: the evidence's time budget was spent",
 		"INCOMPLETE: 3 part(s) NOT READ",
 		"exceeded its progress deadline",
 	]
@@ -286,9 +294,24 @@ _forms2: [
 	"x-api-key: apikey14secret",
 	"{\"Set-Cookie\":[\"id=cookie15secret\"]}",
 ]
+_forms3: [
+	"auth=auth17secret and rest",
+	"x_auth: xauth18secret",
+	"{\"jwt\":\"jwt19secret\"}",
+	"sig=sig20secret",
+	"password%3Dpct21secret",
+]
+_forms4: [
+	"login password \"quo22secret\" done",
+	"dial root:userinfo23secret@dbhost:5432",
+	"mailed bob.mail24secret@example.com today",
+	"first line\nPASSWORD=join25secret\nthen laterline26secret",
+]
 _formEvents1: [for m in _forms1 {(#Ev & {msg: m}).out}]
 _formEvents2: [for m in _forms2 {(#Ev & {msg: m}).out}]
-_formSecrets: ["jsonsecret1", "arrowsecret2", "hdrsecret3value", "unterm4secret", "sl/ash5secret", "ash5secret", "cookiesecret6", "awssecret7", "dbkeysecret8", "clipassword9", "ghp_abcdefghijklmnop", "privkeybody10", "sess11secret", "pub12secret", "sig13secret", "apikey14secret", "cookie15secret"]
+_formEvents3: [for m in _forms3 {(#Ev & {msg: m}).out}]
+_formEvents4: [for m in _forms4 {(#Ev & {msg: m}).out}]
+_formSecrets: ["auth17secret", "xauth18secret", "jwt19secret", "sig20secret", "pct21secret", "quo22secret", "userinfo23secret", "mail24secret", "join25secret", "jsonsecret1", "arrowsecret2", "hdrsecret3value", "unterm4secret", "sl/ash5secret", "ash5secret", "cookiesecret6", "awssecret7", "dbkeysecret8", "clipassword9", "ghp_abcdefghijklmnop", "privkeybody10", "sess11secret", "pub12secret", "sig13secret", "apikey14secret", "cookie15secret"]
 
 rolloutEvidence: "a credential in an event, a log and a termination message": {
 	why: "sixteen forms of a credential in events, the log and the termination message are masked or kept to the file, in the file too; the pod's environment and Secret names are never printed"
@@ -300,15 +323,21 @@ rolloutEvidence: "a credential in an event, a log and a termination message": {
 				lastState: terminated: {exitCode: 1, reason: "Error", message: "dial postgres://app:termsecret@db:5432/app failed\nsecond line"}
 			}).out,
 			(#Pod & {name: "aprende-electric-hhi", created: "2026-01-01T00:00:02Z"}).out,
+			(#Pod & {name: "aprende-electric-hhj", created: "2026-01-01T00:00:01Z"}).out,
+			(#Pod & {name: "aprende-electric-hhk", created: "2026-01-01T00:00:00Z"}).out,
 		]
 		events: {
 			"aprende-electric-hhh": _formEvents1
 			"aprende-electric-hhi": _formEvents2
+			"aprende-electric-hhj": _formEvents3
+			"aprende-electric-hhk": _formEvents4
 		}
 		logs: {
 			"aprende-electric-hhh/electric":          "connecting to postgres://app:hunter2@db:5432/app?sslmode=disable\nDATABASE_PASSWORD=hunter2 host=db\n{\"token\":\"tok-abcdef123456\",\"msg\":\"auth\"}\nAuthorization: Bearer abcdefghijklmnop\n"
 			"aprende-electric-hhh/electric/previous": "password: \"two words\" rejected\n\(strings.Join(_forms1, "\n"))\n"
 			"aprende-electric-hhi/electric":          "-----BEGIN RSA PRIVATE KEY-----\nrsabody16\n-----END RSA PRIVATE KEY-----\n\(strings.Join(_forms2, "\n"))\n"
+			"aprende-electric-hhj/electric":          strings.Join(_forms3, "\n") + "\n"
+			"aprende-electric-hhk/electric":          strings.Join(_forms4, "\n") + "\n"
 		}
 	}
 	says: [
@@ -320,7 +349,7 @@ rolloutEvidence: "a credential in an event, a log and a termination message": {
 		"Warning Failed x1: session=***",
 		"container logs and termination messages:",
 	]
-	silent: list.Concat([_formSecrets, ["hunter2", "tok-abcdef123456", "abcdefghijklmnop", "two words", "termsecret", "envsecret", "app-secrets", "rsabody16", "dial postgres://app", "second line"]])
+	silent: list.Concat([_formSecrets, ["laterline26secret", "hunter2", "tok-abcdef123456", "abcdefghijklmnop", "two words", "termsecret", "envsecret", "app-secrets", "rsabody16", "dial postgres://app", "second line"]])
 	fileSays: ["connecting to postgres://***@db:5432/app", "DATABASE_PASSWORD=***", "Authorization: ***", "password: ***", "***private key***", "dial postgres://***@db:5432/app failed"]
 	fileSilent: list.Concat([_formSecrets, ["hunter2", "tok-abcdef123456", "abcdefghijklmnop", "two words", "termsecret", "rsabody16"]])
 }
@@ -472,3 +501,162 @@ rolloutWaits: "the runtime services' wait": {world: "ticker", dep: "aprende-tick
 rolloutWaits: "the components' wait":       {world: "plain", dep: "aprende-caddy"}
 rolloutWaits: "the clocks' wait":           {world: "clock", dep: "aprende-flagd-clock"}
 rolloutWaits: "a clock's handover wait":    {world: "handover", dep: "aprende-flagd-clock"}
+
+rolloutEvidence: "events come before logs, and logs that hang do not take them away": {
+	why: "three containers whose log reads each hang use the whole time bound; the events, read first, are already printed, and the node usage too"
+	scenario: {
+		pods: [(#Pod & {name: "aprende-electric-ooo", names: ["c1", "c2", "c3"]}).out]
+		events: "aprende-electric-ooo": [(#Ev & {msg: "probe event first"}).out]
+		hang: ["logs"]
+	}
+	bounds: {seconds: 5, call: 2}
+	maxSeconds: 40
+	says: [
+		"Warning Failed x1: probe event first",
+		"node-1 3900m 97%",
+		"container c1 log (current): NOT READ: exit 124: no answer in 2",
+		"INCOMPLETE",
+	]
+	order: ["Warning Failed x1: probe event first", "server load: the load average", "logs of pod aprende-electric-ooo", "container c1 log (current): NOT READ"]
+	silent: ["is complete: every part was read"]
+	noFile: true
+}
+
+rolloutEvidence: "an answer that is broken or too big": {
+	why: "events that are not JSON and ReplicaSets over 1 MiB are each NOT READ; the pods, the logs and the file still come"
+	scenario: {
+		pods: [(#Pod & {name: "aprende-electric-ppp"}).out]
+		logs: "aprende-electric-ppp/electric": "the app said hello\n"
+		garble: ["events"]
+		big: ["replicasets"]
+	}
+	says: [
+		"events: NOT READ: the answer was not JSON, so it was not read",
+		"NOT READ: the ReplicaSets (-l app=aprende-electric): exit 126: the answer was over 1 MiB, so it was not read",
+		"pod aprende-electric-ppp: phase Running",
+		"container electric log (current): 1 lines read",
+		"container logs and termination messages: 2 lines, masked, mode 0600, in",
+		"INCOMPLETE: 2 part(s) NOT READ and 0 item(s) LEFT OUT",
+	]
+	silent: ["is complete: every part was read", "the app said hello"]
+	fileSays: ["the app said hello"]
+}
+
+rolloutEvidence: "a credential in a condition, a waiting message and a refused read": {
+	why: "a made-up secret in a pod condition, in a waiting message, in a Deployment condition and in the stderr of a refused read is masked wherever the API's own text is printed"
+	scenario: {
+		depMessage: "rollout stuck, key=depsecret4 was rejected"
+		pods: [(#Pod & {
+			name: "aprende-electric-qqq", readyMessage: "probe said token=condsecret1"
+			state: waiting: {reason: "CrashLoopBackOff", message: "back-off password=waitsecret2"}
+		}).out]
+		refuse: ["events"]
+		refuseText: ": request id apikey=refusesecret3"
+	}
+	says: [
+		"deployment condition: Progressing=False (ProgressDeadlineExceeded): rollout stuck, key=***",
+		"condition Ready=False (ContainersNotReady) since 2026-01-01T00:00:07Z: probe said token=***",
+		"state: waiting (CrashLoopBackOff): back-off password=***",
+		"events: NOT READ: exit 1: Error from server (Forbidden): events is forbidden: User cannot list resource: request id apikey=***",
+	]
+	silent: ["depsecret4", "condsecret1", "waitsecret2", "refusesecret3"]
+	noFile: true
+}
+
+rolloutEvidence: "no python3 to bound the reads": {
+	why: "without the program that bounds a read, no read can be made: the evidence says so, plainly, and the release still fails and rolls back"
+	scenario: pods: [(#Pod & {name: "aprende-electric-sss"}).out]
+	python: "python3-absent-for-the-test"
+	says: [
+		"NOT READ: deployment/aprende-electric: exit 127: python3-absent-for-the-test is missing, so no read can be bounded",
+		"the evidence of deployment/aprende-electric is INCOMPLETE: the Deployment was not read",
+	]
+	silent: ["is complete: every part was read"]
+	noFile: true
+}
+
+// What a tenant's release does when a rollout fails: it reads the Deployment and its pods (a publisher may) and says what it left out. It does not ask for the node's usage, it reads no log and writes no file, even where
+// PRONTO_EVIDENCE_DIR names a real folder.
+tenantEvidence: [string]: {
+	scenario: #Scenario
+	says: [...string]
+	silent: [...string]
+}
+
+tenantEvidence: "a tenant's failed rollout": {
+	scenario: {
+		dep: "game-crud"
+		pods: [(#Pod & {name: "game-crud-aaa", dep: "game-crud"}).out]
+		logs: "game-crud-aaa/electric": "tenant app text\n"
+	}
+	says: [
+		"deployment/game-crud in",
+		"did not finish its rollout",
+		"pod game-crud-aaa [new ReplicaSet]: phase Running",
+		"server load: LEFT OUT: a tenant's release does not read the node's usage",
+		"container logs and termination messages: NOT KEPT, this release has nowhere lasting to write them",
+		"INCOMPLETE: 0 part(s) NOT READ and 2 item(s) LEFT OUT",
+	]
+	silent: ["tenant app text", "node-1 3900m", "is complete: every part was read"]
+}
+
+// The evidence folder of a release (`evidence-keep`): how it is found and what is left after a write of the file `ns-x-20260101T000000-1.log`.
+#Keep: {
+	why: string
+	folder: "new" | "mode0755" | "symlink" | "relative"
+	// files already in the folder (or in what a symlink points at), and how many days old
+	old: *[] | [...{name: string, days: int}]
+	// a `cat` that writes part of the file and fails
+	failingCat: *false | bool
+	ok:         bool
+	says:       *"" | string
+	// afterwards: the mode of the folder (or what the link points at), of the new file, whether it is there, and the files left besides it
+	dirMode:  string
+	fileMode: *"" | string
+	newFile:  bool
+	files:    *[] | [...string]
+}
+
+evidenceKeep: [string]: #Keep
+
+evidenceKeep: "a new folder": {
+	why: "made mode 0700, the file mode 0600"
+	folder: "new", ok: true, dirMode: "700", fileMode: "600", newFile: true
+}
+evidenceKeep: "a folder that is mode 0755": {
+	why: "an existing folder of the release user's is brought to 0700"
+	folder: "mode0755", ok: true, dirMode: "700", fileMode: "600", newFile: true
+}
+evidenceKeep: "a symbolic link": {
+	why: "refused, and what it points at keeps its mode: chmod would have followed it"
+	folder: "symlink", ok: false, says: "the folder is a symbolic link", dirMode: "755", newFile: false
+}
+evidenceKeep: "a relative path": {
+	why: "refused"
+	folder: "relative", ok: false, says: "the folder is not an absolute path", dirMode: "", newFile: false
+}
+evidenceKeep: "a write that fails part-way": {
+	why: "the partial file is removed"
+	folder: "mode0755", failingCat: true, ok: false, says: "the write failed", dirMode: "700", newFile: false
+}
+evidenceKeep: "old files of ours": {
+	why: "ours older than 14 days go; a recent one of ours, a .log of another name and any other file stay"
+	folder: "mode0755"
+	old: [
+		{name: "ns-deployment-aprende-electric-20250101T000000-1.log", days: 20},
+		{name: "ns-deployment-aprende-crud-20250101T000000-2.log", days: 3},
+		{name: "notes.log", days: 30},
+		{name: "other.txt", days: 30},
+		{name: "ns-x-2025-01-01-1.log", days: 30},
+	]
+	ok: true, dirMode: "700", fileMode: "600", newFile: true
+	files: ["notes.log", "ns-deployment-aprende-crud-20250101T000000-2.log", "ns-x-2025-01-01-1.log", "other.txt"]
+}
+
+// Where the folder is (`evidence-dir`): the variable, its "off", else the release user's state folder, and none where there is no absolute home.
+evidenceDir: [string]: {env: {[string]: string}, want: string}
+evidenceDir: "the variable": {env: {PRONTO_EVIDENCE_DIR: "/x/y", HOME: "/h"}, want: "/x/y"}
+evidenceDir: "off": {env: {PRONTO_EVIDENCE_DIR: "off", HOME: "/h"}, want: ""}
+evidenceDir: "the state folder": {env: {PRONTO_EVIDENCE_DIR: "", HOME: "/h"}, want: "/h/.local/state/pronto-release/evidence"}
+evidenceDir: "no home": {env: {PRONTO_EVIDENCE_DIR: "", HOME: ""}, want: ""}
+evidenceDir: "a relative home": {env: {PRONTO_EVIDENCE_DIR: "", HOME: "relative/home"}, want: ""}
