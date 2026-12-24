@@ -330,9 +330,36 @@ def create-docs [to: string, docs: list]: nothing -> record {
 	{made: $made, failed: null}
 }
 
+# What an operator does after a restore stopped, as lines to copy (printed with `print -e`, since an error box wraps and decorates them). `stage`: `ready` (the Cluster is not known ready, nor the lake dropped),
+# `backup` (the first backup's create failed or its outcome is unknown) or `wait` (the Backup exists). `tunnelled`: the restore ran through a tunnel whose kubeconfig is gone.
+def remaining-steps [restored: string, to: string, first: string, backup: string, runs_events: bool, stage: string, tunnelled: bool]: nothing -> string {
+	let create = $"echo '($backup)' | kubectl create -f -"
+	([
+		(if $tunnelled { "0. open the tunnel to the node and its kubeconfig context again first: the ones this command used are gone, and kubectl would otherwise run against whatever context is current" })
+		(if $stage == "ready" { $"1. wait until ($restored) in ($to) is ready: kubectl -n ($to) get cluster ($restored)" })
+		(if $stage == "ready" and $runs_events { $"2. drop the restored lake database: kubectl -n ($to) exec ($restored)-1 -c postgres -- psql -U postgres -XAtc 'DROP DATABASE IF EXISTS lake WITH \(FORCE\)'" })
+		(match $stage {
+			"wait" => $"3. the first base backup exists: kubectl -n ($to) get backup ($first) -o jsonpath='{.status.phase}'. If it is running, wait. If it failed, delete it by name and make it again: kubectl -n ($to) delete backup ($first) ; ($create)"
+			"backup" => $"3. take its first base backup, unless kubectl -n ($to) get backup ($first) --ignore-not-found shows it \(then see its phase: running, wait; failed, delete it by name first\): ($create)"
+			_ => $"3. then take its first base backup: ($create)   \(and wait for it to complete\)"
+		})
+		"4. a restored database counts as backed up only after that backup and a passed drill"
+	] | compact | str join "\n")
+}
+
+# An error whose steps are printed whole, one per line, beforehand: the error box would wrap them.
+def fail-with [msg: string, steps: string] {
+	print -e $"What remains:\n($steps)"
+	error make {msg: $msg}
+}
+
 # Undoes a run that failed before its Cluster was known to exist, touching only what it made. The Cluster is read first: when it exists, or the read fails, nothing is deleted (another run may have made
 # the rest, or the answer to this run's own create was lost). Otherwise each object made by this run is deleted only when its UID is still the one the create answered. Returns what to tell.
 def undo-creates [to: string, restored: string, made: list, failed: any]: nothing -> string {
+	# A Cluster whose create may have gone through (a timeout, a lost answer) is not known to be absent: only a definite refusal of the API server says it is not there.
+	if $failed != null and ($failed.ref | str starts-with "cluster/") and not ($failed.error =~ '\((Invalid|Forbidden|BadRequest|AlreadyExists)\)') {
+		return $"nothing was deleted: the answer to the create of ($failed.ref) is unknown \(($failed.error)\), so it may exist and read what this run made: ($made | get ref | str join ', '). Look at cluster/($restored) in ($to) first"
+	}
 	let unsure = if $failed == null { "" } else { $"; ($failed.ref) failed to be made \(($failed.error)\) and may have been left behind, or be someone else's: not deleted" }
 	let c = (^kubectl -n $to get $"cluster/($restored)" -o name --ignore-not-found | complete)
 	if $c.exit_code != 0 { return $"nothing was deleted: reading cluster/($restored) failed \(($c.stderr | str trim)\), so whose the objects in ($to) are is unknown($unsure)" }
@@ -473,7 +500,7 @@ export def lake-refusal [app: string, runs_events: bool, drop_lake: bool]: nothi
 # never does. For an app that runs events (its lake writer's Deployment is there), only with `drop_lake`: the restored `lake` database is then dropped.
 # A restore never writes over anything: when the Cluster, its first Backup or any Secret, store or credential file it would make is already in `to` it stops before the first write, since a second restore
 # would otherwise point a running recovered database at a new, empty folder (and, with --drop-lake, drop its `lake`). What it writes it makes with `create`.
-export def restore-to [app: string, from: string, to: string, --cluster: string = "", --store: string = "", --target-time: string = "", --server-name: string = "", --drop-lake, --ready-limit: duration = 1hr, --poll: duration = 5sec] {
+export def restore-to [app: string, from: string, to: string, --cluster: string = "", --store: string = "", --target-time: string = "", --server-name: string = "", --drop-lake, --ready-limit: duration = 1hr, --poll: duration = 5sec, --tunnelled] {
 	if $to == $from { error make {msg: $"--to is the namespace the database lives in (($from)): restore into another"} }
 	let cluster = if ($cluster | is-empty) { $"($app)-db" } else { $cluster }
 	let source = (kj -n $from get cluster $cluster)
@@ -496,13 +523,8 @@ export def restore-to [app: string, from: string, to: string, --cluster: string 
 	let store_obj = (kj -n $from get objectstore $store)
 	let planned = ((store-objects $store_obj) | append ($secrets | each {|n| $"secret/($n)" }) | append (if $google == null { [] } else { [$"configmap/($google.configmap.metadata.name)"] }) | uniq)
 	refuse-existing $to ([$"cluster/($restored)" $"backup/($first)"] | append $planned)
-	let backup = {apiVersion: "postgresql.cnpg.io/v1", kind: "Backup", metadata: {name: $first, namespace: $to}, spec: {cluster: {name: $restored}, method: "plugin", pluginConfiguration: {name: "barman-cloud.cloudnative-pg.io"}}} | to json
-	let remaining = ([
-		$"1. wait until ($restored) in ($to) is ready: kubectl -n ($to) get cluster ($restored)"
-		(if $runs_events { $"2. drop the restored lake database: kubectl -n ($to) exec ($restored)-1 -c postgres -- psql -U postgres -XAtc 'DROP DATABASE IF EXISTS lake WITH \(FORCE\)'" })
-		$"3. take its first base backup: echo '($backup)' | kubectl create -f -   \(and wait for it to complete\)"
-		"4. a restored database counts as backed up only after that backup and a passed drill"
-	] | compact | str join "\n")
+	let backup = {apiVersion: "postgresql.cnpg.io/v1", kind: "Backup", metadata: {name: $first, namespace: $to}, spec: {cluster: {name: $restored}, method: "plugin", pluginConfiguration: {name: "barman-cloud.cloudnative-pg.io"}}} | to json -r
+	let steps = {|stage| remaining-steps $restored $to $first $backup $runs_events $stage $tunnelled }
 	# Everything is made with `create`, one document at a time, and an object counts as made only when its own create answered (with its UID). Nothing of these existed a moment ago, but another restore
 	# may be running: a failure before the Cluster is known to exist deletes only what this run made (undo-creates), and never what it cannot tell is its own.
 	let docs = ((store-docs $from $store)
@@ -512,10 +534,10 @@ export def restore-to [app: string, from: string, to: string, --cluster: string 
 	let r = (create-docs $to $docs)
 	if $r.failed != null {
 		let said = (undo-creates $to $restored $r.made $r.failed)
-		error make {msg: $"the restore stopped before the Cluster was made: ($r.failed.ref): ($r.failed.error); ($said)\nWhat remains, if cluster/($restored) exists in ($to):\n($remaining)"}
+		fail-with $"the restore stopped before the Cluster was made: ($r.failed.ref): ($r.failed.error); ($said). If cluster/($restored) exists in ($to), the steps below finish it" (do $steps "ready")
 	}
 	# From here the Cluster exists, and a failure leaves it as it is, with the steps that remain.
-	try {
+	let ready = (try {
 		let t = (date now)
 		loop {
 			if (k -n $to get cluster $restored -o "jsonpath={.status.readyInstances}" | str trim) == "1" { break }
@@ -526,10 +548,14 @@ export def restore-to [app: string, from: string, to: string, --cluster: string 
 			k -n $to exec $"($restored)-1" -c postgres -- psql -U postgres -XAtc "DROP DATABASE IF EXISTS lake WITH (FORCE)" | ignore
 			print $"the restored lake database of ($app) is dropped: the next release makes it again, empty. Its Parquet files stay on the volume ($app)-lake: see the README"
 		}
-		# The restored database counts as backed up only after its own base backup (and a passed drill).
-		$backup | k create -f - | ignore
-		wait-backup $to $first --limit $ready_limit --poll $poll
-	} catch {|e| error make {msg: $"($e.msg). cluster/($restored) in ($to) exists. What remains \(from the first step not done\):\n($remaining)"} }
+		null
+	} catch {|e| $e.msg })
+	if $ready != null { fail-with $"($ready). cluster/($restored) in ($to) exists" (do $steps "ready") }
+	# The restored database counts as backed up only after its own base backup (and a passed drill). Once the Backup is made its name is taken: a retry of the create would be refused.
+	let made = (try { $backup | k create -f - | ignore; null } catch {|e| $e.msg })
+	if $made != null { fail-with $"the first base backup was not made: ($made). cluster/($restored) in ($to) exists" (do $steps "backup") }
+	let waited = (try { wait-backup $to $first --limit $ready_limit --poll $poll; null } catch {|e| $e.msg })
+	if $waited != null { fail-with $"($waited). cluster/($restored) in ($to) exists" (do $steps "wait") }
 	print $"cluster/($restored) in ($to) is recovering from ($store)(if ($target_time | is-not-empty) { $' up to ($target_time)' }), archives as ($server) and took its first base backup; switching ($app) to it is a human step"
 }
 
@@ -581,7 +607,7 @@ def main [
 		let kubeconfig = (tunnel kubeconfig $node.context $fwd.api)
 		try {
 			with-env {KUBECONFIG: $kubeconfig} {
-				if $verb == "drill" { drill $node.name $node.namespace --keep=$keep --named $named } else { restore-to $node.name $node.namespace $to --target-time $target_time --server-name $server_name --drop-lake=$drop_lake }
+				if $verb == "drill" { drill $node.name $node.namespace --keep=$keep --named $named } else { restore-to $node.name $node.namespace $to --target-time $target_time --server-name $server_name --drop-lake=$drop_lake --tunnelled }
 			}
 		} finally { rm -f $kubeconfig }
 	}

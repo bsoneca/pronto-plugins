@@ -57,6 +57,8 @@ def main [] {
 	test_a_database_that_refuses_connections_and_is_lost_fails_the_drill
 	test_a_stored_key_store_with_the_token_pieces_gets_them_in_the_recovery_cluster
 	test_an_unrelated_projected_volume_is_not_a_token
+	test_a_cluster_create_of_unknown_outcome_deletes_nothing
+	test_the_steps_after_a_made_backup_are_not_the_ones_before_it
 	print "\nAll node restore tests passed."
 }
 
@@ -207,7 +209,7 @@ case "$*" in *" apply "*|"apply "*|*" create "*|"create "*) cat > "$d/stdin.$n" 
 case "$*" in *"exec app-restore-1"*) [ -f "$d/dropfail" ] && { echo "connection refused" >&2; exit 1; } ;; esac
 case "$*" in *"-n scratch get"*"-o name"*) [ -f "$d/scratcherr" ] && { echo "Unable to connect to the server" >&2; exit 1; } ;; esac
 case "$*" in *" create "*|"create "*)
-  if [ -f "$d/failcluster" ] && grep -Eq '"kind": ?"Cluster"' "$d/stdin.$n"; then echo "admission webhook refused" >&2; exit 1; fi
+  if [ -f "$d/failcluster" ] && grep -Eq '"kind": ?"Cluster"' "$d/stdin.$n"; then if [ -f "$d/clusterunknown" ]; then echo "etcdserver: request timed out" >&2; else echo "Error from server (Invalid): admission webhook refused" >&2; fi; exit 1; fi
   if [ -f "$d/racestore" ] && grep -Eq '"kind": ?"ObjectStore"' "$d/stdin.$n"; then echo "Error from server (AlreadyExists): objectstores already exists" >&2; exit 1; fi
   if [ -f "$d/failsecret" ] && grep -Eq '"name": ?"lake-pw"' "$d/stdin.$n"; then echo "Error from server (AlreadyExists): secrets \"lake-pw\" already exists" >&2; exit 1; fi ;; esac
 case "$*" in
@@ -958,5 +960,42 @@ def test_an_unrelated_projected_volume_is_not_a_token [] {
 	{status: {}, spec: {imageName: "i", postgresUID: 999, postgresGID: 999, storage: {size: "1Gi"}, projectedVolumeTemplate: {sources: [{secret: {name: "other"}}]}}} | to json | save -f ($d | path join cluster.json)
 	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
 	assert ($r.exit_code != 0) "a keyless store with no token pieces is refused"
+	rm -rf $d
+}
+
+def test_a_cluster_create_of_unknown_outcome_deletes_nothing [] {
+	print "test a Cluster create that timed out (no definite refusal) deletes nothing, even when the Cluster reads as absent, and lists what was made..."
+	let d = (fake-world)
+	"" | save -f ($d | path join failcluster)
+	"" | save -f ($d | path join clusterunknown)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert ($r.exit_code != 0)
+	assert equal (deleted $d) [] $"deleted: ($r.stderr)"
+	let e = (squash $r.stderr)
+	assert ($e | str contains "is unknown") $e
+	assert (($e | str replace -a ' ' '') | str contains "objectstore/app-backup") $e
+	rm -rf $d
+}
+
+def test_the_steps_after_a_made_backup_are_not_the_ones_before_it [] {
+	print "test the steps printed after the first Backup exists say to wait or delete it by name, never to create it again, and every step is one line on stderr, a tunnelled run first reopening the tunnel..."
+	let d = (fake-world)
+	"" | save -f ($d | path join backup_running)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch --ready-limit 100ms --poll 10ms --tunnelled")
+	assert ($r.exit_code != 0)
+	let lines = ($r.stderr | lines)
+	assert ($lines | any {|l| $l | str starts-with "3. the first base backup exists: kubectl -n scratch get backup app-restore-first" }) $r.stderr
+	assert ($lines | any {|l| $l =~ "delete backup app-restore-first ; echo '\\{\"apiVersion\":\"postgresql.cnpg.io/v1\".*' \\| kubectl create -f -$" }) $"the delete and the create are one line: ($r.stderr)"
+	assert (not ($lines | any {|l| $l | str starts-with "1. wait until" })) "the Cluster is ready: no step 1"
+	assert ($lines | any {|l| $l | str starts-with "0. open the tunnel" }) "a tunnelled run says to reopen it"
+	rm -rf $d
+	# before the Backup exists the step says to take it
+	let d = (fake-world)
+	"" | save -f ($d | path join notready)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch --ready-limit 50ms --poll 10ms")
+	let lines = ($r.stderr | lines)
+	assert ($lines | any {|l| $l | str starts-with "1. wait until app-restore in scratch is ready" }) $r.stderr
+	assert ($lines | any {|l| $l =~ "^3. then take its first base backup: echo '" }) $r.stderr
+	assert (not ($lines | any {|l| $l | str starts-with "0. open the tunnel" })) "an untunnelled run does not"
 	rm -rf $d
 }
