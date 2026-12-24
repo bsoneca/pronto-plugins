@@ -7,6 +7,7 @@ import { compile, elementOf, idOf } from "./compile.js";
 // any the shell links or writes into the page as it runs. A file is the asset at its path under
 // /shell/, where the web serves it.
 let sheets = [];
+const fonts = new Set(Object.keys(JSON.parse(__native_asset("terminal-fonts.json"))));
 const loaded = new Map();
 const assetOf = (href) => {
   const path = new URL(href, document.querySelector("base")?.getAttribute("href") ?? location.href).pathname;
@@ -34,10 +35,9 @@ const draw = () => {
   waiting = false;
   const live = [...document.querySelectorAll('link[rel~="stylesheet"], style')]
     .map((s) => s.localName === "style" ? s.textContent : assetOf(s.getAttribute("href") || "")).filter((s) => s !== null);
-  // A page that asks for the whole screen (<html data-display="fullscreen">, as a manifest's display) is
-  // given the viewport's height too, and its card says so: MainActivity then hides the system bars.
+  // Both modes use the viewport for CSS lengths. Only fullscreen hides the system bars.
   const fullscreen = document.documentElement?.getAttribute("data-display") === "fullscreen";
-  const { card, unsupported } = compile(document, { sheets: [...sheets, ...live], width: globalThis.innerWidth, height: fullscreen ? globalThis.innerHeight : undefined });
+  const { card, unsupported } = compile(document, { sheets: [...sheets, ...live], fonts, width: globalThis.innerWidth, height: globalThis.innerHeight });
   if (fullscreen) card.pronto_display = "fullscreen";
   const json = JSON.stringify(card);
   for (const u of unsupported) reported.has(u) || (reported.add(u), console.warn("unsupported on Android:", u));

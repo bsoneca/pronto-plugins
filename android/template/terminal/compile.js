@@ -216,7 +216,8 @@ function textProps(st) {
   if (lh !== null) o.line_height = lh;
   const ls = parseFloat(st.p["letter-spacing"]);
   if (!isNaN(ls) && ls !== 0) o.letter_spacing = Math.round(ls * 100) / 100;
-  if (mono(st)) o.font_family = "monospace";
+  if (st.family) o.font_family = st.family;
+  else if (mono(st)) o.font_family = "monospace";
   const ta = st.p["text-align"];
   if (ta === "center") o.text_alignment_horizontal = "center";
   else if (ta === "right" || ta === "end") o.text_alignment_horizontal = "right";
@@ -239,7 +240,7 @@ function diffRange(cs, ps) {
   if (ul !== (lines(ps).indexOf("underline") >= 0)) r.underline = ul ? "single" : "none";
   if (st !== (lines(ps).indexOf("line-through") >= 0)) r.strike = st ? "single" : "none";
   if (cs.p["letter-spacing"] !== ps.p["letter-spacing"]) { const ls = parseFloat(cs.p["letter-spacing"]); if (!isNaN(ls)) r.letter_spacing = ls; }
-  if (mono(cs) !== mono(ps)) r.font_family = mono(cs) ? "monospace" : "sans-serif";
+  if (cs.family !== ps.family || mono(cs) !== mono(ps)) r.font_family = cs.family || (mono(cs) ? "monospace" : "sans-serif");
   const bg = colorProp(cs, "background-color");
   if (opaque(bg)) r.background = { type: "solid", color: bg };
   return r;
@@ -342,6 +343,27 @@ function gradientOf(str, st, C, el) {
     const v = parseFloat(first);
     css = /turn$/.test(first) ? v * 360 : /rad$/.test(first) ? (v * 180) / Math.PI : /grad$/.test(first) ? v * 0.9 : v;
     args.shift();
+  }
+  // Two hard stops at the same length paint a stripe. DivKit's gradients
+  // have normalized positions, so repeat the tile across the viewport.
+  if (args.length === 2 && (css === 90 || css === 180) && st.p["background-size"] && !st.p["background-repeat"]?.includes("no-repeat")) {
+    const sizes = splitWs(st.p["background-size"]);
+    const extent = css === 90 ? C.width : C.vh;
+    const tile = length(sizes[css === 90 ? 0 : 1] || "", { fs: st.fs });
+    const [a, b] = args.map(splitWs);
+    const edge = length(a.at(-1), { fs: st.fs });
+    if (extent && tile > 0 && extent / tile <= 128 && edge > 0 && edge < tile && a.at(-1) === b.at(-1)) {
+      const colors = [a, b].map((s) => parseColor(s.slice(0, -1).join(" "), colorOf(st), st.scope.dark));
+      if (colors.every(Boolean)) {
+        const map = [];
+        for (let x = 0; x < extent; x += tile) {
+          const mid = Math.min(1, (x + edge) / extent);
+          map.push({ position: x / extent, color: colors[0] }, { position: mid, color: colors[0] });
+          if (mid < 1) map.push({ position: mid, color: colors[1] }, { position: Math.min(1, (x + tile) / extent), color: colors[1] });
+        }
+        return { type: "gradient", angle: css === 90 ? 0 : 270, color_map: map };
+      }
+    }
   }
   const stops = [];
   for (const a of args) {
@@ -711,7 +733,7 @@ function checkProps(el, st, C, par) {
   const fstyle = p["font-style"];
   if ((fstyle === "italic" || fstyle === "oblique") && (!par || par.p["font-style"] !== fstyle)) C.rep("font-style: italic", sel);
   const fam = p["font-family"];
-  if (fam && (!par || par.p["font-family"] !== fam)) {
+  if (fam && !st.family && (!par || par.p["font-family"] !== fam)) {
     const first = fam.split(",")[0].trim().replace(/^["']|["']$/g, "").toLowerCase();
     if (!/^(system-ui|sans-serif|ui-sans-serif|-apple-system|blinkmacsystemfont|roboto|inherit|monospace|ui-monospace|courier|menlo|consolas|monaco)$/.test(first)) C.rep("font-family: " + first, sel);
   }
@@ -978,7 +1000,22 @@ function gridColumns(st, gap, avail, el, C) {
       const mm = /^minmax\(([\s\S]+)\)$/.exec(t);
       const min = length(mm ? splitTop(mm[1], ",")[0].trim() : t, lctx);
       if (min === null || min <= 0) { C.rep("grid-template-columns: " + v, desc(el)); return 1; }
-      return Math.max(1, Math.floor((avail + gap) / (min + gap)));
+      const capacity = Math.max(1, Math.floor((avail + gap) / (min + gap)));
+      if (rep[1] === "auto-fill" || capacity === 1) return capacity;
+      // Collapse empty auto-fit tracks before measuring children. A short last
+      // row still shares the tracks occupied by the widest row.
+      let at = 0, used = 0;
+      for (const n of el.childNodes) {
+        let span;
+        if (n.nodeType === 3 && !isBlank(n.data)) span = 1;
+        else if (n.nodeType === 1 && drawn(n, C)) span = spanOf(n, C.style(n), capacity);
+        else continue;
+        if (at + span > capacity) at = 0;
+        at += span;
+        if (at === capacity) return capacity;
+        used = Math.max(used, at);
+      }
+      return Math.max(1, used);
     }
     if (!tracks.every(equal)) C.rep("grid-template-columns with tracks of unequal size", desc(el));
     return Math.max(1, parseInt(rep[1], 10) * tracks.length);
@@ -1161,7 +1198,29 @@ function containerElement(el, st, pctx, C, kind) {
   if (reverse) items.reverse();
   if (!items.length && !b.visible) return [];
   div.items = items;
+  if (kind === "flex" && div.orientation === "vertical" && div.height.min_size) fillColumn(div);
   return [interact(div, el, C, "container")];
+}
+
+// In a scroll view DivKit measures weighted children before applying the
+// column's minimum. Pass the minimum through a chain of sole growing children
+// without capping tall content. Keep a trailing action below the growing group.
+function fillColumn(div) {
+  const items = div.items;
+  const child = items[0];
+  if (items.length === 1 && child.height?.weight && child.orientation === "vertical") {
+    const inset = (p) => (p?.top || 0) + (p?.bottom || 0);
+    const value = div.height.min_size.value - inset(div.paddings) - inset(child.margins);
+    if (value <= 0) return;
+    child.height = { type: "wrap_content", min_size: { value } };
+    fillColumn(child);
+  } else if (items.length >= 2 && !div.content_alignment_vertical && items.at(-2).height?.weight && items.filter((d) => d.height?.weight).length === 1) {
+    items.at(-2).height = { type: "wrap_content" };
+    div.content_alignment_vertical = "space-between";
+    if (items.length > 2) {
+      div.items = [{ type: "container", orientation: "vertical", width: { type: "match_parent" }, height: { type: "wrap_content" }, item_spacing: div.item_spacing || 0, items: items.slice(0, -1) }, items.at(-1)];
+    }
+  }
 }
 
 // Sibling margins in a block flow collapse to the larger of the two.
@@ -1188,6 +1247,9 @@ function autoMarginSpacers(el, items, row, C, parentId) {
     const n = byId.get(d.id);
     if (n) {
       const p = C.style(n).p;
+      // Flex growth takes the free space first. A spacer would compete with
+      // the growing child for that space and introduce another gap.
+      if (d[row ? "width" : "height"]?.weight && parseFloat(p["flex-grow"]) > 0) return items;
       const start = row ? p["margin-left"] : p["margin-top"], end = row ? p["margin-right"] : p["margin-bottom"];
       if (start === "auto") out.push(spacer(k++));
       out.push(d);
@@ -1398,15 +1460,14 @@ function checkDiv(el, st, pctx, C, type) {
 
 /**
  * Compiles a document (HTML elements, computed against the sheets) to a DivKit card.
- * opts: {sheets: string[], width: dp, height?: dp, scheme?: "light" | "dark"}. The height is given only for a
- * page that fills the screen (display.js: <html data-display="fullscreen">): then vh lengths and height media
- * queries read it; without it they are unsupported, as a scrolled page has no height of its own.
+ * opts: {sheets: string[], width: dp, height?: dp, fonts?: Set<string>, scheme?: "light" | "dark"}.
+ * Scrolling pages also have a viewport for vh lengths and height media queries, not a fixed page height.
  */
 export function compile(document, opts) {
   const width = opts.width || 411;
   const scheme = opts.scheme === "dark" ? "dark" : "light";
   const height = opts.height || undefined;
-  const env = { width, height, scheme };
+  const env = { width, height, scheme, fonts: opts.fonts };
   const rules = parse(opts.sheets || [], env);
   const styler = createStyler(rules, env);
   const html = document.documentElement, body = document.body;

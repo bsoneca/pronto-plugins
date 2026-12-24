@@ -117,8 +117,27 @@ await Deno.remove(cssDir, { recursive: true }).catch(() => {});
 // Use the same overlay so a legacy shell/shell.json cannot collide with it.
 await Deno.mkdir(cssDir, { recursive: true });
 await Deno.writeTextFile(`${cssDir}/shell.json`, JSON.stringify(shell));
+// Android reads sfnt fonts, not WOFF2. Decode the local faces once at build
+// time and give the CSS compiler and DivKit the same family names.
+const fonts = new Map<string, string>();
 for (const path of sheetsOf("")) {
   const text = readSheet(path)!;
+  for (const [, face] of text.matchAll(/@font-face\s*\{([^}]*)\}/gi)) {
+    const family = /font-family\s*:\s*([^;]+)/i.exec(face)?.[1].trim().replace(/^["']|["']$/g, "").toLowerCase();
+    const src = /url\(\s*["']?([^"')]+\.(?:woff2|ttf|otf))["']?\s*\)/i.exec(face)?.[1];
+    if (!family || !src || fonts.has(family) || /font-style\s*:\s*(italic|oblique)/i.test(face)) continue;
+    const url = new URL(src, `https://terminal.invalid/shell/${path}`);
+    if (url.origin !== "https://terminal.invalid" || !url.pathname.startsWith("/shell/")) continue;
+    try {
+      const bytes = await Deno.readFile(url.pathname.slice(1));
+      const font = /\.woff2$/i.test(src) ? await (await import("npm:wawoff2@2.0.1")).default.decompress(bytes) : bytes;
+      const file = `terminal-font-${fonts.size}.ttf`;
+      await Deno.writeFile(`${cssDir}/${file}`, font);
+      fonts.set(family, file);
+    } catch (e) {
+      console.warn(`font ${family} unavailable: ${e}`);
+    }
+  }
   if (!/@import\b/i.test(text)) continue;
   const inlined = inlineImports(text, path, readSheet);
   if (inlined === text) continue;
@@ -126,6 +145,7 @@ for (const path of sheetsOf("")) {
   await Deno.writeTextFile(`${cssDir}/${path}`, inlined);
   console.log(`stylesheet ${path}: @import inlined`);
 }
+await Deno.writeTextFile(`${cssDir}/terminal-fonts.json`, JSON.stringify(Object.fromEntries(fonts)));
 // The catalogues the interpreter fetches beside the screens, under the same names.
 try {
   for await (const f of Deno.readDir("messages")) if (f.name.endsWith(".json")) await Deno.copyFile(`messages/${f.name}`, `${dir}/messages/${f.name}`);
