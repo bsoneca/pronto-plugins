@@ -1076,3 +1076,16 @@ export async function pageErrors({ script, ses: locked = false, nav = false, clo
 import { declaredErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
 export const declaredMatches = (declared, run, thrown) => declaredErrors(declared, run).includes(thrown);
 export const declaredNever = (declared, run, thrown) => declaredErrors(declared, run).filter((m) => !thrown.includes(m));
+
+// What a run does with the page errors it counted (pageerrors.ts settlePageErrors), and what the schema says of pageErrors.reportOnly.
+import { settlePageErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
+export const pageErrorsSettled = (entries, reportOnly) => settlePageErrors(entries, reportOnly);
+export async function reportOnlyRefused(reportOnly) {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.copyFile(schema, `${dir}/schema.cue`);
+    await Deno.writeTextFile(`${dir}/app.cue`, `package scenarios\n#Gestures: {}\npageErrors: reportOnly: ${JSON.stringify(reportOnly)}\nscenarios: t: {accepts: [], actors: {}, steps: []}\n`);
+    const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["vet", "-c", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
+    return r.success ? null : new TextDecoder().decode(r.stderr).split("\n").find((l) => l.includes("pageErrors")) ?? "refused";
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}

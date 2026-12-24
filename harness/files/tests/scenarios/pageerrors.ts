@@ -66,3 +66,17 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
 // The messages an actor declares (`expectPageErrors`): each exact, but the literal {run} is this run's own id (a deliberate throw that names it);
 // no wildcard, no pattern. Another run's id does not match.
 export const declaredErrors = (declared: string[] | undefined, run: string): string[] => (declared ?? []).map((d) => d.split("{run}").join(run));
+
+// What a run does with the page errors it counted. By default every one fails its scenario. An app may set `pageErrors.reportOnly`
+// in its scenarios CUE, a list of at least one open issue key: its thrown errors are then printed with those keys and do not fail.
+// Never hidden by it: a declared error that did not come ("missing") and a page that did not answer ("silent"), whose errors are unknown.
+export type PageErrorEntry = { id: string; line: string; kind: "thrown" | "missing" | "silent" };
+export const settlePageErrors = (entries: PageErrorEntry[], reportOnly?: string[]) => {
+  const blocks = (e: PageErrorEntry) => !reportOnly || e.kind !== "thrown";
+  const blocking = entries.filter(blocks);
+  return {
+    failedIds: [...new Set(blocking.map((e) => e.id))],
+    blocking: blocking.map((e) => e.line),
+    printed: entries.length ? `page errors${reportOnly ? ` (report only, not failing: ${reportOnly.join(", ")})` : ""}:\n${entries.map((e) => e.line).join("\n")}` : "",
+  };
+};

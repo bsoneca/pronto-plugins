@@ -21,7 +21,7 @@ import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
 import { databaseRefusal, openHref, placeOf, psqlEnv, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file, readRestarts, readSwap, restartsSince, loadWaits, ownLoadWait, readLoad, stepLimit, type Failure, type Restart } from "./scenarios/flakes.ts";
-import { declaredErrors, watchPageErrors } from "./scenarios/pageerrors.ts";
+import { declaredErrors, settlePageErrors, watchPageErrors, type PageErrorEntry } from "./scenarios/pageerrors.ts";
 import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
 import { gpuOutcome, gpuPolicy, PROBE, type GL } from "./scenarios/gpu.ts";
@@ -123,16 +123,15 @@ async function liveBrowser() {
   return browser;
 }
 const anon: APIRequestContext = await request.newContext({ ignoreHTTPSErrors: true });
-const pageErrors: string[] = [];
-// The scenarios whose page threw: failed in the verdict, whatever their steps did.
-const pageErrorIds = new Set<string>();
+const pageErrorEntries: PageErrorEntry[] = [];
+// The scenarios whose page threw: failed in the verdict, whatever their steps did (pageErrorEntries, settled at the end by pageerrors.ts).
 // A page's errors reach the runner as events: its flush answers after every one the page sent before (scenarios/pageerrors.ts).
 // It runs before a page is closed or navigated away for good, so an error thrown just before is counted. A page that does not
 // answer in 5 s may have thrown what the runner cannot know: that fails its scenario, never passes it.
 const watched = new Map<Page, { flush: (ms?: number) => Promise<"answered" | "silent">; id: string; key: string }>();
 const flushed = async (p: Page) => {
   const w = watched.get(p);
-  if (w && await w.flush() === "silent") { pageErrorIds.add(w.id); pageErrors.push(`${w.id}/${w.key}: the page did not answer in 5 s, so the page errors it threw are unknown`); }
+  if (w && await w.flush() === "silent") { pageErrorEntries.push({ id: w.id, kind: "silent", line: `${w.id}/${w.key}: the page did not answer in 5 s, so the page errors it threw are unknown` }); }
 };
 // The declared page errors each actor's page threw, by "scenario/actor".
 const provoked = new Map<string, Set<string>>();
@@ -355,7 +354,7 @@ export class Run {
     const declared = declaredErrors(a.def.expectPageErrors, this.id);
     const watch = await watchPageErrors(page, (message) => {
       if (declared.includes(message)) { (provoked.get(`${this.s.id}/${key}`) ?? provoked.set(`${this.s.id}/${key}`, new Set()).get(`${this.s.id}/${key}`)!).add(message); return; }
-      pageErrorIds.add(this.s.id); pageErrors.push(`${this.s.id}/${key}: ${message}`);
+      pageErrorEntries.push({ id: this.s.id, kind: "thrown", line: `${this.s.id}/${key}: ${message}` });
     });
     watched.set(page, { flush: watch.flush, id: this.s.id, key });
     page.on("console", (m) => { a.consoles.push(`${key} ${m.type()}: ${m.text()}`); if (a.consoles.length > 60) a.consoles.shift(); });
@@ -1158,7 +1157,7 @@ export class Run {
     if (!wedged) {
       await Promise.all([...this.actors.values()].map((a) => flushed(a.page)));
       for (const a of this.actors.values()) for (const message of declaredErrors(a.def.expectPageErrors, this.id)) {
-        if (!provoked.get(`${this.s.id}/${a.key}`)?.has(message)) { pageErrorIds.add(this.s.id); pageErrors.push(`${this.s.id}/${a.key}: the page error it declares did not occur: ${message}`); }
+        if (!provoked.get(`${this.s.id}/${a.key}`)?.has(message)) pageErrorEntries.push({ id: this.s.id, kind: "missing", line: `${this.s.id}/${a.key}: the page error it declares did not occur: ${message}` });
       }
     }
     for (const a of this.actors.values()) {
@@ -1317,7 +1316,7 @@ if (noneShown) console.log(`scenarios: every one asked for was left out (not run
 // once the pass is over. One that passes alone flaked under load: it stays failed, and is said and filed.
 const flaked: string[] = [];
 const unmarked: unknown[] = [];
-if (!shared && !isDeployed && !pageErrors.length && ran.length > 1) {
+if (!shared && !isDeployed && !pageErrorEntries.length && ran.length > 1) {
   for (const id of flakeCandidates(failed, gapped, closedGaps)) {
     if (silentFails.has(id)) { console.log(`✗ ${id}: a page stopped answering in the app's own code: not a flake, not run again`); continue; }
     const r = new Run(spec.scenarios[id]);
@@ -1337,7 +1336,9 @@ if (browserClosing.state === "rejected") console.log(`✗ the browser failed to 
 const browserHung = browserClosing.state !== "closed";
 // The failed set is settled before the record is written, and the record, the verdict and the summary all use it (verdict.ts settleRun):
 // a scenario whose page threw, and every scenario of a browser that did not close, counts as failed in all three, and its old green record goes.
-const { failedAll, green } = settleRun({ ran, failed, pageErrorIds: [...pageErrorIds], pageErrors, browser: browserClosing });
+const pageSettled = settlePageErrors(pageErrorEntries, spec.pageErrors?.reportOnly);
+const pageErrorIds = new Set(pageSettled.failedIds);
+const { failedAll, green } = settleRun({ ran, failed, pageErrorIds: pageSettled.failedIds, pageErrors: pageSettled.blocking, browser: browserClosing });
 selection.commit(green, [...failedAll]);
 // What blocks: every failure but the known gaps', which are said apart.
 const { blocking, knownGaps } = splitFailures(failedAll, gapped, pageErrorIds);
@@ -1349,10 +1350,10 @@ let verdictUnwritten = false;
 if (verdictFile) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: selection.cached.length, byOtherLane: shared ? selection.run.length - ran.length - noGpu.length : 0, skipped: skipped.length + noGpu.length, failed: blocking.length, failedIds: blocking.sort(), knownGaps }); }
 catch (e) { verdictUnwritten = true; console.error(`scenarios: the verdict could not be written to ${verdictFile}: ${e}`); }
 console.log(`scenarios: ${ran.length - failedAll.size} passed (${selection.cached.length} cached${shared ? `, ${selection.run.length - ran.length - noGpu.length} run by another lane` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}${noGpu.length ? `, ${noGpu.length} not run here (need a GPU: ${noGpu.join(", ")})` : ""}), ${blocking.length} failed${knownGaps.length ? `, ${knownGaps.length} known gap${knownGaps.length > 1 ? "s" : ""} (${knownGaps.join(", ")})` : ""}, in ${Math.round((Date.now() - t0) / 1000)}s`);
-if (pageErrors.length) console.log(`page errors:\n${pageErrors.join("\n")}`);
+if (pageSettled.printed) console.log(pageSettled.printed);
 if (flaked.length) console.log(`flakes under load: ${flaked.join(", ")}`);
 if (unmarked.length) throw new AggregateError(unmarked, `flake filing threw (the board refused, a marker not written, or git): ${unmarked.map(String).join("; ")}`);
-if (blocking.length || pageErrors.length || browserHung || noneShown) Deno.exit(1);
+if (blocking.length || pageSettled.blocking.length || browserHung || noneShown) Deno.exit(1);
 if (verdictUnwritten) Deno.exit(3);
 
 // Files a flake once a week per scenario (a marker under ~/.cache/pronto/flakes/<app>); FLAKES_FILE=0 files none.

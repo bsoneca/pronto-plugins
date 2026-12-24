@@ -19,6 +19,7 @@ export type Spec = {
   loaded: { screen?: string; adopted: boolean };
   select: { client: string[]; derived: string[]; inert: string[]; live: string[]; outside: string[] };
   database?: string;
+  pageErrors?: { reportOnly?: string[] };
   signIn?: { open: string[]; passkey: string };
   scenarios: Record<string, Scenario>;
 };

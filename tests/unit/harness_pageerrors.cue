@@ -74,4 +74,31 @@ cases: {
 		{call: "harness.declaredNever", args: [["scenario-throw-{run}"], "r1", []], expect: ["scenario-throw-r1"], why: "the runner fails the scenario for each left over"},
 		{call: "harness.declaredNever", args: [["scenario-throw-{run}"], "r1", ["scenario-throw-r1"]], expect: []},
 	]}
+
+	// What a run does with the errors it counted: by default each fails its scenario; an app that names the issues behind them may only report.
+	_thrown: {id: "s1", kind: "thrown", line: "s1/ana: boom"}
+	"an app by default: a page error fails its scenario": {suite: "harness", steps: [
+		{call: "harness.pageErrorsSettled", args: [[_thrown]]},
+		{keep: "r"},
+		{get: "failedIds", expect: ["s1"]},
+		{use: "r"}, {get: "blocking", expect: ["s1/ana: boom"]},
+	]}
+	"a report-only app: the same error is printed with its issue and fails nothing": {suite: "harness", steps: [
+		{call: "harness.pageErrorsSettled", args: [[_thrown], ["PRONTO-4801"]]},
+		{keep: "r"},
+		{get: "failedIds", expect: []},
+		{use: "r"}, {get: "blocking", expect: []},
+		{use: "r"}, {get: "printed", expect: "page errors (report only, not failing: PRONTO-4801):\ns1/ana: boom"},
+	]}
+	"a report-only app still fails a declared error that never came, and a page that did not answer": {suite: "harness", steps: [
+		{call: "harness.pageErrorsSettled", args: [[{id: "s2", kind: "missing", line: "s2/tess: the page error it declares did not occur: x"}, {id: "s3", kind: "silent", line: "s3/ana: the page did not answer"}, _thrown], ["PRONTO-4801"]]},
+		{keep: "r"},
+		{get: "failedIds", expect: ["s2", "s3"], why: "the thrown one, s1, is only reported"},
+		{use: "r"}, {get: "printed", matches: "boom"},
+	]}
+	"reportOnly names at least one issue key: a list of keys passes, an empty list or a word is refused": {suite: "harness", steps: [
+		{call: "harness.reportOnlyRefused", args: [["PRONTO-4801", "PRONTO-4802"]], expect: null},
+		{call: "harness.reportOnlyRefused", args: [[]], matches: "pageErrors", why: "an empty list hides errors without naming why"},
+		{call: "harness.reportOnlyRefused", args: [["soon"]], matches: "pageErrors"},
+	]}
 }
