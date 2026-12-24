@@ -1066,14 +1066,17 @@ export function linkedCaseCache() {
 import { watchPageErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
 const ses = Deno.readTextFileSync(new URL("../../native/ses.umd.min.js", import.meta.url));
 export async function pageErrors({ script, ses: locked = false, nav = false, close = false, hang = false, dead = false, want = 0, busy = 0 }) {
-  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => {
+  const handle = (r) => {
     const path = new URL(r.url).pathname;
     if (path === "/frame") return new Response(`<script>setTimeout(() => { throw new Error("frame") }, 10)</script>`, { headers: { "content-type": "text/html" } });
     if (path === "/worker.js") return new Response(`setTimeout(() => { throw new Error("worker") }, 10)`, { headers: { "content-type": "text/javascript" } });
     if (path === "/handled") return new Response(`<script>addEventListener("error", (e) => e.preventDefault()); setTimeout(() => { throw new Error("handled by its frame") }, 10)</script>`, { headers: { "content-type": "text/html" } });
     if (path.startsWith("/missing")) return new Response("no", { status: 404 });
     return new Response("<!doctype html><p>x", { headers: { "content-type": "text/html" } });
-  });
+  };
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, handle);
+  // The same host on another port: a preview or a game the app opens.
+  const other = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, handle);
   // Playwright is loaded here, so the other cases of the suite run where it cannot (it reads the home folder: --allow-sys). On CI the runner's own Chrome is used.
   const { chromium } = await import("npm:playwright@1.65.1");
   const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
@@ -1085,7 +1088,7 @@ export async function pageErrors({ script, ses: locked = false, nav = false, clo
     await page.goto(`http://127.0.0.1:${server.addr.port}/`);
     if (locked) { await page.addScriptTag({ content: ses }); await page.addScriptTag({ content: `lockdown({ errorTaming: "unsafe" });` }); }
     if (nav) await page.addScriptTag({ content: `setTimeout(() => { setTimeout(() => { ${script} }, 0); setTimeout(() => { location.href = "about:blank" }, 0) }, 0)` }).then(() => page.waitForURL("about:blank"));
-    else await page.addScriptTag({ content: script });
+    else await page.addScriptTag({ content: script.replaceAll("__OTHER__", String(other.addr.port)) });
     // Until the errors the case expects have arrived (`want`), up to 5 s; a case that expects none waits a fixed 150 ms, as only that shows an absence.
     if (want > 0) { for (let i = 0; i < 100 && reported.length < want; i++) await page.waitForTimeout(50).catch(() => {}); }
     else if (!nav && !close) await page.waitForTimeout(150);
@@ -1098,7 +1101,7 @@ export async function pageErrors({ script, ses: locked = false, nav = false, clo
     if (dead) return { native, reported, flush };
     if (close) await page.close();
     return { native, reported, flush };
-  } finally { await (hang || dead ? browser.close().catch(() => {}) : browser.close()); await server.shutdown(); }
+  } finally { await (hang || dead ? browser.close().catch(() => {}) : browser.close()); await server.shutdown(); await other.shutdown(); }
 }
 
 // expectPageErrors' {run}: the declared messages as this run counts them (scenarios/pageerrors.ts declaredErrors), and whether a thrown message is one of them.
@@ -1124,33 +1127,49 @@ export const flakeRerun = (entries, reportOnly) => flakeRerunAllowed(entries, re
 // that each declare the page error "boom" (expectPageErrors). `failsFirst` fails its second step, before it could throw it; `neverThrows` passes and never throws it;
 // `throws` opens /throw, whose script throws it, and passes. What the run says of them is read from its output. One run serves every case.
 const declaredRuns = new Map();
-export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", "skips"]) {
-  const key = ids.join();
+export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", "skips", "namedRan"], env = {}) {
+  const key = ids.join() + JSON.stringify(env);
   if (declaredRuns.has(key)) return declaredRuns.get(key);
   const run = (async () => {
     const dir = await Deno.makeTempDir();
+    const pages = {
+      "/busy": "<script>setTimeout(() => { const t = Date.now(); while (Date.now() - t < 7000); }, 150)</script>",
+      "/loop": "<script>setTimeout(() => { for (;;); }, 150)</script>",
+      "/throw": '<script>setTimeout(() => { throw new Error("boom") }, 20)</script>',
+    };
     const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => new Response(
-      new URL(r.url).pathname === "/throw" ? '<!doctype html><title>x</title><p id=a>x<script>setTimeout(() => { throw new Error("boom") }, 20)</script>' : "<!doctype html><title>x</title><p id=a>x",
-      { headers: { "content-type": "text/html" } }));
+      `<!doctype html><title>x</title><p id=a>x${pages[new URL(r.url).pathname] ?? ""}`, { headers: { "content-type": "text/html" } }));
     try {
       await Deno.mkdir(`${dir}/app/tests`, { recursive: true });
       const src = new URL("../../harness/files/tests/", import.meta.url).pathname;
       await new Deno.Command("cp", { args: ["-R", `${src}.`, `${dir}/app/tests`] }).output();
       const actor = '{name: "Ana", expectPageErrors: ["boom"]}';
-      await Deno.writeTextFile(`${dir}/app/tests/scenarios/app.cue`, `package scenarios
-#Gestures: {}
-${ids.includes("failsFirst") ? `scenarios: failsFirst: {accepts: ["accept-a"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#nothing", timeout: 1}]}` : ""}
-${ids.includes("neverThrows") ? `scenarios: neverThrows: {accepts: ["accept-b"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5}]}` : ""}
-${ids.includes("skips") ? `scenarios: skips: {accepts: ["accept-d"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5, on: "production"}]}` : ""}
-${ids.includes("throws") ? `scenarios: throws: {accepts: ["accept-c"], actors: ana: ${actor}, steps: [{by: "ana", open: "/throw"}, {by: "ana", see: "#a", timeout: 5}]}` : ""}
-`);
-      const r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, stdout: "piped", stderr: "piped" }).output();
+      const defs = {
+        failsFirst: `{accepts: ["accept-a"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#nothing", timeout: 1}]}`,
+        neverThrows: `{accepts: ["accept-b"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5}]}`,
+        throws: `{accepts: ["accept-c"], actors: ana: ${actor}, steps: [{by: "ana", open: "/throw"}, {by: "ana", see: "#a", timeout: 5}]}`,
+        // Its step for the throw is skipped here: nothing is required of it.
+        skips: `{accepts: ["accept-d"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5, on: "production"}]}`,
+        // The step that names the throw ran, and another step was skipped: the throw is required, and never came.
+        namedRan: `{accepts: ["accept-f"], actors: ana: ${actor}, steps: [{by: "ana", open: "/", why: "the page throws boom here, and does not"}, {by: "ana", see: "#a", timeout: 5, on: "production"}]}`,
+        // A page busy for 7 s, or looping for ever, when the last step ends.
+        busyEnd: `{accepts: ["accept-g"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/busy"}, {by: "ana", pause: 0.5}]}`,
+        loopEnd: `{accepts: ["accept-h"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/loop"}, {by: "ana", pause: 0.5}]}`,
+      };
+      await Deno.writeTextFile(`${dir}/app/tests/scenarios/app.cue`, `package scenarios\n#Gestures: {}\nflakes: file: ["true"]\n${ids.map((id) => `scenarios: ${id}: ${defs[id]}\n`).join("")}`);
+      // Its own environment, so the caller's ONLY, APP_URL, SCENARIOS_VERDICT and the like cannot steer it; a hang fails the case within the timeout, never the suite.
+      const clean = { PATH: Deno.env.get("PATH") ?? "", HOME: Deno.env.get("HOME") ?? "", CUE: Deno.env.get("CUE") ?? "cue", ...(Deno.env.get("TMPDIR") ? { TMPDIR: Deno.env.get("TMPDIR") } : {}), ...(Deno.env.get("CI") ? { CHANNEL: "chrome" } : {}), ...env };
+      let r;
+      try { r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, clearEnv: true, env: clean, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(170_000) }).output(); }
+      catch { r = { code: -1, stdout: new Uint8Array(), stderr: new TextEncoder().encode("the scratch run did not end in 170 s") }; }
       const out = new TextDecoder().decode(r.stdout) + new TextDecoder().decode(r.stderr);
       return {
         exit: r.code,
-        missing: out.split("\n").filter((l) => l.includes("did not occur")),
+        missing: out.split("\n").filter((l) => l.includes("did not occur")).sort(),
         rerunAlone: out.includes("failsFirst fails alone too"),
-        summary: out.split("\n").find((l) => l.startsWith("scenarios: ")) ?? "",
+        looped: out.includes("main thread was in"),
+        timedOut: out.includes("did not end in 170 s"),
+        summary: out.split("\n").find((l) => /^scenarios: \d+ passed/.test(l)) ?? "",
         out: out.slice(-1500),
       };
     } finally { await server.shutdown(); await Deno.remove(dir, { recursive: true }).catch(() => {}); }
@@ -1165,8 +1184,11 @@ export function secondAttemptMissing(declared, provokedFirst, provokedSecond) {
   const first = new AttemptErrors(), second = new AttemptErrors();
   for (const m of provokedFirst) first.provoke("ana", m);
   for (const m of provokedSecond) second.provoke("ana", m);
-  const actors = [{ key: "ana", declared }], state = { passed: true, skipped: false, unknown: false };
+  const actors = [{ key: "ana", declared: declared.map((message) => ({ message, required: true })) }], state = { passed: true, unknown: false };
   return { first: first.missing("s1", actors, state).map((e) => e.line), second: second.missing("s1", actors, state).map((e) => e.line) };
 }
-// When an attempt is held to its declared errors: `state` is {passed, skipped, unknown} (every step passed, a step did not run here, a page went silent or crashed).
-export const missingWhen = (declared, state) => new AttemptErrors().missing("s1", [{ key: "ana", declared }], { passed: true, skipped: false, unknown: false, ...state }).map((e) => e.line);
+// When an attempt is held to its declared errors: `state` is {passed, unknown} (every step passed, a page went silent or crashed); `required` is whether the step that throws it ran.
+export const missingWhen = (declared, state, required = true) => new AttemptErrors().missing("s1", [{ key: "ana", declared: declared.map((message) => ({ message, required })) }], { passed: true, unknown: false, ...state }).map((e) => e.line);
+// Whether a declared message is required, given the steps' texts and which of them were skipped (pageerrors.ts declaredRequired).
+import { declaredRequired } from "../../harness/files/tests/scenarios/pageerrors.ts";
+export const requiredOf = (template, steps) => declaredRequired(template, steps);

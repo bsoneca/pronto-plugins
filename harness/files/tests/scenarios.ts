@@ -21,7 +21,7 @@ import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
 import { databaseRefusal, openHref, placeOf, psqlEnv, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file, readRestarts, readSwap, restartsSince, loadWaits, ownLoadWait, readLoad, stepLimit, type Failure, type Restart } from "./scenarios/flakes.ts";
-import { AttemptErrors, declaredErrors, flakeRerunAllowed, settlePageErrors, watchPageErrors, type PageErrorEntry } from "./scenarios/pageerrors.ts";
+import { AttemptErrors, declaredErrors, declaredRequired, flakeRerunAllowed, settlePageErrors, watchPageErrors, type PageErrorEntry } from "./scenarios/pageerrors.ts";
 import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
 import { gpuOutcome, gpuPolicy, PROBE, type GL } from "./scenarios/gpu.ts";
@@ -195,8 +195,9 @@ export class Run {
   // What this attempt provoked of its declared page errors, and each page's flush of the reports in flight (scenarios/pageerrors.ts).
   readonly provoked = new AttemptErrors();
   readonly flushes = new Map<Page, { flush: (ms?: number) => Promise<"answered" | "silent">; key: string }>();
-  // Whether a step did not run here (a flag off, another place): a declared error then is not required.
-  skippedStep = false;
+  // The steps that did not run here (a flag off, another place), by index: a declared error is required only if its own step ran (pageerrors.ts declaredRequired).
+  skipNow = false;
+  readonly skippedAt = new Set<number>();
   // The declared errors that did not come, set once every step passed; the runner counts the last attempt's.
   missingErrors: PageErrorEntry[] = [];
   // Where a silent page's main thread was when paused: its top frames, innermost first. Bounded, as
@@ -468,7 +469,7 @@ export class Run {
     if (g.onHere) this.onHere.add(g.onHere);
     if (g.off) this.skipped.add(g.off);
     if (g.also) this.skipped.add(g.also);
-    if (!g.run) { this.skippedStep = true; return; }
+    if (!g.run) { this.skipNow = true; return; }
     if (g.flip && st.flag !== undefined) {
       // A flip tests its flag (FLAG, by `pronto-flags push`) as the tester, for whom alone the canary turns it on:
       // asked with the tester's session once the actor has it (the steps before its sign-in run as they are), and
@@ -1099,7 +1100,9 @@ export class Run {
     for (const [i, st] of this.s.steps.entries()) {
       const at = Date.now();
       try {
+        this.skipNow = false;
         await Promise.race([this.step(st), this.stalled]);
+        if (this.skipNow) this.skippedAt.add(i);
         if (this.refused.length) throw new Error(this.wrote());
         took.push(`  step ${i + 1} at ${((at - t0) / 1000).toFixed(1)}s (${new Date(at).toISOString().slice(11, 23)}) took ${((Date.now() - at) / 1000).toFixed(1)}s: ${JSON.stringify(st).slice(0, 120)}`);
       } catch (e) {
@@ -1145,14 +1148,19 @@ export class Run {
       (this.onHere.size ? `; steps for ${[...this.onHere].sort().join(", ")} off skipped, on here` : "");
     // The reports of the page errors still in flight come before the pages close, with the CPU throttle off so a throttled page answers: a page that does not
     // answer in the minute wedged() gives it is silent, and follows the stuck path below. Only a scenario whose every step passed settles them.
-    await this.heat(null);
+    // Bounded: a throttled page that loops answers nothing, not even the call that turns the throttle off.
+    await Promise.race([this.heat(null), sleep(5)]);
     await Promise.all([...this.actors.values()].map((a) => this.flushPage(a.page)));
+    // A page silent here is paused for where its main thread was, as a failing step's report does: a loop in the app's own code is never run again as a throttling wedge (`looped`).
+    const where: string[] = [];
+    for (const a of this.actors.values()) if (this.silent.has(a.key)) where.push(`  ${a.key}'s page: silent; its main thread was in:`, ...(await this.busyAt(a)).map((l) => `    ${l}`));
     // Passed only once its contexts closed: a page that stops answering after its last step fails it, named.
     const { open, rejected } = await this.close(this.silent.size > 0);
-    this.missingErrors = this.provoked.missing(this.s.id, [...this.actors.values()].map((a) => ({ key: a.key, declared: declaredErrors(a.def.expectPageErrors, this.id) })), { passed: true, skipped: this.skippedStep, unknown: this.silent.size > 0 || this.crash });
+    const stepsRan = this.s.steps.map((st, i) => ({ text: JSON.stringify(st), skipped: this.skippedAt.has(i) }));
+    this.missingErrors = this.provoked.missing(this.s.id, [...this.actors.values()].map((a) => ({ key: a.key, declared: (a.def.expectPageErrors ?? []).map((t: string) => ({ message: declaredErrors([t], this.id)[0], required: declaredRequired(t, stepsRan) })) })), { passed: true, unknown: this.silent.size > 0 || this.crash });
     if (this.refused.length) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.wrote()}`;
     // A page that crashed or went silent after the last step's answer fails it too: a crash is never a pass.
-    if (this.crash || this.silent.size) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.stuck}`;
+    if (this.crash || this.silent.size) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.stuck}${where.length ? `\n${where.join("\n")}` : ""}`;
     if (open.length) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${open.join(", ")}'s context did not close in 30 s (a page that stopped answering)`;
     // A close Playwright rejected is no close: the scenario fails, named, and is never recorded green.
     if (rejected.length) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${rejected.join("; ")}`;

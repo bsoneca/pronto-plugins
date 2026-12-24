@@ -6,11 +6,12 @@
 // so lockdown() and the app cannot take them away.
 import type { Page } from "npm:playwright@1.65.1";
 
-// Only on the app's own origin: a page of another (an embedded frame, a real Stripe page in a `pay` step) handles its own errors, which
-// Playwright's `pageerror` still reports, as before. Only an error event of the window itself: a failed <img>, <script> or <link> fires
+// Only on the app's own host (its hostname, any port, and the frames that inherit its origin): a page of another (an embedded frame, a real Stripe page in a `pay` step) handles its own errors, which
+// Playwright's `pageerror` still reports, as before. A limit: an app that also opens pages on a second hostname (127.0.0.1 and localhost) is watched on its own only. Only an error event of the window itself: a failed <img>, <script> or <link> fires
 // `error` at its element, which the capture phase also sees and `pageerror` never reports.
 export const listen = (origin: string) => `(() => {
-  if (location.origin !== ${JSON.stringify(origin)}) return;
+  // The app's pages: its hostname (any port: a preview or a game on another port of the same host), or the origin a srcdoc frame inherits.
+  if (location.hostname !== ${JSON.stringify(new URL(origin).hostname)} && globalThis.origin !== ${JSON.stringify(origin)}) return;
   const send = globalThis.__prontoPageError;
   if (typeof send !== "function") return;
   const win = globalThis, add = win.addEventListener.bind(win);
@@ -62,7 +63,7 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
       if (page.isClosed()) return "answered";
       let timer: ReturnType<typeof setTimeout> | undefined;
       const silent = new Promise<"silent">((r) => { timer = setTimeout(() => r("silent"), ms); });
-      try { return await Promise.race([page.evaluate(() => 0).then(() => "answered" as const, () => "answered" as const), silent]); }
+      try { return await Promise.race([page.evaluate(() => 0).then(() => "answered" as const, () => (page.context().browser()?.isConnected() === false ? "silent" as const : "answered" as const)), silent]); }
       finally { clearTimeout(timer); }
     },
   };
@@ -95,10 +96,17 @@ export class AttemptErrors {
   private provoked = new Map<string, Set<string>>();
   provoke(actor: string, message: string) { (this.provoked.get(actor) ?? this.provoked.set(actor, new Set()).get(actor)!).add(message); }
   // The declared errors that did not come, each as an entry. Only of an attempt whose every step passed (`passed`): a scenario that failed first
-  // never got to throw what it declares, and its failure is the step's. Not when a step was skipped (`skipped`: a flag off, another place), as the
-  // step that throws may be the one skipped; not when a page went silent or crashed (`unknown`), whose errors are unknown.
-  missing(id: string, actors: { key: string; declared: string[] }[], state: { passed: boolean; skipped: boolean; unknown: boolean }): PageErrorEntry[] {
-    if (!state.passed || state.skipped || state.unknown) return [];
-    return actors.flatMap((a) => a.declared.filter((m) => !this.provoked.get(a.key)?.has(m)).map((m) => ({ id, kind: "missing" as const, line: `${id}/${a.key}: the page error it declares did not occur: ${m}` })));
+  // never got to throw what it declares, and its failure is the step's. Not of a page that went silent or crashed (`unknown`), whose errors are
+  // unknown. Each declared message is `required` or not, by whether the step that throws it ran (declaredRequired).
+  missing(id: string, actors: { key: string; declared: { message: string; required: boolean }[] }[], state: { passed: boolean; unknown: boolean }): PageErrorEntry[] {
+    if (!state.passed || state.unknown) return [];
+    return actors.flatMap((a) => a.declared.filter((d) => d.required && !this.provoked.get(a.key)?.has(d.message)).map((d) => ({ id, kind: "missing" as const, line: `${id}/${a.key}: the page error it declares did not occur: ${d.message}` })));
   }
 }
+
+// Whether a declared message is required of a scenario: when a step names it (its text holds the declared text: a `when: {throw: ...}`), only if one of
+// those steps ran; when none names it (the page throws it by itself), only if no step of the scenario was skipped, as the one that provokes it may be.
+export const declaredRequired = (template: string, steps: { text: string; skipped: boolean }[]): boolean => {
+  const named = steps.filter((st) => st.text.includes(template));
+  return named.length ? named.some((st) => !st.skipped) : steps.every((st) => !st.skipped);
+};
