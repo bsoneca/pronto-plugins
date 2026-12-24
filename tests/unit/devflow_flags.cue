@@ -54,7 +54,17 @@ cases: "the app's modules build resolves its own mise without inheriting launche
 			MISE_TRUSTED_CONFIG_PATHS: "/plugin"
 			"__MISE_DIFF": "plugin"
 		}]
-		expect: {home: true, PATH: "/tools:/usr/bin", SAYT_MISE_BIN: null, MISE_DATA_DIR: "/data", MISE_CACHE_DIR: "/cache", MISE_GITHUB_TOKEN: "fixture", MISE_TRUSTED_CONFIG_PATHS: null, "__MISE_DIFF": null}
-		why: "the app must use its own mise and trust checks while sharing installed tools and downloads"
+		expect: {home: true, PATH: "/tools:/usr/bin", SAYT_MISE_BIN: null, MISE_DATA_DIR: "/data", MISE_CACHE_DIR: "/cache", MISE_GITHUB_TOKEN: "fixture", MISE_TRUSTED_CONFIG_PATHS: "dir", "__MISE_DIFF": null}
+		why: "the app must use its own mise while sharing installed tools and downloads; the launcher's trust (the plugin's checkout) is dropped, and only the clone itself is trusted"
 	}]
+}
+
+cases: "the clone is trusted by whichever mise a shim runs, and nothing wider": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.trustedPaths", args: [null, true], holds: {build: "clone", cue: "clone", buildPinned: true, cuePinned: true}, why: "an app whose pinned CUE is installed (every app today) gets the pin first on the PATH and the clone trusted: the shims point at whichever mise reshimmed last, and an older one refuses the fresh clone's .mise.toml (PRONTO-4351); the clone's root, not the app's folder"},
+		{call: "flagsexport.trustedPaths", args: ["/caller", true], holds: {build: "clone", cue: "/caller:clone", buildPinned: true, cuePinned: true}, why: "the app's build never inherits the launcher's trust (the caller's checkout); the cue export keeps what the caller trusts and adds the clone"},
+		{call: "flagsexport.trustedPaths", args: [null, false], holds: {build: "clone", cue: "clone", buildPinned: false, cuePinned: false}, why: "an app with no installed pin keeps the caller's own cue and still trusts the clone"},
+		{call: "flagsexport.trustedPaths", args: ["/caller", false], holds: {build: "clone", cue: "/caller:clone", buildPinned: false, cuePinned: false}},
+	]
 }
