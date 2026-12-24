@@ -1213,3 +1213,27 @@ export function requiredOf(template, steps, skip = [], actor) {
   const skipped = new Set(skip.map((path) => path.reduce((o, k) => o[k], steps)));
   return declaredRequired(template, steps, skipped, actor);
 }
+
+// A click whose handler throws from a timer that another timer started, flushed at once after the click, `times` times on one page (no SES: the lead's probe): how many of
+// the throws the flush had not yet counted when it answered (scenarios/pageerrors.ts flush).
+export async function nestedTimerMisses(times = 30) {
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, () => new Response("<!doctype html><button id=go>x</button>", { headers: { "content-type": "text/html" } }));
+  const { chromium } = await import("npm:playwright@1.65.1");
+  const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
+  try {
+    const url = `http://127.0.0.1:${server.addr.port}/`;
+    const page = await browser.newPage();
+    let got = 0;
+    const watch = await watchPageErrors(page, () => { got++; }, url.slice(0, -1));
+    await page.goto(url);
+    await page.evaluate(`document.querySelector("#go").onclick = () => setTimeout(() => setTimeout(() => { throw new Error("nested") }, 0), 0)`);
+    let missed = 0;
+    for (let i = 0; i < times; i++) {
+      got = 0;
+      await page.click("#go");
+      await watch.flush(5000);
+      if (!got) { missed++; await page.waitForTimeout(30); }
+    }
+    return { missed };
+  } finally { await browser.close(); await server.shutdown(); }
+}

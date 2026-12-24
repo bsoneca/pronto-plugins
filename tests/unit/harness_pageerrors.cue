@@ -212,4 +212,10 @@ cases: {
 		{call: "harness.requiredOf", args: ["boom", [{by: "ana", throw: "boom"}, {by: "bob", throw: "boom"}], [[1]], "ana"], expect: true, why: "ana's ran; bob's was skipped"},
 		{call: "harness.requiredOf", args: ["boom", [{by: "ana", throw: "boom"}, {by: "bob", response: {when: {throw: "boom"}}}], [[1]], "bob"], expect: false, why: "a throw inside a response takes the step's by"},
 	]}
+
+	// An error thrown by a 0 ms timer that another 0 ms timer started: one message turn is too early for it, the flush's second turn after 10 ms is not.
+	"an error from two nested 0 ms timers is counted by the flush": {suite: "harness", steps: [
+		{call: "harness.nestedTimerMisses", args: [30]},
+		{get: "missed", expect: 0, why: "on one message turn alone it was missed in about nine of ten clicks"},
+	]}
 }

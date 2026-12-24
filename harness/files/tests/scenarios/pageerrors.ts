@@ -57,17 +57,19 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
   await page.exposeFunction("__prontoPageError", (message: string) => note(listened, String(message)));
   await page.addInitScript(listen(origin));
   // A report is an event from the page. The browser delivers it in order with the answer to a later call on the same connection, but an error that the page's
-  // own queue has not reached yet (a rejected promise, an async handler, a throw in a 0 ms timer) is reported in a later task than a plain evaluate answers in:
-  // so the call waits for a message's turn, which comes after the tasks queued before it. A MessageChannel alone, not a timer: a page that replaces or pauses
-  // setTimeout would be called silent. A limit: a sandboxed page whose scripts are off runs no call at all, and is not flushed.
+  // own queue has not reached yet (a rejected promise, an async handler, a throw in a 0 ms timer) is reported in a later task than a plain evaluate answers in.
+  // So the call waits for one MessageChannel turn (which comes after the tasks queued before it), sleeps 10 ms here in the runner, not in the page (a page that
+  // replaces or pauses setTimeout is still answered), and waits for a second turn, which catches an error that a 0 ms timer's own 0 ms timer throws.
+  // A limit: a timer set for longer than that wait, or a chain of more timers, can still be missed. A sandboxed page whose scripts are off runs no call at all, and is not flushed.
   // A page that does not answer within `ms` is "silent" (the runner gives it the minute wedged() gives a page, then treats it as wedged).
   return {
     flush: async (ms = 60_000): Promise<"answered" | "silent"> => {
       if (page.context().browser()?.isConnected() === false) return "silent";
       if (page.isClosed()) return "answered";
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const turn = () => page.evaluate(() => new Promise<number>((r) => { const ch = new MessageChannel(); ch.port1.onmessage = () => r(0); ch.port2.postMessage(0); }));
       const silent = new Promise<"silent">((r) => { timer = setTimeout(() => r("silent"), ms); });
-      try { return await Promise.race([page.evaluate(() => new Promise<number>((r) => { const ch = new MessageChannel(); ch.port1.onmessage = () => r(0); ch.port2.postMessage(0); })).then(() => "answered" as const, () => (page.context().browser()?.isConnected() === false ? "silent" as const : "answered" as const)), silent]); }
+      try { return await Promise.race([turn().then(() => new Promise((r) => setTimeout(r, 10))).then(turn).then(() => "answered" as const, () => (page.context().browser()?.isConnected() === false ? "silent" as const : "answered" as const)), silent]); }
       finally { clearTimeout(timer); }
     },
   };
