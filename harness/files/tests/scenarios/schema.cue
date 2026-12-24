@@ -80,10 +80,17 @@ select: {
 	outside: [...string] | *[]
 }
 
-// What a page error does to a run: by default it fails its scenario. `reportOnly` is for an app that cannot yet: it names at least one
-// issue key (the open bug behind it), the errors are printed with those keys and no longer fail. A declared error (`expectPageErrors`) that
-// did not come, and a page that did not answer, still fail.
-pageErrors: {reportOnly?: [=~"^[A-Z][A-Z0-9]*-[0-9]+$", ...=~"^[A-Z][A-Z0-9]*-[0-9]+$"]}
+// What a page error does to a run: by default it fails its scenario. `reportOnly` is for an app that cannot yet: it maps each open issue key (the bug
+// behind it) to the exact message of the page error (the whole message, no pattern). A thrown error with one of those messages is printed with its key
+// and does not fail; any other thrown error fails (a message belongs to one key). A declared error (`expectPageErrors`) that did not come, and a page that did not answer, still fail.
+pageErrors: {
+	reportOnly?: close({[=~"^[A-Z][A-Z0-9]*-[0-9]+$"]: string & !=""})
+	if reportOnly != _|_ {
+		_named: len(reportOnly) & >0
+		// One message, one key: two keys for the same text would say which issue it is by the order of the map.
+		_distinct: list.UniqueItems([for _, m in reportOnly {m}]) & true
+	}
+}
 
 // The stack's database, for a `database` step (POSTGRES_DB, where set, wins).
 database?: string

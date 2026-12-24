@@ -1140,8 +1140,8 @@ export const flakeRerun = (entries, reportOnly) => flakeRerunAllowed(entries, re
 // that each declare the page error "boom" (expectPageErrors). `failsFirst` fails its second step, before it could throw it; `neverThrows` passes and never throws it;
 // `throws` opens /throw, whose script throws it, and passes. What the run says of them is read from its output. One run serves every case.
 const declaredRuns = new Map();
-export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", "skips", "throwStep", "skippedThrow"], env = {}) {
-  const key = ids.join() + JSON.stringify(env);
+export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", "skips", "throwStep", "skippedThrow"], env = {}, appCue = "") {
+  const key = ids.join() + JSON.stringify(env) + appCue;
   if (declaredRuns.has(key)) return declaredRuns.get(key);
   const run = (async () => {
     const dir = await Deno.makeTempDir();
@@ -1151,6 +1151,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
       // As SES does: the page hides its own rejections and errors from pageerror, so only the runner's listener can count them.
       "/reject": `<script>addEventListener("unhandledrejection", (e) => e.preventDefault())</script><button id=go onclick="(async () => { throw new Error('boom') })()">go</button>`,
       "/throw": '<script>setTimeout(() => { throw new Error("boom") }, 20)</script>',
+      "/throw2": '<script>setTimeout(() => { throw new Error("bang") }, 20)</script>',
     };
     const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => new Response(
       `<!doctype html><html data-errors><title>x</title><p id=a>x${pages[new URL(r.url).pathname] ?? ""}`, { headers: { "content-type": "text/html" } }));
@@ -1178,11 +1179,14 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         rejectDeclared: `{accepts: ["accept-k"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}]}`,
         // Ana declares an error and is never used: she never gets a page, and her declared error never comes (Bob opens one; the http step is no option, it fails on CI's deno 2.5.0).
         noPage: `{accepts: ["accept-l"], actors: {ana: ${actor}, bob: {name: "Bob"}}, steps: [{by: "bob", open: "/"}, {by: "bob", see: "#a", timeout: 5}]}`,
+        // No declaration: the page throws "boom" (listed in an app's reportOnly) or "bang" (not listed).
+        listedThrow: `{accepts: ["accept-q"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/throw"}, {by: "ana", see: "#a", timeout: 5}]}`,
+        unlistedThrow: `{accepts: ["accept-r"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/throw2"}, {by: "ana", see: "#a", timeout: 5}]}`,
         // A page busy for 7 s, or looping for ever, when the last step ends.
         busyEnd: `{accepts: ["accept-g"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/busy"}, {by: "ana", pause: 0.5}]}`,
         loopEnd: `{accepts: ["accept-h"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/loop"}, {by: "ana", pause: 0.5}]}`,
       };
-      await Deno.writeTextFile(`${dir}/app/tests/scenarios/app.cue`, `package scenarios\n#Gestures: {}\nflakes: file: ["true"]\n${ids.map((id) => `scenarios: ${id}: ${defs[id]}\n`).join("")}`);
+      await Deno.writeTextFile(`${dir}/app/tests/scenarios/app.cue`, `package scenarios\n#Gestures: {}\nflakes: file: ["true"]\n${appCue}${ids.map((id) => `scenarios: ${id}: ${defs[id]}\n`).join("")}`);
       // Its own environment, so the caller's ONLY, APP_URL, SCENARIOS_VERDICT and the like cannot steer it; a hang fails the case within the timeout, never the suite.
       const clean = { PATH: Deno.env.get("PATH") ?? "", HOME: Deno.env.get("HOME") ?? "", CUE: Deno.env.get("CUE") ?? "cue", FLAKES_FILE: "0", ...(Deno.env.get("TMPDIR") ? { TMPDIR: Deno.env.get("TMPDIR") } : {}), ...(Deno.env.get("CI") ? { CHANNEL: "chrome" } : {}), ...env };
       const signal = AbortSignal.timeout(170_000);
@@ -1199,6 +1203,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         looped: out.includes("main thread was in"),
         timedOut,
         summary: out.split("\n").find((l) => /^scenarios: \d+ passed/.test(l)) ?? "",
+        reported: out.includes("page errors (report only, not failing):\n") ? out.split("page errors (report only, not failing):\n")[1].split("\npage errors:")[0].trim().split("\n").filter((l) => /^[A-Za-z]+\//.test(l)) : [],
         errors: out.includes("page errors:") ? out.split("page errors:")[1].trim().split("\n").filter((l) => /^[A-Za-z]+\//.test(l)) : [],
         out: out.slice(-4000),
       };

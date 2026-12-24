@@ -89,22 +89,29 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
 // no wildcard, no pattern. Another run's id does not match.
 export const declaredErrors = (declared: string[] | undefined, run: string): string[] => (declared ?? []).map((d) => d.split("{run}").join(run));
 
-// What a run does with the page errors it counted. By default every one fails its scenario. An app may set `pageErrors.reportOnly`
-// in its scenarios CUE, a list of at least one open issue key: its thrown errors are then printed with those keys and do not fail.
-// Never hidden by it: a declared error that did not come ("missing").
-export type PageErrorEntry = { id: string; line: string; kind: "thrown" | "missing" };
-export const settlePageErrors = (entries: PageErrorEntry[], reportOnly?: string[]) => {
-  const blocks = (e: PageErrorEntry) => !reportOnly || e.kind !== "thrown";
-  const blocking = entries.filter(blocks);
+// What a run does with the page errors it counted. By default every one fails its scenario. An app may set `pageErrors.reportOnly` in its
+// scenarios CUE: a map from an open issue key to the exact message of the page error behind it ({"PRONTO-4815": "Cannot close a closed AudioContext."}).
+// A thrown error whose whole message is one of those is printed with its key and does not fail; any other thrown error fails, as does
+// a declared error that did not come ("missing"). No pattern: the message is compared whole.
+// The runner's output has two blocks. The one that fails is headed exactly `page errors:` (rehearse-plan.ts reads the lines after it as
+// failures, to the end of the output), so the block that does not fail is printed first, under another heading.
+export type PageErrorEntry = { id: string; line: string; kind: "thrown"; message: string } | { id: string; line: string; kind: "missing" };
+export const settlePageErrors = (entries: PageErrorEntry[], reportOnly?: Record<string, string>) => {
+  const keyOf = (e: PageErrorEntry) => e.kind === "thrown" ? Object.entries(reportOnly ?? {}).find(([, m]) => m === e.message)?.[0] : undefined;
+  const blocking = entries.filter((e) => keyOf(e) === undefined);
+  const reported = entries.filter((e) => keyOf(e) !== undefined);
   return {
     failedIds: [...new Set(blocking.map((e) => e.id))],
     blocking: blocking.map((e) => e.line),
-    printed: entries.length ? `page errors${reportOnly ? ` (report only, not failing: ${reportOnly.join(", ")})` : ""}:\n${entries.map((e) => e.line).join("\n")}` : "",
+    printed: [
+      reported.length ? `page errors (report only, not failing):\n${reported.map((e) => `${e.line} [${keyOf(e)}]`).join("\n")}` : "",
+      blocking.length ? `page errors:\n${blocking.map((e) => e.line).join("\n")}` : "",
+    ].filter(Boolean).join("\n"),
   };
 };
 
 // A failed scenario is run again alone for a flake only when no page error blocks the run: a printed (report-only) error does not stop it.
-export const flakeRerunAllowed = (entries: PageErrorEntry[], reportOnly?: string[]) => settlePageErrors(entries, reportOnly).blocking.length === 0;
+export const flakeRerunAllowed = (entries: PageErrorEntry[], reportOnly?: Record<string, string>) => settlePageErrors(entries, reportOnly).blocking.length === 0;
 
 // What one attempt of a scenario provoked of its declared errors. A Run owns one, and a scenario run again (a throttled wedge) gets a new Run, so
 // what an earlier attempt provoked never satisfies a later one. Errors that were thrown and undeclared are counted from every attempt (the runner's own list).
