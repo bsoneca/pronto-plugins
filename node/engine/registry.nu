@@ -86,7 +86,7 @@ export def prune [registry: string, build: record, own: string = "", --holder: s
 	# the lock is held, so the protection of a rollback image is computed from what the cluster names now, and a release
 	# that protects a newer digest cannot interleave with this one's deletion of keep tags.
 	with-lock $build --holder $holder {|holder|
-		let others = (leases $build | where {|l| $l.name != $own })
+		let others = (other-releases $build $holder $own)
 		if ($others | is-not-empty) {
 			print $"node: (stamp) the node's registry has releases in flight \(($others | get name | str join ', ')\): its maintenance waits for the next release"
 			"releases are in flight"
@@ -173,7 +173,10 @@ def renew-after [build: record, holder: string, last: datetime, step: string, be
 	# so a slow acknowledgement never makes a renewal that is due look recent.
 	let at = (date now)
 	try { lock-renew $build $holder --strict --need $need } catch {|e|
-		error make {msg: $"($e.msg) \(after ($step), which took (seconds-since $began) s; the lock was last renewed (seconds-since $last) s ago\)"}
+		# The step comes first, since what a release records is the start of this message; the marker of a lock kept on purpose stays the very first.
+		let kept = ($e.msg | str starts-with $keep_marker)
+		let why = if $kept { $e.msg | str substring ($keep_marker | str length).. | str trim } else { $e.msg }
+		error make {msg: $"(if $kept { $keep_marker + ' ' } else { '' })after ($step), which took (seconds-since $began) s \(last renewed (seconds-since $last) s ago\): ($why)"}
 	}
 	$at
 }
@@ -202,7 +205,7 @@ export def collect [build: record, own: string = ""]: nothing -> string {
 	let ns = $build.registry.namespace
 	let target = $"deploy/($build.registry.deployment)"
 	with-lock $build {|holder|
-		let others = (leases $build | where {|l| $l.name != $own })
+		let others = (other-releases $build $holder $own)
 		if ($others | is-not-empty) {
 			print $"node: (stamp) the node's registry has releases in flight \(($others | get name | str join ', ')\): its garbage collection waits for the next release"
 			"releases are in flight"
@@ -270,6 +273,15 @@ export def lease-age [item: record]: nothing -> int {
 	let at = ($item | get -o spec.renewTime | default ($item | get -o metadata.creationTimestamp | default ""))
 	if ($at | is-empty) { return $hold_seconds }
 	((date now) - ($at | into datetime)) | into int | $in / 1_000_000_000 | into int
+}
+
+# The releases other than `own` that hold a lease, looked for under the lock: the look is renewed after, naming itself, so a slow list is not
+# blamed on the step that follows it.
+def other-releases [build: record, holder: string, own: string]: nothing -> list<record<name: string, age: int>> {
+	let looking = (date now)
+	let others = (leases $build | where {|l| $l.name != $own })
+	renew-after $build $holder $looking "the look for other releases" $looking | ignore
+	$others
 }
 
 # The registry's namespace's leases that are releases', with their age: {name, age}, the stale ones left out.

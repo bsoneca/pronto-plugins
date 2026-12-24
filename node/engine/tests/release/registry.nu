@@ -683,6 +683,13 @@ def prune-slow [w: record, port: string]: nothing -> record {
 	}
 }
 
+# The same prune, answering what a release records of its failure: the first 250 characters of its message (settle-maintenance cuts it there).
+def prune-recorded [w: record, port: string]: nothing -> record {
+	with-env {PRONTO_TEST_REGISTRY_RENEW_SECONDS: "1"} {
+		in-world $w -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; let m = \(try { registry prune '127.0.0.1:($port)' $build; '' } catch {|e| $e.msg }\); print \($m | str substring 0..249\)"
+	}
+}
+
 # How many of the registry's requests a sandbox logged, by verb.
 def requests-of [w: record, verb: string]: nothing -> int {
 	let f = ($w.dir | path join requests)
@@ -757,6 +764,15 @@ def test_a_prune_longer_than_one_hold_keeps_its_lock_and_a_lost_one_stops [] {
 	assert (has $scan.stderr "after the scan of the registry's repositories, which took") $scan.stderr
 	assert (not ((calls $e) | any {|c| $c | str contains "garbage-collect" })) "before anything is collected"
 	rm -rf $e.dir
+	# a slow look for other releases: named, and named in what a release records, which keeps the first 250 characters of the message
+	let k = (sandbox)
+	do $images 1 | save -f ($k.state | path join inuse)
+	"700 1.1" | save -f ($k.state | path join slow_leases)
+	let look = (with-slow-registry $k 1 0.1 $stale {|port| prune-recorded $k $port })
+	assert equal $look.exit_code 0 $look.stderr
+	assert (has $look.stdout "after the look for other releases, which took") $"what a release records names the step: ($look.stdout)"
+	assert equal (requests-of $k PUT) 0 "before any keep tag is written"
+	rm -rf $k.dir
 	# an owed restart and the `du` that follows it, each under the hold and together over it: the restart is renewed after, and a lock that
 	# lapsed there is blamed on the restart
 	let t = (sandbox)

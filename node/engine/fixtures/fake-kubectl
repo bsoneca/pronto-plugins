@@ -494,6 +494,9 @@ if verb == "get":
     # slow_read: "<seconds> <delay>": a read of a kind in every namespace is a slow one (age_lock)
     if exists("slow_read") and "-A" in args:
         age_lock(read("slow_read"))
+    # slow_leases: "<seconds> <delay>": the list of the releases' leases is a slow one (age_lock)
+    if exists("slow_leases") and what == "leases":
+        age_lock(read("slow_leases"))
     # a Dapr Configuration's uid/generation (jsonpath): dapr_config/<name> holds what it answers ("uid-<name>/1" by default), dapr_config_missing/<name> is NotFound
     if what == "configurations.dapr.io":
         if exists("dapr_config_missing/" + args[2]):
