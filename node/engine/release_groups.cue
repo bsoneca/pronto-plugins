@@ -114,6 +114,7 @@ groups: {
 		"test_a_volume_claim_of_another_size_is_refused_before_any_write",
 		"test_a_service_secret_must_be_in_the_sops_file_or_the_namespace",
 		"test_serving_prints_the_recorded_commit",
+		"test_access_reports_what_differs_from_the_files_and_writes_nothing",
 		"test_a_configmap_read_fails_on_its_own_switch",
 		"test_a_namespace_the_release_did_not_label_is_not_its_to_touch",
 		"test_rollback_goes_through_every_deployment",

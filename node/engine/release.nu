@@ -7,6 +7,7 @@
 # over an ssh tunnel (tunnel.nu).
 #
 #   nu node/release.nu [--app <dir>] [--preview <name>] [--check [--build]] [--delete]
+#   nu node/release.nu --access [--app <dir>] [--preview <name>]   report where the database's policies and grants differ from the app's files (access.nu)
 #   nu node/release.nu --unquiesce [--app <dir>] [--preview <name>]   put back the replicas of a release that died quiesced
 #   nu node/release.nu --tenant <namespace> --host <host> [--push-kubeconfig <file>] [--check [--build]]   a tenant's release (tenant.nu)
 #
@@ -40,6 +41,7 @@
 use scratch.nu
 use runtime.nu
 use runtime.nu [validated_pins]
+use access.nu
 use render.nu
 use tunnel.nu
 use rollback.nu
@@ -1200,14 +1202,25 @@ export def check-door [node: record, gateway: string, --direct] {
 	print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img and /blobs answer no sidecar and no service"
 }
 
+# The commit an app's folder is, "" when it is none: a dirty one (modified or untracked files under the app) was not built from
+# HEAD, and its record would make cd skip a release of what HEAD is.
+def tree-commit [app_dir: string]: nothing -> string {
+	let dirty = (do { cd $app_dir; ^git status --porcelain -- . } | complete | if $in.exit_code == 0 { $in.stdout | str trim | is-not-empty } else { true })
+	if $dirty { "" } else { do { cd $app_dir; ^git rev-parse HEAD } | complete | if $in.exit_code == 0 { $in.stdout | str trim } else { "" } }
+}
+
+# What the namespace records of its release (`pronto-release`), {} where nothing was recorded.
+def recorded-release [ns: string]: nothing -> record {
+	let r = (^kubectl get configmap pronto-release -n $ns --ignore-not-found -o json | complete)
+	if $r.exit_code != 0 { error make {msg: $"reading the recorded release of ($ns) failed: ($r.stderr | str trim)"} }
+	if ($r.stdout | str trim | is-empty) { {} } else { $r.stdout | from json | get -o data | default {} }
+}
+
 # The record of what runs: `sha` (what `--serving` prints, empty for a tree that was not a commit), and `verified`, empty
 # until the app's cd has checked the public site for it (`--verified`).
 export def record-release [app_dir: string, node: record, pushed: record, --tenant] {
 	let git_root = (do { cd $app_dir; ^git rev-parse --show-toplevel } | complete)
-	# The commit is recorded only for a tree that is that commit: a dirty one (modified or untracked files under the app) was
-	# not built from HEAD, and its record would make cd skip a release of what HEAD is.
-	let dirty = (do { cd $app_dir; ^git status --porcelain -- . } | complete | if $in.exit_code == 0 { $in.stdout | str trim | is-not-empty } else { true })
-	let sha = if $dirty { "" } else { do { cd $app_dir; ^git rev-parse HEAD } | complete | if $in.exit_code == 0 { $in.stdout | str trim } else { "" } }
+	let sha = (tree-commit $app_dir)
 	let pin = if $git_root.exit_code == 0 { $git_root.stdout | str trim | path join .github node-engine.pin } else { "" }
 	# The pin is a regular file in a real `.github` folder (a link at either place would carry whatever it points at into the namespace's ConfigMap, which a tenant reads)
 	# and a commit's 40 hex digits: anything else records nothing.
@@ -1458,6 +1471,19 @@ const live_roles_sql = "WITH r AS (SELECT oid, rolname, rolcanlogin, rolinherit,
 
 # What a read of the live database runs as: a session that cannot write, whatever the SQL says.
 const read_only = ["env" "PGOPTIONS=-c default_transaction_read_only=on"]
+
+# Who may read and write what in the namespace's database, read from its primary in a session that cannot write (access.nu).
+def live-access [app: string, ns: string]: nothing -> list<string> {
+	let r = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
+	if $r.exit_code != 0 { error make {msg: $"reading the database cluster ($app)-db in ($ns) failed: ($r.stderr | str trim)"} }
+	if ($r.stdout | str trim | is-empty) { error make {msg: $"($ns) has no database cluster ($app)-db to read"} }
+	let cluster = ($r.stdout | from json)
+	let primary = ($cluster | get -o status.currentPrimary | default "")
+	if ($primary | is-empty) { error make {msg: $"the database cluster ($app)-db in ($ns) names no primary to read"} }
+	let lines = ($access.sql | db-exec $ns $primary ...$read_only psql -U postgres -d ($cluster | get -o spec.bootstrap.initdb.database | default "app") -XAtq -v ON_ERROR_STOP=1 -f - | lines | where {|l| $l != "" })
+	if ($lines | is-empty) { error make {msg: $"($primary) in ($ns) answered no policy or grant at all"} }
+	$lines
+}
 
 # What psql prints once the copy is committed (see copy-schema).
 const copy_committed = "pronto-schema-copy-committed"
@@ -2209,6 +2235,7 @@ def main [
 	--build                    # with --check: build and push the images under the tag `check`, then dry-run with their digests
 	--delete                   # delete the preview's namespace (a preview only)
 	--serving                  # print `serving <sha>`: the commit the release recorded in the namespace (empty when none); writes nothing
+	--access                   # only report where the live database's policies, row security and grants differ from what the app's files build (access.nu); writes nothing. Exit 5: they differ
 	--unquiesce                # only put back the replicas of Deployments a release left quiesced (Node.quiesce); releases nothing
 	--prune                    # only the registry maintenance: prune and collect, and record the outcome (a release's retry); releases nothing. Exit 4: deferred (recorded pending), not a failure
 	--verified: string = ""    # the commit cd's public checks passed for: recorded as verified when it is the one the node serves, refused when not (`--serving` then prints it as verified)
@@ -2224,16 +2251,16 @@ def main [
 		if ($host | is-empty) { error make {msg: "--tenant needs --host, the one address its namespace was given"} }
 		if ($preview | is-not-empty) or $delete or ($schema_from | is-not-empty) { error make {msg: "a tenant's release is never a preview, a deletion or a schema copy: --tenant goes without --preview, --delete and --schema-from"} }
 		if $adopt { error make {msg: "a tenant's namespace is its provisioner's: --adopt is not a tenant's"} }
-		if $serving or ($verified | is-not-empty) or $prune or $unquiesce { error make {msg: "--serving, --verified, --prune and --unquiesce are the operator's: not with --tenant"} }
+		if $serving or ($verified | is-not-empty) or $prune or $unquiesce or $access { error make {msg: "--serving, --verified, --prune, --unquiesce and --access are the operator's: not with --tenant"} }
 		if ($env.KUBECONFIG? | default "" | is-empty) or not ($env.KUBECONFIG | path exists) { error make {msg: "a tenant's release runs with the KUBECONFIG it is given: none is set (or the file is missing)"} }
 	}
 	let verifying = ($verified | is-not-empty)
-	if ([$serving $verifying $prune $unquiesce] | where {|f| $f } | length) > 1 or (([$serving $verifying $prune $unquiesce] | any {|f| $f }) and ($check or $build or $delete or $adopt)) { error make {msg: "--serving, --verified, --prune and --unquiesce go with no other flag, and one at a time"} }
+	if ([$serving $verifying $prune $unquiesce $access] | where {|f| $f } | length) > 1 or (([$serving $verifying $prune $unquiesce $access] | any {|f| $f }) and ($check or $build or $delete or $adopt)) { error make {msg: "--serving, --verified, --prune, --unquiesce and --access go with no other flag, and one at a time"} }
 	if $check and $delete { error make {msg: "--check and --delete cannot be given together: a check writes nothing, a delete is a write"} }
 	if $build and not $check { error make {msg: "--build only goes with --check: a release always builds"} }
 	if ($schema_from | is-not-empty) {
 		if ($preview | is-empty) { error make {msg: "--schema-from copies a database's schema into a preview: it needs --preview"} }
-		if $delete or $serving or $verifying or $prune or $unquiesce { error make {msg: "--schema-from goes with a release of a preview, not --delete, --serving, --verified, --prune or --unquiesce"} }
+		if $delete or $serving or $verifying or $prune or $unquiesce or $access { error make {msg: "--schema-from goes with a release of a preview, not --delete, --serving, --verified, --prune, --unquiesce or --access"} }
 	}
 	let app_info = (runtime resolve-app $app)
 	if ($tenant | is-not-empty) {
@@ -2251,9 +2278,7 @@ def main [
 			let kubeconfig = (tunnel kubeconfig $node.context $fwd.api)
 			try {
 				with-env {KUBECONFIG: $kubeconfig} {
-					let r = (^kubectl get configmap pronto-release -n $node.namespace --ignore-not-found -o json | complete)
-					if $r.exit_code != 0 { error make {msg: $"reading the recorded release of ($node.namespace) failed: ($r.stderr | str trim)"} }
-					let data = if ($r.stdout | str trim | is-empty) { {} } else { $r.stdout | from json | get -o data | default {} }
+					let data = (recorded-release $node.namespace)
 					let maintenance = match ($data | get -o pruned | default "") { "true" => "ok", "false" => "failed", "pending" => "pending", _ => "unknown" }
 					print $"serving (($data | get -o sha | default '') | str trim) verified (($data | get -o verified | default '') | str trim) maintenance ($maintenance)"
 				}
@@ -2261,6 +2286,24 @@ def main [
 				rm -f $kubeconfig
 			}
 		}
+		return
+	}
+	if $access {
+		let head = (tree-commit $app_info.dir)
+		if $head == "" { error make {msg: $"($app_info.dir) is not a clean commit: --access compares the live database with the files of the commit it serves"} }
+		let live = (tunnel with-tunnel $node.api $node.build {|fwd|
+			let kubeconfig = (tunnel kubeconfig $node.context $fwd.api)
+			try { with-env {KUBECONFIG: $kubeconfig} {
+				# Other files would call an old policy put back by hand the same, or a released one a difference.
+				let served = (recorded-release $node.namespace | get -o sha | default "" | str trim)
+				if $served != $head { error make {msg: $"($node.namespace) serves (if $served == "" { "no recorded commit" } else { $served }) and this folder is ($head): check that commit out and run --access there"} }
+				live-access $node.name $node.namespace
+			} } finally { rm -f $kubeconfig }
+		})
+		let stated = (access stated $app_info.dir ($node | get -o database.logins | default {}))
+		let diff = (access compare $live $stated)
+		access text $diff $node.namespace | each {|l| print $l } | ignore
+		if ($diff.live_only | is-not-empty) or ($diff.stated_only | is-not-empty) { exit 5 }
 		return
 	}
 	if $unquiesce {

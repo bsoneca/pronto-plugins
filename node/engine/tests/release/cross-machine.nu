@@ -950,6 +950,118 @@ def test_serving_prints_the_recorded_commit [] {
 	rm -rf $w.dir
 }
 
+def test_access_reports_what_differs_from_the_files_and_writes_nothing [] {
+	print "test --access compares the live primary, read in a session that cannot write, with the database the files of the commit it serves build: exit 0 the same, 5 with each line on its side, another status when either side cannot be read or the folder is not that commit; it writes nothing and leaves no scratch folder..."
+	let w = (sandbox)
+	let work = ($w.dir | path join work)
+	mkdir $work ($w.app | path join .bayt)
+	let compose = ($w.app | path join .bayt process-compose.yaml)
+	{version: "0.5", processes: {database: {entrypoint: [true]}, migrate: {entrypoint: [true]}, auth: {entrypoint: [true]}}} | to yaml | save $compose
+	let commit = {|| do { cd $w.app; ^git add -A; ^git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm x; ^git rev-parse HEAD | str trim } }
+	let served = ($w.state | path join serving_sha)
+	"\nNode: database: logins: {reader: inRoles: [\"app_user\"], keeper: inRoles: [\"reader\"]}\n" | save --append ($w.app | path join release.cue)
+	do $commit | save $served
+	# mise as process-compose would answer: `stated` goes where the added process writes; without `stated` a migration fails, and the database says it stops
+	r#'
+#!/bin/sh
+d="$(dirname "$0")/.."
+f=$(printf '%s\n' "$@" | grep '/access.yaml$')
+[ -n "$f" ] || { echo "mise: unexpected $*" >&2; exit 1; }
+cp "$f" "$d/access.json"
+cp "$(dirname "$f")/access.sql" "$d/access.sql"
+printf '%s\n' "$MISE_ENV" "$BAYT_LOCAL_WORK_DIR" "$DATABASE_PG_PORT" "$(dirname "$f")" "$PWD" "$AUTH_HTTP_PORT" "$SAYT_PLATFORM" > "$d/access.env"
+[ -f "$d/stated" ] || { printf '[migrate\t] a migration failed\n[database\t] LOG:  shutting down\n'; exit 1; }
+cp "$d/stated" "$(dirname "$f")/access.out"
+'# | str trim --left | save ($w.dir | path join bin mise)
+	^chmod +x ($w.dir | path join bin mise)
+	let ask = {|...flags| with-env {RUNNER_TEMP: $work} { in-world $w $release_nu --app $w.app --access ...$flags } }
+	let live = ($w.state | path join db_access)
+	let stated = ($w.dir | path join stated)
+	let only = {|r| $r.stdout | lines | where {|l| $l | str starts-with "  only " } }
+	"row security of public.a: on\ntable public.a: app_user may SELECT\n" | save $stated
+	"row security of public.a: on\ntable public.a: app_user may SELECT" | save $live
+	let same = (do $ask)
+	assert equal $same.exit_code 0 $"($same.stdout)\n($same.stderr)"
+	assert (has $same.stdout "has the policies and grants its files state") $same.stdout
+	# the scratch database: the app's own processes, on the port and in the folder the added process reads
+	let overlay = (open ($w.dir | path join access.json) | get processes)
+	let added = $overlay.access
+	let env_of = (open --raw ($w.dir | path join access.env) | lines)
+	assert equal $added.depends_on {migrate: {condition: process_completed_successfully}, auth: {condition: process_healthy}} "the lines are read once migrate is done and auth has made its schema"
+	assert equal $overlay.auth.readiness_probe.exec.command $"nc -z 127.0.0.1 ($env_of.5)" "auth is waited for on the port it was given"
+	assert ($env_of.5 != $env_of.2) "auth has a port of its own"
+	assert equal $env_of.6 host "auth listens on this machine alone"
+	assert equal (open --raw ($w.dir | path join access.sql) | lines | take 8) [
+		"SELECT 'CREATE ROLE \"reader\"' WHERE to_regrole('\"reader\"') IS NULL \\gexec"
+		"SELECT 'CREATE ROLE \"keeper\"' WHERE to_regrole('\"keeper\"') IS NULL \\gexec"
+		"ALTER ROLE \"reader\" LOGIN INHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;"
+		"ALTER ROLE \"keeper\" LOGIN INHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;"
+		"SELECT format('REVOKE %I FROM %I', pg_get_userbyid(roleid), 'reader') FROM pg_auth_members WHERE member = to_regrole('\"reader\"') AND pg_get_userbyid(roleid) <> ALL (ARRAY['app_user']::text[]) \\gexec"
+		"SELECT format('REVOKE %I FROM %I', pg_get_userbyid(roleid), 'keeper') FROM pg_auth_members WHERE member = to_regrole('\"keeper\"') AND pg_get_userbyid(roleid) <> ALL (ARRAY['reader']::text[]) \\gexec"
+		"GRANT \"app_user\" TO \"reader\";"
+		"GRANT \"reader\" TO \"keeper\";"
+	] "the logins the release states, as the operator makes them"
+	assert equal $env_of.0 host "mise's environment with PostgreSQL"
+	assert equal $env_of.1 $env_of.3 "the database's work folder is the one removed after"
+	assert ($env_of.1 | str starts-with $"($work)/node-access.") $env_of.1
+	assert equal ($env_of.4 | path expand) ($w.app | path expand)
+	assert equal ($added.entrypoint | get (($added.entrypoint | enumerate | where item == "-p" | first | get index) + 1)) $env_of.2 "the lines are read on the port the database was given"
+	let reads = (db-calls $w)
+	assert equal ($reads | length) 1
+	assert $reads.0.read_only "the live read is a session that cannot write"
+	assert equal $reads.0.ns aprende
+	assert ($reads.0.cmd | str contains "ON_ERROR_STOP=1") "SQL that fails is not an answer"
+	# a grant only live has, and row security the files state and live lost
+	"row security of public.a: off\ntable public.a: app_user may SELECT\ntable public.a: everyone may DELETE" | save -f $live
+	let differ = (do $ask)
+	assert equal $differ.exit_code 5 $"($differ.stdout)\n($differ.stderr)"
+	assert (has $differ.stdout "2 only live, 1 only stated") $differ.stdout
+	assert equal (do $only $differ) ["  only live:   row security of public.a: off" "  only live:   table public.a: everyone may DELETE" "  only stated: row security of public.a: on"]
+	# a line live lost, and nothing more on it
+	"row security of public.a: on" | save -f $live
+	let lost = (do $ask)
+	assert equal $lost.exit_code 5 $"($lost.stdout)\n($lost.stderr)"
+	assert equal (do $only $lost) ["  only stated: table public.a: app_user may SELECT"]
+	# an empty answer is not a database without access
+	"" | save -f $live
+	let empty = (do $ask)
+	assert ($empty.exit_code not-in [0 5]) $"($empty.exit_code) ($empty.stdout)"
+	"" | save ($w.state | path join db_fail)
+	let unread = (do $ask)
+	assert ($unread.exit_code not-in [0 5]) "a failed live read is an error, not a difference"
+	rm ($w.state | path join db_fail) $stated
+	"row security of public.a: on" | save -f $live
+	let unbuilt = (do $ask)
+	assert ($unbuilt.exit_code not-in [0 5]) "a stated database that did not build is an error, not a difference"
+	assert (has $unbuilt.stderr "a migration failed") $unbuilt.stderr
+	assert (not (has $unbuilt.stderr "shutting down")) "the database's stop is not the failure"
+	assert equal (ls $work | where name =~ "node-access") [] "no scratch folder is left"
+	# the files must be those of the commit served
+	"row security of public.a: on" | save $stated
+	"0123456789012345678901234567890123456789" | save -f $served
+	let other = (do $ask)
+	assert ($other.exit_code not-in [0 5])
+	assert (has $other.stderr "check that commit out") $other.stderr
+	{version: "0.5", processes: {database: {entrypoint: [true]}}} | to yaml | save -f $compose
+	let dirty = (do $ask)
+	assert ($dirty.exit_code not-in [0 5])
+	assert (has $dirty.stderr "is not a clean commit") $dirty.stderr
+	# an app without migrations
+	do $commit | save -f $served
+	let bare = (do $ask)
+	assert equal $bare.exit_code 0 $"($bare.stdout)\n($bare.stderr)"
+	assert (has $bare.stderr "the app has no migrate process") $bare.stderr
+	assert equal (open ($w.dir | path join access.json) | get processes.access.depends_on) {database: {condition: process_healthy}}
+	assert equal (writes $w) []
+	for flags in [[--check] [--serving] [--delete --preview rc]] {
+		let x = (do $ask ...$flags)
+		assert (has $x.stderr "go with no other flag, and one at a time") $x.stderr
+	}
+	# the error itself ("x <message>"), not the line of source printed with another's
+	assert (has (do $ask "--tenant" "t" "--host" "t.example.com").stderr "x --serving, --verified, --prune, --unquiesce and --access are the operator's: not with --tenant")
+	rm -rf $w.dir
+}
+
 def test_a_configmap_read_fails_on_its_own_switch [] {
 	print "test read_fail_cluster fails the database's read and not the pronto-release record's, read_fail_configmap the record's..."
 	let w = (sandbox)
