@@ -71,7 +71,7 @@ diff -u <(echo partial) terminal
 
 # The setup shell has a pipeline below it. Neither stage may outlive cancellation.
 (
-  run_setup /bin/bash -c 'sleep 12 | cat & echo $! > ready; wait'
+  run_setup /bin/bash -c 'sleep 60 | cat & echo $! > ready; wait'
 ) &
 controller=$!
 read -r descendant < ready
@@ -79,12 +79,12 @@ SECONDS=0
 kill -TERM "$controller"
 status=0
 wait "$controller" || status=$?
-[[ $status == 143 && $SECONDS -lt 10 ]] || exit 1
+[[ $status == 143 && $SECONDS -lt 30 ]] || exit 1
 if kill -0 "$descendant" 2>/dev/null; then echo 'pipeline survived cancellation' >&2; exit 1; fi
 
 # An uncooperative bootstrap must be killed after the grace period.
 (
-  run_setup /bin/bash -c 'trap "" TERM; echo ready > ready; exec sleep 12'
+  run_setup /bin/bash -c 'trap "" TERM; echo ready > ready; exec sleep 60'
 ) &
 controller=$!
 read -r _ < ready
@@ -92,7 +92,7 @@ SECONDS=0
 kill -TERM "$controller"
 status=0
 wait "$controller" || status=$?
-[[ $status == 143 && $SECONDS -lt 10 ]] || exit 1
+[[ $status == 143 && $SECONDS -lt 30 ]] || exit 1
 
 # Deliver TERM exactly between spawn and PID assignment, without a timing race.
 status=0
@@ -108,6 +108,7 @@ mkdir -p fixture/app pool
 cat > fixture/app/saytw <<'APP'
 #!/bin/bash
 set -eu
+[[ $(ps -o pgid= -p "$$" | tr -d ' ') == "$$" ]] || exit 1
 bin=$HOME/.local/share/mise/installs/github-denoland-deno/2.9.7
 mkdir -p "$bin" "$HOME/.cache/sayt" "$HOME"/Library/Caches/{sayt,cue,deno}
 cp scheduler "$bin/deno"

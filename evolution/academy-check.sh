@@ -11,7 +11,7 @@ check=$PWD/evolution/spectron/check.sh
 cd "$tmp"
 trial() {
   local rc=0
-  env -i HOME="$tmp" PATH="$PATH" /bin/bash evolution/academy.sh > "$1.log" 2>&1 || rc=$?
+  env -i HOME="$tmp" PATH="$tmp/bin:$PATH" GIT_CONFIG_PARAMETERS="${parameters:-}" /bin/bash evolution/academy.sh > "$1.log" 2>&1 || rc=$?
   echo "$1: $rc"
   if [[ $rc != "$2" ]] || ! grep -q "\"to\":\"$3\".*\"event\":\"$4\"" "$1.log"; then
     cat "$1.log"
@@ -19,6 +19,20 @@ trial() {
   fi
 }
 trial replay 0 passed repair
+mkdir -p bin .config/git
+cat > bin/gh <<'STUB'
+#!/bin/bash
+# The shell supervising gh | tar must lead the process group.
+[[ $(ps -o pgid= -p "$$" | tr -d ' ') == "$PPID" ]] || exit 2
+touch "$HOME/group-ok"
+exit 1
+STUB
+chmod +x bin/gh
+mv "$cache" saved
+trial fetch 1 refused inputs
+test -f group-ok
+rmdir "$cache"
+mv saved "$cache"
 for role in parent repair; do
   if [[ $role == parent ]]; then dir=$cache/6eb5b8ecec4b20e3118ccbdad1daace692876598; else dir=$cache/fed7b68407ed403a4009ad2aaa67986dbfae70c2; fi
   [[ -d $dir && ! -L $dir ]] || exit 1
@@ -34,6 +48,17 @@ for role in parent repair; do
   grep -q 'Unexpected Git metadata' "$role-index.log"
   git -C "$dir" checkout-index -f -- "$file"
   rm -rf "$dir/.git"
+  mkdir "$dir/.GIT"
+  trial "$role-uppercase" 1 refused inputs
+  grep -q 'Unexpected Git metadata' "$role-uppercase.log"
+  rmdir "$dir/.GIT"
+  mv "$dir/$file" original
+  awk '{printf "%s\r\n", $0}' original > "$dir/$file"
+  echo '* text=auto' > .config/git/attributes
+  trial "$role-attributes" 1 refused inputs
+  rm .config/git/attributes
+  parameters="'core.autocrlf=input'" trial "$role-config" 1 refused inputs
+  mv original "$dir/$file"
 done
 rm evolution/academy-probe.js
 trial missing 1 refused inputs

@@ -10,8 +10,8 @@ app=$(jq -er .app "$spec")
 revision=$(jq -er .revision "$spec")
 manifest=$(jq -er .pglite.manifest "$spec")
 pg=mecha-pglite-${manifest:0:16}
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG_COUNT
-export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 cache=$HOME/Library/Caches/pronto-evolution
 source evolution/gate-lib.sh
 key=$(cache_key "$spec")
@@ -48,7 +48,7 @@ fi
 cp -cR "$bundle/source" "$repo"
 [[ -d $repo && ! -L $repo && ! -e $repo/.git && ! -L $repo/.git ]] || fail 'invalid source directory'
 git -C "$repo" init -q --template=
-git -C "$repo" add -f .
+git -C "$repo" -c core.attributesFile=/dev/null add -f .
 source_ok=false
 runtime_ok=false
 if [[ $(git -C "$repo" write-tree) == "$(jq -er .tree "$spec")" ]]; then source_ok=true; fi

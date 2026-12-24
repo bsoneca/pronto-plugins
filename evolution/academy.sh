@@ -15,8 +15,8 @@ cleanup() {
   rm -rf "$root"
 }
 trap cleanup EXIT
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG_COUNT
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
+export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_NO_REPLACE_OBJECTS=1
 source evolution/gate-lib.sh
 cache=$HOME/Library/Caches/pronto-evolution/academy
 mkdir -p "$cache"
@@ -36,7 +36,7 @@ stage() {
   invalid=$(find "$dest" \( -iname .git -o \( ! -type f ! -type d \) \) -print -quit)
   [[ -z $invalid ]] || { echo "Unexpected Git metadata or special file in $1" >&2; exit 1; }
   git -C "$dest" init -q --template=
-  git -C "$dest" add -f .
+  git -C "$dest" -c core.attributesFile=/dev/null add -f .
   [[ $(git -C "$dest" write-tree) == "$tree" ]] || { echo "Wrong $1 tree" >&2; exit 1; }
   rm -rf "$dest/.git"
   if [[ $src == "$root/fetch-$1" ]]; then gmv -nT "$src" "$cache/$revision"; fi
