@@ -80,3 +80,27 @@ firstLoadCollected: strings.Contains(_p.collector.transforms.reports.source, "pe
 layoutShipped: strings.Contains(_h.files["pronto/layout.nu"].text, "export def caddyfile [") & true
 layoutImported: strings.Contains(_h.files["perf/perf.nu"].text, "use ../pronto/layout.nu\n") & true
 layoutNotSourcePath: !strings.Contains(_h.files["perf/perf.nu"].text, "common/layout.nu") & true
+
+// The budget window's records (28d: a scan of the whole window) are a group of their own, every 4m; the burn alerts' group keeps its 30s and the five shorter
+// windows. The dashboard divides the 28d records by their budgets.
+_groups: _p.rules.groups
+windowGroup: _groups[1] & {name: "perf-window", interval: "4m"}
+windowOnly: len(_groups) & 2
+windowRecords: [for r in _groups[1].rules {r.record}] & ["perf:frames_errors:ratio_rate28d", "perf:interaction_errors:ratio_rate28d", "perf:context_errors:ratio_rate28d"]
+// Each over the window itself, and labelled with its own SLO (the dashboard joins `on(slo)`).
+windowFrames:      _groups[1].rules[0].expr & "1 - sum(increase(perf_frame_seconds_bucket{le=~\"0[.]05([.]0)?\"}[28d])) / sum(increase(perf_frame_seconds_count[28d]))"
+windowInteraction: _groups[1].rules[1].expr & "1 - sum(increase(perf_interaction_seconds_bucket{le=~\"0[.]2([.]0)?\"}[28d])) / sum(increase(perf_interaction_seconds_count[28d]))"
+windowContext:     _groups[1].rules[2].expr & "(sum(increase(perf_webgl_context_lost_total[28d])) or vector(0)) / sum(increase(perf_sessions_total[28d]))"
+windowSlo:         [for r in _groups[1].rules {r.labels.slo}] & ["frames", "interaction", "context"]
+fastGroup:         _groups[0].interval & "30s"
+// The fast group: the five shorter windows of every SLO, and the three budgets, and no 28d.
+fastWindows: [for r in _rules if r.record != _|_ if r.labels.slo == "frames" if strings.Contains(r.record, "ratio_rate") {strings.TrimPrefix(r.record, "perf:frames_errors:ratio_rate")}] & ["5m", "1h", "30m", "6h", "3d"]
+fastWindowsInteraction: len([for r in _rules if r.record != _|_ if r.labels.slo == "interaction" if strings.Contains(r.record, "ratio_rate") {r}]) & 5
+fastWindowsContext: len([for r in _rules if r.record != _|_ if r.labels.slo == "context" if strings.Contains(r.record, "ratio_rate") {r}]) & 5
+fastKeepsBudgets: len([for r in _rules if r.record != _|_ if strings.HasSuffix(r.record, "_budget") {r}]) & 3
+// A window that is one of the five has no group of its own.
+_threeDays: #Perf & {window: "3d"}
+shortWindowOneGroup: len(_threeDays.rules.groups) & 1
+// With no SLO there is nothing to record: no empty group.
+_noSlo: #Perf & {slo: {frames: null, interaction: null, context: null}}
+noSloNoWindowGroup: len([for g in _noSlo.rules.groups if len(g.rules) == 0 {g}]) & 0
