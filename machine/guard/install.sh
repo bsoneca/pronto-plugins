@@ -28,6 +28,7 @@ sudo=1
 launchctl=/bin/launchctl
 root=
 cflags=
+wait_s=20
 if [ -n "${GUARD_TEST:-}" ]; then
   [ "$(id -u)" != 0 ] || { echo "guard: GUARD_TEST is for tests, not for root" >&2; exit 2; }
   root=$(cd -P "$GUARD_TEST" && pwd -P)
@@ -36,6 +37,7 @@ if [ -n "${GUARD_TEST:-}" ]; then
   sudo=
   launchctl=${GUARD_LAUNCHCTL:?GUARD_TEST needs GUARD_LAUNCHCTL}
   cflags=${GUARD_CFLAGS:-}
+  wait_s=${GUARD_WAIT:-20}
 fi
 bindir=$root/Library/PrivilegedHelperTools
 plistdir=$root/Library/LaunchDaemons
@@ -98,7 +100,8 @@ limit=$(limitof limit); others=$(limitof others); overshoot=$(limitof overshoot)
 ramgib() { if [ -n "${GUARD_MEMSIZE_GIB:-}" ] && [ -n "$root" ]; then echo "$GUARD_MEMSIZE_GIB"; else echo $(( $(sysctl -n hw.memsize) / 1073741824 )); fi; }
 poolbudget() {
   file=${PRONTO_CUE_MEM_FILE:-${HOME:-}/.config/pronto/cue-mem-gb}
-  from_file=$(tr -d ' \t\r\n' < "$file" 2>/dev/null || true)
+  from_file=
+  [ ! -r "$file" ] || from_file=$(tr -d ' \t\r\n' < "$file" 2>/dev/null || true)
   LC_ALL=C awk -v env="${CUE_MEM_GB:-}" -v file="$from_file" -v ram="$(ramgib)" -v reserve="${CUE_VM_RESERVE_GB:-}" '
     function positive(v) { return v ~ /^[0-9]+(\.[0-9]+)?$/ && v + 0 > 0 }
     BEGIN {
@@ -114,6 +117,15 @@ limitcheck() {
     die "the limit ($limit GiB, $here/limits) is not above the pool's cue memory budget ($pool GiB: CUE_MEM_GB, else ~/.config/pronto/cue-mem-gb, else half the RAM): the guard would stop work the pool admitted"
   [ $(( limit + overshoot )) -le $(( ram - others )) ] ||
     die "the limit ($limit GiB) plus the overshoot ($overshoot GiB) is over what this Mac has left for cue: $ram GiB RAM less $others GiB for everything else = $(( ram - others )) GiB"
+}
+
+# versionof <installed binary>: the version it was built as, read from the file and never by running it (root's binary is not run by
+# a user script on a guess). The first guard, which did not say its version, is known by its SHA-256 (pinned by its own installer, and its source
+# returns 2 on any argument but --audit before it looks at a process); a file that is neither prints nothing and counts as an unknown version.
+first_guard=09691c206236634562949b9326c1996fdae17c09e5f3fafa5d49c66fff1bd9df
+versionof() {
+  [ "$(sha "$1")" != "$first_guard" ] || { echo first; return 0; }
+  grep -a -o 'cue-guard-version=[0-9a-f]\{12\}' "$1" 2>/dev/null | head -n 1 | cut -d= -f2 || true
 }
 
 # The version is the digest of what is built (the source and the limit), so a changed guard.c or limit is a changed version.
@@ -133,22 +145,25 @@ status() {
   echo "$(field state) $(field pid) $(field program)" | awk '{ print ($1 ? $1 : "-"), ($2 ? $2 : 0), ($3 ? $3 : "-") }'
 }
 
-# running <seconds> <pid it must not be> : waits for launchd to run a live process of $bin other than that one; prints its pid.
+# running <seconds> <pid it must not be>: waits for launchd to run a live process of $bin other than that one; prints its pid.
 running() {
-  tries=$(( $1 * 4 ))
-  while [ "$tries" -gt 0 ]; do
-    set -- "$2" $(status)
-    if [ "$2" = running ] && [ "$3" != 0 ] && [ "$3" != "$1" ] && [ "$4" = "$bin" ] && ps -p "$3" >/dev/null 2>&1; then echo "$3"; return 0; fi
-    tries=$(( tries - 1 )); sleep 0.25
+  r_tries=$(( $1 * 4 )); r_not=$2
+  while [ "$r_tries" -gt 0 ]; do
+    read -r r_state r_pid r_prog <<EOF
+$(status)
+EOF
+    if [ "$r_state" = running ] && [ "$r_pid" != 0 ] && [ "$r_pid" != "$r_not" ] && [ "$r_prog" = "$bin" ] && ps -p "$r_pid" >/dev/null 2>&1; then echo "$r_pid"; return 0; fi
+    r_tries=$(( r_tries - 1 )); sleep 0.25
   done
   return 1
 }
 
-# started <pid> <version> <epoch> [tries]: the log says that process started that version at or after that time.
+# started <pid> <version> <epoch> [tries] [all]: the log says that process started that version at or after that time. It looks at the last
+# 50 lines, which a start just made is in; with `all` at the whole log, which a guard that has run for long is in, however many stops came after it.
 started() {
-  tries=${4:-40}
+  tries=${4:-$(( wait_s * 2 ))}
   while [ "$tries" -gt 0 ]; do
-    if [ -r "$log" ] && tail -n 50 "$log" | awk -v pid="$1" -v v="$2" -v since="$3" '
+    if [ -r "$log" ] && { if [ "${5:-}" = all ]; then cat "$log"; else tail -n 50 "$log"; fi; } | awk -v pid="$1" -v v="$2" -v since="$3" '
       { t = 0; for (i = 1; i <= NF; i++) if ($i ~ /^t=/) t = substr($i, 3) + 0 }
       t >= since && index($0, " started version=" v " pid=" pid " ") { found = 1 }
       END { exit !found }'; then return 0; fi
@@ -171,47 +186,56 @@ build() {
   printf '%s\n' "$work"
 }
 
-# put <source> <name> <mode> <folder>: a root-owned copy beside the target, checked against its source, then
-# renamed into place, so the daemon never starts from half a file.
+# put <source> <name> <mode> <folder> [<sha256 it must have>]: a root-owned copy beside the target, checked against the digest (the one the
+# install printed for the owner, else the source's own), then renamed into place, so the daemon never starts from half a file.
 put() {
-  new=$4/.$2.new
-  as_root /usr/bin/install -o "$user" -g "$group" -m "$3" "$1" "$new"
-  [ "$(sha "$new")" = "$(sha "$1")" ] || { as_root /bin/rm -f "$new"; die "the copy of $2 differs from its source"; }
-  owned "$new" 'Regular File' "$3"
-  as_root /bin/mv -f "$new" "$4/$2"
+  p_want=${5:-$(sha "$1")}
+  [ "$(sha "$1")" = "$p_want" ] || die "$1 is not what was checked (sha256 $p_want): not copying it"
+  p_new=$4/.$2.new
+  as_root /usr/bin/install -o "$user" -g "$group" -m "$3" "$1" "$p_new" || return 1
+  [ "$(sha "$p_new")" = "$p_want" ] || { as_root /bin/rm -f "$p_new"; die "the copy of $2 is not sha256 $p_want"; }
+  owned "$p_new" 'Regular File' "$3"
+  as_root /bin/mv -f "$p_new" "$4/$2"
 }
 
 # load <plist changed: 1 or 0>: starts the daemon from the files in place. launchd reads a plist only when it loads the job, so a
 # changed plist is booted out and bootstrapped again; otherwise the running process is restarted where it is (kickstart -k).
 load() {
-  if [ "$(status | cut -d' ' -f1)" = - ]; then as_root "$launchctl" bootstrap system "$plist"
+  if [ "$(status | cut -d' ' -f1)" = - ]; then as_root "$launchctl" bootstrap system "$plist" || return 1
   elif [ "$1" = 1 ]; then
     as_root "$launchctl" bootout "system/$label" || true
     # bootout returns before the job is gone: bootstrap again until it takes.
-    n=0
-    until as_root "$launchctl" bootstrap system "$plist"; do n=$((n + 1)); [ "$n" -lt 10 ] || return 1; sleep 0.5; done
-  else as_root "$launchctl" kickstart -k "system/$label"; fi
+    l_n=0
+    until as_root "$launchctl" bootstrap system "$plist"; do l_n=$((l_n + 1)); [ "$l_n" -lt 10 ] || return 1; sleep 0.5; done
+  else as_root "$launchctl" kickstart -k "system/$label" || return 1; fi
 }
 
-# restore_previous: the files `install` kept, back in place and running; prints the pid.
-restore_previous() {
-  chain "$state"; owned "$state" Directory 755; owned "$state/previous" Directory 755
+# previous_check: what `install` kept is there and as root-owned as it must be; dies, saying what is wrong, when it is not.
+previous_check() {
+  chain "$state/previous"; owned "$state" Directory 755; owned "$state/previous" Directory 755
   owned "$state/previous/guard" 'Regular File' 755
   owned "$state/previous/plist" 'Regular File' 644
   plistcheck "$state/previous/plist"
-  start=$(date +%s)
-  oldpid=$(status | cut -d' ' -f2)
-  changed=0; [ "$(sha "$plist")" = "$(sha "$state/previous/plist")" ] || changed=1
-  put "$state/previous/guard" "$label" 755 "$bindir"
-  put "$state/previous/plist" "$label.plist" 644 "$plistdir"
-  verifyfiles
-  load "$changed"
-  pid=$(running 20 "$oldpid") || return 1
+}
+previous_valid() { ( previous_check ) >/dev/null 2>&1; }
+
+# restore_previous: the files `install` kept, back in place and running; prints the pid, or fails.
+restore_previous() {
+  previous_check
+  rp_start=$(date +%s)
+  rp_old=$(status | cut -d' ' -f2)
+  rp_changed=0
+  [ ! -e "$plist" ] || [ "$(sha "$plist")" = "$(sha "$state/previous/plist")" ] || rp_changed=1
+  put "$state/previous/guard" "$label" 755 "$bindir" || return 1
+  put "$state/previous/plist" "$label.plist" 644 "$plistdir" || return 1
+  verifyfiles || return 1
+  load "$rp_changed" || return 1
+  rp_pid=$(running "$wait_s" "$rp_old") || return 1
   [ "$(sha "$bin")" = "$(sha "$state/previous/guard")" ] || return 1
-  # The first guard did not say its version; one that does is held to it.
-  prev=$("$bin" --version 2>/dev/null || true)
-  if [ -n "$prev" ]; then started "$pid" "$prev" "$start" || return 1; fi
-  echo "$pid"
+  # The first guard did not say its version; one that does is held to it (read from the file, not by running it).
+  rp_version=$(versionof "$bin")
+  if [ -n "$rp_version" ] && [ "$rp_version" != first ]; then started "$rp_pid" "$rp_version" "$rp_start" || return 1; fi
+  echo "$rp_pid"
 }
 
 cmd=${1:-}
@@ -226,23 +250,58 @@ case $cmd in
     v=$(version)
     set -- $(status)
     [ "$1" = running ] || { echo "guard: installed, not running"; exit 1; }
-    now=$("$bin" --version 2>/dev/null || true)
-    [ "$now" = "$v" ] || { echo "guard: installed ${now:-the first version}, this checkout is $v"; exit 1; }
-    started "$2" "$v" 0 1 || { echo "guard: the running process (pid $2) has not said it runs $v"; exit 1; }
+    now=$(versionof "$bin")
+    [ "$now" = "$v" ] || { echo "guard: installed ${now:-an unknown version}, this checkout is $v"; exit 1; }
+    started "$2" "$v" 0 1 all || { echo "guard: the running process (pid $2) has not said it runs $v"; exit 1; }
     echo "guard: current ($v, pid $2)"
     exit 0 ;;
   install|restore) ;;
-  *) echo "usage: pronto-machine guard install|restore|check|build" >&2; exit 2 ;;
+  *) echo "usage: pronto-machine guard install|restore|check|limits|build" >&2; exit 2 ;;
 esac
 
 [ "$(id -u)" != 0 ] || die "run as the owner, without sudo (it asks for sudo itself)"
 [ "$cmd" != install ] || limitcheck
-if [ -n "$sudo" ]; then /usr/bin/sudo -k -v; fi
+# `sudo -v` alone does not keep the password for the steps after it; -k first, then -v, asks once and caches it.
+if [ -n "$sudo" ]; then /usr/bin/sudo -k; /usr/bin/sudo -v; fi
+
+# swapping is 1 from the first file put in place until the new guard is checked running. However the install ends in between (a
+# failed step, a die, INT, TERM or HUP), the way out puts the old guard back; a SIGKILL cannot be caught, and the next install does it.
 work=
-trap '[ -z "$work" ] || rm -rf "$work"; [ -z "$sudo" ] || /usr/bin/sudo -k' EXIT
+swapping=0
+rollback() {
+  swapping=0
+  set +e
+  if previous_valid; then
+    if rb_pid=$(restore_previous); then
+      echo "guard: the old guard is back (pid $rb_pid); the new one did not start or did not say version ${v:-?}; see $log" >&2
+    else
+      echo "guard: the new guard failed and the old one could not be checked running: run 'bin/pronto-machine guard restore'; see $log" >&2
+    fi
+  else
+    as_root "$launchctl" bootout "system/$label" 2>/dev/null
+    echo "guard: the new guard did not start and there was no old one; $log says why" >&2
+  fi
+}
+finish() {
+  rc=$?
+  trap - EXIT INT TERM HUP
+  set +e
+  if [ "$swapping" = 1 ]; then
+    echo "guard: the install stopped before the new guard was checked; putting the old one back" >&2
+    rollback
+    [ "$rc" != 0 ] || rc=1
+  fi
+  [ -z "$work" ] || rm -rf "$work"
+  [ -z "$sudo" ] || /usr/bin/sudo -k
+  exit "$rc"
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 if [ "$cmd" = restore ]; then
   [ -e "$state/previous/guard" ] || die "nothing to go back to: $state/previous has no guard (install keeps one)"
+  previous_check
   pid=$(restore_previous) || die "the restored guard does not run: see $log, then run restore or install again"
   echo "guard: restored the previous guard (sha256 $(sha "$bin")), running as pid $pid"
   exit 0
@@ -258,44 +317,45 @@ chain "$bindir"; chain "$plistdir"; chain "${state%/*}"
 cur=
 if [ -e "$bin" ]; then
   verifyfiles
-  cur=$("$bin" --version 2>/dev/null || true)
+  cur=$(versionof "$bin")
   if [ "$cur" = "$v" ] && [ "$(sha "$bin")" = "$newsha" ] && [ "$(sha "$plist")" = "$newplist" ]; then
     set -- $(status)
-    if [ "$1" = running ] && started "$2" "$v" 0 1; then echo "guard: $v is already installed and running (pid $2)"; exit 0; fi
+    if [ "$1" = running ] && started "$2" "$v" 0 1 all; then echo "guard: $v is already installed and running (pid $2)"; exit 0; fi
   fi
 fi
 
-# What stands there goes aside, root-owned, before anything changes. Not when it is this very version (installing
-# again after a failed start must not replace the old guard with the new one).
+# What stands there goes aside, root-owned, before anything changes. Not when it is this very version (installing again after an
+# install that did not finish must not replace the old guard that is kept with the new one).
 if [ -e "$bin" ] && [ "$cur" != "$v" ]; then
   as_root /usr/bin/install -d -o "$user" -g "$group" -m 755 "$state" "$state/previous"
   owned "$state" Directory 755; owned "$state/previous" Directory 755
-  put "$bin" guard 755 "$state/previous"
-  put "$plist" plist 644 "$state/previous"
-  [ "$(sha "$state/previous/guard")" = "$(sha "$bin")" ] || die "the copy of the old guard differs"
-  echo "guard: kept the old guard (sha256 $(sha "$bin")) in $state/previous"
-  kept=1
-else
-  kept=
+  have_bin=$(sha "$bin"); have_plist=$(sha "$plist")
+  put "$bin" guard 755 "$state/previous" "$have_bin"
+  put "$plist" plist 644 "$state/previous" "$have_plist"
+  echo "guard: kept the old guard (sha256 $have_bin) in $state/previous"
 fi
 
 start=$(date +%s)
 oldpid=$(status | cut -d' ' -f2)
 changed=0; [ ! -e "$plist" ] || [ "$(sha "$plist")" = "$newplist" ] || changed=1
-put "$work/guard" "$label" 755 "$bindir"
-put "$work/$label.plist" "$label.plist" 644 "$plistdir"
-verifyfiles
-load "$changed"
-if pid=$(running 20 "$oldpid") && started "$pid" "$v" "$start" && [ "$(sha "$bin")" = "$newsha" ]; then
-  echo "guard: $v installed and running as pid $pid"
-  [ -z "$kept" ] || echo "guard: the old guard is kept in $state/previous; go back with: bin/pronto-machine guard restore"
+
+# The new files in place, loaded, and running as this version: one condition, whose failure reaches the rollback.
+swap_in() {
+  put "$work/guard" "$label" 755 "$bindir" "$newsha" || return 1
+  put "$work/$label.plist" "$label.plist" 644 "$plistdir" "$newplist" || return 1
+  verifyfiles || return 1
+  load "$changed" || return 1
+  new_pid=$(running "$wait_s" "$oldpid") || return 1
+  started "$new_pid" "$v" "$start" || return 1
+  [ "$(sha "$bin")" = "$newsha" ]
+}
+swapping=1
+if swap_in; then
+  swapping=0
+  echo "guard: $v installed and running as pid $new_pid"
+  ! previous_valid || echo "guard: the old guard is kept in $state/previous; go back with: bin/pronto-machine guard restore"
   exit 0
 fi
-
 echo "guard: the guard that runs is not the new one; putting the old one back" >&2
-if [ -n "$kept" ]; then
-  if pid=$(restore_previous); then die "the old guard is back (pid $pid): the new one did not start or did not say version $v; see $log"; fi
-  die "the new guard failed and the old one could not be checked running: run 'bin/pronto-machine guard restore'; see $log"
-fi
-as_root "$launchctl" bootout "system/$label" 2>/dev/null || true
-die "the new guard did not start and there was no old one; $log says why"
+rollback
+exit 1

@@ -56,32 +56,37 @@ awk() { LC_ALL=C command awk "$@"; }
 # hold more than its limit, kills with SIGKILL and logs a line after the kill, with this wrapper among the killed process's
 # ancestors (anc=). When the run failed, this looks for that line and says on stderr that the guard stopped the run and
 # why, so a check that was killed does not just fail. Best effort: the exit code is never changed. A claimed run's exit is 137
-# (a killed process), so there the line is waited for, up to 1.2 s; `time` (the run outside the pool) reports a killed
-# child as exit 1, like any failure, so there the line is looked for only when the guard's log was written since this run began.
+# (a killed process), so there the line is waited for, up to 0.4 s (the guard writes it within milliseconds of the kill); `time` (the run outside the pool) reports a killed
+# child as exit 1, like any failure, so there the line is looked for only when the guard's log was written since this run began, and then once more after 0.2 s.
 guardnote() {
   [ "$1" != 0 ] || return 0
   glog=${CUE_GUARD_LOG:-/var/log/dev.pronto.cue-guard.log}
   [ -r "$glog" ] || return 0
   gtry=1
-  if [ "$1" = 137 ]; then gtry=6
+  if [ "$1" = 137 ]; then gtry=3
   else
     gm=$(stat -f %m "$glog" 2>/dev/null || stat -c %Y "$glog" 2>/dev/null)
     [ "${gm:-0}" -ge "$2" ] 2>/dev/null || return 0
-    gtry=5
+    gtry=2
   fi
   gline=
   while [ "$gtry" -gt 0 ]; do
     gline=$(tail -n 300 "$glog" 2>/dev/null | awk -v me="$$" -v since="$2" '
       function kv(k,   i) { for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) return substr($i, length(k) + 2); return "" }
       / stopped pid=/ && kv("t") + 0 >= since + 0 && ("," kv("anc") ",") ~ ("," me ",") {
-        line = kv("workerGiB") " " kv("totalGiB") " " kv("limitGiB") " " kv("reason") }
+        line = kv("workerGiB") " " kv("totalGiB") " " kv("limitGiB") " " kv("reason") " " ((kv("workerGiB") + 0 > kv("limitGiB") + 0) ? "alone" : "shared") }
       END { print line }')
     [ -n "$gline" ] && break
     gtry=$((gtry - 1)); [ "$gtry" -gt 0 ] && sleep 0.2
   done
   [ -n "$gline" ] || return 0
   set -- $gline
-  echo "cue: stopped by the cue guard (dev.pronto.cue-guard, log $glog): the cues on this Mac together held $2 GiB, over its limit of $3 GiB ($4), and this one held $1 GiB. The exit code stays as the run had it; run it again when other evaluations have finished." >&2
+  # A run that held more than the limit by itself is stopped again whenever it is run again: it is not told to wait.
+  if [ "$5" = alone ]; then
+    echo "cue: stopped by the cue guard (dev.pronto.cue-guard, log $glog): this evaluation alone held $1 GiB, more than the guard's limit of $3 GiB, so running it again stops it again. It needs a higher limit with the virtual machines off (PRONTO-4905). The exit code stays as the run had it." >&2
+  else
+    echo "cue: stopped by the cue guard (dev.pronto.cue-guard, log $glog): the cues on this Mac together held $2 GiB, over its limit of $3 GiB ($4), and this one held $1 GiB. The exit code stays as the run had it; run it again when other evaluations have finished." >&2
+  fi
   return 0
 }
 

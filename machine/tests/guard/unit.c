@@ -1,5 +1,8 @@
 // What the guard decides, and what it does to a process it should not touch, without the daemon: guard.c's own
 // functions, called. Built as cue-test-6841 so the guard's fixture build measures this process and its forks as workers.
+#include <unistd.h>
+static uid_t agent_uid;               // the user the guard looks at; a case changes it to see that another user's process is not touched
+#define AGENT_UID (agent_uid)
 #define main guard_main
 #include "../../guard/guard.c"
 #undef main
@@ -21,6 +24,7 @@ int main(void) {
     Worker *workers;
     size_t room;
     CHECK(setup(&table, &room, &workers));
+    agent_uid = getuid();
 
     // Which workers are stopped: the largest first, as few as bring the rest to the limit, never all of them.
     // Sizes are fractions of the limit, so the cases hold for any limit.
@@ -50,6 +54,34 @@ int main(void) {
       int st;
       CHECK(waitpid(c, &st, 0) == c && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
       CHECK(stop(&w, 3, L + GIB) == GONE); }            // and when it is gone, nothing else is hit in its place
+
+    // The same pid, measured as a cue, then another program run in it (exec keeps the pid and the start time): only the name tells.
+    { int go[2];
+      CHECK(pipe(go) == 0);
+      pid_t c = fork();
+      if (!c) { char b; (void)!read(go[0], &b, 1); execl("/bin/sleep", "sleep", "30", (char *)NULL); _exit(127); }
+      usleep(50000);
+      Worker w;
+      CHECK(measure(c, &w));
+      (void)!write(go[1], "x", 1);
+      Worker again;
+      for (int i = 0; i < 100 && measure(c, &again); i++) usleep(20000);
+      CHECK(!measure(c, &again));                         // it is not a cue now
+      CHECK(stop(&w, 2, L + GIB) == CHANGED);
+      CHECK(alive(c));
+      kill(c, SIGKILL); waitpid(c, NULL, 0); }
+
+    // A cue of another user is not looked at, whatever its size: the guard's user is not this process's.
+    { pid_t c = child();
+      Worker w;
+      CHECK(measure(c, &w));
+      agent_uid = getuid() + 1;
+      Worker other;
+      CHECK(!measure(c, &other));
+      CHECK(stop(&w, 2, L + GIB) != STOPPED);
+      CHECK(alive(c));
+      agent_uid = getuid();
+      kill(c, SIGKILL); waitpid(c, NULL, 0); }
 
     // A pid that is another program now (not a cue at all) is not touched, whatever its size says.
     { pid_t c = fork();

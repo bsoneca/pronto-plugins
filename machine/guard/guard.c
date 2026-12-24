@@ -1,7 +1,7 @@
 // cue-guard: the memory backstop under the cue budget (machine/guard/README.md). A root daemon that looks every
 // INTERVAL_US at the processes of AGENT_UID whose executable is named exactly NAME. When they hold more than LIMIT
-// together (physical footprint), it stops the largest, one at a time, until the rest fit: the fewest it takes, never
-// all of them, never one that is not a cue of AGENT_UID. Nothing else is counted and nothing else is stopped: not
+// together (physical footprint), it stops the largest, one at a time, until the rest fit: the fewest it takes (all of them
+// only when one runaway is all there is), never one that is not a cue of AGENT_UID. Nothing else is counted and nothing else is stopped: not
 // the number of processes, not their ancestry, not their environment, not what the budget admitted.
 //
 // It reads nothing a user can write and runs nothing: its only inputs are the kernel's process table and the
@@ -31,12 +31,20 @@
 #define VERSION "dev"
 #endif
 
+// The install reads this string out of the installed file without running it, so a binary it does not know is never executed.
+static const char version_tag[] = "cue-guard-version=" VERSION;
+
 #ifdef FIXTURE
 // The tests: stand-ins under another name, the caller's own uid, and a GiB is 4 MiB (so a limit of 44 GiB is 176 MiB, and a
 // stand-in growing 14 MiB a second is a cue growing 3.5 GiB a second), the look every GUARD_INTERVAL_US.
-#define NAME "cue-test-6841"
+#ifndef FIXTURE_NAME
+#define FIXTURE_NAME "cue-test-6841"   // each test run builds its own (at most 15 characters), so two runs never stop each other's stand-ins
+#endif
+#define NAME FIXTURE_NAME
 #define GIB (4ULL << 20)
+#ifndef AGENT_UID
 #define AGENT_UID getuid()
+#endif
 #else
 #define NAME "cue"
 #define GIB (1ULL << 30)
@@ -159,7 +167,12 @@ static Outcome stop(const Worker *w, int count, uint64_t total) {
     if (now.start != w->start) return CHANGED;
     Where at;
     whereis(w->pid, &at);
-    if (kill(w->pid, SIGKILL)) return errno == ESRCH ? GONE : FAILED;
+    if (kill(w->pid, SIGKILL)) {
+        if (errno == ESRCH) return GONE;
+        say("stop-failed pid=%d reason=memory count=%d totalGiB=%.1f limitGiB=%.1f workerGiB=%.1f error=\"%s\" cwd=\"%s\" cmd=\"%s\"",
+            w->pid, count, (double)total / GIB, (double)LIMIT / GIB, (double)w->bytes / GIB, strerror(errno), at.cwd, at.cmd);
+        return FAILED;
+    }
     say("stopped pid=%d reason=memory count=%d totalGiB=%.1f limitGiB=%.1f workerGiB=%.1f ppid=%d anc=%s cwd=\"%s\" cmd=\"%s\"",
         w->pid, count, (double)total / GIB, (double)LIMIT / GIB, (double)w->bytes / GIB, at.ppid, at.anc, at.cwd, at.cmd);
     return STOPPED;
@@ -220,7 +233,7 @@ static void stop_looking(int sig) { (void)sig; stopped = 1; }
 
 int main(int argc, char **argv) {
     int audit = argc == 2 && !strcmp(argv[1], "--audit");
-    if (argc == 2 && !strcmp(argv[1], "--version")) { puts(VERSION); return 0; }
+    if (argc == 2 && !strcmp(argv[1], "--version")) { puts(version_tag + sizeof "cue-guard-version="  - 1); return 0; }
     if (argc != 1 && !audit) return 2;
     struct kinfo_proc *table;
     Worker *workers;

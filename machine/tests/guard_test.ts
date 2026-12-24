@@ -9,7 +9,8 @@ const assertMatch = (s: string, re: RegExp, why?: string) => assert.match(s, re,
 
 const guardDir = new URL("../guard/", import.meta.url).pathname;
 const helpers = new URL("./guard/", import.meta.url).pathname;
-const NAME = "cue-test-6841";
+// Its own name for each run (at most 15 characters), so that two runs on one Mac never stop each other's stand-ins.
+const NAME = `cue-t-${crypto.randomUUID().slice(0, 6)}`;
 // The numbers of machine/guard/limits, the one place they are written: the fixture is built with the same limit.
 const numbers = Object.fromEntries((await Deno.readTextFile(`${guardDir}limits`)).split("\n").flatMap((l) => /^[a-z]+=\d+$/.test(l) ? [l.split("=")] : []).map(([k, v]) => [k, Number(v)]));
 const LIMIT = numbers.limit, CEILING = 128 - numbers.others;
@@ -29,10 +30,11 @@ const cc = async (src: string, out: string, ...flags: string[]) => {
   assertEquals(r.code, 0, r.err);
 };
 await Deno.mkdir(`${tools}/standin`);
-await cc(`${guardDir}guard.c`, `${tools}/guard`, "-DFIXTURE", `-DLIMIT_GIB=${LIMIT}`, '-DVERSION=\\"fixture\\"');
+const named = `-DFIXTURE_NAME=\\"${NAME}\\"`;
+await cc(`${guardDir}guard.c`, `${tools}/guard`, "-DFIXTURE", named, `-DLIMIT_GIB=${LIMIT}`, '-DVERSION=\\"fixture\\"');
 await cc(`${helpers}hold.c`, `${tools}/standin/${NAME}`);
 await cc(`${helpers}total.c`, `${tools}/total`);
-await cc(`${helpers}unit.c`, `${tools}/${NAME}`, "-DFIXTURE", `-DLIMIT_GIB=${LIMIT}`);
+await cc(`${helpers}unit.c`, `${tools}/${NAME}`, "-DFIXTURE", named, `-DLIMIT_GIB=${LIMIT}`);
 
 const alive = (pid: number) => { try { Deno.kill(pid, "SIGCONT"); return true; } catch { return false; } };
 
@@ -165,10 +167,11 @@ const burst = async (rate: number) => {
   try {
     withGuard(c);
     await sleep(300);
-    const sample = new Deno.Command(`${tools}/total`, { args: [NAME, "4", String(LIMIT * G)], stdout: "piped" }).spawn();
+    const sample = new Deno.Command(`${tools}/total`, { args: [NAME, "4", String(LIMIT * G), String(G)], stdout: "piped" }).spawn();
     for (let i = 0; i < 40; i++) c.hold(0, rate * G, 1000);
     const out = text((await sample.output()).stdout);
-    const peak = Number(/max_total_MiB=([\d.]+)/.exec(out)![1].replace(",", ".")) / G;
+    // What the Mac holds: the sizes the guard sees and, until the kernel has freed it, the memory of the processes it killed.
+    const peak = Number(/max_real_MiB=([\d.]+)/.exec(out)![1].replace(",", ".")) / G;
     return { peak, stops: stopped(await c.log()).length, out };
   } finally { await c.done(); }
 };
@@ -206,10 +209,18 @@ start() {
   echo $! > "$T/pid"
 }
 stop() { if [ -f "$T/pid" ]; then kill "$(cat "$T/pid")" 2>/dev/null; rm -f "$T/pid"; sleep 0.2; fi; }
+# A counter file named for a mode makes that many of the next calls misbehave: kickstart-fail (exit 1), kickstart-nothing (exit 0, restarts nothing),
+# kickstart-interrupt (the install is sent TERM), kickstart-kill (the new guard starts and the install is sent KILL), bootstrap-fail (exit 1).
+use() { f="$T/$1"; [ -f "$f" ] || return 1; n=$(cat "$f"); [ "$n" -gt 0 ] || return 1; echo $((n - 1)) > "$f"; }
 case "$1" in
   print) alive || exit 113; printf 'system/dev.pronto.cue-guard = {\\n\\tstate = running\\n\\tprogram = %s\\n\\tpid = %s\\n}\\n' "$FAKE_BIN" "$(cat "$T/pid")" ;;
-  kickstart) stop; start ;;
-  bootstrap) start ;;
+  kickstart)
+    if use kickstart-fail; then exit 1; fi
+    if use kickstart-nothing; then exit 0; fi
+    if use kickstart-interrupt; then kill -TERM $PPID; sleep 1; exit 0; fi
+    if use kickstart-kill; then stop; start; kill -KILL $PPID; exit 0; fi
+    stop; start ;;
+  bootstrap) if use bootstrap-fail; then exit 1; fi; start ;;
   bootout) stop ;;
 esac
 `;
@@ -222,7 +233,7 @@ class Machine {
   state = `${this.root}/private/var/db/dev.pronto.cue-guard`;
   log = `${this.root}/var/log/dev.pronto.cue-guard.log`;
   env = {
-    GUARD_TEST: this.root, GUARD_LAUNCHCTL: this.fake, GUARD_CFLAGS: "-DFIXTURE", FAKE_T: `${this.root}/fake`, FAKE_BIN: this.bin,
+    GUARD_TEST: this.root, GUARD_LAUNCHCTL: this.fake, GUARD_CFLAGS: `-DFIXTURE -DFIXTURE_NAME="${NAME}"`, GUARD_WAIT: "3", FAKE_T: `${this.root}/fake`, FAKE_BIN: this.bin,
     FAKE_LOG: this.log, FAKE_DECOY: `${this.root}/decoy`, HOME: this.root, GUARD_MEMSIZE_GIB: "128", CUE_MEM_GB: "40", TMPDIR: `${this.root}/tmp`, PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
   };
   constructor() {
@@ -395,5 +406,108 @@ Deno.test("the pool's budget the install checks is the one slot.ts computes, in 
       const got = Number(/pool budget ([\d.]+) GiB/.exec(r.out)?.[1] ?? NaN);
       assertEquals(got, want, `${JSON.stringify([env, fileVal, ram, reserve])}: ${r.out}${r.err}`);
     }
+  } finally { await m.done(); }
+});
+
+Deno.test("the install never runs an installed binary: it reads its version from the file, and a binary it does not know is not run", async () => {
+  const m = new Machine();
+  try {
+    // A stand-in that would leave a mark if it were run with any argument.
+    await Deno.writeTextFile(m.bin, `#!/bin/sh\ntouch '${m.root}/was-run'\ncase "$1" in --version) exit 2 ;; esac\nexec sleep 1000\n`, { mode: 0o755 });
+    await m.launchctl("bootstrap", "system", m.plist); // the daemon of the fake launchctl is the file itself: that run is the fake's, not the install's
+    for (let i = 0; i < 40 && !(await Deno.stat(`${m.root}/was-run`).then(() => true, () => false)); i++) await sleep(50); // the fake's start is in the background
+    await Deno.remove(`${m.root}/was-run`).catch(() => {});
+    const c = await m.guard("check");
+    assertEquals(c.code, 1);
+    assertMatch(c.out, /installed an unknown version/);
+    assertEquals(await Deno.stat(`${m.root}/was-run`).then(() => true, () => false), false, "check did not run it");
+    const i = await m.guard("install");
+    assertEquals(i.code, 0, i.out + i.err);
+    assertEquals(await Deno.stat(`${m.root}/was-run`).then(() => true, () => false), false, "install did not run it either");
+  } finally { await m.done(); }
+});
+
+// What an install does when launchd misbehaves: the old guard comes back, it runs, and the exit says it failed.
+const installFails = async (mode: string, count: number, prepare?: (m: Machine) => Promise<void>) => {
+  const m = new Machine();
+  try {
+    await prepare?.(m);
+    await m.launchctl("bootstrap", "system", m.plist);
+    const oldSha = await m.sha(m.bin), oldPlist = await m.sha(m.plist);
+    await Deno.writeTextFile(`${m.env.FAKE_T}/${mode}`, `${count}\n`);
+    const r = await m.guard("install");
+    assert.ok(r.code !== 0, `${mode}: ${r.out}${r.err}`);
+    assertEquals(await m.sha(m.bin), oldSha, `${mode}: the old binary is back`);
+    assertEquals(await m.sha(m.plist), oldPlist, `${mode}: and the old plist`);
+    const pid = await m.pid();
+    assert.ok(pid > 0 && alive(pid), `${mode}: a guard runs`);
+    assertMatch(r.err, /the old guard is back \(pid \d+\)/, `${mode}: ${r.err}`);
+    return r;
+  } finally { await m.done(); }
+};
+
+Deno.test("a kickstart that fails does not skip the rollback", async () => { await installFails("kickstart-fail", 1); });
+Deno.test("a kickstart that does nothing is not taken for a start: the old guard is put back", async () => { await installFails("kickstart-nothing", 1); });
+Deno.test("a changed plist whose bootstrap fails ten times leaves no guard running only until the old one is put back", async () => {
+  await installFails("bootstrap-fail", 10, async (m) => {
+    await Deno.writeTextFile(m.plist, (await Deno.readTextFile(m.plist)).replace("<integer>2</integer>", "<integer>5</integer>"));
+  });
+});
+Deno.test("an install told to stop after the swap puts the old guard back", async () => {
+  const r = await installFails("kickstart-interrupt", 1);
+  assertMatch(r.err, /the install stopped before the new guard was checked/);
+});
+
+Deno.test("an install killed after the swap leaves the old guard kept: the next install can finish, or fail back to it", async () => {
+  for (const next of ["finishes", "fails"] as const) {
+    const m = new Machine();
+    try {
+      await m.launchctl("bootstrap", "system", m.plist);
+      const oldSha = await m.sha(m.bin);
+      await Deno.writeTextFile(`${m.env.FAKE_T}/kickstart-kill`, "1\n");
+      const killed = await m.guard("install");
+      assert.ok(killed.code !== 0, killed.out + killed.err);
+      assert.ok((await m.sha(m.bin)) !== oldSha, "the new binary was in place when it died");
+      assertEquals(await m.sha(`${m.state}/previous/guard`), oldSha, "and the old one was kept");
+      if (next === "finishes") {
+        const again = await m.guard("install");
+        assertEquals(again.code, 0, again.out + again.err);
+        assertEquals(await m.sha(`${m.state}/previous/guard`), oldSha, "the kept guard is still the first, not the new one over it");
+      } else {
+        await m.launchctl("bootout", "system/dev.pronto.cue-guard"); // the new guard that was running is not, so there is something to do
+        await Deno.writeTextFile(m.env.FAKE_DECOY, "the next start never says it started");
+        const again = await m.guard("install");
+        assertEquals(again.code, 1, again.out + again.err);
+        assertMatch(again.err, /the old guard is back/, "it goes back to the kept guard, not to no guard");
+        assertEquals(await m.sha(m.bin), oldSha);
+        const pid = await m.pid();
+        assert.ok(pid > 0 && alive(pid), "a guard runs");
+      }
+    } finally { await m.done(); }
+  }
+});
+
+Deno.test("a restore whose restart does nothing does not report the unchanged guard as the restored one", async () => {
+  const m = new Machine();
+  try {
+    await m.launchctl("bootstrap", "system", m.plist);
+    assertEquals((await m.guard("install")).code, 0);
+    const before = await m.pid();
+    await Deno.writeTextFile(`${m.env.FAKE_T}/kickstart-nothing`, "1\n");
+    const r = await m.guard("restore");
+    assertEquals(r.code, 1, r.out + r.err);
+    assertEquals(r.out.includes("restored the previous guard"), false, r.out);
+    assertEquals(await m.pid(), before, "nothing was restarted, and it is not called a restore");
+  } finally { await m.done(); }
+});
+
+Deno.test("check finds a guard's own start line however many stops came after it", async () => {
+  const m = new Machine();
+  try {
+    await m.launchctl("bootstrap", "system", m.plist);
+    assertEquals((await m.guard("install")).code, 0);
+    const more = Array.from({ length: 120 }, (_, i) => `2027-01-15T09:30:00-0300 t=1799000000 stopped pid=${1000 + i} reason=memory count=2 totalGiB=45.0 limitGiB=44.0 workerGiB=3.0 ppid=1 anc= cwd="" cmd=""`).join("\n");
+    await Deno.writeTextFile(m.log, (await Deno.readTextFile(m.log)) + more + "\n");
+    assertEquals((await m.guard("check")).code, 0);
   } finally { await m.done(); }
 });

@@ -9,7 +9,7 @@ grown past what they claimed, once held more than the Mac's memory and brought i
 
 Every 50 ms it adds up the physical footprint of the processes of one user (uid 501) whose executable is named exactly `cue`.
 When the sum is over the **limit** (`limits`, 44 GiB) it stops the largest process, adds up again without it, and goes on until the rest
-fit: the fewest processes it takes, largest first, never all of them. A small evaluation beside a runaway one is not touched.
+fit: the fewest processes it takes, largest first (all of them only when one runaway is all there is). A small evaluation beside a runaway one is not touched.
 
 Nothing else counts. Not how many `cue` processes run (many small ones are normal: the wrapper runs an evaluation that held under
 1 GiB outside the pool), not whether they came through the budget wrapper, not their environment.
@@ -42,9 +42,9 @@ cue: stopped by the cue guard (dev.pronto.cue-guard, log /var/log/dev.pronto.cue
 
 A run that went through the pool exits 137 (a killed process). A run outside the pool goes through `/usr/bin/time`, which reports a
 killed child as `time: command terminated abnormally` / `time: signal: Invalid argument` and exits **1**, like any failure: that is
-how a stop looked before the message. The wrapper waits up to 1.2 s for the line when the exit is 137, since the guard logs after the
-kill, and for any other failure looks only when the log was written since the run began, so a cue that failed on its own costs one
-`stat`. An exit of 137 with no line of the guard's (the watchdog, the kernel) says nothing.
+how a stop looked before the message. The wrapper waits up to 0.4 s for the line when the exit is 137, since the guard logs after the
+kill (within milliseconds), and for any other failure looks only when the log was written since the run began, and then waits at most 0.2 s more: a cue that failed on its own costs one
+`stat`, and 0.2 s only when the guard logged something during the run. An exit of 137 with no line of the guard's (the watchdog, the kernel) says nothing.
 
 ## Where the numbers come from
 
@@ -69,10 +69,11 @@ forty cues growing at 3.5 GiB/s each (`overshoot`). The limit has to be at most 
 grow faster: at 8 GiB/s each the overshoot is 14 to 17.5, the limit would have to be 35 or lower, below the pool's 40; no record of a
 real cue comes near that (below).
 
-**A large evaluation.** One that holds more than the limit by itself, such as the 60.8 GiB one in the records, does not fit beside the
-VMs. The pool admits it (alone, claiming 76 GiB) and the guard stops it when it reaches 44, as it would any cue; the wrapper says so, the exit code is the kill's, and it fails
-again at the same size until it is smaller (the spec split, `pronto-modular-design`) or the VMs are down and the limit raised
-(`limits`, then `install`). A safe Mac was preferred to that one run. With neither big VM running, the ceiling is 128 − 33 − 5.5 = 89 GiB and the limit could be 80.
+**A large evaluation.** One that holds more than the limit by itself, such as the 60.8 GiB one in the records, does not fit beside the VMs.
+The pool admits it (alone, claiming 76 GiB) and the guard stops it when it reaches 44, as it would any cue. The wrapper says that this evaluation alone held
+more than the limit and that it needs a higher limit with the virtual machines off, not to run it again; the exit code is the kill's. It is stopped again at the same
+size every time. Running it needs a higher limit while the VMs are down (PRONTO-4905); a spec is never slimmed to fit. A safe Mac was preferred to that one run. With
+neither big VM running the ceiling is 128 − 33 − 5.5 = 89 GiB and a limit of 80 would fit.
 
 ## What it costs and how fast it is
 
@@ -89,17 +90,33 @@ runtime is the same in both, which only makes a look of the fixture longer). `..
 | the fastest a real `cue` grew | 1.0 GiB/s in a 50 ms window (one `vet`, 1.5 GiB in 3.7 s); at most 3.5 GiB/s averaged over a run (65,000 evaluations recorded) |
 
 The most memory that can appear between two looks is `processes × growth × (interval + look + stops)`: 40 × 3.5 × 0.051 = 7 GiB.
-Forty cues growing together, the highest total seen with the limit at 44 (five runs each at 50 ms; three at 200 ms):
+
+A killed process leaves the process table, and so the guard's view, in 1 to 3 ms, but the kernel frees its memory afterwards: about 16 ms a GiB (a 2 GiB
+process 33 ms, a 12 GiB one 136 ms to be reaped). The sampler of the tests (`../tests/guard/total.c`) therefore counts a process that vanished as still holding
+what it held at the last look, draining at that rate, and reports two peaks: the one the guard sees and the one the Mac holds. Forty cues growing together
+with the limit at 44 (five runs each at 50 ms; three at 200 ms), highest total of the Mac, in GiB:
 
 | growth of each | predicted | peak at 50 ms | peak at 200 ms |
 |---|---|---|---|
-| 1 GiB/s | 46 | 45.5 to 46.0 | |
-| 3.5 GiB/s | 51 | 49.5 to 51.5 | 67 |
-| 8 GiB/s | 60 | 58 to 61.5 | 90 to 104 |
-| 16 GiB/s | 77 | 70 to 80 | |
+| 1 GiB/s | 46 | 46.0 to 47.5 | |
+| 3.5 GiB/s | 51 | 50.5 to 51.5 | 67 |
+| 8 GiB/s | 60 | 57.5 to 62.5 | 90 to 104 |
 
-At every rate a real cue was seen to reach, the peak stays under the 53 GiB the Mac has left. At 200 ms it would not (67 at 3.5 GiB/s),
-which is why the interval is 50 ms.
+Counting the memory still being freed adds at most 0.5 GiB for forty growing cues: the peak comes before the kills, and a round of kills frees faster than the
+survivors regrow. It matters only beside **one large victim**, whose memory stays held for about 16 ms a GiB after the guard has stopped it while the growing cues
+beside it climb back toward the limit. Measured the same way, forty cues growing at 3.5 GiB/s beside one cue held at a fixed size:
+
+| the large cue | runs | highest total of the Mac | over the 53 GiB left for cue |
+|---|---|---|---|
+| 30 GiB | 21 | 50.2 to 54.0 in 20 runs, 57.2 in one | in two runs: by 1 GiB for 11 ms, by 4 GiB once |
+| 40 GiB | 6 | 51.5 in one; 59.5 to 62.2 in five | by 6.5 to 9 GiB for 18 to 38 ms |
+| none | 5 | 50.5 to 51.5 | never |
+
+So in this rare case (a large evaluation and a burst of forty growing cues together) the Mac goes over what is left for cue **for a moment, by up to 9 GiB for
+under 40 ms, when both VMs are on**: it is in memory pressure, with 128 GiB in all, not out of memory. The limit cannot go lower to prevent it: the pool admits 40, and the range is empty
+for that case (it would have to be 36 or lower).
+
+At every other case measured the peak stays under the 53 GiB. At 200 ms it would not (67 at 3.5 GiB/s), which is why the interval is 50 ms.
 
 ## Install and go back
 
@@ -116,7 +133,7 @@ Run them as the owner, never with `sudo`: `install` and `restore` ask for sudo t
 
 `install`: first the limit is checked against the pool's budget and the Mac (above; before sudo is asked). It builds `guard.c` with
 `cc -Wall -Wextra -Werror -DLIMIT_GIB=<limit>`, version = the first 12 hex digits of the SHA-256 of the source and the limit (so a changed
-source or limit is a new version), checks the build runs (`--audit`, `--version`), and prints the SHA-256 of what it will install. If
+source or limit is a new version), checks that the build it just made runs (`--audit`, `--version`), and prints the SHA-256 of what it will install. If
 this version is already running it stops there. Otherwise it copies the installed binary and plist to
 `/private/var/db/dev.pronto.cue-guard/previous/` (one generation: an install of a version already in place keeps the older one), puts the new
 ones in place by rename, and restarts the daemon (`launchctl kickstart -k`, or bootout and bootstrap when the plist changed, since launchd
