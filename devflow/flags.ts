@@ -66,18 +66,33 @@ async function cloneAt(repo: string, run: Run): Promise<string> {
 
 const miseData = () => Deno.env.get("MISE_DATA_DIR") ?? `${Deno.env.get("XDG_DATA_HOME") ?? `${Deno.env.get("HOME") ?? "."}/.local/share`}/mise`;
 
-/** The environment a cue runs in under an app: the CUE the app pins (`cue-lang/cue` in its .mise.toml, as mise installed it) first
- * on the PATH, ahead of the budget wrapper's search, since an app's language version may be newer than the plugins' pin. Undefined
- * (the caller's own environment) when the app pins none or it is not installed. */
-function cueEnv(dir: string, env = Deno.env.toObject()): Record<string, string> | undefined {
+/** The folder of the clone `dir` is in (the nearest one with a .git), else `dir` itself. */
+function cloneRoot(dir: string): string {
+  for (let d = dir;;) {
+    try {
+      Deno.statSync(`${d}/.git`);
+      return d;
+    } catch { /* not this folder */ }
+    const up = d.replace(/\/[^/]*$/, "") || (d.startsWith("/") ? "/" : ".");
+    if (up === d) return dir;
+    d = up;
+  }
+}
+
+/** The environment a cue runs in under an app: the clone's own folder trusted by mise, so the mise that a shim happens to run
+ * (whichever version last reshimmed) does not refuse the app's .mise.toml as untrusted: the versions share one trust store but
+ * record a path differently, and an older one does not recognise a clone a newer one trusted. The CUE the app pins
+ * (`cue-lang/cue` in its .mise.toml, as mise installed it) goes first on the PATH, ahead of the budget wrapper's search, since an
+ * app's language version may be newer than the plugins' pin. Only the clone is trusted, never a caller's checkout or a wider
+ * folder; the caller's own MISE_TRUSTED_CONFIG_PATHS stays in what this returns (appEnv drops it before calling, for the build). */
+function cueEnv(dir: string, env = Deno.env.toObject()): Record<string, string> {
+  const trusted = [env.MISE_TRUSTED_CONFIG_PATHS, cloneRoot(dir)].filter(Boolean).join(":");
   try {
     const pin = /cue-lang\/cue['"]\s*=\s*['"]([^'"]+)/.exec(Deno.readTextFileSync(`${dir}/.mise.toml`))?.[1];
     const bin = `${miseData()}/installs/github-cue-lang-cue/${pin}`;
-    if (!pin || !Deno.statSync(`${bin}/cue`).isFile) return undefined;
-    return { ...env, PATH: `${bin}:${env.PATH ?? ""}` };
-  } catch {
-    return undefined;
-  }
+    if (pin && Deno.statSync(`${bin}/cue`).isFile) return { ...env, PATH: `${bin}:${env.PATH ?? ""}`, MISE_TRUSTED_CONFIG_PATHS: trusted };
+  } catch { /* no pin, or not installed: the caller's own cue */ }
+  return { ...env, MISE_TRUSTED_CONFIG_PATHS: trusted };
 }
 
 // A modular app's modules already built, by directory: the build is a whole run of nu, and the next export in the same clone
@@ -94,7 +109,7 @@ export function appEnv(dir: string): Record<string, string> {
     if (["MISE_DATA_DIR", "MISE_CACHE_DIR", "MISE_GITHUB_TOKEN"].includes(k)) continue;
     if (/^(SAYT_|MISE_|__MISE)/.test(k)) delete env[k];
   }
-  return cueEnv(dir, env) ?? env;
+  return cueEnv(dir, env);
 }
 
 /** A modular app's `modules/build.nu`, which copies each module's exports (gitignored, and read by every CUE the app

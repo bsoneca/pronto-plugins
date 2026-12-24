@@ -51,7 +51,9 @@ export async function checkRuns(name, files, runs) {
         ImageOS: run.os ?? "ubuntu", ImageVersion: run.image ?? "one", GITHUB_STEP_SUMMARY: `${tmp}/summary-${i}`,
         PLAN: run.invalid ? "{" : JSON.stringify(run.plan ?? []), PLAN_EXIT: String(run.planExit ?? 0),
         GITHUB_EVENT_NAME: run.pr ? "pull_request" : "push", GITHUB_REF: "refs/heads/main",
-        RELEASE_REUSE: run.reuse && !run.off ? "1" : "0", RELEASE_BASE: base ?? "",
+        GITHUB_SHA: base ?? "", RELEASE_REUSE: run.reuse && !run.off ? "1" : "0", RELEASE_BASE: base ?? "",
+        UNIT_BASELINE_DIR: run.unverified ? "" : `${tmp}/${run.empty ? "empty" : "baseline"}`,
+        FAIL_GROUP: run.failGroup ?? "",
         RELEASE_INPUTS: run.noInputs ? "" : sha(run.runtime ?? "pinned"),
         SCENARIOS_ALL: run.scenarios ? "1" : "", STACK_PRIORITY: run.rehearsal ? "release" : "",
         CHECK_NODE_VERSION: run.node ?? "one", UNIT_ALL: run.force ? "1" : "", OUTCOME: run.outcome ?? "pass",
@@ -60,12 +62,19 @@ export async function checkRuns(name, files, runs) {
         if [ "$1" = --plan ]; then touch .git/planned; echo "$PLAN"; exit "$PLAN_EXIT"; fi
         echo "ran:$UNIT_ALL"
         echo "args:$*"
+        if [ -n "$FAIL_GROUP" ] && [ "$2" = "$FAIL_GROUP" ]; then exit 7; fi
         case "$OUTCOME" in fail) exit 7;; drift) echo edit >> node/engine/source;; esac`;
       const r = await new Deno.Command(Deno.execPath(), { cwd, env, clearEnv: true,
         args: ["run", "--no-config", "-A", `${scripts}check-shadow.js`, name, "sh", "-c", command, "check"],
       }).output();
       const out = decode(r.stdout);
       if (run.reuse) {
+        if (!run.pr && r.success) {
+          await Deno.mkdir(`${tmp}/baseline`, { recursive: true });
+          for (const f of Deno.readDirSync(`${tmp}/unit-shadow`)) {
+            if (f.name.endsWith(".json")) await Deno.copyFile(`${tmp}/unit-shadow/${f.name}`, `${tmp}/baseline/${f.name}`);
+          }
+        }
         const args = [...out.matchAll(/^args:(.*)$/gm)].map((a) => a[1]);
         const skipped = [...out.matchAll(/group:([\w-]+): prediction=hit actual=skipped/g)].map((a) => a[1]);
         if (run.summary) {
@@ -485,6 +494,16 @@ export const lintIn = (which, files) => standIn(files, async (dir) => {
   const out = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", lintFile, which], cwd: dir, stdout: "piped", stderr: "piped" }).output();
   const say = new TextDecoder();
   return { code: out.code, out: say.decode(out.stdout).trim(), err: say.decode(out.stderr).split("\n").slice(0, 2).join("|") };
+});
+// `lint image` on a stand-in app with a TMPDIR of its own: the exit code, and what the run left in that folder (its scratch folder goes, ok or not).
+export const lintLeft = (files) => standIn(files, async (dir) => {
+  const tmp = await Deno.makeTempDir();
+  try {
+    const out = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", lintFile, "image"], cwd: dir, env: { TMPDIR: tmp }, stdout: "null", stderr: "null" }).output();
+    return { code: out.code, left: [...Deno.readDirSync(tmp)].map((e) => e.name) };
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
 });
 export const generatedIn = (tracked, loose) => standIn({ ...tracked, ...loose }, async (dir) => {
   const git = (...args) => new Deno.Command("git", { args, cwd: dir, stdout: "null", stderr: "null" }).output();

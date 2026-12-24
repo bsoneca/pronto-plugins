@@ -238,7 +238,7 @@ export def database-tag [registry: string, repo: string, digest: string]: nothin
 # pinned docker-image:// reference of its additional context, and that context's name), else null. The text piped in is
 # the `docker compose config` of the app as staged. The primary then runs the base and the schema Jobs the full image
 # (schema/node.cue's dbBase), so the app's own SQL, which the image carries for them to replay, cannot recreate the
-# primary. The base has every extension the full image's postgres needs, since the stage adds none: a RUN, an ADD, a copy
+# primary. The base has every extension the full image's postgres needs, since the stage adds none: a RUN (but for one line of mecha's, below), an ADD, a copy
 # from any other stage, or a base not pinned by digest gives null, and the Cluster keeps running the full image.
 export def database-base [--within: string = ""]: string -> any {
 	let build = ($in | from yaml | get -o services.database.build)
@@ -277,6 +277,9 @@ export def database-base [--within: string = ""]: string -> any {
 			$bayt_dir = ($bayt and $workdir == "/monorepo" and $line == 'WORKDIR ./${BAYT_DIR}')
 			$workdir = ($line | split row " " | where $it != "" | skip 1 | str join " " | str trim --right --char "/")
 		}
+		# mecha 0.78's stage makes the image's own data directory for the user it now runs as. The primary keeps its data on its volume, where CloudNativePG
+		# puts PGDATA, so the base lacks nothing it needs. This one line, exactly as mecha writes it; any other RUN disqualifies.
+		if $line == "RUN install -d -o 999 -g 999 -m 0700 /postgresql-data" { continue }
 		# An ENV the base lacks would change what postgres reads, so it disqualifies like a RUN.
 		if not ($op =~ '(?i)^(ARG|WORKDIR|ENTRYPOINT|CMD|HEALTHCHECK|EXPOSE|LABEL|USER|STOPSIGNAL|COPY)$') { return null }
 		if ($op =~ '(?i)^COPY$') {

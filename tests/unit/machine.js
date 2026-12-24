@@ -43,6 +43,67 @@ export async function exportRoundTrip() {
     return { keyExit: key.code, hitExit: hit.code, saved: saved.out, files };
   } finally { await sh(`rm -rf '${store}'`); }
 }
+// PRONTO-4799: the engine's fake-cue, the wrapper (../../machine/cue), a mise shim that starts it, another fake-cue, and plain-cue
+// (machine/cue-plain) with its keg, in the orders a PATH can hold them, all real scripts, with the wrapper's CUE_BUDGET_REAL unset or
+// naming what it must not run, and a stand-in for the real cue last. Each run is a job of its own process group (bash: dash has no job
+// control without a terminal) that a guard watches every 0.2 s and kills, and only it, past 20 processes or 15 s, so a regression leaves a
+// report and never a chain of shells on the machine. The guard is proved first on 40 sleeps and the layouts do not run if it fails.
+// CUE_BUDGET=off: nothing is claimed in the budget's pool, and no cue is evaluated (the stand-in only prints).
+const answer = "real cue export . -e nodeManifests --out json\ngame-db-app";
+const guard = `set -m
+"$@" > "$OUT" 2> "$ERR" < /dev/null &
+pid=$!; max=0; n=0; killed=0; nogroup=0
+while kill -0 "$pid" 2>/dev/null; do
+  g=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  if [ -n "$g" ] && [ "$g" != "$pid" ]; then nogroup=1; kill -KILL "$pid" 2>/dev/null; break; fi
+  c=$(ps -ax -o pgid= | awk -v g="$pid" '$1 == g' | wc -l | tr -d ' '); [ "$c" -gt "$max" ] && max=$c
+  n=$((n + 1))
+  if [ "$c" -gt 20 ] || [ "$n" -gt 75 ]; then killed=1; kill -TERM -- "-$pid" 2>/dev/null; sleep 0.3; kill -KILL -- "-$pid" 2>/dev/null; break; fi
+  sleep 0.2
+done
+wait "$pid" 2>/dev/null; code=$?
+left=$(ps -ax -o pgid= | awk -v g="$pid" '$1 == g' | wc -l | tr -d ' ')
+echo "$code $max $killed $nogroup $left"`;
+async function guarded(tmp, path, argv, more = {}) {
+  const env = { OUT: `${tmp}/out`, ERR: `${tmp}/err`, PATH: `${path}:/usr/bin:/bin`, HOME: `${tmp}/home`, CUE_BUDGET: "off", ...more };
+  const o = await new Deno.Command("bash", { args: ["-c", guard, "guard", ...argv], cwd: tmp, env, clearEnv: true, stdout: "piped", stderr: "null" }).output();
+  const [code, procs, killed, nogroup, left] = new TextDecoder().decode(o.stdout).trim().split(" ").map(Number);
+  return { code, procs, killed: killed === 1, nogroup: nogroup === 1, left, out: await sh(`cat '${tmp}/out'`), err: await sh(`cat '${tmp}/err'`) };
+}
+export async function fakeCueWithWrapper() {
+  const tmp = await sh("mktemp -d");
+  const budget = new URL("../../machine/", import.meta.url).pathname;
+  const engine = new URL("../../node/engine/fixtures/", import.meta.url).pathname;
+  try {
+    const proof = await guarded(tmp, "/usr/bin:/bin", ["sh", "-c", "i=0; while [ $i -lt 40 ]; do sleep 30 & i=$((i+1)); done; wait"]);
+    if (!proof.killed || proof.nogroup || proof.left !== 0) throw new Error(`the guard does not work: ${JSON.stringify(proof)}`);
+    await sh(`mkdir -p '${tmp}/fake' '${tmp}/fake2' '${tmp}/wrapper' '${tmp}/real' '${tmp}/home' '${tmp}/shims/mise/shims' '${tmp}/keg/bin' '${tmp}/keg/opt/cue/bin' && ln -s '${tmp}/fake' '${tmp}/link'
+cp '${engine}fake-cue' '${tmp}/fake/cue' && cp '${engine}fake-cue' '${tmp}/fake2/cue' && cp '${budget}cue' '${tmp}/wrapper/cue' && cp '${budget}cue-plain' '${tmp}/keg/bin/cue'
+printf '#!/bin/sh\nexec "$WRAPPER" "$@"\n' > '${tmp}/shims/mise/shims/cue'
+printf '#!/bin/sh\necho "real cue $*"; case " $* " in *" nodeManifests "*) echo game-db-postgres ;; esac\n' > '${tmp}/real/cue' && cp '${tmp}/real/cue' '${tmp}/keg/opt/cue/bin/cue'
+chmod +x '${tmp}/shims/mise/shims/cue' '${tmp}/real/cue' '${tmp}/keg/opt/cue/bin/cue'`);
+    const f = `${tmp}/fake`, w = `${tmp}/wrapper`, r = `${tmp}/real`;
+    const args = ["cue", "export", ".", "-e", "nodeManifests", "--out", "json"];
+    const more = { WRAPPER: `${w}/cue`, CUE_BUDGET_DIR: w };
+    const layouts = {
+      fakeFirst: [`${f}:${w}:${r}`], wrapperFirst: [`${w}:${f}:${r}`], noReal: [`${f}:${w}`], realOnly: [`${f}:${r}`],
+      plainCueKeg: [`${f}:${tmp}/keg/bin`], miseShim: [`${f}:${tmp}/shims/mise/shims:${r}`], twoFakes: [`${f}:${tmp}/fake2:${w}:${r}`],
+      slashes: [`${f}/:${tmp}//wrapper//:${r}`], doubleSlash: [`${tmp}//fake//:${w}:${r}`], relative: [`fake:wrapper:real`],
+      throughLink: [`${tmp}/link:${w}:${r}`], privateVar: [`${f.replace(/^\/var\//, "/private/var/")}:${w}:${r}`],
+      inheritedFake: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${tmp}/fake2/cue` }], inheritedWrapper: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${w}/cue` }],
+      inheritedOwn: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${f}/cue` }], inheritedBare: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: "cue" }],
+      inheritedReal: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${r}/cue` }],
+    };
+    const got = {};
+    for (const [name, [path, env]] of Object.entries(layouts)) got[name] = await guarded(tmp, path, args, { ...more, ...env });
+    const names = Object.keys(got), all = Object.values(got);
+    return {
+      names, killed: all.map((x) => x.killed), nogroup: all.map((x) => x.nogroup), left: all.map((x) => x.left),
+      codes: all.map((x) => x.code), outs: all.map((x) => (x.out === answer ? "answer" : x.out)),
+      noRealNamesIt: got.noReal.err.includes("no cue on PATH"), procs: Math.max(...all.map((x) => x.procs)),
+    };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
 // The wrapper (../../machine/cue) on a copy of the small module, its real cue a stand-in that prints how many
 // times it was run (so a replay prints the first run's bytes, an evaluation new ones), every cache in a fresh HOME.
 // CUE_UNKNOWN_GB=0 makes the first run's claim 0, the direct path an export under CUE_DIRECT_GB takes (PRONTO-11);
@@ -1747,5 +1808,91 @@ exit "\${FAKE_EXIT:-0}"
     out.neverRanName = await sh(`[ -e '${prefix}/bin/cue' ] || [ -L '${prefix}/bin/cue' ] && echo stands || echo absent`);
     out.neverRanBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
     return out;
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// One pass of watchdog.sh (../../machine/watchdog.sh) on a process table given as data (CUE_WATCHDOG_PS_FILE), its pool
+// a folder of holders, its kill a stand-in that only writes the pid it was called with: no real process is looked at or
+// signalled. `table` rows are [pid, ppid, GB resident, cpu %, name]; `holders` are {dir, pid, weight} (weight null: no
+// record; the text is the record as slot.ts writes it); `pool` is "absent" or "unreadable" for a pool that is not there
+// or cannot be read; `file` is the machine's cue-mem-gb file; `stand` false leaves the stand-in out. It answers the pids
+// killed in order, the log's lines and the markers left.
+export async function watchdogPass({ table, holders = [], pool = "", file = "", env = {}, stand = true }) {
+  const tmp = await sh("mktemp -d");
+  const script = new URL("../../machine/watchdog.sh", import.meta.url).pathname;
+  try {
+    await sh(`mkdir -p '${tmp}/home/.config/pronto'`);
+    await Deno.writeTextFile(`${tmp}/table`, table.map(([p, pp, gb, cpu, comm]) => `${p} ${pp} ${Math.round(gb * 1048576)} ${cpu} ${comm}`).join("\n") + "\n");
+    await Deno.writeTextFile(`${tmp}/stand`, `#!/bin/sh\necho "$1" >> '${tmp}/kills'\n`);
+    await sh(`chmod +x '${tmp}/stand'`);
+    if (file) await Deno.writeTextFile(`${tmp}/home/.config/pronto/cue-mem-gb`, file);
+    if (pool !== "absent") {
+      await sh(`mkdir -p '${tmp}/pool'`);
+      for (const h of holders) {
+        await sh(`mkdir -p '${tmp}/pool/${h.dir}'`);
+        await Deno.writeTextFile(`${tmp}/pool/${h.dir}/pid`, String(h.pid));
+        if (h.weight !== null && h.weight !== undefined) await Deno.writeTextFile(`${tmp}/pool/${h.dir}/weight`, h.weight);
+      }
+      if (pool === "unreadable") await sh(`chmod 000 '${tmp}/pool'`);
+    }
+    const run = async () => (await new Deno.Command("bash", {
+      args: [script], clearEnv: true, stdout: "null", stderr: "null",
+      env: { HOME: `${tmp}/home`, CUE_WATCHDOG_PS_FILE: `${tmp}/table`, ...(stand ? { CUE_WATCHDOG_KILL: `${tmp}/stand` } : {}),
+        CUE_WATCHDOG_LEVEL: "100", CUE_WATCHDOG_SWAP_GB_NOW: "0", CUE_WATCHDOG_MAX_GB: "96", CUE_WATCHDOG_LOG: `${tmp}/log`, CUE_WATCHDOG_DIR: `${tmp}/state`,
+        CUE_WATCHDOG_POOLS: `${tmp}/pool`, ...env },
+    }).output()).code;
+    const code = await run();
+    const read = (f) => Deno.readTextFile(`${tmp}/${f}`).then((t) => t.split("\n").filter(Boolean), () => []);
+    return {
+      code, killed: (await read("kills")).map(Number), count: (await read("kills")).length, log: await read("log"),
+      markers: (await sh(`ls '${tmp}/state/killed' 2>/dev/null | sort -n`)).split("\n").filter(Boolean).map(Number),
+    };
+  } finally { await sh(`chmod -R u+rwx '${tmp}' 2>/dev/null; rm -rf '${tmp}'`); }
+}
+// Which watchdog markers put a killed claim in line again (slot.ts): pressure and total, never a cue's own size.
+export async function watchdogRequeue() {
+  const { requeues } = await import("../../harness/files/tests/slot.ts");
+  const { retryClaim, recordMem } = await import("../../harness/files/tests/slot.ts");
+  return {
+    total: requeues("total"), pressure: requeues("pressure"), over: requeues("over"), none: requeues(""),
+    // A 16 GB claim that peaked at 80 queues again with 80; its second kill, a kill for its own size and a job without a memory claim end the job.
+    first: retryClaim(1, 16, "SIGKILL", "total", 80), grown: retryClaim(1, 16, "SIGKILL", "pressure", 4), second: retryClaim(2, 80, "SIGKILL", "total", 80),
+    // What the second attempt's record says while the job holds 5, 17 and 90 GB (it was admitted with 80): never less than 80.
+    record: [5, 17, 90].map((gb) => recordMem(retryClaim(1, 16, "SIGKILL", "total", 80), gb)),
+    // The peak is rounded to two decimals before it is a claim.
+    rounded: retryClaim(1, 16, "SIGKILL", "total", 80.12345),
+    overKill: retryClaim(1, 16, "SIGKILL", "over", 80), noMem: retryClaim(1, 0, "SIGKILL", "total", 80), exited: retryClaim(1, 16, null, "total", 80),
+  };
+}
+// A job the watchdog killed for the total, queued again (PRONTO-4721): the retry's record, read while its command runs, still says
+// what it was admitted with (the first attempt's peak), not what the command holds now. The first attempt holds 150 MB, writes the
+// marker the watchdog leaves for its own pid and kills itself; the second (told apart by a flag file) idles and copies its own record.
+export async function retryRecord() {
+  const tmp = await sh("mktemp -d");
+  try {
+    await sh(`mkdir -p '${tmp}/pool' '${tmp}/home' '${tmp}/wd/killed'`);
+    const script = `
+      const t = ${JSON.stringify(tmp)}, d = Deno.env.get("STACK_POOL") + "/job-" + Deno.env.get("STACK_JOB");
+      const second = (() => { try { Deno.statSync(t + "/flag"); return true; } catch { return false; } })();
+      if (!second) {
+        Deno.writeTextFileSync(t + "/flag", "1");
+        const a = new Uint8Array(150 * 1024 * 1024); for (let i = 0; i < a.length; i += 4096) a[i] = 1;
+        await new Promise((r) => setTimeout(r, 2500));
+        // The buffer is read after the wait, so it is live (and resident) until the kill: unread, it can be collected and Linux gives its pages back.
+        if (a[4096] !== 1) throw new Error("buffer lost");
+        Deno.writeTextFileSync(t + "/wd/killed/" + Deno.pid, "total 0.1\\n");
+        Deno.kill(Deno.pid, "SIGKILL");
+        await new Promise((r) => setTimeout(r, 10000));
+      } else {
+        await new Promise((r) => setTimeout(r, 3000));
+        Deno.copyFileSync(d + "/weight", t + "/record");
+      }`;
+    const o = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--mem", "0.01", "--what", "retry record", "--", Deno.execPath(), "eval", "--no-config", "--no-lock", script],
+      env: { STACK_POOL: `${tmp}/pool`, HOME: `${tmp}/home`, CUE_WATCHDOG_DIR: `${tmp}/wd`, CUE_MIN_FREE_PCT: "0" }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(90_000),
+    }).output().catch(() => undefined);
+    const record = await sh(`cat '${tmp}/record' 2>/dev/null`);
+    const mem = / mem=([0-9.]+)/.exec(record)?.[1];
+    // The number, not only whether it is enough: a record with no mem= and one with a small mem= must not look alike.
+    return { code: o?.code ?? -1, said: /in line again/.test(decode(o?.stderr ?? new Uint8Array())), held: Number(mem) >= 0.1 ? true : `mem=${mem ?? "none"} record=${record.slice(0, 120)}` };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }

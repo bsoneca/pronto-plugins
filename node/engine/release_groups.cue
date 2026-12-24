@@ -1,19 +1,21 @@
 // Each group sources tests/release/<name>.nu with its cases and private helpers.
 // Integration groups load helpers/flow.nu. Direct groups import their machine.
-required: ["release_test.nu", "release_groups.cue", "release.nu"]
+required: ["release_test.nu", "release_groups.cue", "release.nu", "fixtures/fake-kubectl", "schema/node.cue"]
 
 // Non-module reads: sandbox copies a whole app; cue export evaluates a
 // package, including tests/tenant.cue's import of tests/externalsecret.
 _game:    ["tenant", "tenant-release", "push", "release"]
 _package: ["cluster-rollout", "cross-machine", "registry-recovery"]
 readers: {
-	"^fixtures/game/":           _game
-	"^fixtures/fake-cue$":       _game
-	"^fixtures/aprende/":        [for name, _ in groups if name != "tenant" && name != "tenant-release" {name}]
-	"^fixtures/database-stage/": ["render"]
-	"^tests/[^/]+[.]cue$":       _package
-	"^tests/externalsecret/":    ["tenant", for name in _package {name}]
-	"^host[.]cue$":              ["cross-machine"]
+	// Subprocesses import engine code dynamically, beyond Nu's view files, nested modules too.
+	"^(?!tests/|fixtures/).*[.]nu$": [for name, _ in groups {name}]
+	"^fixtures/game/":               _game
+	"^fixtures/fake-cue$":           _game
+	"^fixtures/aprende/":            [for name, _ in groups if name != "tenant" && name != "tenant-release" {name}]
+	"^fixtures/database-stage/":     ["render"]
+	"^tests/[^/]+[.]cue$":           _package
+	"^tests/externalsecret/":        ["tenant", for name in _package {name}]
+	"^host[.]cue$":                  ["cross-machine"]
 }
 
 groups: close({
@@ -346,5 +348,11 @@ groups: {
 		"test_the_buildx_nearest_the_front_of_the_path_wins",
 		"test_the_apps_compose_plugin_is_the_one_that_renders",
 		"test_a_tenants_build_targets_are_names_and_buildx_may_be_dockers_own",
+		"test_a_bake_that_never_ends_is_stopped_with_everything_it_started",
+		"test_a_bounded_bake_gets_its_stdin_and_answers_its_own_exit_code_and_output",
+		"test_a_bake_is_not_started_when_the_limit_cannot_be_set_up",
+		"test_a_wrapper_whose_flag_file_is_not_writable_starts_nothing",
+		"test_a_signal_to_the_wrapper_stops_the_bake_and_the_timer_at_once",
+		"test_a_bakes_lines_are_stamped_while_it_still_runs",
 	]
 }

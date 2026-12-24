@@ -297,6 +297,19 @@ HEALTHCHECK --interval=1s CMD [\"pg_isready\"]
 	assert equal (do $with $stage $"docker-image://($base)") {ref: $base, name: "libraries_mecha-database-image"}
 	# Anything that could add an extension the full image has and the base lacks keeps the primary on the full image.
 	assert ((do $with $"($stage)RUN apt-get install -y postgresql-16-pgvector\n" $"docker-image://($base)") | is-empty) "a RUN"
+	# The one RUN mecha 0.78's stage has makes an empty folder for its own data directory, which the primary does not use: read as nothing, whole line for whole line.
+	let datadir = "RUN install -d -o 999 -g 999 -m 0700 /postgresql-data"
+	assert equal (do $with $"($stage)($datadir)\nUSER 999:999\n" $"docker-image://($base)") {ref: $base, name: "libraries_mecha-database-image"} "mecha 0.78's data directory"
+	for other in [
+		{why: "another folder", run: "RUN install -d -o 999 -g 999 -m 0700 /usr/lib/postgresql/18/lib"}
+		{why: "a second folder", run: $"($datadir) /usr/lib/postgresql/18/lib"}
+		{why: "another owner", run: "RUN install -d -o 0 -g 0 -m 0700 /postgresql-data"}
+		{why: "another mode", run: "RUN install -d -o 999 -g 999 -m 0777 /postgresql-data"}
+		{why: "a second command", run: $"($datadir) && apt-get install -y postgresql-18-pgvector"}
+		{why: "a second command on a continuation line", run: $"($datadir) \\\n  && apt-get install -y postgresql-18-pgvector"}
+		{why: "a mount", run: ($datadir | str replace "RUN " "RUN --mount=type=bind,from=database_ctxs,target=/x ")}
+		{why: "a second RUN after it", run: $"($datadir)\nRUN apt-get install -y postgresql-18-pgvector"}
+	] { assert equal (do $with $"($stage)($other.run)\n" $"docker-image://($base)") null $"a RUN with ($other.why) keeps the full image" }
 	assert ((do $with $"($stage)ADD https://example.com/ext.so /usr/lib/\n" $"docker-image://($base)") | is-empty) "an ADD"
 	assert ((do $with $"($stage)COPY --from=database_ctxs /x /x\n" $"docker-image://($base)") | is-empty) "a copy from another stage"
 	assert ((do $with $stage "docker-image://bonitao/mecha-database:0.22.0") | is-empty) "a base not pinned by digest"
@@ -389,22 +402,25 @@ def test_the_clusters_spec_does_not_move_with_the_databases_files [] {
 # and so whose full image's digest differs, are rendered. A Cluster that renders the same is a server-side apply that changes nothing, and the apiserver bumps no generation.
 def test_a_release_that_changes_only_sql_leaves_the_cluster_unchanged [] {
 	print "test an app's real database stage keeps the Cluster on the base, so two releases that change only its SQL render the same Cluster..."
-	let w = (sandbox)
-	let dir = (mktemp -d -t node-dbstage.XXXXXX | str trim)
-	cp ($engine_dir | path join fixtures database-stage Dockerfile.cabana) ($dir | path join Dockerfile.database)
-	let base = $"bonitao/mecha-database:0.63.0@sha256:('b' | fill --character b --width 64)"
-	let compose = {services: {database: {build: {context: $dir, dockerfile: "Dockerfile.database", target: "database", args: {BAYT_DIR: ""}, additional_contexts: {libraries_mecha-database-image: $"docker-image://($base)"}}}}} | to yaml
-	let found = ($compose | render database-base)
-	# what the push step makes of the stage: the base's own digest where it is a base, nothing where it is not
-	let pushed = {|db: string| (["database" "crud" "electric" "auth" "caddy" "migrate"] | each {|s| [$s {tag: (if $s == "database" { "17" } else { "release" }), digest: ("sha256:" + ($db | fill -c $db -w 64))}] } | into record) | if ($found | is-empty) { $in } else { $in | insert "database-base" {tag: "17", digest: ($found.ref | split row "@" | last)} } }
-	let render = {|p| let r = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts ($p | to nuon) ''\) '' | to json --raw")); assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"; $r.stdout | from json }
-	let cluster = {|objs| $objs | where kind == Cluster | first }
-	let one = (do $render (do $pushed "a"))
-	let two = (do $render (do $pushed "e"))
-	assert equal (do $cluster $one) (do $cluster $two) "the Cluster differs between two releases that change only the database's SQL: a release would roll its primary"
-	assert ($found | is-not-empty) "the stage names its base"
-	assert ((do $cluster $one | get spec.imageName) | str ends-with $"@sha256:('b' | fill -c b -w 64)") (do $cluster $one | get spec.imageName)
-	rm -rf $w.dir $dir
+	# Cabana's is mecha 0.63's stage; Coach's, on pronto 1.62.1, is mecha 0.78's, with its data directory's RUN and its USER.
+	for stage in ["Dockerfile.cabana" "Dockerfile.coach-1.62"] {
+		let w = (sandbox)
+		let dir = (mktemp -d -t node-dbstage.XXXXXX | str trim)
+		cp (release-input $"fixtures/database-stage/($stage)") ($dir | path join Dockerfile.database)
+		let base = $"bonitao/mecha-database:0.63.0@sha256:('b' | fill --character b --width 64)"
+		let compose = {services: {database: {build: {context: $dir, dockerfile: "Dockerfile.database", target: "database", args: {BAYT_DIR: ""}, additional_contexts: {libraries_mecha-database-image: $"docker-image://($base)"}}}}} | to yaml
+		let found = ($compose | render database-base)
+		# what the push step makes of the stage: the base's own digest where it is a base, nothing where it is not
+		let pushed = {|db: string| (["database" "crud" "electric" "auth" "caddy" "migrate"] | each {|s| [$s {tag: (if $s == "database" { "17" } else { "release" }), digest: ("sha256:" + ($db | fill -c $db -w 64))}] } | into record) | if ($found | is-empty) { $in } else { $in | insert "database-base" {tag: "17", digest: ($found.ref | split row "@" | last)} } }
+		let render = {|p| let r = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts ($p | to nuon) ''\) '' | to json --raw")); assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"; $r.stdout | from json }
+		let cluster = {|objs| $objs | where kind == Cluster | first }
+		let one = (do $render (do $pushed "a"))
+		let two = (do $render (do $pushed "e"))
+		assert equal (do $cluster $one) (do $cluster $two) $"($stage): the Cluster differs between two releases that change only the database's SQL: a release would roll its primary"
+		assert ($found | is-not-empty) $"($stage) names its base"
+		assert ((do $cluster $one | get spec.imageName) | str ends-with $"@sha256:('b' | fill -c b -w 64)") (do $cluster $one | get spec.imageName)
+		rm -rf $w.dir $dir
+	}
 }
 
 def test_the_initdb_job_replays_the_apps_raw_migrations [] {

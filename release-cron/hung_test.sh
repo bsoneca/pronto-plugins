@@ -4,15 +4,14 @@
 # child ignores TERM and outlives its parent. A wait for the slot, a sleep and no ceiling are not hung. Run as an app's copy is, in a scratch repository, with a fresh mktemp HOME, STACK_POOL and
 # RELEASE_ACTIVE, stub rehearsals, a stub `mise` and RELEASE_CRON_NO_BISECT=1: it never reads or writes the real state directory (~/.cache/pronto/release-cron), and nothing is released.
 # Each fake rehearsal outlasts its case (60 s or more) and a case that must end hung also checks its elapsed time, so a driver that never stops the rehearsal fails it.
-# The graces a stopped child gets before KILL (60 s, and 5 minutes for a rehearsal) are rewritten in the app's copy to 6 s and 2 s, as latchDir is (the signal's is the longer, so a driver that stops waiting for the children early shows).
+# The graces a stopped child gets before KILL (60 s, and 5 minutes for a rehearsal) are 6 s and 2 s here, set by the config the stub `mise` prints (releaseCron.stop; its margin of 2 is below the schema's least, which the config does not go through), as latchDir is rewritten in the app's copy (the signal's is the longer, so a driver that stops waiting for the children early shows).
 set -euo pipefail
 unset TZ RELEASE_CRON_PUBLISH RELEASE_CRON_REF RELEASE_CRON_AGAIN PRONTO_REHEARSE_AS GH_TOKEN GITHUB_TOKEN
 here=$(cd "$(dirname "$0")" && pwd -P)
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
 cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios
 cp "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
-sed -e "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" -e 's|^const STOP_GRACE = 60_000, TEARDOWN_GRACE = 300_000;|const STOP_GRACE = 6_000, TEARDOWN_GRACE = 2_000;|' "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
-grep -q '^const STOP_GRACE = 6_000, TEARDOWN_GRACE = 2_000;' apps/demo/release-cron/release-cron.ts || { echo "FAIL the graces are not rewritten: the constant moved" >&2; exit 1; }
+sed -e "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
 printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
 printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts
 printf '[env]\nX = "1"\n' > apps/demo/.mise.toml; echo one > apps/demo/tracked.txt
@@ -77,7 +76,7 @@ runcase() {
   cat > "$CONFIG" <<EOJ
 {"cron": {"steps": {"prepare":"prepare","slot":"slot","rehearse":"rehearse","android":"android","preview":"preview","beside":"rehearse+preview","preRelease":"pre-release","release":"release","confirm":"confirm","error":"error"},
  "scheduler": {"kind": "launchd"}, "target": {"kind": "command", "release": ["$T/bin/release.sh"], "serving": ["$T/bin/serving.sh"], "servingAfterRelease": false, "origin": "https://x.example"$pv},
- "rehearsal": {"command": ["$T/bin/rehearse.sh"], "slot": true, "holder": "x"$c}, "notify": {"kind": "none"}, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "x"}, "probes": {}}}
+ "rehearsal": {"command": ["$T/bin/rehearse.sh"], "slot": true, "holder": "x"$c}, "notify": {"kind": "none"}, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "stop": {"grace": 6, "teardown": 2, "margin": 2, "exitTimeout": 10}, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "x"}, "probes": {}}}
 EOJ
   [ -z "${SIGNAL_AFTER:-}${SIGNAL_ON:-}" ] || ( until [ -s "$PIDFILE" ]; do sleep 0.2; done; d=$(ps -o ppid= -p "$(head -1 "$PIDFILE")" | tr -d ' ')
     if [ -n "${SIGNAL_ON:-}" ]; then w=0; until grep -q "$SIGNAL_ON" "$T/out$n" 2>/dev/null || [ $w -ge 1200 ]; do sleep 0.05; w=$((w + 1)); done; else sleep "$SIGNAL_AFTER"; fi; kill -TERM "$d" ) &

@@ -85,7 +85,13 @@ the same wrapper at its root (`cue`, with `cue-budget/slot.ts`); the two claim o
   (`kern.memorystatus_level`) is under 10 % and swap in use over 8 GB, the largest `cue`, one per
   pass. Each kill is a line in `~/Library/Logs/pronto/cue-watchdog.log` (BRT, pid, size, reason,
   level, swap, folder, command). A cue killed under pressure, not for its own size, is put in line
-  again once by its holder, with its peak as its claim, so it is still evaluated. A `cue` that no
+  again once by its holder, with its peak as its claim, so it is still evaluated. It also holds the `cue`s together
+  to the budget: every pass adds up their resident memory, and over the cue memory budget (`CUE_MEM_GB`, the
+  machine's `~/.config/pronto/cue-mem-gb`, else half the RAM) with the cues the pool admitted alone within it, the
+  cues no pool holder with a cue memory claim stands above go, largest first, until the total is within it; over the
+  ceiling, the unadmitted first and then the admitted. One admitted evaluation over the budget alone is left, since
+  the pool admits the oldest claim whatever its size. A pool or holder record it cannot read counts its cues as
+  admitted. The holders are read from `$STACK_POOL`, `/tmp/pronto-stacks` and `~/.cache/pronto-stacks`; a pool anywhere else needs `CUE_WATCHDOG_POOLS`, or its cues count as unadmitted. A cue under 1 GB (`CUE_DIRECT_GB`, which the wrapper runs outside the pool) is not killed for the budget while the unadmitted ones that small hold a tenth of the budget at most together (past that they go like the rest), and is killed for the ceiling. An app whose `slot.ts` is older than this one does not queue a total kill again: its job just fails. A killed claim queues again with the larger of its claim and the peak it held. A cue the total rule kills is put in line again once, as after a pressure kill. `ps` leaves out the memory macOS has compressed, so under heavy pressure the total can read low. A `cue` that no
   pool holder is above, and that used over 200 % CPU (`CUE_WATCHDOG_HOT_PCT`) in two passes in a row,
   is moved to background priority (`taskpolicy -b`) and logged, never killed.
 
@@ -130,7 +136,7 @@ and does not touch Homebrew's files. It runs `brew unlink cue`, which takes Home
 `<prefix>/opt/cue`) in place, and writes `cue-plain` at that name. The script is the wrapper's front door: it hands the wrapper
 Homebrew's keg cue as `CUE_BUDGET_REAL` (the cue that ran before, now claiming) and runs it; it stops with 127, never running a cue
 unbudgeted, when the wrapper is not installed. Without the keg it puts mise's shims last on the PATH and the wrapper asks `mise exec`
-once for the folder's pinned cue. The wrapper leaves the script out of its search for the real cue by the same second line it
+once for the folder's pinned cue. The wrapper itself, when its search finds no cue but passed this script, runs the keg beside it (`<prefix>/opt/cue/bin/cue`): a folder that pins no cue, in a mise shell, still gets a cue, through the budget; a pinned cue ahead of it still wins. The wrapper leaves the script out of its search for the real cue by the same second line it
 leaves other wrappers out by, so the two never call each other.
 
 - Undo: `bin/pronto-machine plain-cue --remove` deletes the script and runs `brew link cue`. `bin/pronto-machine remove` does it too,

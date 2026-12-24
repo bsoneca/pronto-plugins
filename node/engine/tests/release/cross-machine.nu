@@ -1419,7 +1419,7 @@ def test_the_prune_outcome_is_recorded_in_the_release_configmap [] {
 
 def test_the_prunes_bookkeeping_never_fails_a_live_release [] {
 	print "test a failure of the prune's bookkeeping (outcome, lock, lease, API) ends a live release with status 3, a failure of its own record still fails it, a hung tunnel is reopened once (tests/prune_bookkeeping.cue)..."
-	let r = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests -e pruneBookkeeping --out json } | complete)
+	let r = (test-data pruneBookkeeping)
 	assert equal $r.exit_code 0 $r.stderr
 	mut failed = []
 	for c in ($r.stdout | from json | transpose name spec) {
@@ -1747,7 +1747,7 @@ def test_schema_from_is_refused_where_it_cannot_be_read [] {
 
 def test_every_module_the_engine_uses_is_one_the_host_writes [] {
 	print "test every module the engine's files use is a file host.cue writes..."
-	let host = (open --raw ($engine_dir | path join host.cue))
+	let host = (open --raw (release-input host.cue))
 	let files = (glob $"($engine_dir)/**/*.nu" | where {|f| not ($f | str ends-with "_test.nu") and not ($f | str contains "/tests/") and not ($f | str contains "/fixtures/") })
 	assert (($files | length) > 5) "found the engine's files"
 	let used = (used-modules $files)

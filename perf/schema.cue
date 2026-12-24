@@ -141,7 +141,9 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 	}
 
 	_days:         strconv.Atoi(strings.TrimSuffix(P_window, "d"))
-	_ratioWindows: list.Concat([_perfWindows, [if !list.Contains(_perfWindows, P_window) {P_window}]])
+	// The budget window's own ratio is read only by the dashboard's budget panels and scans the whole window: a group of its own, every 4m,
+	// keeps it out of the burn alerts' 30s cycle.
+	_windowOnly: [if !list.Contains(_perfWindows, P_window) {P_window}]
 
 	// Each histogram's boundaries, the SLO's own among them, ascending.
 	buckets: {
@@ -201,7 +203,7 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 				expr:   "vector(\(s.budget))"
 				labels: slo: s.kind
 			}],
-			[for s in _slis for w in _ratioWindows {
+			[for s in _slis for w in _perfWindows {
 				record: "perf:\(s.kind)_errors:ratio_rate\(w)"
 				expr:   (s.errors & {"w": w}).expr
 				labels: slo: s.kind
@@ -236,6 +238,14 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 				annotations: summary: "no session has reported for six hours: the perf SLOs are measuring nothing"
 			}],
 		])
+	}, for w in _windowOnly if len(_slis) > 0 {
+		name:     "perf-window"
+		interval: "4m"
+		rules: [for s in _slis {
+			record: "perf:\(s.kind)_errors:ratio_rate\(w)"
+			expr:   (s.errors & {"w": w}).expr
+			labels: slo: s.kind
+		}]
 	}]
 
 	// The collector: Vector, reading the reporter's batches and writing each

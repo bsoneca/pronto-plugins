@@ -23,7 +23,7 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/unit/schema.cue` | what a unit case may say, among it a `sessions` step: real Postgres sessions with overlap (see below) |
 | `tests/gate/upgrade-from-released.ts` | the last release's database, carried forward for `integrate@local`'s gate (from the runtime that has one, else this copy) |
 | `tests/browser.ts` | the browsers a run launches, shut down however it ends |
-| `tests/lint.ts` | the release guards `test` runs: generated files, the image's files, the schema, hand-written `*.test.ts`/`*.test.js` (`tests`: tests are data), the size of a Dockerfile instruction's argument (`run [bytes]`, default 65,536; the app's check passes its own ceiling) |
+| `tests/lint.ts` | the release guards `test` runs: generated files, the image's files (a check driver's reads, and each service image's own imports: what its entrypoint and `deno cache` roots import must be where a COPY puts it; what the check cannot read it prints as `limit:` lines, and an unknown image fails), the schema, hand-written `*.test.ts`/`*.test.js` (`tests`: tests are data), the size of a Dockerfile instruction's argument (`run [bytes]`, default 65,536; the app's check passes its own ceiling) |
 | `tests/scenarios.ts` | runs an app's scenarios (`tests/scenarios/*.cue`) in browsers against its door |
 | `tests/scenarios/schema.cue` | what a scenario may say, and the facts the runner reads beside the scenarios |
 | `tests/scenarios/select.ts` | which scenarios the runner runs: their inputs as at their last green run |
@@ -40,6 +40,16 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/scenarios/stack.ts` | what the runner does before a local stack's first scenario (`stackReady`: loopback door under a slot or a local run, never production) and the presses a guest's sign-up is made of |
 | `tests/scenarios/migrations.ts` | where an app keeps its migrations (`migrationDirs(root)`: the defaults and `.pronto/check-inputs.json`'s), read on the host by the rehearsal and passed to `rehearsalPlan`; imported by no driver an image runs, so `guard-image` never sees its path literals |
 | `tests/slow.ts` | the throttling a slowed scenario's pages get, as a preview's |
+
+`tests/lint.ts image` reads a service from the script its image's own ENTRYPOINT or CMD starts, and from the scripts that Dockerfile caches. A command that replaces the entrypoint from outside the image is not read: a compose `command:` or `entrypoint:`, a Kubernetes container `command`/`args`, a Cloud Run job's `command`/`args` (infra/gcp `runJobs`). Compose has such commands only on check drivers (`check-*`, `integrate`), which the driver check covers; the node engine's manifests take their commands from compose or run external images; one Cloud Run job, Studio's `studio-check`, runs `/app/builder/job.ts` through its args, and is covered only because the builder's Dockerfile also caches that file. A script started that way must also be a `RUN deno cache` root of its image, or its imports go unchecked.
+
+How a service image is read (`tests/lint.ts image`, the `service images` section): the stage's files are laid out in a scratch folder at their container paths (COPY of files, folders, globs as BuildKit expands them, `--parents`, `--exclude`, `.dockerignore`, heredocs, JSON form, parent stages and `COPY --from` of the app), and `deno info --json --no-remote --no-npm` runs there for each script the stage starts or caches, with that command's own `--config`/`--import-map`/`--no-config`. The check fetches nothing and runs no app code. Its limits, besides the ones it prints as `limit:` lines on every run:
+
+- The host's deno reads the graph, not the image's: a different deno version can resolve differently (a service on an older deno image is read by whatever deno runs the gate).
+- Files a `RUN` creates or removes, `ADD` of archives or URLs, a per-Dockerfile ignore file (`Dockerfile.x.dockerignore`), `COPY --chmod/--chown/--link`, symlinks, and a `cd` into a computed path are not modelled.
+- A `package.json` in the image is not read (a bare name it names does not resolve); `deno.json` `scopes` are deno's own.
+- Only files deno reads are copied (code and JSON); any other file is an empty one, so a service that reads an asset's content at start is checked for its presence only.
+- Reads other than `new URL("./f", import.meta.url)` and `join(import.meta.dirname, "f")` (a string path passed to `Deno.readFile`, an `open`, a script argument) are not followed; `import.meta.dirname/filename/resolve` otherwise, and a computed `import()`, are limits.
 
 The scenario files above go only to an app that runs scenarios (it has `tests/scenarios.ts`).
 
@@ -168,12 +178,24 @@ repository variable `NODE_RELEASE_REUSE` to `off` to force execution. Main, `UNI
 the engine contracts, still run on a hit.
 
 `release_test.nu --plan` checks each case has one owner and reports each group's inputs.
-A change inside `node/engine/tests/release/` reruns the groups that load that file. Only
-the independent plugin directories and exact unit test paths in `check-shadow.cue` can
-otherwise change without forcing every group. The planner exports `release_groups.cue`
-alone. The later unit step still vets the whole unit package and runs devflow. A new
-test path, an unknown base, a shared helper, engine or workflow change, or a
-failed input check forces execution. An invalid plan runs the original full command.
+Nu reports the modules each group loads, including transitive test helpers. For data
+read at runtime, `release_groups.cue` names the readers. For example, a game fixture
+edit reruns `tenant`, `tenant-release`, `push` and `release`. Keep fixture copies,
+test package exports and host reads behind `release-input` so a new reader missing
+from the inventory fails its group, and `--plan` fails on a line of `release_test.nu`
+or the group and helper files that reads guarded data without `release-input`. Shared
+engine code, unassigned files and every root or nested engine module belong to every
+group. An invalid plan runs the original full command.
+
+Before the engine runs, CI checks the restored key belongs to a main push of this
+repository's CI workflow. Each skip needs matching inputs in both that cache and
+the latest successful main run's artifact. An independent change can advance the
+base without losing passes. A failed main rerun on the same inputs quarantines the
+group even while the artifact is green. Missing provenance, a workflow, tool or
+inventory change, or an unknown path forces a full run. Outside
+the engine, only the directories and exact paths reviewed in `check-shadow.cue`
+can change without invalidating every group. The harness templates are independent;
+the selector and store that CI imports from `tests/unit` remain shared.
 
 CI installs the tools and resolves fixture modules before comparing any group. It hashes
 the installed tools, runtimes and CUE cache, then runs against that cache offline. The
