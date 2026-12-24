@@ -57,6 +57,7 @@ def main [] {
 	test_a_database_that_refuses_connections_and_is_lost_fails_the_drill
 	test_a_stored_key_store_with_the_token_pieces_gets_them_in_the_recovery_cluster
 	test_an_unrelated_projected_volume_is_not_a_token
+	test_the_default_pod_token_volume_is_not_the_google_one
 	test_a_cluster_create_of_unknown_outcome_deletes_nothing
 	test_the_steps_after_a_made_backup_are_not_the_ones_before_it
 	print "\nAll node restore tests passed."
@@ -997,5 +998,32 @@ def test_the_steps_after_a_made_backup_are_not_the_ones_before_it [] {
 	assert ($lines | any {|l| $l | str starts-with "1. wait until app-restore in scratch is ready" }) $r.stderr
 	assert ($lines | any {|l| $l =~ "^3. then take its first base backup: echo '" }) $r.stderr
 	assert (not ($lines | any {|l| $l | str starts-with "0. open the tunnel" })) "an untunnelled run does not"
+	rm -rf $d
+}
+
+def test_the_default_pod_token_volume_is_not_the_google_one [] {
+	print "test a projected volume shaped like Kubernetes' default (a token, kube-root-ca.crt, the namespace) is no Google token: ignored for a stored-key store, refused for a keyless one, and never mistaken for the credential file when the Google variables are there..."
+	let default_sources = [{serviceAccountToken: {path: "token", expirationSeconds: 3607}} {configMap: {name: "kube-root-ca.crt", items: [{key: "ca.crt", path: "ca.crt"}]}} {downwardAPI: {items: [{path: "namespace", fieldRef: {fieldPath: "metadata.namespace"}}]}}]
+	let src = {status: {}, spec: {imageName: "i", postgresUID: 999, postgresGID: 999, storage: {size: "1Gi"}, projectedVolumeTemplate: {sources: $default_sources}}}
+	let d = (fake-world)
+	$src | to json | save -f ($d | path join cluster.json)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	assert (applied $d | where kind == "Cluster" | first | get spec | get -o projectedVolumeTemplate | is-empty) "the default volume is not carried"
+	assert (applied $d | where kind == "ConfigMap" | is-empty) "no credential file is made"
+	rm -rf $d
+	let d = (fake-world)
+	"" | save -f ($d | path join keyless)
+	$src | to json | save -f ($d | path join cluster.json)
+	let k = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert ($k.exit_code != 0) "a keyless store without the token is refused"
+	rm -rf $d
+	# the Google variables with only the default volume: no credential file to find, so refused rather than guessed
+	let d = (fake-world)
+	let vars = [{name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/projected/credentials.json"} {name: "GOOGLE_CLOUD_PROJECT", value: "proj"}]
+	($src | merge deep {spec: {env: $vars}}) | to json | save -f ($d | path join cluster.json)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch")
+	assert ($r.exit_code != 0)
+	assert (not (open --raw ($d | path join calls.log) | str contains " create ")) "nothing was written"
 	rm -rf $d
 }

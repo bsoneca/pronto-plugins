@@ -280,7 +280,7 @@ export def store-secret [obj: record]: nothing -> any {
 # traded for: the source's own, or `account` (the account's name, in the same project), which a drill uses to read as `backup-restore` and not as the database's writer.
 export def google-wiring [cluster: record, cm: record, --account: string = ""]: nothing -> record {
 	let sources = ($cluster.spec.projectedVolumeTemplate?.sources? | default [])
-	let names = ($sources | each {|s| $s.configMap?.name? } | compact)
+	let names = (credential-configmaps $sources)
 	let vars = ($cluster.spec.env? | default [] | where {|e| $e.name in [GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CLOUD_PROJECT] })
 	if ($names | is-empty) or ($vars | length) != 2 { error make {msg: "the Cluster has no token volume and GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_CLOUD_PROJECT: it is no keyless Google store's"} }
 	let project = ($vars | where name == GOOGLE_CLOUD_PROJECT | get 0.value)
@@ -378,6 +378,12 @@ def undo-creates [to: string, restored: string, made: list, failed: any]: nothin
 	$"what this run made in ($to) was deleted($left)($unsure)"
 }
 
+# The ConfigMaps of a projected volume that carry the credential file (an item `credentials.json`): the Google one, never Kubernetes' default volume (its token, `kube-root-ca.crt` and the namespace),
+# whose ConfigMap is no credential file.
+def credential-configmaps [sources: any]: nothing -> list<string> {
+	$sources | default [] | where {|s| ($s.configMap?.items? | default [] | any {|i| $i.path? == "credentials.json" or $i.key? == "credentials.json" }) } | each {|s| $s.configMap.name }
+}
+
 # The Cluster's token wiring (volume, variables, credential file) read from the live source, or null when the store is neither keyless nor has the Cluster a token volume. A keyless store signs in with
 # the token; a store with a stored key may carry the token pieces too (`google: {token}`), and a recovery Cluster has them whenever the source does. `account` is the login to read as (empty: the source's).
 def wiring-of [namespace: string, cluster: string, store: string, --account: string = ""]: nothing -> any {
@@ -386,7 +392,7 @@ def wiring-of [namespace: string, cluster: string, store: string, --account: str
 	# An unrelated projected volume is no token: the Google variables say it is one.
 	let has_vars = (($c.spec.env? | default [] | where {|e| $e.name in [GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CLOUD_PROJECT] } | length) == 2)
 	if not $keyless and not ($has_vars and ($c.spec.projectedVolumeTemplate? | default null) != null) { return null }
-	let name = ($c.spec.projectedVolumeTemplate?.sources? | default [] | each {|s| $s.configMap?.name? } | compact | get -o 0)
+	let name = (credential-configmaps $c.spec.projectedVolumeTemplate?.sources? | get -o 0)
 	if $name == null { error make {msg: $"($store) ($cluster) has a token volume or a keyless store but no credential file in it: ($cluster) has no token volume with a credential file"} }
 	google-wiring $c (kj -n $namespace get configmap $name) --account $account
 }
