@@ -99,6 +99,7 @@ bin/pronto-analytics metal --ssh user@203.0.113.7 --project brawl-chess \
 `metal` itself takes `--backup s3://bucket/folder --backup-endpoint https://…`, required (or an explicit `--no-backup`, which
 warns): the Cluster is applied with the backup, never without it, and the run fails unless the live Cluster then holds the
 plugin, the ScheduledBackup and the ObjectStore (common/db_backup.nu, shared with errors and both brokers).
+A store at Google takes `--backup gs://bucket/folder` and, as `--backup-endpoint`, `google` (a stored key, the Secret `analytics-db-backup-gcs`, key `credentials.json`) or `google,<provider>,<login>` (no key: the pod's own token; the Cluster gains a projected volume and `GOOGLE_CLOUD_PROJECT`, so its pods are replaced). Every store is gzip and cleaned every 6 hours, as common/db_backup.nu's header says.
 `bin/pronto-analytics metal backup --ssh … --kubeconfig … --backup s3://bucket/folder --backup-endpoint https://…`
 backs both databases up, as the node's other databases: CloudNativePG's barman-cloud plugin archives the
 WAL as it fills, a base backup runs nightly at 06:00 UTC, and 30 days are kept. The bucket's keys are the

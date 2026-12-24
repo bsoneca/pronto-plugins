@@ -121,19 +121,76 @@ assert error { db_backup require s3://bucket/x https://s3.example.com true ident
 db_backup require s3://bucket/x https://s3.example.com false identity-broker-db
 db_backup require "" "" true identity-broker-db
 # After the apply the live Cluster is read: the run fails when the plugin, the ScheduledBackup or the ObjectStore is not there.
-let live = {|have: list<string>| {|cmd: string|
-	if ($cmd | str contains "barmanObjectName") { if "plugin" in $have { "x-db-backup" } else { "" } } else if ($cmd | str contains "spec.plugins") { if "plugin" in $have { "barman-cloud.cloudnative-pg.io" } else { "" } } else if ($cmd | str contains "scheduledbackup") { if "sched" in $have { "x-db" } else { "" } } else if ($cmd | str contains "destinationPath") { "s3://bucket/x" } else if ($cmd | str contains "objectstore") { if "store" in $have { "x-db-backup" } else { "" } } else { "" }
+let live = {|have: list<string>, creds: string = "s3", path: string = "s3://bucket/x"| {|cmd: string|
+	if ($cmd | str contains "s3Credentials") { if $creds in ["s3" "both"] { "{\"accessKeyId\":{}}" } else { "" } } else if ($cmd | str contains "googleCredentials") { if $creds in ["google" "both"] { "{\"gkeEnvironment\":true}" } else { "" } } else if ($cmd | str contains "barmanObjectName") { if "plugin" in $have { "x-db-backup" } else { "" } } else if ($cmd | str contains "spec.plugins") { if "plugin" in $have { "barman-cloud.cloudnative-pg.io" } else { "" } } else if ($cmd | str contains "scheduledbackup") { if "sched" in $have { "x-db" } else { "" } } else if ($cmd | str contains "destinationPath") { $path } else if ($cmd | str contains "objectstore") { if "store" in $have { "x-db-backup" } else { "" } } else { "" }
 } }
 db_backup verify (do $live [plugin sched store]) kubectl ns x-db
 db_backup verify (do $live [plugin sched store]) kubectl ns x-db s3://bucket/x
 assert error { db_backup verify (do $live [plugin sched store]) kubectl ns x-db s3://bucket/other } "verify passed with another bucket"
+# The live store's credentials are of the bucket's kind: the path matches in every case, so only the kind can fail.
+db_backup verify (do $live [plugin sched store] google gs://bucket/x) kubectl ns x-db gs://bucket/x
+assert error { db_backup verify (do $live [plugin sched store] google s3://bucket/x) kubectl ns x-db s3://bucket/x } "verify passed an s3 bucket with Google's credentials"
+assert error { db_backup verify (do $live [plugin sched store] s3 gs://bucket/x) kubectl ns x-db gs://bucket/x } "verify passed a gs bucket with S3's credentials"
+assert error { db_backup verify (do $live [plugin sched store] none gs://bucket/x) kubectl ns x-db gs://bucket/x } "verify passed a gs bucket with no credentials"
+assert error { db_backup verify (do $live [plugin sched store] both gs://bucket/x) kubectl ns x-db gs://bucket/x } "verify passed a gs bucket that also has S3 keys"
+assert error { db_backup verify (do $live [plugin sched store] both s3://bucket/x) kubectl ns x-db s3://bucket/x } "verify passed an s3 bucket that also has Google credentials"
 for missing in [[sched store] [plugin store] [plugin sched]] { assert error { db_backup verify (do $live $missing) kubectl ns x-db } $"verify passed without ($missing)" }
 assert error { db_backup require s3://bucket/x http://s3.example.com false x-db } "an http endpoint is refused"
 assert error { db_backup require bucket/x https://s3.example.com false x-db } "a backup that is no s3 url is refused"
 let keys = {|have: string| {|cmd: string| $have } }
-db_backup keys-present (do $keys "ACCESS_KEY_ID ACCESS_SECRET_KEY ") kubectl ns x-db-backup-s3
-assert error { db_backup keys-present (do $keys "ACCESS_KEY_ID ") kubectl ns x-db-backup-s3 }
-assert error { db_backup keys-present (do $keys "") kubectl ns x-db-backup-s3 }
+db_backup keys-present (do $keys "ACCESS_KEY_ID ACCESS_SECRET_KEY ") kubectl ns x-db https://s3.example.com
+assert error { db_backup keys-present (do $keys "ACCESS_KEY_ID ") kubectl ns x-db https://s3.example.com }
+assert error { db_backup keys-present (do $keys "") kubectl ns x-db https://s3.example.com }
+
+# A store at Google (common/db_backup.nu): with a stored key only the ObjectStore differs from an S3 store's, and the Cluster is the same; with no key the
+# Cluster gains the token's projected volume and the two variables, and the credential file is a ConfigMap. Every store is gzip and cleaned every 6 hours.
+let prov = "projects/1/locations/global/workloadIdentityPools/backup-node/providers/node-k3s"
+let login = "backup-x@proj-1.iam.gserviceaccount.com"
+let at = {|bucket: string, endpoint: string| db_backup objects --db x-db --bucket $bucket --endpoint $endpoint --namespace ns --part-of pronto-x }
+let contabo = (do $at s3://bucket/x https://s3.example.com)
+let keyed = (do $at gs://bucket/x google)
+let keyless = (do $at gs://bucket/x $"google,($prov),($login)")
+let store_of = {|b: record| $b.objects | where kind == ObjectStore | first }
+for b in [$contabo $keyed $keyless] {
+	let st = (do $store_of $b)
+	assert equal [$st.spec.configuration.data $st.spec.configuration.wal $st.spec.instanceSidecarConfiguration] [{compression: gzip} {compression: gzip} {retentionPolicyIntervalSeconds: 21600, logLevel: info}]
+}
+assert equal $keyed.cluster $contabo.cluster "a stored key at Google leaves the Cluster as it was"
+assert equal ($keyed.objects | where kind != ObjectStore) ($contabo.objects | where kind != ObjectStore)
+assert equal (do $store_of $keyed).spec.configuration {destinationPath: "gs://bucket/x", googleCredentials: {applicationCredentials: {name: x-db-backup-gcs, key: credentials.json}}, data: {compression: gzip}, wal: {compression: gzip}}
+assert equal [(do $store_of $contabo).spec.retentionPolicy (do $store_of $keyed).spec.retentionPolicy (do $store_of $keyless).spec.retentionPolicy] [30d 21d 21d]
+assert equal $keyed.secret x-db-backup-gcs
+assert equal $keyless.secret null
+# barman-cloud refuses a Google store with no `googleCredentials`; `gkeEnvironment` and no key leave the pod's own environment to sign in.
+assert equal (do $store_of $keyless).spec.configuration {destinationPath: "gs://bucket/x", googleCredentials: {gkeEnvironment: true}, data: {compression: gzip}, wal: {compression: gzip}}
+assert equal ($keyless.cluster | reject projectedVolumeTemplate env) $contabo.cluster
+assert equal $keyless.cluster.projectedVolumeTemplate {sources: [
+	{serviceAccountToken: {path: token, audience: backup-node, expirationSeconds: 3600}}
+	{configMap: {name: x-db-backup-google, items: [{key: credentials.json, path: credentials.json}]}}
+]}
+assert equal $keyless.cluster.env [{name: GOOGLE_APPLICATION_CREDENTIALS, value: /projected/credentials.json} {name: GOOGLE_CLOUD_PROJECT, value: proj-1}]
+# The ConfigMap the volume asks for is the one rendered, and the credential file is whole.
+let cm = ($keyless.objects | where kind == ConfigMap | first)
+assert equal ($keyless.cluster.projectedVolumeTemplate.sources | where {|x| "configMap" in ($x | columns) } | get configMap.name) [$cm.metadata.name]
+assert equal $cm.metadata.name x-db-backup-google
+assert equal ($cm.data."credentials.json" | from json) {
+	type: external_account
+	audience: $"//iam.googleapis.com/($prov)"
+	subject_token_type: "urn:ietf:params:oauth:token-type:jwt"
+	token_url: "https://sts.googleapis.com/v1/token"
+	credential_source: {file: /projected/token}
+	service_account_impersonation_url: $"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/($login):generateAccessToken"
+}
+# The flags: a Google bucket takes `google` or the keyless triple, never an endpoint; an S3 bucket never takes google.
+db_backup require gs://bucket/x google false x-db
+db_backup require gs://bucket/x $"google,($prov),($login)" false x-db
+assert error { db_backup require s3://bucket/x google false x-db } "an s3 bucket with a google store is refused"
+assert error { db_backup require gs://bucket/x https://s3.example.com false x-db } "a gs bucket with an s3 endpoint is refused"
+assert error { db_backup require gs://bucket/x "google,projects/1,x@y.com" false x-db } "a keyless store needs the provider's whole path and a service account"
+# A keyless store waits for no Secret; a stored key waits for credentials.json.
+db_backup keys-present (do $keys "") kubectl ns x-db $"google,($prov),($login)"
+db_backup keys-present (do $keys "credentials.json ") kubectl ns x-db google
+assert error { db_backup keys-present (do $keys "ACCESS_KEY_ID ACCESS_SECRET_KEY ") kubectl ns x-db google } "S3's keys are not a Google key"
 print "metal_test: ok"
 
 # --secrets: the SOPS file's manifests, held to the Secret the broker reads (common/sops.nu).

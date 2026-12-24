@@ -1644,6 +1644,51 @@ export def check-node-build [node: record, fwd: record] {
 	}
 }
 
+# The Secret a release reads for its backups' store, and what to leave out of the SOPS decrypt: a production release reads it (none for a store that
+# signs in with the token alone), a preview writes no backups and so reads none and leaves the file's out.
+export def backups-secret [node: record]: nothing -> record {
+	let on = (($node.backups? | default null) != null and ($node.preview | is-empty))
+	let reads = if ($node.backups? | default null) != null { $node.backups.credentials? | default null } else { null }
+	{on: $on, reads: $reads, skip: (if $reads != null and not $on { [$reads] } else { [] })}
+}
+
+# Why the backups' Secret cannot be read, or null: a production release reads it from the SOPS file or from the namespace, and a store that signs in
+# with the token alone reads none. `live` says whether the namespace already holds a Secret of that name.
+export def backups-secret-missing [b: record, secrets: list, live: closure, namespace: string]: nothing -> any {
+	if (not $b.on) or $b.reads == null { return null }
+	if ($secrets | where {|s| $s.metadata.name == $b.reads } | is-not-empty) { return null }
+	if (do $live $b.reads) { return null }
+	$"Node.backups reads the Secret ($b.reads), which is neither in the SOPS file nor in ($namespace)"
+}
+
+# What stops a keyless store from being applied now, as a list of reasons: the store and the pods never change in one release. `cluster` is the live
+# Cluster (null when there is none: a new database may start keyless), `pods` its instance pods. A live Cluster that archives through the plugin must
+# already carry the token volume, and so must every running pod, since the Cluster's spec alone does not prove they have rolled.
+export def keyless-blockers [node: record, cluster: any, pods: list]: nothing -> list<string> {
+	let google = ($node.backups?.google? | default null)
+	if $google == null or ($google.keyless? | default false) != true or ($node.preview | is-not-empty) or $cluster == null { return [] }
+	let archives = ($cluster.spec?.plugins? | default [] | any {|p| $p.name == "barman-cloud.cloudnative-pg.io" })
+	if not $archives { return [] }
+	# The operator's own volume, `projected`: Kubernetes gives nearly every pod a `kube-api-access-…` token volume too, which proves nothing about Google.
+	let has_volume = {|v| ($v.name? == "projected") and ($v.projected?.sources? | default [] | any {|x| ($x.serviceAccountToken? | default null) != null }) }
+	[
+		...(if ($cluster.spec?.projectedVolumeTemplate? | default null) == null { [$"the live Cluster ($cluster.metadata.name) archives through the plugin but has no projectedVolumeTemplate: apply the token step first \(google.token, without keyless\), roll its pods, and only then keyless"] } else { [] })
+		...($pods | where {|p| not ($p.spec?.volumes? | default [] | any $has_volume) } | each {|p| $"pod ($p.metadata.name) has no token volume yet: the token step has not rolled it" })
+	]
+}
+
+export def check-token-before-keyless [name: string, node: record] {
+	let google = ($node.backups?.google? | default null)
+	if $google == null or ($google.keyless? | default false) != true or ($node.preview | is-not-empty) { return }
+	let db = $"($name)-db"
+	let r = (^kubectl get $"cluster.postgresql.cnpg.io/($db)" -n $node.namespace --ignore-not-found -o json | complete)
+	if $r.exit_code != 0 { error make {msg: $"reading the Cluster ($db): ($r.stderr | str trim)"} }
+	if ($r.stdout | str trim | is-empty) { return }
+	let pods = (kubectl-json get pods -n $node.namespace -l $"cnpg.io/cluster=($db),cnpg.io/podRole=instance" | get items)
+	let why = (keyless-blockers $node ($r.stdout | from json) $pods)
+	if ($why | is-not-empty) { error make {msg: $"Node.backups.google.keyless is refused: ($why | str join '; '). The token step and keyless are separate releases: confirm the token step has rolled every pod before merging keyless."} }
+}
+
 # Everything that is read before anything is built or written: the pin, the tools, the operators, the node's builder and registry, who owns
 # the namespace, the SOPS file, the backups' credentials. Answers the file's Secrets, decrypted, for the
 # release to apply (a preview's without the backups' credentials).
@@ -1659,13 +1704,14 @@ export def preflight [app_info: record, node: record, fwd: record, --check, --ad
 	check-node-build $node $fwd
 	check-ownership $app_info.name $node --adopt=$adopt
 	if ($schema_from | is-not-empty) { check-schema-source $app_info.name $node $schema_from }
-	let backups_on = (($node.backups? | default null) != null and ($node.preview | is-empty))
-	let skip = if ($node.backups? | default null) != null and not $backups_on { [$node.backups.credentials] } else { [] }
+	let b = (backups-secret $node)
+	let backups_on = $b.on
+	let reads = $b.reads
+	let skip = $b.skip
 	let secrets = if $secrets_file == null { [] } else { decrypt-secrets $secrets_file $node.namespace --without $skip }
-	if $backups_on and ($secrets | where {|s| $s.metadata.name == $node.backups.credentials } | is-empty) {
-		let live = ((^kubectl get secret $node.backups.credentials -n $node.namespace | complete).exit_code == 0)
-		if not $live { error make {msg: $"Node.backups reads the Secret ($node.backups.credentials), which is neither in the SOPS file nor in ($node.namespace)"} }
-	}
+	let missing = (backups-secret-missing $b $secrets {|name| (^kubectl get secret $name -n $node.namespace | complete).exit_code == 0 } $node.namespace)
+	if $missing != null { error make {msg: $missing} }
+	check-token-before-keyless $app_info.name $node
 	# the files the services seed, before anything is built or written
 	seed-files $app_info.dir $node | ignore
 	# the Secrets the services read are checked over a placeholder render before the build (early-secret-check) and again after the real one (check-read-secrets): the render may make them

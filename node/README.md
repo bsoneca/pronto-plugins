@@ -343,7 +343,13 @@ with a site block that lacks the bind. A phone on the LAN testing a host stack o
 ### Backups (`restore.nu`)
 
 `#Backups` emits the ObjectStore `<app>-backup`, the Cluster's plugin and the ScheduledBackup `<app>-nightly`
-(production only, so a preview never archives into production's path). `nu node/restore.nu drill` takes a base
+(production only, so a preview never archives into production's path). The store is Contabo's S3 by default, or Google Cloud Storage with `google`, in steps that never change the store and the pods in one release
+(a running primary with the new store and no token volume cannot upload, and its old primary then never rejoins): `google: {}` reads a stored key
+(the Secret `<app>-backup-gcs`, key `credentials.json`) and changes the ObjectStore alone, so the Cluster and its pods render as they did;
+`google: {token: {project, provider, serviceAccount}}` keeps that store and adds to the Cluster a projected token volume, its credential file
+(a ConfigMap) and `GOOGLE_CLOUD_PROJECT`, which replaces its pods while the key still works; then `keyless: true` (it needs the token) switches the
+store to the token alone, drops the Secret, and leaves the Cluster as the step before rendered it. release-cron ships every merged pull request together, so the release refuses `keyless` while the live Cluster archives through the plugin without the token volume, or while a running database pod lacks it (a database with no live Cluster may start keyless); still, confirm the token step has rolled every pod before merging `keyless`. A Google store keeps 21 days, S3's 30. In every
+store base backups and WAL are gzip and the plugin checks retention every 6 hours: no field turns either off. `nu node/restore.nu drill` takes a base
 backup now, counts every table's rows and reads the WAL position at the same instant (no lock: it needs a moment when nothing is in flight and the position has not moved, and says the database was too busy when it finds none), restores that backup into the namespace `restore-drill` up to, not including, that position (a recovery target `targetLSN` with `exclusive: true`; the drill has no `--target-lsn` option of its own, only `recovery-cluster` does) once the WAL holding it is archived, and compares every table exactly, in both directions: an empty table that did not come back, a table that only came back, or any other count fails; `restore --to
 <namespace> [--target-time <ts>]` makes a recovery Cluster for a real incident.
 A drill interrupted by SIGTERM (or killed) leaves its namespace `restore-drill`, which holds the restored data and a copy of the store's S3 credentials Secret: delete it by hand with `kubectl delete namespace restore-drill`. Until then the next drill refuses to start. Unlogged tables are not compared (their rows are never in the WAL), and equal row counts do not prove equal contents.

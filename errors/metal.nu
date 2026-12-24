@@ -27,7 +27,7 @@ export def manifests [
 	--domain: string
 	--namespace: string = "errors"
 	--backup: string = ""          # The database's backups, s3://bucket/folder (common/db_backup.nu); none when empty
-	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…
+	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…; or google, or google,<provider>,<login> for a gs:// bucket (common/db_backup.nu)
 ]: nothing -> string {
 	if ($backup | is-not-empty) and ($backup_endpoint | is-empty) { error make {msg: "--backup needs --backup-endpoint"} }
 	let ns = $namespace
@@ -208,7 +208,7 @@ export def main [
 	--namespace: string = "errors"
 	--spec: string = ""            # An app's errors.metal, as JSON (bin/pronto-errors metal <app-dir>): the values above
 	--backup: string = ""          # The database's backups, s3://bucket/folder: required, as --backup-endpoint, unless --no-backup
-	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…
+	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…; or google, or google,<provider>,<login> for a gs:// bucket (common/db_backup.nu)
 	--no-backup                    # Apply the database with no off-node backup: a cluster that had one loses it
 ] {
 	let s = if ($spec | is-empty) { {} } else { open --raw $spec | from json }
@@ -224,7 +224,7 @@ export def main [
 	db_backup require $backup $backup_endpoint $no_backup "errors-db"
 	# The namespace first, so the backup's keys have somewhere to be put.
 	$"apiVersion: v1\nkind: Namespace\nmetadata:\n  name: ($namespace)\n" | do $remote $"($kubectl) apply -f -" | print
-	if not $no_backup { db_backup keys-present $remote $kubectl $namespace "errors-db-backup-s3" }
+	if not $no_backup { db_backup keys-present $remote $kubectl $namespace "errors-db" $backup_endpoint }
 	manifests --domain $domain --namespace $namespace --backup $backup --backup-endpoint $backup_endpoint | do $remote $"($kubectl) apply --server-side --force-conflicts -f -" | print
 	if not $no_backup { db_backup verify $remote $kubectl $namespace "errors-db" $backup }
 	do $remote $"($kubectl) wait --for=condition=Ready cluster.postgresql.cnpg.io/errors-db -n ($namespace) --timeout=300s && ($kubectl) rollout status deployment/glitchtip -n ($namespace) --timeout=600s" | print

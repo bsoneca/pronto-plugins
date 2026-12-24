@@ -110,19 +110,63 @@ import (
 	policiesLate:     *false | bool
 }
 
-// The backups of a production database: Barman Cloud to an S3 bucket. Names are the ones the
-// fork made for Studio, so adopting the engine keeps the archiver's timeline.
+// The backups of a production database: Barman Cloud to an S3 bucket, or to Google Cloud Storage when `google` is set. Names are the
+// ones the fork made for Studio, so adopting the engine keeps the archiver's timeline.
+//
+// What no app may choose: base backups and WAL are always gzip (there is no field for it), and the store's retention check runs every
+// `#BackupsCleaningSeconds`: without the block that sets it the plugin checks every 5 minutes, which lists the bucket often enough to be
+// the larger part of the bill. The block also makes the API server default the sidecar's `logLevel`, which adds `--log-level=info` to its
+// arguments; CloudNativePG's pod comparison ignores container arguments, so the Cluster is unchanged and no pod is replaced for it. The
+// argument starts at the next replacement of a pod, and the interval is read from the store at each cycle.
+//
+// `google` is a store at Google, in steps that never change the store and the pods in one release (a running primary with the new store
+// and no token volume cannot upload, and its old primary then never rejoins):
+//   google: {}                          a stored key: the Secret `credentials` (default `<app>-backup-gcs`), its key `keys.applicationCredentials`.
+//                                       Against an S3 store only the ObjectStore changes: the Cluster, and so the pods, render exactly as they did.
+//   google: {token: {...}}              the same store, and the Cluster gains a projected token volume, its credential file (a ConfigMap) and
+//                                       GOOGLE_CLOUD_PROJECT, so the pods are replaced while the key still works.
+//   google: {token: {...}, keyless: true}  the store signs in with the token alone and the release reads no Secret. Its Cluster equals the one above's.
+// A Google store keeps 21 days, as the design says; S3's keeps 30.
+#BackupsCleaningSeconds: 21600
 #Backups: {
-	_name:       string
-	endpoint:    *"https://usc1.contabostorage.com" | string
-	bucket:      string & !=""
-	path:        string & !=""
-	retention:   *"30d" | =~"^[0-9]+[dwm]$"
-	schedule:    *"0 0 3 * * *" | string
-	credentials: *"\(_name)-backup-s3" | string
-	keys: {
-		accessKeyId:     *"ACCESS_KEY_ID" | string
-		secretAccessKey: *"ACCESS_SECRET_KEY" | string
+	_name:    string
+	// A bucket's name alone: the scheme and the folder are `path`'s and the store's.
+	bucket:   =~"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$"
+	path:     string & !=""
+	schedule: *"0 0 3 * * *" | string
+	google?: {
+		token?: {
+			// The project, which Google's library reads as GOOGLE_CLOUD_PROJECT.
+			project!: =~"^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+			// `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`, and the login the token is traded for.
+			provider!:       =~"^projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+$"
+			serviceAccount!: =~"^[a-z0-9-]+@[a-z0-9-]+\\.iam\\.gserviceaccount\\.com$"
+			// What the provider admits as the token's audience: the pool's name, one pool for each server (infra/gcp/backups.cue).
+			audience: string | *strings.Split(provider, "/")[5]
+		}
+		// Set (true), the store signs in with the token alone, which a store with no key needs.
+		keyless?: true
+		if keyless != _|_ {token: _}
+	}
+	if google == _|_ {
+		retention:   *"30d" | =~"^[0-9]+[dwm]$"
+		endpoint:    *"https://usc1.contabostorage.com" | string
+		credentials: *"\(_name)-backup-s3" | (string & !="")
+		keys: {
+			accessKeyId:     *"ACCESS_KEY_ID" | string
+			secretAccessKey: *"ACCESS_SECRET_KEY" | string
+		}
+	}
+	if google != _|_ {
+		retention: *"21d" | =~"^[0-9]+[dwm]$"
+	}
+	if google != _|_ && google.keyless == _|_ {
+		credentials: *"\(_name)-backup-gcs" | (string & !="")
+		keys: applicationCredentials: *"credentials.json" | string
+	}
+	// The Secret the release reads for the store, none when the store signs in with the token alone.
+	if google != _|_ && google.keyless != _|_ {
+		credentials: null
 	}
 }
 
@@ -1405,6 +1449,17 @@ import (
 					isWALArchiver: true
 					parameters: barmanObjectName: backupName
 				}]
+				// The pod's token and the file that trades it, at /projected, which the plugin's container shares.
+				if release.backups.google != _|_ if release.backups.google.token != _|_ {
+					spec: projectedVolumeTemplate: sources: [
+						{serviceAccountToken: {path: "token", audience: release.backups.google.token.audience, expirationSeconds: 3600}},
+						{configMap: {name: backupName + "-google", items: [{key: "credentials.json", path: "credentials.json"}]}},
+					]
+					spec: env: [
+						{name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/projected/credentials.json"},
+						{name: "GOOGLE_CLOUD_PROJECT", value: release.backups.google.token.project},
+					]
+				}
 			}
 		}
 		if retarget && o.kind == "Deployment" && o.metadata.name == caddyName {
@@ -1547,15 +1602,47 @@ import (
 			metadata:   {name: backupName, namespace: release.namespace}
 			spec: {
 				configuration: {
-					destinationPath: "s3://\(release.backups.bucket)/\(release.backups.path)"
-					endpointURL:     release.backups.endpoint
-					s3Credentials: {
-						accessKeyId:     {name: release.backups.credentials, key: release.backups.keys.accessKeyId}
-						secretAccessKey: {name: release.backups.credentials, key: release.backups.keys.secretAccessKey}
+					if release.backups.google == _|_ {
+						destinationPath: "s3://\(release.backups.bucket)/\(release.backups.path)"
+						endpointURL:     release.backups.endpoint
+						s3Credentials: {
+							accessKeyId:     {name: release.backups.credentials, key: release.backups.keys.accessKeyId}
+							secretAccessKey: {name: release.backups.credentials, key: release.backups.keys.secretAccessKey}
+						}
 					}
+					if release.backups.google != _|_ {
+						destinationPath: "gs://\(release.backups.bucket)/\(release.backups.path)"
+						// Without `googleCredentials` barman-cloud refuses the store ("no credentials defined") and is not told it is Google's. With
+						// `gkeEnvironment` and no key the plugin leaves the environment alone, so the pod's own GOOGLE_APPLICATION_CREDENTIALS is what signs in.
+						if release.backups.google.keyless == _|_ {
+							googleCredentials: applicationCredentials: {name: release.backups.credentials, key: release.backups.keys.applicationCredentials}
+						}
+						if release.backups.google.keyless != _|_ {
+							googleCredentials: gkeEnvironment: true
+						}
+					}
+					// Fixed for every store: no app turns compression off.
+					data: compression: "gzip"
+					wal: compression:  "gzip"
 				}
 				retentionPolicy: release.backups.retention
+				// The API server adds logLevel: info, so it is stated: a store written without it differs from the live one.
+				instanceSidecarConfiguration: {retentionPolicyIntervalSeconds: #BackupsCleaningSeconds, logLevel: "info"}
 			}
+		}],
+		// The workload identity's credential file of a keyless store, which the Cluster's projected volume carries beside the token.
+		[if withBackups if release.backups.google != _|_ if release.backups.google.token != _|_ {
+			apiVersion: "v1"
+			kind:       "ConfigMap"
+			metadata:   {name: backupName + "-google", namespace: release.namespace, labels: {"app.kubernetes.io/name": release.name, "app.kubernetes.io/managed-by": "cue"}}
+			data: "credentials.json": json.Marshal({
+				type:               "external_account"
+				audience:           "//iam.googleapis.com/\(release.backups.google.token.provider)"
+				subject_token_type: "urn:ietf:params:oauth:token-type:jwt"
+				token_url:          "https://sts.googleapis.com/v1/token"
+				credential_source: file: "/projected/token"
+				service_account_impersonation_url: "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/\(release.backups.google.token.serviceAccount):generateAccessToken"
+			})
 		}],
 		[if withBackups {
 			apiVersion: "postgresql.cnpg.io/v1"
