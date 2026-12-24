@@ -20,11 +20,14 @@ root=$(mktemp -d /private/tmp/evolution.XXXXXXXX)
 repo=$root/repo
 home=$root/setup
 state=empty
+exec 3>&2
+mem_file=${PRONTO_CUE_MEM_FILE:-$HOME/.config/pronto/cue-mem-gb}
 step() {
-  printf 'gate: {"machine":"gate","key":1,"from":"%s","to":"%s","at":0,"event":"%s"%s}\n' "$state" "$2" "$1" "${3:-}" >&2
+  printf 'gate: {"machine":"gate","key":1,"from":"%s","to":"%s","at":0,"event":"%s"%s}\n' "$state" "$2" "$1" "${3:-}" >&3
   state=$2
 }
 cleanup() {
+  print_log "$root/gate.log"
   if [[ $state != passed && $state != refused ]]; then step fail refused; fi
   # CUE makes extracted modules read-only.
   find "$root" -type d ! -perm -u+w -exec chmod u+w {} +
@@ -37,7 +40,7 @@ else
   step miss preparing
   bundle=$root/bundle
   mkdir "$bundle"
-  /bin/bash evolution/materialize.sh "$spec" "$bundle"
+  run_slot /bin/bash evolution/materialize.sh "$spec" "$bundle"
   step prepared staged
 fi
 
@@ -70,9 +73,9 @@ if [[ $bundle == "$root/bundle" ]]; then
   mkdir "$home"
   prepare=$PWD/evolution/prepare.sh
   # Use Apple's compiler shims during setup so xcrun selects the active SDK.
-  setup=(env -i HOME="$home" PATH="$system_path" MISE_TRUSTED_CONFIG_PATHS="$repo/$app" DENO_NO_UPDATE_CHECK=1)
+  setup=(env -i HOME="$home" PRONTO_CUE_MEM_FILE="$mem_file" PATH="$system_path" MISE_TRUSTED_CONFIG_PATHS="$repo/$app" DENO_NO_UPDATE_CHECK=1)
   pushd "$repo/$app" >/dev/null
-  "${setup[@]}" ./saytw --script tools.nu mise install github:denoland/deno
+  run_slot "${setup[@]}" ./saytw --script tools.nu mise install github:denoland/deno
   run_slot "${setup[@]}" "$home/.local/share/mise/installs/github-denoland-deno/2.9.7/deno" run -A --no-config --cached-only tests/slot.ts \
     --weight 2 --mem 4 --what "$1 native setup" -- /bin/bash "$prepare" "$spec"
   popd >/dev/null
@@ -113,12 +116,13 @@ deno=$home/.local/share/mise/installs/github-denoland-deno/2.9.7/deno
 unused=$(jq -er '.unusedTools | join(",")' "$spec")
 result=0
 # shellcheck disable=SC2016
-run_slot /usr/bin/env -i HOME="$root/scheduler" PATH="$path" STACK_MEM_MIN_WEIGHT=2 DENO_NO_UPDATE_CHECK=1 "$deno" run -A --no-config --cached-only "$repo/$app/tests/slot.ts" --weight 2 --mem "$mem" --what "$1 native gate" -- gtimeout -k 10 1800 \
+run_slot /usr/bin/env -i HOME="$root/scheduler" PRONTO_CUE_MEM_FILE="$mem_file" PATH="$path" STACK_MEM_MIN_WEIGHT=2 DENO_NO_UPDATE_CHECK=1 "$deno" run -A --no-config --cached-only "$repo/$app/tests/slot.ts" --weight 2 --mem "$mem" --what "$1 native gate" -- gtimeout -k 10 1800 \
   /usr/bin/env -i HOME="$home" TMPDIR="$root/tmp/" OPENSSL_CONF="$home/openssl.cnf" \
   STACK_POOL="$home/units" STACK_BUDGET=2 UNIT_ALL=1 GIT_CONFIG_NOSYSTEM=1 GOMEMLIMIT=3000MiB \
   MISE_DISABLE_TOOLS="$unused" \
   MISE_OFFLINE=1 MISE_TRUSTED_CONFIG_PATHS="$repo/$app" DENO_NO_UPDATE_CHECK=1 PATH="$home/bin:$path" \
   /usr/bin/sandbox-exec -D "ROOT=$root" -D "TOOLS=$home/.local/share/mise" -f "$PWD/evolution/bonk.sb" /bin/sh -ec '
+    exec > "$2" 2>&1
     cd "$1"
     touch "$HOME/admitted"
     ./saytw --script bayt-task.nu generate
@@ -130,8 +134,12 @@ run_slot /usr/bin/env -i HOME="$root/scheduler" PATH="$path" STACK_MEM_MIN_WEIGH
     fi
     ./saytw --script bayt-task.nu lint --generate
     ./saytw --script bayt-task.nu test --generate
-  ' gate "$repo/$app" > "$root/gate.log" 2>&1 || result=$?
-cat "$root/gate.log"
+  ' gate "$repo/$app" "$root/gate.log" || result=$?
+[[ -f $home/admitted ]] || fail 'sandbox did not start'
+step sandbox running
+[[ $result == 0 ]] || exit "$result"
+check_rules "$spec" "$root/gate.log" "$root" || fail 'incomplete Sayt rule evidence'
+print_log "$root/gate.log"
 for peak in "$root/scheduler"/.cache/pronto/slot-mem/*; do
   [[ -f $peak ]] || continue
   read -r gb label < "$peak"
@@ -140,9 +148,5 @@ for peak in "$root/scheduler"/.cache/pronto/slot-mem/*; do
   cp "$peak" "$bundle/peak.$$"
   mv "$bundle/peak.$$" "$bundle/peak"
 done
-[[ -f $home/admitted ]] || fail 'sandbox did not start'
-step sandbox running
-[[ $result == 0 ]] || exit "$result"
-check_rules "$spec" "$root/gate.log" "$root" || fail 'incomplete Sayt rule evidence'
 step pass passed
 echo "OK: $1 $revision generated cleanly, lint and tests passed"

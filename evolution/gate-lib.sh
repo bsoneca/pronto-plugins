@@ -1,11 +1,19 @@
 #!/bin/bash
 cache_key() {
-  cat "$1" "${1%.json}"{,-runtime}.lock evolution/{gate,materialize,prepare}.sh | shasum -a 256 | cut -d' ' -f1
+  cat "$1" "${1%.json}"{,-runtime}.lock evolution/{gate,gate-lib,materialize,prepare,graphs}.sh | shasum -a 256 | cut -d' ' -f1
+}
+
+print_log() {
+  if [[ -f $1 ]]; then
+    cat "$1" >&3
+    rm "$1"
+  fi
 }
 
 # slot.ts owns the queue ticket and the entire child tree. Only clean up
 # after it has returned both, including when the shell's wait is interrupted.
 cancel_slot() {
+  if [[ -z $slot_pid ]]; then pending=$1; return; fi
   trap '' INT TERM HUP
   kill -TERM "$slot_pid" 2>/dev/null || :
   wait "$slot_pid" || :
@@ -13,12 +21,13 @@ cancel_slot() {
 }
 
 run_slot() {
-  local slot_pid status=0
-  "$@" &
-  slot_pid=$!
+  local slot_pid='' pending='' status=0
   trap 'cancel_slot 130' INT
   trap 'cancel_slot 143' TERM
   trap 'cancel_slot 129' HUP
+  "$@" 3>&- &
+  slot_pid=$!
+  if [[ -n $pending ]]; then cancel_slot "$pending"; fi
   wait "$slot_pid" || status=$?
   trap - INT TERM HUP
   return "$status"
@@ -26,7 +35,7 @@ run_slot() {
 
 check_rules() {
   local spec=$1 log=$2 dir=$3
-  jq -er '.rules | to_entries[] | .key as $verb | .value[] | "\($verb) \(.)"' "$spec" | LC_ALL=C sort > "$dir/expected"
+  jq -er '.rules | to_entries[] | .key as $verb | .value[] | "\($verb) \(.)"' "$spec" | LC_ALL=C sort > "$dir/expected" || return 1
   # Sayt prints no tick for its builtin. Its invocation and the successful
   # Bayt fingerprint together establish completion after a zero exit.
   awk '

@@ -33,6 +33,8 @@ bin/pronto-evolution bonk
 
 The first run needs network access and `gh` read access to the private source repository. No local app checkout is needed. The launcher runs `./saytw --script ./evolution/run.nu bonk` without loading the plugin project's unrelated mise configuration.
 
+Cold runs occasionally need a lock refresh. The app resolves two dependency graphs without a lock, so a new release in a permitted range can change what it runs. Setup refuses that change and shows the pinned (−) and resolved (+) versions. Run `bash evolution/graphs.sh refresh` from the repository root, review both lock files under `evolution/cases`, then rerun `bin/pronto-evolution bonk`. The new locks select a fresh cache entry.
+
 The [case](cases/bonk.json) selects the GitHub archive, paths, tree hash, PGlite manifest and file hashes, and tools. [Materialization](materialize.sh) extracts only the selected paths and downloads the published runtime layers over HTTPS without Docker. After verifying both inputs, [preparation](prepare.sh) installs the app dependencies in an empty home without GitHub credentials. Only register trusted cases: setup executes the pinned toolchain outside the sandbox.
 
 The controller caches private inputs under `~/Library/Caches/pronto-evolution`, keyed by the case, gate and preparation scripts. Keep that directory private. A warm run rechecks the tree, runtime and local tool archive before use. A mismatch stops the run. Move the affected cache entry aside to prepare it again. The tool checksum detects accidental corruption, not a hostile writer with access to the cache.
