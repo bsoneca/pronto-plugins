@@ -25,6 +25,7 @@ _scenSchema: _ @embed(file="files/tests/scenarios/schema.cue", type=text)
 _early:      _ @embed(file="files/tests/scenarios/early.ts", type=text)
 _gate:       _ @embed(file="files/tests/scenarios/gate.ts", type=text)
 _flakes:     _ @embed(file="files/tests/scenarios/flakes.ts", type=text)
+_pageErrors: _ @embed(file="files/tests/scenarios/pageerrors.ts", type=text)
 _verdict:    _ @embed(file="files/tests/scenarios/verdict.ts", type=text)
 _load:       _ @embed(file="files/tests/scenarios/load.ts", type=text)
 _gap:        _ @embed(file="files/tests/scenarios/gap.ts", type=text)
@@ -65,6 +66,7 @@ _say: _ @embed(file="files/.say.cue", type=text)
 			"tests/scenarios/early.ts": {seed: false, text: _early}
 			"tests/scenarios/gate.ts": {seed: false, text: _gate}
 			"tests/scenarios/flakes.ts": {seed: false, text: _flakes}
+			"tests/scenarios/pageerrors.ts": {seed: false, text: _pageErrors}
 			"tests/scenarios/verdict.ts": {seed: false, text: _verdict}
 			"tests/scenarios/load.ts": {seed: false, text: _load}
 			"tests/scenarios/gap.ts": {seed: false, text: _gap}

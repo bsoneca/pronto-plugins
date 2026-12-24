@@ -79,6 +79,12 @@ select: {
 	live: [...string] | *[]
 	outside: [...string] | *[]
 }
+
+// What a page error does to a run: by default it fails its scenario. `reportOnly` is for an app that cannot yet: it names at least one
+// issue key (the open bug behind it), the errors are printed with those keys and no longer fail. A declared error (`expectPageErrors`) that
+// did not come, and a page that did not answer, still fail.
+pageErrors: {reportOnly?: [=~"^[A-Z][A-Z0-9]*-[0-9]+$", ...=~"^[A-Z][A-Z0-9]*-[0-9]+$"]}
+
 // The stack's database, for a `database` step (POSTGRES_DB, where set, wins).
 database?: string
 // The app's passkey sign-in, for a `signIn` step: what opens it (the first of them shown) and its
@@ -90,7 +96,9 @@ scenarios: [string]~(Id,_): #Scenario & {id: Id}
 // A person: each in a browser of its own, a guest the terminal mints at boot, or an account once its
 // steps sign it up. On the app's `screen`, or the one of its `screens` it names; in the app's
 // `locale`, or its own.
-#Actor: {name: string, device?: string, locale?: string}
+// `expectPageErrors`: the full messages (exact; the literal {run} is the run's id, nothing else is a pattern) of the uncaught errors, unhandled rejections or reportError calls its page throws on purpose, one
+// the scenario provokes (never to quiet an error the app does not mean to throw). Each is no failure; one that does not occur is.
+#Actor: {name: string, device?: string, locale?: string, expectPageErrors?: [...string]}
 
 #Scenario: {
 	id: string

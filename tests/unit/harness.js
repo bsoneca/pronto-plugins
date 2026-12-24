@@ -1,6 +1,10 @@
 // The harness's flake filing (harness/files/tests/scenarios/flakes.ts) on a fake board: one that
 // refuses, one that is missing, one that files. Each call is one filing into a fresh marks folder.
 import * as flakes from "../../harness/files/tests/scenarios/flakes.ts";
+// The first line of what `cue vet` printed, which is cue's own error: the memory budget's wrapper may print its "slot: ..." status line before it.
+function cueErrorLine(stderr) {
+  return new TextDecoder().decode(stderr).split("\n").find((l) => !l.startsWith("slot: ")) ?? "";
+}
 const { fileFlake } = flakes;
 // What a filing says of the run (flakes.ts fileFlake's `report`), without a failure's facts.
 const report = { ran: 4, commit: "abc1234", run: "a local run" };
@@ -293,7 +297,7 @@ export async function unitStepRefused(step) {
     await Deno.writeTextFile(`${dir}/schema.cue`, await Deno.readTextFile(unitSchema)); // read, not copied: the runner's cache sees it as an input
     await Deno.writeTextFile(`${dir}/app.cue`, `package unit\ncases: t: {suite: "x", steps: [${JSON.stringify(step)}]}\n`);
     const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["vet", "-c", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
-    return r.success ? null : new TextDecoder().decode(r.stderr).split("\n")[0];
+    return r.success ? null : cueErrorLine(r.stderr);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -306,7 +310,7 @@ export async function productionRefused(steps) {
     await Deno.copyFile(schema, `${dir}/schema.cue`);
     await Deno.writeTextFile(`${dir}/app.cue`, `package scenarios\n#Gestures: {}\nscenarios: t: {accepts: [], production: true, actors: {}, steps: ${JSON.stringify(steps)}}\n`);
     const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["vet", "-c", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
-    return r.success ? null : new TextDecoder().decode(r.stderr).split("\n")[0];
+    return r.success ? null : cueErrorLine(r.stderr);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -630,7 +634,7 @@ export async function sharesRefused(shares) {
     await Deno.copyFile(schema, `${dir}/schema.cue`);
     await Deno.writeTextFile(`${dir}/app.cue`, `package scenarios\n#Gestures: {}\nscenarios: t: {accepts: [], shares: ${JSON.stringify(shares)}, actors: {}, steps: []}\n`);
     const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["vet", "-c", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
-    return r.success ? null : new TextDecoder().decode(r.stderr).split("\n")[0];
+    return r.success ? null : cueErrorLine(r.stderr);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -1065,4 +1069,256 @@ export function linkedCaseCache() {
     const result = await run({});
     return { exit: result.code, entries: [...Deno.readDirSync(target)].length };
   });
+}
+
+// What the scenario runner counts as a page error (harness/files/tests/scenarios/pageerrors.ts, PRONTO-4724): a real Chromium
+// on a stand-in page, with or without SES's lockdown (native/ses.umd.min.js, the file omnishell ships), its `script` run in the page.
+// `reported` is what the runner counts; `native` is Playwright's own pageerror, which is all the runner saw before. `nav` runs
+// `script` and then navigates away at once; `close` closes the page right after, the way a scenario's end does; `flush` is what the runner learns of the page at the end.
+import { watchPageErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
+const ses = Deno.readTextFileSync(new URL("../../native/ses.umd.min.js", import.meta.url));
+export async function pageErrors({ script, ses: locked = false, nav = false, close = false, hang = false, dead = false, want = 0, busy = 0 }) {
+  const handle = (r) => {
+    const path = new URL(r.url).pathname;
+    if (path === "/frame") return new Response(`<script>setTimeout(() => { throw new Error("frame") }, 10)</script>`, { headers: { "content-type": "text/html" } });
+    if (path === "/worker.js") return new Response(`setTimeout(() => { throw new Error("worker") }, 10)`, { headers: { "content-type": "text/javascript" } });
+    if (path === "/handled") return new Response(`<script>addEventListener("error", (e) => e.preventDefault()); setTimeout(() => { throw new Error("handled by its frame") }, 10)</script>`, { headers: { "content-type": "text/html" } });
+    if (path === "/srcdocframe") return new Response("<script>const f = document.createElement('iframe'); f.srcdoc = '<script>addEventListener(\"error\", (e) => e.preventDefault()); setTimeout(() => { throw new Error(\"srcdoc on another port\") }, 10)</' + 'script>'; document.documentElement.append(f)</script>", { headers: { "content-type": "text/html" } });
+    if (path.startsWith("/missing")) return new Response("no", { status: 404 });
+    return new Response("<!doctype html><p>x", { headers: { "content-type": "text/html" } });
+  };
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, handle);
+  // The same host on another port: a preview or a game the app opens.
+  const other = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, handle);
+  // Playwright is loaded here, so the other cases of the suite run where it cannot (it reads the home folder: --allow-sys). On CI the runner's own Chrome is used.
+  const { chromium } = await import("npm:playwright@1.65.1");
+  const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
+  try {
+    const page = await browser.newPage();
+    const native = [], reported = [];
+    page.on("pageerror", (e) => native.push(e.message));
+    const watch = await watchPageErrors(page, (m) => reported.push(m), `http://127.0.0.1:${server.addr.port}`);
+    await page.goto(`http://127.0.0.1:${server.addr.port}/`);
+    if (locked) { await page.addScriptTag({ content: ses }); await page.addScriptTag({ content: `lockdown({ errorTaming: "unsafe" });` }); }
+    if (nav) await page.addScriptTag({ content: `setTimeout(() => { setTimeout(() => { ${script} }, 0); setTimeout(() => { location.href = "about:blank" }, 0) }, 0)` }).then(() => page.waitForURL("about:blank"));
+    else await page.addScriptTag({ content: script.replaceAll("__OTHER__", String(other.addr.port)) });
+    // Until the errors the case expects have arrived (`want`), up to 5 s; a case that expects none waits a fixed 150 ms, as only that shows an absence.
+    if (want > 0) { for (let i = 0; i < 100 && reported.length < want; i++) await page.waitForTimeout(50).catch(() => {}); }
+    else if (!nav && !close) await page.waitForTimeout(150);
+    if (dead) await browser.close();
+    // `hang`: the page runs a loop that never ends, so it cannot answer; the flush says so after 300 ms.
+    if (hang) void page.evaluate("while (true) {}").catch(() => {});
+    // `busy`: the page runs a task of that many ms right after the script, which the flush must wait out (the default bound, as the runner uses it).
+    if (busy) await page.addScriptTag({ content: `setTimeout(() => { const t = Date.now(); while (Date.now() - t < ${busy}); }, 0)` });
+    const flush = await (hang ? watch.flush(300) : busy ? watch.flush() : watch.flush(5000));
+    if (dead) return { native, reported, flush };
+    if (close) await page.close();
+    return { native, reported, flush };
+  } finally { await (hang || dead ? browser.close().catch(() => {}) : browser.close()); await server.shutdown(); await other.shutdown(); }
+}
+
+// expectPageErrors' {run}: the declared messages as this run counts them (scenarios/pageerrors.ts declaredErrors), and whether a thrown message is one of them.
+import { declaredErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
+export const declaredMatches = (declared, run, thrown) => declaredErrors(declared, run).includes(thrown);
+export const declaredNever = (declared, run, thrown) => declaredErrors(declared, run).filter((m) => !thrown.includes(m));
+
+// What a run does with the page errors it counted (pageerrors.ts settlePageErrors), and what the schema says of pageErrors.reportOnly.
+import { flakeRerunAllowed, settlePageErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
+export const pageErrorsSettled = (entries, reportOnly) => settlePageErrors(entries, reportOnly);
+export async function reportOnlyRefused(reportOnly) {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.copyFile(schema, `${dir}/schema.cue`);
+    await Deno.writeTextFile(`${dir}/app.cue`, `package scenarios\n#Gestures: {}\npageErrors: reportOnly: ${JSON.stringify(reportOnly)}\nscenarios: t: {accepts: [], actors: {}, steps: []}\n`);
+    const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["vet", "-c", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
+    return r.success ? null : new TextDecoder().decode(r.stderr).split("\n").find((l) => l.includes("pageErrors")) ?? "refused";
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}
+export const flakeRerun = (entries, reportOnly) => flakeRerunAllowed(entries, reportOnly);
+
+// The runner itself (harness/files/tests/scenarios.ts) on a scratch app and a stand-in server, in a fresh deno and a real Chromium (PRONTO-4724): three scenarios
+// that each declare the page error "boom" (expectPageErrors). `failsFirst` fails its second step, before it could throw it; `neverThrows` passes and never throws it;
+// `throws` opens /throw, whose script throws it, and passes. What the run says of them is read from its output. One run serves every case.
+const declaredRuns = new Map();
+export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", "skips", "throwStep", "skippedThrow"], env = {}) {
+  const key = ids.join() + JSON.stringify(env);
+  if (declaredRuns.has(key)) return declaredRuns.get(key);
+  const run = (async () => {
+    const dir = await Deno.makeTempDir();
+    const pages = {
+      "/busy": "<script>setTimeout(() => { const t = Date.now(); while (Date.now() - t < 7000); }, 150)</script>",
+      "/loop": "<script>setTimeout(() => { for (;;); }, 150)</script>",
+      // As SES does: the page hides its own rejections and errors from pageerror, so only the runner's listener can count them.
+      "/reject": `<script>addEventListener("unhandledrejection", (e) => e.preventDefault())</script><button id=go onclick="(async () => { throw new Error('boom') })()">go</button>`,
+      "/throw": '<script>setTimeout(() => { throw new Error("boom") }, 20)</script>',
+    };
+    const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => new Response(
+      `<!doctype html><html data-errors><title>x</title><p id=a>x${pages[new URL(r.url).pathname] ?? ""}`, { headers: { "content-type": "text/html" } }));
+    try {
+      await Deno.mkdir(`${dir}/app/tests`, { recursive: true });
+      const src = new URL("../../harness/files/tests/", import.meta.url).pathname;
+      await new Deno.Command("cp", { args: ["-R", `${src}.`, `${dir}/app/tests`] }).output();
+      const actor = '{name: "Ana", expectPageErrors: ["boom"]}';
+      const defs = {
+        failsFirst: `{accepts: ["accept-a"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#nothing", timeout: 1}]}`,
+        neverThrows: `{accepts: ["accept-b"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5}]}`,
+        throws: `{accepts: ["accept-c"], actors: ana: ${actor}, steps: [{by: "ana", open: "/throw"}, {by: "ana", see: "#a", timeout: 5}]}`,
+        // Its step for the throw is skipped here: nothing is required of it.
+        skips: `{accepts: ["accept-d"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5, on: "production"}]}`,
+        // A `throw` step provokes it and runs; another throw step is skipped, so nothing is required of it.
+        throwStep: `{accepts: ["accept-f"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", throw: "boom"}]}`,
+        skippedThrow: `{accepts: ["accept-i"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", throw: "boom", on: "production"}]}`,
+        // The last step clicks a button whose async handler rejects: the report comes in a later task than the click's answer.
+        rejectUndeclared: `{accepts: ["accept-j"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}]}`,
+        // The click rejects, and the next step leaves the page by `open` or `reload`.
+        openUndeclared: `{accepts: ["accept-m"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", open: "/"}]}`,
+        openDeclared: `{accepts: ["accept-n"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", open: "/"}]}`,
+        reloadUndeclared: `{accepts: ["accept-o"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", reload: true}]}`,
+        reloadDeclared: `{accepts: ["accept-p"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", reload: true}]}`,
+        rejectDeclared: `{accepts: ["accept-k"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}]}`,
+        // Ana declares an error and is never used: she never gets a page, and her declared error never comes (Bob opens one; the http step is no option, it fails on CI's deno 2.5.0).
+        noPage: `{accepts: ["accept-l"], actors: {ana: ${actor}, bob: {name: "Bob"}}, steps: [{by: "bob", open: "/"}, {by: "bob", see: "#a", timeout: 5}]}`,
+        // A page busy for 7 s, or looping for ever, when the last step ends.
+        busyEnd: `{accepts: ["accept-g"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/busy"}, {by: "ana", pause: 0.5}]}`,
+        loopEnd: `{accepts: ["accept-h"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/loop"}, {by: "ana", pause: 0.5}]}`,
+      };
+      await Deno.writeTextFile(`${dir}/app/tests/scenarios/app.cue`, `package scenarios\n#Gestures: {}\nflakes: file: ["true"]\n${ids.map((id) => `scenarios: ${id}: ${defs[id]}\n`).join("")}`);
+      // Its own environment, so the caller's ONLY, APP_URL, SCENARIOS_VERDICT and the like cannot steer it; a hang fails the case within the timeout, never the suite.
+      const clean = { PATH: Deno.env.get("PATH") ?? "", HOME: Deno.env.get("HOME") ?? "", CUE: Deno.env.get("CUE") ?? "cue", FLAKES_FILE: "0", ...(Deno.env.get("TMPDIR") ? { TMPDIR: Deno.env.get("TMPDIR") } : {}), ...(Deno.env.get("CI") ? { CHANNEL: "chrome" } : {}), ...env };
+      const signal = AbortSignal.timeout(170_000);
+      let r;
+      try { r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, clearEnv: true, env: clean, stdout: "piped", stderr: "piped", signal }).output(); }
+      catch { r = { code: -1, stdout: new Uint8Array(), stderr: new Uint8Array() }; }
+      // On abort Deno returns the killed child's status (143), it does not throw.
+      const timedOut = signal.aborted;
+      const out = new TextDecoder().decode(r.stdout) + new TextDecoder().decode(r.stderr);
+      return {
+        exit: r.code,
+        missing: out.split("\n").filter((l) => l.includes("did not occur")).sort(),
+        rerunAlone: out.includes("failsFirst fails alone too"),
+        looped: out.includes("main thread was in"),
+        timedOut,
+        summary: out.split("\n").find((l) => /^scenarios: \d+ passed/.test(l)) ?? "",
+        errors: out.includes("page errors:") ? out.split("page errors:")[1].trim().split("\n").filter((l) => /^[A-Za-z]+\//.test(l)) : [],
+        out: out.slice(-4000),
+      };
+    } finally { await server.shutdown(); await Deno.remove(dir, { recursive: true }).catch(() => {}); }
+  })();
+  declaredRuns.set(key, run);
+  return run;
+}
+
+// What a second attempt of a scenario (a throttled wedge run again) sees of the declared errors the first provoked (scenarios/pageerrors.ts AttemptErrors, one per Run).
+import { AttemptErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
+export function secondAttemptMissing(declared, provokedFirst, provokedSecond) {
+  const first = new AttemptErrors(), second = new AttemptErrors();
+  for (const m of provokedFirst) first.provoke("ana", m);
+  for (const m of provokedSecond) second.provoke("ana", m);
+  const actors = [{ key: "ana", declared: declared.map((message) => ({ message, required: true })) }], state = { passed: true, unknown: false };
+  return { first: first.missing("s1", actors, state).map((e) => e.line), second: second.missing("s1", actors, state).map((e) => e.line) };
+}
+// When an attempt is held to its declared errors: `state` is {passed, unknown} (every step passed, a page went silent or crashed); `required` is whether the step that throws it ran.
+export const missingWhen = (declared, state, required = true) => new AttemptErrors().missing("s1", [{ key: "ana", declared: declared.map((message) => ({ message, required })) }], { passed: true, unknown: false, ...state }).map((e) => e.line);
+// Whether a declared message is required, given the scenario's steps (as data) and the paths of those that did not run, each a list of keys from the steps (pageerrors.ts declaredRequired).
+import { declaredRequired } from "../../harness/files/tests/scenarios/pageerrors.ts";
+export function requiredOf(template, steps, skip = [], actor) {
+  const skipped = new Set(skip.map((path) => path.reduce((o, k) => o[k], steps)));
+  return declaredRequired(template, steps, skipped, actor);
+}
+
+// A click whose handler throws from a timer that another timer started, flushed at once after the click, `times` times on one page (no SES: the lead's probe): how many of
+// the throws the flush had not yet counted when it answered (scenarios/pageerrors.ts flush).
+export async function nestedTimerMisses(times = 30) {
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, () => new Response("<!doctype html><button id=go>x</button>", { headers: { "content-type": "text/html" } }));
+  const { chromium } = await import("npm:playwright@1.65.1");
+  const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
+  try {
+    const url = `http://127.0.0.1:${server.addr.port}/`;
+    const page = await browser.newPage();
+    let got = 0;
+    const watch = await watchPageErrors(page, () => { got++; }, url.slice(0, -1));
+    await page.goto(url);
+    await page.evaluate(`document.querySelector("#go").onclick = () => setTimeout(() => setTimeout(() => { throw new Error("nested") }, 0), 0)`);
+    let missed = 0;
+    for (let i = 0; i < times; i++) {
+      got = 0;
+      await page.click("#go");
+      await watch.flush(5000);
+      if (!got) { missed++; await page.waitForTimeout(30); }
+    }
+    return { missed };
+  } finally { await browser.close(); await server.shutdown(); }
+}
+
+// A click whose handler fetches and then navigates (`location.href`) to /nav, which the server answers after `delay` ms (and, with `then2`, which navigates again to
+// /end, answered after `delay2` ms), `throttle` times slower when it is more than 1; then the flush, then `goto` (or `reload`): how many of `times` fresh pages the
+// next navigation failed on, and the last error (scenarios/pageerrors.ts flush: a turn the page's own navigation rejects).
+export async function flushThenNavigate({ delay = 50, delay2 = 0, chain = false, throttle = 1, times = 5, then = "goto" } = {}) {
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, async (r) => {
+    const path = new URL(r.url).pathname;
+    if (path === "/nav") await new Promise((res) => setTimeout(res, delay));
+    if (path === "/end") await new Promise((res) => setTimeout(res, delay2));
+    const body = path === "/" ? "<button id=go onclick=\"(async () => { await fetch('/x'); location.href = '/nav' })()\">x</button>"
+      : chain && path === "/nav" ? "<script>location.href = '/end'</script>" : "<p>" + path;
+    return new Response("<!doctype html>" + body, { headers: { "content-type": "text/html" } });
+  });
+  const { chromium } = await import("npm:playwright@1.65.1");
+  const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
+  try {
+    const url = `http://127.0.0.1:${server.addr.port}/`;
+    let failures = 0, last = null;
+    for (let i = 0; i < times; i++) {
+      const page = await browser.newPage();
+      const watch = await watchPageErrors(page, () => {}, url.slice(0, -1));
+      await page.goto(url);
+      if (throttle > 1) await (await page.context().newCDPSession(page)).send("Emulation.setCPUThrottlingRate", { rate: throttle });
+      await page.click("#go");
+      await watch.flush(5000);
+      try { await (then === "reload" ? page.reload() : page.goto(url + "next")); } catch (e) { failures++; last = String(e.message).split("\n")[0]; }
+      await page.close().catch(() => {});
+    }
+    return { failures, last };
+  } finally { await browser.close(); await server.shutdown(); }
+}
+
+// What the flush answers when the page is closed, has crashed, or the browser is gone. `closed`, `crashed` and `disconnected` happen before the flush starts. For `closedDuring`
+// and `crashedDuring` the page has requested /nav, which the server HOLDS (no timer) until the flush has returned; the flush starts after that request, and then the page goes away.
+// `at` gives the times in ms from the start: the trigger (close or crash call), the page's crash event (crashedDuring), the flush's answer; `pendingAtTrigger` is whether the flush
+// had not answered yet when the page went away (the flush waited), and `quick` whether it answered within 1 s of the page going away (for the other kinds, of its start).
+export async function flushOfGone(kind) {
+  const { chromium } = await import("npm:playwright@1.65.1");
+  const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
+  let release = () => {};
+  const hold = new Promise((r) => { release = r; });
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, async (r) => {
+    if (new URL(r.url).pathname === "/nav") await hold;
+    return new Response("<!doctype html><button id=go onclick=\"(async () => { await fetch('/x'); location.href = '/nav' })()\">x</button>", { headers: { "content-type": "text/html" } });
+  });
+  try {
+    const url = `http://127.0.0.1:${server.addr.port}/`;
+    const page = await browser.newPage();
+    const watch = await watchPageErrors(page, () => {}, url.slice(0, -1));
+    await page.goto(url);
+    const start = Date.now(), at = {};
+    // The crash event is awaited after the flush has answered: an answer that comes just before the event reaches this listener is an answer at once.
+    const crashEvent = new Promise((r) => page.once("crash", () => { at.crashEvent = Date.now() - start; r(); }));
+    // noWaitAfter: the click starts a navigation the server holds, which Playwright would otherwise wait for (30 s) when the navigation is already scheduled as the click returns.
+    // The flush starts once /nav has been requested, so it starts while the page navigates.
+    if (kind.endsWith("During")) await Promise.all([page.waitForRequest("**/nav"), page.click("#go", { noWaitAfter: true })]);
+    if (kind === "closed") await page.close();
+    if (kind === "crashed") { const crashed = new Promise((r) => page.once("crash", r)); page.goto("chrome://crash").catch(() => {}); await crashed; }
+    if (kind === "disconnected") await browser.close();
+    const flushStart = Date.now() - start;
+    let answered = false;
+    const flushing = watch.flush(20_000).then((a) => { answered = true; at.answer = Date.now() - start; return a; });
+    if (kind === "closedDuring") { await new Promise((r) => setTimeout(r, 200)); at.trigger = Date.now() - start; at.pendingAtTrigger = !answered; await page.close(); }
+    if (kind === "crashedDuring") { await new Promise((r) => setTimeout(r, 200)); at.trigger = Date.now() - start; at.pendingAtTrigger = !answered; page.goto("chrome://crash").catch(() => {}); }
+    const answer = await flushing;
+    // quick: for the During kinds, an answer before the trigger is not quick; the crash event is waited for (5 s at most, timer cleared) so the answer can be measured from it.
+    let quick;
+    if (kind === "crashedDuring") { let t; await Promise.race([crashEvent, new Promise((r) => { t = setTimeout(r, 5000); })]); clearTimeout(t); quick = answer === "answered" && at.crashEvent !== undefined && at.answer >= at.trigger && at.answer - at.crashEvent < 1000; }
+    else if (kind === "closedDuring") quick = at.answer >= at.trigger && at.answer - at.trigger < 1000;
+    else quick = at.answer - flushStart < 1000;
+    return { answer, at, quick };
+  } finally { release(); await browser.close().catch(() => {}); await server.shutdown(); }
 }
