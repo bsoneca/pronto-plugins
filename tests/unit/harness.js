@@ -1,6 +1,10 @@
 // The harness's flake filing (harness/files/tests/scenarios/flakes.ts) on a fake board: one that
 // refuses, one that is missing, one that files. Each call is one filing into a fresh marks folder.
 import * as flakes from "../../harness/files/tests/scenarios/flakes.ts";
+// The first line of what `cue vet` printed, which is cue's own error: the memory budget's wrapper may print its "slot: ..." status line before it.
+function cueErrorLine(stderr) {
+  return new TextDecoder().decode(stderr).split("\n").find((l) => !l.startsWith("slot: ")) ?? "";
+}
 const { fileFlake } = flakes;
 // What a filing says of the run (flakes.ts fileFlake's `report`), without a failure's facts.
 const report = { ran: 4, commit: "abc1234", run: "a local run" };
@@ -272,7 +276,7 @@ export async function unitStepRefused(step) {
     await Deno.writeTextFile(`${dir}/schema.cue`, await Deno.readTextFile(unitSchema)); // read, not copied: the runner's cache sees it as an input
     await Deno.writeTextFile(`${dir}/app.cue`, `package unit\ncases: t: {suite: "x", steps: [${JSON.stringify(step)}]}\n`);
     const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["vet", "-c", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
-    return r.success ? null : new TextDecoder().decode(r.stderr).split("\n")[0];
+    return r.success ? null : cueErrorLine(r.stderr);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -285,7 +289,7 @@ export async function productionRefused(steps) {
     await Deno.copyFile(schema, `${dir}/schema.cue`);
     await Deno.writeTextFile(`${dir}/app.cue`, `package scenarios\n#Gestures: {}\nscenarios: t: {accepts: [], production: true, actors: {}, steps: ${JSON.stringify(steps)}}\n`);
     const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["vet", "-c", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
-    return r.success ? null : new TextDecoder().decode(r.stderr).split("\n")[0];
+    return r.success ? null : cueErrorLine(r.stderr);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -599,7 +603,7 @@ export async function sharesRefused(shares) {
     await Deno.copyFile(schema, `${dir}/schema.cue`);
     await Deno.writeTextFile(`${dir}/app.cue`, `package scenarios\n#Gestures: {}\nscenarios: t: {accepts: [], shares: ${JSON.stringify(shares)}, actors: {}, steps: []}\n`);
     const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["vet", "-c", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
-    return r.success ? null : new TextDecoder().decode(r.stderr).split("\n")[0];
+    return r.success ? null : cueErrorLine(r.stderr);
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
