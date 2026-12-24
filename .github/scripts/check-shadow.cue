@@ -14,6 +14,8 @@ common: [".github/workflows/ci.yml", ".github/actions/install-sayt", ".github/sc
 _unit: ["tests", "*.js", "*.ts", "*.json", "vault/deno.lock"]
 _engineShared: ["common", "gcp/engine", "identity", "bin"]
 // Only independent plugin trees may change without rechecking the release.
+// Before any release reads evolution/, bin/pronto-evolution or tests/unit/evolution_disk.js,
+// remove the corresponding entry from independent or independentFiles below.
 // The engine imports tests/unit/{select,shadow}.js, not the app templates in harness.
 independent: ["ads", "alerts", "analytics", "android", "api", "assetlinks", "billing", "devflow", "docs", "errors", "evolution", "examples", "factory", "firebase", "flags", "fleet", "graph", "harness", "infra", "ios", "ir-md", "journeys", "machine", "migrations", "modular-design", "native", "perf", "probe", "prod-watch", "release-notes", "runners", "skills", "status", "unity", "usage", "vault"]
 // Exact files outside those trees that no release group reads.
