@@ -62,3 +62,7 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
     },
   };
 }
+
+// The messages an actor declares (`expectPageErrors`): each exact, but the literal {run} is this run's own id (a deliberate throw that names it);
+// no wildcard, no pattern. Another run's id does not match.
+export const declaredErrors = (declared: string[] | undefined, run: string): string[] => (declared ?? []).map((d) => d.split("{run}").join(run));

@@ -90,7 +90,7 @@ scenarios: [string]~(Id,_): #Scenario & {id: Id}
 // A person: each in a browser of its own, a guest the terminal mints at boot, or an account once its
 // steps sign it up. On the app's `screen`, or the one of its `screens` it names; in the app's
 // `locale`, or its own.
-// `expectPageErrors`: the full messages of the uncaught errors, unhandled rejections or reportError calls its page throws on purpose, one
+// `expectPageErrors`: the full messages (exact; the literal {run} is the run's id, nothing else is a pattern) of the uncaught errors, unhandled rejections or reportError calls its page throws on purpose, one
 // the scenario provokes (never to quiet an error the app does not mean to throw). Each is no failure; one that does not occur is.
 #Actor: {name: string, device?: string, locale?: string, expectPageErrors?: [...string]}
 

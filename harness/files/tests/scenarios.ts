@@ -21,7 +21,7 @@ import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
 import { databaseRefusal, openHref, placeOf, psqlEnv, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file, readRestarts, readSwap, restartsSince, loadWaits, ownLoadWait, readLoad, stepLimit, type Failure, type Restart } from "./scenarios/flakes.ts";
-import { watchPageErrors } from "./scenarios/pageerrors.ts";
+import { declaredErrors, watchPageErrors } from "./scenarios/pageerrors.ts";
 import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
 import { gpuOutcome, gpuPolicy, PROBE, type GL } from "./scenarios/gpu.ts";
@@ -352,7 +352,7 @@ export class Run {
     page.on("response", (r) => { const u = call(r.url()); if (u) mark(`answered ${r.status()} ${r.request().method()} ${u}`); });
     page.on("requestfailed", (r) => { const u = call(r.url()); if (u) mark(`failed ${r.method()} ${u}: ${r.failure()?.errorText ?? "?"}`); });
     // An error this actor's scenario provokes on purpose is declared on the actor (`expectPageErrors`, its full message): it is not a failure, and not seeing it is.
-    const declared: string[] = a.def.expectPageErrors ?? [];
+    const declared = declaredErrors(a.def.expectPageErrors, this.id);
     const watch = await watchPageErrors(page, (message) => {
       if (declared.includes(message)) { (provoked.get(`${this.s.id}/${key}`) ?? provoked.set(`${this.s.id}/${key}`, new Set()).get(`${this.s.id}/${key}`)!).add(message); return; }
       pageErrorIds.add(this.s.id); pageErrors.push(`${this.s.id}/${key}: ${message}`);
@@ -1157,7 +1157,7 @@ export class Run {
     const open: string[] = [], rejected: string[] = [];
     if (!wedged) {
       await Promise.all([...this.actors.values()].map((a) => flushed(a.page)));
-      for (const a of this.actors.values()) for (const message of a.def.expectPageErrors ?? []) {
+      for (const a of this.actors.values()) for (const message of declaredErrors(a.def.expectPageErrors, this.id)) {
         if (!provoked.get(`${this.s.id}/${a.key}`)?.has(message)) { pageErrorIds.add(this.s.id); pageErrors.push(`${this.s.id}/${a.key}: the page error it declares did not occur: ${message}`); }
       }
     }

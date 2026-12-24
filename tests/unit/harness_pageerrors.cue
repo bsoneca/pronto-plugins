@@ -61,4 +61,17 @@ cases: {
 		{call: "harness.pageErrors", args: [{script: _throw, ses: true}]},
 		{get: "flush", expect: "answered"},
 	]}
+
+	// A deliberate throw that names its run: {run} is this run's id, exactly.
+	"a declared error with {run} matches the throw of this run": {suite: "harness", steps: [
+		{call: "harness.declaredMatches", args: [["scenario-throw-{run}"], "r1", "scenario-throw-r1"], expect: true},
+	]}
+	"the same text with another run's id is not the declared error": {suite: "harness", steps: [
+		{call: "harness.declaredMatches", args: [["scenario-throw-{run}"], "r1", "scenario-throw-r2"], expect: false, why: "it stays an undeclared page error, red"},
+		{call: "harness.declaredMatches", args: [["scenario-.*"], "r1", "scenario-throw-r1"], expect: false, why: "no pattern: a regular expression is text"},
+	]}
+	"a declared error that never comes is left over": {suite: "harness", steps: [
+		{call: "harness.declaredNever", args: [["scenario-throw-{run}"], "r1", []], expect: ["scenario-throw-r1"], why: "the runner fails the scenario for each left over"},
+		{call: "harness.declaredNever", args: [["scenario-throw-{run}"], "r1", ["scenario-throw-r1"]], expect: []},
+	]}
 }

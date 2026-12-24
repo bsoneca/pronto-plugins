@@ -1071,3 +1071,8 @@ export async function pageErrors({ script, ses: locked = false, nav = false, clo
     return { native, reported, flush };
   } finally { await (hang ? browser.close().catch(() => {}) : browser.close()); await server.shutdown(); }
 }
+
+// expectPageErrors' {run}: the declared messages as this run counts them (scenarios/pageerrors.ts declaredErrors), and whether a thrown message is one of them.
+import { declaredErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
+export const declaredMatches = (declared, run, thrown) => declaredErrors(declared, run).includes(thrown);
+export const declaredNever = (declared, run, thrown) => declaredErrors(declared, run).filter((m) => !thrown.includes(m));
