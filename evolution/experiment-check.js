@@ -67,8 +67,13 @@ try {
   Deno.removeSync(`${store}/.git`);
   const baseline = dispatch(plan, options);
   assert.equal(baseline.failure, 'regression');
-  const candidate = dispatch(plan, options);
+  const decisions = [];
+  const candidate = dispatch(plan, { ...options, trace(row) {
+    options.trace(row);
+    decisions.push(row.to);
+  } });
   assert.equal(candidate.verdict, 'verified');
+  assert.deepEqual(decisions, ['admitted']);
   refuse('budget');
   assert.throws(() => validate('Result', { ...candidate, transcript: 'private' }), /Invalid Result/);
   assert.throws(() => validate('Result', { ...candidate, gateExit: 1 }), /Invalid Result/);

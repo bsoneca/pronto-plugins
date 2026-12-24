@@ -27,7 +27,7 @@ Regenerate the fixture with `./saytw --script tools.nu cue export ./evolution -e
 
 On macOS, `verify.nu` also runs a capped pair against the bundled shipping fixture. The controller checks [closed records](records.cue), a separately supplied plan digest, the pinned inputs and a fresh synthetic dev-flow reading before each attempt. The example simulates subscription coverage. It neither confirms a real account nor calls a model.
 
-The plan pins the native launcher and sandbox profile by content. The controller reserves an attempt before reporting admission. Both arms share one deadline. A timeout counts as a failure. An early kill or missing runner leaves the result inconclusive. A missing or inconclusive baseline leaves the pair incomplete and blocks its candidate.
+The plan pins the native launcher and sandbox profile by content. The controller reserves an attempt before reporting admission. Both arms share one deadline. A timeout counts as a failure. An early kill or missing runner leaves the result inconclusive. A missing or inconclusive baseline leaves the pair incomplete and blocks all remaining attempts in the plan.
 
 Each result lives in an owner-only file in a dedicated private directory outside Git. On access, the controller removes expired results and keeps only an empty marker named for the plan digest. Moving the clock back cannot reopen that plan. The example removes its whole temporary store on exit. There is no background cleanup service.
 
@@ -62,7 +62,7 @@ Each invocation creates a disposable checkout and home, with no earlier Bayt res
 
 After bootstrapping Deno, the Mac's shared scheduler reserves two slots and 4 GiB for setup, including the PostgreSQL build and CUE check. The sandbox claims two slots and at least 12 GiB. The scheduler samples the whole process tree once a second. A higher peak raises the next replay's reservation. The controller requires the registered generation, lint and test results even on exit 0. For Sayt's silent builtin it requires the invocation and the successful test fingerprint.
 
-The scheduler prints queue updates to the terminal. The controller copies the sandbox output through a pipe, so the app cannot truncate the log. The app can still print fake passing lines. Use this gate only with the pinned, trusted source.
+The scheduler prints queue updates to the terminal. The controller copies the sandbox output through a pipe, so the app cannot truncate the log. If a leftover process holds the pipe open, the gate fails at its 30-minute limit. The app can still print fake passing lines. Use this gate only with the pinned, trusted source.
 
 Cancel with Ctrl-C or signal the entire launcher process group. Signalling only the outer Sayt launcher does not reach the gate. On INT, TERM or HUP the gate signals the scheduler and waits for teardown before removing its working tree.
 
