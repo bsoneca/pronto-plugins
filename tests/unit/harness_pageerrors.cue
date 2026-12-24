@@ -121,12 +121,29 @@ cases: {
 		{keep: "r"},
 		{get: "failedIds", expect: ["s4"], why: "a missing entry carries no message, so listing the same text never lets it pass"},
 	]}
+	"a message with more after a newline, or a space in front, is not the listed one": {suite: "harness", steps: [
+		{call: "harness.pageErrorsSettled", args: [[{id: "a", kind: "thrown", message: "boom\nmore", line: "a/x: boom\nmore"}, {id: "b", kind: "thrown", message: " boom", line: "b/x:  boom"}], {"PRONTO-4801": "boom"}]},
+		{keep: "r"},
+		{get: "failedIds", expect: ["a", "b"], why: "the whole message is compared: not a line of it, not a trim"},
+	]}
+	"a missing entry never passes, even carrying a listed message": {suite: "harness", steps: [
+		{call: "harness.pageErrorsSettled", args: [[{id: "m", kind: "missing", message: "boom", line: "m/x: the page error it declares did not occur: boom"}], {"PRONTO-4801": "boom"}]},
+		{keep: "r"},
+		{get: "failedIds", expect: ["m"]},
+	]}
+	"an error with the second key's message passes with that key": {suite: "harness", steps: [
+		{call: "harness.pageErrorsSettled", args: [[{id: "s5", kind: "thrown", message: "bang", line: "s5/bo: bang"}], {"PRONTO-4801": "boom", "PRONTO-4802": "bang"}]},
+		{keep: "r"},
+		{get: "failedIds", expect: []},
+		{use: "r"}, {get: "printed", expect: "page errors (report only, not failing):\ns5/bo: bang [PRONTO-4802]"},
+	]}
 	"reportOnly maps issue keys to messages: a map passes, an empty map, a word for a key, an empty message or a list is refused": {suite: "harness", steps: [
 		{call: "harness.reportOnlyRefused", args: [{"PRONTO-4801": "boom", "PRONTO-4802": "bang"}], expect: null},
 		{call: "harness.reportOnlyRefused", args: [{}], matches: "pageErrors", why: "an empty map hides nothing and names nothing"},
 		{call: "harness.reportOnlyRefused", args: [{soon: "boom"}], matches: "pageErrors"},
 		{call: "harness.reportOnlyRefused", args: [{"PRONTO-4801": ""}], matches: "pageErrors"},
 		{call: "harness.reportOnlyRefused", args: [["PRONTO-4801"]], matches: "pageErrors", why: "the old list of keys no longer says which errors"},
+		{call: "harness.reportOnlyRefused", args: [{"PRONTO-4801": "boom", "PRONTO-4802": "boom"}], matches: "pageErrors", why: "one message, one key"},
 	]}
 
 	// A failed scenario is run again alone for a flake unless a page error blocks the run.
@@ -150,6 +167,16 @@ cases: {
 	"a failed scenario is still run again alone for a flake when only a failure of its own step stands": {suite: "harness", steps: [
 		{call: "harness.declaredRunOutput", args: [["failsFirst", "throws"]]},
 		{get: "rerunAlone", expect: true, why: "a missing entry of the failed scenario itself must not stop the rerun of failsFirst"},
+	]}
+
+	// The runner with reportOnly set: the page throws "boom" (listed) in one scenario and "bang" (not listed) in another.
+	"the runner prints a listed page error with its key and fails an unlisted one under page errors:": {suite: "harness", steps: [
+		{call: "harness.declaredRunOutput", args: [["listedThrow", "unlistedThrow"], {}, "pageErrors: reportOnly: {\"PRONTO-4801\": \"boom\"}\n"]},
+		{keep: "r"},
+		{get: "reported", expect: ["listedThrow/ana: boom [PRONTO-4801]"]},
+		{use: "r"}, {get: "errors", expect: ["unlistedThrow/ana: bang"]},
+		{use: "r"}, {get: "summary", matches: "^scenarios: 1 passed \\(0 cached\\), 1 failed", why: "the listed one passes, the unlisted one fails"},
+		{use: "r"}, {get: "exit", expect: 1},
 	]}
 
 	// A scenario run again (a throttled wedge) is judged on its last attempt: what the first provoked never satisfies the second.

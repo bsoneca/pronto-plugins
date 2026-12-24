@@ -95,9 +95,9 @@ export const declaredErrors = (declared: string[] | undefined, run: string): str
 // a declared error that did not come ("missing"). No pattern: the message is compared whole.
 // The runner's output has two blocks. The one that fails is headed exactly `page errors:` (rehearse-plan.ts reads the lines after it as
 // failures, to the end of the output), so the block that does not fail is printed first, under another heading.
-export type PageErrorEntry = { id: string; line: string; kind: "thrown" | "missing"; message?: string };
+export type PageErrorEntry = { id: string; line: string; kind: "thrown"; message: string } | { id: string; line: string; kind: "missing" };
 export const settlePageErrors = (entries: PageErrorEntry[], reportOnly?: Record<string, string>) => {
-  const keyOf = (e: PageErrorEntry) => e.kind === "thrown" && e.message !== undefined ? Object.entries(reportOnly ?? {}).find(([, m]) => m === e.message)?.[0] : undefined;
+  const keyOf = (e: PageErrorEntry) => e.kind === "thrown" ? Object.entries(reportOnly ?? {}).find(([, m]) => m === e.message)?.[0] : undefined;
   const blocking = entries.filter((e) => keyOf(e) === undefined);
   const reported = entries.filter((e) => keyOf(e) !== undefined);
   return {
