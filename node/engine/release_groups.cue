@@ -74,6 +74,8 @@ groups: {
 		"test_electric_is_put_back_after_a_new_image_with_a_changed_stop_delay",
 		"test_electric_stays_stopped_on_a_retry_whose_stop_delay_is_applied_but_whose_pod_has_not_rolled",
 		"test_a_release_whose_instance_pods_cannot_be_read_stops_before_anything_is_written",
+		"test_a_two_step_release_without_stop_electric_does_not_wait_for_the_pods_to_roll_for_a_stop_delay",
+		"test_a_retry_with_electric_held_at_zero_keeps_it_there_until_its_own_stop_and_puts_it_back_on_an_early_exit",
 	]
 	"cross-machine": cases: [
 		"test_a_failed_read_is_never_taken_for_absent",

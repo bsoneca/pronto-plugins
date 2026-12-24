@@ -827,3 +827,45 @@ def test_a_release_whose_instance_pods_cannot_be_read_stops_before_anything_is_w
 	assert equal (patches $w) [] "Electric is untouched"
 	rm -rf $w.dir
 }
+
+def test_a_two_step_release_without_stop_electric_does_not_wait_for_the_pods_to_roll_for_a_stop_delay [] {
+	print "test an app without stopElectric whose image, a parameter and stopDelay all change gets its image applied: the pod roll for stopDelay is not waited for..."
+	let w = (database-world)
+	"\nNode: database: smartShutdown: 15\n" | save --append ($w.app | path join release.cue)
+	"100000" | save -f ($w.state | path join roll_reads)
+	let r = (electric-release $w --opt-in false --waits 1)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (cluster-applies $w | where not dry | length) 2 "both steps applied"
+	assert equal (patches $w) [] "Electric untouched"
+	rm -rf $w.dir
+}
+
+def test_a_retry_with_electric_held_at_zero_keeps_it_there_until_its_own_stop_and_puts_it_back_on_an_early_exit [] {
+	print "test a retry that stops Electric again leaves the Electric a dead release held at 0 untouched before its own stop, and an exit before the database step puts it back..."
+	let w = (stop-delay-world --live-stop-delay 120)
+	"1800" | save -f ($w.state | path join pod_grace)
+	mkdir ($w.state | path join quiesced)
+	"1" | save -f ($w.state | path join quiesced aprende-electric)
+	"0" | save -f ($w.state | path join replicas aprende-electric)
+	let r = (electric-release $w --replicas "0")
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let ups = ($log | enumerate | where {|e| $e.item =~ '^patch deployment aprende-electric .*"replicas":1' } | get index)
+	let write = (first-cluster-write $log)
+	assert equal ($ups | length) 1 $"Electric is put back once, not before and again: ($log | to nuon)"
+	assert ($ups.0 > $write) "and only after the Cluster was written"
+	assert equal (replicas-of $w electric) "1"
+	rm -rf $w.dir
+	# an exit before the database step
+	let e = (stop-delay-world --live-stop-delay 120)
+	"1800" | save -f ($e.state | path join pod_grace)
+	mkdir ($e.state | path join quiesced)
+	"1" | save -f ($e.state | path join quiesced aprende-electric)
+	"0" | save -f ($e.state | path join replicas aprende-electric)
+	"Service" | save -f ($e.state | path join reject)
+	let r2 = (electric-release $e --replicas "0")
+	assert ($r2.exit_code != 0) "the release failed before the database step"
+	assert equal (replicas-of $e electric) "1" "Electric is back at its replicas"
+	assert equal (cluster-applies $e | where not dry | length) 0 "nothing of the Cluster was written"
+	rm -rf $e.dir
+}

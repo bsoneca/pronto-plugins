@@ -353,7 +353,7 @@ files stay on the volume `<app>-lake`. Once the app runs on the recovered databa
   status, read through the API server's pod proxy as `kubectl cnpg status` does; an instance under a new name is on the new
   configuration). The hashes are read before the first write: a status that cannot be read, or one with no hash, stops the release with
   nothing written. The wait is bounded by `waits.primary + waits.standbys` (600 s by default), polled every 3 s; its error names what it
-  still waits on, and says the new parameters are applied and stay and the image was not changed. Under `--check` the first apply is the
+  still waits on, and says the new parameters are applied and stay and the image was not changed. Where the render also changes `stopDelay` and the app names `database.stopElectric`, settled also means every instance pod is not terminating and has a `terminationGracePeriodSeconds` equal to the Cluster's effective `stopDelay` (CloudNativePG recreates the pod for it, after the reload); an app without `stopElectric` does not wait for that. Under `--check` the first apply is the
   server dry run and the second is printed as planned. A tenant's publisher needs `get pods/proxy` in its namespace for the wait: a
   two-step release of a publisher without it is refused (in a check too), and the provisioner's Role is not widened for it, since
   `pods/proxy` would also reach each pod's Dapr API.

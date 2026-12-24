@@ -935,7 +935,7 @@ def wait-cluster-config [app: string, namespace: string, before: any, seconds: i
 		if $settled >= 2 { return }
 		if (date now) > $deadline {
 			let what = if ($waiting | is-empty) { "a second settled read" } else { $waiting | str join ', ' }
-			error make {msg: $"cluster/($app)-db did not settle on its new parameters within ($seconds) s: waiting on ($what). The new parameters are applied and stay; the database image was not changed"}
+			error make {msg: (if $rolls { $"cluster/($app)-db did not settle on its new configuration within ($seconds) s: waiting on ($what). The new settings \(parameters, stopDelay\) are applied and stay; the database image was not changed" } else { $"cluster/($app)-db did not settle on its new parameters within ($seconds) s: waiting on ($what). The new parameters are applied and stay; the database image was not changed" })}
 		}
 		sleep 3sec
 	}
@@ -1798,8 +1798,9 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let electric_restart = $stops_electric and ((restarts-database (of-kind $objects Cluster | get -o 0) $live_cluster) or $pods_stale)
 	let config_only = $electric_restart and ($live_cluster | get -o spec.imageName) == (of-kind $objects Cluster | first | get spec.imageName)
 	# A change of stopDelay alone loads no new configuration (the hash is of the Postgres parameters only), so only a parameter that differs makes the wait require a new hash.
-	# Only a changed stopDelay rolls the pods with no image: then (and only then) the wait also requires the recreated pods.
-	let pods_roll = $pods_stale or ($live_cluster != null and (of-kind $objects Cluster | is-not-empty) and ((effective-stop-delay (of-kind $objects Cluster | first)) != (effective-stop-delay $live_cluster)))
+	# A changed stopDelay rolls the pods with no image (so do resources, affinity, priorityClassName and a removed parameter, which this does not cover): where Electric is stopped, the wait also requires the recreated pods.
+	# An app that does not stop Electric keeps the old wait: a pod that takes its grace (up to 1800 s) to stop must not fail its release.
+	let pods_roll = $stops_electric and ($pods_stale or ($live_cluster != null and (of-kind $objects Cluster | is-not-empty) and ((effective-stop-delay (of-kind $objects Cluster | first)) != (effective-stop-delay $live_cluster))))
 	let config_before = if ($cluster_steps | length) > 1 or ($config_only and (parameters-differ (of-kind $objects Cluster | first) $live_cluster)) { config-hashes $app $ns } else if $config_only { null } else { {} }
 	# One release of a namespace at a time (nslease.nu): the Lease is taken before the first write, so a second release is refused with nothing written.
 	# A namespace that does not exist yet has none to take: its Namespace is applied (it is idempotent) and the Lease taken then. A tenant's Role that
@@ -1817,7 +1818,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# the invalidation waits for the server's word on the render, so a render it refuses leaves a record that is still true.)
 		let quiescing = ($node.quiesce.deployments | is-not-empty)
 		# PRONTO-4323: Electric, which `database.stopElectric` stops around a restart of the database, is put back the same way.
-		let held_names = ($node.quiesce.deployments | append (if $stops_electric { [$electric] } else { [] }))
+		# A release that stops Electric again (electric_restart) leaves the one a dead release held at 0 until its own stop: putting it back here would let the operator delete the pod in the window before that stop.
+		let held_names = ($node.quiesce.deployments | append (if $stops_electric and not $electric_restart { [$electric] } else { [] }))
 		if ($held_names | is-not-empty) and (unquiesce $ns --only $held_names | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
 		# The services' clocks (PRONTO-3841), and those an earlier engine's CronJob still pokes for (read here, right after the leftover quiesce is put back and before anything can stop the release).
 		let clocks = ($node.services? | default {} | transpose name svc | where {|r| ($r.svc.clock? | default null) != null } | get name)
@@ -2039,6 +2041,10 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		for c in $finishing_clocks { clock-finish $app $ns $c.clock $ns_lease }
 		# 15. record
 		record-release $app_info.dir $node $pushed --tenant=$tenant
+	} catch {|e|
+		# An exit before the database step (the clocks, quiesce.when, the dry run, the secrets) leaves an Electric an earlier release held at 0: it is put back here. After that step the failure path above has done it already (nothing is held then).
+		if $stops_electric and $electric_restart and ($ns_lease == "" or (try { nslease verdict $ns $ns_lease } catch { "unknown" }) == "ours") { try { unquiesce-retry $ns [$electric] | ignore } }
+		error make {msg: $e.msg}
 	} finally {
 		# the Lease goes whatever happened (after the undo, and after the record): nothing but this release's own is deleted
 		if $ns_lease != "" { try { nslease free $ns $ns_lease } catch {|d| print -e $"node: (stamp) warning: the release Lease of ($ns) was not deleted, it expires in ($seconds) s: ($d.msg)" } }
