@@ -14,8 +14,9 @@
 // happens: a release or a flip never fails for the board.
 import { cmd } from "../intents/shell.ts";
 import { esc, type Issue } from "./board/board.ts";
-import { addedFlags, doneAt, fixReleased, flagNote, flagOf, flipIssueMove, flipIssueOf, flipTitle, keyOf, missingKey, moveFor, nameOf, prEvent, REMOVE_AFTER_DAYS, onSince, removalsChecked, removalsDue, removeTitle, roleOf, unwaited, waitsRelease } from "./flow.js";
+import { addedFlags, doneAt, fixReleased, flagNote, flagOf, flipIssueMove, flipIssueOf, flipTitle, keyOf, missingKey, moveFor, nameOf, prEvent, REMOVE_AFTER_DAYS, onSince, removalsDue, removeTitle, roleOf, unwaited, waitsRelease } from "./flow.js";
 import { liveValue } from "./flags.ts";
+import { removalsChecked } from "./removals.js";
 import { boardOf, devflowOf, type DevFlow } from "./spec.ts";
 
 type Conn = NonNullable<Awaited<ReturnType<typeof boardOf>>>;
@@ -221,7 +222,7 @@ async function liveOf(repo: string, app: string, flags: string[]): Promise<Recor
  * (updated_at when it has none) and links the flip issue; one on by default with no Done flip issue counts from
  * the released history of the app's flags.json (`commit` in the checkout `repo`). A removal issue already on the
  * board, in any state, is reused, so a run files only what is missing. A held flag, one gone from the newest flags.json, one production has off or
- * not true, and one its OFREP does not know (a server flag) are left out, said (flow.js removalsChecked). `now` is injected. */
+ * not true, and one its OFREP does not know (a server flag) are left out, said (removals.js). `now` is injected. */
 export async function fileRemovals(repo: string, app: string, commit: string, b: Conn, flow: DevFlow, now = new Date()) {
   const s = await stateIds(b);
   const modules = await b.board.modulesByIssue(b.project);
