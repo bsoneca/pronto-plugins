@@ -757,6 +757,26 @@ def test_a_prune_longer_than_one_hold_keeps_its_lock_and_a_lost_one_stops [] {
 	assert (has $scan.stderr "after the scan of the registry's repositories, which took") $scan.stderr
 	assert (not ((calls $e) | any {|c| $c | str contains "garbage-collect" })) "before anything is collected"
 	rm -rf $e.dir
+	# an owed restart and the `du` that follows it, each under the hold and together over it: the restart is renewed after, and a lock that
+	# lapsed there is blamed on the restart
+	let t = (sandbox)
+	do $images 1 | save -f ($t.state | path join inuse)
+	"2026-12-04T00:00:00Z" | save -f ($t.state | path join registry_pending)
+	"300 1.1" | save -f ($t.state | path join slow_restart)
+	"300 1.1" | save -f ($t.state | path join slow_exec)
+	let owed = (with-slow-registry $t 1 0.1 ["latest"] {|port| prune-slow $t $port })
+	assert equal $owed.exit_code 0 $"($owed.stdout)($owed.stderr)"
+	assert equal (calls $t | where {|c| $c | str starts-with "rollout restart" } | length) 2 "the owed restart, then the one after the collection"
+	rm -rf $t.dir
+	let l = (sandbox)
+	do $images 1 | save -f ($l.state | path join inuse)
+	"2026-12-04T00:00:00Z" | save -f ($l.state | path join registry_pending)
+	"700 1.1" | save -f ($l.state | path join slow_restart)
+	let slow = (with-slow-registry $l 1 0.1 ["latest"] {|port| prune-slow $l $port })
+	assert ($slow.exit_code != 0) "a restart that outlasts the hold stops the collection"
+	assert (has $slow.stderr "after the restart owed, which took") $slow.stderr
+	assert (not ((calls $l) | any {|c| $c | str contains "garbage-collect" })) "before anything is collected"
+	rm -rf $l.dir
 }
 
 def test_the_lock_is_released_against_what_was_read_and_its_failure_is_told [] {

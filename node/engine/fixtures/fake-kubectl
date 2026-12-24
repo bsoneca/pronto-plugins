@@ -806,6 +806,9 @@ if verb == "rollout":
         if read("rollout_fail") == args[2].split("/")[-1]:
             os.remove(d + "/rollout_fail")
     if args[1] == "restart":
+        # slow_restart: "<seconds> <delay>": the restart is a slow one (age_lock)
+        if exists("slow_restart") and not exists("registry_restarted"):
+            age_lock(read("slow_restart"))
         open(d + "/registry_restarted", "w").close()
     if args[1] == "status":
         target = next((a for a in args[2:] if a.startswith("deploy/")), args[2])

@@ -122,9 +122,8 @@ def protect-live-images [registry: string, build: record, holder: string] {
 	let objects = ($parts | str join "\n")
 	let used = (in-use $objects $build.registry.host)
 	print $"node: (stamp) the prune read the cluster: ($kinds | length) kinds, ($used | length) live images, (seconds-since $began) s"
-	renew-after $build $holder $last "the reads of the cluster" $began --force | ignore
-	let tagging = (date now)
-	$last = $tagging
+	$last = (renew-after $build $holder $last "the reads of the cluster" $began --force)
+	let tagging = $last
 	mut tagged = 0
 	for it in $used {
 		let tagging_one = (date now)
@@ -640,7 +639,9 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 	if $owed {
 		$last = (renew-after $build $holder $last "the checks of the registry" $began $restart_need --force)
 		print $"node: (stamp) the node's registry: an earlier collection left its restart owed, restarting it first"
+		let restarting = (date now)
 		restart $build
+		$last = (renew-after $build $holder $last "the restart owed" $restarting)
 	}
 	let sizing = (date now)
 	let before = (kubectl-out exec -n $ns $target -- du -sh /var/lib/registry | split row "\t" | first)
