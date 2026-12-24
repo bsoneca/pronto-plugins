@@ -1,6 +1,6 @@
 # Pronto Evolution: can the workflow learn to improve itself?
 
-**Decision:** use [GEPA](https://github.com/gepa-ai/gepa) for skill instructions and [OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) for executable tools in the proposed [`factory`](../factory/README.md) replay lab.
+**Decision:** use [GEPA](https://github.com/gepa-ai/gepa) for skill instructions and [OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) for executable tools in [Pronto Evolution](../evolution/README.md). Run it independently of Factory and Docker.
 Start with OpenEvolve on a source lookup. Once the lookup is fixed, use GEPA when the engineer calls it.
 Use spare subscription capacity for replay. Regular engineering work takes priority. The lab has no path to publish a fix or change a live workflow.
 
@@ -26,7 +26,7 @@ We should start with bug fixes, as we can often demonstrate the failure on the p
 Only the third question tests recursive self-improvement (RSI). We can ship a useful workflow change even if the third answer is no.
 Training model weights, changing board policy, and automating releases are outside this proposal.
 
-## Use existing search engines and keep the verdict in Factory
+## Use existing search engines and keep the verdict in Evolution
 
 Choose the engine by what it edits. We won't benchmark optimizers against each other or build our own search engine.
 The evidence comes from users working on similar tasks. Their results don't predict gains for Pronto.
@@ -37,16 +37,16 @@ The evidence comes from users working on similar tasks. Their results don't pred
 | [Standalone GEPA](https://github.com/gepa-ai/gepa) | The skill paragraph explaining when to consult the lookup | A [bug-fixing user](https://tim.waldin.net/blog/2026-04-19-hone-haiku-20pp) reported a mean score of 0.65 to 0.85 on nine unseen bugs over three runs. An [adapted GEPA agent](https://heyalexchoi.com/exo) lost three points on its final test despite validation gains. Keep the audit private. |
 
 Run the pinned Python packages in lab workers only. The Deno controller sends a seed and opaque development case IDs.
-The worker submits candidate text for evaluation. Factory returns a per-case verdict, elapsed time and a sanitized failure category.
+The worker submits candidate text for evaluation. Evolution returns a per-case verdict, elapsed time and a sanitized failure category.
 Route proposal and reflection calls through the same budget as execution. Refuse a run if the provider cannot be metered.
 
-For OpenEvolve, supply a working ranking function inside `EVOLVE-BLOCK` markers. Factory checks the diff independently of those markers.
+For OpenEvolve, supply a working ranking function inside `EVOLVE-BLOCK` markers. Evolution checks the diff independently of those markers.
 Never import generated code into the controller. Run it in the disposable actor and reject output that isn't a permutation of the supplied paths.
 For GEPA, implement `GEPAAdapter.evaluate` with the same replay request. Build `make_reflective_dataset` from development failures and tool-use counts only.
 The lookup stays identical on both sides of the skill trial. Neither optimizer sees audit scores or writes to the installed skill.
 
 Score each verified fix as one and each failure as zero. Break ties by shorter median time on cases both workflows solved.
-This score guides search only. Factory applies the stricter decision rule below to the frozen finalist.
+This score guides search only. Evolution applies the stricter decision rule below to the frozen finalist.
 
 ## Run one experiment from observation to decision
 
@@ -54,7 +54,7 @@ Suppose an agent repeatedly edits generated JavaScript before finding the CUE de
 The app's gate catches the mistake, but each correction costs another turn.
 Here's how we would test whether finding the source earlier helps.
 
-1. **Observe.** A controller joins [flow events](../devflow/events.cue) to [factory attempts](../factory/ledger.ts) by repository and issue, retaining distinct attempts.
+1. **Observe.** A controller records distinct attempts by repository and issue. Optional [flow events](../devflow/events.cue) supply context.
    Events locate the expensive stage. They cannot identify an editing mistake. A new observation in the sandbox counts generated-file guard failures by attempt.
    Missing observations stay unknown. An ambiguous join cannot support a cost claim.
 2. **Propose.** OpenEvolve varies how the read-only lookup ranks a generated file's generator and CUE inputs.
@@ -67,7 +67,7 @@ Here's how we would test whether finding the source earlier helps.
 
 ## Reconstruct the task without revealing the fix
 
-A curator prepares a case before a candidate runs. The controller validates three closed CUE records, proposed under `factory/evolution/`.
+A curator prepares a case before a candidate runs. The controller validates three closed CUE records, proposed under `evolution/`.
 The repository holds schemas and synthetic fixtures only.
 
 | Record | Contents | Readers |
@@ -86,9 +86,10 @@ Freeze one finalist before opening the audit. Retire those audit cases after the
 
 ## Keep evaluation outside the editable workflow
 
-Add a replay entry point beside [substrate](../factory/substrate.ts). Reuse its isolated actors, [meter](../factory/meter.ts) and bundle checks.
-The normal runner can publish after verification. Replay must omit that step entirely, even if a caller supplies publishing options.
-It consumes a prepared case without claiming an issue, moving the board or contacting a live repository.
+Use `bin/pronto-evolution` and the app's own pinned Sayt commands. For trusted calibration on macOS, stage the required files in a disposable home and deny external connections with a native sandbox. The [Bonk gate](../evolution/README.md#run-the-pinned-bonk-chess-gate) permits localhost fixtures. The ranking worker has no network access. Stop if the profile cannot be applied. Neither profile authorizes execution of arbitrary patches.
+The controller prepares a registered case on first use. It fetches the pinned source archive and runtime, verifies them and prepares dependencies in a separate home. A developer checkout is never an input. Only preparation needs repository access.
+
+Replay verifies a fresh copy of the cached inputs before admission. It must omit publication entirely, even if a caller supplies publishing options. It never claims an issue, moves the board or contacts a live repository. The [Spectron flow](../evolution/spectron/gate.cue) requires verification on both paths and makes refusal terminal.
 
 The implementer gets a history-free snapshot with no remotes, shared memory, credentials or access to the archive.
 Only metered model traffic may leave its sandbox. The controller rejects changes outside the case's allowed product paths.
@@ -104,8 +105,7 @@ A candidate timeout, invalid patch or exhausted budget counts as a failed attemp
 Use the same model revision, starting files, permissions, context and time limits. Count verified fixes first.
 A workflow that fixes nine bugs instead of eight can win even if it uses more tokens, provided it retains all eight fixes.
 
-**Subscription capacity is a constraint, not the score.** Factory’s [list prices](../factory/prices.cue) estimate equivalent API usage.
-They do not measure the subscription bill or remaining quota. Keep existing meter limits as safeguards.
+**Subscription capacity is a constraint, not the score.** Equivalent API prices do not measure the subscription bill or remaining quota.
 
 Before each dispatch, check the [dev-flow usage reading](../devflow/usage.ts) for the configured subscription.
 Pause new experiments if the reading is missing, stale or past reset, the reserve is reached, or regular work needs the slot.
@@ -154,6 +154,6 @@ If the controller cannot enforce isolation, retention or usage limits, it admits
 
 ## Decisions before the first live model call
 
-The factory maintainer must confirm subscription coverage, set the usage reserve, reading freshness, run limits and retention period.
+The Evolution maintainer must confirm subscription coverage, set the usage reserve, reading freshness, run limits and retention period.
 The app maintainer must approve the cases and minimum meaningful speedup.
 Until then, only synthetic calibration is in scope. The first deliverable is a trustworthy comparison, even if it recommends keeping today's workflow.

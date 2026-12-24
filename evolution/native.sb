@@ -1,0 +1,10 @@
+(version 1)
+(deny default)
+(import "system.sb")
+(deny network*)
+(allow sysctl-read)
+(allow process-exec (literal (param "DENO")))
+(allow file-read* (literal (param "DENO")) (subpath (param "SOURCE")))
+; Deno resolves each ancestor when checking scoped write permissions.
+(allow file-read-metadata (path-ancestors (param "SCRATCH")))
+(allow file-read* file-write* (subpath (param "SCRATCH")))

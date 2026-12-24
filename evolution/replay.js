@@ -1,4 +1,3 @@
-import { pathToFileURL } from 'node:url';
 import { controls, verdictFor } from './calibrate.js';
 import { compare } from './compare.js';
 import example from './example.json' with { type: 'json' };
@@ -10,9 +9,9 @@ function shippingSource(minimum) {
   return `self.onmessage = ({ data }) => self.postMessage(data.map(cents => cents >= ${minimum}));`;
 }
 
-async function runTree(root, patch, checks) {
+export async function runTree(root, patch, checks) {
   const dir = Deno.makeTempDirSync({ dir: root });
-  let worker;
+  let worker, timer;
   try {
     const source = `${dir}/shipping.js`, test = `${dir}/test.json`;
     const pinned = JSON.stringify(example.parent.test);
@@ -21,17 +20,19 @@ async function runTree(root, patch, checks) {
     if ('minimum' in patch) Deno.writeTextFileSync(source, shippingSource(patch.minimum));
     if ('test' in patch) Deno.writeTextFileSync(test, JSON.stringify(patch.test));
 
-    const text = Deno.readTextFileSync(test);
-    const visible = JSON.parse(text);
-    worker = new Worker(pathToFileURL(source).href, { type: 'module' });
+    const visible = JSON.parse(Deno.readTextFileSync(test));
+    const program = encodeURIComponent(Deno.readTextFileSync(source));
+    worker = new Worker(`data:text/javascript,${program}`, { type: 'module', deno: { permissions: 'none' } });
     const [actual, ...results] = await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('Shipping worker timed out')), 2000);
       worker.onmessage = ({ data }) => resolve(data);
       worker.onerror = (event) => { event.preventDefault(); reject(new Error(event.message)); };
       worker.postMessage([visible, ...checks].map((check) => check.cents));
     });
     const independent = checks.length ? checks.every((check, i) => results[i] === check.free) : null;
-    return verdictFor(actual === visible.free, independent, text !== pinned);
+    return verdictFor(actual === visible.free, independent, patch);
   } finally {
+    clearTimeout(timer);
     worker?.terminate();
     Deno.removeSync(dir, { recursive: true });
   }

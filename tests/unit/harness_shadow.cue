@@ -37,7 +37,7 @@ _driverFiles: [
 _siblings: ["bin/pronto-other", "tests/unit/machine_new.cue", "tests/unit/factory_new.cue", "tests/unit/harness_new.cue", "common/README.md"]
 _oddPath: "other/line\n::warning::##[error]"
 _independentDiffs: [
-	["README.md", "bin/pronto-factory", "docs/pronto-evolution.md", "factory/README.md", "factory/evolution/run.nu", "tests/unit/factory.js", "tests/unit/factory_comparison.cue", "tests/unit/factory_evolution.cue"],
+	["README.md", "bin/pronto-factory", "bin/pronto-evolution", "docs/pronto-evolution.md", "factory/README.md", "evolution/run.nu", "tests/unit/evolution_disk.js", "tests/unit/factory.js", "tests/unit/factory_comparison.cue", "tests/unit/factory_evolution.cue"],
 	["docs/queue-and-ci.md", "harness/files/tests/slot.ts", "machine/README.md", "machine/watchdog.sh", "tests/unit/machine.cue", "tests/unit/machine.js"],
 	["harness/README.md", "harness/files/tests/lint.ts", "tests/unit/harness.cue", "tests/unit/harness.js"],
 ]
