@@ -513,7 +513,8 @@ export const ownSupervisorKilled = () => ownFailure("supervisor");
 // The supervisor killed at a startup barrier (PRONTO-5008): the fixture holds it where the case says, with a descendant of the command
 // detached by setsid that ignores TERM already running, and the case kills it there, by its exact pid. The keeper must stop the command,
 // that descendant and its own folder, with or without the run's final record. A bystander (an unrelated process of the same account, started
-// after the keeper and ignoring TERM too) must be left alone, and so must a process whose pid a stop meant for another holder of it.
+// after the keeper and ignoring TERM too) must be left alone; and `signal()` (the call every stop goes through) must leave a process whose pid a stop
+// meant for another holder of it (a start time that differs). The keeper's own path is not tried with a wrong start time.
 // `normal` is the run without a death: the owner itself ends the descendant. macOS only, as ownFailure.
 export async function ownBarrier(mode = "before") {
   const out = { launched: false, exited: true, cmdGone: false, sleepGone: false, keeperGone: false, recordGone: false, bystanderKept: false, reuseKept: false };
@@ -533,8 +534,11 @@ export async function ownBarrier(mode = "before") {
       const st = await sup.status;
       out.exited = st.code === 0 && JSON.parse(Deno.readTextFileSync(`${tmp}/result`)).code === 0;
       sleeper = readPid(m);
-      pids.push(sleeper);
-      out.launched = sleeper > 0;
+      [keeper, cmd] = rootPids(`${tmp}/barrier`);
+      pids.push(keeper, cmd, sleeper);
+      out.launched = sleeper > 0 && keeper > 0 && cmd > 0;
+      out.cmdGone = await until(() => gone(cmd), 30000);
+      out.keeperGone = await until(() => gone(keeper), 30000);
     } else {
       // The barrier is reached, and the descendant is running: both are waited for, never slept on.
       out.launched = await until(() => rootPids(`${tmp}/barrier`).length === 2 && readPid(m) > 0, 30000);
@@ -552,7 +556,6 @@ export async function ownBarrier(mode = "before") {
       out.keeperGone = await until(() => gone(keeper), 30000);
     }
     out.sleepGone = sleeper > 0 && await until(() => gone(sleeper), 30000);
-    if (mode === "normal") { out.cmdGone = true; out.keeperGone = true; }
     out.recordGone = await until(async () => (await sh(`ls '${tmp}/pool/runs' 2>/dev/null | wc -l`)) === "0", 10000);
     if (mode === "normal") {
       out.bystanderKept = true; out.reuseKept = true;

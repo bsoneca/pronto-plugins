@@ -2,10 +2,10 @@
 // there. Args: <dir> <mode>. It runs an owned command (the script in $SCRIPT) and
 //   before: stops once the keeper has started the command and the supervisor has not yet recorded the root's identity (no final record);
 //   after:  stops once the record is written (the root is registered);
-//   normal: does not stop, and runs to the end, writing its result to <dir>/result;
+//   normal: does not stop, writes the same pids to <dir>/barrier and runs to the end, writing its result to <dir>/result;
 //   reuse:  runs no command: tells the pid in the third argument a KILL meant for another process that held its pid (the start time off by
 //           one) and prints what the machine answered ("changed" when it left the process alone).
-// A stop is written to <dir>/barrier as "<keeper pid> 0 <command pid>" (the format of --root-out) and then waits for ever, until the case kills this process.
+// A stop is written to <dir>/barrier as "<keeper pid> 0 <command pid>" (the format of --root-out) and then waits, up to 60 s, until the case kills this process.
 import { ownRun, ownSys } from "../../../harness/files/tests/slot.ts";
 const [dir, mode] = Deno.args;
 const real = ownSys();
@@ -14,10 +14,16 @@ if (mode === "reuse") {
   console.log(JSON.stringify({ answer: real.signal(pid, start + 1, "SIGKILL") }));
   Deno.exit(0);
 }
-const hold = (keeper: number, cmd: number) => {
+const note = (keeper: number, cmd: number) => {
   Deno.writeTextFileSync(`${dir}/barrier.tmp`, `${keeper} 0 ${cmd}`);
   Deno.renameSync(`${dir}/barrier.tmp`, `${dir}/barrier`);
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+};
+// Held for at most 60 s: a case that is interrupted while this process waits does not leave it, and so its keeper, its command and the
+// descendant, running. The exit is a death like the kill the case makes, and the keeper cleans up after it.
+const hold = (keeper: number, cmd: number) => {
+  note(keeper, cmd);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+  Deno.exit(1);
 };
 let started: { pid: number; cmd: number } | undefined;
 const sys: typeof real = {
@@ -28,6 +34,6 @@ const sys: typeof real = {
 };
 const r = await ownRun(["sh", "-c", Deno.env.get("SCRIPT") ?? "exit 0"], {
   sys, what: "barrier", grace: 10_000, termMs: 2000,
-  onSpawn: () => { if (mode === "after" && started) hold(started.pid, started.cmd); },
+  onSpawn: () => { if (!started) return; if (mode === "after") hold(started.pid, started.cmd); else note(started.pid, started.cmd); },
 });
 Deno.writeTextFileSync(`${dir}/result`, JSON.stringify({ code: r.code, failed: r.failed }));

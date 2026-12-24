@@ -607,7 +607,7 @@ cases: "a supervisor killed after its keeper started the command and before the 
 		{use: "r"},
 		{get: "bystanderKept", expect: true, why: "an unrelated process of the same account, started after the keeper, is left alone"},
 		{use: "r"},
-		{get: "reuseKept", expect: true, why: "a stop meant for another holder of a pid (the start time differs) does not touch the process there now"},
+		{get: "reuseKept", expect: true, why: "signal() given a pid with a start time that is not the process's (a reused pid) answers changed and leaves the process alone"},
 	]
 }
 cases: "a supervisor killed after the root was recorded: the keeper stops all the run owns": {
@@ -627,7 +627,7 @@ cases: "a supervisor killed after the root was recorded: the keeper stops all th
 		{use: "r"},
 		{get: "bystanderKept", expect: true, why: "an unrelated process of the same account, started after the keeper, is left alone"},
 		{use: "r"},
-		{get: "reuseKept", expect: true, why: "a stop meant for another holder of a pid (the start time differs) does not touch the process there now"},
+		{get: "reuseKept", expect: true, why: "signal() given a pid with a start time that is not the process's (a reused pid) answers changed and leaves the process alone"},
 	]
 }
 cases: "a run that ends normally: the owner stops what its command left": {
