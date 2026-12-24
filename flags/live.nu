@@ -55,7 +55,7 @@ def --wrapped exists [...args]: nothing -> bool {
 }
 
 # An expression of the app's CUE, exported with the CUE its own mise pins; null where the app has none.
-def cue-of [app: path, expr: string] {
+export def cue-of [app: path, expr: string] {
 	let r = (do { cd $app; ^$env.SAYT_MISE_BIN exec -- cue export . -e $expr --out json } | complete)
 	if $r.exit_code != 0 {
 		if ($r.stderr | str contains "not found") or ($r.stderr | str contains "undefined field") or ($r.stderr | str contains "optional field") { return null }
@@ -1687,26 +1687,138 @@ def line-depths [lines: list<string>]: nothing -> list<record<d: int, ml: bool>>
 	$out
 }
 
+# The depth-1 lines of a column-0 `flags: {` block, as {index, text} (string- and comment-aware scanner).
+def flags-inner [lines: list<string>, depths: list<record<d: int, ml: bool>>]: nothing -> list<record<index: int, text: string>> {
+	mut inner = []
+	mut inflags = false
+	for l in ($lines | enumerate) {
+		let dd = ($depths | get $l.index)
+		if $dd.ml {
+		} else if $dd.d == 0 { $inflags = ($l.item =~ '^flags:\s*\{') } else if $dd.d == 1 and $inflags { $inner = ($inner | append {index: $l.index, text: $l.item}) }
+	}
+	$inner
+}
+
+# The flags written under a reference key: `(expr): {` at depth 1 of the `flags: {` block, as {line, expr}. `expr` is
+# null for a key whose name this tool does not read, so that the record refuses instead of passing over it: a key that
+# opens with `(` but is not `(expr): {` on one line (the expression runs over several lines, or a field follows the
+# colon), an interpolated string key (`"\(expr)": {`) in the block, and the column-0 form `flags: (expr): {`. Not
+# found at all, so a flag declared only that way is refused as "no such block": `flags: "\(expr)": {` at column 0,
+# `flags: {(expr): {...}}` on one line, a key after another block or key on the same line, an alias, a comprehension,
+# and a key in another file. Where a literal block for the same flag exists as well, that block is the one edited, and
+# the evaluation that follows (`record-verify`) refuses the record if the unfound key was that flag's own. The expression is read up to
+# the first `): {` of the line, so a later one in a comment does not widen it.
+export def ref-keys [text: string]: nothing -> list<record<line: int, expr: any>> {
+	let lines = ($text | split row "\n")
+	let depths = (line-depths $lines)
+	let inner = (flags-inner $lines $depths | where {|l| $l.text =~ '^\s*(\(|"[^"]*\\\()' } | each {|l|
+		let m = ($l.text | parse -r '^\s*\((?<e>.+?)\)\s*:\s*\{')
+		{line: $l.index, expr: (if ($m | is-empty) { null } else { $m.0.e | str trim })}
+	})
+	let top = ($lines | enumerate | where {|l| (not ($depths | get $l.index).ml) and (($depths | get $l.index).d == 0) and $l.item =~ '^flags:\s+\(' } | each {|l| {line: $l.index, expr: null} })
+	$inner | append $top | sort-by line
+}
+
+# The names cue gives the reference keys of `text` (flags_spec.cue's text, at `file`): {line, name} for each. One
+# evaluation, of a scratch file in the file's package that holds the keys' expressions as a list (`cue -e` cannot see a
+# file's imports, so the file carries the imports the expressions use). The scratch file is removed on every outcome.
+# Refused where a key cannot be read or cue cannot evaluate, or a zz_refkeys.cue is there already. No reference key: no
+# cue run. The expressions are evaluated at the package's top level, not inside `flags`: a name that `flags` itself
+# shadows would resolve another way here than in the spec, and `record-verify` (the flagd document moves at the
+# flipped defaults alone) is the guard that stops a record built on it.
+export def resolve-ref-keys [file: path, text: string]: nothing -> list<record<line: int, name: any>> {
+	let keys = (ref-keys $text)
+	if ($keys | is-empty) { return [] }
+	let bad = ($keys | where {|k| $k.expr == null })
+	if ($bad | is-not-empty) { error make {msg: $"flags: record: the reference key at line ($bad | each {|k| $k.line + 1 } | str join ', ') of ($file | path basename) is not a `\(expr): \{` key of the `flags: {` block on one line, so its name cannot be read: refused"} }
+	let pkg = ($text | parse -r '(?m)^package\s+(?<p>\w+)' | get -o 0.p)
+	if $pkg == null { error make {msg: $"flags: record: ($file | path basename) names no package, so its reference keys cannot be resolved: refused"} }
+	let exprs = ($keys | get expr)
+	# The imports (`import "p"`, `import a "p"`, or an `import (...)` block, with comments and blank lines among them) that an expression names by their alias.
+	mut head = []
+	mut inblock = false
+	mut started = false
+	let all = ($text | split row "\n")
+	let inside = (line-depths $all)
+	for x in ($all | enumerate) {
+		# A line inside a `"""` string is no import; `import` starts at column 0; a comment-only line is blank.
+		if ($inside | get $x.index).ml { continue }
+		let raw = $x.item
+		let l = (if ($raw | str trim) =~ '^//' { "" } else if ($raw | str contains '"') { $raw | str replace -r '("[^"]*")\s*//.*$' '$1' } else { $raw | str replace -r '\s*//.*$' '' } | str trim)
+		if $inblock {
+			if $l =~ '^\)' { $inblock = false } else { $head = ($head | append $l) }
+		} else if $raw =~ '^import\s*\(.*\)\s*$' and $l =~ '^import\s*\(.*\)$' {
+			$started = true
+			$head = ($head | append ($l | str replace -r '^import\s*\((.*)\)$' '$1' | str trim))
+		} else if $raw =~ '^import\s*\(' {
+			$started = true
+			$inblock = true
+		} else if $raw =~ '^import\b' {
+			$started = true
+			$head = ($head | append ($l | str replace -r '^import\s+' ''))
+		} else if $started and $l != "" { break }
+	}
+	let imports = ($head | where {|l| $l != "" } | parse -r '^(?<alias>[A-Za-z_]\w*\s+)?"(?<path>[^"]+)"$' | each {|i|
+		let tail = ($i.path | split row "/" | last)
+		let base = (if ($tail | str contains ":") { $tail | split row ":" | last } else { $tail | str replace -r '@v\d+$' '' })
+		let al = ($i.alias | default "" | str trim)
+		{alias: (if $al == "" { $base } else { $al }), line: $"import ($al) \"($i.path)\""}
+	} | where {|i| $exprs | any {|e| $e =~ ('(^|[^\w.])' + (re-escape $i.alias) + '[.\[]') } })
+	let top = ([$"package ($pkg)", ""] | append ($imports | get line) | append ["", "_zzRefKeys: ["])
+	let first = (($top | length) + 1)
+	let body = (($top | append ($exprs | each {|e| $"\t\(($e))," }) | append ["]", ""]) | str join "\n")
+	let dir = ($file | path dirname)
+	let scratch = ($dir | path join "zz_refkeys.cue")
+	if ($scratch | path exists) { error make {msg: $"flags: record: ($scratch) is there already, and the resolution would overwrite it: refused"} }
+	$body | save -f --raw $scratch
+	let r = (try { do { cd $dir; ^$env.SAYT_MISE_BIN exec -- cue export . -e _zzRefKeys --out json } | complete } catch {|e| rm -f $scratch; error make {msg: $"flags: record: cue cannot be run to evaluate the reference keys of ($file | path basename): ($e.msg): refused"} })
+	rm -f $scratch
+	if $r.exit_code != 0 {
+		# cue names the scratch file's line; the key it stands for is the one at that source line.
+		let said = ($r.stderr | lines | where {|l| not ($l | str starts-with "slot:") } | str join "\n" | str trim)
+		let at = ($said | parse -r 'zz_refkeys\.cue:(?<n>\d+)' | get -o 0.n)
+		let which = if $at == null { "" } else {
+			let i = (($at | into int) - $first)
+			if $i >= 0 and $i < ($keys | length) { $" \(the key at line (($keys | get $i).line + 1))" } else { "" }
+		}
+		error make {msg: $"flags: record: cue cannot evaluate the reference keys of ($file | path basename)($which): ($said): refused"}
+	}
+	let got = ($r.stdout | from json)
+	if ($got | describe | str starts-with "list") == false or ($got | length) != ($keys | length) {
+		error make {msg: $"flags: record: cue cannot evaluate the reference keys of ($file | path basename) to names: refused"}
+	}
+	$keys | enumerate | each {|k| {line: $k.item.line, name: ($got | get $k.index)} }
+}
+
 # The text of a flag's block in flags_spec.cue with the literal of its depth-1 `default:` replaced by `value`, and
-# nothing else touched. The block opens at `flags: <name>: {` in column 0, or at `<name>: {` at depth 1 of a column-0 `flags: {` block, and ends at its matching `}`. Refused, with
-# the text unchanged, where the block is not there exactly once, or the default is not there exactly once at depth 1,
-# or is no literal (a reference, an expression): the tool does not guess what such a default means.
-export def splice-default [text: string, flag: string, value: any]: nothing -> string {
+# nothing else touched. The block opens at `flags: <name>: {` in column 0, at `<name>: {` at depth 1 of a column-0
+# `flags: {` block, or, with `resolved` ({line, name} for each of `ref-keys`, names as cue evaluated them), at a
+# reference key `(expr): {` whose name is the flag's. It ends at its matching `}`. Refused, with the text unchanged,
+# where the block is not there exactly once (a literal and a reference block for one flag are two), or the default is
+# not there exactly once at depth 1, or is no literal (a reference, an expression): the tool does not guess what such a
+# default means. `resolved` null: reference keys are not looked at.
+export def splice-default [text: string, flag: string, value: any, --resolved: any]: nothing -> string {
 	let lines = ($text | split row "\n")
 	let esc = (re-escape $flag)
 	let depths = (line-depths $lines)
 	let tops = ($lines | enumerate | where {|l| (($depths | get $l.index).d == 0) and not ($depths | get $l.index).ml and $l.item =~ $'^flags:\s+"?($esc)"?:\s*\{' } | get index)
-	# The nested shape: `<name>: {` at depth 1 of a column-0 `flags: {` block (the scanner is string- and comment-aware).
-	mut nested = []
-	mut inflags = false
-	for l in ($lines | enumerate) {
-		let dd = ($depths | get $l.index)
-		let d = $dd.d
-		if $dd.ml {
-		} else if $d == 0 { $inflags = ($l.item =~ '^flags:\s*\{') } else if $d == 1 and $inflags and $l.item =~ $'^\s*"?($esc)"?:\s*\{' { $nested = ($nested | append $l.index) }
+	# The nested shape: `<name>: {` at depth 1 of a column-0 `flags: {` block.
+	let nested = (flags-inner $lines $depths | where {|l| $l.text =~ $'^\s*"?($esc)"?:\s*\{' } | get index)
+	# A reference key nothing resolved (a key not on one line, a name cue did not give) hides which block is meant, even where another one matched.
+	if $resolved != null {
+		let unread = (ref-keys $text | where {|k| $k.expr == null or ($resolved | where {|r| $r.line == $k.line and ($r.name | describe) == "string" } | is-empty) })
+		if ($unread | is-not-empty) { error make {msg: $"flags: record: the reference key at line ($unread | each {|k| $k.line + 1 } | str join ', ') of the `flags: {` block could not be read or resolved to a name, so ($flag) cannot be told from it: nothing is written"} }
 	}
-	let opens = ($tops | append $nested)
-	if ($opens | length) != 1 { error make {msg: $"flags: record: ($flag) has ($opens | length) blocks opening `flags: ($flag): \{` in column 0 or `($flag): \{` inside `flags: \{`, not one"} }
+	let byref = if $resolved == null { [] } else { $resolved | where {|r| $r.name == $flag } | get line }
+	let opens = ($tops | append $nested | append $byref)
+	if ($opens | length) == 0 {
+		let nref = if $resolved == null { 0 } else { $resolved | length }
+		let more = if $nref > 0 { $", and none of its ($nref) reference keys evaluates to that name" } else { "" }
+		error make {msg: $"flags: record: ($flag) has 0 blocks opening `flags: ($flag): \{` in column 0 or `($flag): \{` inside `flags: \{`($more), not one: nothing is written"}
+	}
+	if ($opens | length) > 1 {
+		error make {msg: $"flags: record: ($flag) has ($opens | length) blocks opening it, literally or through a reference key \(lines ($opens | each {|i| $i + 1 } | str join ', ')), not one: which is meant is not known, nothing is written"}
+	}
 	let rendered = match ($value | describe) {
 		"bool" => { if $value { "true" } else { "false" } }
 		"string" => { $value | to json }
@@ -1882,7 +1994,9 @@ def record-work [at: record, app: path, version: string, cases: string, want: li
 	let src = (record-source $wapp $trust)
 	let file = ($wapp | path join $src)
 	mut text = (open --raw $file)
-	for d in $diffs { $text = (splice-default $text $d.flag $d.live) }
+	let read = $text
+	let refs = (with-env $trust { resolve-ref-keys $file $read })
+	for d in $diffs { $text = (splice-default $text $d.flag $d.live --resolved $refs) }
 	$text | save -f --raw $file
 	let declared = (($file | path expand) != ($wapp | path join "flags_spec.cue" | path expand))
 	if not $declared { record-verify $wapp $trust $spec $diffs }
