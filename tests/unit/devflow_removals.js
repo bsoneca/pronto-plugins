@@ -39,13 +39,13 @@ export async function run({ fetch = 'ok' } = {}) {
     const names = ['gone_one', 'live_one', 'off_one', 'server_one', 'held_one'];
     const issues = names.map((n, i) => ({ id: `i${i}`, sequence_id: i + 1, name: `Flip ${n} on in shop`, state: 'done', completed_at: '2026-01-01T00:00:00Z', labels: [] }));
     const board = {
-      states: async () => [{ id: 'done', name: 'Done' }, { id: 'backlog', name: 'Backlog' }],
-      modulesByIssue: async () => new Map(issues.map((i) => [i.id, ['shop']])),
-      issues: async () => issues,
-      modules: async () => [{ id: 'm1', name: 'shop' }],
-      createIssue: async (_p, f) => (filed.push(f.name), { id: `n${filed.length}`, sequence_id: 100 + filed.length, name: f.name, labels: [], state: f.state }),
-      addToModule: async () => ({}),
-      link: async () => ({}),
+      states: () => Promise.resolve([{ id: 'done', name: 'Done' }, { id: 'backlog', name: 'Backlog' }]),
+      modulesByIssue: () => Promise.resolve(new Map(issues.map((i) => [i.id, ['shop']]))),
+      issues: () => Promise.resolve(issues),
+      modules: () => Promise.resolve([{ id: 'm1', name: 'shop' }]),
+      createIssue: (_p, f) => (filed.push(f.name), Promise.resolve({ id: `n${filed.length}`, sequence_id: 100 + filed.length, name: f.name, labels: [], state: f.state })),
+      addToModule: () => Promise.resolve({}),
+      link: () => Promise.resolve({}),
     };
     const flow = {
       roles: { done: 'Done', backlog: 'Backlog' },
