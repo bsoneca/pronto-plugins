@@ -175,7 +175,9 @@ cases: {
 	]}
 	"an actor that never opened a page is held to its declared errors too": {suite: "harness", steps: [
 		{call: "harness.declaredRunOutput", args: [["noPage"]]},
-		{get: "missing", expect: ["noPage/ana: the page error it declares did not occur: boom"]},
+		{keep: "r"},
+		{get: "summary", matches: "^scenarios: 0 passed \\(0 cached\\), 1 failed", why: "the runner ran and failed the scenario; a runner that died has no such line"},
+		{use: "r"}, {get: "missing", expect: ["noPage/ana: the page error it declares did not occur: boom"]},
 	]}
 	// The end of a scenario whose page is busy, or loops for ever, when its last step ends (SLOW=1 throttles the page).
 	"a page busy for 7 s when the last step ends is no failure": {suite: "harness", steps: [
@@ -228,7 +230,7 @@ cases: {
 		{call: "harness.flushThenNavigate", args: [{delay: 50, then: "reload"}]},
 		{get: "failures", expect: 0},
 	]}
-	// What the asking does when the page goes away: a page closed or crashed before the flush starts, or while it waits on a pending navigation, answers within a second (the flush alone is timed; the whole test takes about 3 s because server.shutdown() waits for the unanswered request), and a gone browser (covered above) is silent.
+	// What the asking does when the page goes away. Before the flush (closed, crashed) or while the page waits on a navigation the server HOLDS until the flush has returned (closedDuring, crashedDuring): an answer can then only come from the page going away, and a crash the flush does not see would end as silent at its 20 s limit. A gone browser (covered above) is silent.
 	"a closed page answers the flush at once": {suite: "harness", steps: [
 		{call: "harness.flushOfGone", args: ["closed"]},
 		{get: "answer", expect: "answered"},
@@ -261,6 +263,6 @@ cases: {
 	"a page that crashes while the flush waits on its navigation still answers": {suite: "harness", steps: [
 		{call: "harness.flushOfGone", args: ["crashedDuring"]},
 		{keep: "r"}, {get: "answer", expect: "answered"},
-		{use: "r"}, {get: "quick", expect: true, why: "the flush alone answers within a second of the crash; the 3 s of the whole case is the server's shutdown waiting for the unanswered request"},
+		{use: "r"}, {get: "quick", expect: true},
 	]}
 }

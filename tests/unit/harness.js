@@ -1164,8 +1164,8 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         reloadUndeclared: `{accepts: ["accept-o"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", reload: true}]}`,
         reloadDeclared: `{accepts: ["accept-p"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", reload: true}]}`,
         rejectDeclared: `{accepts: ["accept-k"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}]}`,
-        // Nothing opened: the actor never gets a page, and its declared error never comes.
-        noPage: `{accepts: ["accept-l"], actors: ana: ${actor}, steps: [{http: {anon: true, path: "/", expect: {status: 200}}}]}`,
+        // Ana declares an error and is never used: she never gets a page, and her declared error never comes (Bob opens one; the http step is no option, it fails on CI's deno 2.5.0).
+        noPage: `{accepts: ["accept-l"], actors: {ana: ${actor}, bob: {name: "Bob"}}, steps: [{by: "bob", open: "/"}, {by: "bob", see: "#a", timeout: 5}]}`,
         // A page busy for 7 s, or looping for ever, when the last step ends.
         busyEnd: `{accepts: ["accept-g"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/busy"}, {by: "ana", pause: 0.5}]}`,
         loopEnd: `{accepts: ["accept-h"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/loop"}, {by: "ana", pause: 0.5}]}`,
@@ -1188,7 +1188,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         timedOut,
         summary: out.split("\n").find((l) => /^scenarios: \d+ passed/.test(l)) ?? "",
         errors: out.includes("page errors:") ? out.split("page errors:")[1].trim().split("\n").filter((l) => /^[A-Za-z]+\//.test(l)) : [],
-        out: out.slice(-1500),
+        out: out.slice(-4000),
       };
     } finally { await server.shutdown(); await Deno.remove(dir, { recursive: true }).catch(() => {}); }
   })();
@@ -1269,12 +1269,17 @@ export async function flushThenNavigate({ delay = 50, delay2 = 0, chain = false,
   } finally { await browser.close(); await server.shutdown(); }
 }
 
-// What the flush answers when the page is closed, has crashed, or the browser is gone, and how long it took.
+// What the flush answers when the page is closed, has crashed, or the browser is gone. `closed`, `crashed` and `disconnected` happen before the flush starts. For `closedDuring`
+// and `crashedDuring` the page is navigating (the server HOLDS /nav, with no timer, until the flush has returned), the flush starts, and then the page goes away: an answer can
+// only come from the page going away, never from the server answering, and a crash the flush does not see ends as "silent" at the flush's 20 s limit.
+// `at` gives the times in ms from the start: the trigger (close or crash call), the page's crash event (crashedDuring), the flush's answer.
 export async function flushOfGone(kind) {
   const { chromium } = await import("npm:playwright@1.65.1");
   const browser = await chromium.launch(Deno.env.get("CI") ? { channel: "chrome" } : {});
+  let release = () => {};
+  const hold = new Promise((r) => { release = r; });
   const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, async (r) => {
-    if (new URL(r.url).pathname === "/nav") await new Promise((res) => setTimeout(res, 3000));
+    if (new URL(r.url).pathname === "/nav") await hold;
     return new Response("<!doctype html><button id=go onclick=\"(async () => { await fetch('/x'); location.href = '/nav' })()\">x</button>", { headers: { "content-type": "text/html" } });
   });
   try {
@@ -1282,17 +1287,25 @@ export async function flushOfGone(kind) {
     const page = await browser.newPage();
     const watch = await watchPageErrors(page, () => {}, url.slice(0, -1));
     await page.goto(url);
-    // `...During`: the flush has started, while the page is navigating, when the page goes away.
-    if (kind.endsWith("During")) await page.click("#go");
+    const start = Date.now(), at = {};
+    // The crash event is awaited after the flush has answered: an answer that comes just before the event reaches this listener is an answer at once.
+    const crashEvent = new Promise((r) => page.once("crash", () => { at.crashEvent = Date.now() - start; r(); }));
+    // noWaitAfter: the click starts a navigation the server holds, which Playwright would otherwise wait for (30 s) when the navigation is already scheduled as the click returns.
+    if (kind.endsWith("During")) await page.click("#go", { noWaitAfter: true });
     if (kind === "closed") await page.close();
     if (kind === "crashed") { const crashed = new Promise((r) => page.once("crash", r)); page.goto("chrome://crash").catch(() => {}); await crashed; }
     if (kind === "disconnected") await browser.close();
-    const t0 = Date.now();
+    const flushStart = Date.now() - start;
     const flushing = watch.flush(20_000);
-    if (kind === "closedDuring") { await new Promise((r) => setTimeout(r, 200)); await page.close(); }
-    if (kind === "crashedDuring") { await new Promise((r) => setTimeout(r, 200)); page.goto("chrome://crash").catch(() => {}); }
+    if (kind === "closedDuring") { await new Promise((r) => setTimeout(r, 200)); at.trigger = Date.now() - start; await page.close(); }
+    if (kind === "crashedDuring") { await new Promise((r) => setTimeout(r, 200)); at.trigger = Date.now() - start; page.goto("chrome://crash").catch(() => {}); }
     const answer = await flushing;
-    // Only the flush is timed: the test function as a whole takes about 3 s more, as server.shutdown() waits for the unanswered /nav request.
-    return { answer, quick: Date.now() - t0 < 1000 };
-  } finally { await browser.close().catch(() => {}); await server.shutdown(); }
+    at.answer = Date.now() - start;
+    // quick: from the moment the page goes away (the crash event, the close) for the During kinds, an answer before it counting as quick; from the flush's start, 1 s, for the others.
+    let quick;
+    if (kind === "crashedDuring") { await Promise.race([crashEvent, new Promise((r) => setTimeout(r, 5000))]); quick = answer === "answered" && at.crashEvent !== undefined && at.answer - at.crashEvent < 1000; }
+    else if (kind === "closedDuring") quick = at.answer - at.trigger < 1000;
+    else quick = at.answer - flushStart < 1000;
+    return { answer, at, quick };
+  } finally { release(); await browser.close().catch(() => {}); await server.shutdown(); }
 }
