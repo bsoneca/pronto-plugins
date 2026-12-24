@@ -3,14 +3,55 @@
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-key=$(cat evolution/cases/bonk.json evolution/{materialize,prepare}.sh | shasum -a 256 | cut -d' ' -f1)
+source evolution/gate-lib.sh
+mkdir -p "$tmp/evolution/cases"
+cp evolution/{gate,gate-lib,materialize,prepare}.sh "$tmp/evolution/"
+cp evolution/cases/bonk*.lock "$tmp/evolution/cases/"
+# A single tracked file and a single runtime file give independent good pins.
+git -C "$tmp" init -q --template=
+blob=$(printf source | git -C "$tmp" hash-object --stdin)
+tree=$(printf '100644 blob %s\tfile\n' "$blob" | git -C "$tmp" mktree --missing)
+digest=$(printf runtime | shasum -a 256 | cut -d' ' -f1)
+files=$(printf '%s  ./file\n' "$digest" | shasum -a 256 | cut -d' ' -f1)
+jq --arg tree "$tree" --arg files "$files" '.tree=$tree | .pglite.files=$files' evolution/cases/bonk.json > "$tmp/evolution/cases/bonk.json"
+cd "$tmp"
+key=$(cache_key evolution/cases/bonk.json)
 bundle=$tmp/Library/Caches/pronto-evolution/$key
 mkdir -p "$bundle/source" "$bundle/runtime"
-echo changed > "$bundle/source/unexpected"
+printf source > "$bundle/source/file"
+printf runtime > "$bundle/runtime/file"
+refuse() {
+  if env -i HOME="$tmp" PATH=/usr/bin:/bin:/opt/homebrew/bin /bin/bash evolution/gate.sh bonk 2> "$tmp/log"; then
+    echo 'accepted a corrupt cache' >&2
+    exit 1
+  fi
+  grep -q '"event":"hit"' "$tmp/log"
+  grep -q "\"to\":\"refused\".*\"source\":$1,\"runtime\":$2" "$tmp/log"
+}
+touch "$bundle/source/unexpected"
+refuse false true
+rm "$bundle/source/unexpected"
 ln -s /dev/null "$bundle/runtime/link"
-if env -i HOME="$tmp" PATH=/usr/bin:/bin:/opt/homebrew/bin /bin/bash evolution/gate.sh bonk 2> "$tmp/log"; then
-  echo 'accepted a corrupt cache' >&2
-  exit 1
-fi
-grep -q '"event":"hit"' "$tmp/log"
-grep -q '"to":"refused".*"source":false,"runtime":false' "$tmp/log"
+refuse true false
+
+echo '{"rules":{"test":["first","last","builtin"]}}' > case.json
+printf '%s\n' '✓ test first' '✓ test last' '/./test.nu' 'bayt:test:default bayt fingerprint' > complete
+check_rules case.json complete .
+for n in 0 1 2 3 4; do
+  if [[ $n == 0 ]]; then : > partial; else sed "${n}d" complete > partial; fi
+  if check_rules case.json partial . >/dev/null; then echo "accepted incomplete report $n" >&2; exit 1; fi
+done
+
+# A scheduler shutting down slowly must finish before the controller's EXIT trap.
+mkfifo ready
+(
+  trap 'echo cleanup >> order' EXIT
+  run_slot /bin/bash -c 'trap "echo stopped >> order; exit 0" TERM; echo ready > ready; while :; do sleep 0.1; done'
+) &
+controller=$!
+read -r _ < ready
+kill -TERM "$controller"
+status=0
+wait "$controller" || status=$?
+[[ $status == 143 ]]
+diff -u <(printf 'stopped\ncleanup\n') order

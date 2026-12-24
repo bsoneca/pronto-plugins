@@ -2,6 +2,11 @@
   "repository": "bsoneca/pronto",
   "revision": "fed7b68407ed403a4009ad2aaa67986dbfae70c2",
   "app": "apps/brawl-chess",
+  "rules": {
+    "generate": ["ads", "alerts", "analytics-route", "analytics-write", "api-generate", "api-route", "billing", "blob-door-route", "daprguard", "door_rpc", "doorguard-route", "errors-route", "errors-write", "films", "flags", "flags-sql", "generate-lessons", "hatch", "journeys", "keys-route", "live-door", "modules", "notifier", "omnishell", "perf", "play-head-route", "pronto", "raw-migrations", "reading_more", "spec", "standin"],
+    "lint": ["caddy", "cue", "derive", "facts", "handlers", "identity", "journeys", "journeys-collector", "markup", "mecha", "outcomes", "perf", "perf-collector", "proto", "sql", "types"],
+    "test": ["builtin", "api-contract", "bots", "guest_play", "guest_save", "journey_claim", "legacy_guest", "og", "rules", "arena", "arena_game", "arena_bot", "arena_reveal", "review", "coach", "campaign", "journey", "gold", "attribution", "around", "ratings", "trophies", "puzzle_streak", "cutover", "friends", "games", "standin", "analytics", "match", "chat", "notify", "selection", "battle", "assets", "cast", "lessons", "lessons_core", "academy", "slot", "billing", "keys", "journeys_alerts", "alerts", "watch", "schema", "guard-generated", "guard-daprguard", "guard-image", "guard-run", "guard-schema", "modules-reads", "saga_claim", "session", "store", "screenGuardBoundaries", "mechaCoverage", "mechaLocalCoverage", "modules", "i18n", "machines", "battery"]
+  },
   "include": [
     ".gitignore", "tools/daprguard", "tools/flags", "tools/secrets", "tools/ssh",
     "apps/studio/release-cron", "apps/studio/tests/scenarios/select.ts",
@@ -37,8 +42,8 @@
   ],
   "imports": [
     "jsr:@std/assert@1.0.11", "jsr:@std/assert@1.0.13", "jsr:@std/assert@1.0.19",
-    "jsr:@std/encoding@1.0.5/base64", "jsr:@std/encoding@1.0.7/base64", "jsr:@std/encoding@1/hex",
-    "jsr:@std/expect@1", "jsr:@std/path@1.0.8", "jsr:@std/tar@0.1.6/untar-stream", "jsr:@std/testing@1/bdd",
+    "jsr:@std/encoding@1.0.5/base64", "jsr:@std/encoding@1.0.7/base64", "jsr:@std/encoding@1.0.7/hex",
+    "jsr:@std/expect@1.0.20", "jsr:@std/path@1.0.8", "jsr:@std/tar@0.1.6/untar-stream", "jsr:@std/testing@1.0.20/bdd",
     "jsr:@std/yaml@1.0.5", "jsr:@std/yaml@1.0.9", "jsr:@std/yaml@1.3.0", "jsr:@david/dax@0.50.0",
     "npm:linkedom@0.18.4", "npm:@electric-sql/pglite@0.3.7", "npm:core-js-pure@3.45.1",
     "npm:fastestsmallesttextencoderdecoder@1.0.22",

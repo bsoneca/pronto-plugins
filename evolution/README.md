@@ -35,11 +35,15 @@ The first run needs network access and `gh` read access to the private source re
 
 The [case](cases/bonk.json) selects the GitHub archive, paths, tree hash, PGlite manifest and file hashes, and tools. [Materialization](materialize.sh) extracts only the selected paths and downloads the published runtime layers over HTTPS without Docker. After verifying both inputs, [preparation](prepare.sh) installs the app dependencies in an empty home without GitHub credentials. Only register trusted cases: setup executes the pinned toolchain outside the sandbox.
 
-The controller caches private inputs under `~/Library/Caches/pronto-evolution`, keyed by the case and preparation scripts. Keep that directory private. A warm run rechecks the tree, runtime and local tool archive before use. A mismatch stops the run. Move the affected cache entry aside to prepare it again. The tool checksum detects accidental corruption, not a hostile writer with access to the cache.
+The controller caches private inputs under `~/Library/Caches/pronto-evolution`, keyed by the case, gate and preparation scripts. Keep that directory private. A warm run rechecks the tree, runtime and local tool archive before use. A mismatch stops the run. Move the affected cache entry aside to prepare it again. The tool checksum detects accidental corruption, not a hostile writer with access to the cache.
 
 Each invocation creates a disposable checkout and home, with no earlier Bayt results. It checks the export, queues the job on the Mac, then runs generation, a clean-tree check, lint and the full unit gate under a 30-minute deadline after admission. The inner queue shares the outer reservation. A zero exit means these checks passed. Integration, private regression checks and live proposals are separate.
 
-The [app profile](bonk.sb) is for **trusted calibration only**. It permits localhost test servers, PostgreSQL shared memory, subprocesses and read-only access to installed tools. The sandbox denies external connections and writes outside the run directory. Never run a proposed patch under this profile.
+After bootstrapping Deno, the Mac's shared scheduler reserves two slots and 4 GiB for setup, including the PostgreSQL build and CUE check. The sandbox claims two slots and at least 12 GiB. The scheduler samples the whole process tree once a second. A higher peak raises the next replay's reservation. The controller requires the registered generation, lint and test results even on exit 0. For Sayt's silent builtin it requires the invocation and the successful test fingerprint.
+
+Cancel with Ctrl-C or signal the entire launcher process group. Signalling only the outer Sayt launcher does not reach the gate. On INT, TERM or HUP the gate signals the scheduler and waits for teardown before removing its working tree.
+
+The [app profile](bonk.sb) is for **trusted calibration only**. It permits connections to servers on the Mac's loopback interface, including services unrelated to the test. It allows PostgreSQL shared memory, subprocesses and read-only access to installed tools. The gate keeps `/opt/homebrew/bin` last on `PATH` for host utilities. The sandbox denies external connections and writes outside the run directory. Never run a proposed patch under this profile.
 
 ## Check admission with Spectron
 
@@ -51,6 +55,8 @@ bash evolution/spectron/check.sh gate.log
 ```
 
 The flow covers one invocation, from a cache miss or hit through verification and sandbox admission to success or refusal. The trace checks the recorded transitions. It cannot verify file contents or OS permissions itself. `./saytw --script ./evolution/verify.nu` exercises the cache refusal and sandbox boundaries without downloading an app.
+
+PR CI runs neither `evolution/verify.nu` nor `evolution/gate-check.sh`. Run verification on macOS before review. A green CI result alone says nothing about sandbox isolation or cache refusal.
 
 ## Check the OpenEvolve adapter on macOS
 

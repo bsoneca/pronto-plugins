@@ -13,7 +13,8 @@ pg=mecha-pglite-${manifest:0:16}
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG_COUNT
 export GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 cache=$HOME/Library/Caches/pronto-evolution
-key=$(cat "$spec" evolution/{materialize,prepare}.sh | shasum -a 256 | cut -d' ' -f1)
+source evolution/gate-lib.sh
+key=$(cache_key "$spec")
 bundle=$cache/$key
 root=$(mktemp -d /private/tmp/evolution.XXXXXXXX)
 repo=$root/repo
@@ -67,7 +68,12 @@ if [[ $bundle == "$root/bundle" ]]; then
   mkdir "$home"
   prepare=$PWD/evolution/prepare.sh
   # Use Apple's compiler shims during setup so xcrun selects the active SDK.
-  (cd "$repo/$app" && env -i HOME="$home" PATH=/usr/bin:/bin:/opt/homebrew/bin /bin/bash "$prepare" "$spec")
+  setup=(env -i HOME="$home" PATH=/usr/bin:/bin:/opt/homebrew/bin MISE_TRUSTED_CONFIG_PATHS="$repo/$app" DENO_NO_UPDATE_CHECK=1)
+  pushd "$repo/$app" >/dev/null
+  "${setup[@]}" ./saytw --script tools.nu mise install github:denoland/deno
+  run_slot "${setup[@]}" "$home/.local/share/mise/installs/github-denoland-deno/2.9.7/deno" run -A --no-config --cached-only tests/slot.ts \
+    --weight 2 --mem 4 --what "$1 native setup" -- /bin/bash "$prepare" "$spec"
+  popd >/dev/null
   # Cache only dependencies. No project, credentials, gate results or build outputs.
   tar -cf "$bundle/tools.tar" -C "$home" .cache/sayt .local/share/mise/installs Library/Caches/{sayt,cue,deno}
   (cd "$bundle" && gsha256sum tools.tar > tools.sha256)
@@ -94,12 +100,18 @@ cp evolution/bonk-mktemp.sh "$home/bin/mktemp"
 chmod 755 "$home/bin/mktemp"
 touch "$root/.squawk.toml"
 
-# The sandbox reports admission itself. The outer queue holds both child slots.
+# The inner pool cannot report to the Mac. Reserve memory for the whole tree
+# outside the sandbox. slot.ts samples descendants only for heavy jobs, not
+# with --mem-learn (which measures just the timeout process).
+mem=12
+if [[ -f $bundle/peak ]]; then
+  mem=$(awk -v floor="$mem" 'NR == 1 {print ($1+0 > floor ? int($1)+1 : floor)}' "$bundle/peak")
+fi
 deno=$home/.local/share/mise/installs/github-denoland-deno/2.9.7/deno
 unused=$(jq -er '.unusedTools | join(",")' "$spec")
 result=0
 # shellcheck disable=SC2016
-/usr/bin/env -i HOME="$home" PATH="$path" DENO_NO_UPDATE_CHECK=1 "$deno" run -A --no-config --cached-only "$repo/$app/tests/slot.ts" --weight 2 --what "$1 native gate" -- gtimeout -k 10 1800 \
+run_slot /usr/bin/env -i HOME="$root/scheduler" PATH="$path" STACK_MEM_MIN_WEIGHT=2 DENO_NO_UPDATE_CHECK=1 "$deno" run -A --no-config --cached-only "$repo/$app/tests/slot.ts" --weight 2 --mem "$mem" --what "$1 native gate" -- gtimeout -k 10 1800 \
   /usr/bin/env -i HOME="$home" TMPDIR="$root/tmp/" OPENSSL_CONF="$home/openssl.cnf" \
   STACK_POOL="$home/units" STACK_BUDGET=2 UNIT_ALL=1 GIT_CONFIG_NOSYSTEM=1 GOMEMLIMIT=3000MiB \
   MISE_DISABLE_TOOLS="$unused" \
@@ -116,9 +128,19 @@ result=0
     fi
     ./saytw --script bayt-task.nu lint --generate
     ./saytw --script bayt-task.nu test --generate
-  ' gate "$repo/$app" || result=$?
+  ' gate "$repo/$app" > "$root/gate.log" 2>&1 || result=$?
+cat "$root/gate.log"
+for peak in "$root/scheduler"/.cache/pronto/slot-mem/*; do
+  [[ -f $peak ]] || continue
+  read -r gb label < "$peak"
+  [[ $label == "$1 native gate" ]] || continue
+  echo "gate: reserved $mem GiB, sampled tree peak $gb GiB" >&2
+  cp "$peak" "$bundle/peak.$$"
+  mv "$bundle/peak.$$" "$bundle/peak"
+done
 [[ -f $home/admitted ]] || fail 'sandbox did not start'
 step sandbox running
 [[ $result == 0 ]] || exit "$result"
+check_rules "$spec" "$root/gate.log" "$root" || fail 'incomplete Sayt rule evidence'
 step pass passed
 echo "OK: $1 $revision generated cleanly, lint and tests passed"

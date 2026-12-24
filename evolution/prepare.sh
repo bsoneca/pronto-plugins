@@ -7,10 +7,9 @@ export MISE_TRUSTED_CONFIG_PATHS="$PWD" DENO_NO_UPDATE_CHECK=1
 jq -r '.tools[]' "$spec" | xargs ./saytw --script tools.nu mise install
 export PATH="$installs/github-nushell-nushell/0.116.1:$PATH"
 jq -r '.hostTools[]' "$spec" | MISE_ENV=host xargs ./saytw --script tools.nu mise install
-# Sayt uses its own CUE stub even when the app also pins the CUE binary.
+deno=$installs/github-denoland-deno/2.9.7/deno
 ./saytw --script tools.nu cue mod tidy --check
 
-deno=$installs/github-denoland-deno/2.9.7/deno
 cache_lock() {
   # A dropped package response leaves the other verified downloads usable.
   for attempt in 1 2 3; do
@@ -31,10 +30,10 @@ cd "$HOME"
 mise=$HOME/Library/Caches/sayt/mise-v2026.12.0/mise
 omni=$installs/github-bonisoft3-omnishell/0.70.0
 "$mise" tool-stub "$installs/github-bonisoft3-pronto/1.54.0/opa.toml" version
-"$mise" tool-stub "$omni/runtime/deno.toml" cache --no-lock --node-modules-dir=none \
+"$mise" tool-stub "$omni/runtime/deno.toml" cache --lock="${spec%.json}-runtime.lock" --frozen --node-modules-dir=none \
   --config "$omni/test/deno.json" "$omni/runtime/cli.ts"
 # Pronto launches the markup reader with the app's Deno and no lockfile.
-jq -r '.imports[]' "$spec" | xargs "$deno" cache --no-config --no-lock "$omni/read-markup.ts"
+jq -r '.imports[]' "$spec" | xargs "$deno" cache --no-config --lock="${spec%.json}.lock" --frozen "$omni/read-markup.ts"
 # The type gate resolves transitive JSR imports against Pronto's own lock.
 pronto=$installs/github-bonisoft3-pronto/1.54.0
 "$deno" cache --frozen --config "$pronto/deno.json" "$pronto"/scales/*.ts
