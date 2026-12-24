@@ -348,5 +348,11 @@ groups: {
 		"test_the_buildx_nearest_the_front_of_the_path_wins",
 		"test_the_apps_compose_plugin_is_the_one_that_renders",
 		"test_a_tenants_build_targets_are_names_and_buildx_may_be_dockers_own",
+		"test_a_bake_that_never_ends_is_stopped_with_everything_it_started",
+		"test_a_bounded_bake_gets_its_stdin_and_answers_its_own_exit_code_and_output",
+		"test_a_bake_is_not_started_when_the_limit_cannot_be_set_up",
+		"test_a_wrapper_whose_flag_file_is_not_writable_starts_nothing",
+		"test_a_signal_to_the_wrapper_stops_the_bake_and_the_timer_at_once",
+		"test_a_bakes_lines_are_stamped_while_it_still_runs",
 	]
 }

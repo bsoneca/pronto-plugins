@@ -19,6 +19,9 @@ export async function checkRuns(name, files, runs) {
     const spec = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["export", `${scripts}check-shadow.cue`] }).output();
     if (!spec.success) throw new Error(decode(spec.stderr));
     await Deno.writeFile(`${tmp}/check-shadow.json`, spec.stdout);
+    await Deno.mkdir(`${tmp}/unit-shadow`);
+    // A touch that cannot arm the canary, without changing the host filesystem.
+    await Deno.writeTextFile(`${tmp}/touch`, '#!/bin/sh\n[ "$1" = -ahc ] && exit 1\nexec /usr/bin/touch "$@"\n', { mode: 0o755 });
     const results = [];
     for (const [i, run] of runs.entries()) {
       const cwd = `${tmp}/${i}`;
@@ -43,7 +46,8 @@ export async function checkRuns(name, files, runs) {
         await git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qam", "head");
       }
       const env = {
-        PATH: Deno.env.get("PATH"), HOME: tmp, RUNNER_TEMP: tmp, GITHUB_REPOSITORY_ID: "fixture",
+        PATH: (run.deadTrap ? `${tmp}:` : "") + Deno.env.get("PATH"), HOME: tmp, RUNNER_TEMP: tmp, GITHUB_REPOSITORY_ID: "fixture",
+        READ_FILE: run.readFile ?? "", LIST_DIR: run.listDir ?? "", DELETE_FILE: run.deleteFile ?? "",
         ImageOS: run.os ?? "ubuntu", ImageVersion: run.image ?? "one", GITHUB_STEP_SUMMARY: `${tmp}/summary-${i}`,
         PLAN: run.invalid ? "{" : JSON.stringify(run.plan ?? []), PLAN_EXIT: String(run.planExit ?? 0),
         GITHUB_EVENT_NAME: run.pr ? "pull_request" : "push", GITHUB_REF: "refs/heads/main",
@@ -58,6 +62,11 @@ export async function checkRuns(name, files, runs) {
         if [ "$1" = --plan ]; then touch .git/planned; echo "$PLAN"; exit "$PLAN_EXIT"; fi
         echo "ran:$UNIT_ALL"
         echo "args:$*"
+        if [ "$2" = a ]; then
+          if [ -n "$READ_FILE" ]; then cat "$READ_FILE" >/dev/null || exit 8; fi
+          if [ -n "$LIST_DIR" ]; then ls "$LIST_DIR" >/dev/null || exit 8; fi
+          if [ -n "$DELETE_FILE" ]; then rm "$DELETE_FILE" || exit 8; fi
+        fi
         if [ -n "$FAIL_GROUP" ] && [ "$2" = "$FAIL_GROUP" ]; then exit 7; fi
         case "$OUTCOME" in fail) exit 7;; drift) echo edit >> node/engine/source;; esac`;
       const r = await new Deno.Command(Deno.execPath(), { cwd, env, clearEnv: true,
@@ -76,6 +85,9 @@ export async function checkRuns(name, files, runs) {
         if (run.summary) {
           const summary = await Deno.readTextFile(env.GITHUB_STEP_SUMMARY);
           if (!summary.includes(run.summary)) throw new Error(summary);
+          if (run.deadTrap && (!out.includes("\n::warning::read trap unavailable") || summary.includes("::warning::"))) {
+            throw new Error(`expected a log-only read trap annotation: ${out}\n${summary}`);
+          }
         }
         results.push([args, skipped, r.code]);
         continue;
@@ -490,6 +502,16 @@ export const lintIn = (which, files) => standIn(files, async (dir) => {
   const out = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", lintFile, which], cwd: dir, stdout: "piped", stderr: "piped" }).output();
   const say = new TextDecoder();
   return { code: out.code, out: say.decode(out.stdout).trim(), err: say.decode(out.stderr).split("\n").slice(0, 2).join("|") };
+});
+// `lint image` on a stand-in app with a TMPDIR of its own: the exit code, and what the run left in that folder (its scratch folder goes, ok or not).
+export const lintLeft = (files) => standIn(files, async (dir) => {
+  const tmp = await Deno.makeTempDir();
+  try {
+    const out = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", lintFile, "image"], cwd: dir, env: { TMPDIR: tmp }, stdout: "null", stderr: "null" }).output();
+    return { code: out.code, left: [...Deno.readDirSync(tmp)].map((e) => e.name) };
+  } finally {
+    await Deno.remove(tmp, { recursive: true });
+  }
 });
 export const generatedIn = (tracked, loose) => standIn({ ...tracked, ...loose }, async (dir) => {
   const git = (...args) => new Deno.Command("git", { args, cwd: dir, stdout: "null", stderr: "null" }).output();

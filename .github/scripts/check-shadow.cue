@@ -15,11 +15,16 @@ _unit: ["tests", "*.js", "*.ts", "*.json", "vault/deno.lock"]
 _engineShared: ["common", "gcp/engine", "identity", "bin"]
 // Only independent plugin trees may change without rechecking the release.
 // The engine imports tests/unit/{select,shadow}.js, not the app templates in harness.
-independent: ["ads", "alerts", "analytics", "android", "api", "assetlinks", "billing", "devflow", "docs", "errors", "examples", "factory", "firebase", "flags", "fleet", "graph", "harness", "infra", "ios", "ir-md", "journeys", "migrations", "modular-design", "native", "perf", "probe", "prod-watch", "release-notes", "runners", "skills", "status", "unity", "usage", "vault"]
-// Only the later unit step exports these cases and loads their registry.
+independent: ["ads", "alerts", "analytics", "android", "api", "assetlinks", "billing", "devflow", "docs", "errors", "examples", "factory", "firebase", "flags", "fleet", "graph", "harness", "infra", "ios", "ir-md", "journeys", "machine", "migrations", "modular-design", "native", "perf", "probe", "prod-watch", "release-notes", "runners", "skills", "status", "unity", "usage", "vault"]
+// Exact files outside those trees that no release group reads.
 // New siblings need review, even if they have the same prefix.
-independentTests: ["release-cron/typecheck_test.sh", for file in [
-	"harness.js", "impact.cue",
+independentFiles: ["README.md", "bin/pronto-factory", "release-cron/typecheck_test.sh", for file in [
+	"machine.cue", "machine.js", "impact.cue",
+	"harness.js", "harness.cue", "harness_rehearsal.cue", "harness_select.cue", "harness_shadow.cue",
+	"factory.js", "factory_attempts.cue", "factory_comparison.cue", "factory_controller.cue", "factory_controller.js",
+	"factory_evolution.cue", "factory_gateway.cue", "factory_ledger.cue", "factory_meter.cue", "factory_meter.js",
+	"factory_meter_service.cue", "factory_publish.cue", "factory_registry.cue", "factory_run.cue",
+	"factory_spike.cue", "factory_substrate.cue", "factory_vm.cue",
 	"devflow.cue", "devflow.js", "devflow_alerts.cue", "devflow_alerts_workflow.cue",
 	"devflow_buzz.cue", "devflow_buzz.js", "devflow_events.cue", "devflow_flags.cue",
 	"devflow_flags.js", "devflow_inbox.cue", "devflow_mcp.cue", "devflow_notify.cue",
