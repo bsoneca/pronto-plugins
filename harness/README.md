@@ -193,8 +193,19 @@ base without losing passes. A failed main rerun on the same inputs quarantines t
 group even while the artifact is green. Missing provenance, a workflow, tool or
 inventory change, or an unknown path forces a full run. Outside
 the engine, only the directories and exact paths reviewed in `check-shadow.cue`
-can change without invalidating every group. The harness templates are independent;
-the selector and store that CI imports from `tests/unit` remain shared.
+can change without invalidating every group. These include `machine/`, the harness
+templates, the root README, `bin/pronto-factory` and named unit files; the selector
+and store that CI imports remain shared. The summary names the setting or paths
+that forced a full run, or the groups that read each changed input.
+
+Before each group that runs, CI resets access times on exempt tracked files and
+their parent directories up to but excluding the repository root. Reading a file
+or listing a directory, even a mixed one like `bin`, fails the group and prevents
+publication. The trap cannot see existence checks (`stat`), reads from Git objects
+(`git show HEAD:path`), or listings of the repository root. If the canary cannot
+detect both file reads and directory listings on the checkout filesystem, CI warns
+once and runs every group without reusing or publishing passes. A failed main
+rerun still quarantines a matching pass.
 
 CI installs the tools and resolves fixture modules before comparing any group. It hashes
 the installed tools, runtimes and CUE cache, then runs against that cache offline. The

@@ -2,14 +2,14 @@
 // replay the declared inputs on both sides of the command, not a syscall log.
 import { claim, observation } from "../../tests/unit/shadow.js";
 import { key, sha } from "../../tests/unit/select.js";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const env = (name) => Deno.env.get(name);
 const text = (bytes) => new TextDecoder().decode(bytes);
 
-function inputs(paths) {
+function inputs(paths, trackedOnly = false) {
   const files = new Deno.Command("git", {
-    args: ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...paths],
+    args: ["ls-files", "-z", "--cached", ...(trackedOnly ? [] : ["--others", "--exclude-standard"]), "--", ...paths],
   }).outputSync();
   if (!files.success) throw new Error("cannot enumerate check inputs");
   return text(files.stdout).split("\0").filter(Boolean);
@@ -58,30 +58,99 @@ function releasePlan([program, ...args]) {
 }
 
 function independent(spec, path) {
-  return spec.independentTests.includes(path) || spec.independent.some((dir) => path.startsWith(`${dir}/`));
+  return spec.independentFiles.includes(path) || spec.independent.some((dir) => path.startsWith(`${dir}/`));
 }
 
+// Reset only atime. A read or directory listing advances it under relatime;
+// a pure existence check (stat) is invisible.
+function arm(paths) {
+  if (!paths.size) return () => [];
+  const args = ["-ahc", "-t", "200001010000", "--", ...paths];
+  if (!new Deno.Command("touch", { args, env: { TZ: "UTC" } }).outputSync().success) throw new Error("cannot reset atime");
+  return () => [...paths].filter((p) => {
+    try { return Deno.lstatSync(p).atime?.getTime() !== Date.UTC(2000, 0, 1); }
+    catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+      paths.delete(p); // Attribute a deletion only to the group that removed it.
+      return true;
+    }
+  });
+}
+
+function readTrap() {
+  try {
+    const dir = Deno.makeTempDirSync({ dir: "." }), file = join(dir, "probe");
+    try {
+      Deno.writeTextFileSync(file, "probe");
+      const reads = arm(new Set([file, dir]));
+      if (reads().length) throw new Error("cannot arm canary");
+      Deno.readFileSync(file);
+      Array.from(Deno.readDirSync(dir));
+      if (reads().length !== 2) throw new Error("atime unavailable");
+    } finally { Deno.removeSync(dir, { recursive: true }); }
+    const spec = JSON.parse(Deno.readTextFileSync(`${env("RUNNER_TEMP")}/check-shadow.json`));
+    const paths = new Set(inputs([], true).filter((p) => independent(spec, p)));
+    for (const p of paths) if (dirname(p) !== ".") paths.add(dirname(p));
+    report(`Read trap: active on ${paths.size} paths`);
+    return paths;
+  } catch {
+    const warning = "read trap unavailable; running all groups without reuse or publication";
+    console.log(`::warning::${warning}`);
+    report(`Warning: ${warning}`);
+    return null;
+  }
+}
+
+// Actions also recognizes legacy ##[commands] in the middle of a line.
+const quoted = (path) => JSON.stringify(path).replaceAll("##[", "\\u0023\\u0023[");
+
 function reusable(groups) {
-  if (env("RELEASE_REUSE") !== "1" || env("GITHUB_EVENT_NAME") !== "pull_request" || !env("UNIT_BASELINE_DIR") ||
-    env("UNIT_ALL") || env("SCENARIOS_ALL") || env("STACK_PRIORITY") === "release" ||
-    !/^[a-f0-9]{64}$/.test(env("RELEASE_INPUTS")) || !/^[a-f0-9]{40}$/.test(env("RELEASE_BASE")) ||
-    !env("ImageOS") || !env("ImageVersion") || !env("CHECK_NODE_VERSION") || !env("GITHUB_REPOSITORY_ID")) return new Set();
+  const full = (reason) => {
+    report(`Release groups: full run: ${reason}`);
+    return new Set();
+  };
+  if (env("GITHUB_EVENT_NAME") !== "pull_request") return full("not a pull request");
+  if (env("RELEASE_REUSE") !== "1") return full("reuse off");
+  if (!env("UNIT_BASELINE_DIR")) return full("no verified baseline");
+  if (env("UNIT_ALL")) return full("UNIT_ALL set");
+  if (env("SCENARIOS_ALL")) return full("SCENARIOS_ALL set");
+  if (env("STACK_PRIORITY") === "release") return full("release rehearsal");
+  if (!/^[a-f0-9]{64}$/.test(env("RELEASE_INPUTS"))) return full("missing or invalid release inputs");
+  if (!/^[a-f0-9]{40}$/.test(env("RELEASE_BASE"))) return full("missing or invalid PR base");
+  for (const name of ["ImageOS", "ImageVersion", "CHECK_NODE_VERSION", "GITHUB_REPOSITORY_ID"]) {
+    if (!env(name)) return full(`missing ${name}`);
+  }
+  let failure = "unreadable check spec";
   try {
     const spec = JSON.parse(Deno.readTextFileSync(`${env("RUNNER_TEMP")}/check-shadow.json`));
+    failure = "git diff failed";
     const diff = new Deno.Command("git", {
       args: ["diff", "--no-renames", "--name-only", "-z", env("RELEASE_BASE"), "HEAD", "--"],
     }).outputSync();
-    if (!diff.success) return new Set();
+    if (!diff.success) return full(failure);
+    failure = "unreadable check spec";
     const eligible = new Set(groups);
+    const unlisted = [];
     for (const path of text(diff.stdout).split("\0")) {
       if (!path || independent(spec, path)) continue;
       const readers = groups.filter((group) => group.paths.includes(path));
       // An unknown path (including a deletion absent from HEAD) has no proof of independence.
-      if (!readers.length) return new Set();
+      if (!readers.length) {
+        unlisted.push(path);
+        continue;
+      }
+      const names = readers.length === groups.length ? "all groups" : readers.map((g) => g.name).join(", ");
+      report(`Release input ${quoted(path)}: read by ${names}`);
       for (const group of readers) eligible.delete(group);
     }
+    if (unlisted.length) {
+      const shown = unlisted.slice(0, 10).map(quoted);
+      const more = unlisted.length - shown.length;
+      return full(`no group reads these paths and they are not listed as independent: ${shown.join(", ")}${more ? ` and ${more} more` : ""}`);
+    }
+    if (!eligible.size) return full("changed inputs cover all groups");
     return eligible;
-  } catch { return new Set(); }
+  } catch { return full(failure); }
 }
 
 function snapshot(root, spec, check, command, exact) {
@@ -105,7 +174,7 @@ function snapshot(root, spec, check, command, exact) {
   return observation(root, { read: {}, dir: {}, stat: {}, tree: { [tree]: key(lines) }, env: {}, cmd: [] });
 }
 
-function predict(tmp, name, command, exact, reuse) {
+function predict(tmp, name, command, exact, reuse, canPublish) {
   const spec = JSON.parse(Deno.readTextFileSync(`${tmp}/check-shadow.json`));
   const write = env("GITHUB_EVENT_NAME") === "push" && env("GITHUB_REF") === "refs/heads/main";
   const check = name.split(":")[0];
@@ -117,10 +186,13 @@ function predict(tmp, name, command, exact, reuse) {
   const before = read();
   let current = before;
   let reason = before ? "cold" : "unavailable";
-  const prediction = claim(`${tmp}/unit-shadow`, slot, write, (names) => {
+  const acquire = (writable) => claim(`${tmp}/unit-shadow`, slot, writable, (names) => {
     if (before && names?.tree?.[0] === before.names.tree[0]) reason = "invalidated";
     return current?.hash;
   }, Date.now, spec.leaseMs);
+  // A writable claim replaces the pass with a lease. Without a trap, only
+  // a failure needs a write, so a pass never leaves an unfinished lease.
+  const prediction = acquire(write && canPublish);
   // As in tests/unit.ts, a rolling hit also needs the successful run's own pass.
   if (reuse && prediction.state === "hit" && claim(env("UNIT_BASELINE_DIR"), slot, false, () => before.hash).state !== "hit") {
     return { state: "miss", reason: "no matching main verdict" };
@@ -129,8 +201,9 @@ function predict(tmp, name, command, exact, reuse) {
     state: prediction.state,
     reason,
     finish(green) {
+      const verdict = write && !canPublish && !green ? acquire(true) : prediction;
       current = read();
-      return prediction.finish?.(green, before) ?? prediction.state;
+      return verdict.finish?.(green, before) ?? verdict.state;
     },
   };
 }
@@ -141,26 +214,30 @@ function report(line) {
   catch { console.warn("shadow summary unavailable"); }
 }
 
-async function run(name, command, exact = [], reuse = false) {
+async function run(name, command, exact = [], reuse = false, trap = new Set()) {
   let state = "unavailable", result = state, finish, reason;
   try {
-    ({ state, finish, reason } = predict(env("RUNNER_TEMP"), name, command, exact, reuse));
+    ({ state, finish, reason } = predict(env("RUNNER_TEMP"), name, command, exact, reuse, !!trap));
   } catch { console.warn(`${name}: shadow unavailable`); }
 
-  if (reuse && state === "hit") {
+  if (trap && reuse && state === "hit") {
     report(`${name}: prediction=hit actual=skipped result=cached seconds=0 skips=1`);
     return { code: 0, seconds: 0, potential: 0, skipped: true };
   }
   if (reuse && state === "miss") report(`${name}: reason=${reason}`);
   const start = performance.now();
   const [program, ...args] = command;
+  const reads = arm(trap ?? new Set());
   const status = await new Deno.Command(program, { args }).spawn().status;
+  const touched = reads();
+  if (touched.length) report(`${name}: read independent inputs: ${touched.map(quoted).join(", ")}`);
+  const code = status.code || Number(touched.length > 0);
   const seconds = (performance.now() - start) / 1000;
-  try { if (finish) result = finish(status.success); }
+  try { if (finish && (trap || code !== 0)) result = finish(code === 0); }
   catch { console.warn(`${name}: shadow comparison unavailable`); }
   const potential = state === "hit" ? seconds : 0;
-  report(`${name}: shadow prediction=${state} actual=${status.success ? "pass" : "fail"} result=${result} seconds=${seconds.toFixed(2)} potential_seconds=${potential.toFixed(2)} skips=0 skipped_seconds=0`);
-  return { code: status.code, seconds, potential };
+  report(`${name}: shadow prediction=${state} actual=${code ? "fail" : "pass"} result=${result} seconds=${seconds.toFixed(2)} potential_seconds=${potential.toFixed(2)} skips=0 skipped_seconds=0`);
+  return { code, seconds, potential };
 }
 
 if (import.meta.main) {
@@ -172,10 +249,10 @@ if (import.meta.main) {
     Deno.exit((await run(name, command)).code);
   }
   const reuse = reusable(groups);
-  if (!reuse.size) report("Release reuse disabled or inputs require a full run");
+  const trap = readTrap();
   let seconds = 0, potential = 0, code = 0, skips = 0;
   for (const group of groups) {
-    const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse.has(group));
+    const result = await run(`group:${group.name}`, [...command, "--group", group.name], group.paths, reuse.has(group), trap);
     if (result.skipped) skips++;
     seconds += result.seconds;
     potential += result.potential;
