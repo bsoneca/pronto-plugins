@@ -5,7 +5,9 @@ package infra
 
 import "list"
 
-#Member: =~"^((user|serviceAccount|group|domain|principalSet|principal):.+|allUsers|allAuthenticatedUsers)$"
+// projectOwner, projectEditor and projectViewer name whoever holds that basic role on a project. Google grants them on every new bucket, so a state that
+// takes one away has to be able to name the ones it keeps.
+#Member: =~"^((user|serviceAccount|group|domain|principalSet|principal|projectOwner|projectEditor|projectViewer):.+|allUsers|allAuthenticatedUsers)$"
 
 // Members are a set, so that the same grant from two sources unifies into one.
 #Members: [#Member]: true
