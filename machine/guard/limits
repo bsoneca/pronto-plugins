@@ -5,7 +5,9 @@
 #   limit      the guard stops the largest cues when together they hold more than this
 #   others     the most the rest of the Mac holds at a busy moment, measured: 33 (every process but cue, with the Docker VM
 #              that runs now) + 6 (the kernel's wired memory) + 24 (the factory VM) + 12 (the release builder's VM)
-#   overshoot  the most memory that appears between two looks (50 ms) with 40 cues growing at 3.5 GiB/s each, measured
+#   overshoot  the memory that appears between two looks (50 ms) with 40 cues growing at 3.5 GiB/s each: 6 to 8 GiB in most runs, 9.5 in the
+#              highest of five (README.md, "What it costs"). 8 is what most runs show; at 9.5 the peak is 0.5 GiB over `others`' room for some 10 ms.
+#              A limit of 43 would hold the highest run; 44 was accepted knowing that
 limit=44
 others=75
 overshoot=8

@@ -94,7 +94,9 @@ const converges = async (m: Machine, why: string) => {
   const r = await m.running();
   assertEquals(r.length, 1, `${why}: exactly one guard runs: ${r}`);
   assertEquals((await m.guard("check")).code, 0, `${why}: check`);
-  assertEquals(await m.current(), r[0], why);
+  // A guard that proved itself but was killed before it was recorded counts as current while it is the first guard's label and runs.
+  const named = await m.current();
+  if (named !== "" || r[0] !== L0) assertEquals(named, r[0], why);
   return r[0];
 };
 
@@ -139,7 +141,9 @@ Deno.test("two guards side by side while one proves itself: both run, and both w
     let both: string[] = [];
     for (let i = 0; i < 100 && both.length < 2; i++) { await sleep(100); both = await m.running(); }
     assertEquals(both.sort(), [L0, L1].sort(), "both run at once");
-    assertMatch(await Deno.readTextFile(m.log), /started version=[0-9a-f]{12} pid=\d+ /, "the new guard has written its start line to the log it shares");
+    let said = false;
+    for (let i = 0; i < 60 && !said; i++) { said = /started version=[0-9a-f]{12} pid=\d+ /.test(await Deno.readTextFile(m.log).catch(() => "")); if (!said) await sleep(100); }
+    assert.ok(said, "the new guard has written its start line to the log it shares");
     assertEquals((await run).code, 0);
     assertEquals(await m.running(), [L1], "and when the install ends, only the new one runs");
   } finally { await m.done(); }
@@ -189,7 +193,8 @@ Deno.test("with no guard before it, a failed install leaves nothing: no files, n
 });
 
 // A signal, or a kill, at each step of an install: a guard runs right after it, and the next install brings it to one current guard.
-const STEPS = ["settled", "put-bin", "put-plist", "bootstrap", "proved", "previous", "current", "retire-old"];
+const STEPS = ["settled", "put-bin", "put-plist", "bootstrap", "proved", "previous", "recorded", "current", "retire-old"];
+const PROMOTING = ["previous", "recorded", "current", "retire-old"];
 Deno.test("a TERM or a KILL at any step of an install leaves a guard running, and the next install finishes", async () => {
   for (const step of STEPS) {
     for (const sig of ["TERM", "KILL"]) {
@@ -199,9 +204,11 @@ Deno.test("a TERM or a KILL at any step of an install leaves a guard running, an
         const oldSha = await m.sha(m.bin());
         await m.hook(step, sig);
         const r = await m.guard("install");
-        assert.ok(r.code !== 0, `${step} ${sig}: ${r.out}${r.err}`);
+        // From the staging of the old guard on, a TERM waits: the install finishes (exit 0); a KILL cannot be caught.
+        const ignoresTerm = sig === "TERM" && PROMOTING.includes(step);
+        if (ignoresTerm) assertEquals(r.code, 0, `${step} ${sig}: ${r.out}${r.err}`); else assert.ok(r.code !== 0, `${step} ${sig}: ${r.out}${r.err}`);
         await settled(m, `${step} ${sig}`);
-        if (["settled", "put-bin", "put-plist", "bootstrap", "proved", "previous"].includes(step) && sig === "TERM") {
+        if (["settled", "put-bin", "put-plist", "bootstrap", "proved"].includes(step) && sig === "TERM") {
           assertEquals(await m.current(), "", `${step} TERM: the old guard is still the current one`);
           assertEquals(await exists(m.bin(L1)), false, `${step} TERM: the new files are taken out`);
           assertEquals(await m.sha(m.bin()), oldSha);
@@ -228,18 +235,21 @@ Deno.test("a second signal during the rollback does not cut it short", async () 
 });
 
 Deno.test("a restore: signals at its steps leave a guard running; a kept guard that does not start does not replace the running one", async () => {
-  for (const step of ["settled", "put-plist", "bootstrap", "proved", "previous", "current", "retire-old"]) {
+  for (const step of ["settled", "put-plist", "bootstrap", "proved", "previous", "recorded", "current", "retire-old"]) {
     for (const sig of ["TERM", "KILL"]) {
       const m = new Machine();
       try {
         await m.start();
         assertEquals((await m.guard("install")).code, 0);
         const newPid = await m.pid(L1);
+        const kept = await m.sha(`${m.state}/previous/guard`);
         await m.hook(step, sig);
         const r = await m.guard("restore");
-        assert.ok(r.code !== 0, `${step} ${sig}: ${r.out}${r.err}`);
+        if (sig === "TERM" && PROMOTING.includes(step)) assertEquals(r.code, 0, `${step} ${sig}: ${r.out}${r.err}`); else assert.ok(r.code !== 0, `${step} ${sig}: ${r.out}${r.err}`);
         await settled(m, `restore ${step} ${sig}`);
-        if (["settled", "put-plist", "bootstrap", "proved", "previous"].includes(step) && sig === "TERM") {
+        // The guard being restored is replaced in previous/ only once the new current is recorded: before that, an interrupted restore has not lost it.
+        if (["settled", "put-plist", "bootstrap", "proved"].includes(step) || (step === "previous" && sig === "KILL")) assertEquals(await m.sha(`${m.state}/previous/guard`), kept, `restore ${step} ${sig}: the kept guard is still there`);
+        if (["settled", "put-plist", "bootstrap", "proved"].includes(step) && sig === "TERM") {
           assertEquals(await m.pid(L1), newPid, `${step}: the guard that ran before is the same process`);
           assertEquals(await m.current(), L1);
         }
@@ -419,4 +429,140 @@ Deno.test("check finds a guard's own start line however many stops came after it
     assertEquals(left.code, 1);
     assertMatch(left.out, /left over by an install that did not finish/);
   } finally { await m.done(); }
+});
+
+Deno.test("a second install or restore while one runs is refused before it changes anything, and the first one finishes", async () => {
+  for (const second of ["install", "restore"]) {
+    const m = new Machine();
+    try {
+      await m.start();
+      await m.hook("settled", "pause:4"); // the first holds at its start, the second comes in
+      const first = m.guard("install");
+      await sleep(1500);
+      const r = await m.guard(second);
+      assertEquals(r.code, 1, `${second}: ${r.out}${r.err}`);
+      assertMatch(r.err, /another install or restore is running/, second);
+      const done = await first;
+      assertEquals(done.code, 0, `${second}: ${done.out}${done.err}`);
+      assertEquals(await m.running(), [L1], `${second}: the guard the first proved is the one that runs, not rolled back by the second`);
+      assertEquals((await m.guard("check")).code, 0);
+    } finally { await m.done(); }
+  }
+});
+
+Deno.test("on a Mac with no guard, a KILL after the binary is placed and before the plist leaves debris the next install removes", async () => {
+  const m = new Machine();
+  try {
+    await Deno.remove(m.bin()); await Deno.remove(m.plist());
+    await m.hook("put-bin", "KILL");
+    assert.ok((await m.guard("install")).code !== 0);
+    assert.ok(await exists(m.bin(L0)) && !(await exists(m.plist(L0))), "a binary without a plist");
+    const r = await m.guard("install");
+    assertEquals(r.code, 0, r.out + r.err);
+    assertEquals((await m.guard("check")).code, 0);
+    assertEquals((await m.running()).length, 1);
+  } finally { await m.done(); }
+});
+
+// Two installs started at different moments, one after the other's start: whoever is refused or finishes, a guard runs and the end is one current guard.
+Deno.test("two installs started at several offsets never leave the Mac without a guard", async () => {
+  for (const offset of [0, 0.3, 1, 2, 3.5, 5, 8]) {
+    const m = new Machine();
+    try {
+      await m.start();
+      const a = m.guard("install");
+      await sleep(offset * 1000);
+      const b = m.guard("install");
+      const [ra, rb] = [await a, await b];
+      const msg = `offset ${offset}: A ${ra.code} ${ra.err} | B ${rb.code} ${rb.err}`;
+      assert.ok([ra.code, rb.code].includes(0), msg);
+      assert.ok((await m.running()).length >= 1, msg);
+      const end = await m.guard("install");
+      assertEquals(end.code, 0, msg + end.err);
+      assertEquals((await m.running()).length, 1, msg);
+      assertEquals((await m.guard("check")).code, 0, msg);
+    } finally { await m.done(); }
+  }
+});
+
+Deno.test("with no guard before it, a KILL at any step leaves nothing that blocks the next install", async () => {
+  for (const step of ["settled", "put-bin", "put-plist", "bootstrap", "proved", "previous", "recorded", "current"]) {
+    const m = new Machine();
+    try {
+      await Deno.remove(m.bin()); await Deno.remove(m.plist());
+      await m.hook(step, "KILL");
+      assert.ok((await m.guard("install")).code !== 0, step);
+      await converges(m, `no guard, KILL at ${step}`);
+    } finally { await m.done(); }
+  }
+  // A current that names a label with no files and no job is no guard.
+  const m = new Machine();
+  try {
+    await Deno.remove(m.bin()); await Deno.remove(m.plist());
+    await sh(`printf '%s\\n' '${L1}' > '${m.state}/current'; chmod 644 '${m.state}/current'`);
+    const r = await m.guard("install");
+    assertEquals(r.code, 0, r.out + r.err);
+    assertEquals(await m.running(), [L0]);
+  } finally { await m.done(); }
+});
+
+Deno.test("a changed plist is installed, and a stale one is reported", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    assertEquals((await m.guard("install")).code, 0);
+    const p = m.plist(L1);
+    await Deno.writeTextFile(p, (await Deno.readTextFile(p)).replace(/(ThrottleInterval<\/key>\s*<integer>)2/, "$15"));
+    assert.ok((await Deno.readTextFile(p)).includes(">5<"), "the plist was changed");
+    const c = await m.guard("check");
+    assertEquals(c.code, 1, c.out);
+    assertMatch(c.out, /the plist installed under .* is not the one this checkout builds/);
+    const r = await m.guard("install");
+    assertEquals(r.code, 0, r.out + r.err);
+    assert.ok(!r.out.includes("already installed"), r.out);
+    assertEquals(await m.running(), [L0], "installed beside it under the other label");
+    assertEquals((await m.guard("check")).code, 0);
+  } finally { await m.done(); }
+});
+
+Deno.test("the current guard does not run: nothing is touched, whatever runs beside it", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    assertEquals((await m.guard("install")).code, 0);
+    await m.launchctl("bootout", `system/${L1}`); // the current guard dies
+    await Deno.copyFile(`${m.state}/previous/guard`, m.bin(L0)); await Deno.chmod(m.bin(L0), 0o755);
+    await Deno.copyFile(`${m.state}/previous/plist`, m.plist(L0)); await Deno.chmod(m.plist(L0), 0o644);
+    await m.start(); // and an older guard runs under the other label
+    const pid = await m.pid(L0), sha = await m.sha(m.bin(L0));
+    const r = await m.guard("install");
+    assertEquals(r.code, 1, r.out + r.err);
+    assertMatch(r.err, /does not run and .* is left over: not touching either/);
+    assertEquals(await m.pid(L0), pid, "the guard that runs is not stopped");
+    assertEquals(await m.sha(m.bin(L0)), sha);
+  } finally { await m.done(); }
+});
+
+Deno.test("the new guard is recorded as current before the old one stops, and the old one is not stopped if the new one no longer runs", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    await m.hook("retire-old", "pause:3");
+    const run = m.guard("install");
+    let seen = false;
+    for (let i = 0; i < 150 && !seen; i++) { await sleep(100); seen = (await m.current()) === L1; }
+    assert.ok(seen, "current names the new guard");
+    assert.ok((await m.running()).includes(L0), "while the old one still runs");
+    assertEquals((await run).code, 0);
+    assertEquals(await m.running(), [L1]);
+  } finally { await m.done(); }
+  const dies = new Machine();
+  try {
+    await dies.start();
+    await dies.hook("current", "stop-target"); // after the recording, before the old one is stopped
+    const r = await dies.guard("install");
+    assertEquals(r.code, 1, r.out + r.err);
+    assertMatch(r.err, /the new guard stopped running: the old one .* is left running/);
+    assertEquals(await dies.running(), [L0], "the old guard was not stopped for a new one that is gone");
+  } finally { await dies.done(); }
 });

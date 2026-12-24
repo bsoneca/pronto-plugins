@@ -3,6 +3,14 @@
 #include <unistd.h>
 static uid_t agent_uid;               // the user the guard looks at; a case changes it to see that another user's process is not touched
 #define AGENT_UID (agent_uid)
+#include <errno.h>
+#include <signal.h>
+static int deny_kill;                 // a case makes the kernel refuse the SIGKILL
+static int test_kill(pid_t p, int sig) {
+    if (deny_kill && sig == SIGKILL) { errno = EPERM; return -1; }
+    return kill(p, sig);
+}
+#define KILL test_kill
 #define main guard_main
 #include "../../guard/guard.c"
 #undef main
@@ -105,6 +113,29 @@ int main(void) {
       whereis(c, &at);                                   // and gone
       CHECK(at.cwd[0] == 0 && at.cmd[0] == 0 && at.anc[0] == 0);
       CHECK(stop(&w, 2, L * 2) == GONE); }
+
+    // A kill the kernel refuses is not a stop: the process is left alone, and the refusal is in the log.
+    { pid_t c = child();
+      Worker w;
+      CHECK(measure(c, &w));
+      char name[] = "/tmp/guard-unit-log.XXXXXX";
+      int fd = mkstemp(name), saved = dup(STDERR_FILENO);
+      dup2(fd, STDERR_FILENO);
+      deny_kill = 1;
+      Outcome o = stop(&w, 2, L + GIB);
+      deny_kill = 0;
+      dup2(saved, STDERR_FILENO);
+      char line[2048] = {0};
+      lseek(fd, 0, SEEK_SET);
+      (void)!read(fd, line, sizeof line - 1);
+      close(fd); close(saved); unlink(name);
+      CHECK(o == FAILED);
+      CHECK(alive(c));
+      char want[64];
+      snprintf(want, sizeof want, " stop-failed pid=%d reason=memory ", c);
+      CHECK(strstr(line, want) != NULL && strstr(line, "error=\"Operation not permitted\"") != NULL);
+      CHECK(strstr(line, " stopped pid=") == NULL);
+      kill(c, SIGKILL); waitpid(c, NULL, 0); }
 
     // The line is one line, whatever the command line holds.
     { char out[256];

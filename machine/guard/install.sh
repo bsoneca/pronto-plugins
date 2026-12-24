@@ -13,8 +13,8 @@
 # the same log. An install or a restore puts the new guard under the label that is not the current one, starts it, waits until it has proved
 # itself, records it as current, and only then stops the old one and removes its files. Until then the old guard has never stopped, so a
 # failure, a signal or a kill at any step leaves a guard running; the way back is to stop and remove the new one. Two guards overlapping for
-# seconds are harmless: each stops the largest cue while the sum is over its own limit, the stricter wins, and one that finds its victim gone
-# skips it. `current` (in the state folder, root-owned) names the guard known good; the other label is a leftover of an install that did not
+# seconds do no harm to the Mac: each stops the largest cue while the sum is over its own limit, so the stricter limit applies while both run, and one that
+# finds its victim gone skips it. A leftover guard of an older version keeps its own, older limits until the next install or restore removes it. `current` (in the state folder, root-owned) names the guard known good; the other label is a leftover of an install that did not
 # finish, and the next install or restore removes it first.
 #
 # Run as the owner, never with sudo: sudo is asked for here, and only for fixed system commands (install, mv,
@@ -72,6 +72,7 @@ hook() {
       append-src) printf x >> "$work/guard" ;;
       append-copy) printf x >> "$p_new" ;;
       pause:*) sleep "${h_sig#pause:}" ;;
+      stop-target) as_root "$launchctl" bootout "system/$target"; sleep 0.3 ;;
       *) kill -s "$h_sig" $$ ;;
     esac
   done
@@ -177,6 +178,15 @@ build() {
   printf '%s\n' "$work"
 }
 
+# plist_current <label>: the plist installed under that label is the one this checkout builds for it.
+plist_current() {
+  pcu_tmp=$(mktemp "${TMPDIR:-/tmp}/cue-guard-plist.XXXXXX") || return 1
+  plist_for "$1" "$here/$base.plist" "$pcu_tmp"
+  pcu_same=0; [ "$(sha "$pcu_tmp")" = "$(sha "$(plist_of "$1")")" ] || pcu_same=1
+  rm -f "$pcu_tmp"
+  return "$pcu_same"
+}
+
 # verify_label <label>: the label's files are what a root-run thing may use.
 verify_label() {
   chain "$bindir"; chain "$plistdir"
@@ -243,6 +253,10 @@ put() {
 
 # retire <label>: stops the job and removes its files. Never the current guard's: callers pass the other label.
 retire() {
+  if [ -f "$state/current" ] && [ "$(cat "$state/current" 2>/dev/null)" = "$1" ]; then
+    echo "guard: $1 is the current guard: not removing it" >&2
+    return 1
+  fi
   as_root "$launchctl" bootout "system/$1" 2>/dev/null || true
   rt_n=20
   while [ "$rt_n" -gt 0 ] && loaded "$1"; do rt_n=$(( rt_n - 1 )); sleep 0.25; done
@@ -260,9 +274,13 @@ current_label() {
   if [ -e "$state/current" ]; then
     owned "$state/current" 'Regular File' 644
     cl=$(cat "$state/current")
-    case $cl in "$base"|"$base.b") echo "$cl"; return 0 ;; *) die "$state/current names '$cl', not a guard label" ;; esac
+    case $cl in "$base"|"$base.b") ;; *) die "$state/current names '$cl', not a guard label" ;; esac
+    # A label with no files and no job is no guard (an install that did not finish, or files removed by hand): the record is stale.
+    if [ -e "$(bin_of "$cl")" ] || [ -e "$(plist_of "$cl")" ] || loaded "$cl"; then echo "$cl"; fi
+    return 0
   fi
-  if [ -e "$(bin_of "$base")" ]; then echo "$base"; fi
+  # Before any install: the first guard, if it runs. Files that do not run are debris, not a guard.
+  if [ -e "$(bin_of "$base")" ] && [ -e "$(plist_of "$base")" ] && is_running "$base"; then echo "$base"; fi
 }
 
 # previous_check: what `install` kept is there and as root-owned as it must be; dies, saying what is wrong, when it is not.
@@ -282,13 +300,29 @@ settle() {
   for st_l in $labels; do
     [ "$st_l" != "$cur" ] || continue
     if loaded "$st_l" || [ -e "$(bin_of "$st_l")" ] || [ -e "$(plist_of "$st_l")" ]; then
-      [ -n "$cur" ] || die "$st_l is installed and no guard is recorded as current: not touching it"
+      if [ -z "$cur" ]; then
+        # No guard is recorded: files without a job are what an install killed on a Mac with no guard left behind; a job is not touched.
+        ! loaded "$st_l" || die "$st_l runs and no guard is recorded as current: not touching it"
+        echo "guard: removing the files of $st_l, left by an install that did not finish"
+        retire "$st_l" || die "$st_l would not stop"
+        continue
+      fi
       is_running "$cur" || die "the current guard ($cur) does not run and $st_l is left over: not touching either; look at $log"
       echo "guard: removing $st_l, left over by an install that did not finish"
       retire "$st_l" || die "$st_l would not stop"
     fi
   done
   cur=$(current_label)
+  # An install killed after it recorded `current` and before it renamed the staged old guard into previous/: finish that. Staged copies that are
+  # the current guard itself were staged by one killed before it recorded anything: they are dropped, and previous/ is what it was.
+  if [ -n "$cur" ] && [ -e "$state/previous/guard.next" ]; then
+    if [ "$(sha "$state/previous/guard.next")" = "$(sha "$(bin_of "$cur")")" ]; then
+      as_root /bin/rm -f "$state/previous/guard.next" "$state/previous/plist.next"
+    else
+      as_root /bin/mv -f "$state/previous/guard.next" "$state/previous/guard"
+      [ ! -e "$state/previous/plist.next" ] || as_root /bin/mv -f "$state/previous/plist.next" "$state/previous/plist"
+    fi
+  fi
   target=$base
   [ -z "$cur" ] || target=$(other_of "$cur")
 }
@@ -310,19 +344,35 @@ activate() {
 # promote: the target proved itself: the guard it replaces is kept, the target is recorded as current, then the old one stops. A signal from the
 # recording on finds nothing to roll back.
 promote() {
+  # Signals wait from here: the old guard is kept, the new one recorded and the old one stopped as one piece, or the rollback runs on a guard already recorded.
+  trap '' INT TERM HUP
+  # The new guard must still run, the same process, before anything of the old is touched.
+  is_running "$target" && [ "$(status "$target" | cut -d' ' -f2)" = "$act_pid" ] || { echo "guard: the new guard is not running any more" >&2; return 1; }
+  # The guard it replaces is staged under another name, so that what a restore goes back to is only replaced once the new one is recorded.
   if [ -n "$cur" ]; then
-    put "$work/old.guard" guard 755 "$state/previous" "$old_sha" || return 1
-    put "$work/old.plist" plist 644 "$state/previous" "$old_plist_sha" || return 1
+    put "$work/old.guard" guard.next 755 "$state/previous" "$old_sha" || return 1
+    put "$work/old.plist" plist.next 644 "$state/previous" "$old_plist_sha" || return 1
   fi
   hook previous
   printf '%s\n' "$target" > "$work/current"
   put "$work/current" current 644 "$state" "$(sha "$work/current")" || return 1
+  hook recorded
   swapping=0
+  if [ -n "$cur" ]; then
+    as_root /bin/mv -f "$state/previous/guard.next" "$state/previous/guard" || echo "guard: could not keep the old guard in previous/" >&2
+    as_root /bin/mv -f "$state/previous/plist.next" "$state/previous/plist" || echo "guard: could not keep the old plist in previous/" >&2
+  fi
   hook current
   if [ -n "$cur" ]; then
     hook retire-old
+    if ! is_running "$target"; then
+      echo "guard: the new guard stopped running: the old one ($cur) is left running" >&2
+      trap 'exit 130' INT; trap 'exit 143' TERM HUP
+      return 1
+    fi
     retire "$cur" || echo "guard: the old guard ($cur) would not stop; the next install removes it" >&2
   fi
+  trap 'exit 130' INT; trap 'exit 143' TERM HUP
   return 0
 }
 
@@ -331,9 +381,17 @@ rollback() {
   swapping=0
   set +e
   hook rollback
-  retire "$target"
-  if [ -n "$cur" ]; then echo "guard: the new guard is removed; the old one ($cur) keeps running; see $log" >&2
-  else echo "guard: the new guard is removed and nothing was installed before it; see $log" >&2; fi
+  # A signal between the recording of `current` and the end of the promotion finds the target already the current guard: it stays.
+  if [ -f "$state/current" ] && [ "$(cat "$state/current" 2>/dev/null)" = "$target" ]; then
+    echo "guard: the new guard ($target) was already recorded as current: keeping it; the next install or restore removes the old one" >&2
+    return 0
+  fi
+  if retire "$target"; then
+    if [ -n "$cur" ]; then echo "guard: the new guard is removed; the old one ($cur) keeps running; see $log" >&2
+    else echo "guard: the new guard is removed and nothing was installed before it; see $log" >&2; fi
+  else
+    echo "guard: the new guard ($target) could not be stopped or removed: it is still there beside the old one; the next install or restore removes it; see $log" >&2
+  fi
 }
 work=
 swapping=0
@@ -366,6 +424,7 @@ case $cmd in
     is_running "$cur" || { echo "guard: installed ($cur), not running"; exit 1; }
     now=$(versionof "$(bin_of "$cur")")
     [ "$now" = "$v" ] || { echo "guard: installed ${now:-an unknown version}, this checkout is $v"; exit 1; }
+    plist_current "$cur" || { echo "guard: the plist installed under $cur is not the one this checkout builds"; exit 1; }
     pid=$(status "$cur" | cut -d' ' -f2)
     started "$pid" "$v" 0 1 all || { echo "guard: the running process (pid $pid) has not said it runs $v"; exit 1; }
     for l in $labels; do
@@ -378,6 +437,16 @@ case $cmd in
 esac
 
 [ "$(id -u)" != 0 ] || die "run as the owner, without sudo (it asks for sudo itself)"
+# One install or restore at a time, on one fixed path whatever the caller's TMPDIR: the script runs again under lockf, which holds an exclusive
+# lock on a file for as long as that run lives and which the kernel releases when it ends, however it ends. A second run is refused at once (lockf's exit 75),
+# before it has changed anything; a second one would settle on the same label as the first and its rollback would take out the guard the first proved.
+if [ -z "${GUARD_LOCKED:-}" ]; then
+  lockfile=${root:-}/tmp/dev.pronto.cue-guard.install.$(id -u).lock
+  lock_rc=0
+  GUARD_LOCKED=1 lockf -k -t 0 "$lockfile" sh "$0" "$@" || lock_rc=$?
+  [ "$lock_rc" != 75 ] || die "another install or restore is running: not starting a second one"
+  exit "$lock_rc"
+fi
 [ "$cmd" != install ] || limitcheck
 # `sudo -v` alone does not keep the password for the steps after it; -k first, then -v, asks once and caches it.
 if [ -n "$sudo" ]; then /usr/bin/sudo -k; /usr/bin/sudo -v; fi
@@ -393,15 +462,19 @@ else
   [ -e "$state/previous/guard" ] || die "nothing to go back to: $state/previous has no guard (install keeps one)"
   work=$(mktemp -d "${TMPDIR:-/tmp}/cue-guard.XXXXXX") || die "no temporary folder"
   previous_check
-  src_bin=$state/previous/guard; src_bin_sha=$(sha "$src_bin")
-  version_wanted=$(versionof "$src_bin"); [ "$version_wanted" != first ] || version_wanted=
 fi
 chain "$bindir"; chain "$plistdir"; chain "${state%/*}"
 settle
+if [ "$cmd" = restore ]; then
+  # After settle: it may have finished the staging of an interrupted run, which replaces previous/.
+  previous_check
+  src_bin=$state/previous/guard; src_bin_sha=$(sha "$src_bin")
+  version_wanted=$(versionof "$src_bin"); [ "$version_wanted" != first ] || version_wanted=
+fi
 
 if [ "$cmd" = install ] && [ -n "$cur" ]; then
   verify_label "$cur"
-  if [ "$(versionof "$(bin_of "$cur")")" = "$v" ] && [ "$(sha "$(bin_of "$cur")")" = "$src_bin_sha" ] && is_running "$cur" &&
+  if [ "$(versionof "$(bin_of "$cur")")" = "$v" ] && [ "$(sha "$(bin_of "$cur")")" = "$src_bin_sha" ] && plist_current "$cur" && is_running "$cur" &&
      started "$(status "$cur" | cut -d' ' -f2)" "$v" 0 1 all; then
     echo "guard: $v is already installed and running ($cur)"; exit 0
   fi

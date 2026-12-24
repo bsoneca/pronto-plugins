@@ -156,6 +156,10 @@ static void say(const char *fmt, ...) {
     (void)!write(STDERR_FILENO, line, n);
 }
 
+#ifndef KILL
+#define KILL kill      // a test puts a kill that the kernel refuses in its place
+#endif
+
 typedef enum { STOPPED, GONE, CHANGED, FAILED } Outcome;
 
 // Stops one victim of a look in which `count` workers held `total` bytes. GONE: it is no longer there (it exited,
@@ -167,7 +171,7 @@ static Outcome stop(const Worker *w, int count, uint64_t total) {
     if (now.start != w->start) return CHANGED;
     Where at;
     whereis(w->pid, &at);
-    if (kill(w->pid, SIGKILL)) {
+    if (KILL(w->pid, SIGKILL)) {
         if (errno == ESRCH) return GONE;
         say("stop-failed pid=%d reason=memory count=%d totalGiB=%.1f limitGiB=%.1f workerGiB=%.1f error=\"%s\" cwd=\"%s\" cmd=\"%s\"",
             w->pid, count, (double)total / GIB, (double)LIMIT / GIB, (double)w->bytes / GIB, strerror(errno), at.cwd, at.cmd);

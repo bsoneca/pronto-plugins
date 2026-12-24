@@ -62,8 +62,8 @@ has logged is 40.3 GiB (six running together; the first guard stopped at 40, so 
 was 10 to 30), every process but `cue`, by footprint: at most 32.7 GiB (WebKit 3.6, the Docker VM that runs now 3.0, deno 2.4,
 headless Chrome 2.4, the Actions runners 1.7, postgres 1.7, the rest smaller), plus 5.5 GiB of wired kernel memory, plus the VMs
 configured and not running at that moment: the factory VM 24 GiB and the release builder's 12 GiB. That is 74.2, rounded to 75 GiB
-(`others`). Of 128 GiB, 53 GiB are left for cue. The most that appears between two looks is the overshoot, measured below: 8 GiB with
-forty cues growing at 3.5 GiB/s each (`overshoot`). The limit has to be at most 53 − 8 = 45 GiB, and is 44.
+(`others`). Of 128 GiB, 53 GiB are left for cue. The most that appears between two looks is the overshoot, measured below: 6 to 8 GiB in most runs with
+forty cues growing at 3.5 GiB/s each, 9.5 in the highest of five (`overshoot` is 8). The limit has to be at most 53 − 8 = 45 GiB, and is 44; the highest run, at 53.5 GiB, is over the 53 by 0.5 GiB for about 10 ms, and a limit of 43 would hold it.
 
 **The range**, then, is above 40.3 and at most 45 GiB: not empty, but one the limit has to be chosen in with care. It is empty if cues
 grow faster: at 8 GiB/s each the overshoot is 15 to 17.5, the limit would have to be 35 or lower, below the pool's 40; no record of a
@@ -135,15 +135,17 @@ bin/pronto-machine guard build      # only the build
 Run them as the owner, never with `sudo`: `install` and `restore` ask for sudo themselves, and only for `install`, `mv`, `rm` and
 `launchctl` on the fixed paths below. Nothing from this checkout runs as root.
 
+**One at a time.** The script runs again under `lockf` on one fixed file (`/tmp/dev.pronto.cue-guard.install.<uid>.lock`, whatever the caller's `TMPDIR`); the kernel releases the lock when that run ends, however it ends, and a second `install` or `restore` is refused at once, before it changes anything. The rollback never removes the label `current` names.
+
 **Two labels.** The guard is one of two launchd jobs, `dev.pronto.cue-guard` and `dev.pronto.cue-guard.b`, each with its own binary and plist and the one log. `install` and `restore`
 put the new guard under the label that is not the current one, start it, and wait until it has proved itself: the same process alive for `stable` seconds, longer than the plist's
-`ThrottleInterval` (2 s) after which launchd would start a guard that died, and, for a guard that says its version, its `started version=` line in the log. Only then is it recorded as current
-(`/private/var/db/dev.pronto.cue-guard/current`, root-owned), the guard it replaces copied to `previous/`, and the old job stopped and its files removed. Until then the old guard has never been stopped, so a failure,
+`ThrottleInterval` (2 s) after which launchd would start a guard that died, and, for a guard that says its version, its `started version=` line in the log. Only then, after checking that it still runs, is the guard it replaces staged in `previous/` under another name, the new one recorded as current
+(`/private/var/db/dev.pronto.cue-guard/current`, root-owned), the staged copy renamed into place (so a restore's source is replaced only once the new guard is recorded), and the old job stopped and its files removed, with INT, TERM and HUP ignored from the staging on and the old guard stopped only if the new one still runs. Until then the old guard has never been stopped, so a failure,
 a signal or a kill at any step leaves a guard running, and the way back is only to stop and remove the new one. The next `install` or `restore` removes whatever the other label still holds
 (a leftover of one that did not finish) before it starts, and always loads the new plist afresh, so a plist placed and never loaded is never mistaken for a loaded one.
-A guard the owner removed before is not started again: a failed install with no guard before it leaves no file and starts nothing.
+A guard the owner removed before is not started again: a failed install with no guard before it leaves no file and starts nothing. Before any install the first guard counts as current only while it runs; files that do not run, and a `current` that names a label with no files and no job, are debris, not a guard, and the next install clears them. `install` and `check` compare the installed plist with the one this checkout builds for that label, so a changed plist is installed and a stale one is reported, as well as a changed binary. If the current guard does not run and a leftover does, nothing is touched.
 
-Two guards run side by side for the seconds a guard proves itself. That is harmless: each stops the largest cue while the sum is over its own limit, so the stricter limit wins, a victim the
+Two guards run side by side for the seconds a guard proves itself. That does no harm to the Mac: each stops the largest cue while the sum is over its own limit, so the stricter limit applies while both run (a leftover guard of an older version keeps its own, older limits until the next install or restore removes it), a victim the
 other has already stopped is found gone and skipped without a line, and both write to the one log (each its own `started` line; a stop is logged by the one that made it).
 
 `previous/` is only ever a guard that had proved itself and been recorded as current, so a build that never ran cannot replace it. `restore` is an install of that guard, and keeps the one it replaces in turn.
