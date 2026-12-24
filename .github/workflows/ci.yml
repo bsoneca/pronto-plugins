@@ -561,7 +561,7 @@ jobs:
             RELEASE_REUSE=0 engine release
           fi
           engine restore
-          # The contract with upstream runs on the newest validated shape only (module v1.37.1, runtime 1.37.0), not once per older
+          # The contract with upstream runs on one validated shape only (module v1.37.1, runtime 1.37.0; a newer pin is run by hand before it is added), not once per older
           # shape: those stay in validated_pins, and the render group still renders them. upstream's release_test.nu
           # finds mecha at `libraries/mecha` beside the runtime's install directory, so the run links the mecha 1.37's bootstrap/mise.lock pins.
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_37"
