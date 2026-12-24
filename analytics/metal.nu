@@ -94,7 +94,7 @@ export def manifests [
 	--dashboards: list<record> = []
 	--namespace: string = "analytics"
 	--backup: string = ""          # The backups' bucket and folder, s3://bucket/folder; none when empty
-	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…
+	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…; or google, or google,<provider>,<login> for a gs:// bucket (common/db_backup.nu)
 ]: nothing -> string {
 	let ns = $namespace
 	if ($backup | is-not-empty) and ($backup_endpoint | is-empty) { error make {msg: "--backup needs --backup-endpoint"} }
@@ -379,13 +379,13 @@ export def "main backup" [
 	--ssh: string                  # The node, as an app's envs.Metal names it: user@203.0.113.7
 	--kubeconfig: string           # The cluster's kubeconfig on the node
 	--backup: string               # The backups' bucket and folder: s3://bucket/folder
-	--backup-endpoint: string      # The bucket's S3 endpoint: https://…
+	--backup-endpoint: string      # The bucket's S3 endpoint: https://…; or google, or google,<provider>,<login> (common/db_backup.nu)
 	--namespace: string = "analytics"
 ] {
 	if ([$ssh $kubeconfig $backup $backup_endpoint] | any { is-empty }) { error make {msg: "--ssh, --kubeconfig, --backup and --backup-endpoint are all required"} }
 	let kubectl = $"env KUBECONFIG=($kubeconfig) kubectl"
 	let remote = {|cmd: string| $in | ^ssh -o BatchMode=yes $ssh $cmd }
-	db_backup keys-present $remote $kubectl $namespace "analytics-db-backup-s3"
+	db_backup keys-present $remote $kubectl $namespace "analytics-db" $backup_endpoint
 	let b = (backup-objects --bucket $backup --endpoint $backup_endpoint --namespace $namespace)
 	let cluster = {apiVersion: "postgresql.cnpg.io/v1", kind: "Cluster", metadata: {name: "analytics-db", namespace: $namespace}, spec: $b.cluster}
 	$b.objects | append $cluster | each { to yaml } | str join "---\n" | do $remote $"($kubectl) apply --server-side --field-manager=pronto-analytics-backup -f -" | print
@@ -414,7 +414,7 @@ export def main [
 	--titles: string = "{}"        # JSON: each app's folder title, {"bonk-chess": "Bonk Chess"}
 	--namespace: string = "analytics"
 	--backup: string = ""          # The backups' bucket and folder, s3://bucket/folder: required, as --backup-endpoint, unless --no-backup
-	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…
+	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…; or google, or google,<provider>,<login> for a gs:// bucket (common/db_backup.nu)
 	--no-backup                    # Apply the database with no off-node backup: a cluster that had one loses it
 ] {
 	if ([$ssh $kubeconfig $grafana_domain $umami_domain $project $users_file] | any { is-empty }) { error make {msg: "--ssh, --kubeconfig, --grafana-domain, --umami-domain, --project and --users-file are all required"} }
@@ -427,7 +427,7 @@ export def main [
 	let grafana_env = $"GF_SECURITY_SECRET_KEY=(gc-secret grafana-secret-key $project)\nGF_AUTH_GOOGLE_CLIENT_ID=(gc-secret grafana-google-client-id $project)\nGF_AUTH_GOOGLE_CLIENT_SECRET=(gc-secret grafana-google-client-secret $project)\n"
 	$grafana_env | do $remote $"($kubectl) create secret generic grafana -n ($namespace) --from-env-file=/dev/stdin --dry-run=client -o yaml | ($kubectl) apply -f -" | print
 	$"APP_SECRET=(gc-secret umami-app-secret $project)\n" | do $remote $"($kubectl) create secret generic umami -n ($namespace) --from-env-file=/dev/stdin --dry-run=client -o yaml | ($kubectl) apply -f -" | print
-	if not $no_backup { db_backup keys-present $remote $kubectl $namespace "analytics-db-backup-s3" }
+	if not $no_backup { db_backup keys-present $remote $kubectl $namespace "analytics-db" $backup_endpoint }
 	$yaml | do $remote $"($kubectl) apply --server-side --force-conflicts -f -" | print
 	do $remote $"($kubectl) wait --for=condition=Ready cluster.postgresql.cnpg.io/analytics-db -n ($namespace) --timeout=300s && ($kubectl) rollout status deployment/grafana -n ($namespace) --timeout=300s && ($kubectl) rollout status deployment/umami -n ($namespace) --timeout=300s" | print
 	if not $no_backup { db_backup verify $remote $kubectl $namespace "analytics-db" $backup }

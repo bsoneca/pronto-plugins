@@ -32,6 +32,9 @@ def main [] {
 	test_an_operator_nobody_looked_at_is_refused
 	test_an_app_named_otherwise_is_refused
 	test_retiring_what_holds_state_is_refused
+	test_a_stores_compression_and_cleaning_are_the_engines
+	test_a_store_with_no_key_reads_no_secret
+	test_keyless_waits_for_the_token_step_to_roll
 	test_a_preview_over_its_quota_is_refused
 	test_a_preview_container_cpu_can_be_raised_alone
 	test_ssh_must_be_user_at_host
@@ -467,6 +470,81 @@ def test_retiring_what_holds_state_is_refused [] {
 	for e in [retireCluster retirePVC retireAlias retireNamespace retireExternalSecret retireObjectStore retireScheduled retireClusterRole retireFlagName] {
 		assert ((refused $e) | str contains "retire") $e
 	}
+}
+
+def test_a_stores_compression_and_cleaning_are_the_engines [] {
+	print "test an app can turn gzip off or change the cleaning interval in no store, and a Google store takes no S3 endpoint..."
+	for e in [backupsNoGzip backupsOwnInterval backupsGoogleS3 backupsGoogleNoGzip] { assert ((refused $e) | str contains "field not allowed") $e }
+	for e in [backupsBucketUrl backupsBucketShort backupsEmptySecret] { assert ((refused $e) | str contains "backups.") $e }
+	assert ((refused backupsKeylessNoToken) | str contains "token") "a store with no key needs the token"
+}
+
+def test_a_store_with_no_key_reads_no_secret [] {
+	print "test a release reads the backups' Secret in production unless the store signs in with the token alone, and a preview reads none and leaves it out..."
+	use release.nu [backups-secret backups-secret-missing]
+	let secret = {backups: {credentials: "app-backup-gcs"}, preview: ""}
+	assert equal (backups-secret $secret) {on: true, reads: "app-backup-gcs", skip: []}
+	assert equal (backups-secret ($secret | merge {preview: "rc"})) {on: false, reads: "app-backup-gcs", skip: ["app-backup-gcs"]}
+	let keyless = {backups: {credentials: null}, preview: ""}
+	assert equal (backups-secret $keyless) {on: true, reads: null, skip: []}
+	assert equal (backups-secret ($keyless | merge {preview: "rc"})) {on: false, reads: null, skip: []}
+	assert equal (backups-secret {preview: ""}) {on: false, reads: null, skip: []}
+	# The guard: a keyless store asks for no Secret, neither in the SOPS file nor live; a store with a key does.
+	let none = {|n| false }
+	let there = {|n| true }
+	assert equal (backups-secret-missing (backups-secret $keyless) [] $none ns) null
+	assert ((backups-secret-missing (backups-secret $secret) [] $none ns) | str contains "app-backup-gcs")
+	assert equal (backups-secret-missing (backups-secret $secret) [{metadata: {name: "app-backup-gcs"}}] $none ns) null
+	assert equal (backups-secret-missing (backups-secret $secret) [] $there ns) null
+	assert equal (backups-secret-missing (backups-secret ($secret | merge {preview: "rc"})) [] $none ns) null
+}
+
+def test_keyless_waits_for_the_token_step_to_roll [] {
+	print "test a keyless store is refused while the live Cluster archives with no token volume or a pod lacks it, and a new database may start keyless..."
+	use release.nu [keyless-blockers check-token-before-keyless]
+	let node = {preview: "", namespace: "ns", backups: {google: {keyless: true}}}
+	let plugin = [{name: "barman-cloud.cloudnative-pg.io", isWALArchiver: true}]
+	# CloudNativePG's own volume is named `projected`; Kubernetes gives every pod a `kube-api-access-…` token volume as well.
+	let api = {name: "kube-api-access-x7k2p", projected: {sources: [{serviceAccountToken: {path: token, expirationSeconds: 3607}}]}}
+	let google = {name: projected, projected: {sources: [{serviceAccountToken: {path: token, audience: backup-node}}, {configMap: {name: x}}]}}
+	let live = {metadata: {name: app-db}, spec: {plugins: $plugin}}
+	let rolled = ($live | merge {spec: {plugins: $plugin, projectedVolumeTemplate: {sources: []}}})
+	let pod = {|name: string, vols: list, ...rest| {metadata: ({name: $name} | merge (if ($rest | is-empty) { {} } else { {deletionTimestamp: "2026-12-24T20:00:00Z"} })), spec: {volumes: $vols}}}
+	assert equal (keyless-blockers $node null []) [] "a new database has no live Cluster"
+	assert equal (keyless-blockers $node ($live | merge {spec: {}}) []) [] "a Cluster that does not archive yet may start keyless"
+	assert (keyless-blockers $node $live [] | any {|w| $w | str contains "projectedVolumeTemplate" })
+	# every pod has the default volume; only the good one has Google's
+	assert equal (keyless-blockers $node $rolled [(do $pod app-db-1 [$api {name: data} $google])]) [] "all pods rolled"
+	assert equal (keyless-blockers $node $rolled [(do $pod app-db-1 [$api {name: data} $google]) (do $pod app-db-2 [$api $google])]) []
+	let only_default = (keyless-blockers $node $rolled [(do $pod app-db-1 [$api {name: data}])])
+	assert equal ($only_default | length) 1 "a pod with only the default token volume is refused"
+	let mixed = (keyless-blockers $node $rolled [(do $pod app-db-1 [$api $google]) (do $pod app-db-2 [$api {name: data}])])
+	assert equal ($mixed | length) 1
+	assert ($mixed.0 | str contains "app-db-2")
+	let dying = (keyless-blockers $node $rolled [(do $pod app-db-1 [$api $google]) (do $pod app-db-0 [$api] terminating)])
+	assert equal ($dying | length) 1 "a Terminating old pod is refused"
+	assert ($dying.0 | str contains "app-db-0")
+	assert equal (keyless-blockers ($node | merge {backups: {google: {}}}) $live []) [] "the token step and the stored key are not refused"
+	assert equal (keyless-blockers ($node | merge {preview: "rc"}) $live []) [] "a preview writes no backups"
+
+	# The wrapper reads the live Cluster and its pods through kubectl: a fake one answers, and the refusal reaches the caller.
+	let d = (mktemp -d)
+	let cluster = ($rolled | to json -r)
+	let pods = ({items: [(do $pod app-db-1 [$api {name: data}])]} | to json -r)
+	$"#!/bin/sh\ncase \"$*\" in\n*cluster.postgresql*) cat '($d)/cluster' ;;\n*pods*) cat '($d)/pods' ;;\n*) exit 1 ;;\nesac\n" | save -f ($d | path join kubectl)
+	^chmod +x ($d | path join kubectl)
+	$cluster | save -f ($d | path join cluster)
+	$pods | save -f ($d | path join pods)
+	let run = {|n: record| with-env {PATH: ([$d] | append $env.PATH)} { check-token-before-keyless app $n } }
+	# The Cluster is rolled, so the one pod without the volume is the only reason to refuse.
+	let refused = (try { do $run $node; "" } catch {|e| $e.msg })
+	assert ($refused | str contains "app-db-1") $"the guard did not refuse the unrolled pod: ($refused)"
+	do $run ($node | merge {backups: {google: {}}})
+	"" | save -f ($d | path join cluster)
+	do $run $node
+	rm -rf $d
+	# preflight asks the guard (it reads far more than a fake can answer, so the call is read from its source).
+	assert ((open --raw ($engine_dir | path join release.nu)) | str contains "check-token-before-keyless $app_info.name $node") "preflight does not call the keyless guard"
 }
 
 def test_ssh_must_be_user_at_host [] {

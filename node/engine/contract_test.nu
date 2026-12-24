@@ -560,7 +560,7 @@ def test_objects_change_only_as_declared [fx: record] {
 	for variant in [
 		""
 		# a fixture that states its own database.backup is not given a second one
-		(if ($fx.tuned?.backed? | default false) { "Node: {tenant: {egress: [{ports: [{port: 443}]}]}}\n" } else { "Node: {backups: {bucket: \"b\", path: \"p\"}, tenant: {egress: [{ports: [{port: 443}]}]}}\n" })
+		(if ($fx.tuned?.backed? | default false) { "Node: {tenant: {egress: [{ports: [{port: 443}]}]}}\n" } else { "Node: {backups: {bucket: \"bkt\", path: \"p\"}, tenant: {egress: [{ports: [{port: 443}]}]}}\n" })
 		"Node: {preview: \"rc\"}\n"
 	] {
 		let w = (sandbox $fx)

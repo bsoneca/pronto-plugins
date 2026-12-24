@@ -514,16 +514,16 @@ cases: {
 		}
 	}
 	"database.backup is the release's backups: one store, one schedule, the archiver on the Cluster": {
-		_t: _tuned & {release: database: backup: {bucket: "b", path: "app/db"}}
+		_t: _tuned & {release: database: backup: {bucket: "bkt", path: "app/db"}}
 		_got: {
 			kinds:  [for o in _t.objects if o.kind == "ObjectStore" || o.kind == "ScheduledBackup" {o.kind}]
 			plugin: _t.cluster.spec.plugins[0].parameters.barmanObjectName
 			dest:   [for o in _t.objects if o.kind == "ObjectStore" {o.spec.configuration.destinationPath}][0]
 		}
-		_want: {kinds: ["ObjectStore", "ScheduledBackup"], plugin: "app-backup", dest: "s3://b/app/db"}
+		_want: {kinds: ["ObjectStore", "ScheduledBackup"], plugin: "app-backup", dest: "s3://bkt/app/db"}
 	}
 	"a preview runs as many database instances as it is told, and no backups": {
-		_c:    (_tunedPreview & {release: database: {instances: 3, backup: {bucket: "b", path: "app/db"}}}).cluster
+		_c:    (_tunedPreview & {release: database: {instances: 3, backup: {bucket: "bkt", path: "app/db"}}}).cluster
 		_got:  {instances: _c.spec.instances, plugins: _c.spec.plugins != _|_}
 		_want: {instances: 3, plugins: false}
 	}
