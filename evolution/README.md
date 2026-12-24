@@ -47,6 +47,14 @@ Cancel with Ctrl-C or signal the entire launcher process group. Signalling only 
 
 The [app profile](bonk.sb) is for **trusted calibration only**. It permits connections to servers on the Mac's loopback interface, including services unrelated to the test. It allows PostgreSQL shared memory, subprocesses and read-only access to installed tools. The gate keeps `/opt/homebrew/bin` last on `PATH` for host utilities. The sandbox denies external connections and writes outside the run directory. Never run a proposed patch under this profile.
 
+## Reproduce the Academy regression
+
+Run `bin/pronto-evolution academy` on the same Mac. On first use it needs `gh` read access. It fetches only the Academy source trees from the parent and repair of PRONTO-4583. Every replay checks both tree hashes before running either probe in the network-denied native sandbox. The controller keeps the expected answers outside the probe.
+
+With no progress, the broken parent must mark both units `soon`. The repair must mark the level-based unit `new` and leave the unfinished unit `soon`. A different failure, a passing parent or missing evidence stops the run. This check covers the historical regression, not the full Bonk gate or proposed edits.
+
+With Spectron installed, run `./saytw --script tools.nu mise exec deno@2.5.0 -- bash evolution/academy-check.sh` after the first run. It exercises a private cache copy and checks the traces, including a control that skips the parent. To check a combined Academy log directly, use `bash evolution/spectron/check.sh --academy academy.log`.
+
 ## Check admission with Spectron
 
 With Spectron on `PATH`, check the [flow](spectron/gate.cue) alone or pass one complete combined log per invocation:

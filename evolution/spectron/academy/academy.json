@@ -1,0 +1,192 @@
+{
+    "ir": {
+        "sha256": "7944bce3e8713e531b1ecb8c5389f66fd4612d1a73060ff5e89b4390cef57c02"
+    },
+    "name": "academy_regression",
+    "rules": "v1",
+    "coverage": {
+        "academy": "complete"
+    },
+    "machines": {
+        "academy": {
+            "config": {
+                "id": "academy",
+                "initial": "empty",
+                "startIn": [
+                    "empty"
+                ],
+                "states": {
+                    "empty": {
+                        "on": {
+                            "inputs": [
+                                {
+                                    "target": "verified",
+                                    "guard": "matches",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "refused",
+                                    "actions": []
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "ignore": [
+                                "parent",
+                                "repair"
+                            ]
+                        }
+                    },
+                    "verified": {
+                        "on": {
+                            "parent": [
+                                {
+                                    "target": "reproduced",
+                                    "guard": "matches",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "refused",
+                                    "actions": []
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "ignore": [
+                                "inputs",
+                                "repair"
+                            ]
+                        }
+                    },
+                    "reproduced": {
+                        "on": {
+                            "repair": [
+                                {
+                                    "target": "passed",
+                                    "guard": "matches",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "refused",
+                                    "actions": []
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "ignore": [
+                                "inputs",
+                                "parent"
+                            ]
+                        }
+                    },
+                    "passed": {
+                        "type": "final"
+                    },
+                    "refused": {
+                        "type": "final"
+                    }
+                }
+            },
+            "setup": {
+                "types": {
+                    "key": "id",
+                    "context": {
+                        "id": "int"
+                    },
+                    "spawnedBy": "outside",
+                    "input": [],
+                    "events": {
+                        "inputs": {
+                            "tier": "outside",
+                            "payload": {
+                                "matched": "bool"
+                            }
+                        },
+                        "parent": {
+                            "tier": "outside",
+                            "payload": {
+                                "matched": "bool"
+                            }
+                        },
+                        "repair": {
+                            "tier": "outside",
+                            "payload": {
+                                "matched": "bool"
+                            }
+                        }
+                    }
+                },
+                "reads": {},
+                "guards": {
+                    "matches": {
+                        "reads": [],
+                        "spec": {
+                            "event": "matched"
+                        },
+                        "note": "Only exact evidence counts."
+                    }
+                },
+                "actions": {}
+            }
+        }
+    },
+    "properties": {
+        "refusal_final": {
+            "note": "Refusal ends the trial.",
+            "stays": {
+                "machine": "academy",
+                "states": [
+                    "refused"
+                ]
+            }
+        },
+        "requires_inputs": {
+            "every": {
+                "machine": "academy",
+                "state": "passed"
+            },
+            "note": "A pass requires inputs evidence.",
+            "tracesTo": {
+                "machine": "academy",
+                "event": "inputs",
+                "guard": "matches",
+                "same": "id"
+            }
+        },
+        "requires_parent": {
+            "every": {
+                "machine": "academy",
+                "state": "passed"
+            },
+            "note": "A pass requires parent evidence.",
+            "tracesTo": {
+                "machine": "academy",
+                "event": "parent",
+                "guard": "matches",
+                "same": "id"
+            }
+        },
+        "requires_repair": {
+            "every": {
+                "machine": "academy",
+                "state": "passed"
+            },
+            "note": "A pass requires repair evidence.",
+            "tracesTo": {
+                "machine": "academy",
+                "event": "repair",
+                "guard": "matches",
+                "same": "id"
+            }
+        }
+    },
+    "bounds": {
+        "instances": 1,
+        "contacts": [],
+        "clock": [
+            0
+        ],
+        "clockMs": 3600000,
+        "values": {}
+    }
+}

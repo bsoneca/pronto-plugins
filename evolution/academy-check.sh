@@ -1,0 +1,42 @@
+#!/bin/bash
+# Run after academy. Never mutate the caller's cache or probe.
+set -euo pipefail
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cache=Library/Caches/pronto-evolution/academy
+mkdir -p "$tmp/evolution" "$tmp/$(dirname "$cache")"
+cp -cR "$HOME/$cache" "$tmp/$cache"
+cp evolution/{academy.sh,academy-probe.js,gate-lib.sh,native.sh,native.sb} "$tmp/evolution/"
+check=$PWD/evolution/spectron/check.sh
+cd "$tmp"
+trial() {
+  local rc=0
+  env -i HOME="$tmp" PATH="$PATH" /bin/bash evolution/academy.sh > "$1.log" 2>&1 || rc=$?
+  echo "$1: $rc"
+  if [[ $rc != "$2" ]] || ! grep -q "\"to\":\"$3\".*\"event\":\"$4\"" "$1.log"; then
+    cat "$1.log"
+    exit 1
+  fi
+}
+trial replay 0 passed repair
+for role in parent repair; do
+  if [[ $role == parent ]]; then dir=$cache/6eb5b8ecec4b20e3118ccbdad1daace692876598; else dir=$cache/fed7b68407ed403a4009ad2aaa67986dbfae70c2; fi
+  [[ -d $dir && ! -L $dir ]]
+  touch "$dir/extra"
+  trial "$role-tampered" 1 refused inputs
+  rm "$dir/extra"
+done
+rm evolution/academy-probe.js
+trial missing 1 refused inputs
+echo 'console.log(JSON.stringify(["new", "soon"]))' > evolution/academy-probe.js
+trial passing-parent 1 refused parent
+echo 'console.log(JSON.stringify(["soon", "new"]))' > evolution/academy-probe.js
+trial wrong-failure 1 refused parent
+echo 'console.log(JSON.stringify(["soon", "soon"]))' > evolution/academy-probe.js
+trial unrepaired 1 refused repair
+bash "$check" --academy ./*.log
+sed '/"event":"parent"/d;s/"from":"reproduced"/"from":"verified"/' replay.log > skip.log
+rc=0
+bash "$check" --academy skip.log > negative 2>&1 || rc=$?
+[[ $rc == 1 ]]
+grep 'VIOLATION' negative
