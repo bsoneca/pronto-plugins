@@ -196,8 +196,7 @@ export class Run {
   readonly provoked = new AttemptErrors();
   readonly flushes = new Map<Page, { flush: (ms?: number) => Promise<"answered" | "silent">; key: string }>();
   // The steps that did not run here (a flag off, another place), by index: a declared error is required only if its own step ran (pageerrors.ts declaredRequired).
-  skipNow = false;
-  readonly skippedAt = new Set<number>();
+  readonly skippedSteps = new Set<object>();
   // The declared errors that did not come, set once every step passed; the runner counts the last attempt's.
   missingErrors: PageErrorEntry[] = [];
   // Where a silent page's main thread was when paused: its top frames, innermost first. Bounded, as
@@ -469,7 +468,7 @@ export class Run {
     if (g.onHere) this.onHere.add(g.onHere);
     if (g.off) this.skipped.add(g.off);
     if (g.also) this.skipped.add(g.also);
-    if (!g.run) { this.skipNow = true; return; }
+    if (!g.run) { this.skippedSteps.add(st); return; }
     if (g.flip && st.flag !== undefined) {
       // A flip tests its flag (FLAG, by `pronto-flags push`) as the tester, for whom alone the canary turns it on:
       // asked with the tester's session once the actor has it (the steps before its sign-in run as they are), and
@@ -1100,9 +1099,7 @@ export class Run {
     for (const [i, st] of this.s.steps.entries()) {
       const at = Date.now();
       try {
-        this.skipNow = false;
         await Promise.race([this.step(st), this.stalled]);
-        if (this.skipNow) this.skippedAt.add(i);
         if (this.refused.length) throw new Error(this.wrote());
         took.push(`  step ${i + 1} at ${((at - t0) / 1000).toFixed(1)}s (${new Date(at).toISOString().slice(11, 23)}) took ${((Date.now() - at) / 1000).toFixed(1)}s: ${JSON.stringify(st).slice(0, 120)}`);
       } catch (e) {
@@ -1156,8 +1153,8 @@ export class Run {
     for (const a of this.actors.values()) if (this.silent.has(a.key)) where.push(`  ${a.key}'s page: silent; its main thread was in:`, ...(await this.busyAt(a)).map((l) => `    ${l}`));
     // Passed only once its contexts closed: a page that stops answering after its last step fails it, named.
     const { open, rejected } = await this.close(this.silent.size > 0);
-    const stepsRan = this.s.steps.map((st, i) => ({ text: JSON.stringify(st), skipped: this.skippedAt.has(i) }));
-    this.missingErrors = this.provoked.missing(this.s.id, [...this.actors.values()].map((a) => ({ key: a.key, declared: (a.def.expectPageErrors ?? []).map((t: string) => ({ message: declaredErrors([t], this.id)[0], required: declaredRequired(t, stepsRan) })) })), { passed: true, unknown: this.silent.size > 0 || this.crash });
+    // Every actor the scenario names is held to its declared errors, one that never opened a page too.
+    this.missingErrors = this.provoked.missing(this.s.id, Object.entries(this.s.actors).map(([key, def]) => ({ key, declared: (def.expectPageErrors ?? []).map((t: string) => ({ message: declaredErrors([t], this.id)[0], required: declaredRequired(t, this.s.steps, this.skippedSteps) })) })), { passed: true, unknown: this.silent.size > 0 || this.crash });
     if (this.refused.length) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.wrote()}`;
     // A page that crashed or went silent after the last step's answer fails it too: a crash is never a pass.
     if (this.crash || this.silent.size) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.stuck}${where.length ? `\n${where.join("\n")}` : ""}`;

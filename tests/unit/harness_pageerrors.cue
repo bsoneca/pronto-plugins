@@ -24,6 +24,7 @@ _pageErrors: {
 	"an error in a worker": {script: "new Worker(\"/worker.js\")", reported: ["worker"], why: "SES traps errors only where there is a window, so a worker's reaches pageerror itself"}
 	"an error after the app deleted the binding": {script: "delete globalThis.__prontoPageError; \(_throw)", reported: ["uncaught"], why: "the listener holds the binding in its own closure"}
 	"an error of a frame on another port of the app's host that hides it": {script: "const f = document.createElement(\"iframe\"); f.src = `http://127.0.0.1:__OTHER__/handled`; document.body.append(f)", reported: ["handled by its frame"], why: "a preview or a game on another port is the app's own page; its SES-style handler hides the error from pageerror"}
+	"an error of a srcdoc frame inside a page on another port that hides it": {script: "const f = document.createElement(\"iframe\"); f.src = `http://127.0.0.1:__OTHER__/srcdocframe`; document.body.append(f)", reported: ["srcdoc on another port"], why: "a srcdoc frame has no host of its own: the one of the origin it inherits counts"}
 	"an error of a srcdoc frame that hides it": {script: "const f = document.createElement(\"iframe\"); f.srcdoc = `<script>addEventListener(\"error\", (e) => e.preventDefault()); setTimeout(() => { throw new Error(\"handled in srcdoc\") }, 10)</` + `script>`; document.body.append(f)", reported: ["handled in srcdoc"], why: "a srcdoc frame inherits the app's origin"}
 	"an error of a frame of another origin that handles it itself": {script: "const f = document.createElement(\"iframe\"); f.src = location.href.replace(\"127.0.0.1\", \"localhost\").replace(/\\/$/, \"/handled\"); document.body.append(f)", reported: [], why: "a handled error does not reach pageerror, and the listener runs on the app's own origin only: another origin's is its own"}
 	// The controls: what pageerror never says stays unsaid.
@@ -120,8 +121,8 @@ cases: {
 	"a scenario that fails before its declared throw is not also reported for the throw it never reached": {suite: "harness", steps: [
 		{call: "harness.declaredRunOutput"},
 		{keep: "r"},
-		{get: "missing", expect: ["namedRan/ana: the page error it declares did not occur: boom", "neverThrows/ana: the page error it declares did not occur: boom"], why: "only the scenario that passed without it; failsFirst failed at step 2 (its failure is the step's) namedRan ran the step that names it and never threw it, and skips skipped the step"},
-		{use: "r"}, {get: "summary", matches: "^scenarios: 2 passed \\(0 cached\\), 3 failed", why: "failsFirst by its step and neverThrows by its missing error; `throws` threw it and `skips` skipped its step, both pass"},
+		{get: "missing", expect: ["neverThrows/ana: the page error it declares did not occur: boom"], why: "only the scenario that passed without it: failsFirst failed at step 2 (its failure is the step's), skips and skippedThrow skipped the step, throws and throwStep threw it"},
+		{use: "r"}, {get: "summary", matches: "^scenarios: 4 passed \\(0 cached\\), 2 failed", why: "failsFirst by its step and neverThrows by its missing error; the other four pass"},
 	]}
 	"a failed scenario is still run again alone for a flake when only a failure of its own step stands": {suite: "harness", steps: [
 		{call: "harness.declaredRunOutput", args: [["failsFirst", "throws"]]},
@@ -154,11 +155,27 @@ cases: {
 		{get: "flush", expect: "answered"},
 	]}
 
-	"a declared message is required when the step that names it ran, whatever else was skipped": {suite: "harness", steps: [
-		{call: "harness.requiredOf", args: ["boom", [{text: "{\"why\":\"throws boom\"}", skipped: false}, {text: "{\"see\":\"#a\"}", skipped: true}]], expect: true},
-		{call: "harness.requiredOf", args: ["boom", [{text: "{\"why\":\"throws boom\"}", skipped: true}, {text: "{\"see\":\"#a\"}", skipped: false}]], expect: false, why: "its own step was skipped"},
-		{call: "harness.requiredOf", args: ["boom", [{text: "{\"open\":\"/\"}", skipped: false}, {text: "{\"see\":\"#a\"}", skipped: true}]], expect: false, why: "no step names it: any skipped step may be the one that throws it"},
-		{call: "harness.requiredOf", args: ["boom", [{text: "{\"open\":\"/\"}", skipped: false}]], expect: true},
+	// A declared message is matched to the step that throws it by that step's `throw` field only, also inside `when`, `together` and `any`.
+	"a declared message is required by its own throw step: it ran, or it did not": {suite: "harness", steps: [
+		{call: "harness.requiredOf", args: ["boom", [{throw: "boom"}, {see: "#a"}], [[1]]], expect: true, why: "its step ran; another step was skipped"},
+		{call: "harness.requiredOf", args: ["boom", [{throw: "boom"}, {see: "boom"}], [[0]]], expect: false, why: "its step was skipped, and an unrelated see holds the text"},
+		{call: "harness.requiredOf", args: ["boom", [{throw: "boom"}, {see: "boom"}], [[1]]], expect: true, why: "its step ran; a skipped see only holds the text"},
+		{call: "harness.requiredOf", args: ["no \"x\"", [{response: {when: {throw: "no \"x\""}}}, {see: "#a"}], [[1]]], expect: true, why: "a message with quotes, in a response's when, its step ran"},
+		{call: "harness.requiredOf", args: ["boom", [{together: [{response: {when: {throw: "boom"}}}, {see: "#a"}]}], [[0, "together", 1]]], expect: true, why: "inside together: its own step ran, its sibling was skipped"},
+		{call: "harness.requiredOf", args: ["boom", [{together: [{response: {when: {throw: "boom"}}}, {see: "#a"}]}], [[0, "together", 0]]], expect: false, why: "inside together: its own step was skipped"},
+		{call: "harness.requiredOf", args: ["boom", [{open: "/"}, {see: "#a"}], [[1]]], expect: false, why: "no step names it: a skipped step may be the one that throws it"},
+		{call: "harness.requiredOf", args: ["boom", [{open: "/"}], []], expect: true},
+	]}
+	// The last step clicks a button whose async handler rejects: the page reports it in a later task than the click's answer, and the runner still counts it (or finds it, declared).
+	"the final flush waits for the errors queued in the page": {suite: "harness", steps: [
+		{call: "harness.declaredRunOutput", args: [["rejectUndeclared", "rejectDeclared"]]},
+		{keep: "r"},
+		{get: "errors", expect: ["rejectUndeclared/ana: boom"], why: "the undeclared one is counted, the declared one is provoked"},
+		{use: "r"}, {get: "summary", matches: "^scenarios: 1 passed \\(0 cached\\), 1 failed"},
+	]}
+	"an actor that never opened a page is held to its declared errors too": {suite: "harness", steps: [
+		{call: "harness.declaredRunOutput", args: [["noPage"]]},
+		{get: "missing", expect: ["noPage/ana: the page error it declares did not occur: boom"]},
 	]}
 	// The end of a scenario whose page is busy, or loops for ever, when its last step ends (SLOW=1 throttles the page).
 	"a page busy for 7 s when the last step ends is no failure": {suite: "harness", steps: [

@@ -10,8 +10,10 @@ import type { Page } from "npm:playwright@1.65.1";
 // Playwright's `pageerror` still reports, as before. A limit: an app that also opens pages on a second hostname (127.0.0.1 and localhost) is watched on its own only. Only an error event of the window itself: a failed <img>, <script> or <link> fires
 // `error` at its element, which the capture phase also sees and `pageerror` never reports.
 export const listen = (origin: string) => `(() => {
-  // The app's pages: its hostname (any port: a preview or a game on another port of the same host), or the origin a srcdoc frame inherits.
-  if (location.hostname !== ${JSON.stringify(new URL(origin).hostname)} && globalThis.origin !== ${JSON.stringify(origin)}) return;
+  // The app's pages: its hostname (any port: a preview or a game on another port of the same host), or the hostname of the origin a srcdoc frame inherits.
+  const host = ${JSON.stringify(new URL(origin).hostname)};
+  let inherited = ""; try { inherited = new URL(globalThis.origin).hostname; } catch { /* an opaque origin */ }
+  if (location.hostname !== host && inherited !== host) return;
   const send = globalThis.__prontoPageError;
   if (typeof send !== "function") return;
   const win = globalThis, add = win.addEventListener.bind(win);
@@ -54,8 +56,9 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
   page.on("pageerror", (e) => note(native, e.message));
   await page.exposeFunction("__prontoPageError", (message: string) => note(listened, String(message)));
   await page.addInitScript(listen(origin));
-  // A report is an event from the page that the browser delivers in order with the answer to a later
-  // call on the same connection: once this call has answered, every error thrown before it is counted.
+  // A report is an event from the page. The browser delivers it in order with the answer to a later call on the same connection, but an error that the page's
+  // own queue has not reached yet (a rejected promise, an async handler, a throw in a 0 ms timer) is reported in a later task than a plain evaluate answers in:
+  // so the call waits a timer's turn and then a message's, which come after the tasks queued before them.
   // A page that does not answer within `ms` is "silent" (the runner gives it the minute wedged() gives a page, then treats it as wedged).
   return {
     flush: async (ms = 60_000): Promise<"answered" | "silent"> => {
@@ -63,7 +66,7 @@ export async function watchPageErrors(page: Page, report: (message: string) => v
       if (page.isClosed()) return "answered";
       let timer: ReturnType<typeof setTimeout> | undefined;
       const silent = new Promise<"silent">((r) => { timer = setTimeout(() => r("silent"), ms); });
-      try { return await Promise.race([page.evaluate(() => 0).then(() => "answered" as const, () => (page.context().browser()?.isConnected() === false ? "silent" as const : "answered" as const)), silent]); }
+      try { return await Promise.race([page.evaluate(() => new Promise<number>((r) => { const ch = new MessageChannel(); setTimeout(() => { ch.port1.onmessage = () => r(0); ch.port2.postMessage(0); }, 0); })).then(() => "answered" as const, () => (page.context().browser()?.isConnected() === false ? "silent" as const : "answered" as const)), silent]); }
       finally { clearTimeout(timer); }
     },
   };
@@ -104,9 +107,19 @@ export class AttemptErrors {
   }
 }
 
-// Whether a declared message is required of a scenario: when a step names it (its text holds the declared text: a `when: {throw: ...}`), only if one of
-// those steps ran; when none names it (the page throws it by itself), only if no step of the scenario was skipped, as the one that provokes it may be.
-export const declaredRequired = (template: string, steps: { text: string; skipped: boolean }[]): boolean => {
-  const named = steps.filter((st) => st.text.includes(template));
-  return named.length ? named.some((st) => !st.skipped) : steps.every((st) => !st.skipped);
+// Whether a declared message is required of a scenario. The step that throws it names it in a `throw` field (a `throw` step, or a response's `when: {throw}`,
+// also inside `together` and `any`): the message is required if one of those ran (neither it nor a step around it is in `skipped`, the steps that did not run
+// here: a flag off, another place). When no step names it (the page throws it by itself), it is required only if no step at all was skipped, as the one that
+// provokes it may be. Only a `throw` field's own string counts, never other text of a step.
+export const declaredRequired = (template: string, steps: unknown[], skipped: Set<object>): boolean => {
+  const sites: boolean[] = [];
+  const walk = (node: unknown, under: boolean) => {
+    if (Array.isArray(node)) { for (const x of node) walk(x, under); return; }
+    if (node === null || typeof node !== "object") return;
+    const here = under || skipped.has(node);
+    if ((node as { throw?: unknown }).throw === template) sites.push(here);
+    for (const v of Object.values(node)) walk(v, here);
+  };
+  for (const st of steps) walk(st, false);
+  return sites.length ? sites.some((x) => !x) : skipped.size === 0;
 };
