@@ -359,7 +359,7 @@ export class Run {
     const declared = declaredErrors(a.def.expectPageErrors, this.id);
     const watch = await watchPageErrors(page, (message) => {
       if (declared.includes(message)) { this.provoked.provoke(key, message); return; }
-      pageErrorEntries.push({ id: this.s.id, kind: "thrown", line: `${this.s.id}/${key}: ${message}` });
+      pageErrorEntries.push({ id: this.s.id, kind: "thrown", message, line: `${this.s.id}/${key}: ${message}` });
     }, new URL(URL_).origin);
     this.flushes.set(page, { flush: watch.flush, key });
     page.on("console", (m) => { a.consoles.push(`${key} ${m.type()}: ${m.text()}`); if (a.consoles.length > 60) a.consoles.shift(); });
