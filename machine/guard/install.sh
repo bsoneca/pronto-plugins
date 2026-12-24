@@ -61,7 +61,7 @@ plist_of() { echo "$plistdir/$1.plist"; }
 other_of() { if [ "$1" = "$base" ]; then echo "$base.b"; else echo "$base"; fi; }
 
 die() { echo "guard: $*" >&2; exit 1; }
-as_root() { if [ -n "$sudo" ]; then /usr/bin/sudo "$@"; else "$@"; fi; }
+as_root() { if [ -n "$sudo" ]; then /usr/bin/sudo "$@" 9>&-; else "$@" 9>&-; fi; }
 sha() { shasum -a 256 -- "$1" | cut -d' ' -f1; }
 # hook <step>: in a test, the signals the test asked for at this step.
 hook() {
@@ -197,16 +197,25 @@ verify_label() {
 
 # status <label>: what launchd says of the job, "<state> <pid> <program>" ("- 0 -" when it holds none).
 status() {
-  s_out=$("$launchctl" print "system/$1" 2>/dev/null) || { echo "- 0 -"; return 0; }
+  # Only launchctl's "no such service" (exit 113) says the job is not there; any other failure of the read says nothing of it, and callers stop.
+  s_rc=0
+  s_out=$("$launchctl" print "system/$1" 2>/dev/null) || s_rc=$?
+  if [ "$s_rc" = 113 ]; then echo "- 0 -"; return 0; fi
+  if [ "$s_rc" != 0 ]; then echo "unreadable 0 -"; return 0; fi
   s_field() { printf '%s\n' "$s_out" | sed -n "s/^[[:space:]]*$1 = //p" | head -n 1; }
   echo "$(s_field state) $(s_field pid) $(s_field program)" | awk '{ print ($1 ? $1 : "-"), ($2 ? $2 : 0), ($3 ? $3 : "-") }'
 }
-loaded() { [ "$(status "$1" | cut -d' ' -f1)" != - ]; }
+loaded() {
+  l_s=$(status "$1" | cut -d' ' -f1)
+  [ "$l_s" != unreadable ] || die "launchctl could not be read for $1 (not 'no such service'): not touching anything"
+  [ "$l_s" != - ]
+}
 # is_running <label>: launchd holds it, runs it as a live process of that label's binary.
 is_running() {
   read -r ir_state ir_pid ir_prog <<EOF
 $(status "$1")
 EOF
+  [ "$ir_state" != unreadable ] || die "launchctl could not be read for $1 (not 'no such service'): not touching anything"
   [ "$ir_state" = running ] && [ "$ir_pid" != 0 ] && [ "$ir_prog" = "$(bin_of "$1")" ] && ps -p "$ir_pid" >/dev/null 2>&1
 }
 # proved <label>: waits for the job to run, then for that same process to stay alive for $stable_s seconds, longer than the
@@ -313,15 +322,21 @@ settle() {
     fi
   done
   cur=$(current_label)
-  # An install killed after it recorded `current` and before it renamed the staged old guard into previous/: finish that. Staged copies that are
-  # the current guard itself were staged by one killed before it recorded anything: they are dropped, and previous/ is what it was.
-  if [ -n "$cur" ] && [ -e "$state/previous/guard.next" ]; then
-    if [ "$(sha "$state/previous/guard.next")" = "$(sha "$(bin_of "$cur")")" ]; then
-      as_root /bin/rm -f "$state/previous/guard.next" "$state/previous/plist.next"
+  # A `current` that names a guard with no files and no job is stale: removed, so that nothing later takes a label for a guard that never proved itself.
+  if [ -z "$cur" ] && [ -e "$state/current" ]; then as_root /bin/rm -f "$state/current"; fi
+  # The old guard that an install staged in previous/ as a pair (guard.next, plist.next) is kept if the install recorded its new guard as current before
+  # it died (the staged plist is of another label than the current one's), and dropped if it did not (it is the current guard's own copy). Whichever
+  # of the two is left is handled, and each by itself.
+  if [ -n "$cur" ] && { [ -e "$state/previous/guard.next" ] || [ -e "$state/previous/plist.next" ]; }; then
+    if [ -e "$state/previous/plist.next" ]; then
+      [ "$(plutil -extract Label raw -- "$state/previous/plist.next" 2>/dev/null || true)" != "$cur" ] && st_kept=1 || st_kept=0
     else
-      as_root /bin/mv -f "$state/previous/guard.next" "$state/previous/guard"
-      [ ! -e "$state/previous/plist.next" ] || as_root /bin/mv -f "$state/previous/plist.next" "$state/previous/plist"
+      [ "$(sha "$state/previous/guard.next")" != "$(sha "$(bin_of "$cur")")" ] && st_kept=1 || st_kept=0
     fi
+    for st_f in guard plist; do
+      [ -e "$state/previous/$st_f.next" ] || continue
+      if [ "$st_kept" = 1 ]; then as_root /bin/mv -f "$state/previous/$st_f.next" "$state/previous/$st_f"; else as_root /bin/rm -f "$state/previous/$st_f.next"; fi
+    done
   fi
   target=$base
   [ -z "$cur" ] || target=$(other_of "$cur")
@@ -366,7 +381,9 @@ promote() {
   if [ -n "$cur" ]; then
     hook retire-old
     if ! is_running "$target"; then
-      echo "guard: the new guard stopped running: the old one ($cur) is left running" >&2
+      echo "guard: the new guard stopped running: the old one ($cur) is left running and is the current guard again" >&2
+      printf '%s\n' "$cur" > "$work/current.back"
+      put "$work/current.back" current 644 "$state" "$(sha "$work/current.back")" || true
       trap 'exit 130' INT; trap 'exit 143' TERM HUP
       return 1
     fi
@@ -437,16 +454,18 @@ case $cmd in
 esac
 
 [ "$(id -u)" != 0 ] || die "run as the owner, without sudo (it asks for sudo itself)"
-# One install or restore at a time, on one fixed path whatever the caller's TMPDIR: the script runs again under lockf, which holds an exclusive
-# lock on a file for as long as that run lives and which the kernel releases when it ends, however it ends. A second run is refused at once (lockf's exit 75),
-# before it has changed anything; a second one would settle on the same label as the first and its rollback would take out the guard the first proved.
-if [ -z "${GUARD_LOCKED:-}" ]; then
-  lockfile=${root:-}/tmp/dev.pronto.cue-guard.install.$(id -u).lock
-  lock_rc=0
-  GUARD_LOCKED=1 lockf -k -t 0 "$lockfile" sh "$0" "$@" || lock_rc=$?
-  [ "$lock_rc" != 75 ] || die "another install or restore is running: not starting a second one"
-  exit "$lock_rc"
-fi
+# One install or restore at a time, by a lock this script holds itself: an exclusive flock on a file in a folder only the owner can write, taken on
+# descriptor 9 (perl: macOS's lockf takes a path and runs a command, which would leave the work in a process a TERM to this one does not stop). The lock
+# belongs to the open file, so the kernel releases it whenever this script ends, however it ends; the commands this script runs get descriptor 9 closed.
+# A second run is refused at once, before it has changed anything: it would settle on the same label as the first and its rollback would take out the guard the first proved.
+lockdir=${HOME:?HOME is not set}/.cache/pronto
+mkdir -p "$lockdir" && chmod 700 "$lockdir" || die "cannot make $lockdir"
+[ "$(stat -f %u "$lockdir")" = "$(id -u)" ] || die "$lockdir is not the owner's"
+exec 9>>"$lockdir/cue-guard-install.lock"
+lock_rc=0
+/usr/bin/perl -MFcntl=:flock -e 'open(F, "<&=9") or exit 1; flock(F, LOCK_EX | LOCK_NB) or exit 75' || lock_rc=$?
+[ "$lock_rc" != 75 ] || die "another install or restore is running: not starting a second one"
+[ "$lock_rc" = 0 ] || die "could not take the install lock"
 [ "$cmd" != install ] || limitcheck
 # `sudo -v` alone does not keep the password for the steps after it; -k first, then -v, asks once and caches it.
 if [ -n "$sudo" ]; then /usr/bin/sudo -k; /usr/bin/sudo -v; fi
@@ -459,14 +478,13 @@ if [ "$cmd" = install ]; then
   v=$(version)
   src_bin=$work/guard; src_bin_sha=$(sha "$src_bin"); version_wanted=$v
 else
-  [ -e "$state/previous/guard" ] || die "nothing to go back to: $state/previous has no guard (install keeps one)"
   work=$(mktemp -d "${TMPDIR:-/tmp}/cue-guard.XXXXXX") || die "no temporary folder"
-  previous_check
 fi
 chain "$bindir"; chain "$plistdir"; chain "${state%/*}"
 settle
 if [ "$cmd" = restore ]; then
-  # After settle: it may have finished the staging of an interrupted run, which replaces previous/.
+  # After settle: it may have finished the staging of an interrupted run, which fills or replaces previous/.
+  [ -e "$state/previous/guard" ] || die "nothing to go back to: $state/previous has no guard (install keeps one)"
   previous_check
   src_bin=$state/previous/guard; src_bin_sha=$(sha "$src_bin")
   version_wanted=$(versionof "$src_bin"); [ "$version_wanted" != first ] || version_wanted=

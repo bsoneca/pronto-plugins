@@ -135,7 +135,7 @@ bin/pronto-machine guard build      # only the build
 Run them as the owner, never with `sudo`: `install` and `restore` ask for sudo themselves, and only for `install`, `mv`, `rm` and
 `launchctl` on the fixed paths below. Nothing from this checkout runs as root.
 
-**One at a time.** The script runs again under `lockf` on one fixed file (`/tmp/dev.pronto.cue-guard.install.<uid>.lock`, whatever the caller's `TMPDIR`); the kernel releases the lock when that run ends, however it ends, and a second `install` or `restore` is refused at once, before it changes anything. The rollback never removes the label `current` names.
+**One at a time.** The script holds an exclusive `flock` itself, on a file in `~/.cache/pronto` (a folder only the owner can write), taken on descriptor 9 with `perl` (macOS's `lockf` runs a command, which would leave the work in a process that a TERM to the script does not stop); the commands it runs get that descriptor closed. The kernel releases the lock when the script ends, however it ends, and a second `install` or `restore` is refused at once, before it changes anything. The rollback never removes the label `current` names, and a launchctl read that fails for any reason but "no such service" (exit 113) stops the run without touching anything.
 
 **Two labels.** The guard is one of two launchd jobs, `dev.pronto.cue-guard` and `dev.pronto.cue-guard.b`, each with its own binary and plist and the one log. `install` and `restore`
 put the new guard under the label that is not the current one, start it, and wait until it has proved itself: the same process alive for `stable` seconds, longer than the plist's

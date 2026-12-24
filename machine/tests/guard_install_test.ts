@@ -32,6 +32,7 @@ alive() { [ -f "$T/$1.pid" ] && ps -p "$(cat "$T/$1.pid")" >/dev/null 2>&1; }
 use() { f="$T/$1"; [ -f "$f" ] || return 1; n=$(cat "$f"); [ "$n" -gt 0 ] || return 1; echo $((n - 1)) > "$f"; }
 case "$1" in
   print)
+    [ -f "$T/print-error" ] && exit 1
     l=\${2#system/}; alive "$l" || exit 113
     printf 'system/%s = {\\n\\tstate = running\\n\\tprogram = %s\\n\\tpid = %s\\n}\\n' "$l" "$(cat "$T/$l.prog")" "$(cat "$T/$l.pid")" ;;
   bootstrap)
@@ -564,5 +565,101 @@ Deno.test("the new guard is recorded as current before the old one stops, and th
     assertEquals(r.code, 1, r.out + r.err);
     assertMatch(r.err, /the new guard stopped running: the old one .* is left running/);
     assertEquals(await dies.running(), [L0], "the old guard was not stopped for a new one that is gone");
+    assertEquals(await dies.current(), L0, "current names the guard that runs, not the one that died");
+    const again = await dies.guard("install");
+    assertEquals(again.code, 0, "a later install is not refused: " + again.out + again.err);
+    assertEquals(await dies.running(), [L1]);
+    assertEquals((await dies.guard("check")).code, 0);
   } finally { await dies.done(); }
+});
+
+Deno.test("a launchctl read that fails is not 'no guard': nothing is removed, and the running first guard keeps running", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    const pid = await m.pid(), sha = await m.sha(m.bin());
+    await Deno.writeTextFile(`${m.root}/fake/print-error`, "1\n"); // every `launchctl print` now fails with exit 1, not 113
+    for (const cmd of ["install", "restore", "check"]) {
+      const r = await m.guard(cmd);
+      assert.ok(r.code !== 0, `${cmd}: ${r.out}${r.err}`);
+      assertEquals(alive(pid), true, `${cmd}: the guard was not stopped`);
+      assertEquals(await m.sha(m.bin()), sha, `${cmd}: its files are there`);
+    }
+    await Deno.remove(`${m.root}/fake/print-error`);
+    assertEquals(await m.pid(), pid);
+  } finally { await m.done(); }
+});
+
+Deno.test("a stale current, base label too, is dropped before the install: a rollback then removes what never proved itself", async () => {
+  for (const stale of [L0, L1]) {
+    const m = new Machine();
+    try {
+      await Deno.remove(m.bin()); await Deno.remove(m.plist());
+      await sh(`mkdir -p '${m.state}'; printf '%s\\n' '${stale}' > '${m.state}/current'; chmod 644 '${m.state}/current'`);
+      assert.ok(await exists(`${m.state}/current`), "the stale record is there");
+      await m.fail("decoy"); // the new guard never says it started
+      const r = await m.guard("install");
+      assertEquals(r.code, 1, `${stale}: ${r.out}${r.err}`);
+      assertEquals(await exists(m.bin(L0)) || await exists(m.plist(L0)) || await exists(m.bin(L1)), false, `${stale}: nothing of the new guard is kept`);
+      assertEquals((await m.running()).length, 0, stale);
+      assertEquals(await exists(`${m.state}/current`), false, `${stale}: and no record of it`);
+      assertEquals((await m.guard("install")).code, 0, stale);
+    } finally { await m.done(); }
+  }
+});
+
+Deno.test("a TERM to the install cancels it: it does not go on to replace the guard", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    const pid = await m.pid(), sha = await m.sha(m.bin());
+    await m.hook("settled", "pause:3");
+    const child = new Deno.Command("sh", { args: [`${guardDir}install.sh`, "install"], env: m.env, stdin: "null", stdout: "piped", stderr: "piped" }).spawn();
+    await sleep(1500);
+    child.kill("SIGTERM");
+    const out = await child.output();
+    assertEquals(out.code, 143);
+    assertEquals(await m.pid(), pid, "the guard is the same process");
+    assertEquals(await m.sha(m.bin()), sha);
+    assertEquals(await exists(m.bin(L1)), false, "nothing was put in place after the TERM");
+    const lock = await Deno.stat(`${m.root}/.cache/pronto`);
+    assertEquals((lock.mode ?? 0) & 0o777, 0o700, "the lock lives in a folder only the owner can use");
+    assertEquals((await m.guard("install")).code, 0, "and the lock was released");
+  } finally { await m.done(); }
+});
+
+Deno.test("the staged old guard is a pair: a plist-only install killed after it recorded current keeps its plist; a lone staged file is finished too", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    assertEquals((await m.guard("install")).code, 0); // L1 current, previous = the first guard
+    const p = m.plist(L1);
+    await Deno.writeTextFile(p, (await Deno.readTextFile(p)).replace(/(ThrottleInterval<\/key>\s*<integer>)2/, "$15")); // the installed plist differs, the binary does not
+    await m.hook("recorded", "KILL");
+    assert.ok((await m.guard("install")).code !== 0); // installs the same binary under L0 with the checkout's plist
+    assertEquals(await m.current(), L0);
+    assert.ok(await exists(`${m.state}/previous/plist.next`), "the staged plist waits");
+    await m.guard("check"); // any run settles
+    assertEquals((await m.guard("install")).code, 0);
+    const kept = await Deno.readTextFile(`${m.state}/previous/plist`);
+    assert.ok(kept.includes(">5<") && kept.includes(L1), "the kept plist is the one that was installed, with its label");
+    assertEquals(await exists(`${m.state}/previous/plist.next`) || await exists(`${m.state}/previous/guard.next`), false);
+    // A staged file alone, of a label that is not the current one, is finished; the current's own copy is dropped.
+    await Deno.copyFile(`${m.state}/previous/plist`, `${m.state}/previous/plist.next`);
+    await sh(`chmod 644 '${m.state}/previous/plist.next'`);
+    assertEquals((await m.guard("install")).code, 0);
+    assertEquals(await exists(`${m.state}/previous/plist.next`), false);
+  } finally { await m.done(); }
+});
+
+Deno.test("a restore after the first install was killed once it had recorded current finds what to go back to", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    await m.hook("recorded", "KILL");
+    assert.ok((await m.guard("install")).code !== 0);
+    const r = await m.guard("restore");
+    assertEquals(r.code, 0, r.out + r.err);
+    assertEquals(await m.running(), [L0]);
+  } finally { await m.done(); }
 });
