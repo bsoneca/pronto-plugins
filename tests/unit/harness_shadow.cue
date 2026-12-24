@@ -55,6 +55,13 @@ cases: {
 			]], expect: [[_groups, [], 0], [[], ["a", "b", "cross"], 0], [_groups, [], 1], [["--group a"], ["b", "cross"], 0]]},
 		]}
 	}
+	"a failed main hit with a dead trap quarantines only the failing group": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
+			{reuse: true, plan: _plan},
+			{reuse: true, plan: _plan, deadTrap: true, failGroup: "b"},
+			_warm & {summary: "group:b: shadow prediction=quarantined"},
+		]], expect: [[_groups, [], 0], [_groups, [], 7], [["--group b"], ["a", "cross"], 0]]},
+	]}
 	"release read trap unavailable runs everything without publishing or reusing": {suite: "harness", steps: [
 		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
 			{reuse: true, plan: _plan, deadTrap: true, summary: "read trap unavailable"}, _warm,

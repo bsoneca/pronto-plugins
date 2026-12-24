@@ -85,6 +85,9 @@ export async function checkRuns(name, files, runs) {
         if (run.summary) {
           const summary = await Deno.readTextFile(env.GITHUB_STEP_SUMMARY);
           if (!summary.includes(run.summary)) throw new Error(summary);
+          if (run.deadTrap && (!out.includes("\n::warning::read trap unavailable") || summary.includes("::warning::"))) {
+            throw new Error(`expected a log-only read trap annotation: ${out}\n${summary}`);
+          }
         }
         results.push([args, skipped, r.code]);
         continue;

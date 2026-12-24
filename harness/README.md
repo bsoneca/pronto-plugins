@@ -201,9 +201,11 @@ that forced a full run, or the groups that read each changed input.
 Before each group that runs, CI resets access times on exempt tracked files and
 their parent directories up to but excluding the repository root. Reading a file
 or listing a directory, even a mixed one like `bin`, fails the group and prevents
-publication. The trap cannot see a pure existence check (`stat`). If a canary
-cannot detect both kinds of reads on the checkout filesystem, CI warns once and
-runs every group without reusing or publishing passes.
+publication. The trap cannot see existence checks (`stat`), reads from Git objects
+(`git show HEAD:path`), or listings of the repository root. If the canary cannot
+detect both file reads and directory listings on the checkout filesystem, CI warns
+once and runs every group without reusing or publishing passes. A failed main
+rerun still quarantines a matching pass.
 
 CI installs the tools and resolves fixture modules before comparing any group. It hashes
 the installed tools, runtimes and CUE cache, then runs against that cache offline. The

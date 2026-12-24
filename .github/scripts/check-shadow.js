@@ -94,7 +94,9 @@ function readTrap() {
     report(`Read trap: active on ${paths.size} paths`);
     return paths;
   } catch {
-    report("Warning: read trap unavailable; running all groups without reuse or publication");
+    const warning = "read trap unavailable; running all groups without reuse or publication";
+    console.log(`::warning::${warning}`);
+    report(`Warning: ${warning}`);
     return null;
   }
 }
@@ -172,7 +174,7 @@ function snapshot(root, spec, check, command, exact) {
   return observation(root, { read: {}, dir: {}, stat: {}, tree: { [tree]: key(lines) }, env: {}, cmd: [] });
 }
 
-function predict(tmp, name, command, exact, reuse) {
+function predict(tmp, name, command, exact, reuse, canPublish) {
   const spec = JSON.parse(Deno.readTextFileSync(`${tmp}/check-shadow.json`));
   const write = env("GITHUB_EVENT_NAME") === "push" && env("GITHUB_REF") === "refs/heads/main";
   const check = name.split(":")[0];
@@ -184,10 +186,13 @@ function predict(tmp, name, command, exact, reuse) {
   const before = read();
   let current = before;
   let reason = before ? "cold" : "unavailable";
-  const prediction = claim(`${tmp}/unit-shadow`, slot, write, (names) => {
+  const acquire = (writable) => claim(`${tmp}/unit-shadow`, slot, writable, (names) => {
     if (before && names?.tree?.[0] === before.names.tree[0]) reason = "invalidated";
     return current?.hash;
   }, Date.now, spec.leaseMs);
+  // A writable claim replaces the pass with a lease. Without a trap, only
+  // a failure needs a write, so a pass never leaves an unfinished lease.
+  const prediction = acquire(write && canPublish);
   // As in tests/unit.ts, a rolling hit also needs the successful run's own pass.
   if (reuse && prediction.state === "hit" && claim(env("UNIT_BASELINE_DIR"), slot, false, () => before.hash).state !== "hit") {
     return { state: "miss", reason: "no matching main verdict" };
@@ -196,8 +201,9 @@ function predict(tmp, name, command, exact, reuse) {
     state: prediction.state,
     reason,
     finish(green) {
+      const verdict = write && !canPublish && !green ? acquire(true) : prediction;
       current = read();
-      return prediction.finish?.(green, before) ?? prediction.state;
+      return verdict.finish?.(green, before) ?? verdict.state;
     },
   };
 }
@@ -211,10 +217,10 @@ function report(line) {
 async function run(name, command, exact = [], reuse = false, trap = new Set()) {
   let state = "unavailable", result = state, finish, reason;
   try {
-    if (trap) ({ state, finish, reason } = predict(env("RUNNER_TEMP"), name, command, exact, reuse));
+    ({ state, finish, reason } = predict(env("RUNNER_TEMP"), name, command, exact, reuse, !!trap));
   } catch { console.warn(`${name}: shadow unavailable`); }
 
-  if (reuse && state === "hit") {
+  if (trap && reuse && state === "hit") {
     report(`${name}: prediction=hit actual=skipped result=cached seconds=0 skips=1`);
     return { code: 0, seconds: 0, potential: 0, skipped: true };
   }
@@ -227,7 +233,7 @@ async function run(name, command, exact = [], reuse = false, trap = new Set()) {
   if (touched.length) report(`${name}: read independent inputs: ${touched.map(quoted).join(", ")}`);
   const code = status.code || Number(touched.length > 0);
   const seconds = (performance.now() - start) / 1000;
-  try { if (finish) result = finish(code === 0); }
+  try { if (finish && (trap || code !== 0)) result = finish(code === 0); }
   catch { console.warn(`${name}: shadow comparison unavailable`); }
   const potential = state === "hit" ? seconds : 0;
   report(`${name}: shadow prediction=${state} actual=${code ? "fail" : "pass"} result=${result} seconds=${seconds.toFixed(2)} potential_seconds=${potential.toFixed(2)} skips=0 skipped_seconds=0`);
