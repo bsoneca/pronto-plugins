@@ -694,9 +694,13 @@ def test_a_prune_longer_than_one_hold_keeps_its_lock_and_a_lost_one_stops [] {
 	print "test a prune whose protection of the live images outlasts the lock's hold renews it throughout, and one that lost the lock, whose renewal is refused or fails, stops before it deletes or collects anything..."
 	let images = {|n| 0..<$n | each {|i| $"127.0.0.1:5000/app-($i):release@sha256:($i | into string | fill -a right -c '0' -w 64)" } | str join " " }
 	let stale = ["keep-0123456789abcdef" "latest"]
-	# 8 images, three requests each, every one of them 150 s of the lock's age: 3600 s of work against a hold of 600 s, 450 s between renewals
+	# A prune of 8 images whose every step is slow: the 8 reads of the cluster 100 s of the lock's age each (800 s), the two scans of the registry
+	# and its `du` 200 s each (600 s), the images' 3 requests each 150 s (3600 s): 5000 s of work against a hold of 600 s, with no more than
+	# 450 s of it between two renewals. A slow step takes 1.1 s of the engine's own clock, so a renewal period (1 s) has gone by after it.
 	let w = (sandbox)
 	do $images 8 | save -f ($w.state | path join inuse)
+	"100 1.1" | save -f ($w.state | path join slow_read)
+	"200 1.1" | save -f ($w.state | path join slow_exec)
 	let long = (with-slow-registry $w 150 0.5 $stale {|port| prune-slow $w $port })
 	assert equal $long.exit_code 0 $"($long.stdout)($long.stderr)"
 	assert equal (requests-of $w PUT) 8 "every live image is protected"
@@ -730,10 +734,29 @@ def test_a_prune_longer_than_one_hold_keeps_its_lock_and_a_lost_one_stops [] {
 	let lapsed = (with-slow-registry $o 700 0.5 $stale {|port| prune-slow $o $port })
 	assert ($lapsed.exit_code != 0) "a lock that ran out stops the prune"
 	assert (has $lapsed.stderr "its hold of 600 s ran out") $lapsed.stderr
+	assert (has $lapsed.stderr "after the protection of a live image, which took") $"the error names the step that ran long: ($lapsed.stderr)"
 	assert ((requests-of $o PUT) <= 1) "at the first image's end"
 	assert (not (($o.dir | path join deleted) | path exists)) "no keep tag is deleted"
 	assert (not ((calls $o) | any {|c| $c | str starts-with "exec" })) "and nothing is collected"
 	rm -rf $o.dir
+	# a read of the cluster that alone outlasts the hold, and a scan of the registry that does: each is named, and nothing is written or collected
+	let g = (sandbox)
+	do $images 3 | save -f ($g.state | path join inuse)
+	"700 1.1" | save -f ($g.state | path join slow_read)
+	let read = (with-slow-registry $g 1 0.5 $stale {|port| prune-slow $g $port })
+	assert ($read.exit_code != 0) "a read that outlasts the hold stops the prune"
+	assert (has $read.stderr "after the read of pods, which took") $read.stderr
+	assert equal (requests-of $g PUT) 0 "before any keep tag is written"
+	assert (not ((calls $g) | any {|c| $c | str starts-with "exec" })) "and nothing is collected"
+	rm -rf $g.dir
+	let e = (sandbox)
+	do $images 1 | save -f ($e.state | path join inuse)
+	"700 1.1" | save -f ($e.state | path join slow_exec)
+	let scan = (with-slow-registry $e 1 0.5 ["latest"] {|port| prune-slow $e $port })
+	assert ($scan.exit_code != 0) "a scan that outlasts the hold stops the collection"
+	assert (has $scan.stderr "after the scan of the registry's repositories, which took") $scan.stderr
+	assert (not ((calls $e) | any {|c| $c | str contains "garbage-collect" })) "before anything is collected"
+	rm -rf $e.dir
 }
 
 def test_the_lock_is_released_against_what_was_read_and_its_failure_is_told [] {
