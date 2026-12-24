@@ -62,7 +62,9 @@ cases: "the app's modules build resolves its own mise without inheriting launche
 cases: "the clone is trusted by whichever mise a shim runs, and nothing wider": {
 	suite: "devflow"
 	steps: [
-		{call: "flagsexport.trustedPaths", args: [null], expect: {build: "clone", cue: "clone"}, why: "mise keeps trust per version and the shims point at whichever version reshimmed last: an older one refuses the fresh clone's .mise.toml (PRONTO-4351); the clone's root, not the app's folder, since the app reads the clone's parent configs"},
-		{call: "flagsexport.trustedPaths", args: ["/caller"], expect: {build: "clone", cue: "/caller:clone"}, why: "the app's build never inherits the launcher's trust (the caller's checkout); the cue export keeps what the caller trusts and adds the clone"},
+		{call: "flagsexport.trustedPaths", args: [null, true], holds: {build: "clone", cue: "clone", buildPinned: true, cuePinned: true}, why: "an app whose pinned CUE is installed (every app today) gets the pin first on the PATH and the clone trusted: the shims point at whichever mise reshimmed last, and an older one refuses the fresh clone's .mise.toml (PRONTO-4351); the clone's root, not the app's folder"},
+		{call: "flagsexport.trustedPaths", args: ["/caller", true], holds: {build: "clone", cue: "/caller:clone", buildPinned: true, cuePinned: true}, why: "the app's build never inherits the launcher's trust (the caller's checkout); the cue export keeps what the caller trusts and adds the clone"},
+		{call: "flagsexport.trustedPaths", args: [null, false], holds: {build: "clone", cue: "clone", buildPinned: false, cuePinned: false}, why: "an app with no installed pin keeps the caller's own cue and still trusts the clone"},
+		{call: "flagsexport.trustedPaths", args: ["/caller", false], holds: {build: "clone", cue: "/caller:clone", buildPinned: false, cuePinned: false}},
 	]
 }

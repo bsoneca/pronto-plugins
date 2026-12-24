@@ -68,21 +68,23 @@ const miseData = () => Deno.env.get("MISE_DATA_DIR") ?? `${Deno.env.get("XDG_DAT
 
 /** The folder of the clone `dir` is in (the nearest one with a .git), else `dir` itself. */
 function cloneRoot(dir: string): string {
-  for (let d = dir; d !== "/" && d !== "."; d = d.replace(/\/[^/]*$/, "") || "/") {
+  for (let d = dir;;) {
     try {
       Deno.statSync(`${d}/.git`);
       return d;
     } catch { /* not this folder */ }
+    const up = d.replace(/\/[^/]*$/, "") || (d.startsWith("/") ? "/" : ".");
+    if (up === d) return dir;
+    d = up;
   }
-  return dir;
 }
 
-/** The environment a cue runs in under an app: the clone's own folder trusted by mise (the clone is this watch's, made fresh
- * and read only, so the mise that a shim happens to run, whichever version last reshimmed, never refuses its .mise.toml as
- * untrusted: trust is kept per mise version, and the older ones know nothing of this clone), and the CUE the app pins
- * (`cue-lang/cue` in its .mise.toml, as mise installed it) first on the PATH, ahead of the budget wrapper's search, since an
- * app's language version may be newer than the plugins' pin. Only the clone is trusted, never the caller's checkout or a
- * wider folder; what the caller already trusts stays. */
+/** The environment a cue runs in under an app: the clone's own folder trusted by mise, so the mise that a shim happens to run
+ * (whichever version last reshimmed) does not refuse the app's .mise.toml as untrusted: the versions share one trust store but
+ * record a path differently, and an older one does not recognise a clone a newer one trusted. The CUE the app pins
+ * (`cue-lang/cue` in its .mise.toml, as mise installed it) goes first on the PATH, ahead of the budget wrapper's search, since an
+ * app's language version may be newer than the plugins' pin. Only the clone is trusted, never a caller's checkout or a wider
+ * folder; the caller's own MISE_TRUSTED_CONFIG_PATHS stays in what this returns (appEnv drops it before calling, for the build). */
 function cueEnv(dir: string, env = Deno.env.toObject()): Record<string, string> {
   const trusted = [env.MISE_TRUSTED_CONFIG_PATHS, cloneRoot(dir)].filter(Boolean).join(":");
   try {
