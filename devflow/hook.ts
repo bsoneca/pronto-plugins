@@ -5,6 +5,8 @@
 //                                                 for everyone 7 days or more gets "Remove flag <flag> from <app>" in the Backlog, unless one
 //                                                 is on the board already: aged from its Done flip issue (a title naming it, alone or with
 //                                                 others), else from <commit>'s history of flags.json (release-cron runs it every release: no scheduler)
+//                                                 Only while production still has the flag on, never one in the flow's flagsHeld or gone from flags.json or
+//                                                 unknown to production's OFREP, and none for an app whose production cannot be read; each flag left out is said
 //   hook.ts removals <repo> <app> [<commit>]      only the removal issues, by hand, as released at <commit> (HEAD by default)
 //   hook.ts flipped <repo> <app> <flag...>        pronto-flags turned the flags on for everyone: their issues and flip issues are Done
 //   hook.ts rolledback <repo> <app> <flag...>     a flip was rolled back: their Done issues go back to Live
@@ -13,6 +15,8 @@
 import { cmd } from "../intents/shell.ts";
 import { esc, type Issue } from "./board/board.ts";
 import { addedFlags, doneAt, fixReleased, flagNote, flagOf, flipIssueMove, flipIssueOf, flipTitle, keyOf, missingKey, moveFor, nameOf, prEvent, REMOVE_AFTER_DAYS, onSince, removalsDue, removeTitle, roleOf, unwaited, waitsRelease } from "./flow.js";
+import { liveValue } from "./flags.ts";
+import { removalsChecked } from "./removals.js";
 import { boardOf, devflowOf, type DevFlow } from "./spec.ts";
 
 type Conn = NonNullable<Awaited<ReturnType<typeof boardOf>>>;
@@ -196,12 +200,29 @@ async function flagVersions(repo: string, app: string, commit: string) {
   return versions;
 }
 
+/** What production answers for each of `flags` of the app (its OFREP, with flags.ts's own read and its 15 s limit), `{flag: value|null}`,
+ * all asked at once so the slowest request sets the wait (as pendingNow does); null when production could not be read (no address in the
+ * app's flags_spec.cue, or any request failed or timed out), said. Never throws. */
+async function liveOf(repo: string, app: string, flags: string[]): Promise<Record<string, unknown> | null> {
+  if (!flags.length) return {};
+  try {
+    const spec = await Deno.readTextFile(`${repo}/apps/${app}/flags_spec.cue`);
+    const url = /^flagsLive:\s*url:\s*"([^"]+)"/m.exec(spec)?.[1];
+    if (!url) throw new Error(`no flagsLive url in apps/${app}/flags_spec.cue`);
+    return Object.fromEntries(await Promise.all(flags.map(async (f) => [f, await liveValue(url, f)] as const)));
+  } catch (e) {
+    console.log(`devflow: WARNING: production's flags were not read, so no removal issues for ${app} this run: ${(e as Error).message.split("\n")[0]}`);
+    return null;
+  }
+}
+
 /** A flag on for everyone for 7 days gets one Backlog issue, "Remove flag <flag> from <app>", in the app's module:
  * done means the flag and its off-path code are deleted from the app and shipped through release-cron. A flag
  * with a Done flip issue (its title names it, alone or with others) counts from the board's completion time
  * (updated_at when it has none) and links the flip issue; one on by default with no Done flip issue counts from
  * the released history of the app's flags.json (`commit` in the checkout `repo`). A removal issue already on the
- * board, in any state, is reused, so a run files only what is missing. `now` is injected. */
+ * board, in any state, is reused, so a run files only what is missing. A held flag, one gone from the newest flags.json, one production has off or
+ * not true, and one its OFREP does not know (a server flag) are left out, said (removals.js). `now` is injected. */
 export async function fileRemovals(repo: string, app: string, commit: string, b: Conn, flow: DevFlow, now = new Date()) {
   const s = await stateIds(b);
   const modules = await b.board.modulesByIssue(b.project);
@@ -210,10 +231,18 @@ export async function fileRemovals(repo: string, app: string, commit: string, b:
     return { ...i, state: roleOf(flow.roles, s.name(i.state)) as string, modules: modules.get(i.id) ?? [], doneAt: t.completed_at ?? t.updated_at ?? "" };
   });
   // Without the history (no checkout), only the flip issues count: said, never failing the run.
-  const on = onSince(await flagVersions(repo, app, commit).catch((e) => (console.log(`devflow: WARNING: no flags.json history, so only flip issues count: ${(e as Error).message}`), [])));
+  const versions = await flagVersions(repo, app, commit).catch((e) => (console.log(`devflow: WARNING: no flags.json history, so only flip issues count: ${(e as Error).message}`), []));
+  const on = onSince(versions);
+  // The flags the newest flags.json still has (null: no history read, so none is judged removed).
+  const present = versions.length ? Object.keys((versions[0].flags as { flags?: object })?.flags ?? {}) : null;
   const mod = (await b.board.modules(b.project)).find((m) => m.name === app);
   const { host, workspace, project } = flow.board;
-  for (const due of removalsDue(issues, app, now, REMOVE_AFTER_DAYS, on)) {
+  const dues = removalsDue(issues, app, now, REMOVE_AFTER_DAYS, on);
+  const held = new Set(flow.flagsHeld.filter((h) => h.app === app).map((h) => h.flag));
+  const live = await liveOf(repo, app, dues.map((d) => d.flag).filter((f) => !held.has(f) && (!present || present.includes(f))));
+  const { file, left } = removalsChecked(dues, app, flow.flagsHeld, live, present);
+  for (const l of left) console.log(`${l.flag}: removal left out (${l.why})`);
+  for (const due of file) {
     const { flag } = due;
     const key = "flip" in due ? `${project.identifier}-${due.flip.sequence_id}` : "";
     const since = "flip" in due

@@ -173,7 +173,7 @@ export async function exportOf<T>(dir: string, pkg: string, expr: string, run: R
 
 /** What production's OFREP answers for a flag with no context: its value, or null where it answers none (a flag that is
  * not `client` is a 404). Anything else throws. */
-async function liveValue(url: string, flag: string): Promise<unknown> {
+export async function liveValue(url: string, flag: string): Promise<unknown> {
   const r = await fetch(`${url}/ofrep/v1/evaluate/flags/${flag}`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"context":{}}', signal: AbortSignal.timeout(15000) });
   const body = await r.text();
   if (r.status === 404) return null;
