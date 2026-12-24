@@ -1060,8 +1060,9 @@ import (
 	// its liveness probe with `grace`, replace what upstream's probe and `probes` give it. `liveness` may also name the handler of a liveness probe (`httpGet: {path, port}`
 	// or `tcpSocket: {port}`, one of them) for a container that has none: only a handler that answers while the process is up, and reads no database or other service, so that
 	// a stall of one of them restarts none. The engine adds no liveness probe of its own; a container with a readiness probe alone keeps no liveness until its app names one
-	// here. A name that is no container of the render, a tuning of a probe the container does not have, and a handler for a container that has a liveness probe already
-	// are refused: each would do nothing.
+	// here. An `httpGet` also replaces upstream's `tcpSocket` liveness handler (auth's): a frozen process still accepts TCP connections, so a `tcpSocket` probe, readiness or
+	// liveness, never detects a hang; the app's own services have a TCP readiness probe only unless they name a `health` path. A name that is no container of the render,
+	// a tuning of a probe the container does not have, and a handler for a container that has a liveness probe already (other than an httpGet over a tcpSocket) are refused: each would do nothing.
 	containerProbes: {[=~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"]: {
 		readiness?: {period?: int & >=1, timeout?: int & >=1, threshold?: int & >=1}
 		liveness?:  {period?: int & >=1, timeout?: int & >=1, threshold?: int & >=1, grace?: int & >=1, httpGet?: {path: string, port: int | string}, tcpSocket?: {port: int | string}}
@@ -1720,8 +1721,10 @@ import (
 			"containerProbes.\(n).liveness names httpGet and tcpSocket: one handler"
 		}],
 		[for n, cp in release.containerProbes if cp.liveness != _|_ if cp.liveness.httpGet != _|_ || cp.liveness.tcpSocket != _|_
-			if len([for u in _with if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n if uc.livenessProbe != _|_ {uc}]) > 0 {
-			"containerProbes.\(n).liveness names a handler, but container \(n) has a liveness probe already"
+			let has = [for u in _with if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n if uc.livenessProbe != _|_ {uc}]
+			if len(has) > 0
+			if !(cp.liveness.httpGet != _|_ && len([for uc in has if uc.livenessProbe.tcpSocket != _|_ {uc}]) == len(has)) {
+			"containerProbes.\(n).liveness names a handler, but container \(n) has a liveness probe already: only an httpGet may replace a tcpSocket one"
 		}],
 		[for n, cp in release.containerProbes if cp.liveness != _|_ if cp.liveness.httpGet == _|_ && cp.liveness.tcpSocket == _|_
 			if len([for u in _with if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n {uc}]) > 0
@@ -3032,7 +3035,10 @@ import (
 						let ownReady = [if mine.readiness != _|_ {mine.readiness}, {}][0]
 						let ownLive = [if mine.liveness != _|_ {mine.liveness}, {}][0]
 						let addedHandler = {for k, v in ownLive if k == "httpGet" || k == "tcpSocket" {(k): v}}
-						let liveIn = [if c.livenessProbe != _|_ {c.livenessProbe}, if len(addedHandler) > 0 {addedHandler}][0]
+						// An app's handler replaces upstream's tcpSocket one (a frozen process still accepts TCP connections, so a tcpSocket liveness never sees a hang): upstream's
+						// other fields stay, its handler goes.
+						let upLiveBase = [if c.livenessProbe != _|_ {{for k, v in c.livenessProbe if !list.Contains(["httpGet", "tcpSocket", "exec", "grpc"], k) {(k): v}}}, {}][0]
+						let liveIn = [if len(addedHandler) > 0 {upLiveBase & addedHandler}, if c.livenessProbe != _|_ {c.livenessProbe}][0]
 						if c.readinessProbe != _|_ {
 							readinessProbe: (#TuneProbe & {in: c.readinessProbe, def: release.probes.readiness, own: ownReady, podGrace: podWait}).out
 						}

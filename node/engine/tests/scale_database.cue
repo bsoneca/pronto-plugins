@@ -114,6 +114,32 @@ cases: {
 			plain: {sleep: 15, grace: 30}
 		}
 	}
+	"a liveness grace: the app's beats upstream's own probe's, upstream's beats the default, and none is longer than the pod's, which a meshed pod's drain sets (PRONTO-4900)": {
+		_tune: {
+			_in: {}
+			_rel: {...}
+			out: (schema.#TuneDeployment & {
+				release: _base & _rel
+				in: {
+					metadata: name: "app-crud"
+					spec: template: {
+						metadata: annotations: {"dapr.io/enabled": "true", "dapr.io/app-port": "3000"}
+						spec: containers: [{name: "crud", readinessProbe: {httpGet: {path: "/r", port: 3000}, periodSeconds: 5}, livenessProbe: {httpGet: {path: "/l", port: 3000}, _in}}]
+					}
+				}
+			}).out.spec.template.spec
+		}
+		_live: {
+			default:  (_tune & {_rel: {}}).out.containers[0].livenessProbe.terminationGracePeriodSeconds
+			capped:   (_tune & {_rel: probes: liveness: grace: 90}).out.containers[0].livenessProbe.terminationGracePeriodSeconds
+			app:      (_tune & {_rel: containerProbes: crud: liveness: grace: 20}).out.containers[0].livenessProbe.terminationGracePeriodSeconds
+			upstream: (_tune & {_in: terminationGracePeriodSeconds: 7, _rel: {}}).out.containers[0].livenessProbe.terminationGracePeriodSeconds
+			appOver:  (_tune & {_in: terminationGracePeriodSeconds: 7, _rel: containerProbes: crud: liveness: grace: 12}).out.containers[0].livenessProbe.terminationGracePeriodSeconds
+			pod:      (_tune & {_rel: {}}).out.terminationGracePeriodSeconds
+		}
+		_got:  _live
+		_want: {default: 10, capped: 51, app: 20, upstream: 7, appOver: 12, pod: 51}
+	}
 	"an initdb command that is not bash -c script is left as upstream renders it, whatever its length": {
 		_got: {
 			none:   (_initdbOf & {command: []}).out.command
@@ -641,12 +667,44 @@ cases: {
 			(_tuned & {release: containerProbes: crud: readiness: timeout: 31}).violations,
 			(_tuned & {release: probes: readiness: timeout: 40}).violations,
 			(_tuned & {release: containerProbes: crud: readiness: period: 2}).violations,
+			(_tuned & {release: containerProbes: crud: readiness: {period: 5, timeout: 5}}).violations,
+			(_tuned & {release: containerProbes: crud: readiness: {period: 5, timeout: 4}}).violations,
 		]
 		_want: [
 			[=~"^app-crud: container crud's readiness timeout 31 is not below its period 30"],
 			[=~"^app-crud: container crud's readiness timeout 40 is not below its period 30"],
 			[=~"^app-crud: container crud's readiness timeout 30 is not below its period 2"],
+			[=~"^app-crud: container crud's readiness timeout 5 is not below its period 5"],
+			[],
 		]
+	}
+	"an app's httpGet replaces upstream's tcpSocket liveness handler, keeping the other fields, and a tcpSocket for a tcpSocket is refused (PRONTO-4900)": {
+		_tcp: {
+			live: {...}
+			_m: schema.#Manifests & {
+				"release": schema.#Release & _base & {hosts: rc: "rc.example.com"} & {containerProbes: auth: liveness: live}
+				upstream: list.Concat([(_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects, [{
+					apiVersion: "apps/v1", kind: "Deployment", metadata: {name: "app-auth", namespace: "app"}
+					spec: {replicas: 1, template: spec: containers: [{name: "auth", image: "127.0.0.1:5000/app-auth:latest@sha256:\(_d)", livenessProbe: {tcpSocket: port: 9999, initialDelaySeconds: 5}, readinessProbe: {tcpSocket: port: 9999}}]}
+				}]])
+			}
+			violations: _m.violations
+		}
+		_ok:  _tcp & {live: httpGet: {path: "/live", port: 9999}, auth: [for o in _ok._m.objects if o.kind == "Deployment" && o.metadata.name == "app-auth" {o.spec.template.spec.containers[0]}][0]}
+		_got: {
+			violations: _ok.violations
+			live:       _ok.auth.livenessProbe
+			startup:    _ok.auth.startupProbe.httpGet
+			ready:      _ok.auth.readinessProbe.tcpSocket
+			bad:        (_tcp & {live: tcpSocket: port: 9999}).violations
+		}
+		_want: {
+			violations: []
+			live:       {httpGet: {path: "/live", port: 9999}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3, terminationGracePeriodSeconds: 10}
+			startup:    {path: "/live", port: 9999}
+			ready:      {port: 9999}
+			bad:        [=~"^containerProbes.auth.liveness names a handler, but container auth has a liveness probe already: only an httpGet may replace a tcpSocket one"]
+		}
 	}
 	"containerProbes refuses what would do nothing: an unknown container, a tuning of a probe the container lacks, a handler for a container that has a liveness probe, and two handlers": {
 		_got: [

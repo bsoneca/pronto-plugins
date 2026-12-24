@@ -36,12 +36,14 @@ def kill-delay [grace: int, prestop: int]: nothing -> int {
 	$slept + ([($grace - $slept) 2] | math max)
 }
 
-# The window of one probe, `delay` the seconds a frozen container is waited for after the probe fires (0 for a readiness probe, which kills nothing).
+# The window of one probe, `delay` the seconds a frozen container is waited for after the probe fires (0 for a readiness probe, which kills nothing). Misses come every
+# max(period, timeout): a probe that takes its whole timeout is asked again only when it ends.
 def window [probe: record, delay: int]: nothing -> record {
 	let p = ($probe.periodSeconds? | default 10)
 	let t = ($probe.timeoutSeconds? | default 1)
 	let f = ($probe.failureThreshold? | default 3)
-	{period: $p, timeout: $t, threshold: $f, delay: $delay, least: (($f - 1) * $p + $t + $delay), most: ($f * $p + $t + $delay)}
+	let step = ([$p $t] | math max)
+	{period: $p, timeout: $t, threshold: $f, delay: $delay, least: (($f - 1) * $step + $t + $delay), most: ($p + ($f - 1) * $step + $t + $delay)}
 }
 
 def main [
@@ -67,6 +69,7 @@ def main [
 	let prestop = ($spec.lifecycle?.preStop? | default {})
 	if ($prestop | is-not-empty) and ($prestop.sleep? | is-empty) { print "note: the container's preStop is not a sleep: its time is not modelled, the restart window assumes none" }
 	let sleep_s = ($prestop.sleep?.seconds? | default 0)
+	if ($spec.readinessProbe? | is-empty) { error make {msg: $"container ($container) of ($deployment) has no readiness probe: the drill has nothing to time its leaving the Service against"} }
 	let ready = (window $spec.readinessProbe 0)
 	let live = if ($spec.livenessProbe? | is-empty) { null } else {
 		window $spec.livenessProbe (kill-delay ($spec.livenessProbe.terminationGracePeriodSeconds? | default $pod_grace) $sleep_s)
@@ -88,7 +91,11 @@ def main [
 	print $"pod ($name), container ($container), pid ($pid) on the node, restarts so far ($restarts0)"
 	# The freeze and every read happen in one ssh session on the node, so the clock is the node's and the SIGCONT cannot be left behind: the shell continues
 	# the process on every way out (trap).
-	let hold = if $mode == "stop" { 240 } else { $seconds }
+	# stop: frozen until the restart is seen or the late end of its window (and 15 s) passes. stall: frozen `seconds`, then continued and watched for as long as a wrong
+	# restart could still land (the kill delay and a probe period), so a stall that merely ends is not judged clean too early.
+	let late = (if $live == null { $ready.most } else { [$ready.most $live.most] | math max })
+	let hold = if $mode == "stop" { $late + 15 } else { $seconds }
+	let tail = if $mode == "stop" { 0 } else { (if $live == null { 15 } else { $live.delay + $live.period + 5 }) }
 	let script = (r#'
 pid=@PID@
 trap 'sudo -n kill -CONT $pid 2>/dev/null || true' EXIT
@@ -96,21 +103,28 @@ now() { date +%s.%N; }
 t0=$(now)
 sudo -n kill -STOP $pid
 echo stopped $t0
-dropped=; restarted=
+dropped=; restarted=; cont=
 while true; do
   t=$(now)
   el=$(echo "$t - $t0" | bc)
-  if [ "$(echo "$el > @HOLD@" | bc)" = 1 ]; then break; fi
+  if [ -z "$cont" ] && [ "$(echo "$el > @HOLD@" | bc)" = 1 ]; then sudo -n kill -CONT $pid 2>/dev/null || true; cont=$el; echo continued $el; fi
+  if [ -n "$cont" ] && [ "$(echo "$el > @HOLD@ + @TAIL@" | bc)" = 1 ]; then break; fi
   st=$(kubectl get pod @POD@ -n @NS@ -o json)
   r=$(echo "$st" | jq -r '[.status.conditions[] | select(.type=="Ready") | .status][0]')
   n=$(echo "$st" | jq -r '[.status.containerStatuses[] | select(.name=="@CONTAINER@") | .restartCount][0]')
   if [ -z "$dropped" ] && [ "$r" != True ]; then dropped=$el; echo dropped $el; fi
-  if [ -z "$restarted" ] && [ "$n" -gt @RESTARTS@ ]; then restarted=$el; echo restarted $el; break; fi
+  if [ -z "$restarted" ] && [ "$n" -gt @RESTARTS@ ]; then
+    # judged from the new container's own start time (to the second), not from when this loop noticed it
+    sa=$(echo "$st" | jq -r '[.status.containerStatuses[] | select(.name=="@CONTAINER@") | .state.running.startedAt // empty][0] // empty')
+    if [ -n "$sa" ]; then restarted=$(echo "$(date -d "$sa" +%s) - $t0" | bc); else restarted=$el; fi
+    echo restarted $restarted
+    [ -z "$cont" ] && break
+  fi
   sleep 0.5
 done
 sudo -n kill -CONT $pid 2>/dev/null || true
-echo continued
-'# | str replace "@PID@" $"($pid)" | str replace "@HOLD@" $"($hold)" | str replace "@POD@" $name | str replace "@NS@" $namespace | str replace "@CONTAINER@" $container | str replace "@RESTARTS@" $"($restarts0)")
+echo finished
+'# | str replace "@PID@" $"($pid)" | str replace "@HOLD@" $"($hold)" | str replace --all "@TAIL@" $"($tail)" | str replace --all "@HOLD@" $"($hold)" | str replace "@POD@" $name | str replace "@NS@" $namespace | str replace "@CONTAINER@" $container | str replace "@RESTARTS@" $"($restarts0)")
 	let out = (node $node $kubeconfig $script)
 	print $out
 	let dropped = ($out | lines | where {|l| $l starts-with "dropped " } | each {|l| $l | split row " " | get 1 | into float } | get -o 0)
@@ -123,11 +137,13 @@ echo continued
 		return
 	}
 	mut failed = false
+	# A container restarted by its liveness probe is not Ready either: where Ready is not seen dropping first, the restart is the drop.
+	let dropped = if $dropped == null and $restarted != null { $restarted } else { $dropped }
 	if $dropped == null or $dropped < $ready.least - 1.0 or $dropped > $ready.most + 1.5 {
 		print $"FAILED: the pod left its Service at ($dropped) s, outside ($ready.least) to ($ready.most) s"; $failed = true
 	} else { print $"ok: left its Service at ($dropped) s, within ($ready.least) to ($ready.most) s" }
 	if $live != null {
-		if $restarted == null or $restarted < $live.least - 1.0 or $restarted > $live.most + 1.5 {
+		if $restarted == null or $restarted < $live.least - 1.0 or $restarted > $live.most + 1.0 {
 			print $"FAILED: restarted at ($restarted) s, outside ($live.least) to ($live.most) s"; $failed = true
 		} else { print $"ok: restarted at ($restarted) s, within ($live.least) to ($live.most) s" }
 	}
