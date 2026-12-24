@@ -72,6 +72,7 @@ hook() {
       append-src) printf x >> "$work/guard" ;;
       append-copy) printf x >> "$p_new" ;;
       pause:*) sleep "${h_sig#pause:}" ;;
+      break-launchctl) printf '1\n' > "$root/fake/print-error" ;;
       stop-target) as_root "$launchctl" bootout "system/$target"; sleep 0.3 ;;
       *) kill -s "$h_sig" $$ ;;
     esac
@@ -302,6 +303,16 @@ previous_check() {
   plistcheck "$state/previous/plist" "$pc_label"
 }
 
+# recover_hint <label that runs>: how to go on when nothing is touched. The base label may be the only guard there is (the first one), so it is not stopped:
+# the record that makes the other label look current is removed instead, and the install that follows keeps it running until its replacement has proved itself.
+recover_hint() {
+  if [ "$1" = "$base" ]; then
+    echo "$1 may be the only guard there is: do not stop it. Remove the record of the other one (sudo rm -f $state/current), then run: bin/pronto-machine guard install, which keeps $1 running until its replacement has proved itself"
+  else
+    echo "stop $1 (sudo launchctl bootout system/$1; no guard runs until the next step), then run: bin/pronto-machine guard install, which puts a new guard in place of both"
+  fi
+}
+
 # settle: the other label than the current one is the leftover of an install that did not finish: stopped and removed first, while the
 # current guard runs. When the current guard does not run, nothing is touched.
 settle() {
@@ -311,7 +322,7 @@ settle() {
     if loaded "$st_l" || [ -e "$(bin_of "$st_l")" ] || [ -e "$(plist_of "$st_l")" ]; then
       if [ -z "$cur" ]; then
         # No guard is recorded: files without a job are what an install killed on a Mac with no guard left behind; a job is not touched.
-        ! loaded "$st_l" || die "$st_l runs and no guard is recorded as current: not touching it. To go on, stop it (sudo launchctl bootout system/$st_l; no guard runs until the next step), then run: bin/pronto-machine guard install"
+        ! loaded "$st_l" || die "$st_l runs and no guard is recorded as current: not touching it. To go on: $(recover_hint "$st_l")"
         echo "guard: removing the files of $st_l, left by an install that did not finish"
         retire "$st_l" || die "$st_l would not stop"
         continue
@@ -319,7 +330,7 @@ settle() {
       # The current guard is down. Leftover files with no job are what an install killed on the way left: they are removed, and the install that
       # follows is what repairs. A leftover that runs is not touched, since it may be the only guard there is.
       if ! is_running "$cur" && loaded "$st_l"; then
-        die "the current guard ($cur) does not run and $st_l does: not touching either. To go on, stop $st_l (sudo launchctl bootout system/$st_l; no guard runs until the next step), then run: bin/pronto-machine guard install, which puts a new guard in place of both; see $log"
+        die "the current guard ($cur) does not run and $st_l does: not touching either. To go on: $(recover_hint "$st_l"); see $log"
       fi
       echo "guard: removing $st_l, left over by an install that did not finish"
       retire "$st_l" || die "$st_l would not stop"
@@ -408,8 +419,9 @@ rollback() {
     return 0
   fi
   if retire "$target"; then
-    if [ -n "$cur" ]; then echo "guard: the new guard is removed; the old one ($cur) keeps running; see $log" >&2
-    else echo "guard: the new guard is removed and nothing was installed before it; see $log" >&2; fi
+    if [ -z "$cur" ]; then echo "guard: the new guard is removed and nothing was installed before it; see $log" >&2
+    elif is_running "$cur"; then echo "guard: the new guard is removed; the old one ($cur) keeps running; see $log" >&2
+    else echo "guard: the new guard is removed; the old one ($cur) is not running either: no guard is running; run bin/pronto-machine guard install again; see $log" >&2; fi
   else
     echo "guard: the new guard ($target) could not be stopped or removed: it is still there beside the old one; the next install or restore removes it; see $log" >&2
   fi
@@ -423,7 +435,8 @@ finish() {
   set +e
   if [ "$swapping" = 1 ]; then
     echo "guard: the install stopped before the new guard was proved; taking it out" >&2
-    ( rollback )
+    ( rollback ) || true
+    swapping=0
     [ "$rc" != 0 ] || rc=1
   fi
   [ -z "$work" ] || rm -rf "$work"
@@ -530,7 +543,8 @@ if activate "$src_bin" "$src_bin_sha" "$work/plist" "$plist_sha" "$version_wante
 fi
 if [ "$swapping" = 1 ]; then
   echo "guard: the new guard did not prove itself" >&2
-  ( rollback )
+  ( rollback ) || true
+  swapping=0
 else
   echo "guard: the new guard runs; the install could not finish tidying up (see above)" >&2
 fi

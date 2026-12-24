@@ -168,6 +168,7 @@ Deno.test("a new guard that does not prove itself comes out and the old one is n
       assertEquals(await exists(m.bin(L1)) || await exists(m.plist(L1)), false, `${what}: the new files are removed`);
       assertEquals(await m.current(), "", `${what}: nothing recorded`);
       assertMatch(r.err, /the old one \(dev\.pronto\.cue-guard\) keeps running/, what);
+      assertEquals((r.err.match(/the new guard is removed/g) ?? []).length, 1, `${what}: the rollback runs and says so once: ${r.err}`);
     } finally { await m.done(); }
   }
 });
@@ -683,24 +684,76 @@ Deno.test("with the current guard down, an install killed after the binary or th
   }
 });
 
-Deno.test("with a leftover guard running beside a current one that is down, nothing is touched and the message says how to go on, and that way works", async () => {
+Deno.test("with a leftover guard running beside a current one that is down, nothing is touched, the message says how to go on, and that way works for either label", async () => {
+  for (const leftover of [L0, L1]) {
+    const m = new Machine();
+    try {
+      await m.start();
+      assertEquals((await m.guard("install")).code, 0); // L1 current, previous = the first guard
+      if (leftover === L1) {
+        // The other way round: L0 current and down, L1 the guard that runs.
+        assertEquals((await m.guard("restore")).code, 0); // L0 current again
+        await m.launchctl("bootout", `system/${L0}`);
+        await Deno.copyFile(m.bin(L0), m.bin(L1)); await Deno.chmod(m.bin(L1), 0o755);
+        await Deno.copyFile(m.plist(L0), m.plist(L1));
+        await sh(`plutil -replace Label -string ${L1} '${m.plist(L1)}' && plutil -replace ProgramArguments -json '["/Library/PrivilegedHelperTools/${L1}"]' '${m.plist(L1)}'; chmod 644 '${m.plist(L1)}'`);
+        await m.launchctl("bootstrap", "system", m.plist(L1));
+      } else {
+        await m.launchctl("bootout", `system/${L1}`);
+        await Deno.copyFile(`${m.state}/previous/guard`, m.bin(L0)); await Deno.chmod(m.bin(L0), 0o755);
+        await Deno.copyFile(`${m.state}/previous/plist`, m.plist(L0)); await Deno.chmod(m.plist(L0), 0o644);
+      }
+      if (leftover === L0) await m.start();
+      const pid = await m.pid(leftover);
+      assert.ok(pid > 0 && alive(pid), `${leftover} runs`);
+      const r = await m.guard("install");
+      assertEquals(r.code, 1, `${leftover}: ${r.out}${r.err}`);
+      assertMatch(r.err, /does not run and .* does: not touching either/);
+      if (leftover === L0) {
+        assertMatch(r.err, new RegExp(`do not stop it\\. Remove the record of the other one \\(sudo rm -f ${m.state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/current\\)`));
+        assert.ok(!r.err.includes("launchctl bootout"), "the only guard is not told to be stopped");
+      } else assertMatch(r.err, /sudo launchctl bootout system\/dev\.pronto\.cue-guard\.b; no guard runs until the next step\)/);
+      assertEquals(await m.pid(leftover), pid, "nothing was touched");
+      if (leftover === L0) await Deno.remove(`${m.state}/current`); else await m.launchctl("bootout", `system/${L1}`); // the step the message gives
+      if (leftover === L0) assertEquals(alive(pid), true, "the guard was never down");
+      const fixed = await m.guard("install");
+      assertEquals(fixed.code, 0, `${leftover}: ${fixed.out}${fixed.err}`);
+      assertEquals((await m.running()).length, 1, leftover);
+      assertEquals((await m.guard("check")).code, 0, leftover);
+    } finally { await m.done(); }
+  }
+});
+
+Deno.test("a rollback says no guard is running when none is, and says the old one keeps running only when it does", async () => {
   const m = new Machine();
   try {
     await m.start();
-    assertEquals((await m.guard("install")).code, 0); // L1 current, previous = the first guard
-    await m.launchctl("bootout", `system/${L1}`);
-    await Deno.copyFile(`${m.state}/previous/guard`, m.bin(L0)); await Deno.chmod(m.bin(L0), 0o755);
-    await Deno.copyFile(`${m.state}/previous/plist`, m.plist(L0)); await Deno.chmod(m.plist(L0), 0o644);
-    await m.start();
-    const pid = await m.pid(L0);
+    assertEquals((await m.guard("install")).code, 0); // L1 current
+    await m.launchctl("bootout", `system/${L1}`); // and down
+    await m.fail("decoy");
     const r = await m.guard("install");
     assertEquals(r.code, 1, r.out + r.err);
-    assertMatch(r.err, /sudo launchctl bootout system\/dev\.pronto\.cue-guard; no guard runs until the next step\), then run: bin\/pronto-machine guard install/);
-    assertEquals(await m.pid(L0), pid, "nothing was touched");
-    await m.launchctl("bootout", `system/${L0}`); // the step the message gives
-    const fixed = await m.guard("install");
-    assertEquals(fixed.code, 0, fixed.out + fixed.err);
+    assertMatch(r.err, /is not running either: no guard is running; run bin\/pronto-machine guard install again/);
+    assert.ok(!r.err.includes("keeps running"), r.err);
+    assertEquals((await m.running()).length, 0);
+    assertEquals((await m.guard("install")).code, 0, "and the next install repairs it");
+  } finally { await m.done(); }
+});
+
+Deno.test("a launchctl read that fails from the proof onwards leaves no work folder, and the next install cleans up", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    await m.hook("bootstrap", "break-launchctl");
+    const r = await m.guard("install");
+    assert.ok(r.code !== 0, r.out + r.err);
+    const left = [];
+    for await (const e of Deno.readDir(`${m.root}/tmp`)) if (e.name.startsWith("cue-guard.")) left.push(e.name);
+    assertEquals(left, [], "no work folder is left behind");
+    assertEquals((await m.running()).length >= 0, true);
+    await Deno.remove(`${m.root}/fake/print-error`);
+    const again = await m.guard("install");
+    assertEquals(again.code, 0, again.out + again.err);
     assertEquals((await m.running()).length, 1);
-    assertEquals((await m.guard("check")).code, 0);
   } finally { await m.done(); }
 });
