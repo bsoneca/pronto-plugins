@@ -40,7 +40,7 @@ else
   step miss preparing
   bundle=$root/bundle
   mkdir "$bundle"
-  run_slot /bin/bash evolution/materialize.sh "$spec" "$bundle"
+  run_setup /bin/bash evolution/materialize.sh "$spec" "$bundle"
   step prepared staged
 fi
 
@@ -75,7 +75,7 @@ if [[ $bundle == "$root/bundle" ]]; then
   # Use Apple's compiler shims during setup so xcrun selects the active SDK.
   setup=(env -i HOME="$home" PRONTO_CUE_MEM_FILE="$mem_file" PATH="$system_path" MISE_TRUSTED_CONFIG_PATHS="$repo/$app" DENO_NO_UPDATE_CHECK=1)
   pushd "$repo/$app" >/dev/null
-  run_slot "${setup[@]}" ./saytw --script tools.nu mise install github:denoland/deno
+  run_setup "${setup[@]}" ./saytw --script tools.nu mise install github:denoland/deno
   run_slot "${setup[@]}" "$home/.local/share/mise/installs/github-denoland-deno/2.9.7/deno" run -A --no-config --cached-only tests/slot.ts \
     --weight 2 --mem 4 --what "$1 native setup" -- /bin/bash "$prepare" "$spec"
   popd >/dev/null
@@ -135,18 +135,23 @@ run_slot /usr/bin/env -i HOME="$root/scheduler" PRONTO_CUE_MEM_FILE="$mem_file" 
     ./saytw --script bayt-task.nu lint --generate
     ./saytw --script bayt-task.nu test --generate
   ' gate "$repo/$app" "$root/gate.log" || result=$?
-[[ -f $home/admitted ]] || fail 'sandbox did not start'
-step sandbox running
-[[ $result == 0 ]] || exit "$result"
-check_rules "$spec" "$root/gate.log" "$root" || fail 'incomplete Sayt rule evidence'
-print_log "$root/gate.log"
+complete=false
+if [[ -f $home/admitted ]]; then
+  step sandbox running
+  if [[ $result == 0 ]] && check_rules "$spec" "$root/gate.log" "$root"; then complete=true; fi
+fi
 for peak in "$root/scheduler"/.cache/pronto/slot-mem/*; do
   [[ -f $peak ]] || continue
   read -r gb label < "$peak"
   [[ $label == "$1 native gate" ]] || continue
   echo "gate: reserved $mem GiB, sampled tree peak $gb GiB" >&2
+  if [[ $complete == false && -f $bundle/peak ]] && awk -v gb="$gb" 'NR == 1 {exit !(gb <= $1)}' "$bundle/peak"; then continue; fi
   cp "$peak" "$bundle/peak.$$"
   mv "$bundle/peak.$$" "$bundle/peak"
 done
+[[ -f $home/admitted ]] || fail 'sandbox did not start'
+[[ $result == 0 ]] || exit "$result"
+[[ $complete == true ]] || fail 'incomplete Sayt rule evidence'
+print_log "$root/gate.log"
 step pass passed
 echo "OK: $1 $revision generated cleanly, lint and tests passed"
