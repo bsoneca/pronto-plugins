@@ -40,11 +40,37 @@ export async function appEnvUnder(vars) {
   try {
     for (const [key, value] of Object.entries(vars)) Deno.env.set(key, value);
     const env = appEnv(dir);
-    return { home: env.HOME === before.HOME, ...Object.fromEntries(Object.keys(vars).map(k => [k, env[k] ?? null])) };
+    // The clone's own folder is this run's temp path: written `dir`.
+    return { home: env.HOME === before.HOME, ...Object.fromEntries(Object.keys(vars).map(k => [k, (env[k] ?? null) === dir ? 'dir' : env[k] ?? null])) };
   } finally {
     for (const k of Object.keys(vars)) {
       if (before[k] === undefined) Deno.env.delete(k); else Deno.env.set(k, before[k]);
     }
     await Deno.remove(dir, { recursive: true });
+  }
+}
+
+/** The MISE_TRUSTED_CONFIG_PATHS that the modules build and the cue export of an app in a fresh clone run with, under a caller whose own
+ * value is `caller` (none when null). The clone is a temp folder with a .git, the app two folders down, and the clone's root is written
+ * `clone`: an app's folder is never the one trusted. */
+export async function trustedPaths(caller = null) {
+  const clone = await Deno.makeTempDir({ prefix: 'pronto-flags-trust-' });
+  const dir = `${clone}/apps/x`;
+  await Deno.mkdir(`${clone}/.git`);
+  await Deno.mkdir(`${dir}/modules`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/modules/build.nu`, '');
+  const seen = {};
+  const run = (c, _args, _cwd, env) => {
+    seen[c.endsWith('/saytw') ? 'build' : 'cue'] = (env?.MISE_TRUSTED_CONFIG_PATHS ?? null)?.replaceAll(clone, 'clone') ?? null;
+    return { ok: true, out: '{}', err: '' };
+  };
+  const before = Deno.env.get('MISE_TRUSTED_CONFIG_PATHS');
+  try {
+    if (caller === null) Deno.env.delete('MISE_TRUSTED_CONFIG_PATHS'); else Deno.env.set('MISE_TRUSTED_CONFIG_PATHS', caller);
+    await exportOf(dir, '.', 'flags', run);
+    return seen;
+  } finally {
+    if (before === undefined) Deno.env.delete('MISE_TRUSTED_CONFIG_PATHS'); else Deno.env.set('MISE_TRUSTED_CONFIG_PATHS', before);
+    await Deno.remove(clone, { recursive: true });
   }
 }

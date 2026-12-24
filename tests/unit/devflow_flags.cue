@@ -54,7 +54,15 @@ cases: "the app's modules build resolves its own mise without inheriting launche
 			MISE_TRUSTED_CONFIG_PATHS: "/plugin"
 			"__MISE_DIFF": "plugin"
 		}]
-		expect: {home: true, PATH: "/tools:/usr/bin", SAYT_MISE_BIN: null, MISE_DATA_DIR: "/data", MISE_CACHE_DIR: "/cache", MISE_GITHUB_TOKEN: "fixture", MISE_TRUSTED_CONFIG_PATHS: null, "__MISE_DIFF": null}
-		why: "the app must use its own mise and trust checks while sharing installed tools and downloads"
+		expect: {home: true, PATH: "/tools:/usr/bin", SAYT_MISE_BIN: null, MISE_DATA_DIR: "/data", MISE_CACHE_DIR: "/cache", MISE_GITHUB_TOKEN: "fixture", MISE_TRUSTED_CONFIG_PATHS: "dir", "__MISE_DIFF": null}
+		why: "the app must use its own mise while sharing installed tools and downloads; the launcher's trust (the plugin's checkout) is dropped, and only the clone itself is trusted"
 	}]
+}
+
+cases: "the clone is trusted by whichever mise a shim runs, and nothing wider": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.trustedPaths", args: [null], expect: {build: "clone", cue: "clone"}, why: "mise keeps trust per version and the shims point at whichever version reshimmed last: an older one refuses the fresh clone's .mise.toml (PRONTO-4351); the clone's root, not the app's folder, since the app reads the clone's parent configs"},
+		{call: "flagsexport.trustedPaths", args: ["/caller"], expect: {build: "clone", cue: "/caller:clone"}, why: "the app's build never inherits the launcher's trust (the caller's checkout); the cue export keeps what the caller trusts and adds the clone"},
+	]
 }
