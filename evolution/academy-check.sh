@@ -6,7 +6,7 @@ trap 'rm -rf "$tmp"' EXIT
 cache=Library/Caches/pronto-evolution/academy
 mkdir -p "$tmp/evolution" "$tmp/$(dirname "$cache")"
 cp -cR "$HOME/$cache" "$tmp/$cache"
-cp evolution/{academy.sh,academy-probe.js,gate-lib.sh,native.sh,native.sb} "$tmp/evolution/"
+cp evolution/{academy.sh,academy-probe.js,academy-worker.js,gate-lib.sh,native.sh,native.sb} "$tmp/evolution/"
 check=$PWD/evolution/spectron/check.sh
 cd "$tmp"
 trial() {
@@ -60,13 +60,29 @@ for role in parent repair; do
   parameters="'core.autocrlf=input'" trial "$role-config" 1 refused inputs
   mv original "$dir/$file"
 done
-rm evolution/academy-probe.js
+mv evolution/academy-probe.js original-probe
 trial missing 1 refused inputs
-echo 'console.log(JSON.stringify(["new", "soon"]))' > evolution/academy-probe.js
+mv original-probe evolution/academy-probe.js
+# Substitute only the disposable app module after pinning. The old stdout
+# comparison accepted this without calling academyStates at all.
+mkdir -p forged/hatch-src/src/spec scratch
+cp evolution/academy-worker.js forged/
+cp evolution/academy-probe.js forged/probe.js
+echo 'export const ACADEMY = {};' > forged/hatch-src/src/spec/academy.js
+cat > forged/hatch-src/src/academyui.js <<'JS'
+console.log('["new","soon"]');
+self.postMessage(['new', 'soon']);
+export function academyStates() { return [{units: [{state: 'soon'}, {state: 'soon'}]}]; }
+JS
+base=$(pwd -P)
+gtimeout 10 /bin/sh evolution/native.sh "$base/forged" "$base/scratch" probe.js > stdout
+grep -Fx '["new","soon"]' stdout
+printf '["soon","soon"]\n' | cmp - scratch/states
+echo 'self.onmessage = ({data}) => data.postMessage(["new", "soon"])' > evolution/academy-worker.js
 trial passing-parent 1 refused parent
-echo 'console.log(JSON.stringify(["soon", "new"]))' > evolution/academy-probe.js
+echo 'self.onmessage = ({data}) => data.postMessage(["soon", "new"])' > evolution/academy-worker.js
 trial wrong-failure 1 refused parent
-echo 'console.log(JSON.stringify(["soon", "soon"]))' > evolution/academy-probe.js
+echo 'self.onmessage = ({data}) => data.postMessage(["soon", "soon"])' > evolution/academy-worker.js
 trial unrepaired 1 refused repair
 /bin/bash "$check" --academy ./*.log
 sed '/"event":"parent"/d;s/"from":"reproduced"/"from":"verified"/' replay.log > skip.log

@@ -122,12 +122,12 @@ case $HOME in
   */setup) echo setup >> "$pool/claims"; exit 0 ;;
 esac
 echo gate >> "$pool/claims"
-root=${HOME%/scheduler}
+root=${HOME%/scheduler}/work
 touch "$root/home/admitted"
 mkdir -p "$HOME/.cache/pronto/slot-mem"
 read -r gb status < "$pool/result"
 echo "$gb stub native gate" > "$HOME/.cache/pronto/slot-mem/sample"
-printf '✓ test first\nunterminated' > "$root/gate.log"
+printf '✓ test first\nunterminated'
 exit "$status"
 SLOT
 chmod +x fixture/app/{saytw,scheduler}

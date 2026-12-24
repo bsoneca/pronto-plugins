@@ -1,0 +1,126 @@
+{
+    "ir": {
+        "sha256": "8efa376f16dcdcb91826aa71b6a6c2b4fb0bec9dd80923f0459414fdf9d8cb99"
+    },
+    "name": "experiment_admission",
+    "rules": "v1",
+    "coverage": {
+        "experiment": "complete"
+    },
+    "machines": {
+        "experiment": {
+            "config": {
+                "id": "experiment",
+                "initial": "empty",
+                "startIn": [
+                    "empty"
+                ],
+                "states": {
+                    "empty": {
+                        "on": {
+                            "dispatch": [
+                                {
+                                    "target": "admitted",
+                                    "guard": "ready",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "refused",
+                                    "actions": []
+                                }
+                            ]
+                        }
+                    },
+                    "admitted": {
+                        "type": "final"
+                    },
+                    "refused": {
+                        "type": "final"
+                    }
+                }
+            },
+            "setup": {
+                "types": {
+                    "key": "id",
+                    "context": {
+                        "id": "int"
+                    },
+                    "spawnedBy": "outside",
+                    "input": [],
+                    "events": {
+                        "dispatch": {
+                            "tier": "outside",
+                            "payload": {
+                                "approved": "bool",
+                                "covered": "bool",
+                                "capacity": "bool",
+                                "budget": "bool",
+                                "isolated": "bool"
+                            }
+                        }
+                    }
+                },
+                "reads": {},
+                "guards": {
+                    "ready": {
+                        "reads": [],
+                        "spec": {
+                            "all": [
+                                {
+                                    "event": "approved"
+                                },
+                                {
+                                    "event": "covered"
+                                },
+                                {
+                                    "event": "capacity"
+                                },
+                                {
+                                    "event": "budget"
+                                },
+                                {
+                                    "event": "isolated"
+                                }
+                            ]
+                        },
+                        "note": "All five conditions must hold for each dispatch."
+                    }
+                },
+                "actions": {}
+            }
+        }
+    },
+    "properties": {
+        "refusal_final": {
+            "note": "Never retry by falling back to another provider.",
+            "stays": {
+                "machine": "experiment",
+                "states": [
+                    "refused"
+                ]
+            }
+        },
+        "checked": {
+            "every": {
+                "machine": "experiment",
+                "state": "admitted"
+            },
+            "note": "Every admission needs fresh evidence.",
+            "tracesTo": {
+                "machine": "experiment",
+                "event": "dispatch",
+                "guard": "ready",
+                "same": "id"
+            }
+        }
+    },
+    "bounds": {
+        "instances": 1,
+        "contacts": [],
+        "clock": [
+            0
+        ],
+        "clockMs": 3600000,
+        "values": {}
+    }
+}

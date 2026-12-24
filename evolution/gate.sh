@@ -16,7 +16,9 @@ cache=$HOME/Library/Caches/pronto-evolution
 source evolution/gate-lib.sh
 key=$(cache_key "$spec")
 bundle=$cache/$key
-root=$(mktemp -d /private/tmp/evolution.XXXXXXXX)
+control=$(mktemp -d /private/tmp/evolution.XXXXXXXX)
+root=$control/work
+mkdir "$root"
 repo=$root/repo
 home=$root/setup
 state=empty
@@ -27,11 +29,11 @@ step() {
   state=$2
 }
 cleanup() {
-  print_log "$root/gate.log"
+  print_log "$control/gate.log"
   if [[ $state != passed && $state != refused ]]; then step fail refused; fi
   # CUE makes extracted modules read-only.
   find "$root" -type d ! -perm -u+w -exec chmod u+w {} +
-  rm -rf "$root"
+  rm -rf "$control"
 }
 trap cleanup EXIT
 if [[ -d $bundle ]]; then
@@ -116,13 +118,12 @@ deno=$home/.local/share/mise/installs/github-denoland-deno/2.9.7/deno
 unused=$(jq -er '.unusedTools | join(",")' "$spec")
 result=0
 # shellcheck disable=SC2016
-run_slot /usr/bin/env -i HOME="$root/scheduler" PRONTO_CUE_MEM_FILE="$mem_file" PATH="$path" STACK_MEM_MIN_WEIGHT=2 DENO_NO_UPDATE_CHECK=1 "$deno" run -A --no-config --cached-only "$repo/$app/tests/slot.ts" --weight 2 --mem "$mem" --what "$1 native gate" -- gtimeout -k 10 1800 \
+run_slot /usr/bin/env -i HOME="$control/scheduler" PRONTO_CUE_MEM_FILE="$mem_file" PATH="$path" STACK_MEM_MIN_WEIGHT=2 DENO_NO_UPDATE_CHECK=1 "$deno" run -A --no-config --cached-only "$repo/$app/tests/slot.ts" --weight 2 --mem "$mem" --what "$1 native gate" -- gtimeout -k 10 1800 \
   /usr/bin/env -i HOME="$home" TMPDIR="$root/tmp/" OPENSSL_CONF="$home/openssl.cnf" \
   STACK_POOL="$home/units" STACK_BUDGET=2 UNIT_ALL=1 GIT_CONFIG_NOSYSTEM=1 GOMEMLIMIT=3000MiB \
   MISE_DISABLE_TOOLS="$unused" \
   MISE_OFFLINE=1 MISE_TRUSTED_CONFIG_PATHS="$repo/$app" DENO_NO_UPDATE_CHECK=1 PATH="$home/bin:$path" \
   /usr/bin/sandbox-exec -D "ROOT=$root" -D "TOOLS=$home/.local/share/mise" -f "$PWD/evolution/bonk.sb" /bin/sh -ec '
-    exec > "$2" 2>&1
     cd "$1"
     touch "$HOME/admitted"
     ./saytw --script bayt-task.nu generate
@@ -134,13 +135,13 @@ run_slot /usr/bin/env -i HOME="$root/scheduler" PRONTO_CUE_MEM_FILE="$mem_file" 
     fi
     ./saytw --script bayt-task.nu lint --generate
     ./saytw --script bayt-task.nu test --generate
-  ' gate "$repo/$app" "$root/gate.log" || result=$?
+  ' gate "$repo/$app" > "$control/gate.log" 2>&1 || result=$?
 complete=false
 if [[ -f $home/admitted ]]; then
   step sandbox running
-  if [[ $result == 0 ]] && check_rules "$spec" "$root/gate.log" "$root"; then complete=true; fi
+  if [[ $result == 0 ]] && check_rules "$spec" "$control/gate.log" "$control"; then complete=true; fi
 fi
-for peak in "$root/scheduler"/.cache/pronto/slot-mem/*; do
+for peak in "$control/scheduler"/.cache/pronto/slot-mem/*; do
   [[ -f $peak ]] || continue
   read -r gb label < "$peak"
   [[ $label == "$1 native gate" ]] || continue
@@ -152,6 +153,6 @@ done
 [[ -f $home/admitted ]] || fail 'sandbox did not start'
 [[ $result == 0 ]] || exit "$result"
 [[ $complete == true ]] || fail 'incomplete Sayt rule evidence'
-print_log "$root/gate.log"
+print_log "$control/gate.log"
 step pass passed
 echo "OK: $1 $revision generated cleanly, lint and tests passed"

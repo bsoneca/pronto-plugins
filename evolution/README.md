@@ -23,6 +23,23 @@ On macOS, run verification directly. Replay starts Deno under `sandbox-exec` wit
 
 Regenerate the fixture with `./saytw --script tools.nu cue export ./evolution -e example --out json > evolution/example.json`.
 
+## Check an offline experiment
+
+On macOS, `verify.nu` also runs a capped pair against the bundled shipping fixture. The controller checks [closed records](records.cue), a separately supplied plan digest, the pinned inputs and a fresh synthetic dev-flow reading before each attempt. The example simulates subscription coverage. It neither confirms a real account nor calls a model.
+
+The controller reserves an attempt before launching the native process. Both arms share one deadline. A timeout counts as a failure; an unavailable verifier leaves the result inconclusive. Each result lives in an owner-only file in a dedicated private directory outside Git. The controller sweeps expired files on access and the example removes its whole temporary store on exit. There is no background cleanup service.
+
+To compare the recorded decisions with the [Spectron rules](spectron/experiment/experiment.cue), run:
+
+```sh
+log=$(mktemp)
+./saytw --script ./evolution/verify.nu > "$log"
+/bin/bash evolution/spectron/check.sh --experiment "$log"
+rm "$log"
+```
+
+Spectron checks the five admission conditions together. The disk and process tests check how the controller obtains those conditions, including a sleeping process that must time out.
+
 ## Run the pinned Bonk Chess gate
 
 On an Apple Silicon Mac with Xcode and Command Line Tools, Homebrew coreutils and OpenSSL 4, jq and GitHub CLI, run:
@@ -51,7 +68,7 @@ The [app profile](bonk.sb) is for **trusted calibration only**. It permits conne
 
 Run `bin/pronto-evolution academy` on the same Mac. On first use it needs `gh` read access. It fetches only the Academy source trees from the parent and repair of PRONTO-4583. Every replay checks both tree hashes before running either probe in the network-denied native sandbox. The controller keeps the expected answers outside the probe.
 
-With no progress, the broken parent must mark both units `soon`. The repair must mark the level-based unit `new` and leave the unfinished unit `soon`. A different failure, a passing parent or missing evidence stops the run. This check covers the historical regression, not the full Bonk gate or proposed edits.
+With no progress, the broken parent must mark both units `soon`. The repair must mark the level-based unit `new` and leave the unfinished unit `soon`. A different failure, a passing parent or missing evidence stops the run. The probe ignores app stdout and ordinary worker messages. Only its private reply channel carries states to the probe, and only the controller compares them. This check covers the historical regression, not the full Bonk gate or proposed edits.
 
 With Spectron installed, run `./saytw --script tools.nu mise exec deno@2.5.0 -- bash evolution/academy-check.sh` after the first run. It exercises a private cache copy and checks the traces, including a control that skips the parent. To check a combined Academy log directly, use `bash evolution/spectron/check.sh --academy academy.log`.
 
