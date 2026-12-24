@@ -195,7 +195,7 @@ def test_a_failed_rollout_undoes_only_the_changed_deployments [] {
 def evidence-env [w: record, c: record]: nothing -> record {
 	let bounds = if ($c | get -o bounds | default {} | is-empty) { {} } else { {PRONTO_EVIDENCE_SECONDS: ($c.bounds.seconds | into string), PRONTO_EVIDENCE_CALL_SECONDS: ($c.bounds.call | into string)} }
 	let python = if ($c | get -o python | default "" | is-empty) { {} } else { {PRONTO_EVIDENCE_PYTHON: $c.python} }
-	{PRONTO_EVIDENCE_DIR: (if ($c | get -o noHome | default false) { "off" } else { $w.dir | path join evidence })} | merge $bounds | merge $python | merge (if ($c | get -o slowCat | default false) { {PRONTO_EVIDENCE_CAT: ($w.dir | path join bin slowcat)} } else { {} })
+	{PRONTO_EVIDENCE_DIR: (if ($c | get -o noHome | default false) { "off" } else { $w.dir | path join evidence })} | merge $bounds | merge $python | merge (if ($c | get -o maskChildDies | default false) { {PRONTO_EVIDENCE_NU: ($w.dir | path join bin maskdies)} } else { {} }) | merge (if ($c | get -o slowCat | default false) { {PRONTO_EVIDENCE_CAT: ($w.dir | path join bin slowcat)} } else { {} })
 }
 
 # The mode of a file or folder, as octal digits.
@@ -215,6 +215,7 @@ def test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back [] {
 		mkdir ($w.state | path join evidence)
 		$c.spec.scenario | to json | save -f ($w.state | path join evidence aprende-electric.json)
 		$c.spec.scenario.rolloutText | save -f ($w.state | path join rollout_fail_text)
+		if $c.spec.maskChildDies { "#!/bin/sh\nexit 101\n" | save -f ($w.dir | path join bin maskdies); ^chmod +x ($w.dir | path join bin maskdies) }
 		if $c.spec.slowCat { "#!/bin/sh\nsleep 30\n" | save -f ($w.dir | path join bin slowcat); ^chmod +x ($w.dir | path join bin slowcat) }
 		let started = (date now)
 		let run = (with-env (evidence-env $w $c.spec) { in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)") })
@@ -238,6 +239,7 @@ def test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back [] {
 			assert (($run.stderr | str index-of "did not finish its rollout") < ($run.stderr | str index-of "the release failed")) $"($c.name): the evidence comes first"
 			assert (has $run.stderr "the release failed: kubectl rollout status deployment/aprende-electric: error: deployment \"aprende-electric\" exceeded its progress deadline") $"($c.name): the error is kubectl's own\n($run.stderr)"
 			assert (has $run.stderr "rolled back aprende-crud, aprende-electric") $"($c.name): the rollback was not skipped\n($run.stderr)"
+			assert (not ($w.state | path join lease pronto-release | path exists)) $"($c.name): the release's Lease was not deleted"
 			let log = (calls $w)
 			let failed_at = ($log | enumerate | where {|e| $e.item | str starts-with "rollout status deployment/aprende-electric " } | get index | first)
 			let undone_at = ($log | enumerate | where {|e| $e.item | str starts-with "rollout undo" } | get index | first)

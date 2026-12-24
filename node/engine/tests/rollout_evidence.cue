@@ -110,6 +110,8 @@ _secretUrl: "postgres://app:Zq9straddlePasswordValue1234567890abcd@db:5432/x"
 	python: *"" | string
 	// a `cat` that never ends: the file's write hangs
 	slowCat: *false | bool
+	// the program that masks the app's text dies at once (exit 101, as the regex engine's panic does)
+	maskChildDies: *false | bool
 	// text the first line of the evidence (the one that quotes kubectl's error) does not have
 	firstLineSilent: *[] | [...string]
 	// text the output has, and text it has not; `order` appears in that order
@@ -789,3 +791,41 @@ maskTimed: "colons":   {unit: "a:a:a:", times: 43000, seconds: 3}
 maskTimed: "dots":     {unit: "a.b.c.", times: 43000, seconds: 3}
 maskTimed: "key runs": {unit: "a-key-", times: 43000, seconds: 3}
 maskTimed: "ats":      {unit: "a@a@", times: 65000, seconds: 3}
+// the lines that made the regex engine panic (its backtracking limit; no `try` catches that) in a rule of 618f4f3b
+maskTimed: "a column log":   {unit: strings.Repeat("name: a_key ", 100) + "\n", times: 200, seconds: 3}
+maskTimed: "json name lists": {unit: strings.Repeat("{\"name\": \"a_key\", \"name\": \"b_key\"}, ", 30) + "\n", times: 200, seconds: 3}
+
+rolloutEvidence: "a masking child that dies": {
+	why: "the program that masks the app's text exits 101: the logs and the termination message are NOT READ and none of their text is printed or kept, and the release still rolls back, frees its lease and ends with kubectl's own error"
+	scenario: {
+		pods: [(#Pod & {
+			name: "aprende-electric-mmm", restarts: 2
+			state: waiting: {reason: "CrashLoopBackOff", message: "back-off 40s restarting failed container=electric"}
+			lastState: terminated: {exitCode: 1, reason: "Error", message: "termination text of the app"}
+		}).out]
+		logs: {
+			"aprende-electric-mmm/electric":          "current text of the app\n"
+			"aprende-electric-mmm/electric/previous": "previous text of the app\n"
+		}
+	}
+	maskChildDies: true
+	says: [
+		"termination message of aprende-electric-mmm/electric: NOT READ: the masking failed (exit 101), so the text was not kept",
+		"container electric log (current): NOT READ: the masking failed (exit 101), so the text was not kept",
+		"container electric log (previous run): NOT READ: the masking failed (exit 101), so the text was not kept",
+		"INCOMPLETE: 3 part(s) NOT READ",
+	]
+	silent: ["text of the app", "is complete: every part was read"]
+	noFile: true
+}
+
+rolloutEvidence: "a very large log of columns": {
+	why: "a log of 200 lines of 100 `name: a_key` each (240 KB) took the whole release down before its rollback when masked in the release's own process; masked in a child, the release rolls back with the log kept and masked in the file"
+	scenario: {
+		pods: [(#Pod & {name: "aprende-electric-ccd"}).out]
+		logs: "aprende-electric-ccd/electric": strings.Join([for i in list.Range(0, 200, 1) {strings.Repeat("name: a_key ", 100)}], "\n") + "\n"
+	}
+	says: ["container electric log (current): 200 lines read", "the evidence of deployment/aprende-electric is complete"]
+	fileSays: ["name: a_key"]
+	fileSilent: []
+}

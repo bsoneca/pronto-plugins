@@ -51,6 +51,8 @@ use registry.nu
 use nslease.nu
 use tenant.nu
 use cluster.nu
+export use mask.nu [mask-credentials mask-message]
+const mask_module = (path self mask.nu)
 
 # The operators the preflight reads: where each runs and the image tag that states its version.
 const operator_pods = [
@@ -160,38 +162,6 @@ sys.stderr.write(err.decode("utf-8","replace")); sys.exit(p.returncode)'
 	{ok: ($w.exit_code == 0), why: (mask-message ($w.stderr | str trim))}
 }
 
-# The text with credentials hidden. A pattern cannot know every form, so it errs toward hiding: from a sensitive name (password, secret, token, cookie, session,
-# signature, credential, authorization, dsn, key, and a name that holds one: `AWS_SECRET_ACCESS_KEY`, `db_key`; and `auth`, `_auth`, `jwt`, `sig` as whole names) through the
-# separator that follows it (`=`, `:`, `,`, `=>`, `%3D`, `%3A`, or whitespace and a quote, with a quote or an escaped quote before it) to the end of the line is hidden; so is a URL's userinfo up to the last
-# `@` of its token (with a scheme or without: `user:pass@host`, but never the `@` of an image's `@sha256:` digest, which is masked as a long token alone), an email address, a flag's value (`--password x`), a bearer or basic header, a JSON web token, the well
-# known token prefixes, any run of 40 or more token characters, and a private key block. Control characters go too (a log's colours). What it does not cover is said in node/README.md.
-export def mask-credentials [text: string]: nothing -> string {
-	$text
-	| str replace -r -a '\x1b\[[0-9;]*[A-Za-z]' ''
-	| str replace -r -a '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]' ' '
-	| str replace -r -a r#'(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----|$)'# '***private key***'
-	| str replace -a '@sha256:' (char -u e000)
-	| str replace -r -a r#'(?i)([a-z][a-z0-9+.-]{0,30}://)\S{0,512}@'# '${1}***@'
-	| str replace -r -a r#'(?i)\b[a-z0-9._~%+-]{1,64}:[^\s@/]{1,256}@'# '***@'
-	| str replace -r -a r#'(?i)[a-z0-9._%+-]{1,64}@[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,8}'# '***@***'
-	| str replace -r -a r#'(?i)(--?[a-z0-9_-]{0,48}(?:pass|pwd|secret|token|key|cookie|session|signature|credential|dsn)[a-z0-9_-]{0,48}[ =]+)\S+'# '${1}***'
-	| str replace -r -a r#'(?i)(\bname["']?\s*[:=]\s*["']?[a-z0-9_.-]{0,64}(?:pass|pwd|secret|token|key|cookie|session|signature|credential|authorization|dsn)[a-z0-9_.-]{0,64}["']?\s*[,/;]?\s*["']?value["']?\s*[:=]\s*)[^\n]*'# '${1}***'
-	| str replace -r -a r#'(?i)([a-z0-9_.-]{0,64}(?:pass|pwd|secret|token|cookie|session|signature|credential|authorization|dsn|key)[a-z0-9_.-]{0,64}(?:\\{0,3}["'])?\s*(?:=>|[:=,]|%3[ad]))[^\n]*'# '${1}***'
-	| str replace -r -a r#'(?i)([a-z0-9_.-]{0,64}(?:pass|pwd|token)[a-z0-9_.-]{0,64}\s+["'])[^\n]*'# '${1}***'
-	| str replace -r -a r#'(?i)([a-z0-9._-]{0,64}(?:auth|jwt|sig)\s*(?:=|%3[ad]))[^\n]*'# '${1}***'
-	| str replace -r -a r#'(?i)([a-z0-9.]{0,64}_auth\s*:|\\{0,3}"(?:auth|jwt|sig)\\{0,3}"\s*:\s*\\{0,3}["'])[^\n]*'# '${1}***'
-	| str replace -r -a r#'(?i)\b(bearer|basic|token)\s+[a-z0-9._~+/=-]{8,}'# '${1} ***'
-	| str replace -r -a r#'\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-|sk-|sk_live_|pk_live_|AKIA|ASIA|AIza)[A-Za-z0-9_-]{8,}'# '***'
-	| str replace -r -a r#'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*'# '***'
-	| str replace -a (char -u e000) '@sha256:'
-	| str replace -r -a r#'[A-Za-z0-9+/_-]{40,}={0,2}'# '***'
-}
-
-# A message that is printed (or kept as one): its lines are joined first, so that hiding to the end of the line covers the lines after it too, then it is masked.
-export def mask-message [text: string]: nothing -> string {
-	mask-credentials ($text | str replace -r -a '\s*[\r\n]+\s*' ' / ')
-}
-
 # The text with what the CI runner would read as a command broken up: `##[` (read anywhere in a line) and `::`.
 def break-commands [text: string]: nothing -> string {
 	$text | str replace -a '##[' '# #[' | str replace -r -a ':{2,}' ': :'
@@ -241,6 +211,32 @@ def evidence-why [r: record]: nothing -> string {
 	let short = ($masked | split row " / " | last 2 | str join " / ")
 	let short = (if $cut { ([$short $marker] | where {|t| $t != "" } | str join " / ") } else { $short })
 	$"exit ($r.exit_code)(if ($short | is-empty) { '' } else { ': ' + $short })"
+}
+
+# The app's text masked in a child process (nu, or PRONTO_EVIDENCE_NU), bounded like a read: {ok, text, why}. A regex that fails inside it (the regex engine's backtracking limit is a panic,
+# which no `try` catches) ends the child, never the release; a child that fails, takes too long or cannot be started gives no text at all, so none of the unmasked text is ever printed or kept.
+def mask-child [text: string, mode: string, deadline: datetime]: nothing -> record {
+	let left = (($deadline - (date now)) / 1sec)
+	if $left <= 0 { return {ok: false, text: "", why: "skipped: the evidence's time budget was spent"} }
+	let python = ($env.PRONTO_EVIDENCE_PYTHON? | default "python3")
+	if (which $python | is-empty) { return {ok: false, text: "", why: $"($python) is missing, so the masking cannot be bounded"} }
+	let child = ($env.PRONTO_EVIDENCE_NU? | default $nu.current-exe)
+	let secs = ([$left (evidence-bound PRONTO_EVIDENCE_CALL_SECONDS $evidence_call_seconds)] | math min | into string)
+	let fn = if $mode == "message" { "mask-message" } else { "mask-credentials" }
+	let script = $"use '($mask_module)' ($fn); let t = \(open --raw /dev/stdin | decode utf-8); ($fn) $t"
+	let runner = 'import subprocess,sys,os,signal
+t=float(sys.argv[1])
+p=subprocess.Popen(sys.argv[2:],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+try:
+    out,_=p.communicate(sys.stdin.buffer.read(),timeout=t)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid,signal.SIGKILL)
+    try: p.communicate(timeout=2)
+    except Exception: pass
+    sys.exit(124)
+sys.stdout.buffer.write(out); sys.exit(p.returncode)'
+	let r = (try { $text | ^$python -I -c $runner $secs $child --no-config-file -c $script | complete } catch { {exit_code: 127, stdout: "", stderr: ""} })
+	if $r.exit_code == 0 { {ok: true, text: ($r.stdout | str trim --right), why: ""} } else if $r.exit_code == 124 { {ok: false, text: "", why: "the masking took longer than its time bound and was stopped"} } else { {ok: false, text: "", why: $"the masking failed \(exit ($r.exit_code)), so the text was not kept"} }
 }
 
 # A read's answer as JSON, parsed on its own: {ok, value, why}. A read that failed, or an answer that is not JSON, is not read.
@@ -351,11 +347,10 @@ def rollout-evidence-read [target: string, ns: string, why: string, ev: record] 
 			for pod in ($ordered | first $evidence_pods) {
 				let r = (try { pod-evidence $pod $ns $deadline (do $is_new $pod) ($nh != "") } catch {|e|
 					evidence-line $"  pod ($pod.metadata?.name? | default '?'): NOT READ: its account stopped early: (mask-message $e.msg)"
-					{unread: 1, left: 0, file: [], containers: [], name: ($pod.metadata?.name? | default "")}
+					{unread: 1, left: 0, terms: [], containers: [], name: ($pod.metadata?.name? | default "")}
 				})
 				$unread += $r.unread
 				$left += $r.left
-				$file = ($file | append $r.file)
 				$described = ($described | append $r)
 			}
 		}
@@ -381,16 +376,23 @@ def rollout-evidence-read [target: string, ns: string, why: string, ev: record] 
 			$left += 1
 		} else {
 			for pd in $described {
+				for t in ($pd.terms? | default []) {
+					let tm = (mask-child $t.text "message" $deadline)
+					if $tm.ok { $file = ($file | append $"=== ($t.who) termination message\n($tm.text)") } else {
+						evidence-line $"    termination message of ($t.who): NOT READ: ($tm.why)"
+						$unread += 1
+					}
+				}
 				if ($pd.containers | is-empty) { continue }
 				evidence-line $"  logs of pod ($pd.name):"
 				for c in $pd.containers {
 					let cur = (bounded-kubectl $deadline logs $pd.name -n $ns -c $c.name $"--tail=($evidence_log_lines)" $"--limit-bytes=($evidence_log_bytes)")
-					let got = (evidence-log $"container ($c.name) log \(current)" $cur)
+					let got = (evidence-log $"container ($c.name) log \(current)" $cur $deadline)
 					$unread += $got.unread
 					if $got.text != "" { $file = ($file | append $"=== ($pd.name)/($c.name) log \(current)\n($got.text)") }
 					if $c.restarts > 0 {
 						let prev = (bounded-kubectl $deadline logs $pd.name -n $ns -c $c.name --previous $"--tail=($evidence_log_lines)" $"--limit-bytes=($evidence_log_bytes)")
-						let gone = (evidence-log $"container ($c.name) log \(previous run)" $prev)
+						let gone = (evidence-log $"container ($c.name) log \(previous run)" $prev $deadline)
 						$unread += $gone.unread
 						if $gone.text != "" { $file = ($file | append $"=== ($pd.name)/($c.name) log \(previous run)\n($gone.text)") }
 					} else {
@@ -424,7 +426,7 @@ def pod-evidence [pod: record, ns: string, deadline: datetime, is_new: bool, kno
 	let name = $pod.metadata.name
 	mut unread = 0
 	mut left = 0
-	mut file = []
+	mut terms = []
 	mut containers = []
 	let which = if not $known { "" } else if $is_new { " [new ReplicaSet]" } else { " [older ReplicaSet]" }
 	let ending = if ($pod.metadata?.deletionTimestamp? | default null) != null { $" TERMINATING since ($pod.metadata.deletionTimestamp)" } else { "" }
@@ -448,7 +450,7 @@ def pod-evidence [pod: record, ns: string, deadline: datetime, is_new: bool, kno
 			evidence-line $"      state: (evidence-state ($s.state? | default {}))"
 			evidence-line $"      last state: (evidence-state ($s.lastState? | default {}))"
 			for m in [(state-message ($s.state? | default {})) (state-message ($s.lastState? | default {}))] {
-				if $m != "" { $file = ($file | append $"=== ($name)/($c.name) termination message\n(mask-message $m)") }
+				if $m != "" { $terms = ($terms | append {who: $"($name)/($c.name)", text: $m}) }
 			}
 			$containers = ($containers | append {name: $c.name, restarts: ($s.restartCount? | default 0)})
 		}
@@ -473,19 +475,24 @@ def pod-evidence [pod: record, ns: string, deadline: datetime, is_new: bool, kno
 			}
 		}
 	}
-	{name: $name, unread: $unread, left: $left, file: $file, containers: $containers}
+	{name: $name, unread: $unread, left: $left, terms: $terms, containers: $containers}
 }
 
 # A log read: {unread: 1 when it was not read, text: its masked text for the file}. The output says only whether it was read and how long.
-def evidence-log [label: string, r: record]: nothing -> record {
+def evidence-log [label: string, r: record, deadline: datetime]: nothing -> record {
 	if $r.exit_code != 0 {
 		evidence-line $"    ($label): NOT READ: (evidence-why $r)"
 		return {unread: 1, text: ""}
 	}
 	let lines = ($r.stdout | lines | where {|l| $l | str trim | is-not-empty })
 	if ($lines | is-empty) { evidence-line $"    ($label): read, and empty"; return {unread: 0, text: ""} }
+	let m = (mask-child ($lines | str join "\n") "log" $deadline)
+	if not $m.ok {
+		evidence-line $"    ($label): NOT READ: ($m.why)"
+		return {unread: 1, text: ""}
+	}
 	evidence-line $"    ($label): ($lines | length) lines read \(their text is in the file named below)"
-	{unread: 0, text: (mask-credentials ($lines | str join "\n"))}
+	{unread: 0, text: $m.text}
 }
 
 # `kubectl rollout status` of a Deployment (or a pod's workload) with the evidence of a failure printed first: the error is kubectl's own, as `kubectl-ok` makes it.
