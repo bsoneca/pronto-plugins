@@ -459,6 +459,7 @@ import "list"
 	// object, and it is not `deleteAfterDays`, which ends objects by age). Needs versioning, which it turns on.
 	keepNoncurrentDays?: int & >0
 	if keepNoncurrentDays != _|_ {versioning: true}
+
 	// Of the versions that stopped being live, the newest this many are kept and older ones deleted, whatever their age: the rule `pronto-flags setup`
 	// writes on a flags bucket (50). Needs versioning, which it turns on.
 	keepNewerVersions?: int & >0
