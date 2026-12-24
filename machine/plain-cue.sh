@@ -89,7 +89,16 @@ fi
 [ -x "$budget/cue" ] || { echo "plain-cue: the budget is not installed ($budget/cue): run bin/pronto-machine install first" >&2; exit 1; }
 [ -x "$dir/../opt/cue/bin/cue" ] || [ -e "$mise_data/shims/cue" ] || { echo "plain-cue: no cue to run behind the budget: Homebrew's keg ($dir/../opt/cue/bin/cue) and mise's shim ($mise_data/shims/cue) are both missing" >&2; exit 1; }
 # `cue version` evaluates nothing and never claims, so it passes without deno: the wrapper's own deno and slot.ts are checked here.
-deno=$(command -v deno 2>/dev/null || ls "$HOME"/.local/share/mise/installs/github-denoland-deno/*/deno 2>/dev/null | tail -1 || true)
+# The same deno the wrapper runs: the first on the PATH that is a program, not a script named deno (a test's stand-in), else mise's.
+deno=
+set -f; IFS=:
+for d in $PATH; do
+  [ -f "$d/deno" ] && [ -x "$d/deno" ] || continue
+  [ "$(head -c 2 "$d/deno")" = '#!' ] && continue
+  deno=$d/deno; break
+done
+set +f; unset IFS
+[ -n "$deno" ] || deno=$(ls "$HOME"/.local/share/mise/installs/github-denoland-deno/*/deno 2>/dev/null | tail -1 || true)
 slot=$budget/cue-budget/slot.ts; [ -f "$slot" ] || slot=$budget/slot.ts
 if [ -z "$deno" ] || ! "$deno" --version >/dev/null 2>&1 || [ ! -f "$slot" ]; then
   echo "plain-cue: the wrapper would run every evaluation unbudgeted: it needs deno (found: ${deno:-none}) and slot.ts ($slot); nothing changed" >&2

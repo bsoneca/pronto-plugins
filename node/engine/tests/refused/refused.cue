@@ -129,6 +129,19 @@ replacesCrud:           schema.#Release & _base & {replaces: ["crud"], services:
 serviceHealthRelative:  schema.#Release & _base & {services: billing: {port: 8688, health: "auth/keyguard"}} // PRONTO-2361
 serviceHealthQuery:     schema.#Release & _base & {services: billing: {port: 8688, health: "/x?a=b"}}
 serviceHealthQuote:     schema.#Release & _base & {services: billing: {port: 8688, health: "/x\"; id; \""}}
+// PRONTO-2058: a service named for a Service CloudNativePG makes for the release's database Cluster (`<cluster>-r`, `-ro`, `-rw`); `serviceNearDb` is the same release with a name that collides with nothing
+_dbCluster: {apiVersion: "postgresql.cnpg.io/v1", kind: "Cluster", metadata: {name: "app-db", namespace: "app"}, spec: {instances: 1}}
+_pushedImage: {tag: "release", digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+serviceNamedDbRw: (schema.#Manifests & {
+	app:      {name: "app", namespace: "app", image: pushed: "app-db-rw": _pushedImage}
+	release:  schema.#Release & _base & {services: "app-db-rw": port: 8688}
+	upstream: [_ns, _dbCluster]
+}).objects
+serviceNearDb: (schema.#Manifests & {
+	app:      {name: "app", namespace: "app", image: pushed: "x-db": _pushedImage}
+	release:  schema.#Release & _base & {services: "x-db": port: 8688}
+	upstream: [_ns, _dbCluster]
+}).objects
 clockPathQuote:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x\"; id; \""}} // PRONTO-2272
 clockPathSubshell:      schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x$(id)"}}
 clockPathBacktick:      schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x`id`"}}

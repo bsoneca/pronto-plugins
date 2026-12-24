@@ -104,7 +104,18 @@ case "$1" in vet|export|eval|def|cmd|trim) ;; *) exec "$real" "$@" ;; esac
 
 slot=$self/cue-budget/slot.ts
 [ -f "$slot" ] || slot=$self/slot.ts
-deno=$(command -v deno || ls "$HOME"/.local/share/mise/installs/github-denoland-deno/*/deno 2>/dev/null | tail -1)
+# The deno that runs the budget is the first on the PATH that is a program: a script named deno (a test's stand-in,
+# which answers for deno with its own output) is passed over, as the wrapper passes over another budget wrapper named cue, since
+# whatever it prints would come back in place of cue's answer. Else mise's install of it.
+deno=
+set -f; IFS=:
+for d in $PATH; do
+  [ -f "$d/deno" ] && [ -x "$d/deno" ] || continue
+  [ "$(head -c 2 "$d/deno")" = '#!' ] && continue
+  deno=$d/deno; break
+done
+set +f; unset IFS
+[ -n "$deno" ] || deno=$(ls "$HOME"/.local/share/mise/installs/github-denoland-deno/*/deno 2>/dev/null | tail -1)
 # Best effort: without deno (an image build, a bare runner) cue runs as it would without the budget.
 [ -x "$deno" ] && [ -f "$slot" ] || { echo "cue: no deno for the memory budget; running unbudgeted" >&2; exec "$real" "$@"; }
 

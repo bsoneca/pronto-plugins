@@ -1277,3 +1277,44 @@ Deno.test("a plain cue without a keg ahead of one with a keg is passed over", as
   assertEquals(r.code, 0, r.stderr);
   assertMatch(r.stdout, /^keg cue export \.\/spec/);
 });
+
+// A stand-in deno a test puts on the PATH (a script that prints something of its own) is no runtime: the budget and the
+// export cache run on a real deno, found behind it, so what cue answers does not depend on what a test fakes.
+const standIn = async (dir: string) => {
+  await Deno.mkdir(`${dir}/standin`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/standin/deno`, `#!/bin/sh\necho "stand-in deno $*"\nexit 0\n`);
+  await Deno.chmod(`${dir}/standin/deno`, 0o755);
+};
+
+Deno.test("a stand-in deno first on the PATH changes nothing: cue's output returns and the evaluation is still claimed", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await standIn(dir);
+  const r = await run(dir, ["export", "./spec"], { PATH: `${runtime}:${dir}/bin:${dir}/standin:${deno}:${sysPath}`, CUE_UNKNOWN_GB: "1" });
+  assertEquals(r.code, 0, r.stderr);
+  assertMatch(r.stdout, /^real cue export \.\/spec/);
+  assert.ok(!/stand-in/.test(r.stdout + r.stderr), r.stdout + r.stderr);
+  assertMatch(r.stderr, /slot: cue /, "claimed from the pool: not run unbudgeted");
+});
+
+Deno.test("with only a stand-in deno on the PATH, the deno mise installed is the runtime", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await standIn(dir);
+  await Deno.mkdir(`${dir}/.local/share/mise/installs/github-denoland-deno/2.5.0`, { recursive: true });
+  await Deno.symlink(Deno.execPath(), `${dir}/.local/share/mise/installs/github-denoland-deno/2.5.0/deno`);
+  const r = await run(dir, ["export", "./spec"], { PATH: `${runtime}:${dir}/bin:${dir}/standin:${sysPath}`, CUE_UNKNOWN_GB: "1" });
+  assertEquals(r.code, 0, r.stderr);
+  assertMatch(r.stdout, /^real cue export \.\/spec/);
+  assertMatch(r.stderr, /slot: cue /, "claimed from the pool: not run unbudgeted");
+});
+
+Deno.test("with no real deno anywhere, cue runs as asked and says it is unbudgeted", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await standIn(dir);
+  const r = await run(dir, ["export", "./spec"], { PATH: `${runtime}:${dir}/bin:${dir}/standin:${sysPath}`, CUE_UNKNOWN_GB: "1" });
+  assertEquals(r.code, 0, r.stderr);
+  assertMatch(r.stdout, /^real cue export \.\/spec/);
+  assertMatch(r.stderr, /no deno for the memory budget; running unbudgeted/);
+});
