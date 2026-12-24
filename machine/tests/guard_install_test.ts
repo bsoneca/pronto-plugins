@@ -538,7 +538,7 @@ Deno.test("the current guard does not run: nothing is touched, whatever runs bes
     const pid = await m.pid(L0), sha = await m.sha(m.bin(L0));
     const r = await m.guard("install");
     assertEquals(r.code, 1, r.out + r.err);
-    assertMatch(r.err, /does not run and .* is left over: not touching either/);
+    assertMatch(r.err, /does not run and .* does: not touching either/);
     assertEquals(await m.pid(L0), pid, "the guard that runs is not stopped");
     assertEquals(await m.sha(m.bin(L0)), sha);
   } finally { await m.done(); }
@@ -622,7 +622,7 @@ Deno.test("a TERM to the install cancels it: it does not go on to replace the gu
     assertEquals(await m.pid(), pid, "the guard is the same process");
     assertEquals(await m.sha(m.bin()), sha);
     assertEquals(await exists(m.bin(L1)), false, "nothing was put in place after the TERM");
-    const lock = await Deno.stat(`${m.root}/.cache/pronto`);
+    const lock = await Deno.stat(`${m.root}/.cache/pronto/cue-guard`);
     assertEquals((lock.mode ?? 0) & 0o777, 0o700, "the lock lives in a folder only the owner can use");
     assertEquals((await m.guard("install")).code, 0, "and the lock was released");
   } finally { await m.done(); }
@@ -661,5 +661,46 @@ Deno.test("a restore after the first install was killed once it had recorded cur
     const r = await m.guard("restore");
     assertEquals(r.code, 0, r.out + r.err);
     assertEquals(await m.running(), [L0]);
+  } finally { await m.done(); }
+});
+
+Deno.test("with the current guard down, an install killed after the binary or the plist is placed does not lock the Mac out: the next install repairs it", async () => {
+  for (const step of ["put-bin", "put-plist"]) {
+    const m = new Machine();
+    try {
+      await m.start();
+      assertEquals((await m.guard("install")).code, 0); // L1 current
+      await m.launchctl("bootout", `system/${L1}`); // the current guard goes down
+      assertEquals((await m.running()).length, 0);
+      await m.hook(step, "KILL");
+      assert.ok((await m.guard("install")).code !== 0, step); // a repairing install, killed on the way: the other label holds files, no job
+      assertEquals((await m.running()).length, 0, `${step}: no guard runs`);
+      const r = await m.guard("install");
+      assertEquals(r.code, 0, `${step}: ${r.out}${r.err}`);
+      assertEquals((await m.running()).length, 1, step);
+      assertEquals((await m.guard("check")).code, 0, step);
+    } finally { await m.done(); }
+  }
+});
+
+Deno.test("with a leftover guard running beside a current one that is down, nothing is touched and the message says how to go on, and that way works", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    assertEquals((await m.guard("install")).code, 0); // L1 current, previous = the first guard
+    await m.launchctl("bootout", `system/${L1}`);
+    await Deno.copyFile(`${m.state}/previous/guard`, m.bin(L0)); await Deno.chmod(m.bin(L0), 0o755);
+    await Deno.copyFile(`${m.state}/previous/plist`, m.plist(L0)); await Deno.chmod(m.plist(L0), 0o644);
+    await m.start();
+    const pid = await m.pid(L0);
+    const r = await m.guard("install");
+    assertEquals(r.code, 1, r.out + r.err);
+    assertMatch(r.err, /sudo launchctl bootout system\/dev\.pronto\.cue-guard; no guard runs until the next step\), then run: bin\/pronto-machine guard install/);
+    assertEquals(await m.pid(L0), pid, "nothing was touched");
+    await m.launchctl("bootout", `system/${L0}`); // the step the message gives
+    const fixed = await m.guard("install");
+    assertEquals(fixed.code, 0, fixed.out + fixed.err);
+    assertEquals((await m.running()).length, 1);
+    assertEquals((await m.guard("check")).code, 0);
   } finally { await m.done(); }
 });

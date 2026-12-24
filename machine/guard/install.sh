@@ -311,12 +311,16 @@ settle() {
     if loaded "$st_l" || [ -e "$(bin_of "$st_l")" ] || [ -e "$(plist_of "$st_l")" ]; then
       if [ -z "$cur" ]; then
         # No guard is recorded: files without a job are what an install killed on a Mac with no guard left behind; a job is not touched.
-        ! loaded "$st_l" || die "$st_l runs and no guard is recorded as current: not touching it"
+        ! loaded "$st_l" || die "$st_l runs and no guard is recorded as current: not touching it. To go on, stop it (sudo launchctl bootout system/$st_l; no guard runs until the next step), then run: bin/pronto-machine guard install"
         echo "guard: removing the files of $st_l, left by an install that did not finish"
         retire "$st_l" || die "$st_l would not stop"
         continue
       fi
-      is_running "$cur" || die "the current guard ($cur) does not run and $st_l is left over: not touching either; look at $log"
+      # The current guard is down. Leftover files with no job are what an install killed on the way left: they are removed, and the install that
+      # follows is what repairs. A leftover that runs is not touched, since it may be the only guard there is.
+      if ! is_running "$cur" && loaded "$st_l"; then
+        die "the current guard ($cur) does not run and $st_l does: not touching either. To go on, stop $st_l (sudo launchctl bootout system/$st_l; no guard runs until the next step), then run: bin/pronto-machine guard install, which puts a new guard in place of both; see $log"
+      fi
       echo "guard: removing $st_l, left over by an install that did not finish"
       retire "$st_l" || die "$st_l would not stop"
     fi
@@ -419,7 +423,7 @@ finish() {
   set +e
   if [ "$swapping" = 1 ]; then
     echo "guard: the install stopped before the new guard was proved; taking it out" >&2
-    rollback
+    ( rollback )
     [ "$rc" != 0 ] || rc=1
   fi
   [ -z "$work" ] || rm -rf "$work"
@@ -458,7 +462,7 @@ esac
 # descriptor 9 (perl: macOS's lockf takes a path and runs a command, which would leave the work in a process a TERM to this one does not stop). The lock
 # belongs to the open file, so the kernel releases it whenever this script ends, however it ends; the commands this script runs get descriptor 9 closed.
 # A second run is refused at once, before it has changed anything: it would settle on the same label as the first and its rollback would take out the guard the first proved.
-lockdir=${HOME:?HOME is not set}/.cache/pronto
+lockdir=${HOME:?HOME is not set}/.cache/pronto/cue-guard
 mkdir -p "$lockdir" && chmod 700 "$lockdir" || die "cannot make $lockdir"
 [ "$(stat -f %u "$lockdir")" = "$(id -u)" ] || die "$lockdir is not the owner's"
 exec 9>>"$lockdir/cue-guard-install.lock"
@@ -526,7 +530,7 @@ if activate "$src_bin" "$src_bin_sha" "$work/plist" "$plist_sha" "$version_wante
 fi
 if [ "$swapping" = 1 ]; then
   echo "guard: the new guard did not prove itself" >&2
-  rollback
+  ( rollback )
 else
   echo "guard: the new guard runs; the install could not finish tidying up (see above)" >&2
 fi
