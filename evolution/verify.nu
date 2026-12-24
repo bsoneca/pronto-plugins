@@ -2,6 +2,7 @@
 def main [] {
     if $nu.os-info.name == 'macos' {
         ^./saytw --script tools.nu mise exec deno@2.5.0 -- /bin/sh evolution/native-check.sh
+        ^./saytw --script tools.nu mise exec deno@2.5.0 github:cue-lang/cue@0.16.1 -- deno run --no-config --cached-only -A evolution/experiment-check.js
     }
     let script = './evolution/run.nu'
     let owners = ^./saytw --script $script lookup | from json

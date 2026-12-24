@@ -41,12 +41,13 @@ stage() {
   rm -rf "$dest/.git"
   if [[ $src == "$root/fetch-$1" ]]; then gmv -nT "$src" "$cache/$revision"; fi
   cp evolution/academy-probe.js "$dest/probe.js"
+  cp evolution/academy-worker.js "$dest/"
 }
 observe() {
   event=$1
   mkdir "$root/scratch-$1"
-  run_slot gtimeout -k 2 30 /bin/sh evolution/native.sh "$root/$1" "$root/scratch-$1" probe.js > "$root/$1.out"
-  printf '%s\n' "$2" | cmp -s - "$root/$1.out" || { echo "Unexpected $1 Academy states" >&2; exit 1; }
+  run_slot gtimeout -k 2 30 /bin/sh evolution/native.sh "$root/$1" "$root/scratch-$1" probe.js > /dev/null 2>&1
+  printf '%s\n' "$2" | cmp -s - "$root/scratch-$1/states" || { echo "Unexpected $1 Academy states" >&2; exit 1; }
 }
 stage parent 6eb5b8ecec4b20e3118ccbdad1daace692876598 eafd7c97c0891ca21d71666d72225ffc0d817e32
 stage repair fed7b68407ed403a4009ad2aaa67986dbfae70c2 df1b0cd3de05d0342153faf6abf2f7a599c4185d

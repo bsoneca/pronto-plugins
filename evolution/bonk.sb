@@ -1,6 +1,7 @@
 (version 1)
 (deny default)
 (import "system.sb")
+(deny file-write-create (prefix "/cores/"))
 (deny network*)
 (allow network-bind network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote ip "localhost:*"))
