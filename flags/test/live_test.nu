@@ -634,7 +634,7 @@ $"#!/bin/sh\necho \"$@\" >> ($dir)/gh.log\n" | save -f $"($fakegh)/gh"
 chmod +x $"($fakegh)/gh"
 pspec true "light"
 let f12 = (rlive [push $app --flip premium=false --dry-run] {PATH: ([$fakegh] | append $env.PATH)})
-check ($f12.exit_code == 0 and ($f12.stdout | str contains "dry run: nothing written") and (recorded | length) == $rec12 and not ($"($dir)/gh.log" | path exists)) "--dry-run: record not called, gh not touched"
+check ($f12.exit_code == 0 and ($f12.stdout | str contains "dry run: nothing written") and (recorded | length) == $rec12 and not ($"($dir)/gh.log" | path exists)) $"--dry-run: record not called, gh not touched \(exit ($f12.exit_code), stderr: ($f12.stderr)\)"
 
 # (13) --sync keeps PRONTO-1191: it writes the spec's reach (accounts), and there is nothing to record.
 pspec false "light"
@@ -849,9 +849,26 @@ let rkq_text = "flags: {\n\t(_n.cs): { // was (old): {\n\t\tdefault: false\n\t}\
 let rkq = (ref-fixture comment $rkq_text)
 let rkq1 = (ref-splice $rkq creator_studio "true")
 check ($rkq1.exit_code == 0 and ($rkq1.stdout | str contains "default: true")) "splice: a `): {` in a comment after the key does not widen the expression"
-let rkj = (ref-fixture versioned2 "flags: {\n\t(strings.ToLower(\"CREATOR_STUDIO\")): {default: false}\n}\n" "import \"example.com/x/strings@v0\"\n")
+# A real cue module, so that an import carried under its alias is evaluated: `@v0` on the path, and `[` after the alias.
+def ref-module [name: string, body: string, imports: string]: nothing -> string {
+	let d = (ref-fixture $name $body $imports)
+	mkdir $"($d)/cue.mod" $"($d)/names"
+	"module: \"example.com/m@v0\"\nlanguage: version: \"v0.9.0\"\n" | save -f --raw $"($d)/cue.mod/module.cue"
+	"package names\ncs: \"creator_studio\"\n" | save -f --raw $"($d)/names/n.cue"
+	$d
+}
+let rkj = (ref-module versioned "flags: {\n\t(names.cs): {default: false}\n}\n" "import \"example.com/m/names@v0\"\n")
 let rki3 = (ref-splice $rkj creator_studio "true")
-check ($rki3.exit_code != 0 and not ($rki3.stderr | str contains "reference \"strings\" not found")) "splice: an import path with `@v0` is named by the path's last part: the import is carried (cue then fails on the package, not on the name)"
+check ($rki3.exit_code == 0 and ($rki3.stdout | str contains "(names.cs): {default: true}")) "splice: an import path with `@v0` is named by the path's last part and carried, and cue resolves through it"
+let rkb = (ref-module indexed "flags: {\n\t(names[\"cs\"]): {default: false}\n}\n" "import \"example.com/m/names\"\n")
+let rkb1 = (ref-splice $rkb creator_studio "true")
+check ($rkb1.exit_code == 0 and ($rkb1.stdout | str contains "default: true")) "splice: an alias followed by `[` carries its import"
+let rkc = (ref-fixture strings "flags: {\n\t(strings.ToLower(\"CREATOR_STUDIO\")): {default: false}\n}\n" "// \"quoted\" word\nimport (\"strings\")\n// a \"comment\" between\n")
+let rkc1 = (ref-splice $rkc creator_studio "true")
+check ($rkc1.exit_code == 0 and ($rkc1.stdout | str contains "default: true")) "splice: a one-line `import (\"p\")` and a comment with a quoted word are read"
+let rks2 = (ref-fixture instring "flags: {\n\t(strings.ToLower(\"X\")): {default: false}\n}\nnote: \"\"\"\nimport \"strings\"\n\"\"\"\n")
+let rks3 = (ref-splice $rks2 x "true")
+check ($rks3.exit_code != 0 and ($rks3.stderr | str contains "reference \"strings\" not found")) "splice: an `import` line inside a string is not carried"
 for odd in ["flags: {\n\tpremium: {default: false}\n\t\"\\(_n.cs)\": {default: false}\n}\n" "flags: {\n\tpremium: {default: false}\n}\nflags: (_n.cs): {default: false}\n"] {
 	let o = (ref-fixture odd $odd)
 	let o1 = (ref-splice $o premium "true")
@@ -1114,7 +1131,7 @@ let ref_head = (^git --git-dir $rorigin commit-tree main^{tree} -p main -m "rec:
 ^git --git-dir $rorigin update-ref refs/heads/fix/flags-record-rec $ref_head
 rm -f $"($dir)/rgh.created"
 rrun [push $rapp --untested "rec"] | ignore
-let r_ref = (rrun [push $rapp --flip reflag --untested "rec"])
+let r_ref = (rrun [push $rapp --flip reflag --untested "rec"] {MISE_PARANOID: "1", MISE_TRUSTED_CONFIG_PATHS: ($rwork | path expand)})
 let ref_spec = (^git -C $rorigin show "fix/flags-record-rec:apps/rec/flags_spec.cue")
 check ($r_ref.exit_code == 0 and (rjournal | last).record == "pr" and ($ref_spec | str contains "(strings.ToLower(\"REFLAG\")): {default: true, local: true}") and ((^git -C $rorigin diff --name-only main fix/flags-record-rec | lines) == ["apps/rec/flags_spec.cue"])) "record: a flag under a reference key from an imported package is recorded, in the app's spec alone"
 

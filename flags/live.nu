@@ -1702,10 +1702,12 @@ def flags-inner [lines: list<string>, depths: list<record<d: int, ml: bool>>]: n
 # The flags written under a reference key: `(expr): {` at depth 1 of the `flags: {` block, as {line, expr}. `expr` is
 # null for a key whose name this tool does not read, so that the record refuses instead of passing over it: a key that
 # opens with `(` but is not `(expr): {` on one line (the expression runs over several lines, or a field follows the
-# colon), an interpolated string key (`"\(expr)": {`) in the block, and the column-0 form `flags: (expr): {`. Other
-# spellings of a computed name (an alias, a comprehension, a key in another file) are not found at all and stay
-# refused only as "no such block". The expression is read up to the first `): {` of the line, so a later one in a
-# comment does not widen it.
+# colon), an interpolated string key (`"\(expr)": {`) in the block, and the column-0 form `flags: (expr): {`. Not
+# found at all, so a flag declared only that way is refused as "no such block": `flags: "\(expr)": {` at column 0,
+# `flags: {(expr): {...}}` on one line, a key after another block or key on the same line, an alias, a comprehension,
+# and a key in another file. Where a literal block for the same flag exists as well, that block is the one edited, and
+# the evaluation that follows (`record-verify`) refuses the record if the unfound key was that flag's own. The expression is read up to
+# the first `): {` of the line, so a later one in a comment does not widen it.
 export def ref-keys [text: string]: nothing -> list<record<line: int, expr: any>> {
 	let lines = ($text | split row "\n")
 	let depths = (line-depths $lines)
@@ -1736,14 +1738,22 @@ export def resolve-ref-keys [file: path, text: string]: nothing -> list<record<l
 	mut head = []
 	mut inblock = false
 	mut started = false
-	for raw in ($text | split row "\n") {
-		let l = (if ($raw | str contains '"') { $raw | str replace -r '("[^"]*")\s*//.*$' '$1' } else { $raw | str replace -r '\s*//.*$' '' } | str trim)
+	let all = ($text | split row "\n")
+	let inside = (line-depths $all)
+	for x in ($all | enumerate) {
+		# A line inside a `"""` string is no import; `import` starts at column 0; a comment-only line is blank.
+		if ($inside | get $x.index).ml { continue }
+		let raw = $x.item
+		let l = (if ($raw | str trim) =~ '^//' { "" } else if ($raw | str contains '"') { $raw | str replace -r '("[^"]*")\s*//.*$' '$1' } else { $raw | str replace -r '\s*//.*$' '' } | str trim)
 		if $inblock {
 			if $l =~ '^\)' { $inblock = false } else { $head = ($head | append $l) }
-		} else if $l =~ '^import\s*\(' {
+		} else if $raw =~ '^import\s*\(.*\)\s*$' and $l =~ '^import\s*\(.*\)$' {
+			$started = true
+			$head = ($head | append ($l | str replace -r '^import\s*\((.*)\)$' '$1' | str trim))
+		} else if $raw =~ '^import\s*\(' {
 			$started = true
 			$inblock = true
-		} else if $l =~ '^import\b' {
+		} else if $raw =~ '^import\b' {
 			$started = true
 			$head = ($head | append ($l | str replace -r '^import\s+' ''))
 		} else if $started and $l != "" { break }
@@ -1765,12 +1775,13 @@ export def resolve-ref-keys [file: path, text: string]: nothing -> list<record<l
 	rm -f $scratch
 	if $r.exit_code != 0 {
 		# cue names the scratch file's line; the key it stands for is the one at that source line.
-		let at = ($r.stderr | parse -r 'zz_refkeys\.cue:(?<n>\d+)' | get -o 0.n)
+		let said = ($r.stderr | lines | where {|l| not ($l | str starts-with "slot:") } | str join "\n" | str trim)
+		let at = ($said | parse -r 'zz_refkeys\.cue:(?<n>\d+)' | get -o 0.n)
 		let which = if $at == null { "" } else {
 			let i = (($at | into int) - $first)
 			if $i >= 0 and $i < ($keys | length) { $" \(the key at line (($keys | get $i).line + 1))" } else { "" }
 		}
-		error make {msg: $"flags: record: cue cannot evaluate the reference keys of ($file | path basename)($which): ($r.stderr | str trim): refused"}
+		error make {msg: $"flags: record: cue cannot evaluate the reference keys of ($file | path basename)($which): ($said): refused"}
 	}
 	let got = ($r.stdout | from json)
 	if ($got | describe | str starts-with "list") == false or ($got | length) != ($keys | length) {
