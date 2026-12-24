@@ -1,0 +1,11 @@
+# The cue guard's numbers, in GiB, in one place (README.md, "Where the numbers come from").
+# Only `limit` is compiled into the daemon, which reads no file at run time. `install` refuses a limit that is not above the
+# pool's cue memory budget (what slot.ts admits: CUE_MEM_GB, else ~/.config/pronto/cue-mem-gb, else half the RAM), or whose
+# peak does not fit what the Mac has left: limit + overshoot must stay within the RAM less `others`.
+#   limit      the guard stops the largest cues when together they hold more than this
+#   others     the most the rest of the Mac holds at a busy moment, measured: 33 (every process but cue, with the Docker VM
+#              that runs now) + 6 (the kernel's wired memory) + 24 (the factory VM) + 12 (the release builder's VM)
+#   overshoot  the most memory that appears between two looks (50 ms) with 40 cues growing at 3.5 GiB/s each, measured
+limit=44
+others=75
+overshoot=8

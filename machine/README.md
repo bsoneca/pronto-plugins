@@ -113,7 +113,15 @@ it). `status` is the check: run from an up-to-date checkout, it compares the fou
 `vetted.ts`, `watchdog.sh`), the watchdog's plist and whether launchd holds the job, and prints what differs with both
 hashes and when the installed file was written. A lead's pass runs it; `install` from the same checkout settles it.
 
+## The cue guard
+
+`machine/guard/` is a root daemon under all of this: it stops the largest `cue` processes when together they hold more than its limit (`guard/limits`), looking every 50 ms,
+and the wrapper tells the person when it stopped their run. Its source, rule, measurements, install and way back (`bin/pronto-machine guard install|restore|check`) are in
+[guard/README.md](guard/README.md); it is installed apart from the budget above and `install` here does not touch it.
+
 ## Tests
+
+`deno test -A machine/tests/guard_test.ts`: the cue guard (above): its decisions, the stand-ins it stops and spares, its log, forty growing stand-ins, and its install and way back in a folder that stands for the machine's root.
 
 `deno test -A machine/tests/slot_wedge_test.ts`: what the wedge detector counts as progress (a scenario's browser under the stack, not the stack's ticks).
 

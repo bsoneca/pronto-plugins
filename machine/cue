@@ -52,6 +52,39 @@ self=$(cd "$(dirname "$0")" && pwd)
 # C locale, whose decimal is a point. Under pt_BR `printf "%.1f"` says "20,0", which slot.ts refused,
 # and "20.00" in a learned file read as 20. Only awk's: cue and the commands under it keep the caller's.
 awk() { LC_ALL=C command awk "$@"; }
+# guardnote <exit code> <epoch it started>: the cue guard (machine/guard), a root daemon that stops the cues when together they
+# hold more than its limit, kills with SIGKILL and logs a line after the kill, with this wrapper among the killed process's
+# ancestors (anc=). When the run failed, this looks for that line and says on stderr that the guard stopped the run and
+# why, so a check that was killed does not just fail. Best effort: the exit code is never changed. A claimed run's exit is 137
+# (a killed process), so there the line is waited for, up to 1.2 s; `time` (the run outside the pool) reports a killed
+# child as exit 1, like any failure, so there the line is looked for only when the guard's log was written since this run began.
+guardnote() {
+  [ "$1" != 0 ] || return 0
+  glog=${CUE_GUARD_LOG:-/var/log/dev.pronto.cue-guard.log}
+  [ -r "$glog" ] || return 0
+  gtry=1
+  if [ "$1" = 137 ]; then gtry=6
+  else
+    gm=$(stat -f %m "$glog" 2>/dev/null || stat -c %Y "$glog" 2>/dev/null)
+    [ "${gm:-0}" -ge "$2" ] 2>/dev/null || return 0
+    gtry=5
+  fi
+  gline=
+  while [ "$gtry" -gt 0 ]; do
+    gline=$(tail -n 300 "$glog" 2>/dev/null | awk -v me="$$" -v since="$2" '
+      function kv(k,   i) { for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) return substr($i, length(k) + 2); return "" }
+      / stopped pid=/ && kv("t") + 0 >= since + 0 && ("," kv("anc") ",") ~ ("," me ",") {
+        line = kv("workerGiB") " " kv("totalGiB") " " kv("limitGiB") " " kv("reason") }
+      END { print line }')
+    [ -n "$gline" ] && break
+    gtry=$((gtry - 1)); [ "$gtry" -gt 0 ] && sleep 0.2
+  done
+  [ -n "$gline" ] || return 0
+  set -- $gline
+  echo "cue: stopped by the cue guard (dev.pronto.cue-guard, log $glog): the cues on this Mac together held $2 GiB, over its limit of $3 GiB ($4), and this one held $1 GiB. The exit code stays as the run had it; run it again when other evaluations have finished." >&2
+  return 0
+}
+
 # Machine-wide CUE_MEM_GB file (~/.config/pronto/cue-mem-gb, e.g. lowered 64 -> 52 for the factory VM):
 # read when CUE_MEM_GB is not set in the caller's environment so launchd jobs, shells and runners share one value.
 if [ -z "${CUE_MEM_GB:-}" ]; then
@@ -321,6 +354,7 @@ if [ "$mem" = 0 ]; then
   trap 'pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null' TERM INT HUP
   wait "$pid"; code=$?
   while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
+  guardnote "$code" "$started"
   # Its peak (GB) into the learned file, its CPU seconds beside it (<id>.secs), its seconds for the store.
   measured=$(awk -v s="$scale" '{ gsub(",", ".") } /maximum resident set size/ { v = $1 } / real / { r = $1; c = $3 + $5 } /^[0-9]+ [0-9.]+ [0-9.]+ [0-9.]+$/ { v = $1; r = $2; c = $3 + $4 } END { if (v != "") printf "%.2f %.2f %.2f\n", v / s, r, c }' "$t" 2>/dev/null)
   if [ -n "$measured" ] && [ "$learned" != /dev/null ]; then
@@ -407,6 +441,7 @@ pid=$!
 trap 'kill -TERM "$pid" 2>/dev/null' TERM INT HUP
 wait "$pid"; code=$?
 while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
+guardnote "$code" "$started"
 took=$(( $(date +%s) - started ))
 waited=$(cat "$waitfile" 2>/dev/null); waited=${waited:-0}
 [ "$waitfile" = /dev/null ] || rm -f "$waitfile"
