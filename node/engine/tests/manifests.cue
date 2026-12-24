@@ -24,7 +24,8 @@ _production: schema.#Manifests & {
 	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
 }
 
-// o, but for its containers' PGRST_DB_POOL (crudPool, which upstream's render does not set): the one thing the engine adds to crud.
+// o, but for its containers' PGRST_DB_POOL (crudPool, which upstream's render does not set): the one thing the engine adds to crud; and for the readiness and liveness
+// probes' timing, which the engine tunes (Release.probes, scale_database.cue holds them).
 _withoutPool: {
 	in: {...}
 	out: {
@@ -36,7 +37,7 @@ _withoutPool: {
 				spec: {
 					for k, v in in.spec.template.spec if k != "containers" {(k): v}
 					containers: [for c in in.spec.template.spec.containers {
-						for k, v in c if k != "env" {(k): v}
+						for k, v in c if k != "env" && k != "readinessProbe" && k != "livenessProbe" {(k): v}
 						if c.env != _|_ {env: [for e in c.env if e.name != "PGRST_DB_POOL" {e}]}
 					}]
 				}
@@ -55,10 +56,13 @@ cases: {
 		_got:       _nsLabels
 		_want:      {"pronto.dev/release": "app"}
 		_untouched: [for o in _production.objects if o.kind != "Namespace" && o.metadata.name != "app-initdb" {
-			if o.metadata.name == "app-crud" && o.kind == "Deployment" {(_withoutPool & {in: o}).out}
-			if o.metadata.name != "app-crud" || o.kind != "Deployment" {o}
+			if o.kind == "Deployment" {(_withoutPool & {in: o}).out}
+			if o.kind != "Deployment" {o}
 		}]
-		_upstream:  [for o in _production.upstream if o.kind != "Namespace" && o.metadata.name != "app-initdb" {o}]
+		_upstream:  [for o in _production.upstream if o.kind != "Namespace" && o.metadata.name != "app-initdb" {
+			if o.kind == "Deployment" {(_withoutPool & {in: o}).out}
+			if o.kind != "Deployment" {o}
+		}]
 		same:       list.MinItems(len(_upstream)) & _untouched
 		same:       _upstream
 	}

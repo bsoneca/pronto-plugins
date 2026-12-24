@@ -534,6 +534,16 @@ def without-crud-pool []: list -> list {
 	}
 }
 
+# Every Deployment's readiness and liveness probes without their timing (period, timeout, threshold, and a liveness probe's grace), which the engine tunes (node.cue's Release.probes, PRONTO-4900: a timeout raised, a missing
+# period or threshold filled, tests/scale_database.cue holds the numbers): out of both sides, for every fixture. Their handler and every other field of them still come through as upstream's.
+def without-probe-timing []: list -> list {
+	$in | each {|o|
+		if $o.kind == "Deployment" { $o | update spec.template.spec.containers {|x| $x.spec.template.spec.containers | each {|c|
+			["readinessProbe" "livenessProbe"] | reduce -f $c {|k, acc| if ($acc | get -o $k) == null { $acc } else { $acc | update $k ($acc | get $k | reject -o periodSeconds timeoutSeconds failureThreshold terminationGracePeriodSeconds) } }
+		} } } else { $o }
+	}
+}
+
 # Apply the declared drain to upstream's fixtures, including the runtime's longer pod grace.
 def with-dapr-drain []: list -> list {
 	$in | each {|o|
@@ -571,8 +581,8 @@ def test_objects_change_only_as_declared [fx: record] {
 		# a preview yields to production (declared patch): its PriorityClass and CPU are the engine's
 		let mine = (if ($rehomed | is-empty) { $mine } else { $mine | without-preview-yield })
 		let theirs = (if ($rehomed | is-empty) { $theirs } else { $theirs | without-preview-yield })
-		let mine = ($mine | without-crud-pool | without-resiliency-policy)
-		let theirs = ($theirs | without-crud-pool | without-resiliency-policy | with-dapr-drain)
+		let mine = ($mine | without-crud-pool | without-probe-timing | without-resiliency-policy)
+		let theirs = ($theirs | without-crud-pool | without-probe-timing | without-resiliency-policy | with-dapr-drain)
 		assert-contract $mine $theirs $"($fx.name) variant ($variant | str trim): "
 		if $tuned != false and ($tuned.scaled? | default false) {
 			# the tunings themselves: the numbers the fixture's release.cue names, in production and in the preview
