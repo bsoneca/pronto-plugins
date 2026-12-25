@@ -1391,3 +1391,182 @@ Deno.test("a failing cue that no guard touched pays nothing for the guard's log"
   assertEquals(r.stderr.includes("cue guard"), false);
   assert.ok(performance.now() - t0 < 1500, "no wait for a line that cannot be there");
 });
+
+// A run that ends by a signal leaves one line in cue-signals.log and says so; an exit of 1 is no signal, a run that does not fail is not looked at.
+const signalKilled = async (dir: string, sig: string) => {
+  await Deno.mkdir(`${dir}/bin`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/bin/cue`, sig === "none" ? "#!/bin/sh\nexit 1\n" : `#!/bin/sh\nkill -${sig} $$\n`);
+  await Deno.chmod(`${dir}/bin/cue`, 0o755);
+};
+for (const [path, env] of [["claimed", { CUE_UNKNOWN_GB: "1" }], ["direct", {}]] as const) {
+  for (const sig of ["TERM", "SEGV", "KILL"]) {
+    // Outside the pool `time` reports a SIGKILL as exit 1; its own "command terminated abnormally" tells it from a failure.
+    Deno.test(`a run ended by ${sig} is logged and said on stderr, exit code kept (${path} path)`, async () => {
+      const dir = await Deno.makeTempDir();
+      await fake(dir);
+      if (path === "direct") await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1" });
+      await signalKilled(dir, sig);
+      const r = await run(dir, ["vet", "./spec"], { ...env, CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: `${dir}/signals.log`, CUE_WATCHDOG_DIR: `${dir}/wd` });
+      const text = await Deno.readTextFile(`${dir}/signals.log`).catch(() => "");
+      const code = ({ TERM: 143, SEGV: 139, KILL: path === "direct" && Deno.build.os === "darwin" ? 1 : 137 } as Record<string, number>)[sig];
+      assertEquals(r.code, code, r.stderr);
+      assertMatch(r.stderr, new RegExp(`cue: ended by signal ${sig} \\(exit ${code}\\)`));
+      const lines = text.trim().split("\n");
+      assertEquals(lines.length, 1, text);
+      const f = lines[0].split("\t");
+      assertEquals(f.length, 10, text);
+      assertMatch(f[0], /^\d+$/); assertMatch(f[1], /^\d{4}-\d\d-\d\dT/);
+      assertMatch(f[2], /^\d+$/); assertEquals(f[3], sig);
+      assertMatch(f[4], new RegExp(`${dir.split("/").pop()}$`));
+      assertEquals(f[5], "vet ./spec");
+      assertMatch(f[6], /^\d+:/, "its parents");
+      assertEquals(f[8], "none"); assertEquals(f[9], "no");
+      assertEquals((await Deno.stat(`${dir}/signals.log`)).mode! & 0o777, 0o600, "arguments can hold values: the log is the user's alone");
+    });
+  }
+}
+
+Deno.test("the watchdog's marker written during the run is in the line, and a run the guard stopped says it in the guard's words only", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await signalKilled(dir, "KILL");
+  await Deno.mkdir(`${dir}/wd/killed`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/wd/killed/4242`, "total 9.5\n");
+  const r = await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: `${dir}/signals.log`, CUE_WATCHDOG_DIR: `${dir}/wd` });
+  assertEquals(r.code, 137);
+  assertEquals((await Deno.readTextFile(`${dir}/signals.log`)).split("\t")[8], "4242:total");
+  const gd = await Deno.makeTempDir(); // a folder of its own: what the first run learned would send this one outside the pool
+  await fake(gd);
+  await guardKilled(gd, "own");
+  const g = await run(gd, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_GUARD_LOG: `${gd}/guard.log`, CUE_SIGNAL_LOG: `${gd}/signals2.log`, CUE_WATCHDOG_DIR: `${gd}/none` });
+  assertMatch(g.stderr, /stopped by the cue guard/);
+  assertEquals(g.stderr.includes("ended by signal"), false, g.stderr);
+  assertEquals((await Deno.readTextFile(`${gd}/signals2.log`)).trim().split("\t")[9], "guard");
+});
+
+Deno.test("a watchdog marker is found by the pid of the cue that was killed, after slot.ts has read it for its retry", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await Deno.mkdir(`${dir}/wd/killed`, { recursive: true });
+  // The fake cue writes the marker the watchdog would, named by its own pid, and is killed.
+  await Deno.writeTextFile(`${dir}/bin/cue`, `#!/bin/sh\nprintf 'total 9.5\\n' > "${dir}/wd/killed/$$"\nkill -9 $$\n`);
+  await Deno.chmod(`${dir}/bin/cue`, 0o755);
+  const r = await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: `${dir}/signals.log`, CUE_WATCHDOG_DIR: `${dir}/wd` });
+  assertEquals(r.code, 137, r.stderr);
+  const names: string[] = [];
+  for await (const e of Deno.readDir(`${dir}/wd/killed`)) names.push(e.name);
+  assert.ok(names.some((n) => n.endsWith(".read")), `slot.ts renamed a marker it read: ${names}`);
+  const lines = (await Deno.readTextFile(`${dir}/signals.log`)).trim().split("\n");
+  assertMatch(lines[lines.length - 1].split("\t")[8], /^\d+:total/, lines.join("|"));
+});
+
+Deno.test("the newest markers are the ones in the line: the run's own is there beside eight older ones", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await Deno.mkdir(`${dir}/wd/killed`, { recursive: true });
+  for (let i = 0; i < 8; i++) { const f = `${dir}/wd/killed/${900000 + i}.read`; await Deno.writeTextFile(f, "total 1\n"); await Deno.utime(f, new Date(Date.now() - 20000 - i * 1000), new Date(Date.now() - 20000 - i * 1000)); }
+  await Deno.writeTextFile(`${dir}/bin/cue`, `#!/bin/sh\nsleep 1\nprintf 'over 9.5\\n' > "${dir}/wd/killed/$$"\nkill -9 $$\n`);
+  await Deno.chmod(`${dir}/bin/cue`, 0o755);
+  for (let k = 0; k < 3; k++) {
+    await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: `${dir}/signals.log`, CUE_WATCHDOG_DIR: `${dir}/wd` });
+    const last = (await Deno.readTextFile(`${dir}/signals.log`)).trim().split("\n").pop()!.split("\t")[8];
+    assert.ok(/(^| )\d+:over/.test(last), `the run's own marker is in: ${last}`);
+  }
+});
+
+Deno.test("outside the pool, a caller with stderr closed still gets its run", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1" });
+  const o = await new Deno.Command("sh", { args: ["-c", '"$0" vet ./spec 2>&-', wrapper], cwd: dir, clearEnv: true, stdin: "null", stdout: "piped", stderr: "null",
+    env: { PATH: `${runtime}:${dir}/bin:${deno}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, STACK_POOL: `${dir}/pool`, CUE_MIN_FREE_PCT: "0" } }).output();
+  assertEquals(o.code, 0);
+  assertMatch(new TextDecoder().decode(o.stdout), /^real cue vet \.\/spec/);
+});
+
+for (const [path, env] of [["claimed", { CUE_UNKNOWN_GB: "1" }], ["direct", {}]] as const) {
+  for (const sig of ["TERM", "HUP", "INT"]) {
+    Deno.test(`a ${sig} to the wrapper is logged as that signal, sent to the wrapper (${path} path)`, async () => {
+      const dir = await Deno.makeTempDir();
+      await fake(dir);
+      if (path === "direct") await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1" });
+      await fake(dir, 0, 30);
+      const before = (await Deno.readTextFile(`${dir}/times`).catch(() => "")).split("\n").length;
+      const child = new Deno.Command(wrapper, { args: ["vet", "./spec"], cwd: dir, clearEnv: true, stdin: "null", stdout: "null", stderr: "null", // not piped: the fake's own sleep outlives it and would hold a pipe open
+        env: { PATH: `${runtime}:${dir}/bin:${deno}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, STACK_POOL: `${dir}/pool`, CUE_MIN_FREE_PCT: "0", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: `${dir}/signals.log`, ...env } }).spawn();
+      for (let i = 0; i < 100 && (await Deno.readTextFile(`${dir}/times`).catch(() => "")).split("\n").length <= before; i++) await new Promise((r) => setTimeout(r, 100)); // until this fake cue has started
+      child.kill(`SIG${sig}` as Deno.Signal);
+      const out = await child.status;
+      const log = await Deno.readTextFile(`${dir}/signals.log`).catch(() => "");
+      assertMatch(log.split("\t")[3] ?? "", new RegExp(`^${sig}\\(sent-to-the-wrapper\\)$`), `${out.code} ${log}`);
+    });
+  }
+}
+
+Deno.test("the log is the user's alone after a rotation, an older wide one is narrowed, the parents list is whole, and SIGPIPE leaves no line", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await signalKilled(dir, "KILL");
+  const log = `${dir}/signals.log`;
+  await Deno.writeTextFile(log, "x".repeat(1100000), { mode: 0o644 });
+  await Deno.chmod(log, 0o644);
+  const r = await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: log });
+  assertEquals(r.code, 137);
+  assertEquals((await Deno.stat(log)).mode! & 0o777, 0o600, "the new log");
+  assertEquals((await Deno.stat(`${log}.1`)).mode! & 0o777, 0o600, "the rotated one is narrowed too");
+  const parents = (await Deno.readTextFile(log)).trim().split("\t")[6].split(" ");
+  assert.ok(parents.length >= 3 && parents.every((x) => /^\d+:\S+/.test(x)), parents.join(" "));
+  await signalKilled(dir, "PIPE");
+  await Deno.remove(log);
+  const p = await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: log });
+  assertEquals(p.code, 141);
+  assertEquals(await Deno.stat(log).then(() => true, () => false), false);
+  assertEquals(p.stderr.includes("ended by signal"), false);
+});
+
+Deno.test("an exported timekilled does not make a passing run a killed one, and a log that cannot be written is not said to be there", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  const ok = await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", timekilled: "1", CUE_SIGNAL_LOG: `${dir}/signals.log` });
+  assertEquals(ok.code, 0);
+  assertEquals(await Deno.stat(`${dir}/signals.log`).then(() => true, () => false), false);
+  await signalKilled(dir, "KILL");
+  const bad = await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: "/dev/null/x/signals.log" });
+  assertEquals(bad.code, Deno.build.os === "darwin" ? 1 : 137, bad.stderr); // learned small by the run above: outside the pool
+  assertMatch(bad.stderr, /cue: ended by signal KILL \(exit \d+\); the line for it could not be written/);
+});
+
+Deno.test("an ordinary failure and a success leave no signal line", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await signalKilled(dir, "none");
+  const r = await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_SIGNAL_LOG: `${dir}/signals.log` });
+  assertEquals(r.code, 1);
+  assertEquals(await Deno.stat(`${dir}/signals.log`).then(() => true, () => false), false);
+});
+
+Deno.test("outside the pool the caller's stderr is cue's own, whole and in order, and a cue that fails by itself is not taken for a killed one", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1" }); // learned small: the next runs go outside the pool
+  // It even prints time's own words: they are cue's, in the caller's stderr, and prove nothing.
+  await Deno.writeTextFile(`${dir}/bin/cue`, "#!/bin/sh\necho one >&2\necho 'time: command terminated abnormally' >&2\necho three >&2\nexit 1\n");
+  await Deno.chmod(`${dir}/bin/cue`, 0o755);
+  const r = await run(dir, ["vet", "./spec"], { CUE_SIGNAL_LOG: `${dir}/signals.log`, CUE_GUARD_LOG: `${dir}/none.log` });
+  assertEquals(r.code, 1);
+  assertEquals(r.stderr, "one\ntime: command terminated abnormally\nthree\n");
+  assertEquals(await Deno.stat(`${dir}/signals.log`).then(() => true, () => false), false);
+});
+
+Deno.test("outside the pool, a killed export (the branch with the output kept) is logged too, and its stderr comes through", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await run(dir, ["export", "./spec", "--out", "json"], { CUE_UNKNOWN_GB: "1" });
+  await Deno.writeTextFile(`${dir}/bin/cue`, "#!/bin/sh\necho partial\necho before >&2\nkill -9 $$\n");
+  await Deno.chmod(`${dir}/bin/cue`, 0o755);
+  const r = await run(dir, ["export", "./spec", "--out", "json"], { CUE_SIGNAL_LOG: `${dir}/signals.log`, CUE_GUARD_LOG: `${dir}/none.log` });
+  assertMatch(r.stderr, /^before\n/);
+  assertEquals(r.stderr.includes("slot:"), false, "run outside the pool");
+  assertMatch(r.stderr, /cue: ended by signal KILL/);
+  assertEquals((await Deno.readTextFile(`${dir}/signals.log`)).split("\t")[3], "KILL");
+});
