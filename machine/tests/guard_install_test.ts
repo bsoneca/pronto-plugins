@@ -34,7 +34,10 @@ use() { f="$T/$1"; [ -f "$f" ] || return 1; n=$(cat "$f"); [ "$n" -gt 0 ] || ret
 case "$1" in
   print)
     [ -f "$T/print-error" ] && exit 1
-    l=\${2#system/}; alive "$l" || exit 113
+    l=\${2#system/}
+    if [ -f "$T/$l.idle" ]; then printf 'system/%s = {\\n\\tstate = not running\\n}\\n' "$l"; exit 0; fi
+    if [ -f "$T/$l.other" ]; then printf 'system/%s = {\\n\\tstate = running\\n\\tprogram = /bin/sleep\\n\\tpid = %s\\n}\\n' "$l" "$$"; exit 0; fi
+    alive "$l" || exit 113
     printf 'system/%s = {\\n\\tstate = running\\n\\tprogram = %s\\n\\tpid = %s\\n}\\n' "$l" "$(cat "$T/$l.prog")" "$(cat "$T/$l.pid")" ;;
   bootstrap)
     l=$(plutil -extract Label raw -- "$3"); prog=$FAKE_ROOT$(plutil -extract ProgramArguments.0 raw -- "$3")
@@ -46,6 +49,8 @@ case "$1" in
     echo $! > "$T/$l.pid"; echo "$prog" > "$T/$l.prog" ;;
   bootout)
     l=\${2#system/}
+    if use bootout-fail; then exit 1; fi
+    rm -f "$T/$l.idle" "$T/$l.other"
     if [ -f "$T/$l.pid" ]; then
       p=$(cat "$T/$l.pid")
       # Only a process of this machine: a pid file outlives a process that ended by itself, and the pid may be someone else's now.
@@ -99,7 +104,13 @@ class Machine {
     Deno.chmodSync(this.bin(), 0o755);
   }
   /** The old guard, running as the first guard is. */
-  async start() { await this.launchctl("bootstrap", "system", this.plist()); }
+  async start() {
+    await this.launchctl("bootstrap", "system", this.plist());
+    // The stand-in must be alive before a case goes on: under load a freshly written script has failed to start (its stderr is in the fake's log),
+    // and a case that then ran against "no guard" passed or failed for a reason that was not its own.
+    for (let i = 0; i < 50; i++) { if ((await this.pid()) > 0 && alive(await this.pid())) return; await sleep(100); }
+    throw new Error(`the stand-in guard did not start: ${await Deno.readTextFile(this.log).catch(() => "(no log)")}`);
+  }
   guard = (...args: string[]) => sh(`sh '${guardDir}install.sh' ${args.join(" ")}`, this.env);
   launchctl = (...args: string[]) => sh(`'${this.fake}' ${args.join(" ")}`, this.env);
   async pid(l = L0) { return Number((await this.launchctl("print", `system/${l}`)).out.match(/pid = (\d+)/)?.[1] ?? 0); }
@@ -378,6 +389,8 @@ Deno.test("install refuses what a user could swap, before it changes anything", 
       await m.start();
       await setup(m);
       const before = await m.pid();
+      // The case is about a guard that RUNS: one that is gone is debris, which an install clears (see the test on a link); fail here, at the cause.
+      assert.ok(before > 0 && alive(before), `${what}: the stand-in guard is not running before the install, so the case would test something else`);
       const r = await m.guard("install");
       assertEquals(r.code, 1, `${what}: ${r.out}${r.err}`);
       assertMatch(r.err, why, what);
@@ -568,7 +581,7 @@ Deno.test("the current guard does not run: nothing is touched, whatever runs bes
     const pid = await m.pid(L0), sha = await m.sha(m.bin(L0));
     const r = await m.guard("install");
     assertEquals(r.code, 1, r.out + r.err);
-    assertMatch(r.err, /does not run and .* does: not touching either/);
+    assertMatch(r.err, /does not run and .* is loaded: not touching either/);
     assertEquals(await m.pid(L0), pid, "the guard that runs is not stopped");
     assertEquals(await m.sha(m.bin(L0)), sha);
   } finally { await m.done(); }
@@ -737,14 +750,18 @@ Deno.test("with a leftover guard running beside a current one that is down, noth
       assert.ok(pid > 0 && alive(pid), `${leftover} runs`);
       const r = await m.guard("install");
       assertEquals(r.code, 1, `${leftover}: ${r.out}${r.err}`);
-      assertMatch(r.err, /does not run and .* does: not touching either/);
+      assertMatch(r.err, /does not run and .* is loaded: not touching either/);
       if (leftover === L0) {
         assertMatch(r.err, new RegExp(`do not stop it\\. Remove the record of the other one \\(sudo rm -f ${m.state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/current\\)`));
         assert.ok(!r.err.includes("launchctl bootout"), "the only guard is not told to be stopped");
-      } else assertMatch(r.err, /sudo launchctl bootout system\/dev\.pronto\.cue-guard\.b; no guard runs until the next step\)/);
+      } else {
+        assertMatch(r.err, /dev\.pronto\.cue-guard\.b may be the only guard there is: do not stop it\. Record it as the current one \(/);
+        assert.ok(!r.err.includes("launchctl bootout"), "the only guard is not told to be stopped");
+      }
       assertEquals(await m.pid(leftover), pid, "nothing was touched");
-      if (leftover === L0) await Deno.remove(`${m.state}/current`); else await m.launchctl("bootout", `system/${L1}`); // the step the message gives
-      if (leftover === L0) assertEquals(alive(pid), true, "the guard was never down");
+      if (leftover === L0) await Deno.remove(`${m.state}/current`); // the step the message gives
+      else assertEquals((await sh(r.err.match(/Record it as the current one \((.*?)\), then run/)![1].replace(/sudo /g, ""))).code, 0);
+      assertEquals(alive(pid), true, "the guard was never down");
       const fixed = await m.guard("install");
       assertEquals(fixed.code, 0, `${leftover}: ${fixed.out}${fixed.err}`);
       assertEquals((await m.running()).length, 1, leftover);
@@ -779,8 +796,8 @@ Deno.test("a launchctl read that fails from the proof onwards leaves no work fol
     const left = [];
     for await (const e of Deno.readDir(`${m.root}/tmp`)) if (e.name.startsWith("cue-guard.")) left.push(e.name);
     assertEquals(left, [], "no work folder is left behind");
-    assertEquals((await m.running()).length >= 0, true);
     await Deno.remove(`${m.root}/fake/print-error`);
+    assert.ok((await m.running()).includes(L0), "the old guard was never stopped: it still runs");
     const again = await m.guard("install");
     assertEquals(again.code, 0, again.out + again.err);
     assertEquals((await m.running()).length, 1);
@@ -814,3 +831,136 @@ Deno.test("test mode builds only a stand-in named cue-t- and six of 0-9a-f, what
   } finally { await m.done(); }
 });
 
+Deno.test("the first guard loaded but not running, with no current record: the message says to stop the job, not to remove a record that is not there, and that way works", async () => {
+  const m = new Machine();
+  try {
+    await Deno.writeTextFile(`${m.root}/fake/${L0}.idle`, "1\n"); // loaded, idle: launchctl says "state = not running"
+    assert.ok(!(await exists(`${m.state}/current`)), "there is no current record");
+    const r = await m.guard("install");
+    assertEquals(r.code, 1, r.out + r.err);
+    assertMatch(r.err, /dev\.pronto\.cue-guard is loaded and no guard is recorded as current: not touching it\. To go on: dev\.pronto\.cue-guard is loaded and is not running its own binary \(idle, or another program; [^)]*check again first\): then stop it \(sudo launchctl bootout system\/dev\.pronto\.cue-guard\), and run: bin\/pronto-machine guard install/);
+    assert.ok(!r.err.includes("Remove the record"), "no record to remove is named");
+    await m.launchctl("bootout", `system/${L0}`); // the step the message gives
+    const fixed = await m.guard("install");
+    assertEquals(fixed.code, 0, fixed.out + fixed.err);
+    assertEquals((await m.running()).length, 1);
+    assertEquals((await m.guard("check")).code, 0);
+  } finally { await m.done(); }
+});
+
+Deno.test("a link at the binary's path is never taken for the running guard: refused while a guard runs; with none running it is removed as debris, and what it pointed to is left alone", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    await Deno.rename(m.bin(), `${m.root}/real`); await Deno.symlink(`${m.root}/real`, m.bin());
+    const realSha = await m.sha(`${m.root}/real`);
+    const refused = await m.guard("install");
+    assertEquals(refused.code, 1, refused.out + refused.err);
+    assertMatch(refused.err, /not installing over it/);
+    assertEquals((await Deno.lstat(m.bin())).isSymlink, true, "the link is as it was");
+    await m.launchctl("bootout", `system/${L0}`); // no guard runs now
+    const r = await m.guard("install");
+    assertEquals(r.code, 0, r.out + r.err);
+    assertMatch(r.out, /removing the files of dev\.pronto\.cue-guard, left by an install that did not finish/);
+    assertEquals((await Deno.lstat(m.bin())).isSymlink, false, "what stands there now is a file the install wrote");
+    assertEquals(await m.sha(`${m.root}/real`), realSha, "the link's target was never touched");
+    assertEquals((await m.guard("check")).code, 0);
+  } finally { await m.done(); }
+});
+
+Deno.test("the current guard is down and the other label is loaded but idle, or runs another program: nothing is touched, the message says loaded (not runs), and its way works", async () => {
+  for (const kind of ["idle", "other"]) {
+    const m = new Machine();
+    try {
+      await m.start();
+      assertEquals((await m.guard("install")).code, 0); // L1 current, previous = the first guard
+      await m.launchctl("bootout", `system/${L1}`); // the current guard goes down
+      await Deno.copyFile(`${m.state}/previous/guard`, m.bin(L0)); await Deno.chmod(m.bin(L0), 0o755);
+      await Deno.copyFile(`${m.state}/previous/plist`, m.plist(L0)); await Deno.chmod(m.plist(L0), 0o644);
+      await Deno.writeTextFile(`${m.root}/fake/${L0}.${kind}`, "1\n");
+      const downSha = await m.sha(m.bin(L1));
+      const r = await m.guard("install");
+      assertEquals(r.code, 1, `${kind}: ${r.out}${r.err}`);
+      assertMatch(r.err, /does not run and dev\.pronto\.cue-guard is loaded: not touching either/, kind);
+      assert.ok(!r.err.includes("does not run and dev.pronto.cue-guard does"), "it does not say the label runs");
+      assert.ok(!r.err.includes("no guard runs now"), "and does not claim no guard runs");
+      assertMatch(r.err, /is not running its own binary \(idle, or another program; a guard launchd is about to restart looks the same for 2 seconds, so check again first\): then stop it/, kind);
+      assert.ok(!r.err.includes("remove the record"), `${kind}: the record of a guard with both its files is not to be removed`);
+      await m.launchctl("bootout", `system/${L0}`); // the step the message gives
+      const fixed = await m.guard("install");
+      assertEquals(fixed.code, 0, `${kind}: ${fixed.out}${fixed.err}`);
+      assertEquals((await m.guard("check")).code, 0);
+      assertEquals(await m.sha(`${m.state}/previous/guard`), downSha, `${kind}: the recorded guard was kept in previous/`);
+    } finally { await m.done(); }
+  }
+});
+
+Deno.test("a recorded guard that is down and lacks a file: the message names its record for removal beside the other label's stop, and those steps work", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    assertEquals((await m.guard("install")).code, 0); // L1 current
+    await m.launchctl("bootout", `system/${L1}`);
+    await Deno.remove(m.plist(L1)); // the recorded guard lacks its plist
+    await Deno.copyFile(`${m.state}/previous/guard`, m.bin(L0)); await Deno.chmod(m.bin(L0), 0o755);
+    await Deno.copyFile(`${m.state}/previous/plist`, m.plist(L0)); await Deno.chmod(m.plist(L0), 0o644);
+    await Deno.writeTextFile(`${m.root}/fake/${L0}.idle`, "1\n");
+    const r = await m.guard("install");
+    assertEquals(r.code, 1, r.out + r.err);
+    assertMatch(r.err, /and remove the record of dev\.pronto\.cue-guard\.b \(sudo rm -f /);
+    await m.launchctl("bootout", `system/${L0}`); await Deno.remove(`${m.state}/current`);
+    const fixed = await m.guard("install");
+    assertEquals(fixed.code, 0, fixed.out + fixed.err);
+    assertEquals((await m.guard("check")).code, 0);
+  } finally { await m.done(); }
+});
+
+
+Deno.test("a guard that runs with a record naming the other label: the message says to record it as current, and that command works, with the state folder there or not; with a file missing it says it cannot be kept, and stopping it works", async () => {
+  for (const how of ["record", "no-state", "no-plist"]) {
+    const m = new Machine();
+    try {
+      await m.start();
+      assertEquals((await m.guard("install")).code, 0); // L1 current and running, L0 gone
+      if (how === "no-state") await Deno.remove(m.state, { recursive: true });
+      else await Deno.writeTextFile(`${m.state}/current`, `${L0}\n`); // a record of a first label whose files are gone
+      if (how === "no-plist") await Deno.remove(m.plist(L1));
+      const pid = await m.pid(L1);
+      const r = await m.guard("install");
+      assertEquals(r.code, 1, `${how}: ${r.out}${r.err}`);
+      assertEquals(await m.pid(L1), pid, `${how}: nothing was touched`);
+      if (how === "no-plist") {
+        assertMatch(r.err, /runs, but its binary or its plist is missing, so it cannot be kept: stop it \(sudo launchctl bootout system\/dev\.pronto\.cue-guard\.b; no guard runs until the next step\) and remove the record of dev\.pronto\.cue-guard \(sudo rm -f /);
+        await m.launchctl("bootout", `system/${L1}`); await Deno.remove(`${m.state}/current`);
+      } else {
+        assertMatch(r.err, /may be the only guard there is: do not stop it\. Record it as the current one \(/);
+        assert.ok(!r.err.includes("launchctl bootout"), `${how}: the only guard is not told to be stopped`);
+        const cmd = r.err.match(/Record it as the current one \((.*?)\), then run/)![1].replace(/sudo /g, "");
+        assertEquals((await sh(cmd)).code, 0, `${how}: ${cmd}`);
+        assertEquals((await Deno.readTextFile(`${m.state}/current`)).trim(), L1);
+        assertEquals(await m.pid(L1), pid, `${how}: the guard was never down`);
+      }
+      const fixed = await m.guard("install");
+      assertEquals(fixed.code, 0, `${how}: ${fixed.out}${fixed.err}`);
+      assertEquals((await m.running()).length, 1, how);
+      assertEquals((await m.guard("check")).code, 0, how);
+    } finally { await m.done(); }
+  }
+});
+
+Deno.test("a leftover job that will not stop keeps its files, so the loaded job is never left with nothing to run", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    assertEquals((await m.guard("install")).code, 0); // L1 current and running
+    await Deno.copyFile(`${m.state}/previous/guard`, m.bin(L0)); await Deno.chmod(m.bin(L0), 0o755);
+    await Deno.copyFile(`${m.state}/previous/plist`, m.plist(L0)); await Deno.chmod(m.plist(L0), 0o644);
+    await Deno.writeTextFile(`${m.root}/fake/${L0}.idle`, "1\n"); // the leftover is loaded
+    await m.fail("bootout-fail", 100);
+    const r = await m.guard("install");
+    assert.ok(r.code !== 0, r.out + r.err);
+    assertMatch(r.err, /could not be stopped or removed/);
+    assertEquals(await exists(m.bin(L0)), true, "its binary is kept");
+    assertEquals(await exists(m.plist(L0)), true, "its plist is kept");
+  } finally { await m.done(); }
+});

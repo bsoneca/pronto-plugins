@@ -210,7 +210,8 @@ status() {
   if [ "$s_rc" = 113 ]; then echo "- 0 -"; return 0; fi
   if [ "$s_rc" != 0 ]; then echo "unreadable 0 -"; return 0; fi
   s_field() { printf '%s\n' "$s_out" | sed -n "s/^[[:space:]]*$1 = //p" | head -n 1; }
-  echo "$(s_field state) $(s_field pid) $(s_field program)" | awk '{ print ($1 ? $1 : "-"), ($2 ? $2 : 0), ($3 ? $3 : "-") }'
+  # launchctl says "state = not running" for a job that is loaded and idle: one word.
+  echo "$(s_field state | tr ' ' '_') $(s_field pid) $(s_field program)" | awk '{ print ($1 ? $1 : "-"), ($2 ? $2 : 0), ($3 ? $3 : "-") }'
 }
 loaded() {
   l_s=$(status "$1" | cut -d' ' -f1)
@@ -276,8 +277,9 @@ retire() {
   as_root "$launchctl" bootout "system/$1" 2>/dev/null || true
   rt_n=20
   while [ "$rt_n" -gt 0 ] && loaded "$1"; do rt_n=$(( rt_n - 1 )); sleep 0.25; done
+  # A job that would not stop keeps its files: removing them would leave a loaded job with nothing to run or to put back. The result is the delete's.
+  ! loaded "$1" || return 1
   as_root /bin/rm -f "$(bin_of "$1")" "$(plist_of "$1")"
-  ! loaded "$1"
 }
 # load_label <label>: bootstraps the job; bootout of an earlier one returns before it is gone, so it is asked again until it takes.
 load_label() {
@@ -309,13 +311,28 @@ previous_check() {
   plistcheck "$state/previous/plist" "$pc_label"
 }
 
-# recover_hint <label that runs>: how to go on when nothing is touched. The base label may be the only guard there is (the first one), so it is not stopped:
-# the record that makes the other label look current is removed instead, and the install that follows keeps it running until its replacement has proved itself.
+# recover_hint <label that is loaded>: how to go on when nothing is touched. Whether the guard under that label is kept or stopped depends on whether it can be kept:
+# one that runs with both its files is the guard there is (it may be the only one), so it is not stopped: the record is made to name it, and the install that
+# follows keeps it running until its replacement has proved itself. One that runs without both files cannot be kept (it could not be copied aside, or put back),
+# and one that does not run is idle or not a guard: those are stopped first.
 recover_hint() {
-  if [ "$1" = "$base" ]; then
+  rh_other=
+  if [ -f "$state/current" ]; then
+    rh_cur=$(cat "$state/current" 2>/dev/null || true)
+    case $rh_cur in "$base"|"$base.b") [ "$rh_cur" = "$1" ] || { [ -e "$(bin_of "$rh_cur")" ] && [ -e "$(plist_of "$rh_cur")" ]; } || rh_other=$rh_cur ;; esac
+  fi
+  rh_rec=
+  [ -z "$rh_other" ] || rh_rec=" and remove the record of $rh_other (sudo rm -f $state/current)"
+  if ! is_running "$1"; then
+    # Loaded, and not running its own binary: idle, or a process of another program under the label. A guard that died a moment ago looks idle until
+    # launchd starts it again (ThrottleInterval, 2 s), so look again before stopping it. Whether another label runs is not known here.
+    echo "$1 is loaded and is not running its own binary (idle, or another program; a guard launchd is about to restart looks the same for 2 seconds, so check again first): then stop it (sudo launchctl bootout system/$1)$rh_rec, and run: bin/pronto-machine guard install"
+  elif [ ! -e "$(bin_of "$1")" ] || [ ! -e "$(plist_of "$1")" ]; then
+    echo "$1 runs, but its binary or its plist is missing, so it cannot be kept: stop it (sudo launchctl bootout system/$1; no guard runs until the next step)$rh_rec, then run: bin/pronto-machine guard install"
+  elif [ "$1" = "$base" ]; then
     echo "$1 may be the only guard there is: do not stop it. Remove the record of the other one (sudo rm -f $state/current), then run: bin/pronto-machine guard install, which keeps $1 running until its replacement has proved itself"
   else
-    echo "stop $1 (sudo launchctl bootout system/$1; no guard runs until the next step), then run: bin/pronto-machine guard install, which puts a new guard in place of both"
+    echo "$1 may be the only guard there is: do not stop it. Record it as the current one (sudo /usr/bin/install -d -o $user -g $group -m 755 $state && echo $1 | sudo tee $state/current >/dev/null && sudo chmod 644 $state/current), then run: bin/pronto-machine guard install, which keeps $1 running until its replacement has proved itself"
   fi
 }
 
@@ -328,18 +345,18 @@ settle() {
     if loaded "$st_l" || [ -e "$(bin_of "$st_l")" ] || [ -e "$(plist_of "$st_l")" ]; then
       if [ -z "$cur" ]; then
         # No guard is recorded: files without a job are what an install killed on a Mac with no guard left behind; a job is not touched.
-        ! loaded "$st_l" || die "$st_l runs and no guard is recorded as current: not touching it. To go on: $(recover_hint "$st_l")"
+        ! loaded "$st_l" || die "$st_l is loaded and no guard is recorded as current: not touching it. To go on: $(recover_hint "$st_l")"
         echo "guard: removing the files of $st_l, left by an install that did not finish"
-        retire "$st_l" || die "$st_l would not stop"
+        retire "$st_l" || die "$st_l could not be stopped or removed"
         continue
       fi
       # The current guard is down. Leftover files with no job are what an install killed on the way left: they are removed, and the install that
       # follows is what repairs. A leftover that runs is not touched, since it may be the only guard there is.
       if ! is_running "$cur" && loaded "$st_l"; then
-        die "the current guard ($cur) does not run and $st_l does: not touching either. To go on: $(recover_hint "$st_l"); see $log"
+        die "the current guard ($cur) does not run and $st_l is loaded: not touching either. To go on: $(recover_hint "$st_l"); see $log"
       fi
       echo "guard: removing $st_l, left over by an install that did not finish"
-      retire "$st_l" || die "$st_l would not stop"
+      retire "$st_l" || die "$st_l could not be stopped or removed"
     fi
   done
   cur=$(current_label)
@@ -408,7 +425,7 @@ promote() {
       trap 'exit 130' INT; trap 'exit 143' TERM HUP
       return 1
     fi
-    retire "$cur" || echo "guard: the old guard ($cur) would not stop; the next install removes it" >&2
+    retire "$cur" || echo "guard: the old guard ($cur) could not be stopped or removed; the next install removes it" >&2
   fi
   trap 'exit 130' INT; trap 'exit 143' TERM HUP
   return 0
@@ -429,7 +446,7 @@ rollback() {
     elif is_running "$cur"; then echo "guard: the new guard is removed; the old one ($cur) keeps running; see $log" >&2
     else echo "guard: the new guard is removed; the old one ($cur) is not running either: no guard is running; run bin/pronto-machine guard install again; see $log" >&2; fi
   else
-    echo "guard: the new guard ($target) could not be stopped or removed: it is still there beside the old one; the next install or restore removes it; see $log" >&2
+    echo "guard: the new guard ($target) could not be stopped or removed: it is still there${cur:+ beside the old one}; the next install or restore removes it; see $log" >&2
   fi
 }
 work=
