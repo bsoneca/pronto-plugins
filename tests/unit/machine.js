@@ -3,6 +3,7 @@
 // vetted.ts (../../machine/vetted.ts) run on a small CUE module (fixtures/cuemod; its fake-cue stands in
 // for the cue binary, which the key only reads the size and time of), its store a fresh folder made and removed
 // by the shell (the runner may not write). Each call of `vetted` is one run of the script.
+import process from "node:process";
 const fixture = new URL("./fixtures/cuemod", import.meta.url).pathname;
 const vetted = new URL("../../machine/vetted.ts", import.meta.url).pathname;
 const sh = async (script) => new TextDecoder().decode((await new Deno.Command("sh", { args: ["-c", script], stdout: "piped" }).output()).stdout).trim();
