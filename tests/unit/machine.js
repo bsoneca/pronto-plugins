@@ -510,6 +510,67 @@ async function ownFailure(kill) {
 }
 export const ownKeeperKilled = () => ownFailure("keeper");
 export const ownSupervisorKilled = () => ownFailure("supervisor");
+// The supervisor killed at a startup barrier (PRONTO-5008): the fixture holds it where the case says, with a descendant of the command
+// detached by setsid that ignores TERM already running, and the case kills it there, by its exact pid. The keeper must stop the command,
+// that descendant and its own folder, with or without the run's final record. A bystander (an unrelated process of the same account, started
+// after the keeper and ignoring TERM too) must be left alone; and `signal()` (the call every stop goes through) must leave a process whose pid a stop
+// meant for another holder of it (a start time that differs). The keeper's own path is not tried with a wrong start time.
+// `normal` is the run without a death: the owner itself ends the descendant. macOS only, as ownFailure.
+export async function ownBarrier(mode = "before") {
+  const out = { launched: false, exited: true, cmdGone: false, sleepGone: false, keeperGone: false, recordGone: false, bystanderKept: false, reuseKept: false };
+  if (linuxOff) { const plain = await ownPlain(); return Object.fromEntries(Object.keys(out).map((k) => [k, plain.ok])); }
+  const tmp = await sh("mktemp -d");
+  const pids = [];
+  try {
+    const fixture = new URL("./fixtures/own_barrier.ts", import.meta.url).pathname;
+    const run = (args, env) => new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", fixture, ...args], env: { STACK_POOL: `${tmp}/pool`, ...env }, stdout: "piped", stderr: "piped" }).spawn();
+    // The supervisor's own pipes are not read: what it started holds them open, and waiting for their end would wait for that.
+    const supervise = (args, env) => new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", fixture, ...args], env: { STACK_POOL: `${tmp}/pool`, ...env }, stdin: "null", stdout: "null", stderr: "null" }).spawn();
+    const m = `${tmp}/sleeper`;
+    const sup = supervise([tmp, mode], { M: m, IGN: "1", SCRIPT: rootScript(mode === "normal") });
+    pids.push(sup.pid);
+    let keeper = 0, cmd = 0, sleeper = 0, bystander = 0;
+    if (mode === "normal") {
+      const st = await sup.status;
+      out.exited = st.code === 0 && JSON.parse(Deno.readTextFileSync(`${tmp}/result`)).code === 0;
+      sleeper = readPid(m);
+      [keeper, cmd] = rootPids(`${tmp}/barrier`);
+      pids.push(keeper, cmd, sleeper);
+      out.launched = sleeper > 0 && keeper > 0 && cmd > 0;
+      out.cmdGone = await until(() => gone(cmd), 30000);
+      out.keeperGone = await until(() => gone(keeper), 30000);
+    } else {
+      // The barrier is reached, and the descendant is running: both are waited for, never slept on.
+      out.launched = await until(() => rootPids(`${tmp}/barrier`).length === 2 && readPid(m) > 0, 30000);
+      [keeper, cmd] = rootPids(`${tmp}/barrier`);
+      sleeper = readPid(m);
+      pids.push(keeper, cmd, sleeper);
+      // The bystander starts after the keeper, as the run's own would.
+      await new Deno.Command("perl", { args: ["-MPOSIX", "-e", 'fork and exit; POSIX::setsid(); $SIG{TERM}="IGNORE"; open F, ">$ENV{M}.tmp"; print F $$; close F; rename "$ENV{M}.tmp", $ENV{M}; exec "/bin/sleep", "300"'], env: { M: `${tmp}/bystander` }, stdout: "null", stderr: "null" }).output();
+      await until(() => readPid(`${tmp}/bystander`) > 0, 5000);
+      bystander = readPid(`${tmp}/bystander`);
+      pids.push(bystander);
+      Deno.kill(sup.pid, "SIGKILL");
+      await sup.status;
+      out.cmdGone = await until(() => gone(cmd), 30000);
+      out.keeperGone = await until(() => gone(keeper), 30000);
+    }
+    out.sleepGone = sleeper > 0 && await until(() => gone(sleeper), 30000);
+    out.recordGone = await until(async () => (await sh(`ls '${tmp}/pool/runs' 2>/dev/null | wc -l`)) === "0", 10000);
+    if (mode === "normal") {
+      out.bystanderKept = true; out.reuseKept = true;
+    } else {
+      out.bystanderKept = !(await gone(bystander));
+      const re = await run([tmp, "reuse", String(bystander)], {}).output();
+      out.reuseKept = /"answer":"changed"/.test(decode(re.stdout)) && !(await gone(bystander));
+    }
+  } finally {
+    // Every path: what the case started and is still running is stopped, by its exact pid (a sleeper only while it is a sleep).
+    for (const pid of pids) if (pid > 0 && !(await gone(pid))) { const c = await sh(`ps -o command= -p ${pid}`); if (/sleep|deno|sh -c|slot|own_barrier/.test(c)) { try { Deno.kill(pid, "SIGKILL"); } catch { /* gone */ } } }
+    await sh(`rm -rf '${tmp}'`);
+  }
+  return out;
+}
 // A child killed by SIGKILL reads as signal 9 (the memory watchdog's pressure retry tests for it), through a nested claim too.
 export async function ownSignals() {
   const slot = await import("../../harness/files/tests/slot.ts");

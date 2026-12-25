@@ -2489,11 +2489,18 @@ const orphaned = async () => {
     await Promise.race([child.status, sleep(10000)]);
     if (!finished) { try { child.kill("SIGKILL"); } catch { /* gone */ } await Promise.race([child.status, sleep(5000)]); }
   }
-  const rec = m.recordOf(m.readRecords(), Deno.pid, superpid, superstart);
+  // The supervisor may have died before it recorded this keeper as the run's root (PRONTO-5008): the run is then known by what this
+  // keeper knows of itself, its pid and its start time, which is all the members are attributed to.
+  const mine = sys.row(Deno.pid);
+  const rec = m.recordOf(m.readRecords(), Deno.pid, superpid, superstart)
+    ?? (mine.errno === undefined && mine.start !== undefined ? { rootpid: Deno.pid, rootstart: mine.start, superpid, superstart, uid: sys.uid, what: "keeper", state: "running" } : undefined);
+  const runs = (Deno.env.get("STACK_POOL") || "/tmp/pronto-stacks") + "/runs";
   if (rec) {
     await m.stopMembers(sys, rec);
-    try { Deno.removeSync((Deno.env.get("STACK_POOL") || "/tmp/pronto-stacks") + "/runs/" + rec.rootpid + "-" + rec.rootstart); } catch { /* gone */ }
+    try { Deno.removeSync(runs + "/" + rec.rootpid + "-" + rec.rootstart); } catch { /* gone */ }
   }
+  // What the dead supervisor left pending, between its spawn and the root's name, is nobody's.
+  try { for (const e of Deno.readDirSync(runs)) if (e.name.startsWith("pending-" + superpid + "-" + superstart + "-")) Deno.removeSync(runs + "/" + e.name); } catch { /* none */ }
   try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ }
 };
 let sys, tick = 0;

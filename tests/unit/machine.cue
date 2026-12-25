@@ -590,6 +590,64 @@ cases: "a SIGKILLed supervisor's run is ended by its keeper": {
 		{get: "recordGone", expect: true, why: "removing the run's record and folder"},
 	]
 }
+cases: "a supervisor killed after its keeper started the command and before the root was recorded: the keeper stops all the run owns": {
+	suite: "machine"
+	steps: [
+		{call: "machine.ownBarrier", args: ["before"]},
+		{keep: "r"},
+		{get: "launched", expect: true, why: "the run started and its detached descendant, which ignores TERM, is running"},
+		{use: "r"},
+		{get: "cmdGone", expect: true, why: "the command is stopped"},
+		{use: "r"},
+		{get: "sleepGone", expect: true, why: "and the descendant that hid by setsid and ignores TERM: told KILL"},
+		{use: "r"},
+		{get: "keeperGone", expect: true, why: "and the keeper ends itself"},
+		{use: "r"},
+		{get: "recordGone", expect: true, why: "leaving no record and no keeper folder in the pool"},
+		{use: "r"},
+		{get: "bystanderKept", expect: true, why: "an unrelated process of the same account, started after the keeper, is left alone"},
+		{use: "r"},
+		{get: "reuseKept", expect: true, why: "signal() given a pid with a start time that is not the process's (a reused pid) answers changed and leaves the process alone"},
+	]
+}
+cases: "a supervisor killed after the root was recorded: the keeper stops all the run owns": {
+	suite: "machine"
+	steps: [
+		{call: "machine.ownBarrier", args: ["after"]},
+		{keep: "r"},
+		{get: "launched", expect: true, why: "the run started and its detached descendant, which ignores TERM, is running"},
+		{use: "r"},
+		{get: "cmdGone", expect: true, why: "the command is stopped"},
+		{use: "r"},
+		{get: "sleepGone", expect: true, why: "and the descendant that hid by setsid and ignores TERM: told KILL"},
+		{use: "r"},
+		{get: "keeperGone", expect: true, why: "and the keeper ends itself"},
+		{use: "r"},
+		{get: "recordGone", expect: true, why: "leaving no record and no keeper folder in the pool"},
+		{use: "r"},
+		{get: "bystanderKept", expect: true, why: "an unrelated process of the same account, started after the keeper, is left alone"},
+		{use: "r"},
+		{get: "reuseKept", expect: true, why: "signal() given a pid with a start time that is not the process's (a reused pid) answers changed and leaves the process alone"},
+	]
+}
+cases: "a run that ends normally: the owner stops what its command left": {
+	suite: "machine"
+	steps: [
+		{call: "machine.ownBarrier", args: ["normal"]},
+		{keep: "r"},
+		{get: "exited", expect: true, why: "the owner returns the command's code, 0"},
+		{use: "r"},
+		{get: "launched", expect: true, why: "the run started and its detached descendant, which ignores TERM, is running"},
+		{use: "r"},
+		{get: "cmdGone", expect: true, why: "the command is stopped"},
+		{use: "r"},
+		{get: "sleepGone", expect: true, why: "and the descendant that hid by setsid and ignores TERM: told KILL"},
+		{use: "r"},
+		{get: "keeperGone", expect: true, why: "and the keeper ends itself"},
+		{use: "r"},
+		{get: "recordGone", expect: true, why: "leaving no record and no keeper folder in the pool"},
+	]
+}
 cases: "a child killed by SIGKILL reads as signal 9, as the memory watchdog's retry needs": {
 	suite: "machine"
 	steps: [
