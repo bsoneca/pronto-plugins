@@ -75,6 +75,19 @@ def fail(msg):
 def opt(flag):
     return args[args.index(flag) + 1] if flag in args else None
 
+def barman_injects(fields):
+    # the barman plugin's sidecar is in the pod when the plugin is asked (enabled in spec.plugins or in an external cluster) and has a store, its own or the replica source's
+    barman = "barman-cloud.cloudnative-pg.io"
+    own = [pl for pl in fields.get("plugins", []) if pl.get("name") == barman]
+    external = {e["name"]: e["plugin"] for e in fields.get("externalClusters", []) if e.get("plugin", {}).get("name") == barman}
+    source = external.get(fields.get("replica", {}).get("source"))
+    store = lambda pl: bool(pl.get("parameters", {}).get("barmanObjectName"))
+    return any(pl.get("enabled", True) for pl in own + list(external.values())) and any(store(pl) for pl in own + ([source] if source else []))
+
+def pod_view(fields):
+    # what of the Cluster's fields reaches a pod: the plugins only as the barman sidecar (the store's name is not in the pod)
+    return [fields.get("projectedVolumeTemplate"), fields.get("env", []), fields.get("envFrom", []), barman_injects(fields)]
+
 def exists(path):
     return os.path.exists(d + "/" + path)
 
@@ -447,6 +460,27 @@ if verb == "apply":
                     open(d + "/cluster_stop_delay", "w").write(str(o["spec"]["stopDelay"]))
                 elif exists("cluster_stop_delay"):
                     os.remove(d + "/cluster_stop_delay")
+                # cluster_fields: what the Cluster names of the fields that decide a pod's volume, environment and sidecar, with the server's defaults filled in (a plugin is enabled, a
+                # projected volume has defaultMode 420). cluster_keeps: fields the live Cluster keeps whatever is applied (another client owns them).
+                # pod_fields/<i>: what instance i's pod carries, where that is not cluster_fields. As the operator does, an apply recreates (pod_rolls/<i>) only a pod that is not the
+                # Cluster's: one whose fields differ from the applied ones, whatever the Cluster said before, or every pod for another stopDelay.
+                fields = {k: o["spec"][k] for k in ("plugins", "projectedVolumeTemplate", "env", "envFrom", "externalClusters", "replica") if k in o["spec"]}
+                fields = json.loads(json.dumps(fields))
+                for pl in fields.get("plugins", []):
+                    pl.setdefault("enabled", True)
+                if "projectedVolumeTemplate" in fields:
+                    fields["projectedVolumeTemplate"].setdefault("defaultMode", 420)
+                fields.update(json.loads(read("cluster_keeps", "{}")))
+                before_fields = json.loads(read("cluster_fields", "{}"))
+                regrace = read("stop_delay_before", "1800") != read("cluster_stop_delay", "1800") or exists("pod_grace") or exists("pod_terminating_reads")
+                os.makedirs(d + "/pod_fields", exist_ok=True)
+                os.makedirs(d + "/pod_rolls", exist_ok=True)
+                for i in range(1, o["spec"].get("instances", 1) + 1):
+                    carried = before_fields if exists("pod_rolls/%d" % i) else json.loads(read("pod_fields/%d" % i, json.dumps(before_fields)))
+                    open(d + "/pod_fields/%d" % i, "w").write(json.dumps(carried))
+                    if regrace or pod_view(carried) != pod_view(fields):
+                        open(d + "/pod_rolls/%d" % i, "w").write("")
+                open(d + "/cluster_fields", "w").write(json.dumps(fields))
                 open(d + "/cluster_applied", "w").write("")
                 open(d + "/cluster_instances", "w").write(str(o["spec"].get("instances", 1)))
             if kind == "Cluster" and o.get("_yaml"):
@@ -735,6 +769,25 @@ if verb == "get":
         fail(f'Error from server (NotFound): secrets "{name}" not found')
     if what == "pods":
         sel = opt("-l") or ""
+        # Instance i's pod. One an apply recreates (pod_rolls/<i>) is the old one while `old`, then has the Cluster's fields and a second uid; any other keeps its fields and its first uid, and never
+        # terminates after an apply.
+        def pod_ms(i, grace, image, old, extra=None):
+            rolls = exists("pod_rolls/%d" % i)
+            fields = json.loads(read("cluster_fields", "{}") if rolls and not old else read("pod_fields/%d" % i, read("cluster_fields", "{}")))
+            gen = 2 if rolls and not old else 1
+            volumes = []
+            if fields.get("projectedVolumeTemplate", {}).get("sources"):
+                volumes = [{"name": "projected", "projected": fields["projectedVolumeTemplate"]}]
+            container = {"name": "postgres", "image": image, "env": [{"name": "PGDATA", "value": "/var/lib/postgresql/data/pgdata"}] + fields.get("env", [])}
+            if fields.get("envFrom"):
+                container["envFrom"] = fields["envFrom"]
+            meta = {"name": "db-%d" % i, "uid": "uid-db-%d-%d" % (i, gen)}
+            if extra and (rolls or not exists("cluster_applied")):
+                meta["deletionTimestamp"] = extra
+            spec = {"terminationGracePeriodSeconds": grace, "containers": [container], "volumes": volumes}
+            if barman_injects(fields):
+                spec["initContainers"] = [{"name": "plugin-barman-cloud", "restartPolicy": "Always"}]
+            return {"metadata": meta, "spec": spec}
         if "cnpg.io/podRole=instance" in sel:
             if exists("read_fail_pods"):
                 fail("Unable to connect to the server: net/http: TLS handshake timeout")
@@ -777,7 +830,7 @@ if verb == "get":
             if exists("pod_grace"):
                 old_grace = int(read("pod_grace"))
                 if not exists("cluster_applied"):
-                    out({"items": [{"metadata": {"name": "db-%d" % i}, "spec": {"terminationGracePeriodSeconds": old_grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
+                    out({"items": [{**pod_ms(i, old_grace, image, True), "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
             def spend_roll(what):
                 if not exists("cluster_applied") or int(read(what, "0")) <= 0:
                     return False
@@ -790,19 +843,24 @@ if verb == "get":
                 left_t = int(read("pod_terminating_reads")) - 1
                 open(d + "/pod_terminating_reads", "w").write(str(left_t))
                 soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                out({"items": [{"metadata": {"name": "db-%d" % i, "deletionTimestamp": soon}, "spec": {"terminationGracePeriodSeconds": grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}} for i in range(1, n + 1)]})
+                out({"items": [{**pod_ms(i, grace, image, True, soon), "status": {"conditions": [{"type": "Ready", "status": "False"}]}} for i in range(1, n + 1)]})
             # pod_terminating_after_reads: a count; after a real apply of the Cluster the pods are Terminating on the Cluster's own grace (so only the Terminating check can hold the wait)
             if spend_roll("pod_terminating_after_reads"):
                 import datetime
                 soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                out({"items": [{"metadata": {"name": "db-%d" % i, "deletionTimestamp": soon}, "spec": {"terminationGracePeriodSeconds": grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}} for i in range(1, n + 1)]})
+                out({"items": [{**pod_ms(i, grace, image, True, soon), "status": {"conditions": [{"type": "Ready", "status": "False"}]}} for i in range(1, n + 1)]})
             if spend_roll("roll_reads"):
-                out({"items": [{"metadata": {"name": "db-%d" % i}, "spec": {"terminationGracePeriodSeconds": old_grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
+                out({"items": [{**pod_ms(i, old_grace, image, True), "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
             if spend_roll("roll_terminating_reads"):
                 import datetime
                 soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                out({"items": [{"metadata": {"name": "db-%d" % i, "deletionTimestamp": soon}, "spec": {"terminationGracePeriodSeconds": old_grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}} for i in range(1, n + 1)]})
-            out({"items": [{"metadata": {"name": "db-%d" % i}, "spec": {"terminationGracePeriodSeconds": grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
+                out({"items": [{**pod_ms(i, old_grace, image, True, soon), "status": {"conditions": [{"type": "Ready", "status": "False"}]}} for i in range(1, n + 1)]})
+            # late_pod_reads: a count; after the roll, the second instance is still its old pod for that many reads (the operator recreates the instances one after the other)
+            late = exists("cluster_applied") and int(read("late_pod_reads", "0")) > 0
+            if late:
+                left_late = int(read("late_pod_reads")) - 1
+                open(d + "/late_pod_reads", "w").write(str(left_late))
+            out({"items": [{**pod_ms(i, grace, image, late and i == 2), "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
         if "cnpg.io/instanceRole=primary" in sel:
             if exists("noprimary"):
                 out({"items": []})
@@ -869,6 +927,8 @@ if verb == "get":
         # cluster_stop_delay: its spec.stopDelay, as last applied (absent: not named, CloudNativePG's 1800)
         if exists("cluster_stop_delay"):
             cluster["spec"]["stopDelay"] = int(read("cluster_stop_delay"))
+        if exists("cluster_fields"):
+            cluster["spec"].update(json.loads(read("cluster_fields")))
         n = int(read("cluster_instances", "1"))
         cluster["spec"]["instances"] = n
         # instance_names_after: the instances' names once the Cluster was applied (a pod replaced under a new name)

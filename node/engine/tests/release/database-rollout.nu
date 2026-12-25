@@ -1016,3 +1016,240 @@ def test_a_failed_put_back_of_another_deployment_does_not_hide_the_one_of_electr
 	assert (has $msg "aprende-electric was not put back") $"and Electric's failed put-back is not hidden behind it: ($r.stdout)"
 	rm -rf $w.dir
 }
+
+# PRONTO-4951: the plugin, the token volume and the environment of a database's backups, as the render writes them (a keyless Google store reads no Secret), are fields CloudNativePG copies into
+# the pod: a change of any of them makes it delete and recreate the pod. The live Cluster runs the rendered image and parameters; `drop` takes one field out of what it has (or `alter` changes
+# its value: "audience", "env", "store" (the plugin's store, by name), "disabled", "extra-env", "tmpdir" and "extra-env-from" (one the render does not have) or "extra-plugin", a disabled plugin of another name
+# the render does not have), `live` = "none" gives it none of them, "equal" all of them with the server's defaults filled in. The fake's pods carry the volume, the environment and the plugin's
+# sidecar, and a uid that changes when they are recreated; it recreates only a pod that differs from the applied Cluster. `pod-without` ("all", or one field) and `pods-match` say what the pods carry
+# when it is not the live Cluster's: the render's fields less those, or the render's; `already-new` names the instances left on the live Cluster's.
+def pod-fields-world [--instances: int = 1, --live: string = "equal", --drop: string = "", --alter: list<string> = [], --pod-without: string = "", --already-new: list<int> = [], --pods-match, --roll-reads: int = 3, --terminating-reads: int = 2]: nothing -> record {
+	let w = (database-world --image-only --instances $instances)
+	let img = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts (pushed-json) ''\) '' | where kind == Cluster | first | get spec.imageName"))
+	assert equal $img.exit_code 0 $img.stderr
+	$img.stdout | str trim | save -f ($w.state | path join previous_image)
+	"\nNode: database: backup: {bucket: \"aprende-backups\", path: \"aprende\", google: {token: {project: \"aprende-proj\", provider: \"projects/1/locations/global/workloadIdentityPools/pool/providers/prov\", serviceAccount: \"backup@aprende-proj.iam.gserviceaccount.com\"}, keyless: true}}\n" | save --append ($w.app | path join release.cue)
+	let got = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts (pushed-json) ''\) '' | where kind == Cluster | first | get spec | select plugins projectedVolumeTemplate env | to json --raw"))
+	assert equal $got.exit_code 0 $got.stderr
+	let rendered = ($got.stdout | from json)
+	assert (($rendered.plugins | length) == 1 and ($rendered.env | length) == 2) $"the render carries the backup fields: ($got.stdout)"
+	# the instances already run the parameters the render names
+	let params = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts (pushed-json) ''\) '' | where kind == Cluster | first | get spec.postgresql.parameters | to json --raw"))
+	$params.stdout | str trim | save -f ($w.state | path join cluster_params)
+	let defaulted = ($rendered | upsert plugins ($rendered.plugins | each {|p| $p | upsert enabled true })
+		| upsert projectedVolumeTemplate ($rendered.projectedVolumeTemplate | upsert defaultMode 420))
+	let live_fields = if $live == "none" { {} } else { $defaulted }
+	let live_fields = if $drop != "" { $live_fields | reject -o $drop } else { $live_fields }
+	let live_fields = if "audience" in $alter { $live_fields | upsert projectedVolumeTemplate.sources.0.serviceAccountToken.audience "another-pool" } else { $live_fields }
+	let live_fields = if "env" in $alter { $live_fields | upsert env.1.value "another-project" } else { $live_fields }
+	let live_fields = if "store" in $alter { $live_fields | upsert plugins.0.parameters.barmanObjectName "another-store" } else { $live_fields }
+	let live_fields = if "disabled" in $alter { $live_fields | upsert plugins.0.enabled false } else { $live_fields }
+	let live_fields = if "extra-env" in $alter { $live_fields | upsert env ($live_fields.env | append {name: "EXTRA", value: "1"}) } else { $live_fields }
+	let live_fields = if "tmpdir" in $alter { $live_fields | upsert env ($live_fields.env | append {name: "TMPDIR", value: "/scratch"}) } else { $live_fields }
+	let live_fields = if "extra-env-from" in $alter { $live_fields | upsert envFrom [{configMapRef: {name: "extra"}}] } else { $live_fields }
+	let live_fields = if "extra-plugin" in $alter { $live_fields | upsert plugins ($live_fields.plugins | append {name: "other.example.com", enabled: false}) } else { $live_fields }
+	$live_fields | to json --raw | save -f ($w.state | path join cluster_fields)
+	# a database with standbys has the stopDelay its render names (120 s), on the Cluster and on every pod made for it
+	if $instances > 1 { "120" | save -f ($w.state | path join cluster_stop_delay) }
+	# the Cluster already has its instances (the fake knows them only from an apply otherwise)
+	$"($instances)" | save -f ($w.state | path join cluster_instances)
+	# an interrupted release: the live Cluster has fields the pods do not, those of the instances in `already-new` excepted
+	let carried = if $pods_match { $defaulted } else if $pod_without == "all" { {} } else if $pod_without != "" { $defaulted | reject $pod_without } else { null }
+	if $carried != null {
+		mkdir ($w.state | path join pod_fields)
+		for i in 1..$instances { if $i not-in $already_new { $carried | to json --raw | save -f ($w.state | path join pod_fields $"($i)") } }
+	}
+	$"($roll_reads)" | save -f ($w.state | path join roll_reads)
+	$"($terminating_reads)" | save -f ($w.state | path join roll_terminating_reads)
+	$w
+}
+
+def assert-electric-around-the-roll [w: record, r: record, --reads: int = 7] {
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let write = (first-cluster-write $log)
+	let off = (at $log '^patch deployment aprende-electric .*"replicas":0')
+	let back = (at $log ('^' + ($electric_back | str replace -a '+' '\\+')))
+	assert ($off >= 0 and $off < $write) $"Electric is stopped before the Cluster is written: ($log | to nuon)"
+	assert ($back > $write) $"and put back after it: ($log | to nuon)"
+	assert ((pod-reads $log $write $back) >= $reads) $"Electric returns only after the pods are recreated: ($log | to nuon)"
+	assert equal (cluster-applies $w | where not dry | length) 1 "one apply"
+	assert equal (replicas-of $w electric) "1"
+	assert (not (held-by $w electric)) "no record is left"
+}
+
+def test_electric_is_stopped_when_a_release_adds_the_backup_plugin [] {
+	print "test with stopElectric, a render that adds the backup plugin, its token volume and its environment stops Electric before the Cluster is written and puts it back once the pod is recreated..."
+	let w = (pod-fields-world --live none)
+	let r = (electric-release $w --waits 12)
+	assert-electric-around-the-roll $w $r
+	rm -rf $w.dir
+}
+
+def test_electric_is_stopped_for_each_pod_field_that_changes_alone [] {
+	print "test with stopElectric, a change of only the plugins (added, or enabled again), only the projected volume or only the environment (one variable or source fewer too) stops Electric and waits for the recreated pod..."
+	for change in [{drop: "plugins"} {drop: "projectedVolumeTemplate"} {drop: "env"} {alter: ["audience"]} {alter: ["env"]} {alter: ["extra-env"]} {alter: ["extra-env-from"]} {alter: ["disabled"]}] {
+		let w = (pod-fields-world --drop ($change.drop? | default "") --alter ($change.alter? | default []))
+		let r = (electric-release $w --waits 12)
+		assert-electric-around-the-roll $w $r
+		rm -rf $w.dir
+	}
+}
+
+# The barman plugin carries no store's name into the pod: the sidecar is the same whichever ObjectStore it reads, so a release that only moves the plugin to another store recreates no pod.
+# A wait for a new pod would run out its time, with Electric off all that while, and fail the release.
+def test_electric_is_left_alone_when_only_the_plugins_store_changes_by_name [] {
+	print "test with stopElectric, a render that only names another store for the backup plugin restarts nothing: Electric is not touched, no pod is waited for, and the release passes..."
+	let w = (pod-fields-world --alter ["store"] --roll-reads 0 --terminating-reads 0)
+	let r = (electric-release $w --waits 12)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (patches $w) [] "no restart, no stop"
+	assert equal (replicas-of $w electric) "1"
+	assert equal (cluster-applies $w | where not dry | length) 1 "the store is applied"
+	let log = (calls $w)
+	assert equal (pod-reads $log (first-cluster-write $log) ($log | length)) 0 $"the pods are not waited for: ($log | to nuon)"
+	rm -rf $w.dir
+}
+
+def test_electric_is_stopped_when_the_plugins_store_changes_together_with_the_environment [] {
+	print "test with stopElectric, a render that changes the plugin's store and the environment together stops Electric and waits for the recreated pod..."
+	let w = (pod-fields-world --alter ["store" "env"])
+	let r = (electric-release $w --waits 12)
+	assert-electric-around-the-roll $w $r
+	rm -rf $w.dir
+}
+
+def test_electric_is_left_alone_when_the_pod_fields_equal_the_live_ones_but_for_the_servers_defaults [] {
+	print "test a render whose plugins, projected volume and environment equal the live Cluster's, which the server filled with defaults, restarts nothing: Electric is not touched..."
+	let w = (pod-fields-world --roll-reads 0 --terminating-reads 0)
+	let r = (electric-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (patches $w) [] "no restart, no stop"
+	assert equal (replicas-of $w electric) "1"
+	rm -rf $w.dir
+}
+
+def test_without_stop_electric_a_change_of_pod_fields_leaves_electric_and_the_wait_alone [] {
+	print "test an app that does not name stopElectric whose render adds the backup plugin does not touch Electric and does not wait for the pods..."
+	let w = (pod-fields-world --live none)
+	let r = (electric-release $w --opt-in=false)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (patches $w) [] "Electric is not stopped"
+	assert equal (replicas-of $w electric) "1"
+	let log = (calls $w)
+	assert equal (pod-reads $log (first-cluster-write $log) ($log | length)) 0 $"the pods are not read: ($log | to nuon)"
+	rm -rf $w.dir
+}
+
+def test_electric_stays_stopped_until_every_instance_pod_is_recreated [] {
+	print "test a database of two instances whose second pod is recreated later keeps Electric stopped until both are the new ones..."
+	let w = (pod-fields-world --instances 2 --live none)
+	"4" | save -f ($w.state | path join late_pod_reads)
+	let r = (electric-release $w --waits 20)
+	# 3 reads of the old pods, 2 of the terminating ones, 4 with the second still old, then 2 settled
+	assert-electric-around-the-roll $w $r --reads 11
+	rm -rf $w.dir
+}
+
+# An interrupted release: it applied the plugin and died before the pod was recreated. The retry's render equals the live Cluster, but the pod still has the old volume and environment.
+def test_electric_is_stopped_on_a_retry_whose_pod_fields_are_applied_but_whose_pod_is_the_old_one [] {
+	print "test a retry whose live Cluster already has the backup fields, with a pod that still has none, stops Electric before anything is written and puts it back only after the pod is recreated..."
+	let w = (pod-fields-world --pod-without all)
+	let r = (electric-release $w --waits 12)
+	assert-electric-around-the-roll $w $r --reads 5
+	rm -rf $w.dir
+}
+
+def test_electric_is_stopped_on_a_retry_whose_pod_lacks_only_the_backup_plugins_sidecar [] {
+	print "test a retry whose live Cluster has the backup plugin and whose pod has its volume and environment but not its sidecar stops Electric and puts it back only after the pod is recreated..."
+	let w = (pod-fields-world --pod-without plugins)
+	let r = (electric-release $w --waits 12)
+	assert-electric-around-the-roll $w $r --reads 5
+	rm -rf $w.dir
+}
+
+# A release that died after the first instance pod was recreated and before the second: the retry waits for the second pod only. The first one is the Cluster's already, and
+# no operator recreates it again; a wait for it to go would run out its time.
+def test_a_retry_in_the_middle_of_a_roll_waits_only_for_the_pod_not_yet_recreated [] {
+	print "test a retry after a release that died with the first of two pods recreated stops Electric and puts it back once the second is recreated, without waiting for the first to go..."
+	let w = (pod-fields-world --instances 2 --pod-without all --already-new [1])
+	let r = (electric-release $w --waits 12)
+	assert-electric-around-the-roll $w $r --reads 5
+	rm -rf $w.dir
+}
+
+def test_electric_is_left_alone_when_the_live_cluster_has_a_disabled_plugin_the_render_does_not [] {
+	print "test a render that lacks a disabled plugin of another name which the live Cluster has restarts nothing: Electric is not touched and no pod is waited for..."
+	let w = (pod-fields-world --alter ["extra-plugin"] --roll-reads 0 --terminating-reads 0)
+	let r = (electric-release $w --waits 12)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (patches $w) [] "no restart, no stop"
+	assert equal (replicas-of $w electric) "1"
+	let log = (calls $w)
+	assert equal (pod-reads $log (first-cluster-write $log) ($log | length)) 0 $"the pods are not waited for: ($log | to nuon)"
+	rm -rf $w.dir
+}
+
+# A release wrote a change that no pod received (it died, or failed, before the operator recreated one), and this one takes it back: the live Cluster differs from the render, but the pod is the
+# render's already, so no operator recreates it. A wait for a new pod would run out its time, with Electric off all that while, and fail the release.
+def test_a_release_that_takes_back_a_change_no_pod_received_waits_for_no_new_pod [] {
+	print "test a render that takes back an environment, a volume or a plugin change the pod never received puts Electric back on the same pod and passes..."
+	for alter in [["extra-env"] ["audience"] ["disabled"]] {
+		let w = (pod-fields-world --alter $alter --pods-match --roll-reads 0 --terminating-reads 0)
+		let r = (electric-release $w --waits 6)
+		assert-electric-around-the-roll $w $r --reads 2
+		assert (not ($w.state | path join pod_rolls 1 | path exists)) "the pod is the one the release found"
+		rm -rf $w.dir
+	}
+}
+
+def test_a_release_that_takes_back_a_change_one_of_two_pods_received_waits_for_that_pod_only [] {
+	print "test a render that takes back a change the first of two pods received waits for that pod to be recreated, and not for the second, which never changed..."
+	let w = (pod-fields-world --instances 2 --alter ["extra-env"] --pods-match --already-new [1])
+	let r = (electric-release $w --waits 12)
+	assert-electric-around-the-roll $w $r
+	assert (($w.state | path join pod_rolls 1 | path exists) and not ($w.state | path join pod_rolls 2 | path exists)) "only the first pod is recreated"
+	rm -rf $w.dir
+}
+
+# A field another client owns stays in the live Cluster after the apply, and in the pods: they are judged by the live Cluster, not by the render.
+def test_a_pod_field_the_apply_does_not_take_is_not_waited_for [] {
+	print "test a live Cluster that keeps an environment source of another client's, which the render does not name, does not hold the release: the pods match the live Cluster..."
+	let w = (pod-fields-world --alter ["extra-env-from"] --roll-reads 0 --terminating-reads 0)
+	{envFrom: [{configMapRef: {name: "extra"}}]} | to json --raw | save -f ($w.state | path join cluster_keeps)
+	let r = (electric-release $w --waits 6)
+	assert-electric-around-the-roll $w $r --reads 2
+	rm -rf $w.dir
+}
+
+# CloudNativePG sets TMPDIR in every pod and lets a Cluster name it too. It is left out of both sides of the comparison: left out of the pod's alone, a pod that has the Cluster's would look outdated for good.
+def test_a_tmpdir_the_cluster_and_the_pod_both_name_is_not_waited_for [] {
+	print "test a live Cluster that names TMPDIR in its environment, as its pod does, does not hold the release: no new pod is waited for..."
+	let w = (pod-fields-world --alter ["tmpdir"] --roll-reads 0 --terminating-reads 0)
+	open --raw ($w.state | path join cluster_fields) | from json | select env | to json --raw | save -f ($w.state | path join cluster_keeps)
+	let r = (electric-release $w --waits 6)
+	assert-electric-around-the-roll $w $r --reads 2
+	assert (not ($w.state | path join pod_rolls 1 | path exists)) "the pod is the one the release found"
+	rm -rf $w.dir
+}
+
+# The sidecar is also added for the store of the external cluster `spec.replica.source` names. No render writes one, so the rule is asked directly, beside the ones a render reaches.
+def test_the_backup_sidecar_is_expected_exactly_when_the_plugin_adds_it [] {
+	print "test the backup sidecar is expected for a store in spec.plugins or in the replica source's external cluster, and not for a disabled plugin, no store, or another external cluster's..."
+	let barman = "barman-cloud.cloudnative-pg.io"
+	let external = [{name: "origin", plugin: {name: $barman, parameters: {barmanObjectName: "s"}}}]
+	for c in [
+		[spec want];
+		[{plugins: [{name: $barman, parameters: {barmanObjectName: "s"}}]} true]
+		[{plugins: [{name: $barman, enabled: false, parameters: {barmanObjectName: "s"}}]} false]
+		[{plugins: [{name: $barman}]} false]
+		[{plugins: [{name: $barman}], externalClusters: $external, replica: {source: "origin"}} true]
+		[{externalClusters: $external, replica: {source: "origin"}} true]
+		[{externalClusters: $external} false]
+		[{externalClusters: $external, replica: {source: "elsewhere"}} false]
+		[{externalClusters: [{name: "origin", plugin: {name: $barman, enabled: false, parameters: {barmanObjectName: "s"}}}], replica: {source: "origin"}} false]
+	] {
+		let r = (^$nu.current-exe -n -c $"use ($release_nu) [pod-fields-differ]; pod-fields-differ ({spec: $c.spec} | to nuon) {spec: {}}" | complete)
+		assert equal ($r.stdout | str trim) $"($c.want)" $"($c.spec | to nuon) ($r.stderr)"
+	}
+}
