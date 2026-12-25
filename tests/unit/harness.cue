@@ -1639,16 +1639,25 @@ cases: "a refused post is judged by its body, each part alone, and a failure nev
 	]
 }
 
-// The runner's http step (harness/files/tests/scenarios.ts) on a stand-in door that answers with redirects (tests/unit/harness.js redirectedWritesRun):
-// a write answered 307, 308 or any other 3xx but 301, 302 and 303 is never sent again, whatever its body or where it is sent (a malformed Location included); a read still follows.
-cases: "an http step never sends a write twice because a server answered 307 or 308, and a read still follows": {
+// What an http step does with a redirect it was answered (harness/files/tests/scenarios/redirect.ts): a write is never sent again by a
+// 307, 308 or any 3xx but 301, 302 and 303; a 303, or a 301/302 after a write, asks again as GET; a read follows.
+cases: "an http step asks a write again only after a 301, 302 or 303, as GET; any other 3xx is its answer, even with a Location that is no address": {
 	suite: "harness"
 	steps: [
-		{call: "harness.redirectedWritesRun"},
-		{keep: "r"},
-		{get: "summary", matches: "^scenarios: 2 passed \\(0 cached\\), 0 failed", why: "each write's answer is its 307 or 308, with a body, without one, onto the door and onto another port of its host; each read ends on /landed with 200"},
-		{use: "r"}, {get: "landedWrites", expect: [], why: "no write reached its redirect's target"},
-		{use: "r"}, {get: "after303", expect: ["GET no body"], why: "a write answered 303 is asked again once, as GET with no body"},
-		{use: "r"}, {get: "landedReads", expect: ["door", "other"], why: "a GET is followed on the door and onto the other origin"},
+		{call: "harness.redirect", args: [307, "POST", "/x"], expect: "answer", why: "a 307 would send the write again with its body"},
+		{call: "harness.redirect", args: [308, "DELETE", "http://door.test:9/x"], expect: "answer", why: "a 308 too, onto another port"},
+		{call: "harness.redirect", args: [307, "PUT", "http://["], expect: "answer", why: "the Location is not read: no address is no failure"},
+		{call: "harness.redirect", args: [300, "POST", "/x"], expect: "answer", why: "any other 3xx"},
+		{call: "harness.redirect", args: [304, "PATCH", "/x"], expect: "answer"},
+		{call: "harness.redirect", args: [305, "POST", "http://id.door.test/x"], expect: "answer"},
+		{call: "harness.redirect", args: [307, "POST"], expect: "answer", why: "no Location: its answer, as before"},
+		{call: "harness.redirect", args: [303, "POST", "/x"], expect: "GET http://door.test/x", why: "a 303 asks again as GET, no body"},
+		{call: "harness.redirect", args: [301, "POST", "/x"], expect: "GET http://door.test/x", why: "a 301 after a write"},
+		{call: "harness.redirect", args: [302, "DELETE", "c"], expect: "GET http://door.test/a/c", why: "a 302 after a write, a relative Location"},
+		{call: "harness.redirect", args: [307, "GET", "/x"], expect: "same http://door.test/x", why: "a read follows a 307"},
+		{call: "harness.redirect", args: [308, "HEAD", "/x"], expect: "same http://door.test/x"},
+		{call: "harness.redirect", args: [300, "GET", "/x"], expect: "same http://door.test/x", why: "and any other 3xx"},
+		{call: "harness.redirect", args: [303, "GET", "/x"], expect: "GET http://door.test/x"},
+		{call: "harness.redirect", args: [302, "GET", "/x"], expect: "same http://door.test/x", why: "a read stays a read"},
 	]
 }

@@ -29,6 +29,7 @@ import { personStrip, signUp, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
 import { whenSession } from "./scenarios/session.ts";
 import { blockedHolds, refuse, type Refused } from "./scenarios/blocked.ts";
+import { follow } from "./scenarios/redirect.ts";
 
 // A verdict left by an earlier run is removed before anything that can fail, so a run that dies early leaves no stale green one.
 const verdictFile = Deno.env.get("SCENARIOS_VERDICT");
@@ -1054,14 +1055,10 @@ export class Run {
                 ? await via.fetch(at.href, { method, headers, data, failOnStatusCode: false, maxRedirects: 0 })
                 : await (apart ??= await request.newContext({ ignoreHTTPSErrors: true })).fetch(at.href, { method, headers: owned, failOnStatusCode: false, maxRedirects: 0 });
               const to = res.status() >= 300 && res.status() < 400 ? res.headers()["location"] : undefined;
-              // A write is asked again only after a 301, 302 or 303, and then as GET with no body, as a browser would: any other 3xx
-              // (307, 308 above all, which would repeat it with its body) is the step's answer, before its Location is read.
-              const write = method !== "GET" && method !== "HEAD";
-              if (to !== undefined && write && ![301, 302, 303].includes(res.status())) return res;
-              const next = to === undefined ? undefined : new URL(to, at);
-              if (!next || hop >= 20 || !ours(next)) return res;
-              if (res.status() === 303 || ((res.status() === 301 || res.status() === 302) && write)) { method = "GET"; data = undefined; }
-              at = next;
+              const again = follow(res.status(), method, to, at);
+              if (again.answer || hop >= 20 || !ours(again.next)) return res;
+              if (again.get) { method = "GET"; data = undefined; }
+              at = again.next;
             }
           })();
         return { status: res.status(), headers: res.headers(), text: await res.text(), away: foreign || end.origin !== door.origin };
