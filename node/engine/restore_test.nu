@@ -5,7 +5,7 @@
 # one. The drill itself needs a cluster and a bucket: it runs on adoption of each app (README.md).
 
 use std/assert
-use restore.nu [present-policies target-sign-in same-content netpol-docs bootstrap-of wait-backup mismatch-databases refuse-options source-secrets origin-folder find-store barman-plugin mismatch parse-counts consistent archived recovery-cluster restore-to lake-refusal agree flat store-kind store-secret google-wiring recovery-name given-point node-google drill image-plan ensure-image]
+use restore.nu [present-policies differing-policies target-sign-in same-content netpol-docs bootstrap-of wait-backup mismatch-databases refuse-options source-secrets origin-folder find-store barman-plugin mismatch parse-counts consistent archived recovery-cluster restore-to lake-refusal agree flat store-kind store-secret google-wiring recovery-name given-point node-google drill image-plan ensure-image]
 
 def main [] {
 	print "Running node restore tests...\n"
@@ -86,6 +86,7 @@ def main [] {
 	test_a_peer_policy_copies_the_directions_it_governs_and_names_never_collide
 	test_present_policies_are_judged_by_content_not_by_name
 	test_the_token_audience_of_the_target_is_the_one_asked_for
+	test_only_the_token_the_credential_file_reads_gets_the_audience
 	test_a_following_cluster_is_no_drill_and_the_archive_path_keeps_the_scheme
 	test_the_return_copy_refuses_what_differs_and_a_plain_restore_refuses_all
 	test_a_compare_of_what_is_there_is_exact_where_it_must_be
@@ -289,7 +290,7 @@ case "$*" in
     if [ -f "$d/keytoken" ]; then echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"retentionPolicy":"21d","configuration":{"destinationPath":"gs://b/app","googleCredentials":{"applicationCredentials":{"name":"app-backup-gcs","key":"credentials.json"}}}}}'
     elif [ -f "$d/keyless" ]; then echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"retentionPolicy":"30d","configuration":{"destinationPath":"gs://b/app","googleCredentials":{"gkeEnvironment":true}}}}'
     else echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"configuration":{"s3Credentials":{"accessKeyId":{"name":"creds"}}}}}'; fi ;;
-  *"get configmap"*) prov=q; is_target && prov=target; echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"app-backup-google"},"data":{"credentials.json":"{\"type\":\"external_account\",\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/'"$prov"'\",\"service_account_impersonation_url\":\"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/backup-app@proj.iam.gserviceaccount.com:generateAccessToken\"}"}}' ;;
+  *"get configmap"*) prov=q; is_target && prov=target; echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"app-backup-google"},"data":{"credentials.json":"{\"type\":\"external_account\",\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/'"$prov"'\",\"credential_source\":{\"file\":\"/projected/token\"},\"service_account_impersonation_url\":\"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/backup-app@proj.iam.gserviceaccount.com:generateAccessToken\"}"}}' ;;
   *"get backup"*phase*) if [ -f "$d/backup_running" ]; then printf running; else printf completed; fi ;;
   *"get secret"*) name=$(echo "$*" | sed 's/.*get secret \([^ ]*\).*/\1/'); case "$*" in *"get secret app-backup-gcs"*) name=creds ;; esac; echo "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"type\":\"Opaque\",\"data\":{},\"metadata\":{\"name\":\"$name\"}}" ;;
   *"jsonpath"*readyInstances*) if [ -f "$d/notready" ]; then echo 0; else echo 1; fi ;;
@@ -389,7 +390,7 @@ case "$*" in
     if [ -f "$d/keytoken" ] || [ -f "$d/keyonly" ]; then echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"retentionPolicy":"21d","configuration":{"destinationPath":"gs://b/app","googleCredentials":{"applicationCredentials":{"name":"app-backup-gcs","key":"credentials.json"}}}}}'
     elif [ -f "$d/keyless" ]; then echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"retentionPolicy":"30d","configuration":{"destinationPath":"gs://b/app","googleCredentials":{"gkeEnvironment":true}}}}'
     else echo '{"apiVersion":"barmancloud.cnpg.io/v1","kind":"ObjectStore","metadata":{"name":"app-backup"},"spec":{"configuration":{"s3Credentials":{"accessKeyId":{"name":"creds"}}}}}'; fi ;;
-  *"get configmap"*) echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"app-backup-google"},"data":{"credentials.json":"{\"type\":\"external_account\",\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/q\",\"service_account_impersonation_url\":\"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/backup-app@proj.iam.gserviceaccount.com:generateAccessToken\"}"}}' ;;
+  *"get configmap"*) echo '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"app-backup-google"},"data":{"credentials.json":"{\"type\":\"external_account\",\"audience\":\"//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/q\",\"credential_source\":{\"file\":\"/projected/token\"},\"service_account_impersonation_url\":\"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/backup-app@proj.iam.gserviceaccount.com:generateAccessToken\"}"}}' ;;
   *"get backup"*phase*) printf completed ;;
   *"get secret"*) name=$(echo "$*" | sed 's/.*get secret \([^ ]*\).*/\1/'); case "$*" in *"get secret app-backup-gcs"*) name=creds ;; esac; echo "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"type\":\"Opaque\",\"data\":{},\"metadata\":{\"name\":\"$name\"}}" ;;
   *"get cluster app-db"*)
@@ -1163,16 +1164,20 @@ def test_a_peer_policy_is_copied_to_the_target_only_where_it_already_is [] {
 		{name: "a policy of the same name that selects other pods", target: [$other_pods], copied: false}
 		{name: "a policy of the same name that governs another direction", target: [$fewer], copied: false}
 		{name: "a policy that governs more directions", target: [$more], copied: true}
+		{name: "the source governs both directions and only an egress rule names the Cluster", target: [$services], copied: true, source: ($services | upsert spec.policyTypes ["Ingress" "Egress"] | upsert spec.ingress [{from: [{podSelector: {matchLabels: {app: "caddy"}}}]}])}
 	]
 	for c in $cases {
 		let d = (target-world (if ($c.target | is-empty) { [] } else { ["networkpolicy/app-backends"] }))
-		[$services] | wrap items | to json | save -f ($d | path join netpols)
+		[($c | get -o source | default $services)] | wrap items | to json | save -f ($d | path join netpols)
 		$c.target | wrap items | to json | save -f ($d | path join target_netpols)
 		let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod prod --follow --name app-return --server-name app-3 --target-kubeconfig /old.yaml --target-node {backups: {google: {token: {provider: p-t, audience: a-t}}}}")
 		assert equal $r.exit_code 0 $"($c.name): ($r.stdout)($r.stderr)"
 		let made = (glob ($d | path join "stdin.*") | each {|f| open --raw $f | from json } | where {|x| ($x | get -o kind) != null })
 		let names = ($made | where kind == NetworkPolicy | get metadata.name)
 		assert equal $names (if $c.copied { ["app-backends-app-return"] } else { [] }) $c.name
+		# a policy of the target that differs is skipped aloud, one that is not there at all is no news
+		let said = ($r.stdout | str contains "not copied")
+		assert equal $said (not $c.copied and ($c.target | is-not-empty)) $"($c.name): ($r.stdout)"
 		rm -rf $d
 	}
 }
@@ -1205,14 +1210,27 @@ def test_a_peer_policy_copies_the_directions_it_governs_and_names_never_collide 
 }
 
 def test_present_policies_are_judged_by_content_not_by_name [] {
-	print "test a policy of the target counts as the source's only when it selects the same pods and governs at least its directions..."
-	let p = {metadata: {name: "n"}, spec: {podSelector: {matchLabels: {a: "b"}}, policyTypes: ["Ingress"]}}
-	assert equal (present-policies [$p] [$p]) ["n"]
-	assert equal (present-policies [$p] []) []
-	assert equal (present-policies [$p] [($p | update spec.podSelector.matchLabels {a: "c"})]) [] "other pods"
-	assert equal (present-policies [$p] [($p | update spec.policyTypes ["Egress"])]) [] "another direction"
-	assert equal (present-policies [$p] [($p | update spec.policyTypes ["Ingress" "Egress"])]) ["n"] "more is no less"
-	assert equal (present-policies [$p] [($p | reject spec.policyTypes)]) ["n"] "no policyTypes is Ingress"
+	print "test a policy of the target counts as the source's only when it selects the same pods and governs at least the directions the copy would govern, and one that differs is named..."
+	let c = "app-db"
+	let rule = {to: [{podSelector: {matchLabels: {"cnpg.io/cluster": "app-db"}}}]}
+	let p = {metadata: {name: "n"}, spec: {podSelector: {matchLabels: {a: "b"}}, policyTypes: ["Egress"], egress: [$rule]}}
+	assert equal (present-policies [$p] [$p] $c) ["n"]
+	assert equal (present-policies [$p] [] $c) []
+	assert equal (differing-policies [$p] [] $c) [] "none there is no policy that differs"
+	let other = ($p | update spec.podSelector.matchLabels {a: "c"})
+	assert equal (present-policies [$p] [$other] $c) [] "other pods"
+	assert equal (differing-policies [$p] [$other] $c) ["n"]
+	let fewer = ($p | update spec.policyTypes ["Ingress"])
+	assert equal (present-policies [$p] [$fewer] $c) [] "another direction"
+	assert equal (differing-policies [$p] [$fewer] $c) ["n"]
+	assert equal (present-policies [$p] [($p | update spec.policyTypes ["Ingress" "Egress"])] $c) ["n"] "more is no less"
+	# the source governs both directions, only an egress rule names the Cluster: a target policy that governs Egress holds it
+	let both = ($p | update spec.policyTypes ["Ingress" "Egress"] | upsert spec.ingress [{from: [{podSelector: {matchLabels: {app: "caddy"}}}]}])
+	assert equal (present-policies [$both] [$p] $c) ["n"] "only the direction the copy governs is needed"
+	assert equal (differing-policies [$both] [$p] $c) []
+	# a policy that does not name the Cluster is nothing to copy, so nothing to hold or to differ
+	let unrelated = ($p | update spec.egress [{to: [{podSelector: {matchLabels: {app: "dns"}}}]}])
+	assert equal (present-policies [$unrelated] [$unrelated] $c) []
 }
 
 def test_a_following_restore_makes_the_policies_and_the_replica [] {
@@ -1546,7 +1564,7 @@ def test_the_token_audience_of_the_target_is_the_one_asked_for [] {
 	assert (not (open --raw ($e | path join calls.log) | str contains " create ")) "nothing written"
 	rm -rf $e
 	# a render with no sign-in, or one that gives the source's provider, is refused before the first write
-	for node in ['{backups: {}}' '{backups: {google: {token: {project: proj, provider: "", audience: a}}}}' '{backups: {google: {token: {project: proj, provider: "projects/1/locations/global/workloadIdentityPools/p/providers/q", audience: a}}}}'] {
+	for node in ['{backups: {}}' '{backups: {google: {token: {project: proj, provider: "", audience: a}}}}' '{backups: {google: {token: {project: proj, provider: "projects/2/locations/global/workloadIdentityPools/z/providers/z", audience: ""}}}}' '{backups: {google: {token: {project: proj, provider: "projects/1/locations/global/workloadIdentityPools/p/providers/q", audience: a}}}}'] {
 		let d = (target-world [])
 		"" | save -f ($d | path join keyless)
 		let r = (run-nu $d $"use restore.nu [restore-to]; restore-to app prod prod --follow --name app-return --server-name app-3 --target-kubeconfig /old.yaml --target-server bonk --target-node ($node)")
@@ -1555,11 +1573,40 @@ def test_the_token_audience_of_the_target_is_the_one_asked_for [] {
 		assert (not (open --raw ($d | path join calls.log) | str contains " create ")) "nothing written"
 		rm -rf $d
 	}
+	# a keyless restore without --follow onto another server signs in as that server too
+	let q = (target-world [])
+	"" | save -f ($q | path join keyless)
+	let pr = (run-nu $q $"use restore.nu [restore-to]; restore-to app prod prod --server-name app-3 --target-kubeconfig /old.yaml --target-node ($TARGET_NODE)")
+	assert equal $pr.exit_code 0 $"($pr.stdout)($pr.stderr)"
+	let pmade = (glob ($q | path join "stdin.*") | each {|f| open --raw $f | from json } | where {|x| ($x | get -o kind) != null })
+	let ptoken = (($pmade | where kind == Cluster | first).spec.projectedVolumeTemplate.sources | where {|x| ($x.serviceAccountToken? | default null) != null } | first)
+	assert equal $ptoken.serviceAccountToken.audience "pool-t" "a plain restore: the token"
+	assert equal ($pmade | where kind == ConfigMap | first | get data."credentials.json" | from json | get audience) $want_file "a plain restore: the file"
+	rm -rf $q
 	# a store that signs in with no token volume needs no render's sign-in
 	let k = (target-world [])
 	let plain = (run-nu $k "use restore.nu [restore-to]; restore-to app prod prod --follow --name app-return --server-name app-3 --target-kubeconfig /old.yaml --target-node {backups: {google: {token: {project: proj, provider: projects/1/locations/global/workloadIdentityPools/p/providers/target, audience: p-target}}}}")
 	assert equal $plain.exit_code 0 $"($plain.stdout)($plain.stderr)"
 	rm -rf $k
+}
+
+def test_only_the_token_the_credential_file_reads_gets_the_audience [] {
+	print "test target-sign-in changes the audience of the projected token at the credential file's path only, and refuses when no token is there..."
+	let file = {type: "external_account", audience: "//iam.googleapis.com/projects/1/x/providers/old", credential_source: {file: "/projected/token"}}
+	let g = {
+		projectedVolumeTemplate: {sources: [{serviceAccountToken: {path: "other", audience: "keep", expirationSeconds: 3600}} {serviceAccountToken: {path: "token", audience: "old", expirationSeconds: 3600}}]}
+		env: []
+		configmap: {metadata: {name: "c"}, data: {"credentials.json": ($file | to json)}}
+	}
+	let node = {backups: {google: {token: {project: proj, provider: "projects/2/x/providers/new", audience: "new-aud"}}}}
+	let made = (target-sign-in $g $node "bonk")
+	assert equal ($made.projectedVolumeTemplate.sources | get serviceAccountToken.audience) ["keep" "new-aud"]
+	assert equal ($made.configmap.data."credentials.json" | from json | get audience) "//iam.googleapis.com/projects/2/x/providers/new"
+	let lost = ($g | update projectedVolumeTemplate.sources [{serviceAccountToken: {path: "other", audience: "keep", expirationSeconds: 3600}}])
+	let said = (try { target-sign-in $lost $node "bonk" | ignore; "no error" } catch {|e| $e.msg })
+	assert ($said | str contains "has no token at that path") $said
+	let empty = (try { target-sign-in $g {backups: {google: {token: {project: proj, provider: "p", audience: ""}}}} "bonk" | ignore; "no error" } catch {|e| $e.msg })
+	assert ($empty | str contains "has no backups.google.token") $empty
 }
 
 def test_a_following_cluster_is_no_drill_and_the_archive_path_keeps_the_scheme [] {
@@ -1584,6 +1631,13 @@ def test_main_hands_on_the_context_and_the_archive_path_on_both_paths [] {
 		"" | save -f ($d | path join failcluster)
 		let r = (run-main $d --to scratch --follow --name app-return --server-name app-3 --archive-path gs://b/app-3 ...$case.args)
 		assert ($r.exit_code != 0) "the Cluster is refused"
+		# the sign-in is the target's own render: the server `current` in the first case (the second is the same server, which keeps the source's)
+		if $case.ctx == "ctx-current" {
+			let made = (glob ($d | path join "stdin.*") | each {|f| open --raw $f | from json } | where {|x| ($x | get -o kind) != null })
+			let tok = (($made | where kind == Cluster | first).spec.projectedVolumeTemplate.sources | where {|x| ($x.serviceAccountToken? | default null) != null } | first)
+			assert equal $tok.serviceAccountToken.audience "pool-current" "the token names the target's render"
+			assert ($made | where kind == ConfigMap | first | get data."credentials.json" | str contains "providers/prov-current") "the file names the target's provider"
+		}
 		assert ($r.stderr | str contains $"kubectl --context ($case.ctx)") $"($case.args | str join ' '): ($r.stderr)"
 		let made = (glob ($d | path join "stdin.*") | each {|f| open --raw $f | from json } | where {|x| ($x | get -o kind) != null })
 		assert ("app-return-archive" in ($made | where kind == ObjectStore | get metadata.name)) $"the archive path reached the store: ($case.args | str join ' ')"
@@ -1728,6 +1782,17 @@ def test_a_drill_on_another_server_refuses_before_any_write [] {
 		assert ((squash $r.stderr) | str contains "has no backups.google.token") $r.stderr
 		let log = (open --raw ($d | path join calls.log) | lines)
 		assert (not ($log | any {|l| $l =~ " apply | create | delete |pg_switch_wal|pg_create_restore_point|exec" })) $"($live): nothing written: ($log | str join '; ')"
+		rm -rf $d
+	}
+	# a token with no provider or no audience is no sign-in: refused before the first write, as a render with none
+	for token in [{project: proj, provider: "", audience: a} {project: proj, provider: "projects/2/locations/global/workloadIdentityPools/z/providers/z", audience: ""}] {
+		let d = (fake-drill-world)
+		"" | save -f ($d | path join keyless)
+		let r = (drill-on $d {backups: {google: {token: $token}}})
+		assert ($r.exit_code != 0) "refused"
+		assert ((squash $r.stderr) | str contains "has no backups.google.token") $r.stderr
+		let log = (open --raw ($d | path join calls.log) | lines)
+		assert (not ($log | any {|l| $l =~ " apply | create | delete |pg_switch_wal|pg_create_restore_point|exec" })) $"nothing written: ($log | str join '; ')"
 		rm -rf $d
 	}
 	let e = (fake-drill-world)
