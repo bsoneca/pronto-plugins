@@ -380,6 +380,10 @@ if verb == "apply":
         # a Job an earlier release left holds its pod template immutably: applying a new one in place is refused
         if dry and o.get("kind") == "Job" and o["metadata"]["name"] in read("existing_jobs").split():
             fail(f'The Job "{o["metadata"]["name"]}" is invalid: spec.template: Invalid value: field is immutable')
+        # (a tenant's namespace is its provisioner's and exists, so the publisher's and the pusher's calls are not asked) a server dry run stores nothing, so a namespaced object whose Namespace is not there yet (only dry-run in the same call) is refused, as the server refuses it
+        ns = o.get("metadata", {}).get("namespace")
+        if dry and ns and ns not in ("default", "kube-system", "kube-public") and o.get("kind") != "Namespace" and not exists("namespaces/" + ns) and os.path.basename(os.environ.get("KUBECONFIG", "")) not in ("publisher.kubeconfig", "push.kubeconfig"):
+            fail(f'Error from server (NotFound): namespaces "{ns}" not found')
         if dry and o.get("kind") == read("reject"):
             # lease_steal_on_reject: another release takes the namespace just as the dry run is refused
             if exists("lease_steal_on_reject"):

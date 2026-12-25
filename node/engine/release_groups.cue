@@ -299,6 +299,7 @@ groups: {
 	"cluster-rollout": cases: [
 		"test_a_cluster_part_that_meets_a_foreign_object_stops_the_release_before_a_client_is_registered",
 		"test_the_cluster_part_is_applied_at_step_4b_and_checked_by_a_check",
+		"test_a_clustered_release_whose_part_makes_its_own_namespace_passes_its_check_and_its_first_release",
 		"test_the_engine_refuses_a_cluster_part_for_a_preview_or_a_tenant",
 	]
 	"quiesce-rollout": cases: [

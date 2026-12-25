@@ -758,10 +758,13 @@ Deno.serve({ hostname: '127.0.0.1', port: 0, onListen: ({ port }) => Deno.writeT
 	let serve = {|mode: string|
 		rm -f $portfile $log
 		let pid = (^sh -c $"deno run --no-config -A '($dir | path join issuer.ts)' '($portfile)' '($log)' ($mode) >/dev/null 2>&1 & echo $!" | str trim | into int)
+		$"($pid)\n" | save --append ($dir | path join pids)
 		for _ in 1..100 { if ($portfile | path exists) { break }; sleep 100ms }
 		assert ($portfile | path exists) "the issuer did not start"
 		{pid: $pid, issuer: $"http://127.0.0.1:(open --raw $portfile | str trim)"}
 	}
+	# every issuer this case started, stopped by its exact pid, whether an assertion fails or not
+	let stop = {|| if ($dir | path join pids | path exists) { for p in (open --raw ($dir | path join pids) | lines | where {|l| $l != "" } | each { into int }) { ^kill $p | complete | ignore } } }
 	let plan = {|runtime: string, issuer: string|
 		let provided = {oidc: {OIDC_GOOGLE_ISSUER: $issuer, OIDC_GOOGLE_CLIENT_ID: "origin"}, providers: ["google"], broker: "", oidcSecrets: []}
 		let r = (with-env {PRONTO_RUNTIME: $runtime} {
@@ -770,10 +773,10 @@ Deno.serve({ hostname: '127.0.0.1', port: 0, onListen: ({ port }) => Deno.writeT
 		$r
 	}
 	let requests = {|| if ($log | path exists) { open --raw $log | lines } else { [] } }
+	try {
 	for mode in ["broker" "plain"] {
 		let s = (do $serve $mode)
 		let r = (do $plan $rt $s.issuer)
-		^kill $s.pid
 		assert equal $r.exit_code 0 $"($mode): ($r.stdout)\n($r.stderr)"
 		let out = ($r.stdout | from json)
 		assert equal $out.OIDC_GOOGLE_CLIENT_ID "origin" $"($mode): the client is still the placeholder"
@@ -806,7 +809,12 @@ export async function registerClients(vars: Record<string, string>, _origin: str
 	# the one form that is let through, an exact POST of a string, is answered in the process
 	let ok = (with-env {FORM: "post"} { do $plan $stub $s.issuer })
 	assert equal $ok.exit_code 0 $ok.stderr
-	^kill $s.pid
 	assert equal (do $requests) [] "a refused or answered request reached the issuer"
+	} catch {|e|
+		do $stop
+		rm -rf $dir
+		error make {msg: $e.msg}
+	}
+	do $stop
 	rm -rf $dir
 }
