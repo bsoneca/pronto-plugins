@@ -1,0 +1,128 @@
+package __APPLICATION_ID__
+
+import android.app.Application
+import android.content.res.Configuration
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
+import android.widget.FrameLayout
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.common.assets.ReactFontManager
+import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint
+import com.facebook.react.defaults.DefaultReactHost
+import com.facebook.react.shell.MainReactPackage
+import com.facebook.react.soloader.OpenSourceMergedSoMapping
+import com.facebook.react.uimanager.SimpleViewManager
+import com.facebook.react.uimanager.ThemedReactContext
+import com.facebook.react.uimanager.annotations.ReactProp
+import com.facebook.soloader.SoLoader
+import kotlinx.coroutines.Job
+import org.json.JSONObject
+
+private fun fonts(context: android.content.Context) =
+    context.assets.open("terminal-fonts.json").bufferedReader().use { JSONObject(it.readText()) }
+
+class TerminalApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        SoLoader.init(this, OpenSourceMergedSoMapping)
+        DefaultNewArchitectureEntryPoint.load()
+        // React Native picks a weight among a family's files, never along a variable font's axis: each
+        // weight is a family of its own, "<family>-<weight>", which index.js names.
+        val fonts = fonts(this)
+        for (family in fonts.keys()) for (weight in 100..900 step 100) {
+            val face = Typeface.Builder(assets, fonts.getString(family)).setFontVariationSettings("'wght' $weight").build()
+            ReactFontManager.getInstance().addCustomFont("$family-$weight", face ?: Typeface.DEFAULT)
+        }
+    }
+}
+
+// The page's cards, drawn by React Native: Hermes owns the React tree only, QuickJS the DOM, handlers and storage.
+// It stands in for the Android template's Screen.kt, whose DivKit draws the same cards.
+class Screen(
+    private val activity: AppCompatActivity,
+    private val onGesture: (Uri) -> Unit,
+    private val onInput: (String, String) -> Job?,
+    private val onDrawn: () -> Unit,
+) {
+    private val host = DefaultReactHost.getDefaultReactHost(activity.applicationContext, listOf(MainReactPackage(), TerminalPackage()),
+        jsBundleAssetPath = "index.android.bundle", jsRuntimeFactory = null, useDevSupport = false)
+    private val surface = host.createSurface(activity, "Pronto", Bundle().apply {
+        putString("base", activity.getString(R.string.pronto_base).trimEnd('/'))
+        putStringArray("fonts", fonts(activity).keys().asSequence().toList().toTypedArray())
+    })
+    // React lays its own view out whole, so the insets' padding goes on a parent.
+    val view = FrameLayout(activity).apply { addView(requireNotNull(surface.view)) }
+    private var card = ""
+
+    init {
+        current = this
+        val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars = !night
+        surface.start()
+        activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onResume(owner: LifecycleOwner) = host.onHostResume(activity)
+            override fun onPause(owner: LifecycleOwner) = host.onHostPause(activity)
+            override fun onDestroy(owner: LifecycleOwner) {
+                if (current === this@Screen) current = null
+                surface.stop()
+                host.onHostDestroy(activity)
+            }
+        })
+    }
+
+    fun show(card: JSONObject) {
+        this.card = card.toString()
+        send()
+        // Sent is counted as well as drawn, so the driver never takes a card on its way for a still screen.
+        onDrawn()
+    }
+
+    fun send() {
+        if (card.isNotEmpty()) tell("prontoFrame", card)
+    }
+
+    private fun tell(event: String, what: String) = host.currentReactContext?.emitDeviceEvent(event, what)
+
+    fun drawn() = onDrawn()
+    fun gesture(url: String) = onGesture(Uri.parse(url))
+
+    // Said from the UI thread, as the cards are, so it comes behind any card compiled before the page had the
+    // value: index.js takes no value from those.
+    fun input(variable: String, value: String) {
+        onInput(variable.removePrefix("v_"), value)?.invokeOnCompletion { activity.runOnUiThread { tell("prontoHeard", variable) } }
+    }
+
+    companion object {
+        // The React host outlives an activity (a reload recreates it), so its module asks for the screen there is.
+        var current: Screen? = null
+            private set
+    }
+}
+
+private class TerminalPackage : ReactPackage {
+    override fun createNativeModules(context: ReactApplicationContext) = listOf(TerminalModule(context))
+    override fun createViewManagers(context: ReactApplicationContext) = listOf(SceneManager())
+}
+
+class TerminalModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+    override fun getName() = "ProntoTerminal"
+    private fun screen(act: (Screen?) -> Unit) = reactApplicationContext.runOnUiQueueThread { act(Screen.current) }
+    @ReactMethod fun ready() = screen { it?.send() }
+    @ReactMethod fun drawn() = screen { it?.drawn() }
+    @ReactMethod fun gesture(url: String) = screen { it?.gesture(url) }
+    @ReactMethod fun input(variable: String, value: String) = screen { it?.input(variable, value) }
+}
+
+class SceneManager : SimpleViewManager<SceneView>() {
+    override fun getName() = "ProntoScene"
+    override fun createViewInstance(context: ThemedReactContext) = SceneView(context)
+    @ReactProp(name = "scene") fun setScene(view: SceneView, scene: String?) = view.bind(JSONObject(scene ?: "{}"))
+}

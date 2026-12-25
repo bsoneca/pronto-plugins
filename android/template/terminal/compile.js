@@ -523,22 +523,26 @@ function outerBox(el, st, pctx, C, type, hint) {
   const grow = parseFloat(p["flex-grow"] || "0") || 0;
   const self = p["align-self"] && p["align-self"] !== "auto" ? p["align-self"] : null;
   const selfJ = p["justify-self"] && p["justify-self"] !== "auto" ? p["justify-self"] : null;
+  // Where a column or a grid puts a child narrower than it is: null stretches it.
+  const across = kind === "col" ? crossAlign(pctx.g ? selfJ || pctx.ai : self || pctx.ai) : kind === "grid" ? crossAlign(selfJ || pctx.ji) : null;
+  if (!stretch && across) alignH = across === "end" ? "right" : across === "center" ? "center" : "left";
   if (wpx === null && !stretch && !shrink) {
     const control = type === "control";
     if (kind === "row") {
       const basis = p["flex-basis"];
       const bs = basis && basis !== "auto" && basis !== "content" ? size(basis, sctx) : null;
       if (bs && bs.px !== undefined && grow === 0) wpx = borderBox ? bs.px : bs.px + padW;
+      // A wrapping row has no free width to share before its lines are known: what grows there takes a whole
+      // line when its basis is one (as a control does), and its content's width when it is not.
+      else if (pctx.wrap && (grow > 0 || control)) stretch = control || bs?.pct === 100;
       else if (grow > 0 || control) { stretch = true; weight = grow > 0 ? grow : 1; }
     } else if (kind === "col" || kind === "grid") {
-      const a = crossAlign(kind === "col" ? (pctx.g ? selfJ || pctx.ai : self || pctx.ai) : selfJ || pctx.ji);
-      if (a === null || control) stretch = true;
-      else alignH = a === "end" ? "right" : a === "center" ? "center" : "left";
+      if (across === null || control) { stretch = true; alignH = null; }
     } else if (control) stretch = true;
     else if (block && type !== "image") stretch = true;
     else if (pctx.ta === "center" || pctx.ta === "right") alignH = pctx.ta;
   }
-  if (kind === "row" && grow > 0 && wpx !== null && wv === undefined) { wpx = null; stretch = true; weight = grow; }
+  if (kind === "row" && !pctx.wrap && grow > 0 && wpx !== null && wv === undefined) { wpx = null; stretch = true; weight = grow; }
   let wrapMin = null, wrapMax = null;
   const maxv = p["max-width"];
   if (maxv && maxv !== "none") {
@@ -605,7 +609,7 @@ function outerBox(el, st, pctx, C, type, hint) {
   const alignV = crossAlign(kind === "row" ? aself || pctx.ai : kind === "grid" ? aself || pctx.ai : null);
   if (hpx !== null) fields.height = { type: "fixed", value: round(hMin !== null ? Math.max(hpx, hMin) : hpx) };
   else if (hMatch) fields.height = hWeight !== null ? { type: "match_parent", weight: hWeight } : { type: "match_parent" };
-  else if (kind === "row" && alignV === null && (background.length || bd.border) && pctx.ai !== "flex-start" && pctx.ai !== "start") fields.height = { type: "match_parent" };
+  else if (kind === "row" && alignV === null && (background.length || bd.border) && !pctx.wrap && pctx.ai !== "flex-start" && pctx.ai !== "start") fields.height = { type: "match_parent" };
   else {
     const h = { type: "wrap_content" };
     if (hMin !== null) h.min_size = { value: round(hMin) };
@@ -1059,9 +1063,9 @@ function containerElement(el, st, pctx, C, kind) {
     reverse = /reverse$/.test(dir);
     childCtx = { kind: row ? "row" : "col", avail: b.contentW, contentH: b.contentH, ai: p["align-items"], ji: p["justify-items"], ta: p["text-align"] };
     div.orientation = row ? "horizontal" : "vertical";
-    const wrap = (p["flex-wrap"] || "nowrap") !== "nowrap";
-    if (wrap && row) {
+    if (row && (p["flex-wrap"] || "nowrap") !== "nowrap") {
       div.layout_mode = "wrap";
+      childCtx.wrap = true;
       if (rowGap) div.line_spacing = round(rowGap);
     }
     const spacing = row ? colGap : rowGap;
@@ -1442,6 +1446,7 @@ function checkDiv(el, st, pctx, C, type) {
   div.id = id;
   div.width = { type: "fixed", value: 20 };
   div.height = { type: "fixed", value: 20 };
+  delete div.paddings; // a browser's own control takes none, and here it would leave the mark no room
   div.border = { corner_radius: radio ? 10 : 4, stroke: { color: accent, width: 2 } };
   div.content_alignment_horizontal = "center";
   div.content_alignment_vertical = "center";
