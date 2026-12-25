@@ -587,7 +587,7 @@ In an app with pronto-flags, the grants are the flag `billing_grants` too
 (`_billingFlags`: flagd's address at hand, or `"mesh"` on a node, which asks the
 app's flagd through the pod's dapr sidecar; never the app's own door, which serves pages the flags marked `client` alone), and the service reads that flag every minute: a
 new grant, a moved day or one taken out reaches the database within a minute of
-`pronto-flags push`, with no deploy, and a flagd that can't be reached takes no
+`pronto-flags push` once the flag servers have it (a taken-out grant can come back until they agree: [billing/README.md](billing/README.md)), with no deploy, and a flagd that can't be reached takes no
 grant away. Without pronto-flags, the service takes the set as it starts, so a
 release brings it. A grant past its day is no plan, either way. The flag is never `client`
 (`billing_plugin.cue` says `client: false`, which an app cannot unify with true), so no page can read the grants. A grant's row is the broker's
