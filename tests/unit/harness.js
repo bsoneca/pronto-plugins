@@ -1213,6 +1213,12 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
   return run;
 }
 
+// What an http step does with an answer that redirects (scenarios/redirect.ts): "answer", or the method it asks again with ("GET", else "same") and where.
+import { follow } from "../../harness/files/tests/scenarios/redirect.ts";
+export function redirect(status, method, location) {
+  const r = follow(status, method, location, new URL("http://door.test/a/b"));
+  return r.answer ? "answer" : `${r.get ? "GET" : "same"} ${r.next.href}`;
+}
 // What a second attempt of a scenario (a throttled wedge run again) sees of the declared errors the first provoked (scenarios/pageerrors.ts AttemptErrors, one per Run).
 import { AttemptErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
 export function secondAttemptMissing(declared, provokedFirst, provokedSecond) {

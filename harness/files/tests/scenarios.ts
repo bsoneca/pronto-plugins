@@ -29,6 +29,7 @@ import { personStrip, signUp, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
 import { whenSession } from "./scenarios/session.ts";
 import { blockedHolds, refuse, type Refused } from "./scenarios/blocked.ts";
+import { follow } from "./scenarios/redirect.ts";
 
 // A verdict left by an earlier run is removed before anything that can fail, so a run that dies early leaves no stale green one.
 const verdictFile = Deno.env.get("SCENARIOS_VERDICT");
@@ -1013,10 +1014,11 @@ export class Run {
     // only the runner's network reaches, nor pass on the door's answer), keeps nothing, and a failure quotes its status
     // alone. A path on the door follows redirects only onto the door's own host or a name under it, on any port (its
     // sign-in start sends a browser to the broker: id.<host> where it is released, another port at hand); a redirect
-    // anywhere else is its answer. A hop that leaves the door's origin is asked in a context of its own, with no session,
-    // cookie or body (a 307/308 that would carry the body is its answer); it carries the step's User-Agent and Accept
-    // headers, nothing else (the broker reads the User-Agent, PRONTO-738: signin_webview_live), since only the app's own names are
-    // followed. An answer that ends on another origin is neither kept nor quoted.
+    // anywhere else is its answer. A write (not GET or HEAD) is asked again only after a 301, 302 or 303, as GET; any other 3xx (307 and 308 above all) is never
+    // followed: the answer is the step's, with or without a body, on the door's origin or off it, since a server's redirect must not send a write twice.
+    // A hop that leaves the door's origin is asked in a context of its own, with no session, cookie or body; it carries the
+    // step's User-Agent and Accept headers, nothing else (the broker reads the User-Agent, PRONTO-738: signin_webview_live),
+    // since only the app's own names are followed. An answer that ends on another origin is neither kept nor quoted.
     const door = new URL(URL_), url = new URL(path, URL_), foreign = url.origin !== door.origin;
     const ours = (u: URL) => u.hostname === door.hostname || u.hostname.endsWith(`.${door.hostname}`);
     if (foreign && (h.keep || h.keepText || h.body !== undefined)) throw new Error(`${h.method} ${path}: a step to another origin sends no body and keeps nothing`);
@@ -1053,13 +1055,10 @@ export class Run {
                 ? await via.fetch(at.href, { method, headers, data, failOnStatusCode: false, maxRedirects: 0 })
                 : await (apart ??= await request.newContext({ ignoreHTTPSErrors: true })).fetch(at.href, { method, headers: owned, failOnStatusCode: false, maxRedirects: 0 });
               const to = res.status() >= 300 && res.status() < 400 ? res.headers()["location"] : undefined;
-              const next = to === undefined ? undefined : new URL(to, at);
-              if (!next || hop >= 20 || !ours(next)) return res;
-              // As a browser would: a 303, or a 301/302 after a write, asks again with GET and no body.
-              if (res.status() === 303 || ((res.status() === 301 || res.status() === 302) && method !== "GET" && method !== "HEAD")) { method = "GET"; data = undefined; }
-              // A hop off the door's origin carries no body: one that would (307/308 after a write) is the answer.
-              if (next.origin !== door.origin && data !== undefined) return res;
-              at = next;
+              const again = follow(res.status(), method, to, at);
+              if (again.answer || hop >= 20 || !ours(again.next)) return res;
+              if (again.get) { method = "GET"; data = undefined; }
+              at = again.next;
             }
           })();
         return { status: res.status(), headers: res.headers(), text: await res.text(), away: foreign || end.origin !== door.origin };

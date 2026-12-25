@@ -344,7 +344,8 @@ _http: {
 		// On the app's door, or a whole URL on another origin (a published game's address), which is asked
 		// as no one in a request context of its own (no session, cookie, header or body), keeps nothing and
 		// follows no redirect: a 3xx is its answer. A path on the door follows redirects onto its own host
-		// or a name under it, on any port, and no further.
+		// or a name under it, on any port, and no further; a write is asked again only after a 301, 302 or 303 (as GET); any
+		// other 3xx, 307 and 308 above all, is the step's answer.
 		path: string
 		// Sent as JSON, or as it is when a string.
 		body?: _
