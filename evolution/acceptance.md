@@ -23,3 +23,12 @@
 - AUDIT-4: A pair counts only when the gate fails the parent and passes the known repair. The report lists gained, lost, incomplete, rejected and retained defects, the noise and the usage recorded in the store for development and every audit attempt, with attempts of unknown usage counted separately. It has no field for a patch. A gain cannot offset a loss.
 - AUDIT-5: Every audit family is checked first, then marked spent in sorted order before any answer is read, so a refusal spends nothing, and a loss, an error or a kill leave the families used. A family that development used is never audited.
 - AUDIT-6: Spectron checks every opening, keyed by family.
+
+## Tune the instruction on a frozen lookup
+
+- SKILL-1: Both arms of the trial run the one frozen lookup, read once and checked against its digest at every staging. Only the instruction text differs. The baseline is the current instruction, never no lookup. The report names the lookup, the baseline and the candidate instruction by digest. A changed, missing or unapproved lookup, or a changed instruction or `skill.js`, refuses the audit and spends nothing.
+- SKILL-2: A gain is reviewed, a lost fix that a gain cannot offset keeps the baseline, and a defect without a gate that shows it is inconclusive. The controller's gate decides every fix. The synthetic engineer only turns an instruction into a decision to consult the lookup.
+- SKILL-3: GEPA's own loop proposes and evaluates through the adapter, with a synthetic proposer in place of a reflection model. Only the instruction text can change. A proposal outside the approved texts is refused and still charged. Attempts are capped by GEPA's budget and by the controller's reservations.
+- SKILL-4: The optimizer sees development defects only. `evaluate` refuses an audit defect, a family the audit has spent, an unknown id, and any lookup or cap other than the one the first evaluation recorded, and only that lookup can freeze, and spends nothing. A row and the reflective dataset hold a case id, a failure category and the lookup count, never a check, an answer, a patch or an audit result.
+- SKILL-5: Nothing writes an installed skill. The controller process may write only the private store and temporary files. Any model provider is refused: no reflection model runs without a metered provider, and nothing falls back to a paid API.
+- SKILL-6: A trial of a ranking, with no lookup, freezes and audit exactly as before.

@@ -8,8 +8,9 @@ import example from './example.json' with { type: 'json' };
 
 // Trusted synthetic defects. A real audit needs approved cases and live
 // admission first (docs/pronto-evolution.md). Nothing here reaches a model.
-// The audit answers stay in this module and the optimizer's evaluator never
-// imports it. Owners balance: one defect is fixed by the first path and one by
+// The audit answers stay in this module. The optimizer's worker never imports
+// it; skill.js, the controller's own module, does and serves only the
+// development defects. Owners balance: one defect is fixed by the first path and one by
 // the second, so no blind order can win.
 const check = (cents, free) => ({ cents, free });
 export const DEFECTS = {
@@ -21,15 +22,30 @@ export const DEFECTS = {
   refund: { family: 'refund', paths: ['limits.cue', 'refund.cue'], owner: 'limits.cue',
     parent: { minimum: 301, test: check(300, true) }, repair: { minimum: 300 },
     checks: [check(299, false), check(300, true), check(301, true)] },
+  // Development only. The skill trial tunes on these and never audits them.
+  tax: { family: 'tax', paths: ['generate.cue', 'tax.cue'], owner: 'tax.cue',
+    parent: { minimum: 501, test: check(500, true) }, repair: { minimum: 500 },
+    checks: [check(499, false), check(500, true), check(501, true)] },
+  rounding: { family: 'rounding', paths: ['round.cue', 'step.cue'], owner: 'round.cue',
+    parent: { minimum: 101, test: check(100, true) }, repair: { minimum: 100 },
+    checks: [check(99, false), check(100, true), check(101, true)] },
+  fee: { family: 'fee', paths: ['generate.cue', 'fee.cue'], owner: 'fee.cue',
+    parent: { minimum: 801, test: check(800, true) }, repair: { minimum: 800 },
+    checks: [check(799, false), check(800, true), check(801, true)] },
+  cap: { family: 'cap', paths: ['cap.cue', 'steps.cue'], owner: 'cap.cue',
+    parent: { minimum: 701, test: check(700, true) }, repair: { minimum: 700 },
+    checks: [check(699, false), check(700, true), check(701, true)] },
 };
 
-const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+export const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const ID = /^[a-z][a-z0-9-]{0,63}$/;
 // Where the pinned files are read. Tests point it at a copy.
 export const sources = { dir: HERE };
 const PINNED = ['rank-worker.js', 'native.sh', 'native.sb', 'rank.js', 'compare.js', 'calibrate.js', 'audit.js',
   'experiment.js', 'records.cue'];
+// A skill trial also pins the module that turns an instruction into a decision.
+const pinnedNames = skill => skill ? [...PINNED, 'skill.js'] : PINNED;
 
 // The rankings the controller approves today, as ranking.py does. A generated
 // ranking is not admitted: that first needs a guard against hard-coded answers
@@ -75,14 +91,14 @@ export function schedule(ids, repetitions) {
 
 // Read once. Every attempt stages from these bytes, and the pin covers the code
 // that decides, the tools and every defect.
-const readFiles = () => Object.fromEntries(PINNED.map(name => [name, Deno.readFileSync(`${sources.dir}${name}`)]));
+export const readFiles = skill => Object.fromEntries(pinnedNames(skill).map(name => [name, Deno.readFileSync(`${sources.dir}${name}`)]));
 function version(command) {
   const out = new Deno.Command(command, { args: ['version'], stdout: 'piped', stderr: 'null' }).outputSync();
   return new TextDecoder().decode(out.stdout);
 }
 const pin = (record, files) => digest({
   defects: [...record.development, ...record.audit].map(id => DEFECTS[id]),
-  files: PINNED.map(name => sha(files[name])), deno: Deno.version, cue: version('cue'),
+  files: pinnedNames(record.lookup).map(name => sha(files[name])), deno: Deno.version, cue: version('cue'),
 });
 
 const goodUsage = ({ tokens, elapsedMs }) => [tokens, elapsedMs].every(n => Number.isSafeInteger(n) && n >= 0);
@@ -121,7 +137,7 @@ export function reserve(store, experiment, phase, defect) {
 
 // Totals from the reservations. An attempt with no valid usage is counted and
 // reported as unknown, never as free.
-function spent(store, experiment, phase) {
+export function spent(store, experiment, phase) {
   const total = { attempts: 0, tokens: 0, elapsedMs: 0, unknown: 0 };
   const defects = new Set();
   for (const { name } of Deno.readDirSync(store)) {
@@ -142,13 +158,16 @@ function spent(store, experiment, phase) {
 // to own it and another the second, so reversing the list cannot win. Development
 // reservations must name exactly the development defects, and no audit family
 // may have been used by an earlier audit or development.
-export function freeze(store, { experiment, ranking, development, audit, repetitions, minimumMs, approved }) {
+// With a `lookup` the trial fixes that ranking on both arms and varies only the
+// instruction: `ranking` is the finalist instruction, `baseline` the current one.
+export function freeze(store, { experiment, ranking, lookup, baseline, development, audit, repetitions, minimumMs, approved }) {
   privateStore(store);
   if (!ID.test(experiment)) throw new Error('Invalid experiment');
   separate(development, audit);
   const first = audit.filter(id => DEFECTS[id].paths[0] === DEFECTS[id].owner).length;
   if (!first || first === audit.length) throw new Error('Audit owners are not balanced');
   if (!approved.includes(new TextDecoder().decode(ranking))) throw new Error('Ranking is not approved');
+  if (lookup && (!baseline || !APPROVED.includes(new TextDecoder().decode(lookup)))) throw new Error('Lookup is not approved');
   const { total, defects } = spent(store, experiment, 'development');
   if (!total.attempts || defects.size !== development.length || !development.every(id => defects.has(id))) {
     throw new Error('Development attempts do not match the development defects');
@@ -156,9 +175,10 @@ export function freeze(store, { experiment, ranking, development, audit, repetit
   if (audit.some(id => [spentFamily, developedFamily].some(file => exists(file(store, DEFECTS[id].family))))) {
     throw new Error('Audit defects already used');
   }
-  const record = { experiment, ranking: sha(ranking), development, audit, repetitions, minimumMs, charged: total };
+  const record = { experiment, ranking: sha(ranking), ...(lookup ? { lookup: sha(lookup), baseline: sha(baseline) } : {}),
+    development, audit, repetitions, minimumMs, charged: total };
   // One seed everywhere: the approved rankings, the pin and the baseline.
-  const files = readFiles();
+  const files = readFiles(!!lookup);
   if (sha(files['rank.js']) !== sha(SEED)) throw new Error('Seed changed since load');
   record.pinned = pin(record, files);
   validate('Freeze', record);
@@ -186,7 +206,7 @@ function frozen(store, experiment) {
 // The digest is checked again on the staged ranking, the one the worker reads.
 // Returns the rows, the candidate's own failure (an error, a timeout, a kill or
 // garbage output) or null when the sandbox could not start.
-function rank(files, bytes, digest, inputs, limit) {
+export function rank(files, bytes, digest, inputs, limit) {
   const root = Deno.makeTempDirSync({ dir: '/private/tmp' });
   try {
     const src = join(root, 'src'), scratch = join(root, 'scratch'), native = join(root, 'native');
@@ -209,7 +229,7 @@ function rank(files, bytes, digest, inputs, limit) {
 }
 
 // A gate counts only if it fails the parent and passes the known repair.
-const detects = (defect, checks) => Array.isArray(checks) && checks.length > 0 &&
+export const detects = (defect, checks) => Array.isArray(checks) && checks.length > 0 &&
   trial(defect.parent, {}, checks).independent === false && trial(defect.parent, defect.repair, checks).verdict === 'verified';
 
 // The candidate supplies only an order. The controller edits the first path and
@@ -239,16 +259,21 @@ const spread = runs => Math.max(...runs) - Math.min(...runs);
 // a loss, an error or a kill leave the audit used, and a refusal spends nothing.
 // A marker written before a concurrent stop stays. Use one store for a
 // controller: someone who can write it can delete the markers or copy it.
-export function audit({ store, experiment, ranking, gate, trace = () => {}, now = () => performance.now(), limit = 5 }) {
+export function audit({ store, experiment, ranking, lookup, trial, gate, trace = () => {}, now = () => performance.now(), limit = 5 }) {
   privateStore(store);
   if (!ID.test(experiment)) throw new Error('Invalid experiment');
   const record = frozen(store, experiment);
-  const files = readFiles();
-  const bytes = (() => { try { return Deno.readFileSync(ranking); } catch { return null; } })();
+  const files = readFiles(!!record?.lookup);
+  const read = path => { try { return Deno.readFileSync(path); } catch { return null; } };
+  const bytes = read(ranking);
+  // The lookup is read once. Both arms stage these bytes and check them again.
+  const fixed = record?.lookup ? (lookup ? read(lookup) : null) : null;
   const probe = rank(files, files['rank.js'], sha(files['rank.js']), [['a.cue', 'b.cue']], limit);
   const base = {
     frozen: !!record,
     unchanged: !!record && !!bytes && sha(bytes) === record.ranking && pin(record, files) === record.pinned &&
+      !!trial === !!record.lookup &&
+      (!record.lookup || (!!fixed && sha(fixed) === record.lookup && !!trial.baseline && sha(trial.baseline) === record.baseline)) &&
       JSON.stringify(spent(store, experiment, 'development').total) === JSON.stringify(record.charged),
     gated: typeof gate === 'function',
     sandboxed: JSON.stringify(probe) === '[["a.cue","b.cue"]]',
@@ -293,7 +318,8 @@ export function audit({ store, experiment, ranking, gate, trace = () => {}, now 
     const start = now();
     let result;
     try {
-      result = attempt(files, DEFECTS[defect], arm, bytes, record.ranking, gate(defect), limit);
+      result = (trial?.attempt ?? attempt)(files, DEFECTS[defect], arm, bytes, record.ranking, gate(defect), limit,
+        fixed && { bytes: fixed, digest: record.lookup });
     } catch (error) {
       const elapsedMs = Math.floor(now() - start);
       reservation.settle({ tokens: 0, elapsedMs: Number.isSafeInteger(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0 });
@@ -312,7 +338,8 @@ export function audit({ store, experiment, ranking, gate, trace = () => {}, now 
   const result = compare(ids, summary('baseline'), summary('candidate'), Math.max(record.minimumMs, noiseMs));
   // A saving no larger than the noise is not a difference.
   if (result.savedMs !== undefined && Math.abs(result.savedMs) <= noiseMs) result.verdict = 'inconclusive';
-  const report = { experiment, ranking: record.ranking, ...result, unstable, noiseMs,
+  const report = { experiment, ranking: record.ranking, ...(record.lookup ? { lookup: record.lookup, baseline: record.baseline } : {}),
+    ...result, unstable, noiseMs,
     order: schedule(ids, record.repetitions), usage: spent(store, experiment).total };
   validate('Audit', report);
   Deno.writeTextFileSync(join(store, `${experiment}.report`), JSON.stringify(report), { createNew: true, mode: 0o600 });

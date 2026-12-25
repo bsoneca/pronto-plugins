@@ -57,6 +57,10 @@ package evolution
 #Freeze: {
 	experiment!:  #ID
 	ranking!:     #Digest
+	// A skill trial fixes one lookup for both arms. Then ranking is the finalist
+	// instruction and baseline the current one.
+	lookup?:      #Digest
+	baseline?:    #Digest
 	pinned!:      #Digest
 	development!: [#ID, ...#ID]
 	audit!:       [#ID, ...#ID]
@@ -69,6 +73,8 @@ package evolution
 #Audit: {
 	experiment!: #ID
 	ranking!:    #Digest
+	lookup?:     #Digest
+	baseline?:   #Digest
 	gained!:     [...#ID]
 	lost!:       [...#ID]
 	incomplete!: [...#ID]
