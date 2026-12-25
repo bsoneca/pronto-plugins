@@ -38,7 +38,8 @@ architect's slot is full).
 4. **File the follow-ups**, each one day's work, small, in build order (`pronto-devflow file . --title
    "..." --app <module> --body "...: what it needs from the earlier ones"`), each with objective,
    acceptance and a flag where the app has one (the pronto-design skill's rules). The doc names the
-   keys in order.
+   keys in order. Add `--parent PRONTO-<n>` (the design's issue) so each is filed already linked to it and
+   the queue sorts it at the umbrella's place; a parent the board lacks is refused before anything is filed.
 5. **Open the pull request** with the doc, title starting `PRONTO-<n>:`, ready, with auto-merge
    armed (`gh pr merge <n> --auto --squash`), never an admin merge. The design module's issue is
    Done when it merges.
