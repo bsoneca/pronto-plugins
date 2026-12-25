@@ -16,7 +16,9 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL $1" >&2; exit 1; }
 cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios
 cp "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
-sed "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
+# the load the machine happens to carry is not what these cases decide: the copy reads none
+sed -e "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" -e 's|Deno.loadavg()\[0\]|0|' "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
+grep -q "undecidable(sig, text, specs, 0," apps/demo/release-cron/release-cron.ts || { echo "FAIL the load reading is not replaced: it moved" >&2; exit 1; }
 printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
 printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts
 printf '[env]\nX = "1"\n' > apps/demo/.mise.toml
@@ -243,7 +245,7 @@ eq('addedBy: the release has it already', addedBy(cs('cd'), { c: 'skip', d: 'bad
 eq('addedBy: an export that could not be read says nothing', [addedBy(cs('cd'), { c: 'skip', d: 'bad' }, ['boom'], { c: undefined, d: has.d }, before), addedBy(cs('cd'), { c: 'skip', d: 'bad' }, ['boom'], has, undefined)], [[], []]);
 eq('addedBy: a skipped commit that has the id (no verdict.ts) did not lack it', addedBy(cs('cd'), { c: 'skip', d: 'bad' }, ['boom'], { c: { boom: true }, d: has.d }, before), []);
 eq('bisectLine: the note sits beside the range', bisectLine({ of: 'r', range: ['cc', 'dd'], added: [{ sha: 'dd', scenario: 'boom' }], ran: 1, fromRecords: 0 }), 'r: narrowed to cc dd; dd added boom, which fails there; earlier commits cannot run it; checks run 1, from records 0');
-eq('unreproduced: a skip on the failing commit is not bisected', /^the named scenarios cannot run on the failing commit/.test(unreproduced('rehearsal', 'skip')), true);
+eq('unreproduced: a skip on the failing commit is not bisected', /^the failing commit could not run every named scenario/.test(unreproduced('rehearsal', 'skip')), true);
 eq('verdict: a saved skip is known', verdict('c1', { kind: 'rehearsal', names: ['boom'] }, { ledger: [{ commit: 'c1', kind: 'rehearsal', names: ['boom'], verdict: 'skip', at: '1' }] }), 'skip');
 const parsed = jsonlParse('{"commit":"c1","kind":"rehearsal","verdict":"skip"}\n{"commit":"c1","kind":"rehearsal","verdict":"maybe"}\n', 'verdict');
 eq('ledger: skip is a record, another word is a damaged line', [parsed.records.length, parsed.damaged.map((d) => d.line)], [1, [2]]);
@@ -298,7 +300,7 @@ tree7() { # <word>, in apps/demo
 mk7() { # the words of c0..c5
   rm -rf "$R" "$T/origin7.git"; git init -q -b main "$R"; cd "$R"; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios; cd apps/demo
   cp "$here/causes.js" "$here/cron.js" release-cron/
-  sed "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" "$here/release-cron.ts" > release-cron/release-cron.ts
+  sed -e "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" -e 's|Deno.loadavg()\[0\]|0|' "$here/release-cron.ts" > release-cron/release-cron.ts
   printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > tests/scenarios/select.ts
   printf '[env]\nX = "1"\n' > .mise.toml; printf '#!/bin/sh\nexit 0\n' > saytw; chmod +x saytw
   c7=(); local i=0 w
@@ -346,16 +348,16 @@ mk7 abs has has abs abs has; run7 5 boom; bisect7
 [ "$(last culprit)" = null ] || fail "7c: no culprit is recorded"
 [ "$(last range)" = "[\"${c7[3]}\",\"${c7[4]}\",\"${c7[5]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7c: the range is the skips and the bad commit: $(last range)"; }
 [ "$(last skipped)" = "[\"${c7[3]}\",\"${c7[4]}\"]" ] || fail "7c: the report says which commits were not tested: $(last skipped)"
-grep -q "$(sha8 "${c7[5]}") added boom, which fails there; earlier commits cannot run it" "$out" || { cat "$out" >&2; fail "7c: the note beside the range"; }
-grep -q "^release-cron: .*Not tested, the named scenarios cannot run there: .*added boom, which fails there" "$out" || { cat "$out" >&2; fail "7c: the told note says which commits were not tested, and the commit that added the scenario"; }
-echo "ok 7c a range with skips names no culprit, lists the untested commits and notes the commit that added the scenario"
+! grep -q "added boom" "$out" || { cat "$out" >&2; fail "7c: no note after a good commit: c1 and c2 had boom and passed it, c5 has it back"; }
+grep -q "^release-cron: .*Not tested, the named scenarios cannot run there: " "$out" || { cat "$out" >&2; fail "7c: the told note says which commits were not tested"; }
+echo "ok 7c a range after a good commit names no culprit, lists the untested commits, and makes no note"
 mk7 has nov abs nosc abs has; run7 5 boom; bisect7
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7d: exit $code"; }
 [ "$(last culprit)" = null ] && [ "$(last range)" = "$(printf '["%s","%s","%s","%s","%s"]' "${c7[1]}" "${c7[2]}" "${c7[3]}" "${c7[4]}" "${c7[5]}")" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7d: every commit before the bad one is a skip: no culprit, the whole range"; }
 ! grep -q "added boom" "$out" || { cat "$out" >&2; fail "7d: no note: c1 has boom (no verdict.ts) and was never run, so it did not just lack it"; }
 [ "$(last ran)" = 2 ] || fail "7d: ran counts the checks that ran, not the skips: $(last ran)"
-[ "$(grep -c '^ONLY=' "$CALLS7")" = 2 ] || fail "7d: only the failing commit and the last release (which the range starts on) ran a check: $(tr '\n' ' ' < "$CALLS7")"
-echo "ok 7d all skipped: no culprit, one check run"
+[ "$(grep -c '^ONLY=' "$CALLS7")" = 2 ] || fail "7d: only the failing commit and the last release (which the range starts on) ran a check: two checks, not one: $(tr '\n' ' ' < "$CALLS7")"
+echo "ok 7d all skipped: no culprit, the failing commit and the release checked"
 
 # 7e. a partly absent set runs the present ids alone; when they pass the tree is a skip, never good (nothing says the others would have passed), so no culprit rests on it.
 mk7 hasx hasx hasx onlyx hasx hasx; run7 4 "boom extra"; bisect7
@@ -372,7 +374,7 @@ mk7 abs has has has has has; run7 0 boom; bisect7
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7i-A: exit $code"; }
 [ "$(last culprit)" = null ] && [ "$(last range)" = "[\"${c7[1]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7i-A: a release without the scenario is no good commit: a range, no culprit"; }
 [ "$(last skipped)" = "[\"${c7[0]}\"]" ] || fail "7i-A: the report says the release's commit was not tested: $(last skipped)"
-grep -q "$(sha8 "${c7[1]}") added boom, which fails there; earlier commits cannot run it" "$out" || { cat "$out" >&2; fail "7i-A: the note"; }
+grep -q "$(sha8 "${c7[1]}") added boom, which fails there; earlier commits cannot run it" "$out" || { cat "$out" >&2; fail "7i-A: the note, the release could not run it"; }
 # B: only some of the named scenarios are on the commits before it.
 mk7 hasx onlyx onlyx hasx hasx hasx; run7 3 "boom extra"; bisect7
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7i-B: exit $code"; }
@@ -383,7 +385,7 @@ mkdir -p "$HOME/.cache/pronto/rehearsals"; echo "{\"commit\":\"${c7[2]}\",\"queu
 bisect7
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7i-C: exit $code"; }
 [ "$(last culprit)" = null ] && [ "$(last range)" = "[\"${c7[2]}\",\"${c7[3]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7i-C: a passed record of a tree without the scenario is no good commit: a range, no culprit"; }
-grep -q "$(sha8 "${c7[3]}") added boom" "$out" || fail "7i-C: the note"
+! grep -q "added boom" "$out" || fail "7i-C: no note after a good commit"
 # D: a record never makes a commit good for a named failure: the bisect checks that commit itself.
 mk7 has has has has has has; run7 3 boom
 mkdir -p "$HOME/.cache/pronto/rehearsals"; echo "{\"commit\":\"${c7[2]}\",\"queued\":\"2026-12-01T10:00:00\",\"outcome\":\"passed\"}" > "$HOME/.cache/pronto/rehearsals/demo.jsonl"
@@ -415,7 +417,7 @@ echo "ok 7i a good commit needs every named scenario run and passed by the bisec
 mk7 has has has has has nov; run7 4 boom; bisect7
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7f: exit $code"; }
 [ "$(last culprit)" = null ] && [ "$(last range)" = null ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7f: no culprit and no range"; }
-case "$(last why)" in *"cannot run on the failing commit"*"not bisected"*) ;; *) fail "7f: it says why: $(last why)" ;; esac
+case "$(last why)" in *"could not run every named scenario"*"not bisected"*) ;; *) fail "7f: it says why: $(last why)" ;; esac
 [ ! -s "$CALLS7" ] || fail "7f: no check is run"
 grep -q "\"commit\":\"${c7[5]}\".*\"verdict\":\"skip\"" "$state/bisect/verdicts.v3.jsonl" || fail "7f: the skip of the failing commit is saved"
 echo "ok 7f a failing commit the scenarios cannot run on is not bisected, names nobody"
@@ -468,3 +470,36 @@ for r in 1 2 3; do
 done
 [ "$(last culprit)" = null ] && [ "$(last range)" = null ] || fail "7j failing: no commit named"
 echo "ok 7j ids decide the note, a cut export or a folder that is a file is a try, a failed export on the failing commit is three tries"
+
+# 7k. the same checks, for a RELEASE failure that names scenarios (its specs are not read, so a dry run reaches the note).
+asrelease() { sed -i.bak 's|"why":"the rehearsal failed"|"why":"release@gcp failed (exit 1): nothing live"|' "$state/runs.jsonl"; rm -f "$state/runs.jsonl.bak"; }
+lg() { printf '{"commit":"%s","kind":"release","names":["boom"],"verdict":"%s","at":"2026-12-01T01:00:00.000Z"}\n' "$1" "$2"; }   # this failure is a release's
+wt7=$HOME/pronto-release-cron/demo/bisect-wt
+# a dry run leaves the shared checkout where it is, and keeps an untracked file; the release's skip in the ledger makes it a range
+mk7 abs abs abs has has has; run7 3 boom; asrelease; bisect7
+[ "$code" -eq 0 ] && [ "$(last olderThanRelease)" = true ] || { cat "$out" >&2; fail "7k: a release failure ends as a range older than the release"; }
+git -C "$wt7" checkout -q "${c7[2]}"; : > "$wt7/apps/demo/marker"; rm -f "$state/bisect/bisects.jsonl"
+before=$(git -C "$wt7" rev-parse HEAD)
+bisect7 --dry
+[ "$code" -eq 0 ] || { cat "$out" >&2; fail "7k dry: exit $code"; }
+[ "$(git -C "$wt7" rev-parse HEAD)" = "$before" ] && [ -f "$wt7/apps/demo/marker" ] || fail "7k dry: the shared checkout was moved or cleaned"
+grep -q "narrowed to" "$out" && ! grep -q "added boom" "$out" || { cat "$out" >&2; fail "7k dry: reads the saved skip, makes no note"; }
+# a dry run with nothing saved for the release says the result is not final
+mk7 has has has has has has; run7 1 boom; asrelease; lg "${c7[1]}" bad > "$state/bisect/verdicts.v3.jsonl"; bisect7 --dry
+grep -q "unless the last release.s commit .* fails boom or could not run every one of them" "$out" || { cat "$out" >&2; fail "7k dry: it says a real run checks the release's commit first"; }
+# the release's commit fails too: told like any result (the notification and a runs.jsonl line), no commit named
+mk7 has has has has has has; run7 1 boom; asrelease; lg "${c7[0]}" bad > "$state/bisect/verdicts.v3.jsonl"; bisect7
+[ -s "$state/bisect/bisects.jsonl" ] || { cat "$out" >&2; fail "7k: the result is recorded"; }
+[ "$(last culprit)" = null ] && [ "$(last range)" = null ] && grep -q '"outcome":"bisect"' "$state/runs.jsonl" && grep -q "^release-cron: .*fails boom too" "$out" || { cat "$out" >&2; fail "7k: a failing release commit is told and recorded"; }
+# a damaged line after that saved bad: nobody is named and nothing is recorded
+mk7 has has has has has has; run7 1 boom; asrelease; { lg "${c7[0]}" bad; printf '{"commit":"%s","kind":"release","names":["boom"],"verdict":"go\n' "${c7[1]}"; } > "$state/bisect/verdicts.v3.jsonl"; bisect7
+grep -q "sits after verdicts this result rests on" "$out" && [ ! -s "$state/bisect/bisects.jsonl" ] || { cat "$out" >&2; fail "7k: a damaged line after the release's saved bad stops the result"; }
+# a git failure while making the note loses nothing: the range is told without it
+mk7 abs abs abs has has has; run7 3 boom; asrelease; bisect7
+rm -f "$state/bisect/bisects.jsonl"; echo "not a worktree" > "$wt7/.git"
+bisect7 "$S3"
+[ "$code" -eq 0 ] && [ "$(last olderThanRelease)" = true ] && [ "$(last added)" = null ] || { cat "$out" >&2; fail "7k: a git failure in the note loses the finished result"; }
+# a release failure whose failing commit ran only some of the names: said, and the range still told
+mk7 has has has has has onlyx; run7 6 "boom extra"; asrelease; bisect7
+[ "$(last culprit)" = null ] && [ -n "$(last range | tr -d 'null')" ] && case "$(last why)" in *"could not run every named scenario"*) true ;; *) false ;; esac || { cat "$state/bisect/bisects.jsonl" >&2; fail "7k: the failing commit ran only some names: said, the range told"; }
+echo "ok 7k a dry run leaves the checkout alone, a failing release commit is told, a damaged line after it stops the result, a git failure in the note loses nothing"

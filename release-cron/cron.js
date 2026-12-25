@@ -705,7 +705,7 @@ export const judge = ({ verdict, unread, code, only }) => {
   return verdict.failed === 0 && !verdict.skipped && !verdict.cached && !verdict.byOtherLane && verdict.passed >= new Set(only).size ? "good" : "inconclusive";
 };
 
-// The note beside a range whose commits but the last are skips (PRONTO-1732): the last commit, the one the check found bad, added the named
+// The note beside a range whose commits but the last are skips, made only when the last release's commit could not run the scenarios (PRONTO-1732): the last commit, the one the check found bad, added the named
 // scenarios, which fail there, and earlier commits cannot run them. `has`: sha -> name -> whether that tree's export has the id, `before` the same for
 // the last release's tree; a missing entry (an export that could not be read) says nothing, and a note is made only when every earlier commit and the
 // release are known to lack the id. {sha, scenario} for each; none for another range.
@@ -722,7 +722,7 @@ export const addedBy = (range, known, names, has, before) => {
 // from the run's conditions, not its tree: once every flagd on the machine was killed from
 // outside mid-rehearsal, and the bisect, assuming the failing commit bad, blamed the last PR merged.
 export const unreproduced = (kind, v) => v === "bad" ? null :
-  v === "skip" ? "the named scenarios cannot run on the failing commit, so its failure cannot be reproduced: not bisected" :
+  v === "skip" ? "the failing commit could not run every named scenario, so its failure cannot be reproduced here: not bisected" :
   `the check ${v === "good" ? "passes" : "did not finish"} here on the failing commit: ${kind === "release" ? "a failure only the cloud shows" : "a failure of the run's conditions (a service stopped from outside, the machine), not of a commit"}, not bisected`;
 
 // Whether a failed run's failure is one a bisect cannot decide, whatever it names: a failure that

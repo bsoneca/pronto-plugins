@@ -725,7 +725,7 @@ if (verb === "bisect") {
   // and its range is told as it stands; a rehearsal failure that does not come back came from the
   // run's conditions (a service killed from outside, the machine), and no commit is named. The
   // failing commit's own ledger verdict stands for it.
-  let greenSkip = false, greenRested = false;
+  let greenSkip = false, greenRested = false, greenBad = false;
   let reproduced = true;
   if (!dry) {
     const failing = list.at(-1)!.sha;
@@ -740,7 +740,7 @@ if (verb === "bisect") {
     }
     const not = unreproduced(sig.kind, v);
     reproduced = !not;
-    if (not) { why = not; step = { range: sig.kind === "release" && v !== "skip" ? list : [] }; }
+    if (not) { why = not; step = { range: sig.kind === "release" ? list : [] }; }
   }
   if (!dry && reproduced) {
     for (; "test" in step; step = next(list, known)) {
@@ -762,11 +762,11 @@ if (verb === "bisect") {
           { const h = halt(); if (h) stop(h); }
           say(`confirming the last release's commit ${green.commit.slice(0, 8)} (ONLY=${sig.names.join(",")})`);
           v = await check(green.commit);
-              verdicts(green.commit, v);
+          verdicts(green.commit, v);
           say(`${green.commit.slice(0, 8)}: ${v}`);
         }
         greenRested = true;
-        if (v === "bad") stop(`the last release's commit ${green.commit.slice(0, 8)} fails ${sig.names.join(", ")} too: no commit named`);
+        if (v === "bad") { greenBad = true; why = `the last release's commit ${green.commit.slice(0, 8)} fails ${sig.names.join(", ")} too: no commit named`; step = { range: [] }; }
         if (v === "skip") { greenSkip = true; step = { range: head }; }
       }
     }
@@ -777,8 +777,19 @@ if (verb === "bisect") {
     for (let s = step; "test" in s && plan.length < 8; s = next(list, copy)) { const t = s.test as { sha: string; pr: number | null }; plan.push(`${t.sha.slice(0, 8)}${t.pr ? ` (#${t.pr})` : ""}`); copy[t.sha] = "bad"; }
     say(`records cover ${fromRecords} of ${list.length}; would run the check (${sig.names.length ? `ONLY=${sig.names.join(",")}` : "whole"}, SLOW=1) on ${plan[0]} first, about ${Math.ceil(Math.log2(list.length))} checks at most (if each said bad: ${plan.join(", ")})`);
   }
+  // A dry run checks nothing, but the ledger may already hold the release's commit: what a real run would do with it is said, and when it holds nothing, that the result is not final.
+  if (dry && sig.names.length && ("culprit" in step || "range" in step)) {
+    const head = "culprit" in step ? [step.culprit as { sha: string }] : step.range as { sha: string }[];
+    if (head[0].sha === list[0].sha) {
+      const v = ledger().filter((r) => r.commit === green.commit && r.kind === sig.kind && (r.names ?? []).join(",") === sig.names.join(",")).at(-1)?.verdict as string | undefined;
+      greenRested = !!v;
+      if (!v) say(`unless the last release's commit ${green.commit.slice(0, 8)} fails ${sig.names.join(", ")} or could not run every one of them: a real run checks it before it names anyone`);
+      if (v === "bad") { greenBad = true; why = `the last release's commit ${green.commit.slice(0, 8)} fails ${sig.names.join(", ")} too: no commit named`; step = { range: [] }; }
+      if (v === "skip") { greenSkip = true; step = { range: head }; }
+    }
+  }
   // A damaged verdict line could be newer evidence for a commit this result rests on (a lost "good" leaves an older "bad" standing): nobody is named, nothing recorded.
-  if ("culprit" in step || greenSkip) { ledger(); if (verdictDoubt(lastLedger.records, lastLedger.lines, lastLedger.damaged, sig, greenRested ? [...list.map((c) => c.sha), green.commit] : list.map((c) => c.sha))) stop(`a damaged line of ${dir}/verdicts.v3.jsonl sits after verdicts this result rests on: it may hold a newer verdict of a commit, so no commit is named (${"culprit" in step ? `${(step.culprit as { sha: string }).sha.slice(0, 8)} stands as the culprit on the readable ones` : "the range stands on the readable ones"}); nothing recorded`, "no"); }
+  if ("culprit" in step || greenSkip || greenBad) { ledger(); if (verdictDoubt(lastLedger.records, lastLedger.lines, lastLedger.damaged, sig, greenRested ? [...list.map((c) => c.sha), green.commit] : list.map((c) => c.sha))) stop(`a damaged line of ${dir}/verdicts.v3.jsonl sits after verdicts this result rests on: it may hold a newer verdict of a commit, so no commit is named (${"culprit" in step ? `${(step.culprit as { sha: string }).sha.slice(0, 8)} stands as the culprit on the readable ones` : "the result stands on the readable ones"}); nothing recorded`, "no"); }
   const result: Record<string, unknown> = { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords, ...(why ? { why } : {}), ...(damageList().length ? { damaged: damageList() } : {}) };
   if ("culprit" in step) {
     const c = step.culprit as { sha: string; pr: number | null; branch: string | null; subject: string };
@@ -787,7 +798,7 @@ if (verb === "bisect") {
   } else if ("range" in step && (step.range as unknown[]).length) {
     const range = step.range as { sha: string; pr: number | null }[];
     result.range = range.map((c) => c.sha);
-    if (greenSkip) { result.olderThanRelease = true; say(`the last release's commit ${green.commit.slice(0, 8)} lacks the named scenarios: the fault may also be older than that release`); }
+    if (greenSkip) { result.olderThanRelease = true; say(`the last release's commit ${green.commit.slice(0, 8)} could not run every named scenario: the fault may also be older than that release`); }
     say(`narrowed to ${range.map((c) => `${c.sha.slice(0, 8)}${c.pr ? ` (#${c.pr})` : ""}`).join(", ")}`);
     // A skip is a commit the named scenarios cannot run on: it was not tested, so the range names no single commit. The commit that added the scenarios
     // is a note beside the range (they fail there, earlier commits cannot run them), never a verdict.
@@ -797,10 +808,11 @@ if (verb === "bisect") {
       result.skipped = skipped.map((c) => c.sha);
       say(`not tested (the named scenarios cannot run there): ${skipped.map((c) => c.sha.slice(0, 8)).join(", ")}`);
       // The exports of each commit decide it (never a text search: `boom` is in `boomerang`); a tree whose export cannot be read says nothing, and then there is no note.
-      const idsOf = (sha: string): string[] | undefined => idsBy[sha] ?? (scenariosOf(sha).all ? idsBy[sha] : undefined);
+      const idsOf = (sha: string): string[] | undefined => { try { return idsBy[sha] ?? (scenariosOf(sha).all ? idsBy[sha] : undefined); } catch { return undefined; } };
       const hasIds = (sha: string) => { const ids = idsOf(sha); return ids ? Object.fromEntries(sig.names.map((n) => [n, ids.includes(n)])) : undefined; };
-      const has = Object.fromEntries(range.map((c) => [c.sha, hasIds(c.sha)]));
-      const added = addedBy(range, known, sig.names, has, hasIds(green.commit));
+      // Only when the release's commit could not run them: after a good commit an id may have been gone for a while and back. A dry run never moves the shared checkout.
+      const has = greenSkip && !dry ? Object.fromEntries(range.map((c) => [c.sha, hasIds(c.sha)])) : {};
+      const added = greenSkip && !dry ? addedBy(range, known, sig.names, has, hasIds(green.commit)) : [];
       if (added.length) { result.added = added; for (const a of added) say(`${a.sha.slice(0, 8)} added ${a.scenario}, which fails there; earlier commits cannot run it`); }
     }
   }
@@ -811,11 +823,11 @@ if (verb === "bisect") {
   const prior = bisects;
   const said = prior.some((x) => x.culprit && x.culprit === result.culprit && x.notified);
   if (!result.culprit && (result.range || why) && !quiet) {
-    result.notified = tellNote(notify, `release-cron (${app}) failed ${failed.started} on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}). Bisect: ${why || "no commit left to test"}. ${result.range ? `${result.olderThanRelease ? "The fault is in one of these, or older than the last release (its tree lacks the named scenarios)" : "The culprit is one of"}: ${list.filter((c) => (result.range as string[]).includes(c.sha)).map((c) => `${c.sha.slice(0, 8)}${c.pr ? ` #${c.pr}${c.branch ? ` ${c.branch}` : ""}` : ""}`).join(", ")}.${result.skipped ? ` Not tested, the named scenarios cannot run there: ${(result.skipped as string[]).map((x) => x.slice(0, 8)).join(", ")}.` : ""}${(result.added as { sha: string; scenario: string }[] | undefined)?.map((a) => ` ${a.sha.slice(0, 8)} added ${a.scenario}, which fails there; earlier commits cannot run it.`).join("") ?? ""}` : "No commit is blamed: look at what else ran on the machine then."} Log: ${state}/runs/${failed.started}.log`, `release-cron-bisect-${failed.started.replace(/[^0-9A-Za-z-]/g, "")}.md`, "release-cron bisect") || undefined;
+    result.notified = tellNote(notify, `release-cron (${app}) failed ${failed.started} on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}). Bisect: ${why || "no commit left to test"}. ${result.range ? `${result.olderThanRelease ? "The fault is in one of these, or older than the last release (its tree could not run every named scenario)" : "The culprit is one of"}: ${list.filter((c) => (result.range as string[]).includes(c.sha)).map((c) => `${c.sha.slice(0, 8)}${c.pr ? ` #${c.pr}${c.branch ? ` ${c.branch}` : ""}` : ""}`).join(", ")}.${result.skipped ? ` Not tested, the named scenarios cannot run there: ${(result.skipped as string[]).map((x) => x.slice(0, 8)).join(", ")}.` : ""}${(result.added as { sha: string; scenario: string }[] | undefined)?.map((a) => ` ${a.sha.slice(0, 8)} added ${a.scenario}, which fails there; earlier commits cannot run it.`).join("") ?? ""}` : "No commit is blamed: look at what else ran on the machine then."} Log: ${state}/runs/${failed.started}.log`, `release-cron-bisect-${failed.started.replace(/[^0-9A-Za-z-]/g, "")}.md`, "release-cron bisect") || undefined;
   }
   if (result.culprit && result.pr && !said && !quiet) {
     const info = prInfo(slug, result.pr as number);
-    const msg = `release-cron (${app}) failed ${failed.started} on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}). Bisecting main since the last release ${green.commit.slice(0, 8)} names ${(result.culprit as string).slice(0, 8)}, PR #${result.pr}${result.branch ? ` (${result.branch})` : ""} ${info.title}. ${ran} checks run, ${fromRecords} commits settled by records. Bisect only reports; nothing is reverted. Log: ${state}/runs/${failed.started}.log`;
+    const msg = `release-cron (${app}) failed ${failed.started} on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}). Bisecting main since the last release ${green.commit.slice(0, 8)} names ${(result.culprit as string).slice(0, 8)}, PR #${result.pr}${result.branch ? ` (${result.branch})` : ""} ${info.title}. ${ran} checks run, ${fromRecords} commits settled earlier. Bisect only reports; nothing is reverted. Log: ${state}/runs/${failed.started}.log`;
     result.notified = tellPr(slug, notify, result.pr as number, info, msg, `release-cron-bisect-${failed.started.replace(/[^0-9A-Za-z-]/g, "")}.md`, `PR #${result.pr}${result.branch ? ` (${result.branch})` : ""} broke release-cron ${app}`);
   }
   tellDamage();
