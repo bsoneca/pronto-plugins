@@ -338,7 +338,7 @@ echo "ok 7c a range with skips names no culprit, lists the untested commits and 
 mk7 has nov abs nosc abs has; run7 5 boom; bisect7
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7d: exit $code"; }
 [ "$(last culprit)" = null ] && [ "$(last range)" = "$(printf '["%s","%s","%s","%s","%s"]' "${c7[1]}" "${c7[2]}" "${c7[3]}" "${c7[4]}" "${c7[5]}")" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7d: every commit before the bad one is a skip: no culprit, the whole range"; }
-[ "$(grep -c '^ONLY=' "$CALLS7")" = 1 ] || fail "7d: only the failing commit ran a check: $(tr '\n' ' ' < "$CALLS7")"
+[ "$(grep -c '^ONLY=' "$CALLS7")" = 2 ] || fail "7d: only the failing commit and the last release (which the range starts on) ran a check: $(tr '\n' ' ' < "$CALLS7")"
 echo "ok 7d all skipped: no culprit, one check run"
 
 # 7e. a partly absent set runs the present ids alone; when they pass the tree is a skip, never good (nothing says the others would have passed), so no culprit rests on it.
@@ -368,13 +368,32 @@ bisect7
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7i-C: exit $code"; }
 [ "$(last culprit)" = null ] && [ "$(last range)" = "[\"${c7[2]}\",\"${c7[3]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7i-C: a passed record of a tree without the scenario is no good commit: a range, no culprit"; }
 grep -q "$(sha8 "${c7[3]}") added boom" "$out" || fail "7i-C: the note"
-# and a good commit that does have them, said by a record, is confirmed by one check and the culprit stands
+# D: a record never makes a commit good for a named failure: the bisect checks that commit itself.
 mk7 has has has has has has; run7 3 boom
 mkdir -p "$HOME/.cache/pronto/rehearsals"; echo "{\"commit\":\"${c7[2]}\",\"queued\":\"2026-12-01T10:00:00\",\"outcome\":\"passed\"}" > "$HOME/.cache/pronto/rehearsals/demo.jsonl"
 bisect7
 grep -q "culprit $(sha8 "${c7[3]}")" "$out" || { cat "$out" >&2; fail "7i-D: with the scenarios on the good commit the culprit stands"; }
-grep -q "confirming $(sha8 "${c7[2]}")" "$out" || fail "7i-D: the record's good commit is confirmed by a check"
-echo "ok 7i a culprit needs a good commit right before it that has every named scenario and ran them (release, partial, record)"
+grep -q "running $(sha8 "${c7[2]}")" "$out" || fail "7i-D: the record's commit is checked, not taken as good"
+# E: a range rests on a good commit nobody checked: the record of c2 (no boom there) says passed.
+mk7 has abs abs abs has has; run7 4 boom
+mkdir -p "$HOME/.cache/pronto/rehearsals"; echo "{\"commit\":\"${c7[2]}\",\"queued\":\"2026-12-01T10:00:00\",\"outcome\":\"passed\"}" > "$HOME/.cache/pronto/rehearsals/demo.jsonl"
+bisect7
+[ "$(last culprit)" = null ] && [ "$(last range)" = "[\"${c7[1]}\",\"${c7[2]}\",\"${c7[3]}\",\"${c7[4]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7i-E: the record is no good commit, c1 and c2 are in the range"; }
+# F: the last release lacks the scenario and the range starts at the first commit: the fault may be older than the release.
+mk7 abs abs abs has has has; run7 3 boom; bisect7
+[ "$(last culprit)" = null ] && [ "$(last range)" = "[\"${c7[1]}\",\"${c7[2]}\",\"${c7[3]}\"]" ] && [ "$(last olderThanRelease)" = true ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7i-F: a range, and it says the fault may be older than the release"; }
+grep -q "may also be older than that release" "$out" && grep -q "or older than the last release" "$out" || { cat "$out" >&2; fail "7i-F: the text says so, in the log and in the told note"; }
+[ "$(last skipped)" = "[\"${c7[0]}\",\"${c7[1]}\",\"${c7[2]}\"]" ] || fail "7i-F: the release's commit is listed as not tested: $(last skipped)"
+# G: the ledger already says skip for the release: it is not run again, and a damaged line after it counts (verdictDoubt).
+lg() { printf '{"commit":"%s","kind":"rehearsal","names":["boom"],"verdict":"%s","at":"2026-12-01T01:00:00.000Z"}\n' "$1" "$2"; }
+mk7 abs abs abs has has has; run7 3 boom; lg "${c7[0]}" skip > "$state/bisect/verdicts.v3.jsonl"; bisect7
+! grep -q "confirming" "$out" && [ "$(last olderThanRelease)" = true ] || { cat "$out" >&2; fail "7i-G: the ledger's skip of the release is used, not a check"; }
+mk7 abs abs abs has has has; run7 3 boom; { lg "${c7[0]}" skip; printf '{"commit":"%s","kind":"rehearsal","names":["boom"],"verdict":"go\n' "${c7[3]}"; } > "$state/bisect/verdicts.v3.jsonl"; bisect7
+grep -q "sits after verdicts this result rests on" "$out" && [ ! -s "$state/bisect/bisects.jsonl" ] || { cat "$out" >&2; fail "7i-G: a damaged line after the release's ledger line names nobody and records nothing"; }
+# H: the ledger says the release's commit is bad: no commit named.
+mk7 has has has has has has; run7 0 boom; lg "${c7[0]}" bad > "$state/bisect/verdicts.v3.jsonl"; bisect7
+[ "$(last culprit)" = null ] && [ "$(last range)" = null ] && case "$(last why)" in *"fails boom too"*) true ;; *) false ;; esac || { cat "$out" >&2; fail "7i-H: a bad release commit names nobody"; }
+echo "ok 7i a good commit needs every named scenario run and passed by the bisect itself: a release, a partial tree, a record, a range, the ledger of the release"
 
 # 7f. the failing commit itself cannot run them: not bisected, says why, names nobody; the skip is a fact of the commit and is saved.
 mk7 has has has has has nov; run7 4 boom; bisect7

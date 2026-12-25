@@ -820,7 +820,7 @@ export const sessionOf = (body) => (body ?? "").match(/local_[0-9a-f]{8}-[0-9a-f
 
 // The bisect's one line, for the run's detail and `report`.
 export const bisectLine = (b) =>
-  `${b.of}: ${b.culprit ? `culprit ${b.culprit.slice(0, 8)}${b.pr ? ` (PR #${b.pr}${b.branch ? `, ${b.branch}` : ""})` : ""}` : b.range ? `narrowed to ${b.range.map((s) => s.slice(0, 8)).join(" ")}${(b.added ?? []).map((a) => `; ${a.sha.slice(0, 8)} added ${a.scenario}, which fails there; earlier commits cannot run it`).join("")}` : b.why ?? "undecided"}; checks run ${b.ran ?? 0}, from records ${b.fromRecords ?? 0}${b.notified ? `; told ${b.notified}` : ""}`;
+  `${b.of}: ${b.culprit ? `culprit ${b.culprit.slice(0, 8)}${b.pr ? ` (PR #${b.pr}${b.branch ? `, ${b.branch}` : ""})` : ""}` : b.range ? `narrowed to ${b.range.map((s) => s.slice(0, 8)).join(" ")}${b.olderThanRelease ? "; the fault may be older than the last release" : ""}${(b.added ?? []).map((a) => `; ${a.sha.slice(0, 8)} added ${a.scenario}, which fails there; earlier commits cannot run it`).join("")}` : b.why ?? "undecided"}; checks run ${b.ran ?? 0}, from records ${b.fromRecords ?? 0}${b.notified ? `; told ${b.notified}` : ""}`;
 
 // --- New-feature scenarios: pronto's gcp release ships when only they fail. ---
 
