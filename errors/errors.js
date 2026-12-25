@@ -154,17 +154,38 @@ const releaseOf = async () => {
 	}
 };
 
+// Asks a flag; a lookup that cannot be read (a network failure, an HTTP error, invalid JSON) throws.
+const askFlag = async (flag) => {
+	const res = await fetch(`/ofrep/v1/evaluate/flags/${flag}`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ context: {} }),
+	});
+	// A flag the door does not know is off, as the harness reads it; any other HTTP error is a lookup that failed.
+	if (res.status === 404 && (await res.json().catch(() => null))?.errorCode === "FLAG_NOT_FOUND") return false;
+	if (!res.ok) throw new Error(`flag ${flag}: HTTP ${res.status}`);
+	return (await res.json())?.value === true;
+};
+
 const flagOn = async (flag) => {
 	if (!flag) return false;
 	try {
-		const res = await fetch(`/ofrep/v1/evaluate/flags/${flag}`, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ context: {} }),
-		});
-		return res.ok && (await res.json())?.value === true;
+		return await askFlag(flag);
 	} catch {
 		return false;
+	}
+};
+
+// The detail flag's state: "on", "off" (the flag says no, or none is named) or "failed" (it could not be read).
+// A failed lookup keeps the detail off, and is told apart from an off flag.
+const detailState = async (flag) => {
+	if (!flag) return "off";
+	try {
+		return (await askFlag(flag)) ? "on" : "off";
+	} catch (error) {
+		// Apart from GlitchTip's initialization: the failure is the console's own, never one of its reports.
+		console.error("pronto-errors: the detail flag could not be read, error detail stays off", error);
+		return "failed";
 	}
 };
 
@@ -180,11 +201,12 @@ export default function mount() {
 	// The journeys reporter sends an error's detail only while this flag (config.detailFlag, its own and
 	// off where the app is released until it is turned on) answers true; pending, off or unnamed, the name
 	// alone. It is asked on its own: a lookup that stalls never holds GlitchTip's reports.
-	flagOn(config.detailFlag).then((detail) => {
-		globalThis.__prontoErrorDetail = detail;
+	detailState(config.detailFlag).then((state) => {
+		globalThis.__prontoErrorDetail = state === "on";
 		// Whether the detail is on is the page's to show too, apart from `data-errors` (GlitchTip's own): a
-		// check that throws to see the detail waits for it, never a sleep. Unnamed, it settles "off" at once.
-		document.documentElement.dataset.errorDetail = detail ? "on" : "off";
+		// check that throws to see the detail waits for it, never a sleep. Unnamed, it settles "off" at once;
+		// a lookup that failed settles "failed", the detail off as it is when off.
+		document.documentElement.dataset.errorDetail = state;
 	});
 	flagOn(config.objectDetailFlag).then((detail) => {
 		globalThis.__prontoObjectErrorDetail = detail;

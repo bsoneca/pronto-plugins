@@ -1151,6 +1151,8 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
       // As SES does: the page hides its own rejections and errors from pageerror, so only the runner's listener can count them.
       "/reject": `<script>addEventListener("unhandledrejection", (e) => e.preventDefault())</script><button id=go onclick="(async () => { throw new Error('boom') })()">go</button>`,
       "/throw": '<script>setTimeout(() => { throw new Error("boom") }, 20)</script>',
+      // The errors hatch's answer for a detail flag it could not read (PRONTO-2196).
+      "/detailfailed": '<script>document.documentElement.dataset.errorDetail = "failed"</script>',
       "/throw2": '<script>setTimeout(() => { throw new Error("bang") }, 20)</script>',
     };
     const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => new Response(
@@ -1169,6 +1171,8 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         // A `throw` step provokes it and runs; another throw step is skipped, so nothing is required of it.
         throwStep: `{accepts: ["accept-f"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", throw: "boom"}]}`,
         skippedThrow: `{accepts: ["accept-i"], actors: ana: ${actor}, steps: [{by: "ana", open: "/"}, {by: "ana", throw: "boom", on: "production"}]}`,
+        // A throw step that waits for the detail decision, on a page whose detail flag could not be read: it fails at once, naming it.
+        detailFailed: `{accepts: ["accept-s"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/detailfailed"}, {by: "ana", throw: "boom", detail: true}]}`,
         // The last step clicks a button whose async handler rejects: the report comes in a later task than the click's answer.
         rejectUndeclared: `{accepts: ["accept-j"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}]}`,
         // The click rejects, and the next step leaves the page by `open` or `reload`.
@@ -1201,6 +1205,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         missing: out.split("\n").filter((l) => l.includes("did not occur")).sort(),
         rerunAlone: out.includes("failsFirst fails alone too"),
         looped: out.includes("main thread was in"),
+        detailFailed: out.includes("the detail flag could not be read"),
         timedOut,
         summary: out.split("\n").find((l) => /^scenarios: \d+ passed/.test(l)) ?? "",
         reported: out.includes("page errors (report only, not failing):\n") ? out.split("page errors (report only, not failing):\n")[1].split("\npage errors:")[0].trim().split("\n").filter((l) => /^[A-Za-z]+\//.test(l)) : [],

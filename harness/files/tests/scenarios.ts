@@ -608,7 +608,7 @@ export class Run {
     // waits for the reporter to say it has settled (the hatch marks <html data-errors>). A step with `detail` also
     // waits for the journeys reporter's detail flag to have answered (<html data-error-detail>): an error thrown
     // before it is a name alone. The plain check never waits on it.
-    if ("throw" in st) { const message = await this.fill(st.throw); await p.waitForSelector((st as { detail?: boolean }).detail ? "html[data-errors][data-error-detail]" : "html[data-errors]", { state: "attached", timeout: 60_000 }); return p.evaluate((m) => { setTimeout(() => { throw new Error(m); }, 0); }, message); }
+    if ("throw" in st) { const message = await this.fill(st.throw); await p.waitForSelector((st as { detail?: boolean }).detail ? "html[data-errors][data-error-detail]" : "html[data-errors]", { state: "attached", timeout: 60_000 }); if ((st as { detail?: boolean }).detail && await p.evaluate(() => document.documentElement.dataset.errorDetail) === "failed") throw new Error("the detail flag could not be read (<html data-error-detail=failed>): the check cannot see the detail"); return p.evaluate((m) => { setTimeout(() => { throw new Error(m); }, 0); }, message); }
     if ("closeDialogs" in st) return p.evaluate(() => document.querySelectorAll("dialog[open]").forEach((d) => (d as HTMLDialogElement).close()));
     if ("pay" in st) {
       // The app's checkout (tests/checkout.ts: the stand-in's pay button, or Stripe's sandbox card form).

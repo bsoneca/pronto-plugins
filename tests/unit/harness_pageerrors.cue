@@ -229,6 +229,12 @@ cases: {
 		{get: "summary", matches: "^scenarios: 0 passed \\(0 cached\\), 1 failed", why: "the runner ran and failed the scenario; a runner that died has no such line"},
 		{use: "r"}, {get: "missing", expect: ["noPage/ana: the page error it declares did not occur: boom"]},
 	]}
+	"a detail check on a page whose detail flag could not be read fails at once, naming it": {suite: "harness", steps: [
+		{call: "harness.declaredRunOutput", args: [["detailFailed"]]},
+		{keep: "r"},
+		{get: "summary", matches: "^scenarios: 0 passed \\(0 cached\\), 1 failed"},
+		{use: "r"}, {get: "detailFailed", expect: true, why: "the throw step reads data-error-detail=failed and says the detail flag could not be read, not a timeout on a beacon that never comes"},
+	]}
 	// The end of a scenario whose page is busy, or loops for ever, when its last step ends (SLOW=1 throttles the page).
 	"a page busy for 7 s when the last step ends is no failure": {suite: "harness", steps: [
 		{call: "harness.declaredRunOutput", args: [["busyEnd"]]},

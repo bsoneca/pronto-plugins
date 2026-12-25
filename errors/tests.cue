@@ -117,8 +117,8 @@ detailScenario:  _d.out["errors.scenarios.json"].error_detail.flags & ["error_de
 detailProduction: _d.out["errors.scenarios.json"].error_detail_tester.production & true
 detailUnnamed:   list.SortStrings([for k, _ in _e.out["errors.scenarios.json"] {k}]) & ["error_tracking", "error_tracking_tester"]
 detailNamed:     list.SortStrings([for k, _ in _d.out["errors.scenarios.json"] {k}]) & ["error_detail", "error_detail_tester", "error_tracking", "error_tracking_tester"]
-reporterDetail:  strings.Contains(_reporter, "flagOn(config.detailFlag).then((detail) => {") & strings.Contains(_reporter, "globalThis.__prontoErrorDetail = detail;") & true
-reporterDetailReady: strings.Contains(_reporter, "document.documentElement.dataset.errorDetail = detail ? \"on\" : \"off\";") & true
+reporterDetail:  strings.Contains(_reporter, "detailState(config.detailFlag).then((state) => {") & strings.Contains(_reporter, "globalThis.__prontoErrorDetail = state === \"on\";") & true
+reporterDetailReady: strings.Contains(_reporter, "document.documentElement.dataset.errorDetail = state;") & true
 
 _objects: _d & {objectDetailFlag: "object_error_detail"}
 objectDetailLoader: _objects.out["errors.loader.json"].objectDetailFlag & "object_error_detail"
