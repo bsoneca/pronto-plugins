@@ -46,7 +46,13 @@ if [ -n "${GUARD_TEST:-}" ]; then
   stop=$root
   sudo=
   launchctl=${GUARD_LAUNCHCTL:?GUARD_TEST needs GUARD_LAUNCHCTL}
-  cflags=${GUARD_CFLAGS:-}
+  # Test mode builds only a stand-in guard, and takes nothing but its name (GUARD_FIXTURE_NAME: cue-t- and six of 0-9a-f): the flags are made here, so no flag
+  # of a caller can build the production guard (the name cue, the user's uid, the limit), which would run as the user and stop real cue runs.
+  case ${GUARD_FIXTURE_NAME:-} in
+    cue-t-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) echo "guard: GUARD_TEST builds only with GUARD_FIXTURE_NAME=cue-t-<six of 0-9a-f>: refusing to build a guard that could be the production one" >&2; exit 2 ;;
+  esac
+  cflags="-DFIXTURE -DFIXTURE_NAME=\"$GUARD_FIXTURE_NAME\""
   wait_s=${GUARD_WAIT:-20}
   stable_s=${GUARD_STABLE:-3}
 fi

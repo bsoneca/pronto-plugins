@@ -41,6 +41,8 @@ static const char version_tag[] = "cue-guard-version=" VERSION;
 #define FIXTURE_NAME "cue-test-6841"   // each test run builds its own (at most 15 characters), so two runs never stop each other's stand-ins
 #endif
 #define NAME FIXTURE_NAME
+// The name a stand-in is looked for by is never the name of a real cue: not empty, not "cue".
+_Static_assert(sizeof(NAME) > 1 && !(sizeof(NAME) == 4 && NAME[0] == 'c' && NAME[1] == 'u' && NAME[2] == 'e'), "FIXTURE_NAME must not be empty or cue");
 #define GIB (4ULL << 20)
 #ifndef AGENT_UID
 #define AGENT_UID getuid()
@@ -253,6 +255,11 @@ int main(int argc, char **argv) {
     if (!audit) say("started version=%s pid=%d limitGiB=%.1f intervalMs=%d", VERSION, getpid(), (double)LIMIT / GIB, interval / 1000);
     do {
 #ifdef FIXTURE
+        // A test guard ends with its test: when the folder it stands in (GUARD_TEST) is gone, or when the process of the test (GUARD_TEST_PID) is: the test
+        // runner exits on INT, and is killed with KILL, before it can remove anything.
+        { const char *home = getenv("GUARD_TEST"), *tp = getenv("GUARD_TEST_PID");
+          if (home && access(home, F_OK)) return 0;
+          if (tp && atoi(tp) > 1 && kill(atoi(tp), 0) && errno == ESRCH) return 0; }
         struct timespec t0, t1;
         clock_gettime(CLOCK_MONOTONIC, &t0);
 #endif

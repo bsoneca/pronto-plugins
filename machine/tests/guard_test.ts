@@ -23,8 +23,19 @@ const sh = async (script: string, env: Record<string, string> = {}) => {
   return { code: o.code, out: text(o.stdout), err: text(o.stderr) };
 };
 
+// What this run starts ends with this run, however it ends: the stand-ins and the guard look at this process (GUARD_TEST_PID), which a runner that exits on INT or is killed
+// cannot remove anything before.
+Deno.env.set("GUARD_TEST_PID", String(Deno.pid));
 const tools = await Deno.makeTempDir({ prefix: "guard-tools-" });
-addEventListener("unload", () => Deno.removeSync(tools, { recursive: true }));
+const cases = new Set<Case>();
+// Its end and TERM clean up here; INT and KILL are the processes' own doing (GUARD_TEST_PID).
+const cleanup = () => {
+  for (const c of cases) c.stopNow();
+  try { Deno.removeSync(tools, { recursive: true }); } catch { /* gone */ }
+};
+addEventListener("unload", cleanup);
+// TERM: clean up, then end as TERM ends a process (the listener is removed and the signal sent again), since Deno refuses Deno.exit inside a test.
+{ const h = () => { Deno.removeSignalListener("SIGTERM", h); cleanup(); Deno.kill(Deno.pid, "SIGTERM"); }; Deno.addSignalListener("SIGTERM", h); }
 const cc = async (src: string, out: string, ...flags: string[]) => {
   const r = await sh(`/usr/bin/cc -O2 -Wall -Wextra -Werror ${flags.join(" ")} -o '${out}' '${src}'`);
   assertEquals(r.code, 0, r.err);
@@ -44,6 +55,13 @@ class Case {
   kids: Deno.ChildProcess[] = [];
   logFile = `${this.dir}/guard.log`;
   guard?: Deno.ChildProcess;
+  constructor() { cases.add(this); }
+  /** Synchronously: what the case started, killed by pid, its folder removed. */
+  stopNow() {
+    for (const k of this.kids) { try { k.kill("SIGKILL"); } catch { /* gone */ } }
+    if (this.guard) { try { this.guard.kill("SIGKILL"); } catch { /* gone */ } }
+    try { Deno.removeSync(this.dir, { recursive: true }); } catch { /* gone */ }
+  }
   hold(mb: number, rate = 0, most = mb, name = NAME, ...extra: string[]) {
     const c = new Deno.Command(name === NAME ? `${tools}/standin/${NAME}` : name, { args: [String(mb), String(rate), String(most), ...extra], cwd: this.dir, stdin: "null", stdout: "null", stderr: "null" }).spawn();
     this.kids.push(c);
@@ -55,11 +73,12 @@ class Case {
     for (const k of this.kids) await k.status.catch(() => {});
     if (this.guard) { try { this.guard.kill("SIGTERM"); } catch { /* gone */ } await this.guard.status.catch(() => {}); }
     await Deno.remove(this.dir, { recursive: true }).catch(() => {});
+    cases.delete(this);
   }
 }
 // The guard with its stderr in a file (the log), by a shell that execs it.
 const withGuard = (c: Case, env: Record<string, string> = {}, ...args: string[]) => {
-  c.guard = new Deno.Command("sh", { args: ["-c", `exec '${tools}/guard' "$@" 2>>'${c.logFile}'`, "sh", ...args], env, stdin: "null", stdout: "null", stderr: "null" }).spawn();
+  c.guard = new Deno.Command("sh", { args: ["-c", `exec '${tools}/guard' "$@" 2>>'${c.logFile}'`, "sh", ...args], env: { GUARD_TEST: c.dir, ...env }, stdin: "null", stdout: "null", stderr: "null" }).spawn();
   return c.guard;
 };
 const stopped = (log: string) => log.split("\n").filter((l) => l.includes(" stopped pid="));
@@ -68,6 +87,19 @@ Deno.test("the guard's own decisions and what it will not touch: C cases on guar
   const r = await sh(`'${tools}/${NAME}' 2>/dev/null`);
   assertEquals(r.out.trim().split("\n").pop(), "ok", r.out + r.err);
   assertEquals(r.code, 0);
+});
+
+Deno.test("a test guard ends by itself when the folder of its test is gone", async () => {
+  const c = new Case();
+  try {
+    withGuard(c);
+    for (let i = 0; i < 100 && !(await c.log()).includes(" started version="); i++) await sleep(50);
+    assertMatch(await c.log(), / started version=/, "it has started");
+    assertEquals(alive(c.guard!.pid), true, "it runs while the folder is there");
+    await Deno.remove(c.dir, { recursive: true });
+    const status = await Promise.race([c.guard!.status.then((s) => s.code), sleep(3000).then(() => "still running")]);
+    assertEquals(status, 0, "and ends within moments of the folder going");
+  } finally { await c.done(); }
 });
 
 Deno.test("a runaway is stopped and a small evaluation beside it keeps running", async () => {
@@ -215,3 +247,50 @@ Deno.test("forty cues growing at more than twice that (8 GiB/s each) are still s
   assert.ok(r.peak < 128, `peak ${r.peak} GiB of 128: ${r.out}`);
 });
 
+// A run that is interrupted or killed leaves nothing: a child run of each file is sent INT, and another KILL, once its stand-ins and its built guard exist (the runner exits on
+// INT before its own cleanup, and cannot be caught on KILL). The child has a TMPDIR of its own, so what is left is found by it: by the command lines that hold the folder's name, and
+// by the pids in the fake launchctl's files (a `sleep` has no folder in its command line, and `ps -E` does not show the environment of /bin/sleep).
+const machineDir = new URL("../", import.meta.url).pathname;
+const leftOf = async (tmp: string) => (await sh(`ps -axo pid=,args= | grep -F '${tmp.split("/").pop()}' | grep -v -F 'grep -F'`)).out.trim();
+// The pids the child's machines recorded (the .pid files of the fake launchctl, under its TMPDIR).
+const recordedPids = async (tmp: string) => {
+  const pids: number[] = [];
+  try { for await (const r of Deno.readDir(tmp)) if (r.name.startsWith("guard-root-")) for await (const f of Deno.readDir(`${tmp}/${r.name}/fake`)) if (f.name.endsWith(".pid")) { const n = Number((await Deno.readTextFile(`${tmp}/${r.name}/fake/${f.name}`)).trim()); if (n > 1) pids.push(n); } } catch { /* none yet */ }
+  return pids;
+};
+const stillRuns = async (pid: number, tmp: string) => {
+  const args = (await sh(`ps -o args= -p ${pid}`)).out.trim();
+  return args !== "" && (args.includes(tmp.split("/").pop()!) || args.startsWith("sleep") || args.startsWith("/bin/sleep"));
+};
+for (const [file, filter, seen] of [
+  ["tests/guard_test.ts", "forty cues growing at once, at the fastest", "/standin/"],
+  // paused after the new guard has proved itself: the first guard and the built one both run
+  ["tests/guard_install_test.ts", "two guards side by side while one proves itself", "/Library/PrivilegedHelperTools/dev.pronto.cue-guard.b"],
+] as const) {
+  for (const sig of ["SIGINT", "SIGKILL"] as const) {
+    Deno.test(`a run of ${file} that is sent ${sig} leaves no guard and no stand-in`, async () => {
+      const tmp = await Deno.makeTempDir({ prefix: "guard-nested-" });
+      const child = new Deno.Command(Deno.execPath(), { args: ["test", "-A", "--no-lock", file, "--filter", filter], cwd: machineDir, env: { TMPDIR: tmp }, stdin: "null", stdout: "null", stderr: "null" }).spawn();
+      let pids: number[] = [];
+      try {
+        let there = "";
+        for (let i = 0; i < 1200 && !there.includes(seen); i++) { await sleep(100); there = await leftOf(tmp); }
+        assert.ok(there.includes(seen), `the child run started its processes: ${there}`);
+        pids = await recordedPids(tmp);
+        if (file.includes("install")) assert.ok(pids.length >= 2, `the first guard and the built one are both recorded: ${pids}`);
+        child.kill(sig);
+        await child.status;
+        let left = "", still: number[] = [];
+        for (let i = 0; i < 100; i++) {
+          left = await leftOf(tmp);
+          still = []; for (const p of pids) if (await stillRuns(p, tmp)) still.push(p);
+          if (!left && !still.length) break;
+          await sleep(100);
+        }
+        for (const l of [...left.split("\n").filter(Boolean).map((x) => Number(x.trim().split(/\s+/)[0])), ...still]) { try { Deno.kill(l, "SIGKILL"); } catch { /* gone */ } }
+        assertEquals(left, "", `${sig}: what the run started is still running ten seconds after it`);
+        assertEquals(still, [], `${sig}: guards the run recorded are still running ten seconds after it`);
+      } finally { try { child.kill("SIGKILL"); } catch { /* gone */ } await Deno.remove(tmp, { recursive: true }).catch(() => {}); }
+    });
+  }
+}
