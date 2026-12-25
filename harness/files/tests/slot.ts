@@ -2337,8 +2337,8 @@ export const retryClaim = (attempt: number, claimed: number, signal: string | nu
 export const recordMem = (claimed: number, resident: number) => Math.round(Math.max(claimed, resident) * 100) / 100;
 const killedFor = (pid: number) => {
   const dir = Deno.env.get("CUE_WATCHDOG_DIR") ?? `${Deno.env.get("HOME")}/.cache/pronto/cue-watchdog`;
-  // Read once and removed: a later process given the same pid is not taken for it.
-  try { const why = Deno.readTextFileSync(`${dir}/killed/${pid}`).trim().split(" ")[0]; Deno.removeSync(`${dir}/killed/${pid}`); return why; } catch { return ""; }
+  // Read once and renamed (<pid>.read, which the cue wrapper still finds for its signal line and the watchdog removes after a day): a later process given the same pid is not taken for it.
+  try { const why = Deno.readTextFileSync(`${dir}/killed/${pid}`).trim().split(" ")[0]; Deno.renameSync(`${dir}/killed/${pid}`, `${dir}/killed/${pid}.read`); return why; } catch { return ""; }
 };
 
 // The run owner (PRONTO-684: every gate stops what it starts). A run is the command a claim runs and everything
