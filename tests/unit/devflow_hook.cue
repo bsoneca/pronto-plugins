@@ -130,7 +130,7 @@ cases: {
 	]}
 
 	"the process ends when its work or its deadline does, though a flip step is still pending": {suite: "devflow", steps: [
-		{call: "hookrun.processRun", args: [{slow: 6}], holds: {code: 0, early: true}, why: "the move is told, the flip step's gh sleeps 6 s, the deadline is 0.4 s: the process exits at once with the move's exit"},
+		{call: "hookrun.processRun", args: [{slow: 60, cueDelay: 2}], holds: {code: 0, early: true}, why: "the move is told, the flip step's gh sleeps 60 s, the deadline is 10 s from the start with cue 2 s slow: the process exits at the deadline with the move's exit, not when gh ends"},
 	]}
 
 	"the reason in an ::error:: line has % and CR escaped": {suite: "devflow", steps: [

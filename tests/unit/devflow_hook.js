@@ -181,15 +181,21 @@ export async function prState(answer) {
 }
 
 /** `hook.ts pr` run as a process (the way the job runs it) on a merged pull request of PRONTO-1 in Review, a fake Plane answering in the process's own
- * `fetch` (a preload), and a fake `gh` whose `api` call (the flip step's) sleeps `slow` seconds, under a deadline of 400 ms: the exit, whether it ended
- * before the slow call did, and what it printed. A flip step still pending when the move was told must not keep the process alive. */
-export function processRun({ slow = 6 } = {}) {
+ * `fetch` (a preload), and a fake `gh` whose `api` call (the flip step's) sleeps `slow` seconds, under a deadline of 10 s that runs from the start of the
+ * process, cue's evaluation of devflow.cue included (`cueDelay` seconds slower, as a busy machine is): the exit, whether it ended well before the slow call
+ * did, and what it printed. A flip step still pending when the move was told must not keep the process alive. The margins are wide (10 s against a cue 2 s
+ * late, 60 s of gh) so the machine's speed does not decide the case; the sleeping gh is ended by its own pid. */
+export function processRun({ slow = 60, cueDelay = 0 } = {}) {
   const dir = Deno.makeTempDirSync();
   try {
     Deno.mkdirSync(`${dir}/repo/devflow`, { recursive: true });
     Deno.mkdirSync(`${dir}/bin`);
     Deno.copyFileSync(new URL('../../devflow/devflow.cue', import.meta.url), `${dir}/repo/devflow/devflow.cue`);
-    Deno.writeTextFileSync(`${dir}/bin/gh`, `#!/bin/sh\nsleep ${slow}\n`, { mode: 0o755 });
+    // gh says its pid and becomes the sleep, so the case can end exactly it (the hook exits and leaves it behind).
+    Deno.writeTextFileSync(`${dir}/bin/gh`, `#!/bin/sh\necho $$ > "${dir}/gh.pid"\nexec sleep ${slow}\n`, { mode: 0o755 });
+    const path = Deno.env.get('PATH') ?? '';
+    const cue = Deno.env.get('CUE') || path.split(':').map((d) => `${d}/cue`).find((f) => { try { return Deno.statSync(f).isFile; } catch { return false; } }) || 'cue';
+    if (cueDelay) Deno.writeTextFileSync(`${dir}/bin/cue`, `#!/bin/sh\nsleep ${cueDelay}\nexec "${cue}" "$@"\n`, { mode: 0o755 });
     Deno.writeTextFileSync(`${dir}/event.json`, JSON.stringify({ action: 'closed', repository: { full_name: 'acme/app' }, pull_request: { number: 5, title: 'PRONTO-1: x', html_url: 'https://github.com/acme/app/pull/5', merged: true, labels: [], head: { ref: 'x' }, base: { sha: 'a' }, merge_commit_sha: 'b' } }));
     Deno.writeTextFileSync(`${dir}/plane.js`, `
 const states = ['Backlog', 'Refine', 'Ready', 'Implementing', 'Review', 'Merged', 'Live', 'Done', 'Cancelled'].map((name) => ({ id: 's-' + name, name, group: 'started' }));
@@ -207,13 +213,16 @@ globalThis.fetch = (url, init) => {
   return Promise.resolve(a === undefined ? new Response('{"error":"not faked"}', { status: 404, headers: { 'content-type': 'application/json' } }) : new Response(JSON.stringify(a), { status: 200 }));
 };
 `);
-    const env = { ...Deno.env.toObject(), PLANE_TOKEN: 'test-token', PLANE_CALLS_DIR: `${dir}/calls`, XDG_CACHE_HOME: `${dir}/cache`, PATH: `${dir}/bin:${Deno.env.get('PATH')}`, GITHUB_EVENT_PATH: `${dir}/event.json`, HOOK_DEADLINE_MS: '400' };
+    const env = { ...Deno.env.toObject(), PLANE_TOKEN: 'test-token', PLANE_CALLS_DIR: `${dir}/calls`, XDG_CACHE_HOME: `${dir}/cache`, PATH: `${dir}/bin:${Deno.env.get('PATH')}`, GITHUB_EVENT_PATH: `${dir}/event.json`, HOOK_DEADLINE_MS: '10000', ...(cueDelay ? { CUE: `${dir}/bin/cue` } : {}) };
     const t0 = Date.now();
     const r = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '-A', '--preload', `${dir}/plane.js`, new URL('../../devflow/hook.ts', import.meta.url).pathname, 'pr', `${dir}/repo`, '--warn'], env, stdout: 'piped', stderr: 'piped' }).outputSync();
     const ms = Date.now() - t0;
     const out = new TextDecoder().decode(r.stdout).replaceAll(dir, '<dir>');
-    return { code: r.code, early: ms < slow * 1000 - 500, lines: out.split('\n').filter(Boolean), err: new TextDecoder().decode(r.stderr).slice(0, 300) };
+    return { code: r.code, early: ms < slow * 1000 / 2, lines: out.split('\n').filter(Boolean), err: new TextDecoder().decode(r.stderr).slice(0, 300) };
   } finally {
+    try {
+      Deno.kill(Number(Deno.readTextFileSync(`${dir}/gh.pid`).trim()), 'SIGTERM');
+    } catch { /* gh was never run, or is gone */ }
     Deno.removeSync(dir, { recursive: true });
   }
 }
