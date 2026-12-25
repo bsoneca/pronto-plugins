@@ -4,11 +4,13 @@
 # regeneration. A `merge` file is JSON several hosts share (sayt reads one
 # .say.json): this host's keys are merged into it, its lists replaced whole,
 # and the other hosts' keys kept.
+
 # A path's canonical form when part of it does not exist yet: the deepest ancestor
 # that exists is resolved through its symlinks, the components below it are kept
-# as written. A `..` below it is refused, since nothing there can be resolved.
+# as written. `..` is collapsed as text first, the way mkdir and save read it, so the
+# path checked is the path written.
 def canonical [path: string] {
-	let abs = if ($path | str starts-with "/") { $path } else { $env.PWD | path join $path }
+	let abs = (if ($path | str starts-with "/") { $path } else { $env.PWD | path join $path } | path expand --no-symlink)
 	mut base = $abs
 	mut rest = []
 	while not ($base | path exists) {
@@ -19,7 +21,6 @@ def canonical [path: string] {
 		$rest = ($rest | prepend ($base | path basename))
 		$base = $up
 	}
-	if ($rest | any {|c| $c == ".." }) { error make {msg: $"($path) cannot be resolved"} }
 	$rest | reduce --fold ($base | path expand) {|c, acc| $acc | path join $c }
 }
 
@@ -28,7 +29,7 @@ def main [files: path, app: path] {
 		let dest = $app | path join $f.path
 		# A symlink inside the app must not carry a write out of it.
 		let root = canonical $app
-		let dir = canonical ($dest | path dirname)
+		let dir = canonical $dest
 		if not ($dir == $root or ($dir | str starts-with ($root | path join ""))) { error make {msg: $"($f.path) resolves outside the app"} }
 		if $f.spec.seed and ($dest | path exists) {
 			print $"kept    ($f.path)"

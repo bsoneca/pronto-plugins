@@ -80,6 +80,7 @@ def main [] {
 
 	layout-cases
 	let write = (^$nu.current-exe bin/write_test.nu | complete)
+	if $write.exit_code != 0 { print $write.stdout $write.stderr }
 	check "bin/write.nu: its cases pass" ($write.exit_code == 0)
 }
 
