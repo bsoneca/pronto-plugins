@@ -104,6 +104,33 @@ def main [] {
 		console.log(JSON.stringify(results));
 	' | from json
 	check "only a named object flag answering true enables object detail" ($flags == [true false false false false])
+	# A detail lookup that cannot be read is "failed", not "off", and keeps the detail off either way.
+	let states = ^deno eval --no-config '
+		import config from "./shell/config.js";
+		Object.assign(config, { project: 1, key: "test", flag: "tracking", detailFlag: "detail", objectDetailFlag: "" });
+		globalThis.console.error = () => {};
+		const answers = {
+			on: async () => ({ ok: true, json: async () => ({ value: true }) }),
+			off: async () => ({ ok: true, json: async () => ({ value: false }) }),
+			missing: async () => ({ ok: false, status: 404, json: async () => ({ errorCode: "FLAG_NOT_FOUND" }) }),
+			http: async () => ({ ok: false, status: 503, json: async () => ({}) }),
+			network: async () => { throw new TypeError("offline"); },
+			json: async () => ({ ok: true, json: async () => { throw new SyntaxError("bad"); } }),
+		};
+		const results = {};
+		for (const [name, answer] of Object.entries(answers)) {
+			const dataset = {};
+			globalThis.document = { documentElement: { dataset }, getElementById: () => null };
+			globalThis.fetch = answer;
+			const { default: mount } = await import(`./shell/errors.js?detail=${name}`);
+			const decision = new Promise(resolve => Object.defineProperty(globalThis, "__prontoErrorDetail", { configurable: true, set: resolve }));
+			mount();
+			const detail = await decision;
+			results[name] = { detail, shown: dataset.errorDetail };
+		}
+		console.log(JSON.stringify(results));
+	' | from json
+	check "the detail flag shows on, off, and failed for a lookup it could not read, the detail off in both" ($states == {on: {detail: true, shown: "on"}, off: {detail: false, shown: "off"}, missing: {detail: false, shown: "off"}, http: {detail: false, shown: "failed"}, network: {detail: false, shown: "failed"}, json: {detail: false, shown: "failed"}})
 	let script = "import { frames, debugImages } from './shell/errors.js'; const chrome = frames('Error: boom\\n    at inner (https://h/a.js?x=1#y:10:5)\\n    at async outer (https://h/b.js:20:7)\\n    at https://h/c.js:3:1'); const gecko = frames('inner@https://h/a.js:10:5\\nouter@https://h/b.js:20:7\\n@https://h/c.js:3:1\\nnative@[native code]'); const images = debugImages(chrome, {'Error\\n    at https://h/a.js:900:1\\n    at https://h/a.js:900:9': 'id-a', 'Error\\n    at https://h/z.js:1:1': 'id-z'}); console.log(JSON.stringify({chrome, gecko, images}));"
 	$script | save parse.js
 	let parsed = ^deno run --no-config --allow-read parse.js | from json
