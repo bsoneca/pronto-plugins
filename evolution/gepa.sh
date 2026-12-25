@@ -13,7 +13,7 @@ case ${1:-} in
   install)
     [ $# -eq 1 ] || [ "${2:-}" = --offline ] || usage
     # --clear lets a failed install be retried. A directory that is not a venv is not removed.
-    uv venv --clear ${2:+"$2"} --python 3.12 "$env" || { echo "Delete $env and run install again" >&2; exit 1; }
+    uv venv --clear ${2:+"$2"} --python 3.12 "$env" || { echo "If $env is an old GEPA environment, delete it and run install again" >&2; exit 1; }
     uv pip install --python "$env/bin/python" --require-hashes --only-binary :all: ${2:+"$2"} -r "$root/evolution/gepa.txt"
     ;;
   check)

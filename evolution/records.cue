@@ -87,3 +87,19 @@ package evolution
 	order!:      [...{defect!: #ID, arm!: "baseline" | "candidate", repetition!: #Limit}]
 	usage!:      #Spent
 }
+
+// What a recursion run needs before the editable improver starts. A maintainer
+// writes the cap. The useful change names an audit report in the store by digest.
+#Useful: {
+	experiment!: #ID
+	improver!:   "fixed"
+	report!:     #Digest
+	origin!:     "synthetic" | "live"
+}
+#Cap: {
+	experiment!: #ID
+	attempts!:   #Limit
+	tokens!:     #Limit
+	elapsedMs!:  #Limit
+	approvedBy!: string & =~"\\S"
+}
