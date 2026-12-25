@@ -71,6 +71,7 @@ _terminal: {
 	"app/src/main/AndroidManifest.xml":    _ @embed(file="template/terminal/app/src/main/AndroidManifest.xml", type=text)
 	"app/src/debug/AndroidManifest.xml":   _ @embed(file="template/terminal/app/src/debug/AndroidManifest.xml", type=text)
 	"app/src/main/kotlin/MainActivity.kt": _ @embed(file="template/terminal/app/src/main/kotlin/MainActivity.kt", type=text)
+	"app/src/main/kotlin/Screen.kt":         _ @embed(file="template/terminal/app/src/main/kotlin/Screen.kt", type=text)
 	"app/src/main/kotlin/TerminalEngine.kt": _ @embed(file="template/terminal/app/src/main/kotlin/TerminalEngine.kt", type=text)
 	"app/src/main/kotlin/AudioClips.kt":     _ @embed(file="template/terminal/app/src/main/kotlin/AudioClips.kt", type=text)
 	"app/src/main/kotlin/SceneView.kt":      _ @embed(file="template/terminal/app/src/main/kotlin/SceneView.kt", type=text)
