@@ -143,7 +143,8 @@ export async function boardOf(flow: DevFlow): Promise<{ board: Board; project: s
   const board = adapterOf(flow, token);
   const projects = await board.projects();
   const p = projects.find((x) => x.identifier === flow.board.project.identifier);
-  if (!p) throw new Error(`no project ${flow.board.project.identifier} in ${flow.board.workspace}: run bin/pronto connect plane`);
+  // `missing`: the board answered and has no such project, which no retry changes (the hook's `connect` tells it from a board that did not answer).
+  if (!p) throw Object.assign(new Error(`no project ${flow.board.project.identifier} in ${flow.board.workspace}: run bin/pronto connect plane`), { missing: true });
   const inbox = flow.suggestions ? projects.find((x) => x.identifier === flow.suggestions!.project)?.id : undefined;
   return { board, project: p.id, ...(inbox ? { inbox } : {}) };
 }
