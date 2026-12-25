@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1";
-import { BEGIN, BIND, BLOCK, bound, END, GUARD, guarded, has, hasBind, isSite, MARKER, route } from "./guard.ts";
+import { BEGIN, BIND, BLOCK, BODY, bound, END, GUARD, guarded, has, hasBind, isSite, MARKER, PREFIXES, route } from "./guard.ts";
 
 const caddy = `(app) {
   encode zstd gzip
@@ -316,4 +316,133 @@ Deno.test("route fails where the app has no Caddyfile on either layout", async (
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+// PRONTO-1462: the guard's 404 has a body a probe can recognise.
+Deno.test("the guard answers 404 with its own body, and an older block with an empty one is rewritten to it", () => {
+  assertEquals(BODY, "doorguard");
+  assert(BLOCK.includes(`    respond "doorguard" 404`));
+  const out = guarded(caddy);
+  assert(out.includes(`    respond "doorguard" 404`) && !out.includes("    respond 404\n"), out);
+  const upgraded = guarded(withOld());
+  assert(upgraded.includes(`    respond "doorguard" 404`) && !upgraded.includes("    respond 404\n"), upgraded);
+  assertEquals(upgraded, guarded(caddy));
+});
+
+// PRONTO-1462: one list of prefixes. The pattern is built from it; the places that spell the list are read against it.
+Deno.test("the guarded prefixes are PREFIXES: the pattern is built from them, and the docs and the node release's probes agree", async () => {
+  assertEquals(PREFIXES, ["crud", "img", "blobs", "electric"]);
+  assert(GUARD.includes(`^/(${PREFIXES.join("|")})/v1`), GUARD);
+  const text = (rel: string) => Deno.readTextFile(new URL(rel, import.meta.url));
+  const alt = `(${PREFIXES.join("|")})`;
+  assert((await text("./README.md")).includes(alt), "README spells the list as PREFIXES does");
+  assert((await text("../node/engine/push.nu")).includes(alt), "push.nu's pattern check spells the list as PREFIXES does");
+  // every prefix is probed by the node release, as the door's own 404, in the plain spelling
+  const release = await text("../node/engine/release.nu");
+  for (const p of PREFIXES) assert(new RegExp(`path: "/${p}/v1\\.0/metadata"[^\\n]*guard: true`).test(release), `release.nu probes /${p}/v1.0/metadata as the guard's`);
+});
+
+Deno.test("a half block is refused with both line numbers, and no Caddy line is removed", () => {
+  const lines = withOld().split("\n");
+  const b = lines.indexOf(BEGIN), e = lines.indexOf(END);
+  const noEnd = lines.filter((_, i) => i !== e).join("\n");
+  const noBegin = lines.filter((_, i) => i !== b).join("\n");
+  assertThrows(() => guarded(noEnd), Error, `begin at line ${b + 1}, end at line none`);
+  assertThrows(() => guarded(noBegin), Error, `begin at line none, end at line ${e}`);
+  // an end before its begin is no block either
+  const swapped = lines.slice();
+  swapped[b] = END;
+  swapped[e] = BEGIN;
+  assertThrows(() => guarded(swapped.join("\n")), Error, "half of the guard's block");
+  // unrelated lines after a begin with no end are never swept up
+  assertThrows(() => guarded(`${caddy}\n${BEGIN}\n`), Error, "half of the guard's block");
+});
+
+Deno.test("a marker with no whole handle after it is refused, not cut through to the end of the file", () => {
+  const bare = (handle: string[]) => caddy.replace("  handle /favicon.ico {", [`  ${MARKER}`, OLD, ...handle, "  handle /favicon.ico {"].join("\n"));
+  assertThrows(() => guarded(bare([])), Error, "not the whole");
+  // an unclosed handle: its `}` is the file's, so a cut to the next closing line would take the other handlers with it
+  const open = `:8080 {\n  ${MARKER}\n${OLD}\n  handle @daprapi {\n    respond 404\n  handle /x {\n    respond 200\n`;
+  assertThrows(() => guarded(open), Error, "not the whole");
+});
+
+// PRONTO-1462: what Caddy makes of the guard, not what the text says: the guard's route comes before every prefix's proxy.
+/** The routes of an adapted config in the order Caddy runs them: the guard's and the first one of each prefix's `handle /<prefix>/*`. */
+export function order(adapted: { apps?: { http?: { servers?: Record<string, { routes?: { match?: Record<string, unknown>[] }[] }> } } }) {
+  const found: Record<string, number> = {};
+  for (const server of Object.values(adapted.apps?.http?.servers ?? {})) {
+    (server.routes ?? []).forEach((r, i) => {
+      for (const m of r.match ?? []) {
+        if ((m.path_regexp as { name?: string } | undefined)?.name === "daprapi") found.guard ??= i;
+        for (const p of (m.path as string[] | undefined) ?? []) {
+          const prefix = PREFIXES.find((x) => p.toLowerCase() === `/${x}/*`);
+          if (prefix) found[prefix] ??= i;
+        }
+      }
+    });
+  }
+  return found;
+}
+
+async function adapted(text: string) {
+  const caddyBin = Deno.env.get("CADDY") ?? "caddy";
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.writeTextFile(`${dir}/Caddyfile`, text);
+    const out = await new Deno.Command(caddyBin, { args: ["adapt", "--config", `${dir}/Caddyfile`, "--adapter", "caddyfile"], env: { PORT: "8080", CADDY_DOOR_PORT: "8443" }, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
+    assert(out.success, new TextDecoder().decode(out.stderr));
+    return JSON.parse(new TextDecoder().decode(out.stdout));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+
+Deno.test("caddy runs the guard's route before every prefix's proxy, and the check notices a guard placed after them", async () => {
+  const caddyBin = Deno.env.get("CADDY") ?? "caddy";
+  let probe: Deno.CommandOutput | null = null;
+  try {
+    probe = await new Deno.Command(caddyBin, { args: ["version"], stdout: "null", stderr: "null" }).output();
+  } catch { /* not installed */ }
+  if (!probe?.success && Deno.env.get("CI")) throw new Error("caddy is not on PATH in CI: the adapt case must run (ci.yml puts the pinned caddy there)");
+  if (!probe?.success) return void console.log("caddy is not on PATH: the route-order case is skipped here");
+  const proxies = PREFIXES.map((p) => `  handle /${p}/* {\n    uri strip_prefix /${p}\n    reverse_proxy x:1\n  }`).join("\n");
+  const door = `(app) {\n  handle /favicon.ico {\n    respond 204\n  }\n${proxies}\n}\n\n:{$PORT:8080} {\n  import app\n}\n`;
+  const got = order(await adapted(guarded(door)));
+  for (const p of PREFIXES) assert(got[p] !== undefined && got.guard !== undefined && got.guard < got[p], `${p}: ${JSON.stringify(got)}`);
+  // the control: the same block after the proxies is a guard that never answers, and the check says so
+  const after = guarded(door).split("\n");
+  const from = after.indexOf(BEGIN), to = after.indexOf(END);
+  const block = after.splice(from, to - from + 1);
+  after.splice(after.indexOf("}", after.indexOf("  handle /electric/* {")), 0, ...block);
+  const late = order(await adapted(after.join("\n")));
+  assert(late.guard !== undefined && PREFIXES.some((p) => late.guard! > late[p]), `a guard after the proxies is seen: ${JSON.stringify(late)}`);
+});
+
+// PRONTO-1462 review: a cut never reaches a line outside the block's own two ends, and the line it names is the file's as given.
+Deno.test("a begin with no end before a whole block later is refused, not cut through the lines between", () => {
+  const lines = withOld().split("\n");
+  const at = lines.indexOf(BEGIN);
+  const stray = [...lines.slice(0, at), BEGIN, "  forward_auth auth:9000 {", "    uri /check", "  }", ...lines.slice(at)];
+  assertThrows(() => guarded(stray.join("\n")), Error, `another begin at line ${at + 5}`);
+  assert(stray.join("\n").includes("forward_auth"));
+});
+
+Deno.test("a legacy block indented deeper than two spaces ends at its own closing brace, and no other handler goes with it", () => {
+  const four = (extra: string[]) => caddy.replace("  handle /favicon.ico {", [`    ${MARKER}`, `    ${OLD.trim()}`, "    handle @daprapi {", "      respond 404", ...extra, "  handle /favicon.ico {"].join("\n"));
+  const out = guarded(four(["    }"]));
+  assertEquals(out, guarded(caddy), "the four-space block is replaced whole, the favicon handler is kept");
+  assert(out.includes("handle /favicon.ico {"));
+});
+
+Deno.test("a legacy block whose handle is never closed is refused, not run into the next handler", () => {
+  const open = caddy.replace("  handle /favicon.ico {", [`  ${MARKER}`, OLD, "  handle @daprapi {", "    respond 404", "  handle /favicon.ico {"].join("\n"));
+  assertThrows(() => guarded(open), Error, "not the whole");
+  const deeper = caddy.replace("  handle /favicon.ico {", [`    ${MARKER}`, `    ${OLD.trim()}`, "    handle @daprapi {", "      respond 404", "  handle /favicon.ico {"].join("\n"));
+  assertThrows(() => guarded(deeper), Error, "not the whole");
+});
+
+Deno.test("a half block names its line as the file gave it, bind lines and cut blocks not counted", () => {
+  const given = `:8080 {\n  encode gzip\n${BEGIN}\n  handle /x {\n    respond 200\n  }\n`;
+  // the file's lines: 1 site, 2 encode, 3 begin: the splice puts a bind after the site, which once shifted the number
+  assertThrows(() => guarded(given), Error, "begin at line 3, end at line none");
 });

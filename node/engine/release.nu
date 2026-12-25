@@ -1544,19 +1544,19 @@ def check-daprd [app: string, namespace: string, components: list<string>] {
 
 # The door is public and dials its own Dapr sidecar, with `dapr-app-id` set on every route (Dapr takes the target from that
 # header before it reads a `/v1.0/invoke/<id>/` path, so the path never picks a service). Its `/crud/v1.0/metadata` must be
-# PostgREST's answer (a 404, `PGRST125`), never the sidecar's metadata (a 200 JSON body with `"runtimeVersion"`), and no Dapr API
+# the doorguard's own 404 (not PostgREST's `PGRST125`), never the sidecar's metadata (a 200 JSON body with `"runtimeVersion"`), and no Dapr API
 # path may reach the sidecar or another service: explicit invocation of the door's own service (`/crud/v1.0/invoke/caddy/method/health`,
 # which would answer `ok`), the same path spelled with encoded dots and slashes, a `..` out of the prefix (sent as is), and the
-# other prefixes that strip and pass the rest on (`/img`, `/blobs`), also spelled in upper case (the door's matchers ignore case). Every `/crud` probe must answer PostgREST's 404; the others
+# other prefixes that strip and pass the rest on (`/img`, `/blobs`), also spelled in upper case (the door's matchers ignore case). Every guarded probe must answer the doorguard's own 404 (its `doorguard` body, or empty from an older doorguard); the others
 # fail on a 200 with the sidecar's metadata or a service's bare `ok`. A curl failure, a timeout or any 5xx fails the release
 # (inconclusive is a failure). Nothing here depends on DNS: the probes dial the Envoy Gateway data-plane Service of the release's
 # Gateway through a `kubectl port-forward` and plain HTTP with the public `Host` (the way the node's cloudflared dials it; the
 # Gateway has no HTTPS listener). A preview with no public host of its own has nothing to ask.
 export def door-probes [] {
 	[
-		{path: "/crud/v1.0/metadata", as_is: false, strict: true}
-		{path: "/crud/v1.0/invoke/caddy/method/health", as_is: false, strict: true}
-		{path: "/crud/v1.0/invoke/auth/method/auth/health", as_is: false, strict: true}
+		{path: "/crud/v1.0/metadata", as_is: false, strict: true, guard: true}
+		{path: "/crud/v1.0/invoke/caddy/method/health", as_is: false, strict: true, guard: true}
+		{path: "/crud/v1.0/invoke/auth/method/auth/health", as_is: false, strict: true, guard: true}
 		{path: "/crud/v1.0/%2e/invoke/caddy/method/health", as_is: false, strict: false}
 		{path: "/crud/v1.0%2Finvoke%2Fcaddy%2Fmethod%2Fhealth", as_is: false, strict: false}
 		{path: "/crud/x/../v1.0/invoke/caddy/method/health", as_is: true, strict: false}
@@ -1565,6 +1565,7 @@ export def door-probes [] {
 		{path: "/img/v1.0-alpha1/metadata", as_is: false, strict: false, guard: true}
 		{path: "/blobs/v1.0/metadata", as_is: false, strict: false, guard: true}
 		{path: "/blobs/v1.0-alpha1/metadata", as_is: false, strict: false, guard: true}
+		{path: "/electric/v1.0/metadata", as_is: false, strict: false, guard: true}
 		# Caddy's path matchers ignore case, so the upper-case spellings must meet the guard too (PRONTO-916): a case-sensitive guard
 		# lets `/CRUD/v1.0/metadata` through to the sidecar as `/v1.0/metadata`. Each must be the door's own 404.
 		{path: "/CRUD/v1.0/metadata", as_is: false, strict: true, guard: true}
@@ -1583,6 +1584,14 @@ def wait-forward [pid: int, port: int, log: string, --seconds: int = 30] {
 		if (date now) > $deadline { error make {msg: $"the door check's kubectl port-forward did not answer on 127.0.0.1:($port) in ($seconds) s: (open --raw $log | str trim)"} }
 		sleep 250ms
 	}
+}
+
+# What a guard probe's 404 body must be (PRONTO-1462): the doorguard's own, `doorguard`, or empty, which a door built from an app whose
+# doorguard pin is older still answers (an app takes the new body only when its pin moves, so a release must not fail on the old one).
+# PostgREST's PGRST125 (a JSON body) or any proxied 404 is neither: the guard did not answer. Returns why not, or "" when it did.
+export def guard-body-refusal [body: string]: nothing -> string {
+	let text = ($body | str trim)
+	if $text in ["" "doorguard"] { "" } else { "that is not the doorguard's 404 (its body is `doorguard`, or empty from an older doorguard)" }
 }
 
 # The probes, each through `http://127.0.0.1:<port>` with the public Host; the first that fails ends the check.
@@ -1604,16 +1613,20 @@ def run-door-probes [node: record, port: int, --address: string = "127.0.0.1"]: 
 			if $status == "200" and (($body =~ '"runtimeVersion"') or ($body =~ '"appConnectionProperties"') or (($body | str trim) == "ok")) {
 				error make {msg: $"the door reaches the Dapr API: ($node.host)($probe.path) answered 200 with ($body | str substring 0..200); the caddy Dapr configuration did not take"}
 			}
-			# The plain spellings answer 404: the doorguard's own (an empty body; it matches first and covers /crud too) or PostgREST's
-			# (PGRST125) where an older door has no guard. Never the sidecar's or a service's answer, which the 200 check above refuses.
+			# The plain spellings answer 404, and the guarded ones (every `guard: true` probe, /crud's included) the doorguard's own, body
+			# checked below: a door without the guard cannot be built (push.nu), so PostgREST's PGRST125 is no longer taken for it.
 			# The normalized ones are cleaned by Caddy before they route (a redirect to the clean path, or the file server): they only
 			# must not reach the sidecar or a service.
 			if $probe.strict and $status != "404" {
-				error make {msg: $"the door's ($probe.path) answered ($status), not a 404 \(the doorguard's, or PostgREST's PGRST125\): ($body | str substring 0..200)"}
+				error make {msg: $"the door's ($probe.path) answered ($status), not the doorguard's 404: ($body | str substring 0..200)"}
 			}
-			# A Dapr API path under /img or /blobs is the door's own 404 (doorguard): never a proxied answer, whatever the app runs.
+			# A Dapr API path under any guarded prefix is the door's own 404 (doorguard): never a proxied answer, whatever the app runs.
 			if ($probe.guard? | default false) and $status != "404" {
 				error make {msg: $"the door's ($probe.path) answered ($status), not the door's own 404: the doorguard block is missing from its Caddyfile"}
+			}
+			if ($probe.guard? | default false) {
+				let why = (guard-body-refusal $body)
+				if ($why | is-not-empty) { error make {msg: $"the door's ($probe.path) answered 404, ($why): ($body | str substring 0..200)"} }
 			}
 			$asked = $asked + 1
 		}
@@ -1642,7 +1655,7 @@ export def check-door [node: record, gateway: string, --direct] {
 		let ip = ($service.spec.clusterIP? | default "")
 		if not ($ip =~ '^[0-9.]+$') { error make {msg: $"the door check found no ClusterIP on the Envoy Gateway Service ($service.metadata.name): it cannot be dialled from the pod"} }
 		let asked = (run-door-probes $node $remote --address $ip)
-		print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img and /blobs answer no sidecar and no service"
+		print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img, /blobs and /electric answer no sidecar and no service"
 		return
 	}
 	let local = (tunnel free-ports 1 | first)
@@ -1660,7 +1673,7 @@ export def check-door [node: record, gateway: string, --direct] {
 	})
 	^kill $pid | complete | ignore
 	rm -f $log
-	print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img and /blobs answer no sidecar and no service"
+	print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img, /blobs and /electric answer no sidecar and no service"
 }
 
 # The commit an app's folder is, "" when it is none: a dirty one (modified or untracked files under the app) was not built from

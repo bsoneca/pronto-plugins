@@ -1508,7 +1508,7 @@ def test_a_deferred_prune_exits_four [] {
 }
 
 def test_the_door_must_not_answer_the_dapr_api [] {
-	print "test a release fails when the door answers the Dapr sidecar's metadata, passes on PostgREST's 404, and fails on a curl failure, a timeout or a 502..."
+	print "test a release fails when the door answers the Dapr sidecar's metadata, passes on the doorguard's 404 (its body, or an older door's empty one) and fails on PostgREST's, on a curl failure, a timeout or a 502..."
 	let w = (sandbox)
 	let ok = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
 	assert equal $ok.exit_code 0 $"($ok.stdout)($ok.stderr)"
@@ -1521,7 +1521,7 @@ def test_the_door_must_not_answer_the_dapr_api [] {
 	# the probes dial the node's ingress through a port-forward to the Gateway's Envoy Service, plain HTTP, the public Host
 	assert ($w.dir | path join door_curl.log | path exists) "release-app skipped the door probes"
 	let door_log = ($w.dir | path join door_curl.log | open --raw | lines)
-	assert (($door_log | length) == 14) $"fourteen probes, the three upper-case spellings among them: ($door_log | length)"
+	assert (($door_log | length) == 15) $"fifteen probes, the three upper-case spellings among them: ($door_log | length)"
 	assert ($door_log | all {|l| ($l | str contains "http://127.0.0.1:") and ($l | str contains "-H Host: ")}) ($door_log | str join "\n")
 	assert (not ($door_log | any {|l| $l | str contains "https://" })) "no probe uses https or DNS"
 	assert (calls $w | any {|c| $c | str starts-with "get service -n envoy-gateway-system -l gateway.envoyproxy.io/owning-gateway-name=aprende-gateway,gateway.envoyproxy.io/owning-gateway-namespace=aprende" }) "the Service is found by the Gateway's owning labels"
@@ -1544,12 +1544,30 @@ def test_the_door_must_not_answer_the_dapr_api [] {
 	assert (open --raw ($w.state | path join portforward.args) | str contains "port-forward -n envoy-gateway-system service/pronto-gateway") "the forward goes to the GatewayClass's shared Service"
 	assert (calls $w | any {|c| $c | str starts-with "get service -n envoy-gateway-system -l gateway.envoyproxy.io/owning-gatewayclass=eg" }) "found by the GatewayClass label"
 	rm -f ($w.state | path join shared_gateway)
-	# the doorguard answers /crud's Dapr paths with its own empty 404 before PostgREST sees them: that passes too
-	"" | save -f ($w.dir | path join crud_guard)
-	rm -f ($w.state | path join calls.jsonl)
-	let guarded = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
-	assert equal $guarded.exit_code 0 $"the doorguard's own 404 passes the /crud probes: ($guarded.stdout)($guarded.stderr)"
-	rm -f ($w.dir | path join crud_guard)
+	# PRONTO-1462: every guarded probe (/crud's included) wants the doorguard's 404: its `doorguard` body (the default fake) or, from a door
+	# whose doorguard pin is older, an empty one; PostgREST's PGRST125 (no guard answered) fails
+	for old in [false true] {
+		if $old { "" | save -f ($w.dir | path join guard_old) }
+		rm -f ($w.state | path join calls.jsonl)
+		let guarded = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+		assert equal $guarded.exit_code 0 $"the doorguard's own 404 passes the guarded probes \(old body: ($old)\): ($guarded.stdout)($guarded.stderr)"
+		rm -f ($w.dir | path join guard_old)
+	}
+	"" | save -f ($w.dir | path join guard_postgrest)
+	let unguarded = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert ($unguarded.exit_code != 0) "PostgREST's 404 where the guard's belongs fails the release"
+	assert (has $unguarded.stderr "that is not the doorguard's 404") $unguarded.stderr
+	rm -f ($w.dir | path join guard_postgrest)
+	# a body that is not PostgREST's either, on the prefixes /crud does not cover: each probe checks the body, not only /crud's
+	"" | save -f ($w.dir | path join guard_other_404)
+	let other = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert ($other.exit_code != 0) "a 404 with another body on /img, /blobs and /electric fails the release"
+	assert (has $other.stderr "that is not the doorguard's 404") $other.stderr
+	assert (($other.stderr | str contains "/img/") or ($other.stderr | str contains "/blobs/") or ($other.stderr | str contains "/electric/")) $other.stderr
+	rm -f ($w.dir | path join guard_other_404)
+	for prefix in [crud img blobs electric] {
+		assert (($w.dir | path join door_curl.log | open --raw | lines | where {|l| $l | str contains $"/($prefix)/v1.0/metadata" } | length) >= 1) $"the /($prefix) probe is asked"
+	}
 	# a forward that cannot start, or a Gateway with no data-plane Service, fails too
 	for fail in [port_forward_fail no_gateway_service] {
 		"" | save -f ($w.state | path join $fail)
