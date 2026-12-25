@@ -49,9 +49,9 @@ def cases [scratch: path] {
 	# A link to nothing inside the app, pointing outside: on the way, and as the last folder.
 	^ln -s ($out | path join missing) ($real | path join app gone)
 	let dang = (apply $scratch {"gone/sub/d.txt": $spec} $app)
-	check "a dangling link inside the app, as a folder on the way, is refused" ($dang.exit_code != 0 and ($dang.stderr | str contains "points to nothing") and not (($out | path join missing) | path exists))
+	check "a dangling link inside the app, as a folder on the way, is refused" ($dang.exit_code != 0 and ($dang.stderr | str contains "points to nothing or to itself") and not (($out | path join missing) | path exists))
 	let dang2 = (apply $scratch {"gone/d.txt": $spec} $app)
-	check "a dangling link inside the app, as the last folder before the file, is refused" ($dang2.exit_code != 0 and ($dang2.stderr | str contains "points to nothing") and not (($out | path join missing) | path exists))
+	check "a dangling link inside the app, as the last folder before the file, is refused" ($dang2.exit_code != 0 and ($dang2.stderr | str contains "points to nothing or to itself") and not (($out | path join missing) | path exists))
 
 	# A relative app path, none of whose parts exist yet, is written and does not loop.
 	{"e.txt": $spec} | to json | save --force ($scratch | path join files.json)
@@ -69,6 +69,18 @@ def cases [scratch: path] {
 	check "a destination that goes down and back up inside the app is written" ($back.exit_code == 0 and (($real | path join app ins x.txt) | path exists))
 	let nowhere = (apply $scratch {"../x.txt": $spec} ($scratch | path join nothing app))
 	check "a destination one level up from an app folder that does not exist is refused" ($nowhere.exit_code != 0 and not (($scratch | path join nothing x.txt) | path exists))
+
+	# A folder that does not exist yet, then .., then a link that leads out: the link is resolved, nothing is made in out.
+	let ghost = (apply $scratch {"missing/../inside/x.txt": $spec} $app)
+	check "a missing folder, .., then a link out of the app is refused" ($ghost.exit_code != 0 and (ls $out | where name =~ "x.txt|missing" | is-empty))
+	# mkdir must get the collapsed parent: `...` is ../.., so n is made in out only if the parent is not collapsed.
+	mkdir ($real | path join app p)
+	^ln -s $out ($real | path join app p ins2)
+	let nn = (apply $scratch {"p/ins2/n/...": $spec} $app)
+	check "a destination whose ... cancels a new folder behind a link out fails and makes nothing in out" ($nn.exit_code != 0 and (ls $out | where name =~ "/n$" | is-empty))
+	# The app itself is not a file's place.
+	let self = (apply $scratch {".": $spec} ($scratch | path join gone app))
+	check "a destination equal to the app folder is refused" ($self.exit_code != 0 and not (($scratch | path join gone) | path exists))
 
 	# A link that stays inside the app works, with a new subfolder below it.
 	^ln -s ($real | path join app ins) ($real | path join app good)
@@ -88,11 +100,18 @@ def cases [scratch: path] {
 	let dseed = (apply $scratch {"dangle.json": {text: "x", seed: true}} $app)
 	check "a seeded link to nothing outside the app is refused" ($dseed.exit_code != 0 and not (($out | path join nothing.json) | path exists))
 
+	let seeded = (apply $scratch {"fresh.txt": {text: "s", seed: true}} $app)
+	check "a seed file that is missing is written" ($seeded.exit_code == 0 and (open --raw ($real | path join app fresh.txt)) == "s")
+	"old" | save --force ($real | path join app target.txt)
+	^ln -s ($real | path join app target.txt) ($real | path join app inlink.txt)
+	let il = (apply $scratch {"inlink.txt": $spec} $app)
+	check "a file link to an existing file inside the app is written" ($il.exit_code == 0 and (open --raw ($real | path join app target.txt)) == "x")
+
 	# The branches themselves: a seeded file is kept, a merge file is merged, each inside the app.
 	"old" | save --force ($real | path join app kept.txt)
 	let kept = (apply $scratch {"kept.txt": {text: "new", seed: true}} $app)
 	check "a seeded file that is already there is kept" ($kept.exit_code == 0 and (open --raw ($real | path join app kept.txt)) == "old")
-	'{"a": 1, "b": 2}' | save --force ($real | path join app m.json)
-	let merged = (apply $scratch {"m.json": {text: "{\"b\": 3, \"c\": 4}", seed: false, merge: true}} $app)
-	check "a merge file keeps the other keys and takes this host's" ($merged.exit_code == 0 and (open ($real | path join app m.json)) == {a: 1, b: 3, c: 4})
+	'{"a": 1, "n": {"p": 1, "q": 2}, "l": [1, 2, 3]}' | save --force ($real | path join app m.json)
+	let merged = (apply $scratch {"m.json": {text: "{\"n\": {\"q\": 9, \"r\": 3}, \"l\": [4]}", seed: false, merge: true}} $app)
+	check "a merge file merges nested keys, replaces a list whole and keeps the other keys" ($merged.exit_code == 0 and (open ($real | path join app m.json)) == {a: 1, n: {p: 1, q: 9, r: 3}, l: [4]})
 }
