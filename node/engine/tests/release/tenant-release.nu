@@ -509,6 +509,17 @@ def test_a_tenants_database_base_must_be_one_the_engine_approves [] {
 	assert ($r.exit_code != 0) "a check passed on a stage with a RUN"
 	assert (has $r.stderr "does more than copy SQL") $r.stderr
 	rm -rf $w.dir
+	# a check leaves no staged copy of the tenant's app behind, passing or refused
+	let w = (tenant-world)
+	let scratch = ($w.dir | path join runner-temp)
+	mkdir $scratch
+	let pass = (with-env {RUNNER_TEMP: $scratch} { tenant-release $w --check })
+	assert equal $pass.exit_code 0 $"($pass.stdout)\n($pass.stderr)"
+	"bonitao/mecha-database:9.9.9@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | save -f ($w.dir | path join base_ref)
+	let refused = (with-env {RUNNER_TEMP: $scratch} { tenant-release $w --check })
+	assert ($refused.exit_code != 0) "an unapproved base passed"
+	assert equal (glob $"($scratch)/node-check.*") [] "a check left its staged copy behind"
+	rm -rf $w.dir
 	# a stage on an approved entry that is not the first: the check's Cluster names that entry's digest, not the first entry's
 	let w = (tenant-world)
 	"bonitao/mecha-database:0.78.0@sha256:1decf240bd1b85eedda05e075d4bb98a31f9d92aed5c771be92527eebcfc4108" | save -f ($w.dir | path join base_ref)

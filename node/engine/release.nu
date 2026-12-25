@@ -2164,6 +2164,7 @@ export def check-read-secrets [node: record, objects: list, secrets: list, engin
 # The Postgres major a check's placeholder database image carries: the one the live Cluster runs
 # (`status.pgDataImageInfo.majorVersion`, or the tag of its `spec.imageName` while the status is still empty; a read-only get, in
 # the first of `namespaces` that has a Cluster), else the pinned base's PG_MAJOR (`#TenantDatabaseImages`). A real release reads the base image's own, so only a check needs this.
+# The fallback is the first entry's major, not the stage's own: right while every approved image is the same major (18), so whoever approves another major must pass the stage's entry here.
 export def placeholder-database-major [app: string, namespaces: list<string>]: nothing -> string {
 	for ns in ($namespaces | uniq) {
 		let r = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
@@ -2584,7 +2585,8 @@ def tenant-preflight [app_info: record, node: record, push_kubeconfig: string, -
 		error make {msg: $"the pronto runtime is ($pin); this engine is validated against ($validated_pins | str join ', '), see node/engine/contract_test.nu: move the pin there first"}
 	}
 	let building = ((not $check) or $build)
-	require-tools (["kubectl"] | append (if $building { ["docker" "crane" "tar"] } else { [] }))
+	# tar: `--check` stages the app too, to read its database stage (push.nu stage-context).
+	require-tools (["kubectl" "tar"] | append (if $building { ["docker" "crane"] } else { [] }))
 	tenant check-namespace $node
 	if $building {
 		tenant check-push-rights $node $push_kubeconfig --door=(not $check)
