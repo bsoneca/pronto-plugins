@@ -126,13 +126,32 @@ export async function finish(prNumber: number, key: string, step: () => Promise<
   }
 }
 
-/** Whether a failure of the board says the issue is not there, and not that the board could not be read: Plane's own 404 (plane.ts sets
- * `missing` only when the body is Plane's JSON error, so a proxy's page is no answer), or the GitHub board's, which says it in its
- * GraphQL error ("Could not resolve to an Issue with the number of N") or in its own words ("no issue #N"). */
+/** The board's own words for a thing that is not there: Plane's JSON 404 for a missing issue (read from the real board:
+ * `{"error": "The requested resource does not exist."}`, or the framework's `{"detail": "Not found."}`). Another JSON error is not: an unknown
+ * route answers `{"error": "Page not found."}`, a wrong address; nor is a proxy's page, a body cut at 300 characters (plane.ts), or any other
+ * failure. plane.ts puts the status and the body in its message (`plane GET <path>: 404 <body>`, then ` (retry budget of N spent)` when it was),
+ * which is all this reads: plane.ts is baked into the factory controller's image and is left as it is, so a change of that message fails the
+ * cases that run the real Plane class (tests/unit/devflow_hook.cue). Only a read of an issue (`/workspaces/<w>/issues/<KEY>/`) counts. */
+function planeMissing(m: string): boolean {
+  const body = /^plane GET \/workspaces\/[^/\s]+\/issues\/[\w-]+\/: 404 ([\s\S]*?)(?: \(retry budget of \d+ spent\))?$/.exec(m)?.[1];
+  if (!body) return false;
+  try {
+    const j = JSON.parse(body);
+    return j?.error === "The requested resource does not exist." || j?.detail === "Not found.";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a failure of the board says the issue is not there, and not that the board could not be read: Plane's own 404 (planeMissing), or the
+ * GitHub board's, which says it in its GraphQL error ("Could not resolve to an Issue with the number of N") or in its own words ("no issue #N"). */
 export function isMissing(e: unknown): boolean {
   const m = (e as Error)?.message ?? "";
-  return (e as { missing?: boolean })?.missing === true || /: no issue #\d+ in /.test(m) || /Could not resolve to an Issue with the number of \d+/.test(m);
+  return planeMissing(m) || /: no issue #\d+ in /.test(m) || /Could not resolve to an Issue with the number of \d+/.test(m);
 }
+
+/** Whether a failure of `boardOf` is its whole message for a board that answered and has no such project (spec.ts), which no retry changes. */
+const noProject = (e: unknown, flow: DevFlow) => (e as Error)?.message === `no project ${flow.board.project.identifier} in ${flow.board.workspace}: run bin/pronto connect plane`;
 
 /** A reason as a workflow command's message: `%`, CR and LF are escaped, or the annotation would end early or swallow what follows. */
 export const annotated = (s: string) => s.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
@@ -186,7 +205,7 @@ export async function tryAgain<T>(what: string, op: () => Promise<T>, c: Clock, 
  * (`::error::`, exit 1 even under `warn`, the first at once). `open` is boardOf. */
 export async function connect(key: string, flow: DevFlow, warn: boolean, c: Clock = realClock, end = c.now() + TRY_FOR_MS, open: typeof boardOf = boardOf): Promise<{ b: Conn } | { say: string; code: number }> {
   try {
-    const b = await tryAgain(`${key}'s board read`, () => open(flow).catch((e) => { throw (e as { missing?: boolean }).missing ? new Final(e) : e; }), c, end);
+    const b = await tryAgain(`${key}'s board read`, () => open(flow).catch((e) => { throw noProject(e, flow) ? new Final(e) : e; }), c, end);
     if (b) return { b };
     return { say: `${key}: the board is not reachable yet (no PLANE_TOKEN): not told`, code: warn ? 0 : 1 };
   } catch (e) {

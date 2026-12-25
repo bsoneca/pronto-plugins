@@ -4,6 +4,8 @@
 // The board's first read (the projects) is one of those calls, and the whole hook ends by a deadline that always says what was lost.
 package unit
 
+import "strings"
+
 _missing404: "ACME-7 is not on the board"
 _err5: "::error::ACME-7: the board could not be told about pull request #5 (plane GET /workspaces/acme/issues/ACME-7/: 503 bad gateway); its issue was not moved: re-run this job"
 
@@ -34,12 +36,32 @@ cases: {
 	]}
 
 	"a 404 is the issue's only when Plane's own JSON error says so (the real Plane class)": {suite: "devflow", steps: [
-		{call: "hookrun.planeTell", args: [{}], holds: {missing: true, status: 404, code: 1, say: _missing404, waits: 0, fetches: 2}, why: "Plane's 404 body, as read from it: {\"error\": \"The requested resource does not exist.\"}; asked once by the hook"},
+		{call: "hookrun.planeTell", args: [{}], holds: {missing: true, code: 1, say: _missing404, waits: 0, fetches: 2}, why: "Plane's 404 body, as read from it: {\"error\": \"The requested resource does not exist.\"}; asked once by the hook"},
 		{call: "hookrun.planeTell", args: [{warn: true}], holds: {code: 0, say: _missing404}},
 		{call: "hookrun.planeTell", args: [{body: "{\"detail\":\"Not found.\"}"}], holds: {missing: true, say: _missing404}, why: "the framework's own 404 is Plane's too"},
-		{call: "hookrun.planeTell", args: [{body: "{\"error\":\"Page not found.\"}", warn: true}], holds: {missing: false, status: 404, code: 1, say: "::error::ACME-7: the board could not be "}, why: "an unknown route answers a JSON error too: a wrong address is no missing issue, so even --warn ends red"},
-		{call: "hookrun.planeTell", args: [{body: "<html>Not Found</html>", ct: "text/html", warn: true}], holds: {missing: false, status: 404, code: 1, say: "::error::ACME-7: the board could not be "}, why: "a proxy's 404 page is no answer of the board's: tried again, then red even with --warn"},
-		{call: "hookrun.planeTell", args: [{status: 503, body: "{\"error\":\"down\"}"}], holds: {missing: false, status: 503, code: 1}, why: "the Plane class carries the status of any failure"},
+		{call: "hookrun.planeTell", args: [{body: "{\"error\":\"Page not found.\"}", warn: true}], holds: {missing: false, code: 1, say: "::error::ACME-7: the board could not be "}, why: "an unknown route answers a JSON error too: a wrong address is no missing issue, so even --warn ends red"},
+		{call: "hookrun.planeTell", args: [{body: "<html>Not Found</html>", ct: "text/html", warn: true}], holds: {missing: false, code: 1, say: "::error::ACME-7: the board could not be "}, why: "a proxy's 404 page is no answer of the board's: tried again, then red even with --warn"},
+		{call: "hookrun.planeTell", args: [{status: 503, body: "{\"error\":\"down\"}"}], holds: {missing: false, code: 1}, why: "a 5xx is no missing issue"},
+	]}
+
+	"only the issue's own read, in Plane's own words, is a missing issue; every other failure is retried": {suite: "devflow", steps: [
+		{call: "hookrun.run", args: [{reads: ["missingBudget"], warn: true}], holds: {code: 0, say: _missing404, reads: 1}, why: "the budget suffix of plane.ts does not hide it"},
+		{call: "hookrun.run", args: [{reads: ["wrongPath"], warn: true}], holds: {code: 1, reads: 9}, why: "a 404 of another address is no missing issue"},
+		{call: "hookrun.run", args: [{reads: ["pageNotFound"], warn: true}], holds: {code: 1, reads: 9}, why: "an unknown route is a wrong address"},
+		{call: "hookrun.run", args: [{reads: ["proxy404"], warn: true}], holds: {code: 1, reads: 9}, why: "a proxy's page is no answer of the board's"},
+		{call: "hookrun.run", args: [{reads: ["words503"], warn: true}], holds: {code: 1, reads: 9}, why: "Plane's words with another status are no missing issue"},
+		{call: "hookrun.run", args: [{reads: ["timeout"], warn: true}], holds: {code: 1, reads: 9}, why: "a timeout is no answer"},
+		{call: "hookrun.run", args: [{reads: ["down"], warn: true}], holds: {code: 1, reads: 9}, why: "a 5xx is no missing issue"},
+		{call: "hookrun.planeTell", args: [{body: "{\"error\":\"The requested resource does not exist.\",\"pad\":\"" + strings.Repeat("x", 400) + "\"}", warn: true}], holds: {missing: false, code: 1, say: "::error::ACME-7: the board could not be "}, why: "plane.ts cuts a body at 300 characters: cut JSON is no answer, so no missing issue"},
+	]}
+
+	"the real boardOf and Plane class: a project that is not there is red at once, a board that fails is retried": {suite: "devflow", steps: [
+		{call: "hookrun.connectReal", args: [{projects: ["ACME"]}], holds: {ok: true, fetches: 1}},
+		{call: "hookrun.connectReal", args: [{projects: ["OTHER"], warn: true}], holds: {
+			ok: false, code: 1, waits: 0, fetches: 1,
+			say: "::error::ACME-7: no project ACME in acme: run bin/pronto connect plane; its issue was not moved",
+		}, why: "boardOf's own message, asked once, red under --warn"},
+		{call: "hookrun.connectReal", args: [{status: 502, warn: true}], holds: {ok: false, code: 1}, why: "a 502 is retried (waits), then red"},
 	]}
 
 	"GitHub's own answer for a missing issue is not on the board, through the real adapter": {suite: "devflow", steps: [
@@ -77,6 +99,7 @@ cases: {
 			say: "::error::ACME-7: no project ACME in acme: run bin/pronto connect plane; its issue was not moved",
 		}, why: "a wrong setup or a token that lost its access would lose every merge silently: no retry, red, also under --warn"},
 		{call: "hookrun.connectRun", args: [{reads: ["noproject"]}], holds: {ok: false, code: 1, reads: 1}},
+		{call: "hookrun.connectRun", args: [{reads: ["noprojectother"], warn: true}], holds: {ok: false, code: 1, reads: 9}, why: "only the whole message for this flow is final: another workspace's is retried like any failure"},
 	]}
 
 	"a 404 from a later call is a failure of the board, not a missing issue": {suite: "devflow", steps: [

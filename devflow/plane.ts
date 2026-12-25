@@ -74,18 +74,6 @@ export async function tripBreaker(dir: string, failure: number | "timeout" | "ne
   await Deno.writeTextFile(`${dir}/down-until`, String(Math.max(now + ms, Number.isFinite(open) ? open! : 0))).catch(() => {});
 }
 
-/** Whether a 404's body is Plane's answer for a thing that is not there: its own text for a missing issue, or the framework's "Not found."
- * (read from the real board: `{"error": "The requested resource does not exist."}`). Another JSON error is not: an unknown route answers
- * `{"error": "Page not found."}`, which means the address is wrong, never that the issue is missing. */
-function planeError(text: string): boolean {
-  try {
-    const j = JSON.parse(text);
-    return !!j && typeof j === "object" && (j.error === "The requested resource does not exist." || j.detail === "Not found.");
-  } catch {
-    return false;
-  }
-}
-
 export class Plane implements Board {
   constructor(readonly origin: string, readonly workspace: string, private readonly token: string) {}
 
@@ -142,9 +130,7 @@ export class Plane implements Board {
       wait = wait === null ? null : wait * (0.5 + Math.random() / 2); // jitter, so processes that failed together do not ask together
       // A 429 of a read says how long to wait: wait it out (at most 2 minutes), not a guess.
       if (wait !== null && failure === 429 && method === "GET" && retryAfter) wait = Math.min(retryAfter, 120_000);
-      // `status` is the HTTP status; `missing` says Plane itself answered 404 for a thing that is not there (planeError), so a caller
-      // tells "the thing is not there" from a proxy's 404 page or a board that did not answer.
-      if (wait === null) throw Object.assign(new Error(`plane ${method} ${path}: ${failure} ${text.slice(0, 300)}${retriesSpent >= retryBudget() ? ` (retry budget of ${retryBudget()} spent)` : ""}`), { status: failure, missing: failure === 404 && planeError(text) });
+      if (wait === null) throw new Error(`plane ${method} ${path}: ${failure} ${text.slice(0, 300)}${retriesSpent >= retryBudget() ? ` (retry budget of ${retryBudget()} spent)` : ""}`);
       retriesSpent++;
       await sleep(wait);
     }

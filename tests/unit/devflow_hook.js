@@ -3,6 +3,7 @@
 // steps, `prState` what status reads of a pull request from gh's answer. `reads` are what the board answers to each read of the issue in turn (the
 // last answer repeats), so a case says "fails twice, then works" or "keeps failing". The clock only moves when the hook waits, and `breaker` (ms
 // after the start) is what the shared breaker file holds. Only what the hook says, its exit, the waits it made and what it wrote come back.
+import { boardOf } from '../../devflow/spec.ts';
 import { annotated, connect, DEADLINE_MS, finish, isMissing, realClock, tell, TRY_FOR_MS } from '../../devflow/hook.ts';
 import { prStateOf } from '../../devflow/now.ts';
 import { Plane } from '../../devflow/plane.ts';
@@ -13,12 +14,21 @@ const ANSWERS = {
   down: Object.assign(new Error('plane GET /workspaces/acme/issues/ACME-7/: 503 bad gateway\nmore'), { status: 503 }),
   weird: Object.assign(new Error('plane GET /x: 503 50% done\rnext'), { status: 503 }),
   breaker: new Error('plane unavailable until 20:17 BRT (GET /workspaces/acme/issues/ACME-7/)'),
-  missing: Object.assign(new Error('plane GET /workspaces/acme/issues/ACME-7/: 404 {"error":"The requested resource does not exist."}'), { status: 404, missing: true }),
+  missing: new Error('plane GET /workspaces/acme/issues/ACME-7/: 404 {"error":"The requested resource does not exist."}'),
+  // Plane's 404 after its retry budget was spent: still the same answer.
+  missingBudget: new Error('plane GET /workspaces/acme/issues/ACME-7/: 404 {"detail":"Not found."} (retry budget of 6 spent)'),
+  // Not the issue's own read, or not Plane's words, or no answer at all.
+  wrongPath: new Error('plane GET /workspaces/acme/projects/: 404 {"error":"The requested resource does not exist."}'),
+  // Plane's words, but not a 404.
+  words503: new Error('plane GET /workspaces/acme/issues/ACME-7/: 503 {"error":"The requested resource does not exist."}'),
+  pageNotFound: new Error('plane GET /workspaces/acme/issues/ACME-7/: 404 {"error":"Page not found."}'),
+  timeout: new Error('plane GET /workspaces/acme/issues/ACME-7/: timeout TimeoutError: signal timed out'),
   // A 404 that is not Plane's: a proxy's page.
-  proxy404: Object.assign(new Error('plane GET /workspaces/acme/issues/ACME-7/: 404 <html>Not Found</html>'), { status: 404, missing: false }),
+  proxy404: new Error('plane GET /workspaces/acme/issues/ACME-7/: 404 <html>Not Found</html>'),
 };
 
 const PR = { number: 5, title: 'ACME-7: x', html_url: 'https://github.com/acme/app/pull/5' };
+const BOARD = { board: { project: { identifier: 'ACME' }, workspace: 'acme' } };
 const FLOW = { roles: { review: 'Review', merged: 'Merged', implementing: 'Implementing', live: 'Live', done: 'Done' }, infra: [], design: [] };
 const STATES = [{ id: 'review', name: 'Review' }, { id: 'merged', name: 'Merged' }, { id: 'implementing', name: 'Implementing' }, { id: 'live', name: 'Live' }, { id: 'done', name: 'Done' }];
 
@@ -121,10 +131,11 @@ export async function connectRun({ reads = ['ok'], noToken = false, warn = false
     if (noToken) return Promise.resolve(null);
     if (a === 'down') return Promise.reject(Object.assign(new Error('plane GET /workspaces/acme/projects/: 503 bad gateway'), { status: 503 }));
     if (a === 'breaker') return Promise.reject(new Error('plane unavailable until 20:17 BRT (GET /workspaces/acme/projects/)'));
-    if (a === 'noproject') return Promise.reject(Object.assign(new Error('no project ACME in acme: run bin/pronto connect plane'), { missing: true }));
+    if (a === 'noprojectother') return Promise.reject(new Error('no project ACME in other: run bin/pronto connect plane'));
+    if (a === 'noproject') return Promise.reject(new Error('no project ACME in acme: run bin/pronto connect plane'));
     return Promise.resolve({ board: {}, project: 'p' });
   };
-  const r = await connect('ACME-7', {}, warn, clock, clock.now() + 150_000, open);
+  const r = await connect('ACME-7', BOARD, warn, clock, clock.now() + 150_000, open);
   return { ok: 'b' in r, say: r.say ?? null, code: r.code ?? 0, waits, reads: asked };
 }
 
@@ -142,7 +153,7 @@ export async function planeTell({ status = 404, body = '{"error":"The requested 
     const before = fetches;
     const { clock, waits } = clockOf();
     const r = await tell({ board: plane, project: 'p' }, 'ACME-7', PR, 'merged', 'closed', FLOW, warn, clock);
-    return { missing: isMissing(error), status: error.status ?? null, one: before, say: r.say.slice(0, 40), code: r.code, waits: waits.length, fetches };
+    return { missing: isMissing(error), one: before, say: r.say.slice(0, 40), code: r.code, waits: waits.length, fetches };
   } finally {
     globalThis.fetch = keep.fetch;
     keep.calls === undefined ? Deno.env.delete('PLANE_CALLS_DIR') : Deno.env.set('PLANE_CALLS_DIR', keep.calls);
@@ -255,6 +266,32 @@ export async function openCheck(state) {
     return await realClock.open('https://github.com/acme/app/pull/9').then((v) => ({ open: v }), (e) => ({ threw: e.message }));
   } finally {
     Deno.env.set('PATH', was);
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** `connect` with the real `boardOf` and the real Plane class on the process's own `fetch` (a fake, since the adapter's address is https): the projects
+ * it lists (`projects`, a list of identifiers) or the `status` it answers instead, `warn` the hook's --warn. What the hook says, its exit, the waits and
+ * how many requests were made. */
+export async function connectReal({ projects = ['ACME'], status = 200, warn = false } = {}) {
+  const dir = Deno.makeTempDirSync();
+  const keep = { calls: Deno.env.get('PLANE_CALLS_DIR'), token: Deno.env.get('PLANE_TOKEN'), fetch: globalThis.fetch };
+  Deno.env.set('PLANE_CALLS_DIR', dir);
+  Deno.env.set('PLANE_TOKEN', 'tok');
+  let fetches = 0;
+  globalThis.fetch = () => {
+    fetches++;
+    return Promise.resolve(status === 200 ? new Response(JSON.stringify({ results: projects.map((identifier, n) => ({ id: `p${n}`, name: identifier, identifier })) }), { status }) : new Response('{"detail":"bad gateway"}', { status }));
+  };
+  try {
+    const { clock, waits } = clockOf();
+    const flow = { kind: 'plane', board: { kind: 'plane', host: 'plane.test', workspace: 'acme', project: { identifier: 'ACME', name: 'acme' } }, token: { kind: 'env', name: 'PLANE_TOKEN' } };
+    const r = await connect('ACME-7', flow, warn, clock, clock.now() + 150_000, boardOf);
+    return { ok: 'b' in r, say: r.say ?? null, code: r.code ?? 0, waits: waits.length, fetches };
+  } finally {
+    globalThis.fetch = keep.fetch;
+    keep.calls === undefined ? Deno.env.delete('PLANE_CALLS_DIR') : Deno.env.set('PLANE_CALLS_DIR', keep.calls);
+    keep.token === undefined ? Deno.env.delete('PLANE_TOKEN') : Deno.env.set('PLANE_TOKEN', keep.token);
     Deno.removeSync(dir, { recursive: true });
   }
 }
