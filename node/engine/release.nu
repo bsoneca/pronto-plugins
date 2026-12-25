@@ -2165,6 +2165,7 @@ export def check-read-secrets [node: record, objects: list, secrets: list, engin
 # The Postgres major a check's placeholder database image carries: the one the live Cluster runs
 # (`status.pgDataImageInfo.majorVersion`, or the tag of its `spec.imageName` while the status is still empty; a read-only get, in
 # the first of `namespaces` that has a Cluster), else the pinned base's PG_MAJOR (`#TenantDatabaseImages`). A real release reads the base image's own, so only a check needs this.
+# The fallback is the first entry's major, not the stage's own: right while every approved image is the same major (18), so whoever approves another major must pass the stage's entry here.
 export def placeholder-database-major [app: string, namespaces: list<string>]: nothing -> string {
 	for ns in ($namespaces | uniq) {
 		let r = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
@@ -2182,10 +2183,11 @@ export def placeholder-database-major [app: string, namespaces: list<string>]: n
 # The same check as `check-read-secrets`, before anything is built, pushed, leased or registered: over a render with placeholder digests and no origin (what
 # `--check` renders, which writes and registers nothing), so a Secret that no render can make and the namespace and the SOPS file lack is refused at the start,
 # not after the images are built and pushed. The check after the real render stays (it is the authoritative one).
-export def early-secret-check [app_info: record, node: record, compose: record, facts: record, services: list<string>, secrets: list, --tenant] {
+# `--database-base` (a tenant's) is the approved entry its database stage sits on (`push tenant-database-base`), the one the live release copies.
+export def early-secret-check [app_info: record, node: record, compose: record, facts: record, services: list<string>, secrets: list, --tenant, --database-base: any] {
 	let major = (placeholder-database-major $app_info.name (if $tenant { [$node.namespace] } else { [$node.namespace $node.name] }))
 	let placeholders = (render placeholder-pushed $services "release" $major)
-	let pushed = if $tenant and "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
+	let pushed = if $tenant and $database_base != null { $placeholders | insert "database-base" {tag: $database_base.major, digest: $database_base.digest} } else { $placeholders }
 	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
 	let objects = if $tenant { render objects $app_info.cue_path $data $node.preview --tenant $node.namespace --host $node.host } else { render objects $app_info.cue_path $data $node.preview }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app_info.name)-oidc"] } else { [] }
@@ -2584,7 +2586,8 @@ def tenant-preflight [app_info: record, node: record, push_kubeconfig: string, -
 		error make {msg: $"the pronto runtime is ($pin); this engine is validated against ($validated_pins | str join ', '), see node/engine/contract_test.nu: move the pin there first"}
 	}
 	let building = ((not $check) or $build)
-	require-tools (["kubectl"] | append (if $building { ["docker" "crane" "tar"] } else { [] }))
+	# tar: `--check` stages the app too, to read its database stage (push.nu stage-context).
+	require-tools (["kubectl" "tar"] | append (if $building { ["docker" "crane"] } else { [] }))
 	tenant check-namespace $node
 	if $building {
 		tenant check-push-rights $node $push_kubeconfig --door=(not $check)
@@ -2667,7 +2670,9 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 	check-release-refusals $facts
 	tenant-preflight $app_info $node $push_kubeconfig --check=$check --build=$build
 	let services = (render build-services $compose $meta.render.enabled (render own-images $node) $facts)
-	early-secret-check $app_info $node $compose $facts $services [] --tenant
+	# The database stage is read the way the live release reads it, in a check too: a base the engine does not approve is refused here, before a lease or a build.
+	let database_base = (push tenant-database-base $app_info.dir $node $services)
+	early-secret-check $app_info $node $compose $facts $services [] --tenant --database-base $database_base
 	let building = ((not $check) or $build)
 	# The registry's lease, as the push identity: no other release collects the registry's garbage under this release's pushes.
 	let lease = if $building { tenant with-push $push_kubeconfig { registry lease-acquire $node.build $node.name $node.namespace } } else { "" }
@@ -2676,7 +2681,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 		if $lease != "" { tenant with-push $push_kubeconfig { renew-lease $node $lease --before-live } }
 		let pushed = if $check and not $build {
 			let placeholders = (render placeholder-pushed $services "release" (placeholder-database-major $app_info.name [$node.namespace]))
-			if "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
+			if $database_base != null { $placeholders | insert "database-base" {tag: $database_base.major, digest: $database_base.digest} } else { $placeholders }
 		} else {
 			print $"node: (stamp) building ($services | str join ', ') for ($app_info.name) on the tenants' buildkitd"
 			push tenant-images $app_info.dir $node $services (if $check { "check" } else { "release" }) $push_kubeconfig
