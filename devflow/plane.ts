@@ -130,7 +130,8 @@ export class Plane implements Board {
       wait = wait === null ? null : wait * (0.5 + Math.random() / 2); // jitter, so processes that failed together do not ask together
       // A 429 of a read says how long to wait: wait it out (at most 2 minutes), not a guess.
       if (wait !== null && failure === 429 && method === "GET" && retryAfter) wait = Math.min(retryAfter, 120_000);
-      if (wait === null) throw new Error(`plane ${method} ${path}: ${failure} ${text.slice(0, 300)}${retriesSpent >= retryBudget() ? ` (retry budget of ${retryBudget()} spent)` : ""}`);
+      // `status` is the HTTP status, so a caller tells a 404 (the thing is not there) from a board that did not answer.
+      if (wait === null) throw Object.assign(new Error(`plane ${method} ${path}: ${failure} ${text.slice(0, 300)}${retriesSpent >= retryBudget() ? ` (retry budget of ${retryBudget()} spent)` : ""}`), { status: failure });
       retriesSpent++;
       await sleep(wait);
     }

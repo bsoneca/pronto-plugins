@@ -10,14 +10,15 @@
 //   hook.ts removals <repo> <app> [<commit>]      only the removal issues, by hand, as released at <commit> (HEAD by default)
 //   hook.ts flipped <repo> <app> <flag...>        pronto-flags turned the flags on for everyone: their issues and flip issues are Done
 //   hook.ts rolledback <repo> <app> <flag...>     a flip was rolled back: their Done issues go back to Live
-// Only `pr` can fail (an issue key missing, rule 3). The others say what they did and exit 0 whatever
+// Only `pr` can fail (an issue key missing, rule 3; or the board unreadable after a bounded retry, `tell`: the job shows red and the merge is not held). The others say what they did and exit 0 whatever
 // happens: a release or a flip never fails for the board.
 import { cmd } from "../intents/shell.ts";
 import { esc, type Issue } from "./board/board.ts";
-import { addedFlags, doneAt, fixReleased, flagNote, flagOf, flipIssueMove, flipIssueOf, flipTitle, keyOf, missingKey, moveFor, nameOf, prEvent, REMOVE_AFTER_DAYS, onSince, removalsDue, removeTitle, roleOf, unwaited, waitsRelease } from "./flow.js";
+import { addedFlags, backoff, breakerOpen, doneAt, fixReleased, flagNote, flagOf, flipIssueMove, flipIssueOf, flipTitle, keyOf, missingKey, moveFor, nameOf, prEvent, REMOVE_AFTER_DAYS, onSince, removalsDue, removeTitle, roleOf, unwaited, waitsRelease } from "./flow.js";
 import { liveValue } from "./flags.ts";
 import { removalsChecked } from "./removals.js";
 import { boardOf, devflowOf, type DevFlow } from "./spec.ts";
+import { callsDir, downUntil } from "./plane.ts";
 
 type Conn = NonNullable<Awaited<ReturnType<typeof boardOf>>>;
 
@@ -62,15 +63,74 @@ async function pr(warn: boolean, flow: DevFlow) {
   }
   // Filing flip issues never fails the pull request's check: what went wrong is said, as the other hooks say it.
   if (event === "merged") await fileFlips(p, ev.repository?.full_name ?? "", b, flow).catch((e) => console.log(`devflow: WARNING: no flip issues filed: ${(e as Error).message.split("\n")[0]}`));
-  const issue = await b.board.issue(key).catch(() => null);
-  if (!issue) {
-    console.log(`${key} is not on the board`);
-    Deno.exit(warn ? 0 : 1);
+  const told = await tell(b, key, p, event, ev.action, flow, warn);
+  console.log(told.say);
+  if (told.code) Deno.exit(told.code);
+}
+
+/** Whether a failure of the board says the issue is not there (Plane's 404, the GitHub board's "no issue"), and not that the board could not be read. */
+export function isMissing(e: unknown): boolean {
+  return (e as { status?: number })?.status === 404 || /: no issue #\d+ in /.test((e as Error)?.message ?? "");
+}
+
+/** How long a hook tries a failing board again, from its first failure: well inside a job's 10 minutes, since one more call may still
+ * take its own 30 s timeouts (plane.ts) after this ends. */
+export const TRY_FOR_MS = 120_000;
+
+/** What `tryAgain` reads from the world: the clock, the wait, the shared breaker's `down-until` (plane.ts) and where a try is said. */
+export type Clock = { now: () => number; sleep: (ms: number) => Promise<void>; until: () => Promise<number | null>; say: (line: string) => void };
+const realClock: Clock = { now: Date.now, sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)), until: () => downUntil(callsDir()), say: (l) => console.log(l) };
+
+/** A failure `tryAgain` does not try again. */
+class Final extends Error {
+  constructor(e: unknown) {
+    super((e as Error).message);
   }
-  if (!(await b.board.links(b.project, issue.id)).some((l) => l.url === p.html_url)) {
-    await b.board.link(b.project, issue.id, p.html_url, `#${p.number} ${p.title}`);
+}
+
+/** Runs `op` until it works. A `Final` failure (the issue is not there) is thrown at once; any other is said with its
+ * reason and tried again after flow.js `backoff`, or, while the shared breaker is open, when it closes (a call made before then fails
+ * without asking Plane). It gives up, with the last failure, when the next wait would end after `limitMs`. */
+export async function tryAgain<T>(what: string, op: () => Promise<T>, c: Clock = realClock, limitMs = TRY_FOR_MS): Promise<T> {
+  const end = c.now() + limitMs;
+  for (let attempt = 0;; attempt++) {
+    try {
+      return await op();
+    } catch (e) {
+      if (e instanceof Final) throw e;
+      const open = await c.until();
+      const wait = open !== null && breakerOpen(open, c.now()) ? open - c.now() + 1000 : backoff(attempt);
+      const why = (e as Error).message.split("\n")[0];
+      if (c.now() + wait > end) {
+        c.say(`devflow: ${what} failed (try ${attempt + 1}): ${why}; no time left to try again`);
+        throw e;
+      }
+      c.say(`devflow: ${what} failed (try ${attempt + 1}): ${why}; trying again in ${Math.ceil(wait / 1000)} s`);
+      await c.sleep(wait);
+    }
   }
-  console.log(event ? await move(b, issue, event, `pull request #${p.number} ${event}`, flow) : `${key}: nothing to do for ${ev.action}`);
+}
+
+/** Tells the board of a pull request's event: the issue read, the pull request linked, the issue moved, the whole of it tried again
+ * (each step is the same twice: a link is added once, a move to where the issue is already stays). `say` is what to print and `code`
+ * the job's exit: 0; 1 when the board could not be read or written even after the retries, so the job shows red and someone
+ * re-runs it (automerge waits for ci and the gate, not for this job, so the merge is not held); an issue that is not on the board
+ * (a 404) is only warned about with `warn`, as a missing key is. */
+export async function tell(b: Conn, key: string, p: { number: number; title: string; html_url: string }, event: ReturnType<typeof prEvent>, action: string, flow: DevFlow, warn: boolean, c: Clock = realClock): Promise<{ say: string; code: number }> {
+  try {
+    const say = await tryAgain(`${key}'s board update`, async () => {
+      // Only the issue's own read says "not there": a 404 of a later call is a failure like any other.
+      const issue = await b.board.issue(key).catch((e) => { throw isMissing(e) ? new Final(e) : e; });
+      if (!(await b.board.links(b.project, issue.id)).some((l) => l.url === p.html_url)) {
+        await b.board.link(b.project, issue.id, p.html_url, `#${p.number} ${p.title}`);
+      }
+      return event ? await move(b, issue, event, `pull request #${p.number} ${event}`, flow) : `${key}: nothing to do for ${action}`;
+    }, c);
+    return { say, code: 0 };
+  } catch (e) {
+    if (e instanceof Final) return { say: `${key} is not on the board`, code: warn ? 0 : 1 };
+    return { say: `::error::${key}: the board could not be told about pull request #${p.number} (${(e as Error).message.split("\n")[0]}); its issue was not moved: re-run this job`, code: 1 };
+  }
 }
 
 /** A file of the repository at a commit, through GitHub's API (the hook's checkout has only devflow/):

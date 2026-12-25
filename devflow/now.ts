@@ -3,7 +3,7 @@
 // is still shown (the caller exits 1). Nothing a stranger wrote is printed but ids that were matched against a pattern
 // (a session, a key, a repository); `safe` strips any control character from them all the same.
 import { cmd } from "../intents/shell.ts";
-import { guardText, heldByPolicy, keyOf, prMachine, prState, rollupCi, stuckOf } from "./flow.js";
+import { ageOf, guardText, heldByPolicy, keyOf, prMachine, prState, rollupCi, stuckOf } from "./flow.js";
 import { prFacts, type PrFacts } from "./prs.ts";
 import type { DevFlow } from "./spec.ts";
 
@@ -252,12 +252,12 @@ export async function lastCommitIn(repo: string, id: string, k: string, run: typ
  * (flow.js rollupCi) and whether auto-merge counts as armed. A pull request the automerge sweep holds by policy (the
  * no-automerge label, a fork, the gate's files) has its native auto-merge disarmed by the sweep: unarmed is its expected state
  * there, never "stuck" (re-arming it would loop), so it counts as armed. */
-export async function prStateOf(url: string, gh: Gh = ghOr): Promise<{ read: false } | { read: true; pr: { ci: "pass" | "fail" | "pending"; auto: boolean } | null }> {
+export async function prStateOf(url: string, gh: Gh = ghOr): Promise<{ read: false } | { read: true; pr: { ci: "pass" | "fail" | "pending"; auto: boolean } | null; merged?: true }> {
   const r = await gh(["pr", "view", url, "--json", "state,autoMergeRequest,statusCheckRollup,labels,headRefOid,comments"]);
   if (!r.ok) return { read: false };
   try {
     const p = JSON.parse(r.out) as { state: string; autoMergeRequest: unknown; statusCheckRollup: { conclusion?: string; status?: string }[] };
-    if (p.state !== "OPEN") return { read: true, pr: null };
+    if (p.state !== "OPEN") return p.state === "MERGED" ? { read: true, pr: null, merged: true } : { read: true, pr: null };
     const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\//.exec(url)?.[1] ?? "";
     return { read: true, pr: { ci: rollupCi(p.statusCheckRollup), auto: !!p.autoMergeRequest || heldByPolicy(JSON.parse(r.out), repo) } };
   } catch {
@@ -266,11 +266,11 @@ export async function prStateOf(url: string, gh: Gh = ghOr): Promise<{ read: fal
 }
 
 /** Why an issue that holds a slot is stuck, or that it is not, the one rule `status`, `why` and the MCP server's `why` share (the caller decides whether the issue holds a slot). `urls` are its links in order; `pr`
- * reads one pull request (`prStateOf`) and `lastCommit` the newest commit of a branch naming a key. The links are walked in order: the first open pull request of a repository of `repos` decides, through flow.js `stuckOf`; a pull request of
+ * reads one pull request (`prStateOf`) and `lastCommit` the newest commit of a branch naming a key. The links are walked in order: the first open pull request of a repository of `repos` decides, through flow.js `stuckOf`; with none open, a merged one of an issue in Review (`review`) is the cause itself; a pull request of
  * `repos` that could not be read, met before that one, makes the cause unknown (`known` false), and one after it does not matter; when none is open and one outside `repos` is linked, the cause is unknown, and that repository is never asked
  * of gh; else `stuckOf`'s own causes with no pull request. */
 export async function stuckCause(
-  issue: { key: string; state: string; since: string; urls: string[] },
+  issue: { key: string; state: string; since: string; urls: string[]; review?: boolean },
   io: { repos: string[]; pr: (url: string) => Promise<Awaited<ReturnType<typeof prStateOf>>>; lastCommit: (key: string) => Promise<string | null> },
   now: Date,
   hours: number,
@@ -278,6 +278,7 @@ export async function stuckCause(
   const unknown = (what: string) => ({ stuck: null, cause: `unknown (${what})`, known: false });
   let outside: { repo: string; n: number } | undefined;
   let open: { ci: "pass" | "fail" | "pending"; auto: boolean } | null = null;
+  let merged: { repo: string; n: number } | undefined;
   for (const ref of prRefs(issue.urls)) {
     const repo = flowRepo(io.repos, ref.repo);
     if (!repo) {
@@ -290,6 +291,12 @@ export async function stuckCause(
       open = r.pr;
       break;
     }
+    if (r.merged) merged ??= { repo, n: ref.n };
+  }
+  // An issue in Review whose pull request merged is one the board hook could not move (PRONTO-5039): said, with the cause, so its hook's job is re-run. It costs no read: the pull request was read for this.
+  if (!open && merged && issue.review) {
+    const why = `PR ${merged.repo}#${merged.n} merged, the board still says Review (the hook did not move it: re-run its job)`;
+    return { stuck: { key: issue.key, state: issue.state, age: ageOf(issue.since, now), why }, cause: why, known: true };
   }
   if (!open && outside) return unknown(`PR ${outside.repo}#${outside.n} is outside the flow's repositories: not read`);
   const stuck = stuckOf({ key: issue.key, state: issue.state, since: issue.since, pr: open, commit: open ? null : await io.lastCommit(issue.key) }, now, hours);
