@@ -1293,12 +1293,85 @@ def parameters-differ [rendered: any, live: any]: nothing -> bool {
 export def restarts-database [rendered: any, live: any]: nothing -> bool {
 	if $rendered == null or $live == null { return false }
 	let live_image = ($live | get -o spec.imageName)
-	($live_image != null and ($rendered | get -o spec.imageName) != $live_image) or (parameters-differ $rendered $live) or ((effective-stop-delay $rendered) != (effective-stop-delay $live))
+	($live_image != null and ($rendered | get -o spec.imageName) != $live_image) or (parameters-differ $rendered $live) or ((effective-stop-delay $rendered) != (effective-stop-delay $live)) or (pod-fields-differ $rendered $live)
 }
 
-# Whether an instance pod of the Cluster is terminating or has a grace other than `grace` (a pod that names no grace is not stale). A read that fails stops the release,
-# before anything is written (as config-hashes does): taking it for "no" would bring the stall back on a retry, the time the node's API stalls most.
-def stale-pods [app: string, namespace: string, grace: int]: nothing -> bool {
+# Whether a value the render names differs from the live one: only what the render names is compared, since the server fills defaults into the live object (a record is
+# judged key by key, a list element by element and by length). An empty string is the same as none: CloudNativePG leaves it out of the pod it writes.
+def named-differs [want: any, have: any]: nothing -> bool {
+	let kind = {|v| let t = ($v | describe); if ($t | str starts-with "record") { "record" } else if ($t | str starts-with "list") or ($t | str starts-with "table") { "list" } else { "value" } }
+	match (do $kind $want) {
+		"record" => { (do $kind $have) != "record" or ($want | columns | any {|k| named-differs ($want | get $k) ($have | get -o $k) }) }
+		"list" => { (do $kind $have) != "list" or ($want | length) != ($have | length) or ($want | zip $have | any {|p| named-differs $p.0 $p.1 }) }
+		_ => { $want != $have and not ($want in [null ""] and $have in [null ""]) }
+	}
+}
+
+# A Cluster's projectedVolumeTemplate as CloudNativePG compares it (v1.30.1, checkProjectedVolumeIsOutdated): none and one with no sources are the same, and a missing
+# defaultMode is 420.
+def projected-template [cluster: any]: nothing -> any {
+	let t = ($cluster | get -o spec.projectedVolumeTemplate)
+	if $t == null or ($t | get -o sources | default [] | is-empty) { null } else { {defaultMode: 420} | merge $t }
+}
+
+# Whether the barman plugin adds its sidecar (`plugin-barman-cloud`) to the Cluster's instance pods. CloudNativePG (v1.30.1, getPluginsNeededForReconcile) asks the plugin when
+# `spec.plugins` or an external cluster names it enabled, and the plugin (v0.15.1, internal/cnpgi/operator/lifecycle.go, shouldInjectBarmanSidecar, and config/config.go) then adds the sidecar when
+# its entry in `spec.plugins` has a `barmanObjectName`, or the external cluster `spec.replica.source` names has one (a recovery-only store counts only until the Cluster has a primary,
+# which a live Cluster has). The store's name does not reach the pod, so a change of the name alone recreates nothing. What the ObjectStore itself puts in the pod
+# (`instanceSidecarConfiguration`'s env and resources, `endpointCA`) and any other plugin are not judged (node/README.md says so).
+const barman_plugin = "barman-cloud.cloudnative-pg.io"
+const barman_sidecar = "plugin-barman-cloud"
+def barman-injected [cluster: any]: nothing -> bool {
+	let spec = ($cluster | get -o spec | default {})
+	let own = ($spec.plugins? | default [] | where name == $barman_plugin)
+	let external = ($spec.externalClusters? | default [] | where {|e| $e.plugin?.name? == $barman_plugin })
+	let asked = ($own | append ($external | each {|e| $e.plugin }) | any {|p| $p.enabled? | default true })
+	let source = ($spec.replica?.source? | default "")
+	let stores = ($own | last 1 | append ($external | where name == $source | each {|e| $e.plugin }) | each {|p| $p.parameters?.barmanObjectName? | default "" })
+	$asked and ($stores | any {|n| $n != "" })
+}
+
+# The environment variables CloudNativePG (v1.30.1, CreatePodEnvConfig) gives the postgres container itself, beside `spec.env`. It refuses the reserved ones in `spec.env`
+# (IsReservedEnvironmentVariable) but not PSQL_HISTORY and TMPDIR, so both sides of a comparison leave them all out: a change of only those two is not seen in the pod.
+def without-operator-env [vars: list]: nothing -> list {
+	$vars | where {|v| not (($v.name | str starts-with "PG") or ($v.name | str starts-with "CNPG_") or $v.name in [POD_NAME NAMESPACE CLUSTER_NAME PSQL_HISTORY TMPDIR]) }
+}
+
+# PRONTO-4951: whether the render changes a field of the Cluster that CloudNativePG copies into each instance pod, so that it recreates the pod (v1.30.1,
+# internal/controller/cluster_upgrade.go, isPodNeedingRollout): `projectedVolumeTemplate` ("pod projected volume is outdated" is a check of its own), and, through
+# the pod spec it stores on the pod and compares with the one it would build now (checkPodSpecIsOutdated, ComparePodSpecs), the volumes, the containers
+# (image, environment, probes, resources, ports, mounts) and the init containers: `spec.env` and `spec.envFrom` are the postgres container's environment, and
+# `spec.plugins` is what the plugins' lifecycle hook adds to it (barman-injected). Only what the render names counts (named-differs).
+export def pod-fields-differ [rendered: any, live: any]: nothing -> bool {
+	if $rendered == null or $live == null { return false }
+	let want_volume = (projected-template $rendered)
+	let have_volume = (projected-template $live)
+	let volume = if $want_volume == null or $have_volume == null { $want_volume != $have_volume } else { named-differs $want_volume $have_volume }
+	let rendered_list = {|c k| $c | get -o spec | default {} | get -o $k | default [] }
+	$volume or ((barman-injected $rendered) != (barman-injected $live)) or (["env" "envFrom"] | any {|k| named-differs (do $rendered_list $rendered $k) (do $rendered_list $live $k) })
+}
+
+# Why an instance pod is not the one the Cluster asks for in a field of `pod-fields-differ`, or null: its projected volume, its postgres container's environment (the same variables in the same
+# order, as CloudNativePG compares them, but for its own) or the backup plugin's sidecar is not the Cluster's. Each such field shows in the pod, one the Cluster no longer names included, so
+# the pod alone says whether it has still to be recreated: a pod that already matches never is, whatever the Cluster said before.
+def pod-fields-outdated [pod: record, cluster: any]: nothing -> any {
+	let name = $pod.metadata.name
+	let want_volume = (projected-template $cluster)
+	let have_volume = (projected-template {spec: {projectedVolumeTemplate: ($pod.spec.volumes? | default [] | where name == "projected" | get -o 0.projected)}})
+	if ($want_volume == null) != ($have_volume == null) or ($want_volume != null and (named-differs $want_volume $have_volume)) { return $"($name) has not the Cluster's projected volume" }
+	let postgres = ($pod.spec.containers? | default [] | where name == "postgres" | get -o 0 | default {})
+	if (named-differs (without-operator-env ($cluster | get -o spec.env | default [])) (without-operator-env ($postgres.env? | default []))) { return $"($name) has not the Cluster's environment" }
+	if (named-differs ($cluster | get -o spec.envFrom | default []) ($postgres.envFrom? | default [])) { return $"($name) has not the Cluster's environment sources" }
+	let has_sidecar = ($pod.spec.containers? | default [] | append ($pod.spec.initContainers? | default []) | any {|c| $c.name == $barman_sidecar })
+	if $has_sidecar != (barman-injected $cluster) { return $"($name) (if $has_sidecar { 'has' } else { 'lacks' }) the backup plugin's sidecar the Cluster (if $has_sidecar { 'no longer asks for' } else { 'asks for' })" }
+	null
+}
+
+# Whether an instance pod of the Cluster is terminating, has a grace other than its stopDelay's (a pod that names no grace is not stale), or is not the Cluster's in its projected volume, environment
+# or backup sidecar (pod-fields-outdated). A read that fails stops the release, before anything is written (as config-hashes does): taking it for "no" would bring the stall back on a retry, the
+# time the node's API stalls most.
+def stale-pods [app: string, namespace: string, cluster: record]: nothing -> bool {
+	let grace = (effective-stop-delay $cluster)
 	let read = (try { {items: (kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items), error: ""} } catch {|e| {items: [], error: $e.msg} })
 	if $read.error != "" {
 		# only now (a failed read) is Electric's held state asked: the extra read is no cost to a release whose pods read fine
@@ -1306,7 +1379,7 @@ def stale-pods [app: string, namespace: string, grace: int]: nothing -> bool {
 		let held_note = if $held != null { $"; ($app)-electric is still stopped \(held at 0 by an earlier release\): once no other release is running, `release.nu --unquiesce` puts it back" } else { "" }
 		error make {msg: $"the instance pods of cluster/($app)-db in ($namespace) could not be read, so whether one has still to roll for its stopDelay is unknown, and Electric cannot be left running or stopped on a guess: ($read.error)($held_note)"}
 	}
-	$read.items | any {|p| $p.metadata.deletionTimestamp? != null or (($p.spec.terminationGracePeriodSeconds? | default $grace) != $grace) }
+	$read.items | any {|p| $p.metadata.deletionTimestamp? != null or (($p.spec.terminationGracePeriodSeconds? | default $grace) != $grace) or ((pod-fields-outdated $p $cluster) != null) }
 }
 
 # One instance's own status, as CloudNativePG's instance manager reports it (`kubectl cnpg status` reads the same, through the API server's pod proxy):
@@ -1336,7 +1409,7 @@ export def config-hashes [app: string, namespace: string]: nothing -> record {
 
 # What the configuration step still waits on, read once: [] when the Cluster is healthy, every instance ready, and each instance on a configuration
 # it had not loaded before (`before`; an instance that was not there then is new, so on the new one; null: no parameter changed, so no new configuration is required, and
-# an unreadable hash is no reason to wait) with no restart pending, and every instance pod not terminating and on the grace the Cluster's stopDelay asks (PRONTO-4722:
+# an unreadable hash is no reason to wait) with no restart pending, and every instance pod not terminating, on the grace the Cluster's stopDelay asks and with the live Cluster's projected volume, environment and backup sidecar (PRONTO-4951; PRONTO-4722:
 # a reload gives the old pod a new hash and a healthy phase before the operator has deleted it, and that pod's own grace is the old one).
 def cluster-config-waits [app: string, namespace: string, before: any, rolls: bool]: nothing -> list<string> {
 	let c = (kubectl-json get $"cluster.postgresql.cnpg.io/($app)-db" -n $namespace)
@@ -1352,7 +1425,7 @@ def cluster-config-waits [app: string, namespace: string, before: any, rolls: bo
 	let grace = (effective-stop-delay $c)
 	let per_grace = if not $rolls { [] } else { try { kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items | each {|p|
 		let name = $p.metadata.name
-		if $p.metadata.deletionTimestamp? != null { $"($name) is terminating" } else if ($p.spec.terminationGracePeriodSeconds? | default 0) != $grace { $"($name) has a grace of ($p.spec.terminationGracePeriodSeconds? | default 'none') s, the Cluster's stopDelay is ($grace) s: its pod is not rolled yet" } else { null }
+		if $p.metadata.deletionTimestamp? != null { $"($name) is terminating" } else if ($p.spec.terminationGracePeriodSeconds? | default 0) != $grace { $"($name) has a grace of ($p.spec.terminationGracePeriodSeconds? | default 'none') s, the Cluster's stopDelay is ($grace) s: its pod is not rolled yet" } else { pod-fields-outdated $p $c }
 	} | compact } catch {|e| [$"the instance pods are unreadable \(($e.msg)\)"] } }
 	[(if $phase != "Cluster in healthy state" { $"phase '($phase)'" }) (if $ready < $want or ($pods | length) < $want { $"($ready) of ($want) instances ready" })] | compact | append $per_pod | append $per_grace
 }
@@ -2317,13 +2390,16 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let electric = $"($app)-electric"
 	# PRONTO-4722: a retry after a release that applied the new stopDelay and died before the pods rolled: render and live Cluster agree, but an instance pod still has the old grace
 	# (or is terminating), and that stop is as long as it was. Judged from the pods, only where Electric is stopped.
-	let pods_stale = if $stops_electric and $live_cluster != null and (of-kind $objects Cluster | is-not-empty) { stale-pods $app $ns (effective-stop-delay (of-kind $objects Cluster | first)) } else { false }
-	let electric_restart = $stops_electric and ((restarts-database (of-kind $objects Cluster | get -o 0) $live_cluster) or $pods_stale)
+	let cluster_rendered = (of-kind $objects Cluster | get -o 0)
+	let pods_stale = if $stops_electric and $live_cluster != null and $cluster_rendered != null { stale-pods $app $ns $cluster_rendered } else { false }
+	let electric_restart = $stops_electric and ((restarts-database $cluster_rendered $live_cluster) or $pods_stale)
 	let config_only = $electric_restart and ($live_cluster | get -o spec.imageName) == (of-kind $objects Cluster | first | get spec.imageName)
 	# A change of stopDelay alone loads no new configuration (the hash is of the Postgres parameters only), so only a parameter that differs makes the wait require a new hash.
 	# A changed stopDelay rolls the pods with no image (so do resources, affinity, priorityClassName and a removed parameter, which this does not cover): where Electric is stopped, the wait also requires the recreated pods.
 	# An app that does not stop Electric keeps the old wait: a pod that takes its grace (up to 1800 s) to stop must not fail its release.
-	let pods_roll = $stops_electric and ($pods_stale or ($live_cluster != null and (of-kind $objects Cluster | is-not-empty) and ((effective-stop-delay (of-kind $objects Cluster | first)) != (effective-stop-delay $live_cluster))))
+	# PRONTO-4951: so does a change of the Cluster's plugins, projected volume or environment (pod-fields-differ). Which pods have still to be recreated is read from the pods, never from what the
+	# Cluster said before: a release that takes back a change no pod received recreates nothing, and must not wait for it.
+	let pods_roll = $stops_electric and ($pods_stale or ($live_cluster != null and $cluster_rendered != null and ((effective-stop-delay $cluster_rendered) != (effective-stop-delay $live_cluster) or (pod-fields-differ $cluster_rendered $live_cluster))))
 	let config_before = if ($cluster_steps | length) > 1 or ($config_only and (parameters-differ (of-kind $objects Cluster | first) $live_cluster)) { config-hashes $app $ns } else if $config_only { null } else { {} }
 	# One release of a namespace at a time (nslease.nu): the Lease is taken before the first write, so a second release is refused with nothing written.
 	# A namespace that does not exist yet has none to take: its Namespace is applied (it is idempotent) and the Lease taken then. A tenant's Role that
