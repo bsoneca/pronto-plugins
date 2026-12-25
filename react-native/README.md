@@ -1,8 +1,10 @@
 # React Native terminal experiment
 
-This is an ARM64 Android debug host for a generated Mecha web app. The app supplies no React components, Kotlin or replacement screens. It follows the [shared Android portability contract](../android/README.md#zero-code-android-portability-contract) for the subset below. It does not change `build@android`.
+This is an ARM64 Android host for a generated Mecha web app, drawn by React Native. The app supplies no React components, Kotlin or replacement screens. It follows the [shared Android portability contract](../android/README.md#zero-code-android-portability-contract). It does not change `build@android`.
 
-QuickJS runs the app's pinned Omnishell, DOM and handlers. The Android compiler turns that DOM and CSS into the same card JSON as the default host. Hermes runs React, which turns the card into Fabric views instead of mounting DivKit or a WebView. Taps return to QuickJS by element ID. Storage, bundled fonts and audio use the Android terminal's bridges.
+QuickJS runs the app's pinned Omnishell, DOM and handlers. The Android compiler turns that DOM and CSS into the same card JSON as the default host. Hermes runs React, which turns the card into Fabric views instead of mounting DivKit or a WebView. Gestures and typing return to QuickJS by element ID.
+
+The two hosts differ in one Kotlin file. [`prepare.cjs`](prepare.cjs) generates the default Android project, then puts [`Screen.kt`](Screen.kt) in place of the template's DivKit one. The activity, links, full screen, unlock, storage, audio, passkeys, autofill, Health Connect and the scenario driver are the template's own.
 
 ## Build in a fresh directory
 
@@ -18,7 +20,7 @@ deno run -A --no-lock android/terminal/bundle.ts "$OMNISHELL"
 gradle -p android :app:assembleDebug
 ```
 
-Replace the last two arguments with the app name and label. The generator copies web assets into a new directory and refuses an existing output directory or custom Android configuration. Use a fresh emulator: the package ID is the same as the default Android build.
+Replace the last two arguments with the app name and label. The generator copies the web assets and `android/android.json` into a new directory and refuses an existing one. Use a fresh emulator: the package ID is the same as the default Android build.
 
 ## Check a second app
 
@@ -31,6 +33,19 @@ deno run -A --no-lock android/terminal/emulator.ts 'system-images;android-36;goo
 
 The first check compares the APK to the web fixture. The second checks the native view hierarchy and taps the web counter through 0 → 1 → 2 → 1.
 
+## Check everything the renderer draws
+
+[`test/gallery.sh`](test/gallery.sh) builds a plain web page with one element per thing a card can hold, runs two scenarios over it with the Android runner, then touches it and reads its pixels. With the app toolchain on `PATH` and one emulator in `ANDROID_SERIAL`:
+
+```sh
+sh "$REPO/react-native/test/gallery.sh" "$(mktemp -d)/gallery" "$OMNISHELL"
+```
+
 ## Scope
 
-The renderer handles text, solid backgrounds, borders, rows, columns, grids, vertical scrolling and taps. It sends whole frames across the bridge. It does not implement editable controls, images, inline range actions, gradients, overlays, custom scenes, external links or the Android scenario driver. Do not assume visual parity or general app compatibility. There is no iOS host here.
+- [`index.js`](index.js) draws every kind of card `compile.js` makes: text with styled and tappable ranges, images, fields, selects, checkboxes and radios, separators, rows, columns, wrapping rows, grids, layers and 3D scenes, with their gradients, image backgrounds, borders, corners, shadows and opacity. [`card.js`](card.js) turns the card's fields into React Native styles.
+- What `compile.js` reports as unsupported (`position: sticky`, `transform`, inner scrolling and the rest) is missing here as it is in the default host. Fix it there, for both.
+- An image under `/shell/` is read from the APK, any other from its address. SVG images are not drawn.
+- Shadows need Android 9.
+- Each change sends the whole card across the bridge.
+- There is no iOS host here, and CI does not build this one.
