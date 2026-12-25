@@ -215,6 +215,7 @@ eq('planCheck: a failed export is the run\'s doubt, never a skip', Object.keys(p
 const v = (o) => ({ passed: 2, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: [], knownGaps: [], ...o });
 const only = ['boom', 'extra'];
 eq('judge: a named scenario failed', judge({ verdict: v({ passed: 1, failed: 1, failedIds: ['boom'] }), unread: '', code: 1, only }), 'bad');
+eq('judge: a partly absent tree says bad when a scenario it has fails', judge({ verdict: v({ passed: 0, failed: 1, failedIds: ['extra'] }), unread: '', code: 1, only: ['extra'] }), 'bad');
 eq('judge: all passed', judge({ verdict: v({}), unread: '', code: 0, only }), 'good');
 eq('judge: all passed, though the command exited 1 (Premium failed)', judge({ verdict: v({}), unread: '', code: 1, only }), 'good');
 for (const k of ['skipped', 'cached', 'byOtherLane']) eq('judge: ' + k + ' is not a pass', judge({ verdict: v({ [k]: 1 }), unread: '', code: 0, only }), 'inconclusive');
@@ -326,7 +327,7 @@ done
 echo "ok 7b a skip is never tested, the search goes past it and the culprit stands beside a good commit"
 
 # 7c. a range that holds skips names no culprit, says which commits were not tested, and the commit that added the scenarios is a note.
-mk7 has has has abs abs has; run7 5 boom; bisect7
+mk7 abs has has abs abs has; run7 5 boom; bisect7
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7c: exit $code"; }
 ! grep -q "^bisect: culprit" "$out" || { cat "$out" >&2; fail "7c: a range with a skip names no culprit"; }
 [ "$(last culprit)" = null ] || fail "7c: no culprit is recorded"
@@ -340,13 +341,40 @@ mk7 has nov abs nosc abs has; run7 5 boom; bisect7
 [ "$(grep -c '^ONLY=' "$CALLS7")" = 1 ] || fail "7d: only the failing commit ran a check: $(tr '\n' ' ' < "$CALLS7")"
 echo "ok 7d all skipped: no culprit, one check run"
 
-# 7e. a partly absent set runs the present ids alone.
+# 7e. a partly absent set runs the present ids alone; when they pass the tree is a skip, never good (nothing says the others would have passed), so no culprit rests on it.
 mk7 hasx hasx hasx onlyx hasx hasx; run7 4 "boom extra"; bisect7
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7e: exit $code"; }
-grep -q "culprit $(sha8 "${c7[4]}")" "$out" || { cat "$out" >&2; fail "7e: the culprit is ${c7[4]:0:8}"; }
 grep -qx 'ONLY=extra' "$CALLS7" || fail "7e: the tree with one of the two runs that one: $(tr '\n' ' ' < "$CALLS7")"
 grep -qx 'ONLY=boom,extra' "$CALLS7" || fail "7e: the others run both"
-echo "ok 7e a partly absent set runs the present ids only"
+! grep -q "^bisect: culprit" "$out" && [ "$(last culprit)" = null ] || { cat "$out" >&2; fail "7e: a pass of one scenario of two is no good commit: no culprit"; }
+[ "$(last range)" = "[\"${c7[3]}\",\"${c7[4]}\"]" ] && [ "$(last skipped)" = "[\"${c7[3]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7e: the range is the skip and the bad commit"; }
+echo "ok 7e a partly absent set runs the present ids only, and passing them is a skip, not good"
+
+# 7i. a culprit is named only when the good commit right before it has every named scenario and they ran and passed there. Each history below named the commit that added the test.
+# A: the last release lacks the scenario.
+mk7 abs has has has has has; run7 0 boom; bisect7
+[ "$code" -eq 0 ] || { cat "$out" >&2; fail "7i-A: exit $code"; }
+[ "$(last culprit)" = null ] && [ "$(last range)" = "[\"${c7[1]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7i-A: a release without the scenario is no good commit: a range, no culprit"; }
+[ "$(last skipped)" = "[\"${c7[0]}\"]" ] || fail "7i-A: the report says the release's commit was not tested: $(last skipped)"
+grep -q "$(sha8 "${c7[1]}") added boom, which fails there; earlier commits cannot run it" "$out" || { cat "$out" >&2; fail "7i-A: the note"; }
+# B: only some of the named scenarios are on the commits before it.
+mk7 hasx onlyx onlyx hasx hasx hasx; run7 3 "boom extra"; bisect7
+[ "$code" -eq 0 ] || { cat "$out" >&2; fail "7i-B: exit $code"; }
+[ "$(last culprit)" = null ] && [ "$(last range)" = "[\"${c7[1]}\",\"${c7[2]}\",\"${c7[3]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7i-B: commits that pass only some of the names are no good commit: a range, no culprit"; }
+# C: a record says a commit passed, but its tree lacks the scenario.
+mk7 abs has abs has has has; run7 3 boom
+mkdir -p "$HOME/.cache/pronto/rehearsals"; echo "{\"commit\":\"${c7[2]}\",\"queued\":\"2026-12-01T10:00:00\",\"outcome\":\"passed\"}" > "$HOME/.cache/pronto/rehearsals/demo.jsonl"
+bisect7
+[ "$code" -eq 0 ] || { cat "$out" >&2; fail "7i-C: exit $code"; }
+[ "$(last culprit)" = null ] && [ "$(last range)" = "[\"${c7[2]}\",\"${c7[3]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7i-C: a passed record of a tree without the scenario is no good commit: a range, no culprit"; }
+grep -q "$(sha8 "${c7[3]}") added boom" "$out" || fail "7i-C: the note"
+# and a good commit that does have them, said by a record, is confirmed by one check and the culprit stands
+mk7 has has has has has has; run7 3 boom
+mkdir -p "$HOME/.cache/pronto/rehearsals"; echo "{\"commit\":\"${c7[2]}\",\"queued\":\"2026-12-01T10:00:00\",\"outcome\":\"passed\"}" > "$HOME/.cache/pronto/rehearsals/demo.jsonl"
+bisect7
+grep -q "culprit $(sha8 "${c7[3]}")" "$out" || { cat "$out" >&2; fail "7i-D: with the scenarios on the good commit the culprit stands"; }
+grep -q "confirming $(sha8 "${c7[2]}")" "$out" || fail "7i-D: the record's good commit is confirmed by a check"
+echo "ok 7i a culprit needs a good commit right before it that has every named scenario and ran them (release, partial, record)"
 
 # 7f. the failing commit itself cannot run them: not bisected, says why, names nobody; the skip is a fact of the commit and is saved.
 mk7 has has has has has nov; run7 4 boom; bisect7

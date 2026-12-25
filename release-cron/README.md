@@ -288,7 +288,7 @@ A squash's trailing `(#N)` is read before the merge form: a squash of a branch t
      `tests/scenarios/verdict.ts`, no scenario folder or `.cue` file, an export that ends with no scenario in it, or none of the named in the export. A skip is never good and
      never bad: it is not tested, the search goes on past it and adjacency counts through it (`git bisect skip`), and it is saved
      in the ledger as `skip`. Only a fact of the tree's own files is saved so: an export that fails is inconclusive (below), however it fails, because
-     `cue` exits 1 for a module it could not fetch or a registry that did not answer as for an error in the commit. A range that holds skips names no single commit: the report says
+     `cue` exits 1 for a module it could not fetch or a registry that did not answer as for an error in the commit. A tree that has only some of the named scenarios says bad when one it has fails, and is a skip when those pass: good needs every named scenario to have run and passed. A culprit is named only when the good commit right before it (the last release's too) has every named scenario and they passed there: a record or the last release's say so only after one check on it (a tree that lacks them is a skip, the search goes on, and when it is the last release the result is a range). A range that holds skips names no single commit: the report says
      which commits were not tested, and when the commit after them added the scenarios it says so as a note beside the range
      (`X added <id>, which fails there; earlier commits cannot run it`). A failing commit the scenarios cannot run on is not
      bisected, and names nobody.

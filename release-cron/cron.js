@@ -683,7 +683,8 @@ export const next = (commits, known) => {
 // (null when its export holds none: a fact of the tree's files), `writesVerdict` whether it has tests/scenarios/verdict.ts, `unsure` why the export could
 // not be judged ("" when it could: a failed `cue`, whether killed, out of memory or time, or short of a module it could not fetch, says nothing sure of the tree). {skip: why}, only for what is
 // a fact of the tree and so is saved; {inconclusive: why} when the run, not the tree, may be at fault; or {only: the named ids the
-// tree has}: a partly absent set runs the present ids alone.
+// tree has}: a partly absent set runs the present ids alone. What the ids ran decides bad or inconclusive, never good: a tree that has only
+// some of the named scenarios is never a good commit (a culprit needs every one passed on the commit before it), the bisect makes it a skip.
 export const planCheck = ({ ids, writesVerdict, unsure = "" }, sig) => {
   if (!writesVerdict) return { skip: "its tree writes no scenario verdict (older than tests/scenarios/verdict.ts)" };
   if (unsure) return { inconclusive: unsure };

@@ -704,6 +704,9 @@ if (verb === "bisect") {
     // something that is not the named scenarios. An unnamed one is judged by its exit, and a command that never judged (killed by a signal, exit 3, 126, 127) is inconclusive too.
     const v = judge({ verdict: named, unread, code, only });
     if (v === "inconclusive") inconclusive(unread ? `the check on ${sha.slice(0, 8)} left a verdict that could not be read (${unread})` : !only.length ? `the check on ${sha.slice(0, 8)} ended without a verdict (exit ${code})` : !named ? `the check on ${sha.slice(0, 8)} left no scenario verdict` : `the check on ${sha.slice(0, 8)} did not run ${only.join(", ")} to an end (skipped, cached, run by another lane or failed on another scenario)`);
+    // Good means every named scenario ran and passed: a tree that has only some of them can say bad when one it has fails, but when those pass nothing says the
+    // others would have, so it is a skip (a fact of the tree), never good.
+    if (v === "good" && only.length < sig.names.length) { say(`${sha.slice(0, 8)}: its tree lacks ${sig.names.filter((n) => !only.includes(n)).join(", ")}, so passing ${only.join(", ")} does not make it good`); return "skip"; }
     return v;
   };
   // The check must fail here on the failing commit too (an explicit failure: a pass or a timeout is
@@ -711,6 +714,7 @@ if (verb === "bisect") {
   // and its range is told as it stands; a rehearsal failure that does not come back came from the
   // run's conditions (a service killed from outside, the machine), and no commit is named. The
   // failing commit's own ledger verdict stands for it.
+  let greenSkip = false;
   let reproduced = true;
   if (!dry) {
     const failing = list.at(-1)!.sha;
@@ -738,6 +742,30 @@ if (verb === "bisect") {
       verdicts((step.test as { sha: string }).sha, v);
       say(`${(step.test as { sha: string }).sha.slice(0, 8)}: ${v}`);
     }
+    // A culprit rests on the good commit right before it, and a record or the last release said so without asking whether that tree has the named scenarios
+    // (PRONTO-1732): one check on it, unless a check of the ledger already said good there, which only a tree with every named scenario can. A tree that lacks
+    // them is a skip and the search goes on; a range is all that is left when it is the last release. A failed export is inconclusive, as in any check.
+    for (; sig.names.length && "culprit" in step;) {
+      const at = list.findIndex((c) => c.sha === (step.culprit as { sha: string }).sha);
+      const prev = at > 0 ? list[at - 1].sha : green.commit;
+      const own = ledger().filter((r) => r.commit === prev && r.kind === sig.kind && (r.names ?? []).join(",") === sig.names.join(",")).at(-1)?.verdict;
+      if (own === "good") break;
+      { const h = halt(); if (h) stop(h); }
+      say(`confirming ${prev.slice(0, 8)}, the commit before the culprit ${(step.culprit as { sha: string }).sha.slice(0, 8)} (ONLY=${sig.names.join(",")})`);
+      const v = await check(prev);
+      ran++;
+      verdicts(prev, v);
+      say(`${prev.slice(0, 8)}: ${v}`);
+      if (v === "good") break;
+      if (at > 0) { known[prev] = v; step = next(list, known); for (; "test" in step; step = next(list, known)) {
+        { const h = halt(); if (h) stop(h); }
+        const t = (step.test as { sha: string }).sha;
+        say(`running ${t.slice(0, 8)} (ONLY=${sig.names.join(",")})`);
+        const w = await check(t); ran++; known[t] = w; verdicts(t, w); say(`${t.slice(0, 8)}: ${w}`);
+      } continue; }
+      if (v === "bad") stop(`the last release's commit ${prev.slice(0, 8)} fails ${sig.names.join(", ")} too: no commit named`);
+      greenSkip = true; step = { range: list.slice(0, at + 1) };
+    }
   } else if ("test" in step) {
     // What the records leave: the commits the search would test, each answered "bad" to show the bound.
     const plan: string[] = [];
@@ -758,12 +786,14 @@ if (verb === "bisect") {
     say(`narrowed to ${range.map((c) => `${c.sha.slice(0, 8)}${c.pr ? ` (#${c.pr})` : ""}`).join(", ")}`);
     // A skip is a commit the named scenarios cannot run on: it was not tested, so the range names no single commit. The commit that added the scenarios
     // is a note beside the range (they fail there, earlier commits cannot run them), never a verdict.
-    const skipped = range.filter((c) => known[c.sha] === "skip");
+    const chain = greenSkip ? [{ sha: green.commit, pr: null }, ...range] : range;
+    const skipped = chain.filter((c) => (greenSkip && c.sha === green.commit) || known[c.sha] === "skip");
     if (skipped.length) {
       result.skipped = skipped.map((c) => c.sha);
       say(`not tested (the named scenarios cannot run there): ${skipped.map((c) => c.sha.slice(0, 8)).join(", ")}`);
-      const has = Object.fromEntries(range.map((c) => [c.sha, Object.fromEntries(sig.names.map((n) => [n, sh("git", ["--git-dir", repo, "grep", "-q", "-F", "-e", n, c.sha, "--", `${appRel}/tests/scenarios`]).ok]))]));
-      const added = addedBy(range, known, sig.names, has);
+      const has = Object.fromEntries(chain.map((c) => [c.sha, Object.fromEntries(sig.names.map((n) => [n, sh("git", ["--git-dir", repo, "grep", "-q", "-F", "-e", n, c.sha, "--", `${appRel}/tests/scenarios`]).ok]))]));
+      // A scenario the last release's tree has was not added here, whatever the commits between did with it.
+      const added = addedBy(chain, greenSkip ? { ...known, [green.commit]: "skip" } : known, sig.names.filter((n) => !(greenSkip ? has[green.commit][n] : sh("git", ["--git-dir", repo, "grep", "-q", "-F", "-e", n, green.commit, "--", `${appRel}/tests/scenarios`]).ok)), has);
       if (added.length) { result.added = added; for (const a of added) say(`${a.sha.slice(0, 8)} added ${a.scenario}, which fails there; earlier commits cannot run it`); }
     }
   }
