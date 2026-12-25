@@ -1638,3 +1638,16 @@ cases: "a refused post is judged by its body, each part alone, and a failure nev
 		{get: "at", expect: ["GET /auth/oidc/google/start?a=x"], why: "an empty body is no body"},
 	]
 }
+
+// The runner's http step (harness/files/tests/scenarios.ts) on a stand-in door that answers with redirects (tests/unit/harness.js redirectedWritesRun):
+// a write answered 307 or 308 is never sent again, whatever its body or where it is sent; a read still follows.
+cases: "an http step never sends a write twice because a server answered 307 or 308, and a read still follows": {
+	suite: "harness"
+	steps: [
+		{call: "harness.redirectedWritesRun"},
+		{keep: "r"},
+		{get: "summary", matches: "^scenarios: 2 passed \\(0 cached\\), 0 failed", why: "each write's answer is its 307 or 308, with a body, without one, onto the door and onto another port of its host; each read ends on /landed with 200"},
+		{use: "r"}, {get: "landedWrites", expect: [], why: "no write reached its redirect's target"},
+		{use: "r"}, {get: "landedReads", expect: ["door", "other"], why: "a GET is followed on the door and onto the other origin"},
+	]
+}

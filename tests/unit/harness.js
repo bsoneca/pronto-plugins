@@ -1213,6 +1213,56 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
   return run;
 }
 
+// The runner's http step on a stand-in door that answers with redirects (scenarios.ts): each scenario sends one anonymous request to a path that answers
+// 307 or 308 to /landed, on the door or on a second port of the same host, and expects that answer; a followed write would pass /landed and fail the step.
+// `landed` is every request the targets (door and second port) got at /landed, as "METHOD port"; `anon` is the scenarios' ids by what they send.
+export async function redirectedWritesRun() {
+  const landed = [];
+  const handler = (r) => {
+    const u = new URL(r.url), port = u.port;
+    if (u.pathname === "/landed") { landed.push(`${r.method} ${port}`); return new Response("landed"); }
+    const code = u.pathname.startsWith("/r308") ? 308 : 307;
+    const other = u.searchParams.get("to") === "other" ? `http://127.0.0.1:${second.addr.port}/landed` : "/landed";
+    return u.pathname === "/" ? new Response("<!doctype html><title>x</title>", { headers: { "content-type": "text/html" } })
+      : new Response(null, { status: code, headers: { location: other } });
+  };
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, handler);
+  const second = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, handler);
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/app/tests`, { recursive: true });
+    const src = new URL("../../harness/files/tests/", import.meta.url).pathname;
+    await new Deno.Command("cp", { args: ["-R", `${src}.`, `${dir}/app/tests`] }).output();
+    const step = (method, path, status, body) => `{http: {method: "${method}", path: "${path}", anon: true${body ? `, body: ${body}` : ""}, expect: status: ${status}}}`;
+    const defs = {
+      // A write is answered 307 or 308, with and without a body, onto the door and onto another origin of its host: each answer is the step's.
+      writes: `{accepts: ["accept-a"], actors: {}, steps: [
+        ${step("POST", "/r307", 307, '{a: 1}')}, ${step("POST", "/r308", 308, '{a: 1}')}, ${step("POST", "/r307", 307)}, ${step("POST", "/r308", 308)},
+        ${step("PUT", "/r307", 307)}, ${step("PATCH", "/r308", 308, '{a: 1}')}, ${step("DELETE", "/r307", 307)},
+        ${step("POST", "/r307?to=other", 307, '{a: 1}')}, ${step("POST", "/r308?to=other", 308)}, ${step("POST", "/r307?to=other", 307)},
+      ]}`,
+      // A read is followed to /landed, on the door and onto the other origin.
+      reads: `{accepts: ["accept-b"], actors: {}, steps: [${step("GET", "/r307", 200)}, ${step("GET", "/r308", 200)}, ${step("GET", "/r307?to=other", 200)}]}`,
+    };
+    await Deno.writeTextFile(`${dir}/app/tests/scenarios/app.cue`, `package scenarios\n#Gestures: {}\nflakes: file: ["true"]\n${Object.entries(defs).map(([id, d]) => `scenarios: ${id}: ${d}\n`).join("")}`);
+    const clean = { PATH: Deno.env.get("PATH") ?? "", HOME: Deno.env.get("HOME") ?? "", CUE: Deno.env.get("CUE") ?? "cue", FLAKES_FILE: "0", ...(Deno.env.get("TMPDIR") ? { TMPDIR: Deno.env.get("TMPDIR") } : {}), ...(Deno.env.get("CI") ? { CHANNEL: "chrome" } : {}) };
+    const signal = AbortSignal.timeout(170_000);
+    let r;
+    try { r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, clearEnv: true, env: clean, stdout: "piped", stderr: "piped", signal }).output(); }
+    catch { r = { code: -1, stdout: new Uint8Array(), stderr: new Uint8Array() }; }
+    const out = new TextDecoder().decode(r.stdout) + new TextDecoder().decode(r.stderr);
+    const door = String(server.addr.port), other = String(second.addr.port);
+    return {
+      exit: r.code,
+      summary: out.split("\n").find((l) => /^scenarios: \d+ passed/.test(l)) ?? "",
+      // Of what reached /landed: writes (any method but GET) and the reads, by the origin that got them.
+      landedWrites: landed.filter((l) => !l.startsWith("GET")),
+      landedReads: [...new Set(landed.filter((l) => l.startsWith("GET")).map((l) => l.endsWith(other) ? "other" : l.endsWith(door) ? "door" : l))].sort(),
+      out: out.slice(-3000),
+    };
+  } finally { await server.shutdown(); await second.shutdown(); await Deno.remove(dir, { recursive: true }).catch(() => {}); }
+}
+
 // What a second attempt of a scenario (a throttled wedge run again) sees of the declared errors the first provoked (scenarios/pageerrors.ts AttemptErrors, one per Run).
 import { AttemptErrors } from "../../harness/files/tests/scenarios/pageerrors.ts";
 export function secondAttemptMissing(declared, provokedFirst, provokedSecond) {
