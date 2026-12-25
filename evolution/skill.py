@@ -52,7 +52,7 @@ def controller(command, request, store):
     done = subprocess.run([deno, 'run', *flags(store), str(HERE / 'skill.js'), command], cwd=ROOT, text=True,
                           input=json.dumps(request), capture_output=True, timeout=300)
     if done.returncode != 0:
-        lines = done.stderr.strip().splitlines() or ['controller failed']
+        lines = [line for line in done.stderr.strip().splitlines() if not line.startswith('audit: ')] or ['controller failed']
         raise Refused(next((line.split('Error: ', 1)[1] for line in lines if 'Error: ' in line), lines[0]))
     return json.loads(done.stdout), [line for line in done.stderr.splitlines() if line.startswith('audit: ')]
 
@@ -184,6 +184,14 @@ def main():
         for ids in (['refund'], ['tax', 'discount'], ['shipping'], ['nothing']):
             refuses(lambda: adapter.evaluate(ids, {'instruction': RULES['always']}), 'Not a development defect')
         assert attempts(store) == 0
+
+        # An audit row on stderr is not the reason for a refusal.
+        run = subprocess.run
+        subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 1, '', 'audit: {"key":1}\nerror: Uncaught Error: Audit refused: unused\n    at x')
+        try:
+            refuses(lambda: controller('finish', {}, str(store)), 'Audit refused: unused')
+        finally:
+            subprocess.run = run
 
         # The reflective dataset holds a case id, a category and a lookup count. A planted
         # check and its output are dropped.
