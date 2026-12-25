@@ -221,7 +221,7 @@ seed; export SETUP_EXIT=1; bisect; unset SETUP_EXIT
 ! grep -q "culprit" "$out" || { cat "$out" >&2; fail "3b: a failed setup names nobody"; }
 grep -q "./saytw setup in the bisect's checkout of ${c[2]:0:8} failed (exit 1" "$out" || { cat "$out" >&2; fail "3b: it says setup failed, with its exit"; }
 [ "$(tr '\n' ' ' < "$CALLS")" = "setup " ] || fail "3b: no check runs after a failed setup: $(tr '\n' ' ' < "$CALLS")"
-[ ! -s "$state/bisect/verdicts.v2.jsonl" ] || fail "3b: no verdict is recorded for a commit that was not judged"
+[ ! -s "$state/bisect/verdicts.v3.jsonl" ] || fail "3b: no verdict is recorded for a commit that was not judged"
 [ -s "$state/bisect/inconclusive.jsonl" ] || fail "3b: the check is recorded as inconclusive, so a third one stops the bisect"
 [ ! -s "$state/bisect/bisects.jsonl" ] || fail "3b: the run is left unrecorded for the next bisect"
 echo "ok 3b a failed setup is inconclusive: no check, no verdict, no culprit"
@@ -235,7 +235,7 @@ grep -q "ran past its ceiling (8 s) and was ended" "$out" || { cat "$out" >&2; f
 [ $(( $(date +%s) - s0 )) -lt 60 ] || fail "3c: the bisect is not held by a setup that never ends"
 gone 3c
 [ "$(wc -l < "$state/bisect/inconclusive.jsonl")" -eq 1 ] || fail "3c: a setup past its ceiling is one inconclusive try"
-[ ! -s "$state/bisect/verdicts.v2.jsonl" ] || fail "3c: no commit is judged"
+[ ! -s "$state/bisect/verdicts.v3.jsonl" ] || fail "3c: no commit is judged"
 echo "ok 3c a setup that never ends is ended at its ceiling, as an inconclusive try"
 seed; export PIDFILE=$T/pids3e SETUP_HANG=1 HANG_LOCK="$state/lock/pid"; : > "$PIDFILE"; s0=$(date +%s); bisect; unset SETUP_HANG HANG_LOCK
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "3d: a bisect that yields stops cleanly (exit $code)"; }

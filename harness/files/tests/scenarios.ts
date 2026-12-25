@@ -1193,7 +1193,8 @@ const absentPass = Deno.env.get("ONLY_ABSENT") === "pass";
 const picked = onlySelection(Deno.env.get("ONLY"), Object.values(spec.scenarios).map((s) => s.id), absentPass);
 const only = picked.only;
 // An ONLY id this tree lacks fails the run, unless ONLY_ABSENT=pass: release-cron's bisect runs ONLY=<the scenarios
-// failing at the head> on older trees, where a scenario not yet written is rightly not run (that tree is good for it).
+// failing at the head> on older trees, where a scenario not yet written is rightly not run (release-cron's bisect no longer sets it: it decides before
+// the check which named ids a tree has, and a tree without the scenario is a skip, never a good commit for it; a release run still sets it with an empty ONLY).
 if (picked.fail) { console.error(`scenarios: ONLY names no scenario of this tree: ${picked.absent.join(", ")}`); Deno.exit(1); }
 if (picked.absent.length) console.log(`scenarios: ONLY names no scenario of this tree (ONLY_ABSENT=pass): ${picked.absent.join(", ")}`);
 const wanted = Object.values(spec.scenarios).filter((s) => !only || only.includes(s.id));
