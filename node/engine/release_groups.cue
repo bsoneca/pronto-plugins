@@ -32,6 +32,10 @@ groups: {
 		"test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line",
 		"test_a_write_whose_closing_line_was_lost_is_unknown_and_one_whose_echo_was_lost_is_rolled_back",
 		"test_a_copy_whose_stream_was_cut_before_its_commit_is_not_taken_as_made",
+		"test_a_copy_from_a_restored_or_base_backup_source_opens_its_database_and_a_preview_naming_none_takes_it",
+		"test_a_preview_that_names_its_database_keeps_it_beside_a_source_that_names_another",
+		"test_a_preview_already_copied_gets_its_comment_read_in_the_restored_sources_database",
+		"test_the_access_read_opens_the_database_a_restored_cluster_names",
 	]
 	"database-rollout": cases: [
 		"test_a_database_changing_only_its_image_gets_one_apply",

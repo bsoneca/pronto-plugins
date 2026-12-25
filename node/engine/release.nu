@@ -42,6 +42,7 @@ use scratch.nu
 use runtime.nu
 use runtime.nu [validated_pins]
 use access.nu
+use restore.nu [bootstrap-of]
 use render.nu
 use tunnel.nu
 use rollback.nu
@@ -1933,14 +1934,14 @@ const live_roles_sql = "WITH r AS (SELECT oid, rolname, rolcanlogin, rolinherit,
 const read_only = ["env" "PGOPTIONS=-c default_transaction_read_only=on"]
 
 # Who may read and write what in the namespace's database, read from its primary in a session that cannot write (access.nu).
-def live-access [app: string, ns: string]: nothing -> list<string> {
+export def live-access [app: string, ns: string]: nothing -> list<string> {
 	let r = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
 	if $r.exit_code != 0 { error make {msg: $"reading the database cluster ($app)-db in ($ns) failed: ($r.stderr | str trim)"} }
 	if ($r.stdout | str trim | is-empty) { error make {msg: $"($ns) has no database cluster ($app)-db to read"} }
 	let cluster = ($r.stdout | from json)
 	let primary = ($cluster | get -o status.currentPrimary | default "")
 	if ($primary | is-empty) { error make {msg: $"the database cluster ($app)-db in ($ns) names no primary to read"} }
-	let lines = ($access.sql | db-exec $ns $primary ...$read_only psql -U postgres -d ($cluster | get -o spec.bootstrap.initdb.database | default "app") -XAtq -v ON_ERROR_STOP=1 -f - | lines | where {|l| $l != "" })
+	let lines = ($access.sql | db-exec $ns $primary ...$read_only psql -U postgres -d ((bootstrap-of $cluster).database | default "app") -XAtq -v ON_ERROR_STOP=1 -f - | lines | where {|l| $l != "" })
 	if ($lines | is-empty) { error make {msg: $"($primary) in ($ns) answered no policy or grant at all"} }
 	$lines
 }
@@ -1975,7 +1976,7 @@ def live-comment-sql [from: string, live_pod: string, live_db: string, db: strin
 def carry-comment [from: string, source: record, ns: string, pod: string, db: string] {
 	let has = ("SELECT coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = current_database()" | db-exec $ns $pod psql -U postgres -d $db -XAtq -f - | str trim)
 	if ($has | is-not-empty) { return }
-	let live_db = ($source | get -o spec.bootstrap.initdb.database | default "app")
+	let live_db = ((bootstrap-of $source).database | default "app")
 	let sql = (live-comment-sql $from ($source.status.currentPrimary) $live_db $db)
 	if ($sql | is-empty) { return }
 	print $"node: (stamp) giving ($ns)'s database the comment of ($from)'s"
@@ -1994,10 +1995,10 @@ export def copy-schema [app: string, from: string, ns: string] {
 	let cluster = $"cluster.postgresql.cnpg.io/($app)-db"
 	let target = (kubectl-json get $cluster -n $ns)
 	let source = (kubectl-json get $cluster -n $from)
-	let live_db = ($source | get -o spec.bootstrap.initdb.database | default "app")
+	let live_db = ((bootstrap-of $source).database | default "app")
 	let live_pod = $source.status.currentPrimary
 	let pod = ($target | get -o status.currentPrimary | default $"($app)-db-1")
-	let db = ($target | get -o spec.bootstrap.initdb.database | default $live_db)
+	let db = ((bootstrap-of $target).database | default $live_db)
 	if (($target | get -o metadata.annotations | default {} | get -o "pronto.dev/schema-from") == $from) {
 		print $"node: (stamp) the schema of ($from) is already in ($ns)"
 		carry-comment $from $source $ns $pod $db
