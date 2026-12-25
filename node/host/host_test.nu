@@ -611,6 +611,7 @@ def test_the_dapr_sidecar_repair_is_a_second_timer_of_the_same_host [] {
 	assert equal ($files | get path | last 4) ["/etc/pronto/dapr-heal.env" "/usr/local/lib/pronto/dapr-heal.sh" "/etc/systemd/system/pronto-dapr-heal.service" "/etc/systemd/system/pronto-dapr-heal.timer"]
 	assert equal ($files | where path == "/etc/pronto/dapr-heal.env" | first | get text) "# pronto-plugins node/host (Dapr sidecar): what dapr-heal.sh reads, from the node's #Host daprHeal.\nKUBECTL='/usr/local/bin/k3s kubectl'\nNAMESPACES='aprende brawl-chess studio coach'\nGRACE_SECONDS=120\nCOOLDOWN_MINUTES=30\n"
 	assert str contains ($files | where path == "/etc/systemd/system/pronto-dapr-heal.timer" | first | get text) "OnCalendar=*:0/5\n"
+	assert str contains ($files | where path == "/etc/systemd/system/pronto-dapr-heal.service" | first | get text) "TimeoutStartSec=10min\n"
 	assert equal (render (defaults) | length) 4 "a host with no daprHeal holds the cleanup's files alone"
 	let dir = (tmp)
 	fake-systemctl $dir
