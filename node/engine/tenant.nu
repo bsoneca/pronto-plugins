@@ -1001,6 +1001,10 @@ export def tenant-refusals [app_dir: string, node: record] {
 	if ($node | get -o database.stopElectric | default false) {
 		error make {msg: "a tenant's release stops no Electric: database.stopElectric would scale a Deployment with its publisher's credentials"}
 	}
+	# the door's egress past the cluster is the operator's to give: a tenant's release that asks for it is refused, not ignored
+	if ($node.doorEgress? | default false) {
+		error make {msg: "Node.doorEgress is the operator's: a tenant's release gives its door no egress past the cluster"}
+	}
 }
 
 # `kubectl auth can-i`'s word: yes or no, never a failure of the question itself.

@@ -2266,7 +2266,7 @@ export def placeholder-database-major [app: string, namespaces: list<string>]: n
 	(tenant database-images | first).major
 }
 
-# The same check as `check-read-secrets`, before anything is built, pushed, leased or registered: over a render with placeholder digests and no origin (what
+# The same check as `check-read-secrets` (for a tenant, all of `check-render`), before anything is built, pushed, leased or registered: over a render with placeholder digests and no origin (what
 # `--check` renders, which writes and registers nothing), so a Secret that no render can make and the namespace and the SOPS file lack is refused at the start,
 # not after the images are built and pushed. The check after the real render stays (it is the authoritative one).
 # `--database-base` (a tenant's) is the approved entry its database stage sits on (`push tenant-database-base`), the one the live release copies.
@@ -2276,6 +2276,8 @@ export def early-secret-check [app_info: record, node: record, compose: record, 
 	let pushed = if $tenant and $database_base != null { $placeholders | insert "database-base" {tag: $database_base.major, digest: $database_base.digest} } else { $placeholders }
 	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
 	let objects = if $tenant { render objects $app_info.cue_path $data $node.preview --tenant $node.namespace --host $node.host } else { render objects $app_info.cue_path $data $node.preview }
+	# A tenant's render is held to every refusal of check-render, not the Secrets alone: a render it refuses must leave nothing in the registry.
+	if $tenant { check-render $app_info $node $compose $secrets $objects --tenant | ignore; return }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app_info.name)-oidc"] } else { [] }
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
 }
@@ -2324,6 +2326,30 @@ export def seed-configmaps [app_dir: string, node: record] {
 	}
 }
 
+# What refuses a render before anything is written, in the order release-app has always run it, and what it reads while it does: the tenant's objects
+# hardened (a container that leaves allowPrivilegeEscalation unset is made to say false first) and held to what its publisher may write, the Clusters the
+# namespace holds, the Secrets the services read, the Jobs against jobOrder and the volume claims' sizes. Answers {objects, live_clusters, retire}:
+# the hardened objects, the Clusters read (for the migration), and what the release will retire (the engine's decision for a tenant, before any write).
+# Nothing here needs the images' digests, but their shape (and the approved database base's own digest, which is known before the build): a tenant's release runs it over a placeholder render before it builds (early-secret-check) and again
+# over the real one. What only the real render can answer stays after the push: each image's own digest and the database's Postgres major read from
+# the pushed image, the server's dry run of the final objects, and the registry's check that no pushed image was lost.
+export def check-render [app_info: record, node: record, compose: record, secrets: list, objects: list, --tenant] {
+	let app = $app_info.name
+	let objects = if $tenant { tenant harden-objects $objects } else { $objects }
+	# the Clusters the namespace holds, read once: what the check and the migration below both go by
+	let live_clusters = if $tenant { tenant live-cluster-items $node.namespace } else { [] }
+	if $tenant { tenant check-objects $objects $node (tenant publisher-kinds) (tenant cluster-names $live_clusters) (tenant live-superuser-secrets $live_clusters) (tenant migrating-secrets $live_clusters $objects) }
+	if $tenant { tenant check-live-owners $objects $live_clusters }
+	let retire = if $tenant { tenant check-retire $node (tenant retire-kinds) $objects } else { $node.retire }
+	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app)-oidc"] } else { [] }
+	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
+	let stray = ($objects | where kind == Job | get metadata.name | where {|n| $n not-in ($node.jobOrder | each {|j| $"($app)-($j)" }) })
+	if ($stray | is-not-empty) { error make {msg: $"Jobs ($stray | str join ', ') are not in jobOrder"} }
+	# A volume claim that exists is never resized here (the node's local-path storage cannot grow one): a render that asks for another size stops the release, a check too, before any write.
+	check-volume-sizes $objects $node.namespace
+	{objects: $objects, live_clusters: $live_clusters, retire: $retire}
+}
+
 # The release itself, with the node reachable and the kubeconfig pinned, over what `preflight`
 # answered and what was pushed (by service: {tag, digest}; placeholders for a check).
 export def release-app [app_info: record, node: record, meta: record, compose: record, facts: record, secrets: list, pushed: record, --check, --adopt, --schema-from: string = "", --tenant, --push-kubeconfig: string = ""] {
@@ -2339,28 +2365,17 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	# 3. data and render
 	# A tenant's issuers are the engine's list alone, said before release-data registers a client at any of them.
 	if $tenant { check-tenant-issuers $app_info.dir $compose ($node.auth?.oidc? | default {}) }
-	# the door's egress past the cluster is the operator's to give: a tenant's release that asks for it is refused, not ignored
-	if $tenant and ($node.doorEgress? | default false) { error make {msg: "Node.doorEgress is the operator's: a tenant's release gives its door no egress past the cluster"} }
 	# A tenant's clients are registered at the operator's host (--host, which the binding checked against the Node), never at an origin the Node names.
 	let origin = if $check { '' } else if $tenant { $"https://($node.host)" } else { $node.origin }
 	# PRONTO-1823: the manifests are rendered and validated before any client is registered, over the settings as registration will leave them but for each client's id (still
 	# "origin"), so a release that is refused leaves no client registered for an origin that never deployed. The registration is below, in the release's try, after the server's dry run and before the first write of its objects (the Namespace and the Lease, idempotent, come first).
 	let planned = (render release-data $app_info.dir $compose $facts $pushed $origin --plan=(not $check) --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
 	let objects = (render objects $app_info.cue_path $planned $node.preview --tenant $tenant_ns --host $tenant_host)
-	# The game's own release.cue rendered these: what its publisher may write is checked again here, whatever schema it loaded. A container that
-	# leaves allowPrivilegeEscalation unset is made to say false first, and what it will retire is the engine's to decide, before any write.
-	let objects = if $tenant { tenant harden-objects $objects } else { $objects }
-	# the Clusters the namespace holds, read once: what the check and the migration below both go by
-	let live_clusters = if $tenant { tenant live-cluster-items $node.namespace } else { [] }
-	if $tenant { tenant check-objects $objects $node (tenant publisher-kinds) (tenant cluster-names $live_clusters) (tenant live-superuser-secrets $live_clusters) (tenant migrating-secrets $live_clusters $objects) }
-	if $tenant { tenant check-live-owners $objects $live_clusters }
-	let retire = if $tenant { tenant check-retire $node (tenant retire-kinds) $objects } else { $node.retire }
-	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app)-oidc"] } else { [] }
-	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
-	let stray = ($objects | where kind == Job | get metadata.name | where {|n| $n not-in ($node.jobOrder | each {|j| $"($app)-($j)" }) })
-	if ($stray | is-not-empty) { error make {msg: $"Jobs ($stray | str join ', ') are not in jobOrder"} }
-	# A volume claim that exists is never resized here (the node's local-path storage cannot grow one): a render that asks for another size stops the release, a check too, before any write.
-	check-volume-sizes $objects $ns
+	# The game's own release.cue rendered these: what a tenant's publisher may write is checked again here, whatever schema it loaded, and the render's other refusals, before any write.
+	let checked = (check-render $app_info $node $compose $secrets $objects --tenant=$tenant)
+	let objects = $checked.objects
+	let live_clusters = $checked.live_clusters
+	let retire = $checked.retire
 	let parts = (namespace-split $objects)
 	# 4. the namespace, and the server's word on the rest
 	if $check {
