@@ -123,3 +123,27 @@ log=$(mktemp)
 /bin/bash evolution/spectron/check.sh --audit "$log"
 rm "$log"
 ```
+
+## Tune the lookup's instruction with GEPA on macOS
+
+With the lookup frozen, GEPA tunes the one paragraph that tells the engineer when to consult it. The trial compares the finalist instruction with the current one, `Always consult the lookup before editing.`, on separate defects. Both arms run the same frozen lookup, never no lookup, and only the instruction text differs. The report names the lookup, the baseline and the finalist by digest, and lists gained, lost and incomplete defects as the lookup audit does. A gain cannot offset a lost fix, and a defect whose gate cannot show it is inconclusive. [`skill.js`](skill.js) reuses the freeze, the family spending, the reservations and the report of [the audit](audit.js); a freeze with a `lookup` is the only difference.
+
+**These checks prove the contract, not that any wording helps real engineers.** No model runs. Proposals and reflections are synthetic, and the engineer is a closed rule that reads one of three approved texts and decides only whether to follow the lookup. The controller's gate decides whether the edit fixes the defect. The code refuses a reflection model without a metered provider, and nothing falls back to a paid API. Admitting a model's wording needs the design's [live admission](../docs/pronto-evolution.md#decisions-before-the-first-live-model-call) first.
+
+The adapter in [`skill.py`](skill.py) runs in a lab worker with `gepa==0.1.4`, pinned by wheel hash in [`gepa.txt`](gepa.txt) and apart from the OpenEvolve environment. GEPA's own loop calls the adapter, which sends opaque development case ids to the controller. It never sees an audit defect, check or result. A row and the reflective dataset hold a case id, a failure category and the lookup count. A candidate may change only its `instruction`. A proposal outside the approved texts is refused and still charged, and the controller caps the attempts besides GEPA's budget. The first evaluation of an experiment records its lookup and cap in the private store. A later request with another lookup or a higher cap is refused before it reserves anything, and only that lookup can freeze. A store has one controller: two controllers on one store can pass the cap by one. The controller process may write only its private store and temporary files, so an installed skill is never edited.
+
+`verify.nu` runs [`skill-check.js`](skill-check.js) on the controller side and does **not** cover the GEPA half. Run that on its own:
+
+```sh
+evolution/gepa.sh install            # once, with network; `install --offline` reads only uv's cache
+evolution/gepa.sh check              # exits 3 when the environment is missing
+```
+
+The check needs no network and no credentials. Deno is denied the network for the controller's own code, but `--deny-net` does not cover the `cue` and `gtimeout` processes it starts. The check patches Python's `socket.connect` and asserts it was never called: a tripwire, not a block. No operating-system block covers the Python process. None is needed for what runs today, which is trusted code and synthetic proposals. One is required before any model-written code or live proposer runs; add it to the live-admission decisions first. It exits non-zero when GEPA 0.1.4 is missing. A case whose lookup cannot run is missing evidence: the adapter refuses it instead of scoring it zero, and the attempt stays charged. Spectron reads the openings of both audits:
+
+```sh
+log=$(mktemp)
+./saytw --script ./evolution/verify.nu > "$log"
+/bin/bash evolution/spectron/check.sh --audit "$log"
+rm "$log"
+```
