@@ -5,7 +5,7 @@
 # one. The drill itself needs a cluster and a bucket: it runs on adoption of each app (README.md).
 
 use std/assert
-use restore.nu [same-content netpol-docs bootstrap-of wait-backup mismatch-databases refuse-options source-secrets origin-folder find-store barman-plugin mismatch parse-counts consistent archived recovery-cluster restore-to lake-refusal agree flat store-kind store-secret google-wiring recovery-name given-point node-google drill]
+use restore.nu [same-content netpol-docs bootstrap-of wait-backup mismatch-databases refuse-options source-secrets origin-folder find-store barman-plugin mismatch parse-counts consistent archived recovery-cluster restore-to lake-refusal agree flat store-kind store-secret google-wiring recovery-name given-point node-google drill image-plan ensure-image]
 
 def main [] {
 	print "Running node restore tests...\n"
@@ -41,6 +41,13 @@ def main [] {
 	test_a_drill_on_another_server_refuses_before_any_write
 	test_a_drill_on_another_server_compares_every_table_and_deletes_its_namespace_there
 	test_main_drills_on_another_server_through_its_own_tunnel
+	test_the_database_image_is_put_in_the_other_servers_registry_by_each_command
+	test_the_image_copy_refuses_before_any_write_and_never_moves_a_tag
+	test_a_drill_on_another_server_checks_what_the_server_needs_before_the_first_write
+	test_a_drill_that_is_not_ready_says_why_and_still_deletes_its_namespace
+	test_a_failed_create_of_the_scratch_namespace_deletes_nothing
+	test_a_render_with_the_live_provider_is_refused_before_any_write
+	test_main_hands_the_registries_to_both_commands
 	test_a_table_name_with_spaces_is_counted_with_its_own_rows
 	test_a_database_with_no_tables_cannot_vanish
 	test_a_database_that_refuses_connections_is_said_not_skipped_silently
@@ -228,6 +235,7 @@ def fake-world []: nothing -> string {
 	r#'
 #!/bin/sh
 d="$(dirname "$0")"
+img=$(cat "$d/image" 2>/dev/null || echo i)
 echo "$*" >> "$d/calls.log"
 echo "${KUBECONFIG:-none} $*" >> "$d/kube.log"
 # another server holds none of what the source's has, but what `target_has` lists (`kind/name` a line); `target_differs` makes its Secrets differ
@@ -270,7 +278,7 @@ case "$*" in
     if [ -f "$d/lake_role" ]; then roles='[{"name":"authenticator"},{"name":"lake","passwordSecret":{"name":"lake-pw"}}]'; else roles='[{"name":"authenticator"}]'; fi
     k=''; aud=p; is_target && aud=p-target
     { [ -f "$d/keyless" ] || [ -f "$d/keytoken" ]; } && k=',"projectedVolumeTemplate":{"sources":[{"serviceAccountToken":{"path":"token","audience":"'"$aud"'","expirationSeconds":3600}},{"configMap":{"name":"app-backup-google","items":[{"key":"credentials.json","path":"credentials.json"}]}}]},"env":[{"name":"GOOGLE_APPLICATION_CREDENTIALS","value":"/projected/credentials.json"},{"name":"GOOGLE_CLOUD_PROJECT","value":"proj"}]'
-    printf '{"spec":{"imageName":"i","postgresUID":999,"postgresGID":999,"storage":{"size":"1Gi","storageClass":"local-path"},"managed":{"roles":%s}%s}}' "$roles" "$k" ;;
+    printf '{"spec":{"imageName":"'"$img"'","postgresUID":999,"postgresGID":999,"storage":{"size":"1Gi","storageClass":"local-path"},"managed":{"roles":%s}%s}}' "$roles" "$k" ;;
   *"get objectstore"*)
     if [ -f "$d/stores" ]; then name=$(echo "$*" | sed 's/.*get objectstore \([^ ]*\).*/\1/'); grep -qx "$name" "$d/stores" || exit 1; echo "{\"apiVersion\":\"barmancloud.cnpg.io/v1\",\"kind\":\"ObjectStore\",\"metadata\":{\"name\":\"$name\"},\"spec\":{\"configuration\":{\"s3Credentials\":{\"accessKeyId\":{\"name\":\"creds\"}}}}}"; exit 0; fi
     case "$*" in *"get objectstore app-backup"*) ;; *) exit 1 ;; esac
@@ -333,6 +341,7 @@ def fake-drill-world []: nothing -> string {
 	r#'
 #!/bin/sh
 d="$(dirname "$0")"
+img=$(cat "$d/image" 2>/dev/null || echo i)
 echo "$*" >> "$d/calls.log"
 echo "${KUBECONFIG:-none} $*" >> "$d/kube.log"
 echo "$(grep -hs 'current-context:' "$KUBECONFIG" | sed 's/current-context: //') $*" >> "$d/ctx.log"
@@ -345,11 +354,21 @@ case "$*" in *"jsonpath='"*) echo "jsonpath with quotes: $*" >&2; exit 9 ;; esac
 n=$(wc -l < "$d/calls.log" | tr -d ' ')
 case "$*" in *" apply "*|"apply "*|*" create "*|"create "*|*"exec -i app-db-1"*|*"exec -i drill-db-1"*) cat > "$d/stdin.$n" ;; esac
 case "$*" in
-  *"get namespace"*) if [ -f "$d/nsexists" ] && [ -n "$KUBECONFIG" ] && grep -qx "$KUBECONFIG" "$d/nsexists"; then echo namespace/restore-drill; exit 0; fi; exit 1 ;;
+  *"get namespace"*)
+    if [ -f "$d/nsunreachable" ] && grep -qx "${KUBECONFIG:-none}" "$d/nsunreachable"; then echo "Unable to connect to the server" >&2; exit 1; fi
+    if [ -f "$d/nsexists" ] && grep -qx "${KUBECONFIG:-none}" "$d/nsexists"; then echo namespace/restore-drill; fi
+    exit 0 ;;
+  *"create namespace"*) [ -f "$d/nsfail" ] && { echo "Error from server (AlreadyExists): namespaces already exists" >&2; exit 1; } ;;
   *"delete namespace"*) [ -f "$d/delfail" ] && { echo "namespaces forbidden" >&2; exit 1; } ;;
+  *"get customresourcedefinition/"*) [ -f "$d/nocrd" ] || echo "customresourcedefinition/x"; exit 0 ;;
+  *"get storageclass/"*) [ -f "$d/nosc" ] || echo "storageclass/x"; exit 0 ;;
+  *"get cluster drill-db"*"jsonpath={.status.phaseReason}"*) echo "Waiting for the instances to become active" ;;
+  *"get cluster drill-db"*"jsonpath={.status.phase}"*) echo "Setting up primary" ;;
+  *"get pods"*) echo '{"items":[{"metadata":{"name":"drill-db-1-full-recovery-x"},"status":{"containerStatuses":[{"name":"full-recovery","state":{"waiting":{"reason":"ImagePullBackOff","message":"pull failed"}}}]}}]}' ;;
+  *" logs "*) [ -f "$d/evfail" ] && { echo "pods forbidden" >&2; exit 1; }; echo "error: barman plugin missing" ;;
   *pg_size_pretty*) echo 8MB ;;
   *datname*) printf '{"name":"app","allow":true}\n{"name":"other","allow":true}\n'; [ -f "$d/skipdb" ] && printf '{"name":"locked","allow":false}\n'; exit 0 ;;
-  *readyInstances*) echo 1 ;;
+  *readyInstances*) if [ -f "$d/notready" ]; then echo 0; else echo 1; fi ;;
   *"get backup"*phase*) printf completed ;;
   *"get backup"*backupId*) echo b1 ;;
   *"exec -i app-db-1"*) printf 'lsn 0/5000060\n{"table":"public.a","rows":3}\n{"table":"public.e","rows":0}\n'; [ -f "$d/noend_live" ] || ! grep -q 'echo end' "$d/stdin.$n" || echo end ;;
@@ -372,7 +391,7 @@ case "$*" in
     if [ -f "$d/cluster.json" ]; then cat "$d/cluster.json"; exit 0; fi
     k=''
     { [ -f "$d/keyless" ] || [ -f "$d/keytoken" ]; } && k=',"projectedVolumeTemplate":{"sources":[{"serviceAccountToken":{"path":"token","audience":"p","expirationSeconds":3600}},{"configMap":{"name":"app-backup-google","items":[{"key":"credentials.json","path":"credentials.json"}]}}]},"env":[{"name":"GOOGLE_APPLICATION_CREDENTIALS","value":"/projected/credentials.json"},{"name":"GOOGLE_CLOUD_PROJECT","value":"proj"}]'
-    printf '{"status":{"currentPrimary":"app-db-1"},"spec":{"imageName":"i","postgresUID":999,"postgresGID":999,"storage":{"size":"1Gi","storageClass":"local-path"}%s}}' "$k" ;;
+    printf '{"status":{"currentPrimary":"app-db-1"},"spec":{"imageName":"'"$img"'","postgresUID":999,"postgresGID":999,"storage":{"size":"1Gi","storageClass":"local-path"}%s}}' "$k" ;;
 esac
 exit 0
 '# | str trim --left | save -f ($d | path join kubectl)
@@ -1552,12 +1571,19 @@ def test_a_drill_on_another_server_reads_here_and_writes_there [] {
 	assert ($local_writes | any {|l| $l =~ "pg_switch_wal" }) "the switch"
 	assert (not ($here | any {|l| $l =~ "restore-drill" or $l =~ "drill-db" })) $"nothing of the scratch here: ($here | str join '; ')"
 	assert ($there | all {|l| not ($l =~ "app-db" and not ($l =~ "-n restore-drill")) }) "no read of the live database there"
-	for want in ["get namespace restore-drill" "create namespace restore-drill" "-n restore-drill create -f -" "exec -i drill-db-1" "delete namespace restore-drill"] {
+	for want in ["get namespace/restore-drill" "create namespace restore-drill" "-n restore-drill create -f -" "exec -i drill-db-1" "delete namespace restore-drill"] {
 		assert ($there | any {|l| $l | str contains $want }) $"($want) on the other server: ($there | str join '; ')"
 	}
 	assert ($here | any {|l| $l =~ "get cluster app-db" and $l =~ "-o json" }) "the Cluster is read here"
 	assert ($here | any {|l| $l =~ "exec -i app-db-1" }) "the live counts are read here"
 	assert ($there | all {|l| not ($l | str contains "exec -i app-db-1") }) "the live database is never counted there"
+	# every read of the live namespace is on the app's own server: the store, the Cluster and the Secrets read from the wrong one would still pass the rest
+	let prod = ($log | where {|l| $l =~ " -n prod " })
+	assert (($prod | length) >= 5) $"the live namespace is read: ($prod | str join '; ')"
+	assert ($prod | all {|l| $l | str starts-with "none " }) $"every call in prod runs on the app's own server: ($prod | where {|l| not ($l | str starts-with 'none ') } | str join '; ')"
+	assert ($there | all {|l| $l !~ " -n prod " }) "nothing of prod on the other server"
+	let cluster = (applied $d | where kind == "Cluster" | last)
+	assert equal $cluster.spec.imageName "i" "the scratch database runs the source's image"
 	rm -rf $d
 }
 
@@ -1574,6 +1600,7 @@ def test_a_drill_on_another_server_signs_in_with_that_servers_pool_whatever_the_
 		assert ($made | where kind == "Secret" | is-empty) $"($live): no Secret is made"
 		let store = ($made | where kind == "ObjectStore" | first)
 		assert equal $store.spec.configuration.googleCredentials {gkeEnvironment: true} $"($live): the scratch store names no key"
+		assert ($store.spec | get -o retentionPolicy | is-empty) $"($live): the scratch store prunes nothing of the one it reads"
 		assert equal $store.spec.configuration.destinationPath "gs://b/app"
 		let cluster = ($made | where kind == "Cluster" | last)
 		let token = ($cluster.spec.projectedVolumeTemplate.sources | where {|x| ($x.serviceAccountToken? | default null) != null } | first)
@@ -1659,6 +1686,10 @@ def test_main_drills_on_another_server_through_its_own_tunnel [] {
 	assert equal ($tunnels | length) 2 "one tunnel for each server"
 	let ctx = (open --raw ($d | path join ctx.log) | lines)
 	assert ($ctx | where {|l| $l =~ "get cluster app-db" or $l =~ "exec -i app-db-1" } | all {|l| $l | str starts-with "ctx-current " }) "the database is read in the app's own context"
+	let prod = ($ctx | where {|l| $l =~ " -n prod " })
+	assert (($prod | length) >= 5) "the live namespace is read"
+	assert ($prod | all {|l| $l | str starts-with "ctx-current " }) $"every call in prod is in the app's own context: ($prod | where {|l| not ($l | str starts-with 'ctx-current ') } | str join '; ')"
+	assert ($r.stdout | str contains "on server bonk: deploy@bonk.example, context ctx-bonk") $"the pass line names the server it was tested on: ($r.stdout)"
 	let there = ($ctx | where {|l| $l =~ "restore-drill" or $l =~ "drill-db" })
 	assert ($there | is-not-empty) "the scratch is made"
 	assert ($there | all {|l| $l | str starts-with "ctx-bonk " }) $"all of the scratch on the other server: ($there | str join '; ')"
@@ -1671,6 +1702,7 @@ def test_main_drills_on_another_server_through_its_own_tunnel [] {
 	let same = (run-main-drill $e --server current)
 	assert equal $same.exit_code 0 $"($same.stdout)($same.stderr)"
 	assert equal (open --raw ($e | path join ssh.log) | lines | length) 1 "one tunnel"
+	assert ($same.stdout | str contains "--server current is the app's own server (deploy@current.example, context ctx-current): no other server was tested") $same.stdout
 	assert (open --raw ($e | path join ctx.log) | lines | where {|l| $l !~ "config view" } | all {|l| $l | str starts-with "ctx-current " }) "all on the app's own"
 	assert ((applied $e | where kind == "ConfigMap" | first | get data."credentials.json" | from json | get audience) | str contains "providers/q") "the live one's file, as before"
 	rm -rf $e
@@ -1680,5 +1712,226 @@ def --wrapped run-main-drill [d: string, ...args: string]: nothing -> record {
 	with-env {PATH: ([$d] | append $env.PATH), KUBECONFIG: ($d | path join base.yaml)} {
 		cd $env.FILE_PWD
 		^$nu.current-exe --no-config-file restore.nu drill --app ($d | path join app) ...$args | complete
+	}
+}
+
+# crane, as the registries answer it: `crane.state` holds `<ref> <digest>` for what each registry has; a copy adds the destination (by tag and by digest) unless `copyfail`, and with `badcopy` reports another digest.
+def fake-crane [d: string] {
+	r#'
+#!/bin/sh
+d="$(dirname "$0")"
+echo "$*" >> "$d/crane.log"
+sub=$1; shift
+[ "$1" = --insecure ] && shift
+case "$sub" in
+  manifest) grep -q "^$1 " "$d/crane.state" 2>/dev/null && { echo '{}'; exit 0; }; echo "MANIFEST_UNKNOWN" >&2; exit 1 ;;
+  digest) l=$(grep "^$1 " "$d/crane.state" 2>/dev/null | head -1); [ -n "$l" ] && { echo "${l#* }"; exit 0; }; echo "MANIFEST_UNKNOWN" >&2; exit 1 ;;
+  copy)
+    [ -f "$d/copyfail" ] && { echo "connection refused" >&2; exit 1; }
+    l=$(grep "^$1 " "$d/crane.state" 2>/dev/null | head -1); [ -n "$l" ] || { echo "MANIFEST_UNKNOWN $1" >&2; exit 1; }
+    dg="${l#* }"; [ -f "$d/badcopy" ] && dg=sha256:other
+    echo "$2 $dg" >> "$d/crane.state"; echo "${2%:*}@$dg $dg" >> "$d/crane.state"; exit 0 ;;
+esac
+exit 0
+'# | str trim --left | save -f ($d | path join crane)
+	^chmod +x ($d | path join crane)
+}
+
+const DG = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const REGS = '{own: "127.0.0.1:5000", target_own: "127.0.0.1:5000", source: "127.0.0.1:41001", target: "127.0.0.1:41002"}'
+
+# A world with a database image in the server's own registry, crane, and the source registry holding it.
+def image-world [world: string, --other-has: list<string> = []]: nothing -> string {
+	let d = if $world == "drill" { fake-drill-world } else { fake-world }
+	$"127.0.0.1:5000/app-database-base:17@($DG)" | save -f ($d | path join image)
+	fake-crane $d
+	([$"127.0.0.1:41001/app-database-base@($DG) ($DG)"] | append $other_has | str join "\n") + "\n" | save -f ($d | path join crane.state)
+	$d
+}
+
+def image-run [world: string, d: string, images: string = $REGS]: nothing -> record {
+	if $world == "drill" {
+		let n = ($d | path join node.json)
+		{} | to json | save -f $n
+		run-nu $d $"use restore.nu [drill]; drill app prod --target-kubeconfig /t.yaml --target-node \(open ($n)\) --target-server new --images ($images)"
+	} else {
+		run-nu $d $"use restore.nu [restore-to]; restore-to app prod prod --server-name app-3 --target-kubeconfig /other.yaml --images ($images)"
+	}
+}
+
+def made-cluster [d: string]: nothing -> record {
+	applied $d | where kind == "Cluster" | last
+}
+
+def test_the_database_image_is_put_in_the_other_servers_registry_by_each_command [] {
+	print "test a drill and a restore on another server copy a database image of the server's own registry into the target's registry, by digest, read it back, and make the Cluster with its name there; an image from elsewhere is left alone..."
+	let ref = $"127.0.0.1:5000/app-database-base:17@($DG)"
+	let p = (image-plan $ref ({own: "127.0.0.1:5000", target_own: "127.0.0.1:5001", source: "x", target: "y"}))
+	assert equal $p {repo: "app-database-base", tag: "17", digest: $DG, target_ref: $"127.0.0.1:5001/app-database-base:17@($DG)"}
+	assert equal (image-plan "ghcr.io/cloudnative-pg/postgresql:17" ({own: "127.0.0.1:5000", target_own: "a", source: "x", target: "y"})) null
+	assert equal (image-plan $ref null) null "one server: nothing to copy"
+	for world in [drill restore] {
+		let d = (image-world $world)
+		let r = (image-run $world $d)
+		assert equal $r.exit_code 0 $"($world): ($r.stdout)($r.stderr)"
+		let log = (open --raw ($d | path join crane.log) | lines)
+		assert ($log | any {|l| $l == $"copy --insecure 127.0.0.1:41001/app-database-base@($DG) 127.0.0.1:41002/app-database-base:17" }) $"($world): copied by digest from the source's registry to the target's: ($log | str join '; ')"
+		assert ($log | any {|l| $l == "digest --insecure 127.0.0.1:41002/app-database-base:17" }) $"($world): the digest is read back"
+		assert equal (made-cluster $d).spec.imageName $ref $"($world): the Cluster runs the image"
+		rm -rf $d
+		# already there by digest: no copy
+		let e = (image-world $world --other-has [$"127.0.0.1:41002/app-database-base@($DG) ($DG)"])
+		let r2 = (image-run $world $e)
+		assert equal $r2.exit_code 0 $"($world): ($r2.stdout)($r2.stderr)"
+		assert (not (open --raw ($e | path join crane.log) | str contains "copy")) $"($world): nothing is copied that the target has"
+		rm -rf $e
+		# an image from anywhere else, and a run on one server, call crane for nothing
+		let f = (image-world $world)
+		"ghcr.io/cloudnative-pg/postgresql:17" | save -f ($f | path join image)
+		assert equal (image-run $world $f).exit_code 0
+		let same = (image-run $world $f "null")
+		assert equal $same.exit_code 0 $"($world): ($same.stdout)($same.stderr)"
+		assert (not ($f | path join crane.log | path exists)) $"($world): crane is not called"
+		rm -rf $f
+	}
+}
+
+def test_the_image_copy_refuses_before_any_write_and_never_moves_a_tag [] {
+	print "test an image that cannot be copied, or comes back with another digest, or names no digest, refuses a drill and a restore before any write, and a tag the target already has is not moved..."
+	for world in [drill restore] {
+		for case in [{flag: copyfail, say: "could not be copied there"} {flag: badcopy, say: "not sha256:aaaa"}] {
+			let d = (image-world $world)
+			"" | save -f ($d | path join $case.flag)
+			let r = (image-run $world $d)
+			assert ($r.exit_code != 0) $"($world) ($case.flag)"
+			let said = (squash $r.stderr)
+			assert ($said | str contains $case.say) $"($world) ($case.flag): ($said)"
+			assert ($said | str contains "Nothing was written") $said
+			let log = (open --raw ($d | path join calls.log) | lines)
+			assert (not ($log | any {|l| $l =~ " apply | create | delete |pg_switch_wal|pg_create_restore_point" })) $"($world) ($case.flag): nothing written: ($log | str join '; ')"
+			rm -rf $d
+		}
+		# no digest: a copy that cannot be checked
+		let n = (image-world $world)
+		"127.0.0.1:5000/app-database-base:17" | save -f ($n | path join image)
+		let r = (image-run $world $n)
+		assert ($r.exit_code != 0)
+		assert ((squash $r.stderr) | str contains "names no digest") $r.stderr
+		rm -rf $n
+		# the target holds the tag with another digest: the copy goes to a tag of its own and `17` stays
+		let t = (image-world $world --other-has ["127.0.0.1:41002/app-database-base:17 sha256:bbbb"])
+		let ok = (image-run $world $t)
+		assert equal $ok.exit_code 0 $"($world): ($ok.stdout)($ok.stderr)"
+		let log = (open --raw ($t | path join crane.log) | lines)
+		let copies = ($log | where {|l| $l | str starts-with "copy " })
+		assert equal ($copies | length) 1
+		assert ($copies.0 | str ends-with "127.0.0.1:41002/app-database-base:drill-aaaaaaaaaaaa") $"($world): ($copies.0)"
+		assert (not ($copies.0 | str ends-with ":17")) "the target's tag is never moved"
+		rm -rf $t
+	}
+}
+
+def test_a_drill_on_another_server_checks_what_the_server_needs_before_the_first_write [] {
+	print "test a drill on another server writes nothing, here or there, when the server cannot be reached to look for restore-drill, has no Cluster or ObjectStore kind, or lacks the storage class the source names..."
+	for case in [{flag: nsunreachable, say: "reading namespace/restore-drill failed"} {flag: nocrd, say: "has no clusters.postgresql.cnpg.io"} {flag: nosc, say: "has no storage class local-path"}] {
+		let d = (fake-drill-world)
+		(if $case.flag == "nsunreachable" { "/t.yaml\n" } else { "" }) | save -f ($d | path join $case.flag)
+		let r = (drill-on $d {})
+		assert ($r.exit_code != 0) $case.flag
+		assert ((squash $r.stderr) | str contains $case.say) $"($case.flag): ($r.stderr)"
+		let log = (open --raw ($d | path join calls.log) | lines)
+		assert (not ($log | any {|l| $l =~ " apply | create | delete |pg_switch_wal|pg_create_restore_point|exec" })) $"($case.flag): nothing written: ($log | str join '; ')"
+		rm -rf $d
+	}
+	# the app's own server unreachable is no empty one either
+	let o = (fake-drill-world)
+	"none\n" | save -f ($o | path join nsunreachable)
+	let r = (run-nu $o "use restore.nu [drill]; drill app prod")
+	assert ($r.exit_code != 0) "the live server is unreachable"
+	assert (not (open --raw ($o | path join calls.log) | lines | any {|l| $l =~ " apply |pg_switch_wal|pg_create_restore_point" })) "no backup"
+	rm -rf $o
+}
+
+def test_a_drill_that_is_not_ready_says_why_and_still_deletes_its_namespace [] {
+	print "test a scratch Cluster that never gets ready ends with its phase, the pods' waiting reasons and the recovery job's log, a read of those that fails changes neither the error nor the deletion, and the namespace is deleted..."
+	for evfail in [false true] {
+		let d = (fake-drill-world)
+		"" | save -f ($d | path join notready)
+		if $evfail { "" | save -f ($d | path join evfail) }
+		let n = ($d | path join node.json)
+		(pool-node "pool-new") | to json | save -f $n
+		let r = (run-nu $d $"use restore.nu [drill]; drill app prod --target-kubeconfig /t.yaml --target-node \(open ($n)\) --target-server new --ready-limit 0sec --poll 0sec")
+		assert ($r.exit_code != 0)
+		let said = (squash $r.stderr)
+		assert ($said | str contains "the restore was not ready in 0sec") $said
+		assert ($said | str contains "Cluster phase: Setting up primary") $said
+		assert ($said | str contains "phaseReason: Waiting for the instances to become active") $said
+		assert ($said | str contains "drill-db-1-full-recovery-x/full-recovery ImagePullBackOff: pull failed") $said
+		if $evfail { assert ($said | str contains "recovery job's last lines: could not be read") $said } else { assert ($said | str contains "barman plugin missing") $said }
+		let log = (open --raw ($d | path join kube.log) | lines)
+		assert ($log | any {|l| $l =~ "^/t.yaml .*delete namespace restore-drill" }) $"evfail ($evfail): the namespace is deleted"
+		rm -rf $d
+	}
+}
+
+def test_a_failed_create_of_the_scratch_namespace_deletes_nothing [] {
+	print "test a create of restore-drill that fails (someone else's is there) is said to maybe exist and nothing is deleted, here or there..."
+	let d = (fake-drill-world)
+	"" | save -f ($d | path join nsfail)
+	let r = (drill-on $d {})
+	assert ($r.exit_code != 0)
+	assert ((squash $r.stderr) | str contains "It may exist, made by someone else, so nothing was deleted") $r.stderr
+	assert (not (open --raw ($d | path join calls.log) | str contains "delete")) "nothing deleted"
+	rm -rf $d
+}
+
+def test_a_render_with_the_live_provider_is_refused_before_any_write [] {
+	print "test a keyless drill whose render gives the live credential file's own provider is refused before any write, and one with another provider goes on..."
+	let d = (fake-drill-world)
+	"" | save -f ($d | path join keyless)
+	let live = {backups: {google: {token: {project: "proj", provider: "projects/1/locations/global/workloadIdentityPools/p/providers/q", serviceAccount: "backup-app@proj.iam.gserviceaccount.com", audience: "p"}}}}
+	let r = (drill-on $d $live)
+	assert ($r.exit_code != 0)
+	assert ((squash $r.stderr) | str contains "gives the same Google provider as the live database's credential file") $r.stderr
+	let log = (open --raw ($d | path join calls.log) | lines)
+	assert (not ($log | any {|l| $l =~ " apply | create | delete |pg_switch_wal|pg_create_restore_point|exec" })) $"nothing written: ($log | str join '; ')"
+	rm -rf $d
+}
+
+def test_main_hands_the_registries_to_both_commands [] {
+	print "test the whole script gives each command the registries of both tunnels: the copy runs from the source's forward to the target's, whichever command..."
+	for verb in [drill restore] {
+		let d = (main-world --drill=($verb == "drill"))
+		"127.0.0.1:5000/app-database-base:17@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | save -f ($d | path join image)
+		# crane answers nothing is anywhere, then the digest once the copy ran
+		r#'
+#!/bin/sh
+d="$(dirname "$0")"
+echo "$*" >> "$d/crane.log"
+sub=$1; shift
+[ "$1" = --insecure ] && shift
+case "$sub" in
+  manifest) echo "MANIFEST_UNKNOWN" >&2; exit 1 ;;
+  digest) grep -q '^copy ' "$d/crane.log" && { echo "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; exit 0; }; echo "MANIFEST_UNKNOWN" >&2; exit 1 ;;
+  copy) exit 0 ;;
+esac
+'# | str trim --left | save -f ($d | path join crane)
+		^chmod +x ($d | path join crane)
+		if $verb == "drill" {
+			"" | save -f ($d | path join keyless)
+			let r = (run-main-drill $d --server bonk)
+			assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+		} else {
+			let r = (run-main $d --to prod --follow --name app-return --server-name app-3 --from-server bonk)
+			assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+		}
+		let log = (open --raw ($d | path join crane.log) | lines)
+		let copy = ($log | where {|l| $l | str starts-with "copy " } | first | split row " ")
+		let src = ($copy | get 2)
+		let dst = ($copy | get 3)
+		assert ($src =~ '^127\.0\.0\.1:[0-9]+/app-database-base@sha256:a+$') $"($verb): from a forward: ($src)"
+		assert ($dst =~ '^127\.0\.0\.1:[0-9]+/app-database-base:17$') $"($verb): to a forward: ($dst)"
+		assert (($src | split row "/" | first) != ($dst | split row "/" | first)) $"($verb): two registries, two forwards"
+		rm -rf $d
 	}
 }
