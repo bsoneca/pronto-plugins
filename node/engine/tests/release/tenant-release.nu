@@ -43,10 +43,16 @@ def test_a_tenant_may_not_ask_for_door_egress [] {
 	print "test a tenant's release that sets Node.doorEgress is refused, not ignored..."
 	let w = (tenant-world)
 	"\nNode: doorEgress: true\n" | save --append ($w.app | path join release.cue)
-	let r = (tenant-release $w --check)
-	assert ($r.exit_code != 0) "doorEgress was not refused"
-	assert (has $r.stderr "Node.doorEgress is the operator's") $r.stderr
-	assert equal (writes $w) []
+	# a check, and a release, which is refused before it builds or pushes anything
+	for flags in [[--check] []] {
+		let r = (tenant-release $w ...$flags)
+		assert ($r.exit_code != 0) $"doorEgress was not refused ($flags)"
+		assert (has $r.stderr "Node.doorEgress is the operator's") $r.stderr
+		assert equal (writes $w) []
+		let crane = ($w.dir | path join crane.log)
+		assert equal (if ($crane | path exists) { open --raw $crane | lines | where {|l| $l =~ '^(push|copy) ' } } else { [] }) [] "an image was pushed"
+		assert (not ($w.dir | path join docker.log | path exists) or not (open --raw ($w.dir | path join docker.log) | str contains "buildx bake")) "an image was built"
+	}
 	rm -rf $w.dir
 }
 
@@ -398,6 +404,11 @@ def test_a_tenants_own_nodemanifests_cannot_write_what_its_publisher_may_not [] 
 				# before anything was applied or asked of the server
 				assert equal (calls $w | where {|x| ($x | str starts-with "apply") or (($x | str starts-with "create -f") and not ($x | str contains "Lease/")) }) [] "the server was asked"
 				assert equal (writes $w) []
+				# nor was anything built or put in the registry: the checks refuse the render before the build
+				let crane = ($w.dir | path join crane.log)
+				assert equal (if ($crane | path exists) { open --raw $crane | lines | where {|l| $l =~ '^(push|copy) ' } } else { [] }) [] "an image was pushed to the registry"
+				let docker = ($w.dir | path join docker.log)
+				assert (not ($docker | path exists) or not (open --raw $docker | str contains "buildx bake")) "an image was built"
 				null
 			} catch {|e| $"($c.why): ($e.rendered)" })
 			rm -rf $w.dir
@@ -619,9 +630,9 @@ def test_a_legacy_cluster_with_the_superuser_on_is_taken_off_it_before_the_relea
 			assert ((do $applied $w | first).index > (do $real $w | first).index) $"($row.why): something was applied before the Cluster was migrated"
 			assert (has $r.stdout "the database cluster game-db is off the postgres superuser") $r.stdout
 		}
-		# the Clusters are read once, at check time: the patch goes by that read (a second read could name another Cluster)
+		# the Clusters are read twice: once for the checks before the build, and once, after the push, for the release itself, whose checks and patch go by that one read (a third read could name another Cluster)
 		let reads = (calls-by $w publisher.kubeconfig | where {|c| $c =~ "^get clusters.postgresql.cnpg.io" })
-		assert equal ($reads | length) 1 $"($row.why): the namespace's Clusters were read ($reads | length) times"
+		assert equal ($reads | length) 2 $"($row.why): the namespace's Clusters were read ($reads | length) times"
 		rm -rf $w.dir
 	}
 	# PRONTO-2066: a live Cluster owned by the postgres superuser (Studio's legacy tenant Clusters) is refused before the superuser's password is taken away: no patch, nothing written
