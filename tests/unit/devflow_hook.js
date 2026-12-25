@@ -3,7 +3,7 @@
 // steps, `prState` what status reads of a pull request from gh's answer. `reads` are what the board answers to each read of the issue in turn (the
 // last answer repeats), so a case says "fails twice, then works" or "keeps failing". The clock only moves when the hook waits, and `breaker` (ms
 // after the start) is what the shared breaker file holds. Only what the hook says, its exit, the waits it made and what it wrote come back.
-import { annotated, connect, finish, isMissing, tell } from '../../devflow/hook.ts';
+import { annotated, connect, DEADLINE_MS, finish, isMissing, realClock, tell, TRY_FOR_MS } from '../../devflow/hook.ts';
 import { prStateOf } from '../../devflow/now.ts';
 import { Plane } from '../../devflow/plane.ts';
 import { GitHubProjects } from '../../devflow/github-projects.ts';
@@ -47,9 +47,9 @@ function clockOf({ breaker = null, open = [], unreadable = [] } = {}) {
  * ("ok", "down" (a 503), "weird" (a 503 whose text holds a % and a CR), "breaker" (refused: the breaker is open), "missing" (Plane's 404), "proxy404"),
  * the later calls failing as `later` says ("missing": the link read answers a Plane 404), `breaker` the offset of `down-until`, `warn` the hook's
  * --warn, `moveLost` that the first move is made and its answer lost (a timeout), `commentFails` how many comments fail first, `links` the
- * issue's links, `open` those of them that are open pull requests and `unreadable` those gh cannot read, `failMove` that the first move fails without
+ * issue's links, `open` those of them that are open pull requests and `unreadable` those gh cannot read, `commentLost` that the first comment is stored and its answer lost, `commentFailsAlways` that every comment fails, `closedAt` the event's closed_at and `moves` the issue's state moves (`{to, at}`), `failMove` that the first move fails without
  * being made and `then` what changes before the next try (`{state}` set by someone, `{link}` another pull request opened). */
-export async function run({ reads = ['ok'], later = null, breaker = null, warn = false, event = 'merged', state = 'review', moveLost = false, commentFails = 0, links = [], open = [], unreadable = [], failMove = false, then = null } = {}) {
+export async function run({ reads = ['ok'], later = null, breaker = null, warn = false, event = 'merged', state = 'review', moveLost = false, commentFails = 0, links = [], open = [], unreadable = [], failMove = false, then = null, commentLost = false, commentFailsAlways = false, closedAt = null, moves = [] } = {}) {
   const opened = [...open];
   const { clock, waits, log, calls } = clockOf({ breaker, open: opened, unreadable });
   const wrote = [];
@@ -59,6 +59,8 @@ export async function run({ reads = ['ok'], later = null, breaker = null, warn =
   let failing1 = failMove;
   const extra = [];
   let failing = commentFails;
+  const comments = [];
+  let lostComment = commentLost;
   const board = {
     states: () => Promise.resolve(STATES),
     modulesByIssue: () => Promise.resolve(new Map()),
@@ -85,16 +87,27 @@ export async function run({ reads = ['ok'], later = null, breaker = null, warn =
       }
       return Promise.resolve({});
     },
+    comments: () => Promise.resolve(comments.map((html) => ({ html, at: '2026-11-17T10:00:00Z' }))),
+    stateMoves: () => Promise.resolve(moves),
     comment: (_p, _id, html) => {
+      if (commentFailsAlways) return Promise.reject(Object.assign(new Error('plane POST comments: 503 bad gateway'), { status: 503 }));
+      if (lostComment) {
+        // Stored, and the answer lost: the board holds the comment though the call failed.
+        lostComment = false;
+        comments.push(html);
+        wrote.push(`comment ${html}`);
+        return Promise.reject(Object.assign(new Error('plane POST comments: 504 gateway timeout'), { status: 504 }));
+      }
       if (failing > 0) {
         failing--;
         return Promise.reject(Object.assign(new Error('plane POST comments: 503 bad gateway'), { status: 503 }));
       }
       wrote.push(`comment ${html}`);
+      comments.push(html);
       return Promise.resolve({});
     },
   };
-  const r = await tell({ board, project: 'p' }, 'ACME-7', PR, event, event, FLOW, warn, clock);
+  const r = await tell({ board, project: 'p' }, 'ACME-7', closedAt ? { ...PR, closed_at: closedAt } : PR, event, event, FLOW, warn, clock);
   return { say: r.say, code: r.code, waits, reads: asked, wrote, log, opens: calls.open };
 }
 
@@ -163,6 +176,7 @@ export async function finishRun({ step = 'ok', flips = 'ok' } = {}) {
   let flipped = 0;
   const never = () => new Promise(() => {});
   const code = await finish(
+    5,
     'ACME-7',
     () => (step === 'hang' ? never() : Promise.resolve(step === 'fail' ? { say: '::error::ACME-7: down', code: 1 } : { say: '#7 Review → Merged', code: 0 })),
     () => (flipped++, flips === 'hang' ? never() : Promise.resolve()),
@@ -185,7 +199,7 @@ export async function prState(answer) {
  * process, cue's evaluation of devflow.cue included (`cueDelay` seconds slower, as a busy machine is): the exit, whether it ended well before the slow call
  * did, and what it printed. A flip step still pending when the move was told must not keep the process alive. The margins are wide (10 s against a cue 2 s
  * late, 60 s of gh) so the machine's speed does not decide the case; the sleeping gh is ended by its own pid. */
-export function processRun({ slow = 60, cueDelay = 0 } = {}) {
+export function processRun({ slow = 60, cueDelay = 0, plane = 'ok', tryMs = null } = {}) {
   const dir = Deno.makeTempDirSync();
   try {
     Deno.mkdirSync(`${dir}/repo/devflow`, { recursive: true });
@@ -209,20 +223,38 @@ const answers = {
   '/workspaces/pronto/projects/p1/issues/i-1/links/': [],
 };
 globalThis.fetch = (url, init) => {
+  if (${JSON.stringify(plane)} === '401') return Promise.resolve(new Response('{"detail":"Invalid API key"}', { status: 401, headers: { 'content-type': 'application/json' } }));
   const a = init?.method && init.method !== 'GET' ? {} : answers[new URL(String(url)).pathname.replace('/api/v1', '')];
   return Promise.resolve(a === undefined ? new Response('{"error":"not faked"}', { status: 404, headers: { 'content-type': 'application/json' } }) : new Response(JSON.stringify(a), { status: 200 }));
 };
 `);
-    const env = { ...Deno.env.toObject(), PLANE_TOKEN: 'test-token', PLANE_CALLS_DIR: `${dir}/calls`, XDG_CACHE_HOME: `${dir}/cache`, PATH: `${dir}/bin:${Deno.env.get('PATH')}`, GITHUB_EVENT_PATH: `${dir}/event.json`, HOOK_DEADLINE_MS: '10000', ...(cueDelay ? { CUE: `${dir}/bin/cue` } : {}) };
+    const env = { ...Deno.env.toObject(), PLANE_TOKEN: 'test-token', PLANE_CALLS_DIR: `${dir}/calls`, XDG_CACHE_HOME: `${dir}/cache`, PATH: `${dir}/bin:${Deno.env.get('PATH')}`, GITHUB_EVENT_PATH: `${dir}/event.json`, HOOK_DEADLINE_MS: plane === '401' ? '30000' : '10000', ...(tryMs ? { HOOK_TRY_MS: String(tryMs) } : {}), ...(cueDelay ? { CUE: `${dir}/bin/cue` } : {}) };
     const t0 = Date.now();
     const r = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '-A', '--preload', `${dir}/plane.js`, new URL('../../devflow/hook.ts', import.meta.url).pathname, 'pr', `${dir}/repo`, '--warn'], env, stdout: 'piped', stderr: 'piped' }).outputSync();
     const ms = Date.now() - t0;
     const out = new TextDecoder().decode(r.stdout).replaceAll(dir, '<dir>');
-    return { code: r.code, early: ms < slow * 1000 / 2, lines: out.split('\n').filter(Boolean), err: new TextDecoder().decode(r.stderr).slice(0, 300) };
+    return { code: r.code, early: ms < slow * 1000 / 2, lines: out.split('\n').filter(Boolean), last: out.split('\n').filter(Boolean).at(-1) ?? null, err: new TextDecoder().decode(r.stderr).slice(0, 300) };
   } finally {
     try {
       Deno.kill(Number(Deno.readTextFileSync(`${dir}/gh.pid`).trim()), 'SIGTERM');
     } catch { /* gh was never run, or is gone */ }
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** The deadline and the retry window a hook has when nothing shortens them (the cases' process runs set HOOK_DEADLINE_MS and HOOK_TRY_MS). */
+export const defaults = () => ({ deadline: DEADLINE_MS, tryFor: TRY_FOR_MS });
+
+/** The real clock's `open` (gh through the shell) on a fake `gh` first on PATH that answers `state` ("OPEN", "MERGED"), or fails when it is "fail". */
+export async function openCheck(state) {
+  const dir = Deno.makeTempDirSync();
+  const was = Deno.env.get('PATH');
+  try {
+    Deno.writeTextFileSync(`${dir}/gh`, state === 'fail' ? '#!/bin/sh\necho "gh: HTTP 404: Not Found" >&2\nexit 1\n' : `#!/bin/sh\necho ${state}\n`, { mode: 0o755 });
+    Deno.env.set('PATH', `${dir}:${was}`);
+    return await realClock.open('https://github.com/acme/app/pull/9').then((v) => ({ open: v }), (e) => ({ threw: e.message }));
+  } finally {
+    Deno.env.set('PATH', was);
     Deno.removeSync(dir, { recursive: true });
   }
 }

@@ -37,6 +37,7 @@ cases: {
 		{call: "hookrun.planeTell", args: [{}], holds: {missing: true, status: 404, code: 1, say: _missing404, waits: 0, fetches: 2}, why: "Plane's 404 body, as read from it: {\"error\": \"The requested resource does not exist.\"}; asked once by the hook"},
 		{call: "hookrun.planeTell", args: [{warn: true}], holds: {code: 0, say: _missing404}},
 		{call: "hookrun.planeTell", args: [{body: "{\"detail\":\"Not found.\"}"}], holds: {missing: true, say: _missing404}, why: "the framework's own 404 is Plane's too"},
+		{call: "hookrun.planeTell", args: [{body: "{\"error\":\"Page not found.\"}", warn: true}], holds: {missing: false, status: 404, code: 1, say: "::error::ACME-7: the board could not be "}, why: "an unknown route answers a JSON error too: a wrong address is no missing issue, so even --warn ends red"},
 		{call: "hookrun.planeTell", args: [{body: "<html>Not Found</html>", ct: "text/html", warn: true}], holds: {missing: false, status: 404, code: 1, say: "::error::ACME-7: the board could not be "}, why: "a proxy's 404 page is no answer of the board's: tried again, then red even with --warn"},
 		{call: "hookrun.planeTell", args: [{status: 503, body: "{\"error\":\"down\"}"}], holds: {missing: false, status: 503, code: 1}, why: "the Plane class carries the status of any failure"},
 	]}
@@ -123,10 +124,41 @@ cases: {
 		{call: "hookrun.run", args: [{event: "closed", links: ["https://github.com/acme/app/pull/9"], unreadable: ["https://github.com/acme/app/pull/9"], failMove: true}], holds: {
 			code: 0, say: "#7 Review → Implementing", opens: 1, waits: [2000],
 			log: [
-				"devflow: WARNING: https://github.com/acme/app/pull/9 could not be read (gh: HTTP 404: Not Found): taken as not open",
+				"devflow: WARNING: https://github.com/acme/app/pull/9 could not be read (gh: HTTP 404: Not Found): taken as not open unless the issue entered Review after #5 closed",
 				"devflow: ACME-7's board update failed (try 1): plane PATCH /issues/i7/: 503 bad gateway; trying again in 2 s",
 			],
 		}, why: "pronto's job cannot read its pull requests (PRONTO-4248): the issue moves as it did before the check, gh is not asked again by the board's retry"},
+	]}
+
+	"the hook as a process ends red with the ::error:: line when Plane refuses its token, under --warn, with its default retry window cut short": {suite: "devflow", steps: [
+		{call: "hookrun.processRun", args: [{plane: "401", tryMs: 3000}], holds: {
+			code: 1, last: "::error::PRONTO-1: the board could not be read (plane GET /workspaces/pronto/projects/?per_page=100: 401 {\"detail\":\"Invalid API key\"}); its issue was not moved: re-run this job",
+		}, why: "a failed first read is not a warning: exit 1 under --warn, whatever cue's speed (the window, not the deadline, ends it)"},
+	]}
+
+	"the hook's default deadline is 8 minutes and its retry window 150 seconds; the real open check reads gh's state": {suite: "devflow", steps: [
+		{call: "hookrun.defaults", args: [], expect: {deadline: 480000, tryFor: 150000}},
+		{call: "hookrun.openCheck", args: ["OPEN"], expect: {open: true}},
+		{call: "hookrun.openCheck", args: ["MERGED"], expect: {open: false}},
+		{call: "hookrun.openCheck", args: ["fail"], holds: {threw: "gh pr view https://github.com/acme/app/pull/9: gh: HTTP 404: Not Found"}},
+	]}
+
+	"a comment whose answer was lost is not written again, and a move that worked says so when only its comment fails": {suite: "devflow", steps: [
+		{call: "hookrun.run", args: [{commentLost: true}], holds: {
+			code: 0, say: "#7 Review → Merged", waits: [2000],
+			wrote: ["link https://github.com/acme/app/pull/5", "move merged", "comment <p>Review → Merged: pull request #5 merged</p>"],
+		}, why: "stored but answered 504: the retry reads the comments, finds it and writes nothing"},
+		{call: "hookrun.run", args: [{commentFailsAlways: true}], holds: {
+			code: 1, wrote: ["link https://github.com/acme/app/pull/5", "move merged"],
+			say: "::error::ACME-7: the board could not be told about pull request #5 (plane POST comments: 503 bad gateway); its issue was moved (#7 Review → Merged) but the comment saying why was not written: re-run this job",
+		}, why: "the error does not say the issue was not moved when it was"},
+	]}
+
+	"a closed event whose other pull request cannot be read leaves an issue that entered Review after the close": {suite: "devflow", steps: [
+		{call: "hookrun.run", args: [{event: "closed", closedAt: "2026-11-17T10:00:00Z", links: ["https://github.com/acme/app/pull/6"], unreadable: ["https://github.com/acme/app/pull/6"], moves: [{to: "implementing", at: "2026-11-16T10:00:00Z"}, {to: "review", at: "2026-11-17T10:05:00Z"}]}], holds: {
+			code: 0, say: "ACME-7: stays (closed #5; it entered Review after that, and https://github.com/acme/app/pull/6 could not be read)", wrote: ["link https://github.com/acme/app/pull/5"],
+		}, why: "#6 opened after #5 closed and put the issue in Review, and pronto's gh cannot read #6: the history says so"},
+		{call: "hookrun.run", args: [{event: "closed", closedAt: "2026-11-17T10:00:00Z", links: ["https://github.com/acme/app/pull/6"], unreadable: ["https://github.com/acme/app/pull/6"], moves: [{to: "review", at: "2026-11-16T10:00:00Z"}]}], holds: {code: 0, say: "#7 Review → Implementing"}, why: "it has been in Review since before the close: it goes back, as before"},
 	]}
 
 	"the process ends when its work or its deadline does, though a flip step is still pending": {suite: "devflow", steps: [
@@ -142,16 +174,16 @@ cases: {
 		{call: "hookrun.finishRun", args: [{step: "hang"}], holds: {code: 1, flipped: 0, said: ["::error::ACME-7: the board did not answer in N minutes, so its issue was not moved: re-run this job"]}, why: "a call that never answers cannot keep the line from being printed"},
 		{call: "hookrun.finishRun", args: [{step: "fail"}], holds: {code: 1, flipped: 1, said: ["::error::ACME-7: down"]}, why: "the flip issues are filed even when the move failed"},
 		{call: "hookrun.finishRun", args: [{}], holds: {code: 0, flipped: 1, said: ["#7 Review → Merged"]}},
-		{call: "hookrun.finishRun", args: [{flips: "hang"}], holds: {code: 0, flipped: 1, said: ["#7 Review → Merged", "devflow: WARNING: the flip issues were not all filed in time"]}, why: "the move was told and its exit stands when only the flip issues do not finish"},
+		{call: "hookrun.finishRun", args: [{flips: "hang"}], holds: {code: 0, flipped: 1, said: ["#7 Review → Merged", "::warning::ACME-7: the flip issues of pull request #5 were not all filed in time"]}, why: "the move was told and its exit stands when only the flip issues do not finish"},
 	]}
 
 	"status reads a pull request as merged, with the time gh gives, and why names a Review issue whose pull request merged": {suite: "devflow", steps: [
 		{call: "hookrun.prState", args: [{state: "MERGED", mergedAt: "2026-11-17T10:00:00Z"}], expect: {read: true, pr: null, merged: "2026-11-17T10:00:00Z"}},
 		{call: "hookrun.prState", args: [{state: "CLOSED", mergedAt: null}], expect: {read: true, pr: null}, why: "closed unmerged is not merged"},
 		{call: "queue.whyIssueRun", args: [{state: "Review", links: ["https://github.com/acme/app/pull/6"], kinds: {"acme/app#6": "closed"}, view: {mergedAt: "2026-11-17T10:00:00Z"}}]},
-		{pick: ["cause"], expect: ["PR acme/app#6 merged, the board still says Review (the hook did not move it: re-run its job)"], why: "why says it as status does"},
+		{pick: ["cause"], expect: ["PR acme/app#6 merged, the board still says Review (the hook did not move it: re-run its job, or it was moved back by hand)"], why: "why says it as status does"},
 		{call: "queue.whyIssueRun", args: [{state: "Review", links: ["https://github.com/acme/app/pull/6"], kinds: {"acme/app#6": "closed"}, view: {mergedAt: "2026-11-17T14:50:00Z"}}]},
-		{pick: ["cause"], expect: ["no PR, no commits"], why: "merged ten minutes ago: its hook is still on it"},
+		{pick: ["cause"], expect: ["not stuck"], why: "merged ten minutes ago: its hook is still on it, and it is not 'no PR' either"},
 		{call: "queue.whyIssueRun", args: [{state: "Review", links: ["https://github.com/other/zzz/pull/3", "https://github.com/acme/app/pull/6"], kinds: {"other/zzz#3": "green", "acme/app#6": "closed"}, view: {mergedAt: "2026-11-17T10:00:00Z"}}]},
 		{pick: ["cause"], expect: ["unknown (PR other/zzz#3 is outside the flow's repositories: not read)"], why: "a pull request outside the flow's repositories leaves the cause unknown before any merged one is named"},
 	]}

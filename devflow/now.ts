@@ -300,8 +300,10 @@ export async function stuckCause(
   // An issue in Review whose pull request merged is one the board hook could not move (PRONTO-5039): said, with the cause, so its hook's job is
   // re-run. It costs no read: the pull request was read for this. Only once the merge is MERGE_GRACE_MS old (the hook is still on it before), and
   // never without the merge's time.
-  if (!open && merged && issue.review && Number.isFinite(merged.at) && now.getTime() - merged.at >= MERGE_GRACE_MS) {
-    const why = `PR ${merged.repo}#${merged.n} merged, the board still says Review (the hook did not move it: re-run its job)`;
+  if (!open && merged && issue.review && Number.isFinite(merged.at)) {
+    // Within the grace the hook is still on it: nothing to say (and not "no PR", which the merge answers).
+    if (now.getTime() - merged.at < MERGE_GRACE_MS) return { stuck: null, cause: "not stuck", known: true };
+    const why = `PR ${merged.repo}#${merged.n} merged, the board still says Review (the hook did not move it: re-run its job, or it was moved back by hand)`;
     return { stuck: { key: issue.key, state: issue.state, age: ageOf(issue.since, now), why }, cause: why, known: true };
   }
   const stuck = stuckOf({ key: issue.key, state: issue.state, since: issue.since, pr: open, commit: open ? null : await io.lastCommit(issue.key) }, now, hours);

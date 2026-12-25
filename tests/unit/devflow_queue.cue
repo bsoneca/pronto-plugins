@@ -519,7 +519,7 @@ cases: {
 			"https://github.com/acme/app/pull/14": {read: true, pr: null, merged: "2026-11-17T14:59:00Z"},
 			"https://github.com/acme/app/pull/13": {read: true, pr: null, merged: "2026-11-17T13:00:00Z"},
 		}}]}, {pick: ["0.json.stuck", "0.links"], expect: [
-			[{key: "ACME-4", state: "Review", age: "6h", why: "PR acme/app#9 merged, the board still says Review (the hook did not move it: re-run its job)"}],
+			[{key: "ACME-4", state: "Review", age: "6h", why: "PR acme/app#9 merged, the board still says Review (the hook did not move it: re-run its job, or it was moved back by hand)"}],
 			5,
 		], why: "only ACME-4 is named: a closed one, one merged a minute ago (its hook is still on it), one with another open pull request, and an Implementing issue are not, and each issue's links are read once, as before"},
 	]}
