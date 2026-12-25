@@ -93,18 +93,19 @@ export def refusals [compose: record]: nothing -> list<string> {
 # under the preview (a `-t preview=` tag).
 # A tenant's release (`--tenant`, `--host`) passes its namespace and host as the tags `tenant` and `tenantHost`, which the app's
 # release.cue binds into Node.tenant.
-def tags [preview: string, tenant: string = "", host: string = ""]: nothing -> list<string> {
-	(if ($preview | is-empty) { [] } else { [-t $"preview=($preview)"] }) | append (if ($tenant | is-empty) { [] } else { [-t $"tenant=($tenant)" -t $"tenantHost=($host)"] })
+def tags [preview: string, tenant: string = "", host: string = "", server: string = ""]: nothing -> list<string> {
+	(if ($preview | is-empty) { [] } else { [-t $"preview=($preview)"] }) | append (if ($server | is-empty) { [] } else { [-t $"server=($server)"] }) | append (if ($tenant | is-empty) { [] } else { [-t $"tenant=($tenant)" -t $"tenantHost=($host)"] })
 }
 
-def cue-export [cue_path: string, expr: string, preview: string, tenant: string, host: string, ...more: string]: nothing -> any {
-	let r = (do { cd ($cue_path | path dirname); ^cue export --expression $expr --out json ...(tags $preview $tenant $host) ($cue_path | path basename) ...$more } | complete)
+def cue-export [cue_path: string, expr: string, preview: string, tenant: string, host: string, ...more: string, --server: string = ""]: nothing -> any {
+	let r = (do { cd ($cue_path | path dirname); ^cue export --expression $expr --out json ...(tags $preview $tenant $host $server) ($cue_path | path basename) ...$more } | complete)
 	if $r.exit_code != 0 { error make {msg: $"($cue_path): ($expr): ($r.stderr | str trim)"} }
 	$r.stdout | from json
 }
 
 # The release's own settings (its Node), and the app's metadata, as release.cue states them.
-export def node-config [cue_path: string, preview: string, --tenant: string = "", --host: string = ""]: nothing -> record { cue-export $cue_path "Node" $preview $tenant $host }
+# `--server` names the server the release is for, as the tag `server` (the app's release.cue declares it; none given, no tag: the default server).
+export def node-config [cue_path: string, preview: string, --tenant: string = "", --host: string = "", --server: string = ""]: nothing -> record { cue-export $cue_path "Node" $preview $tenant $host --server $server }
 export def app-meta [cue_path: string, preview: string, --tenant: string = "", --host: string = ""]: nothing -> record {
 	cue-export $cue_path "{name: App.name, namespace: App.namespace, type: App.type, image: App.image, render: App.render}" $preview $tenant $host
 }
