@@ -3,7 +3,8 @@
 // app's flags and where they are live, the live value is asked of production's OFREP, and flow.js pendingFlags says
 // which wait for their flip. The line is what `status` and `pronto-devflow flags` print.
 import { cmd } from "../intents/shell.ts";
-import { driftFlags, newPending, pendingFlags, pendingLine, unavailableLines } from "./flow.js";
+import { driftFlags, newPending, pendingFlags, unavailableLines } from "./flow.js";
+import { pendingLine, withVerdicts } from "./flagcases.js";
 import { cueBin, type DevFlow } from "./spec.ts";
 
 type Run = (c: string, args: string[], cwd?: string, env?: Record<string, string>) => Promise<{ ok: boolean; out: string; err: string }>;
@@ -234,7 +235,7 @@ async function pendingIn(flow: DevFlow, now: Date, run: Run) {
       unavailable.push({ app, reason: (e as Error).message });
     }
   }
-  return { pending: pendingFlags(apps, flow.flagsHeld, now), drift: driftFlags(apps), unavailable };
+  return { pending: withVerdicts(pendingFlags(apps, flow.flagsHeld, now), apps) as { app: string; flag: string; age: string; note: string; cases: string | null }[], drift: driftFlags(apps), unavailable };
 }
 
 /** The flags `--new` has reported, kept between runs: one small JSON file of `app/flag` names, written whole to a temporary file and renamed. */
