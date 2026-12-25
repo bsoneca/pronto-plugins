@@ -20,29 +20,46 @@ export const isSite = (l: string) => /^[^\s#({}].*\{\s*$/.test(l);
 // Caddy matches path_regexp on the decoded path, so `/img%2Fv1.0/...` is `/img/v1.0/...` here. The regexp is case-INsensitive:
 // Go's regexp is case-sensitive, but Caddy's `handle /crud/*` matcher and its strip_prefix ignore case, so `/CRUD/v1.0/metadata`
 // missed the guard and reached daprd as `/v1.0/metadata` (PRONTO-916).
-export const GUARD = "  @daprapi path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)";
+/** The public prefixes whose handlers strip the prefix and proxy the rest to daprd (PRONTO-1462): the one list the guard's pattern is
+ * built from, and the one the README, the node release's probes and the apps' cases are held to (guard_test.ts reads each). */
+export const PREFIXES = ["crud", "img", "blobs", "electric"];
+export const GUARD = `  @daprapi path_regexp daprapi (?i)^/(${PREFIXES.join("|")})/v1\\.0(-alpha1)?(/|$)`;
+/** The guard's 404 body (PRONTO-1462): a probe tells the door's own 404 from PostgREST's PGRST125 (a JSON body) or a proxied one.
+ * A door built before this answered an empty body; the node release's probes accept both until every pin has moved. */
+export const BODY = "doorguard";
 export const BLOCK = [
   `  ${MARKER}`,
   GUARD,
   "  handle @daprapi {",
-  "    respond 404",
+  `    respond "${BODY}" 404`,
   "  }",
 ];
 
 /** The Caddyfile without any earlier guard: the marked block (whatever its content, so a case-sensitive one an adopter carries is
  * replaced, not kept), and a block that has the marker comment but not the begin/end lines (taken out through the `}` that closes its
- * `handle @daprapi`). */
+ * `handle @daprapi`). Only what lies between a block's own two ends is cut: where one end is missing it throws, naming both lines
+ * (1-based, `none` for the one not found), and no other Caddy line is touched (PRONTO-1462). */
 function without(lines: string[]): string[] {
-  const from = lines.indexOf(BEGIN), to = lines.indexOf(END);
-  if (from >= 0 && to > from) lines = [...lines.slice(0, from), ...lines.slice(to + 1)];
+  const at = (i: number) => (i < 0 ? "none" : String(i + 1));
+  for (let from = lines.indexOf(BEGIN); from >= 0 || lines.includes(END); from = lines.indexOf(BEGIN)) {
+    const to = from < 0 ? -1 : lines.indexOf(END, from + 1);
+    if (from < 0 || to < 0) {
+      throw new Error(`doorguard: docker/Caddyfile has a half of the guard's block (begin at line ${at(from)}, end at line ${at(from < 0 ? lines.indexOf(END) : to)}): remove the stray marker by hand, nothing was changed`);
+    }
+    lines = [...lines.slice(0, from), ...lines.slice(to + 1)];
+  }
   const m = lines.findIndex((l) => l.trim() === MARKER);
   if (m >= 0) {
     let end = m + 1;
     while (end < lines.length && !/^\s*handle @daprapi \{/.test(lines[end]) && /^\s*(@daprapi |#)/.test(lines[end])) end++;
-    if (end < lines.length && /^\s*handle @daprapi \{/.test(lines[end])) {
+    const handle = end;
+    if (handle < lines.length && /^\s*handle @daprapi \{/.test(lines[handle])) {
       while (end < lines.length && lines[end] !== "  }") end++;
-      lines = [...lines.slice(0, m), ...lines.slice(end + 1)];
     }
+    if (handle >= lines.length || end >= lines.length || !/^\s*handle @daprapi \{/.test(lines[handle])) {
+      throw new Error(`doorguard: docker/Caddyfile has the guard's marker at line ${m + 1} but not the whole \`handle @daprapi { … }\` after it (its end: ${at(end >= lines.length ? -1 : end)}): remove it by hand, nothing was changed`);
+    }
+    lines = [...lines.slice(0, m), ...lines.slice(end + 1)];
   }
   return lines;
 }
