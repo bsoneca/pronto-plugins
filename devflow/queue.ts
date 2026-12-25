@@ -692,7 +692,7 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
   const stuck = await phase("stuck", async () => await Promise.all(held.map(async (i) => {
     const key = ctx.key(i);
     const urls = (await board.links(project, i.id)).map((l) => l.url);
-    return { key, ...await stuckCause({ key, state: ctx.stateName(i.state), since: i.updated_at ?? "", urls }, { repos: flow.prs.repos, pr: io.pr, lastCommit: io.lastCommit }, now, flow.stuckHours) };
+    return { key, ...await stuckCause({ key, state: ctx.stateName(i.state), since: i.updated_at ?? "", urls, review: ctx.roleAt(i.state) === "review" }, { repos: flow.prs.repos, pr: io.pr, lastCommit: io.lastCommit }, now, flow.stuckHours) };
   })));
   const stuckAll = stuck.ok ? stuck.value : [];
   const unknown = stuckAll.filter((s) => !s.known).map((s) => ({ key: s.key, cause: s.cause }));

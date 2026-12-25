@@ -2025,7 +2025,7 @@ export async function whyIssueRun(spec) {
   const f = boardOf(seed);
   const flow = { ...flowOf(seed), prs: { repos: MCP_REPOS, idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: ['review (practices)', 'review (security)'] } }, stuckHours: 6 };
   const calls = [];
-  const gh = mcpGh({ kinds: spec.kinds, timeline: spec.timeline }, calls);
+  const gh = mcpGh({ kinds: spec.kinds, timeline: spec.timeline, view: spec.view }, calls);
   const at = new Date(DEFAULT_NOW);
   const r = await whyIssue(f.board, 'p-acme', flow, 'ACME-1', at, { gh, repo: '/work/acme', git: () => Promise.resolve({ ok: false, out: '', err: '' }), say: (e) => String(e.message ?? e) });
   const lines = whyIssueLines(r, at);

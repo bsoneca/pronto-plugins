@@ -504,6 +504,25 @@ cases: {
 			"Implementing", 1, ["ACME-238 waits for the release holding #9: it holds no slot until then"], ["<p>waits for the release holding #9</p>"], ["link i-acme-238 https://github.com/acme/repo/pull/9", "createLabel waits-release", "setLabels ACME-238 l-1", "comment i-acme-238"],
 		], why: "a flip issue still waits for the release holding the fix, the label made on first use"},
 	]}
+	"status names an issue in Review whose pull request merged, with no read beyond the ones it makes for stuck (PRONTO-5039)": {suite: "devflow", steps: [
+		{call: "queue.statusRuns", args: [{now: "2026-11-17T15:00:00Z", commit: "2026-11-17T14:00:00Z", issues: [
+			{seq: 4, name: "merged under it", state: "Review", module: "aprende", updated: "2026-11-17T09:00:00Z", links: ["https://github.com/acme/app/pull/9"]},
+			{seq: 5, name: "closed unmerged", state: "Review", module: "aprende", updated: "2026-11-17T09:00:00Z", links: ["https://github.com/acme/app/pull/10"]},
+			{seq: 6, name: "merged, another open", state: "Review", module: "aprende", updated: "2026-11-17T09:00:00Z", links: ["https://github.com/acme/app/pull/11", "https://github.com/acme/app/pull/12"]},
+			{seq: 8, name: "merged a minute ago", state: "Review", module: "aprende", updated: "2026-11-17T09:00:00Z", links: ["https://github.com/acme/app/pull/14"]},
+			{seq: 7, name: "merged but implementing", state: "Implementing", module: "aprende", updated: "2026-11-17T09:00:00Z", links: ["https://github.com/acme/app/pull/13"]},
+		], prRead: {
+			"https://github.com/acme/app/pull/9": {read: true, pr: null, merged: "2026-11-17T13:00:00Z"},
+			"https://github.com/acme/app/pull/10": {read: true, pr: null},
+			"https://github.com/acme/app/pull/11": {read: true, pr: null, merged: "2026-11-17T13:00:00Z"},
+			"https://github.com/acme/app/pull/12": {read: true, pr: {ci: "pass", auto: true}},
+			"https://github.com/acme/app/pull/14": {read: true, pr: null, merged: "2026-11-17T14:59:00Z"},
+			"https://github.com/acme/app/pull/13": {read: true, pr: null, merged: "2026-11-17T13:00:00Z"},
+		}}]}, {pick: ["0.json.stuck", "0.links"], expect: [
+			[{key: "ACME-4", state: "Review", age: "6h", why: "PR acme/app#9 merged, the board still says Review (the hook did not move it: re-run its job, or it was moved back by hand)"}],
+			5,
+		], why: "only ACME-4 is named: a closed one, one merged a minute ago (its hook is still on it), one with another open pull request, and an Implementing issue are not, and each issue's links are read once, as before"},
+	]}
 	"a flip issue waiting for its release holds no slot, is not stuck, and status lists it apart (PRONTO-666)": {suite: "devflow", steps: [
 		{call: "queue.statusRuns", args: [{issues: [
 			{seq: 1, name: "busy", state: "Implementing", module: "aprende"},
