@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { stopOf, bisectUnit, bindSource, mountedAt, mountedInside, bisectUnitState, previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, releaseWhy, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, productionErrors, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { stopOf, bisectUnit, bindSource, mountedAt, mountedInside, bisectUnitState, previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, releaseWhy, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, planCheck, judge, addedBy, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, productionErrors, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -487,7 +487,7 @@ if (verb === "bisect") {
   // line is neither good nor bad (cron.js jsonlParse).
   let lastLedger = jsonlParse("", "verdict");
   const ledger = () => {
-    const f = `${dir}/verdicts.v2.jsonl`;
+    const f = `${dir}/verdicts.v3.jsonl`;
     try { lastLedger = readJsonl(f, "verdict", true); } catch (e) { say(`${f} could not be read (${e}): the bisect stops`); unlock(); Deno.exit(1); }
     return lastLedger.records;
   };
@@ -512,6 +512,33 @@ if (verb === "bisect") {
   const known: Record<string, string> = {};
   const settle = () => { const ev = evidence(); for (const c of list) known[c.sha] ??= "unknown"; for (const c of list) if (known[c.sha] === "unknown") known[c.sha] = verdict(c.sha, sig, ev); known[list.at(-1)!.sha] = "bad"; };
   if (!list.length) { say("no merge between: nothing to bisect"); unlock(); Deno.exit(0); }
+  // The bisect's checkout at `sha`, clean and trusted.
+  const checkoutAt = (sha: string) => {
+    if (!exists(`${bwt}/.git`)) must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", bwt, sha]);
+    must("git", ["checkout", "-q", "--detach", "-f", sha], bwt);
+    must("git", ["clean", "-ffdq"], bwt);
+    trust(`${bwt}/${appRel}`);
+  };
+  // The scenarios of `sha` as its runner reads them: the CUE export of tests/scenarios in the bisect's checkout at that commit (PRONTO-1732).
+  // `all` is the export; without it, `why`, and `sure`: whether that is a fact of the tree's own files (no scenario folder, no .cue file, an export
+  // that ran to its end and holds no scenarios) or may be the machine's. A failed export is never sure: `cue` exits 1 for a module it could not fetch
+  // or a registry that did not answer as for an error in the commit's files, and no exit code or message tells them apart, so a skip saved for it
+  // could hide a good commit for ever. It is inconclusive, and three tries end the bisect.
+  const scenariosOf = (sha: string): { all?: Record<string, { flags?: string[]; slow?: boolean }>; why: string; sure: boolean } => {
+    checkoutAt(sha);
+    const sdir = `${bwt}/${appRel}/tests/scenarios`;
+    let files: string[] = [];
+    try { files = [...Deno.readDirSync(sdir)].filter((f) => f.name.endsWith(".cue")).map((f) => `${sdir}/${f.name}`).sort(); }
+    catch (e) { return { why: `${sdir} could not be read (${e})`, sure: e instanceof Deno.errors.NotFound }; }
+    if (!files.length) return { why: `${sdir} holds no scenarios`, sure: true };
+    const r = sh(mise, ["x", "--", "cue", "export", ...files, "--out", "json"], `${bwt}/${appRel}`, Deno.env.toObject(), 3600);
+    const why = `the scenarios of ${sha.slice(0, 8)} do not export (${(r.err || r.out).split("\n")[0]})`;
+    if (!r.ok) return { why, sure: false };
+    try {
+      const all = JSON.parse(r.out).scenarios;
+      return all && typeof all === "object" ? { all, why: "", sure: true } : { why, sure: true };
+    } catch { return { why, sure: false }; }
+  };
   // A failure that flags, time or load decide is not the commit's: say so, bisect nothing.
   // The failed commit's scenarios as its runner reads them (the same CUE export, in the bisect's checkout at that commit),
   // asked only for a named rehearsal failure, the one case undecidable reads them for. A flag counts at any depth: the
@@ -528,22 +555,13 @@ if (verb === "bisect") {
       ledgerAppend(`${dir}/bisects.jsonl`, { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran: 0, fromRecords: 0, why });
       unlock(); Deno.exit(0);
     };
-    if (!exists(`${bwt}/.git`)) must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", bwt, failed.commit]);
-    must("git", ["checkout", "-q", "--detach", "-f", failed.commit], bwt);
-    must("git", ["clean", "-ffdq"], bwt);
-    trust(`${bwt}/${appRel}`);
-    const sdir = `${bwt}/${appRel}/tests/scenarios`;
-    let files: string[] = [];
-    try { files = [...Deno.readDirSync(sdir)].filter((f) => f.name.endsWith(".cue")).map((f) => `${sdir}/${f.name}`).sort(); } catch (e) { unknown(`${sdir} could not be read (${e})`); }
-    if (!files.length) unknown(`${sdir} holds no scenarios`);
-    const r = sh(mise, ["x", "--", "cue", "export", ...files, "--out", "json"], `${bwt}/${appRel}`, Deno.env.toObject(), 3600);
-    let all: Record<string, { flags?: string[]; slow?: boolean }> | undefined;
-    try { all = r.ok ? JSON.parse(r.out).scenarios : undefined; } catch { all = undefined; }
-    if (!all) unknown(`the scenarios of ${failed.commit.slice(0, 8)} do not export (${(r.err || r.out).split("\n")[0]})`);
-    const missing = sig.names.filter((n) => !(n in all!));
+    const found = scenariosOf(failed.commit);
+    if (!found.all) unknown(found.why);
+    const all = found.all!;
+    const missing = sig.names.filter((n) => !(n in all));
     if (missing.length) unknown(`${failed.commit.slice(0, 8)} has no scenario ${missing.join(", ")}`);
     const flagged = (v: unknown): boolean => Array.isArray(v) ? v.some(flagged) : v !== null && typeof v === "object" ? Object.entries(v).some(([k, x]) => ((k === "flag" || k === "unless" || k === "flags") && (Array.isArray(x) ? x.length > 0 : !!x)) || flagged(x)) : false;
-    return Object.entries(all!).map(([id, sc]) => ({ id, flags: flagged(sc), slow: sc.slow === true }));
+    return Object.entries(all).map(([id, sc]) => ({ id, flags: flagged(sc), slow: sc.slow === true }));
   })();
   const never = undecidable(sig, text, specs, Deno.loadavg()[0], navigator.hardwareConcurrency, (failed.flaked as string[] | undefined) ?? []);
   if (never) {
@@ -572,7 +590,7 @@ if (verb === "bisect") {
   if (!dry) { const h = halt(); if (h) stop(h); }
   // The check runs the old commits' code as this account, which a keyless rehearsal exists to keep from it: records only, nothing run.
   if (keyless || badAs) stop(`PRONTO_REHEARSE_AS is set: the bisect would run old commits' code as the release account, so it is skipped; no commit named`);
-  const verdicts = (sha: string, v: string) => ledgerAppend(`${dir}/verdicts.v2.jsonl`, { commit: sha, kind: sig.kind, names: sig.names, verdict: v, at: new Date().toISOString() });
+  const verdicts = (sha: string, v: string) => ledgerAppend(`${dir}/verdicts.v3.jsonl`, { commit: sha, kind: sig.kind, names: sig.names, verdict: v, at: new Date().toISOString() });
   // The failing check on a commit's tree: ONLY the failed scenarios, slowed as the rehearsal runs
   // them, in its own process group, with no time limit (a line every 5 minutes says it is still running).
   // A signal stops the check's group (TERM, then KILL after 30 s) and gives the lock back first, so a
@@ -592,13 +610,29 @@ if (verb === "bisect") {
     });
   }
   const check = async (sha: string) => {
-    const repoWt = exists(`${bwt}/.git`);
-    if (!repoWt) must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", bwt, sha]);
-    must("git", ["checkout", "-q", "--detach", "-f", sha], bwt);
-    must("git", ["clean", "-ffdq"], bwt);
-    trust(`${bwt}/${appRel}`);
-    // verdicts.v2.jsonl: a check now runs its scenarios fresh (SCENARIOS_ALL) and as asked (no inherited ONLY), so a
-    // verdict an earlier rule saved is never read again (PRONTO-683).
+    // A check that ended without judging the commit (killed, no verdict, an unreadable one) leaves the run open for the next
+    // bisect, twice; the third such check records the bisect as stopped, so one stuck run never holds back the later ones.
+    const inconclusive = (why: string): never => {
+      ledgerAppend(`${dir}/inconclusive.jsonl`, { of: failed.started, commit: sha, why, at: new Date().toISOString() });
+      // A line that cannot be read is skipped and said; a file that cannot be read at all stops the bisect, recorded, rather than counting as no attempts.
+      let tries: { of?: string }[];
+      try { tries = jsonl(`${dir}/inconclusive.jsonl`, "inconclusive", true); }
+      catch (e) { return stop(`${why}; ${dir}/inconclusive.jsonl could not be read (${e}): the bisect stops, no commit named`) as never; }
+      if (tries.filter((r) => r.of === failed.started).length >= 3) return stop(`${why}: the third inconclusive check of run ${failed.started}, the bisect stops, no commit named`) as never;
+      say(`${why}: the bisect stops unrecorded, to be run again`); unlock(); Deno.exit(1);
+    };
+    // The commit's testability is decided here, from the tree's own files, before any setup or check (PRONTO-1732): a named check is judged only on
+    // the named scenarios the tree has, and a tree where they cannot run is a skip, never good. Only a fact of the tree is saved as a skip.
+    let only: string[] = [];
+    if (sig.names.length) {
+      const sc = scenariosOf(sha);
+      const plan = planCheck({ ids: sc.all ? Object.keys(sc.all) : null, writesVerdict: exists(`${bwt}/${appRel}/tests/scenarios/verdict.ts`), unsure: sc.all || sc.sure ? "" : sc.why }, sig);
+      if ("inconclusive" in plan) inconclusive(`${plan.inconclusive}, so ${sha.slice(0, 8)} is not judged`);
+      if ("skip" in plan) { say(`${sha.slice(0, 8)}: skipped, ${plan.skip}`); return "skip"; }
+      only = plan.only;
+    } else checkoutAt(sha);
+    // verdicts.v3.jsonl: a check runs its scenarios fresh (SCENARIOS_ALL) and as asked (no inherited ONLY), and a commit is good only when
+    // the named scenarios ran and passed on it, so a verdict an earlier rule saved is never read again (PRONTO-683, PRONTO-1732).
     // Nothing inherited narrows or hands off the check (ONLY, ONLY_ABSENT, a SCENARIOS_QUEUE another run claims from), and
     // it runs without INTEGRATE_LOCAL_DRIVERS=all, so integrate@local never stamps the tree for a release (tests/slot.ts
     // stamps only in that mode); SLOW=1 and SCENARIOS_ALL=1 are what that mode would have given the scenarios.
@@ -611,24 +645,11 @@ if (verb === "bisect") {
     for (const k of Object.keys(inherited)) if (/^FLAG/.test(k)) delete inherited[k];
     for (const k of ["ONLY", "ONLY_ABSENT", "SCENARIOS_QUEUE", "SCENARIOS_VERDICT", "INTEGRATE_LOCAL_DRIVERS", "STACK_SLOT", "STACK_JOB", "STACK_WEIGHT", "APP_URL", "ORIGIN", "PRONTO_GATE_DIR", "STUDIO_K8S_ONLY", "STUDIO_K8S_CANDIDATE_REF", "GITHUB_ACTIONS", "INTEGRATE_K8S_SLOTTED"]) delete inherited[k];
     // A named check is judged on the scenarios' own verdict, in a directory of its own (no other user can take its path).
-    verdictDir = sig.names.length ? Deno.makeTempDirSync({ prefix: "bisect-verdict." }) : "";
-    const env: Record<string, string> = { ...inherited, MISE_TRUSTED_CONFIG_PATHS: trustedPaths(inherited, Deno.realPathSync(`${bwt}/${appRel}`)), SLOW: "1", STACK_WAIT_MINUTES: "525600", SCENARIOS_ALL: "1", ...(sig.names.length ? { ONLY: sig.names.join(","), ONLY_ABSENT: "pass", SCENARIOS_VERDICT: `${verdictDir}/verdict.json` } : {}) };
+    verdictDir = only.length ? Deno.makeTempDirSync({ prefix: "bisect-verdict." }) : "";
+    const env: Record<string, string> = { ...inherited, MISE_TRUSTED_CONFIG_PATHS: trustedPaths(inherited, Deno.realPathSync(`${bwt}/${appRel}`)), SLOW: "1", STACK_WAIT_MINUTES: "525600", SCENARIOS_ALL: "1", ...(only.length ? { ONLY: only.join(","), SCENARIOS_VERDICT: `${verdictDir}/verdict.json` } : {}) };
     // SCENARIOS_ALL=1: a named scenario runs whatever an older green record of the same inputs says (release runs no
     // longer refresh the selection cache, so it can be stale for exactly the scenario that failed).
-    // ONLY_ABSENT=pass: the harness (cddde28) fails a run whose ONLY names a scenario the tree lacks; an older commit
-    // without the failing scenario is no evidence it caused it (PRONTO-778 carries the rest of the bisect's rules).
     delete env.STACK_PRIORITY;
-    // A check that ended without judging the commit (killed, no verdict, an unreadable one) leaves the run open for the next
-    // bisect, twice; the third such check records the bisect as stopped, so one stuck run never holds back the later ones.
-    const inconclusive = (why: string): never => {
-      ledgerAppend(`${dir}/inconclusive.jsonl`, { of: failed.started, commit: sha, why, at: new Date().toISOString() });
-      // A line that cannot be read is skipped and said; a file that cannot be read at all stops the bisect, recorded, rather than counting as no attempts.
-      let tries: { of?: string }[];
-      try { tries = jsonl(`${dir}/inconclusive.jsonl`, "inconclusive", true); }
-      catch (e) { return stop(`${why}; ${dir}/inconclusive.jsonl could not be read (${e}): the bisect stops, no commit named`) as never; }
-      if (tries.filter((r) => r.of === failed.started).length >= 3) return stop(`${why}: the third inconclusive check of run ${failed.started}, the bisect stops, no commit named`) as never;
-      say(`${why}: the bisect stops unrecorded, to be run again`); unlock(); Deno.exit(1);
-    };
     const logf = `${dir}/${sha.slice(0, 8)}.log`;
     // What runs now (setup, then the check), in `group`: the beat says it is still going, and a run that takes the lock meanwhile stops it, its group TERM, then KILL after BISECT_GRACE.
     let what = "setup";
@@ -668,21 +689,7 @@ if (verb === "bisect") {
     const p = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", ...lowPriority(["sh", "-c", b.command], Deno.build.os)], cwd: `${bwt}/${appRel}`, env, clearEnv: true, stdin: "null", stdout: "piped", stderr: "piped" }).spawn();
     group = p.pid;
     const f = Deno.openSync(logf, { write: true, create: true, truncate: true });
-    // The runner's absence line is kept as the log streams by (a named check only), never by reading the whole log back.
-    const absentRe = /scenarios: ONLY names no scenario of this tree \(ONLY_ABSENT=pass\): ([\w,. -]+)/;
-    let absentLine = "";
-    await Promise.all([p.stdout, p.stderr].map(async (s) => {
-      const dec = new TextDecoder();
-      let carry = "";
-      for await (const c of s) {
-        f.writeSync(c);
-        if (!sig.names.length || absentLine) continue;
-        const lines = (carry + dec.decode(c, { stream: true })).split("\n");
-        carry = lines.pop()!.slice(-4096);
-        absentLine = lines.map((l) => l.match(absentRe)?.[1]).find(Boolean) ?? "";
-      }
-      if (sig.names.length && !absentLine) absentLine = carry.match(absentRe)?.[1] ?? "";
-    }));
+    await Promise.all([p.stdout, p.stderr].map(async (st) => { for await (const c of st) f.writeSync(c); }));
     f.close();
     const { code } = await p.status;
     clearInterval(beat);
@@ -690,27 +697,14 @@ if (verb === "bisect") {
     group = 0;
     // No file is no verdict; any other read error is the machine's.
     let unread = "";
-    const named = sig.names.length ? await readVerdict(`${verdictDir}/verdict.json`).catch((e) => { if (!(e instanceof Deno.errors.NotFound)) unread = String(e); return undefined; }) : undefined;
+    const named = only.length ? await readVerdict(`${verdictDir}/verdict.json`).catch((e) => { if (!(e instanceof Deno.errors.NotFound)) unread = String(e); return undefined; }) : undefined;
     if (verdictDir) { Deno.removeSync(verdictDir, { recursive: true }); verdictDir = ""; }
     if (yielded) stop(stopsBisect(yielded, starter, true, null, null)!);
-    if (unread) inconclusive(`the check on ${sha.slice(0, 8)} left a verdict that could not be read (${unread})`);
-    // Every named scenario absent from this tree (ONLY_ABSENT=pass, the runner's line, behind any prefix a log adds): it
-    // cannot have failed here.
-    const absent = absentLine.split(",").map((n) => n.trim());
-    // A named failure is judged by the scenarios' verdict alone: integrate@local also runs Premium and the other suites, so
-    // its exit can fail on something that is not the named scenario. With no verdict (a tree older than verdict files, a
-    // runner that died) the commit is not judged.
-    // Good only when every named scenario this tree has ran here and passed (none skipped, cached or run by another lane).
-    if (sig.names.length) {
-      // A tree that writes verdicts but left none died before its scenarios ended: the run stays open for the next bisect.
-      if (!named && exists(`${bwt}/${appRel}/tests/scenarios/verdict.ts`)) inconclusive(`the check on ${sha.slice(0, 8)} left no scenario verdict`);
-      if (!named) stop(`the check on ${sha.slice(0, 8)} left no scenario verdict (its tree writes none): the bisect stops, no commit named`);
-      return named!.failedIds.some((id) => sig.names.includes(id)) ? "bad" : named!.failed === 0 && !named!.skipped && !named!.cached && !named!.byOtherLane && named!.passed >= new Set(sig.names.filter((n) => !absent.includes(n))).size ? "good" : stop(`the check on ${sha.slice(0, 8)} did not run ${sig.names.join(", ")} to an end: the bisect stops, no commit named`) as never;
-    }
-    // An unnamed check killed by a signal or exiting 3 (no verdict) did not judge the commit.
-    // Nor did a command the shell could not run (126, 127).
-    if (inconclusiveExit(code)) inconclusive(`the check on ${sha.slice(0, 8)} ended without a verdict (exit ${code})`);
-    return code === 0 ? "good" : "bad";
+    // A named check is judged by the scenarios' verdict alone: integrate@local also runs Premium and the other suites, so its exit can fail on
+    // something that is not the named scenarios. An unnamed one is judged by its exit, and a command that never judged (killed by a signal, exit 3, 126, 127) is inconclusive too.
+    const v = judge({ verdict: named, unread, code, only });
+    if (v === "inconclusive") inconclusive(unread ? `the check on ${sha.slice(0, 8)} left a verdict that could not be read (${unread})` : !only.length ? `the check on ${sha.slice(0, 8)} ended without a verdict (exit ${code})` : !named ? `the check on ${sha.slice(0, 8)} left no scenario verdict` : `the check on ${sha.slice(0, 8)} did not run ${only.join(", ")} to an end (skipped, cached, run by another lane or failed on another scenario)`);
+    return v;
   };
   // The check must fail here on the failing commit too (an explicit failure: a pass or a timeout is
   // not), or there is nothing to bisect with. A release failure shows in the cloud (the rc preview),
@@ -732,7 +726,7 @@ if (verb === "bisect") {
     }
     const not = unreproduced(sig.kind, v);
     reproduced = !not;
-    if (not) { why = not; step = { range: sig.kind === "release" ? list : [] }; }
+    if (not) { why = not; step = { range: sig.kind === "release" && v !== "skip" ? list : [] }; }
   }
   if (!dry && reproduced) {
     for (; "test" in step; step = next(list, known)) {
@@ -752,15 +746,26 @@ if (verb === "bisect") {
     say(`records cover ${fromRecords} of ${list.length}; would run the check (${sig.names.length ? `ONLY=${sig.names.join(",")}` : "whole"}, SLOW=1) on ${plan[0]} first, about ${Math.ceil(Math.log2(list.length))} checks at most (if each said bad: ${plan.join(", ")})`);
   }
   // A damaged verdict line could be newer evidence for a commit this result rests on (a lost "good" leaves an older "bad" standing): nobody is named, nothing recorded.
-  if ("culprit" in step) { ledger(); if (verdictDoubt(lastLedger.records, lastLedger.lines, lastLedger.damaged, sig, list.map((c) => c.sha))) stop(`a damaged line of ${dir}/verdicts.v2.jsonl sits after verdicts this result rests on: it may hold a newer verdict of a commit, so no commit is named (${(step.culprit as { sha: string }).sha.slice(0, 8)} stands as the culprit on the readable ones); nothing recorded`, "no"); }
+  if ("culprit" in step) { ledger(); if (verdictDoubt(lastLedger.records, lastLedger.lines, lastLedger.damaged, sig, list.map((c) => c.sha))) stop(`a damaged line of ${dir}/verdicts.v3.jsonl sits after verdicts this result rests on: it may hold a newer verdict of a commit, so no commit is named (${(step.culprit as { sha: string }).sha.slice(0, 8)} stands as the culprit on the readable ones); nothing recorded`, "no"); }
   const result: Record<string, unknown> = { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords, ...(why ? { why } : {}), ...(damageList().length ? { damaged: damageList() } : {}) };
   if ("culprit" in step) {
     const c = step.culprit as { sha: string; pr: number | null; branch: string | null; subject: string };
     Object.assign(result, { culprit: c.sha, pr: c.pr, branch: c.branch, subject: c.subject });
     say(`culprit ${c.sha.slice(0, 8)} ${c.subject}`);
   } else if ("range" in step && (step.range as unknown[]).length) {
-    result.range = (step.range as { sha: string }[]).map((c) => c.sha);
-    say(`narrowed to ${(step.range as { sha: string; pr: number | null }[]).map((c) => `${c.sha.slice(0, 8)}${c.pr ? ` (#${c.pr})` : ""}`).join(", ")}`);
+    const range = step.range as { sha: string; pr: number | null }[];
+    result.range = range.map((c) => c.sha);
+    say(`narrowed to ${range.map((c) => `${c.sha.slice(0, 8)}${c.pr ? ` (#${c.pr})` : ""}`).join(", ")}`);
+    // A skip is a commit the named scenarios cannot run on: it was not tested, so the range names no single commit. The commit that added the scenarios
+    // is a note beside the range (they fail there, earlier commits cannot run them), never a verdict.
+    const skipped = range.filter((c) => known[c.sha] === "skip");
+    if (skipped.length) {
+      result.skipped = skipped.map((c) => c.sha);
+      say(`not tested (the named scenarios cannot run there): ${skipped.map((c) => c.sha.slice(0, 8)).join(", ")}`);
+      const has = Object.fromEntries(range.map((c) => [c.sha, Object.fromEntries(sig.names.map((n) => [n, sh("git", ["--git-dir", repo, "grep", "-q", "-F", "-e", n, c.sha, "--", `${appRel}/tests/scenarios`]).ok]))]));
+      const added = addedBy(range, known, sig.names, has);
+      if (added.length) { result.added = added; for (const a of added) say(`${a.sha.slice(0, 8)} added ${a.scenario}, which fails there; earlier commits cannot run it`); }
+    }
   }
   if (dry) { say("dry: nothing run, told or written"); Deno.exit(0); }
 
@@ -769,7 +774,7 @@ if (verb === "bisect") {
   const prior = bisects;
   const said = prior.some((x) => x.culprit && x.culprit === result.culprit && x.notified);
   if (!result.culprit && (result.range || why) && !quiet) {
-    result.notified = tellNote(notify, `release-cron (${app}) failed ${failed.started} on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}). Bisect: ${why || "no commit left to test"}. ${result.range ? `The culprit is one of: ${list.filter((c) => (result.range as string[]).includes(c.sha)).map((c) => `${c.sha.slice(0, 8)}${c.pr ? ` #${c.pr}${c.branch ? ` ${c.branch}` : ""}` : ""}`).join(", ")}.` : "No commit is blamed: look at what else ran on the machine then."} Log: ${state}/runs/${failed.started}.log`, `release-cron-bisect-${failed.started.replace(/[^0-9A-Za-z-]/g, "")}.md`, "release-cron bisect") || undefined;
+    result.notified = tellNote(notify, `release-cron (${app}) failed ${failed.started} on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}). Bisect: ${why || "no commit left to test"}. ${result.range ? `The culprit is one of: ${list.filter((c) => (result.range as string[]).includes(c.sha)).map((c) => `${c.sha.slice(0, 8)}${c.pr ? ` #${c.pr}${c.branch ? ` ${c.branch}` : ""}` : ""}`).join(", ")}.${result.skipped ? ` Not tested, the named scenarios cannot run there: ${(result.skipped as string[]).map((x) => x.slice(0, 8)).join(", ")}.` : ""}${(result.added as { sha: string; scenario: string }[] | undefined)?.map((a) => ` ${a.sha.slice(0, 8)} added ${a.scenario}, which fails there; earlier commits cannot run it.`).join("") ?? ""}` : "No commit is blamed: look at what else ran on the machine then."} Log: ${state}/runs/${failed.started}.log`, `release-cron-bisect-${failed.started.replace(/[^0-9A-Za-z-]/g, "")}.md`, "release-cron bisect") || undefined;
   }
   if (result.culprit && result.pr && !said && !quiet) {
     const info = prInfo(slug, result.pr as number);

@@ -604,7 +604,7 @@ export const verdict = (commit, sig, ev) => {
   return seen.length ? seen.at(-1)[1] : "unknown";
 };
 
-// The JSON-lines files release-cron keeps (runs.jsonl, bisect/bisects.jsonl, bisect/inconclusive.jsonl, bisect/verdicts.v2.jsonl, flaked.jsonl) and the
+// The JSON-lines files release-cron keeps (runs.jsonl, bisect/bisects.jsonl, bisect/inconclusive.jsonl, bisect/verdicts.v3.jsonl, flaked.jsonl) and the
 // ones it reads of others' (the rehearsals' and releases' records), one record a line (PRONTO-991). A line that cannot be read (an append cut off by a
 // crash, two records run together) is reported and skipped; the lines that can be read are kept, and a damaged line is never read as a record, so it
 // decides nothing. `shape` names what a record of that file must be; `line` is the file's own line number, `text` the line cut to 120 characters.
@@ -616,7 +616,7 @@ const recordShapes = {
   bisects: (r) => isObject(r) && isStr(r.of),
   inconclusive: (r) => isObject(r) && isStr(r.of) && isStr(r.commit),
   flaked: (r) => isObject(r) && isStr(r.scenario),
-  verdict: (r) => isObject(r) && isStr(r.commit) && typeof r.kind === "string" && (r.verdict === "good" || r.verdict === "bad") && (r.names === undefined || (Array.isArray(r.names) && r.names.every((n) => typeof n === "string"))),
+  verdict: (r) => isObject(r) && isStr(r.commit) && typeof r.kind === "string" && (r.verdict === "good" || r.verdict === "bad" || r.verdict === "skip") && (r.names === undefined || (Array.isArray(r.names) && r.names.every((n) => typeof n === "string"))),
 };
 export const jsonlParse = (text, shape = "object") => {
   const ok = recordShapes[shape];
@@ -629,7 +629,7 @@ export const jsonlParse = (text, shape = "object") => {
   });
   return { records, lines, damaged };
 };
-// The bisect's verdict ledger: only "good" and "bad" are verdicts.
+// The bisect's verdict ledger: "good", "bad" and "skip" (the named scenarios cannot run on that tree) are verdicts.
 export const ledgerParse = (text) => { const { records, damaged } = jsonlParse(text, "verdict"); return { verdicts: records, damaged: damaged.map((d) => d.why === "not a record" ? { ...d, why: "not a verdict record" } : d) }; };
 // Whether a damaged line sits after a record (`line`: the record's own line number): what it was may have been a later record, so a decision
 // that rests on the record, and on nothing after it, cannot be made. A runs.jsonl line torn after the last release read may be a newer release.
@@ -660,9 +660,11 @@ export const ledgerAppend = (file, record) => {
 };
 
 // The next step of the search over `commits` (oldest first; the commit before them is good, the
-// last is bad), given each one's verdict (`known`: sha -> good|bad|unknown). Done: the first bad
-// commit after the last good one before it, when they are adjacent; else the commit in the middle
-// of those whose verdict is unknown; `range` when none is left to test.
+// last is bad), given each one's verdict (`known`: sha -> good|bad|skip|unknown). A skip (PRONTO-1732: the
+// named scenarios cannot run on that tree) is never tested and says nothing, as in `git bisect skip`: the search goes on
+// past it, and adjacency counts through it. Done: the first bad commit right after the last good one before it;
+// else the commit in the middle of those whose verdict is unknown; `range` (the skips, then the bad commit) when
+// none is left to test, so a bad commit behind only skips is not named as the culprit.
 export const next = (commits, known) => {
   const v = (i) => known[commits[i].sha] ?? "unknown";
   let bad = commits.findIndex((_, i) => v(i) === "bad");
@@ -676,12 +678,45 @@ export const next = (commits, known) => {
   return { test: commits[open[Math.floor((open.length - 1) / 2)]] };
 };
 
+// What a check on one tree may be, decided before it runs, from the tree's own files (PRONTO-1732): a commit is good only when the
+// named scenarios ran and passed on it, so a tree where they cannot run is skipped, never good. `ids` are the tree's scenario ids
+// (null when its export holds none: a fact of the tree's files), `writesVerdict` whether it has tests/scenarios/verdict.ts, `unsure` why the export could
+// not be judged ("" when it could: a failed `cue`, whether killed, out of memory or time, or short of a module it could not fetch, says nothing sure of the tree). {skip: why}, only for what is
+// a fact of the tree and so is saved; {inconclusive: why} when the run, not the tree, may be at fault; or {only: the named ids the
+// tree has}: a partly absent set runs the present ids alone.
+export const planCheck = ({ ids, writesVerdict, unsure = "" }, sig) => {
+  if (!writesVerdict) return { skip: "its tree writes no scenario verdict (older than tests/scenarios/verdict.ts)" };
+  if (unsure) return { inconclusive: unsure };
+  if (!ids) return { skip: "its scenarios export none" };
+  const only = sig.names.filter((n) => ids.includes(n));
+  return only.length ? { only } : { skip: `its tree has none of ${sig.names.join(", ")}` };
+};
+
+// The verdict of a check that ran: `verdict` is the scenarios' own (undefined: none left), `unread` why it could not be read ("" when
+// it could), `code` the command's exit, `only` the named ids it ran (none: an unnamed check, judged by its exit). A named check is bad
+// when one of `only` failed, good when every one passed and none was skipped, cached or run by another lane; anything else judged
+// nothing and is inconclusive (the run stays open, the rule of three).
+export const judge = ({ verdict, unread, code, only }) => {
+  if (unread) return "inconclusive";
+  if (!only.length) return inconclusiveExit(code) ? "inconclusive" : code === 0 ? "good" : "bad";
+  if (!verdict) return "inconclusive";
+  if (verdict.failedIds.some((id) => only.includes(id))) return "bad";
+  return verdict.failed === 0 && !verdict.skipped && !verdict.cached && !verdict.byOtherLane && verdict.passed >= new Set(only).size ? "good" : "inconclusive";
+};
+
+// What a range of the bisect says when its commits but the last are skips: the last commit added the scenarios (`has`: sha -> name ->
+// whether its tree has it), which fail there, and earlier commits cannot run them. {sha, scenario} for each; none for another range.
+export const addedBy = (range, known, names, has) => range.length > 1 && range.slice(0, -1).every((c) => known[c.sha] === "skip")
+  ? names.flatMap((n) => { const c = introducedBy(range, Object.fromEntries(range.map((m) => [m.sha, has[m.sha]?.[n] ?? false])), false); return c ? [{ sha: c.sha, scenario: n }] : []; })
+  : [];
+
 // Whether a bisect may name a commit, from the failing commit's own check: "bad" reproduced the run's
 // failure, and the search goes on; anything else did not, and the why says so. A release failure the
 // check passes showed only in the cloud (the rc preview). A rehearsal failure the check passes came
 // from the run's conditions, not its tree: once every flagd on the machine was killed from
 // outside mid-rehearsal, and the bisect, assuming the failing commit bad, blamed the last PR merged.
 export const unreproduced = (kind, v) => v === "bad" ? null :
+  v === "skip" ? "the named scenarios cannot run on the failing commit, so its failure cannot be reproduced: not bisected" :
   `the check ${v === "good" ? "passes" : "did not finish"} here on the failing commit: ${kind === "release" ? "a failure only the cloud shows" : "a failure of the run's conditions (a service stopped from outside, the machine), not of a commit"}, not bisected`;
 
 // Whether a failed run's failure is one a bisect cannot decide, whatever it names: a failure that
@@ -784,7 +819,7 @@ export const sessionOf = (body) => (body ?? "").match(/local_[0-9a-f]{8}-[0-9a-f
 
 // The bisect's one line, for the run's detail and `report`.
 export const bisectLine = (b) =>
-  `${b.of}: ${b.culprit ? `culprit ${b.culprit.slice(0, 8)}${b.pr ? ` (PR #${b.pr}${b.branch ? `, ${b.branch}` : ""})` : ""}` : b.range ? `narrowed to ${b.range.map((s) => s.slice(0, 8)).join(" ")}` : b.why ?? "undecided"}; checks run ${b.ran ?? 0}, from records ${b.fromRecords ?? 0}${b.notified ? `; told ${b.notified}` : ""}`;
+  `${b.of}: ${b.culprit ? `culprit ${b.culprit.slice(0, 8)}${b.pr ? ` (PR #${b.pr}${b.branch ? `, ${b.branch}` : ""})` : ""}` : b.range ? `narrowed to ${b.range.map((s) => s.slice(0, 8)).join(" ")}${(b.added ?? []).map((a) => `; ${a.sha.slice(0, 8)} added ${a.scenario}, which fails there; earlier commits cannot run it`).join("")}` : b.why ?? "undecided"}; checks run ${b.ran ?? 0}, from records ${b.fromRecords ?? 0}${b.notified ? `; told ${b.notified}` : ""}`;
 
 // --- New-feature scenarios: pronto's gcp release ships when only they fail. ---
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the bisect's verdict ledger (PRONTO-991): bash release-cron/ledger_test.sh (deno, git; no network). bisect/verdicts.v2.jsonl holds a line a verdict; a line that cannot be read
+# Checks the bisect's verdict ledger (PRONTO-991): bash release-cron/ledger_test.sh (deno, git; no network). bisect/verdicts.v3.jsonl holds a line a verdict; a line that cannot be read
 # (an append cut off by a crash, two records run together) used to stop every later bisect, and the next append after a torn tail joined it into one more unreadable line.
 #   1. `bisect --dry` over a ledger with a torn line keeps the readable verdict (a commit it says is good is not the culprit), reports the line, and names the culprit.
 #   2. The ledger's append starts a line of its own after a tail with no newline, so one torn write damages one line only.
@@ -62,22 +62,22 @@ S1=2026-12-01T10:00:00-03:00; S2=2026-12-01T11:00:00-03:00; S3=2026-12-01T12:00:
 # 1. a torn ledger line before the evidence is skipped, the readable verdict kept, the culprit named.
 reset
 { rj $S1 released "${c[0]}"; rj $S3 failed "${c[2]}" x; } > "$state/runs.jsonl"
-{ printf '{"commit":"%s","kind":"release","names":[],"verdict":"bad","at":"2026-12-01T12:3' "${c[1]}"; echo; lj "${c[1]}" good 2026-12-01T12:30:00.000Z; } > "$state/bisect/verdicts.v2.jsonl"
-before=$(cat "$state/bisect/verdicts.v2.jsonl")
+{ printf '{"commit":"%s","kind":"release","names":[],"verdict":"bad","at":"2026-12-01T12:3' "${c[1]}"; echo; lj "${c[1]}" good 2026-12-01T12:30:00.000Z; } > "$state/bisect/verdicts.v3.jsonl"
+before=$(cat "$state/bisect/verdicts.v3.jsonl")
 bisect --dry
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "1. the bisect with a torn ledger line must go on (exit 0), not exit $code"; }
-grep -q "verdicts.v2.jsonl:1 is not a record (not JSON)" "$out" || { cat "$out" >&2; fail "1. the torn line is reported with its number"; }
+grep -q "verdicts.v3.jsonl:1 is not a record (not JSON)" "$out" || { cat "$out" >&2; fail "1. the torn line is reported with its number"; }
 grep -q "culprit ${c[2]:0:8}" "$out" || { cat "$out" >&2; fail "1. the readable verdict (${c[1]:0:8} good) is kept: the culprit is ${c[2]:0:8}"; }
-[ "$(cat "$state/bisect/verdicts.v2.jsonl")" = "$before" ] || fail "1. a dry bisect never writes the ledger"
+[ "$(cat "$state/bisect/verdicts.v3.jsonl")" = "$before" ] || fail "1. a dry bisect never writes the ledger"
 echo "ok 1 a torn ledger line is reported and skipped, the readable verdicts kept"
 
 # 2. the append after a torn tail starts a line of its own.
 reset
-{ lj "${c[1]}" good 2026-12-01T12:30:00.000Z; printf '{"commit":"%s","kind":"release","names":[],"verdict":"bad","at":"2026-12-01T12:31:00.000Z"' "${c[1]}"; } > "$state/bisect/verdicts.v2.jsonl"
-(cd "$T" && deno eval --no-config "import { ledgerAppend } from '$here/cron.js'; ledgerAppend('$state/bisect/verdicts.v2.jsonl', { commit: '${c[2]}', kind: 'release', names: [], verdict: 'bad', at: '2026-12-01T12:40:00.000Z' });")
-got=$(parse "$state/bisect/verdicts.v2.jsonl" verdict | tr -d '\n')
+{ lj "${c[1]}" good 2026-12-01T12:30:00.000Z; printf '{"commit":"%s","kind":"release","names":[],"verdict":"bad","at":"2026-12-01T12:31:00.000Z"' "${c[1]}"; } > "$state/bisect/verdicts.v3.jsonl"
+(cd "$T" && deno eval --no-config "import { ledgerAppend } from '$here/cron.js'; ledgerAppend('$state/bisect/verdicts.v3.jsonl', { commit: '${c[2]}', kind: 'release', names: [], verdict: 'bad', at: '2026-12-01T12:40:00.000Z' });")
+got=$(parse "$state/bisect/verdicts.v3.jsonl" verdict | tr -d '\n')
 case "$got" in '{"n":2,"damaged":[2],"last":{"commit":"'${c[2]}'"'*) ;; *) fail "2. after a torn tail the new verdict is its own line and only the torn line is damaged: got $got" ;; esac
-[ "$(tail -c1 "$state/bisect/verdicts.v2.jsonl" | xxd -p)" = 0a ] || fail "2. the file ends a line"
+[ "$(tail -c1 "$state/bisect/verdicts.v3.jsonl" | xxd -p)" = 0a ] || fail "2. the file ends a line"
 echo "ok 2 an append after a torn tail damages no line but the torn one"
 
 # 3. a damaged runs.jsonl or bisects.jsonl line before the last release is skipped (the runs around it kept, a settled run stays settled).
@@ -101,7 +101,7 @@ for shape in whole torn unsettled; do
   r4=$(rj $S4 released "${c[3]}"); [ "$shape" != whole ] && r4=${r4:0:60}
   { rj $S1 released "${c[0]}"; rj $S2 failed "${c[1]}" x; echo "$r4"; rj $S5 failed "${c[5]}" x; } > "$state/runs.jsonl"
   [ "$shape" = unsettled ] || echo "{\"of\":\"$S2\",\"culprit\":\"${c[1]}\"}" > "$state/bisect/bisects.jsonl"
-  { lj "${c[1]}" bad 2026-12-01T14:30:00.000Z; lj "${c[4]}" good 2026-12-01T18:30:00.000Z; } > "$state/bisect/verdicts.v2.jsonl"
+  { lj "${c[1]}" bad 2026-12-01T14:30:00.000Z; lj "${c[4]}" good 2026-12-01T18:30:00.000Z; } > "$state/bisect/verdicts.v3.jsonl"
   bisect --dry
   [ "$code" -eq 0 ] || { cat "$out" >&2; fail "3b ($shape): exit $code"; }
   case $shape in
@@ -124,12 +124,12 @@ echo "ok 3b a damaged line after the last release read names nobody and records 
 # 4. a damaged verdict line after the evidence a culprit rests on: an older "bad" must not name one when a lost newer "good" may have cleared it.
 reset
 { rj $S1 released "${c[0]}"; rj $S3 failed "${c[2]}" x; } > "$state/runs.jsonl"
-{ lj "${c[1]}" bad 2026-12-01T12:30:00.000Z; printf '{"commit":"%s","kind":"release","names":[],"verdict":"good","at":"2026-12-01T12:3\n' "${c[1]}"; } > "$state/bisect/verdicts.v2.jsonl"
+{ lj "${c[1]}" bad 2026-12-01T12:30:00.000Z; printf '{"commit":"%s","kind":"release","names":[],"verdict":"good","at":"2026-12-01T12:3\n' "${c[1]}"; } > "$state/bisect/verdicts.v3.jsonl"
 bisect --dry
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "4. exit $code"; }
 ! grep -q "^bisect: culprit" "$out" || { cat "$out" >&2; fail "4. a torn verdict line after the evidence names nobody"; }
 grep -q "sits after verdicts this result rests on" "$out" || { cat "$out" >&2; fail "4. it says why nobody is named"; }
-{ lj "${c[1]}" bad 2026-12-01T12:30:00.000Z; lj "${c[1]}" good 2026-12-01T12:31:00.000Z; } > "$state/bisect/verdicts.v2.jsonl"
+{ lj "${c[1]}" bad 2026-12-01T12:30:00.000Z; lj "${c[1]}" good 2026-12-01T12:31:00.000Z; } > "$state/bisect/verdicts.v3.jsonl"
 bisect --dry
 grep -q "culprit ${c[2]:0:8}" "$out" || { cat "$out" >&2; fail "4. with the newer good whole the culprit is ${c[2]:0:8}"; }
 echo "ok 4 a damaged verdict line after the evidence names nobody"
@@ -142,19 +142,19 @@ cat > "$CONFIG" <<EOJ
  "rehearsal": {"command": null, "slot": false, "holder": "x"}, "notify": {"kind": "none"}, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "test \$(cat f.txt) -lt 3"}, "probes": {}}}
 EOJ
 { echo '{"app":"demo","started":"2026-12-01T09:00:00-03:00","outcom'; rj $S1 released "${c[0]}"; rj $S3 failed "${c[2]}" x; } > "$state/runs.jsonl"
-{ lj "${c[0]}" good 2026-12-01T09:30:00.000Z; printf '{"commit":"%s","kind":"release","names":[],"verdict":"ba' "${c[4]}"; } > "$state/bisect/verdicts.v2.jsonl"
+{ lj "${c[0]}" good 2026-12-01T09:30:00.000Z; printf '{"commit":"%s","kind":"release","names":[],"verdict":"ba' "${c[4]}"; } > "$state/bisect/verdicts.v3.jsonl"
 printf '{"of":"2026-11-30T12:00:00-03:00","why":"older"}\n{"of":"2026-11-30T13:0' > "$state/bisect/bisects.jsonl"
 bisect
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "5. the bisect ran to its end (exit $code)"; }
 grep -q "culprit ${c[2]:0:8}" "$out" || { cat "$out" >&2; fail "5. the stub check names ${c[2]:0:8}"; }
-got=$(parse "$state/bisect/verdicts.v2.jsonl" verdict | tr -d '\n')
+got=$(parse "$state/bisect/verdicts.v3.jsonl" verdict | tr -d '\n')
 case "$got" in '{"n":3,"damaged":[2],"last":'*) ;; *) fail "5. each verdict the check wrote is its own line, only the torn one damaged: got $got" ;; esac
 got=$(parse "$state/bisect/bisects.jsonl" bisects | tr -d '\n')
 case "$got" in '{"n":2,"damaged":[2],"last":{"of":"'$S3'"'*) ;; *) fail "5. the bisect's record is its own line after the torn tail: got $got" ;; esac
 got=$(parse "$state/runs.jsonl" runs | tr -d '\n')
 case "$got" in '{"n":3,"damaged":[1],"last":{"app":"demo"'*'"outcome":"bisect"'*) ;; *) fail "5. the bisect's runs.jsonl record: got $got" ;; esac
 [ "$(grep -c "runs.jsonl:1 is not a record" "$out")" = 1 ] || { cat "$out" >&2; fail "5. the damaged runs.jsonl line is said once (it is read at every check)"; }
-[ "$(grep -c "verdicts.v2.jsonl:2 is not a record" "$out")" = 1 ] || fail "5. the damaged ledger line is said once"
+[ "$(grep -c "verdicts.v3.jsonl:2 is not a record" "$out")" = 1 ] || fail "5. the damaged ledger line is said once"
 [ "$(grep -c "damaged line(s) were skipped" "$out")" = 1 ] || { cat "$out" >&2; fail "5. the damage is told through notify once"; }
 ! grep -q comment "$T/gh.log" || fail "5. the fake gh was asked to comment"
 # the same failed run bisected again over the same damage: told no second time
@@ -189,13 +189,198 @@ chmod 600 "$state/runs.jsonl"
 [ "$(grep -c "runs.jsonl could not be read" "$out")" = 1 ] || { cat "$out" >&2; fail "6. an unreadable runs.jsonl is said, once"; }
 reset
 { rj $S1 released "${c[0]}"; rj $S3 failed "${c[2]}" x; } > "$state/runs.jsonl"
-lj "${c[1]}" good 2026-12-01T12:30:00.000Z > "$state/bisect/verdicts.v2.jsonl"; chmod 000 "$state/bisect/verdicts.v2.jsonl"
+lj "${c[1]}" good 2026-12-01T12:30:00.000Z > "$state/bisect/verdicts.v3.jsonl"; chmod 000 "$state/bisect/verdicts.v3.jsonl"
 bisect --dry
-chmod 600 "$state/bisect/verdicts.v2.jsonl"
+chmod 600 "$state/bisect/verdicts.v3.jsonl"
 [ "$code" -eq 1 ] || { cat "$out" >&2; fail "6. an unreadable verdict ledger stops the bisect (exit 1), not an empty one (exit $code)"; }
-grep -q "verdicts.v2.jsonl could not be read" "$out" || fail "6. it says so"
+grep -q "verdicts.v3.jsonl could not be read" "$out" || fail "6. it says so"
 # an append to a file it cannot read still appends, on a line of its own (write-only: the tail cannot be read)
 printf 'torn' > "$T/wo.jsonl"; chmod 200 "$T/wo.jsonl"
 (cd "$T" && deno eval --no-config "import { ledgerAppend } from '$here/cron.js'; ledgerAppend('$T/wo.jsonl', { commit: 'x', kind: 'release', verdict: 'good' });")
 chmod 600 "$T/wo.jsonl"; [ "$(cat "$T/wo.jsonl" | head -c 5 | tr '\n' '|')" = 'torn|' ] || fail "6. an append to a file whose tail cannot be read starts its own line: $(cat "$T/wo.jsonl")"
 echo "ok 6b unreadable files are said once, an unreadable ledger stops the bisect, an append still appends"
+
+# 7. PRONTO-1732: a commit is good only when the named scenarios ran and passed on it; a tree where they cannot run is a skip, never good.
+# 7a. the rules alone (cron.js).
+cat > "$T/rules7.js" <<EOJ
+import { planCheck, judge, next, addedBy, bisectLine, unreproduced, verdict, jsonlParse } from '$here/cron.js';
+const eq = (name, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) { console.error('FAIL 7a ' + name + ': got ' + JSON.stringify(got) + ', want ' + JSON.stringify(want)); Deno.exit(1); } };
+const sig = { kind: 'rehearsal', names: ['boom', 'extra'] };
+eq('planCheck: all present', planCheck({ ids: ['boom', 'extra', 'x'], writesVerdict: true }, sig), { only: ['boom', 'extra'] });
+eq('planCheck: partly absent runs the present ids', planCheck({ ids: ['extra', 'x'], writesVerdict: true }, sig), { only: ['extra'] });
+eq('planCheck: all absent', typeof planCheck({ ids: ['x'], writesVerdict: true }, sig).skip, 'string');
+eq('planCheck: no verdict.ts, whatever else', typeof planCheck({ ids: ['boom'], writesVerdict: false }, sig).skip, 'string');
+eq('planCheck: an export that holds no scenarios (a fact of the tree)', typeof planCheck({ ids: null, writesVerdict: true }, sig).skip, 'string');
+eq('planCheck: a failed export is the run\'s doubt, never a skip', Object.keys(planCheck({ ids: null, writesVerdict: true, unsure: 'cue: cannot find module' }, sig)), ['inconclusive']);
+const v = (o) => ({ passed: 2, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: [], knownGaps: [], ...o });
+const only = ['boom', 'extra'];
+eq('judge: a named scenario failed', judge({ verdict: v({ passed: 1, failed: 1, failedIds: ['boom'] }), unread: '', code: 1, only }), 'bad');
+eq('judge: all passed', judge({ verdict: v({}), unread: '', code: 0, only }), 'good');
+eq('judge: all passed, though the command exited 1 (Premium failed)', judge({ verdict: v({}), unread: '', code: 1, only }), 'good');
+for (const k of ['skipped', 'cached', 'byOtherLane']) eq('judge: ' + k + ' is not a pass', judge({ verdict: v({ [k]: 1 }), unread: '', code: 0, only }), 'inconclusive');
+eq('judge: fewer passed than named', judge({ verdict: v({ passed: 1 }), unread: '', code: 0, only }), 'inconclusive');
+eq('judge: another scenario failed, the named did not run to an end', judge({ verdict: v({ passed: 1, failed: 1, failedIds: ['other'] }), unread: '', code: 1, only }), 'inconclusive');
+eq('judge: no verdict', judge({ verdict: undefined, unread: '', code: 0, only }), 'inconclusive');
+eq('judge: unreadable verdict', judge({ verdict: v({}), unread: 'bad json', code: 0, only }), 'inconclusive');
+eq('judge: unnamed, exit 0', judge({ unread: '', code: 0, only: [] }), 'good');
+eq('judge: unnamed, exit 1', judge({ unread: '', code: 1, only: [] }), 'bad');
+eq('judge: unnamed, exit 3', judge({ unread: '', code: 3, only: [] }), 'inconclusive');
+const cs = (s) => [...s].map((x) => ({ sha: x }));
+eq('next: a skip at the start is never tested, the search goes on', next(cs('abcde'), { a: 'skip', e: 'bad' }), { test: { sha: 'c' } });
+eq('next: a skip before a good one does not stop adjacency', next(cs('abc'), { a: 'skip', b: 'good', c: 'bad' }), { culprit: { sha: 'c' } });
+eq('next: past a skip in the middle', next(cs('abcde'), { a: 'unknown', b: 'skip', e: 'bad' }), { test: { sha: 'c' } });
+eq('next: a skip between good and bad is a range, not a culprit', next(cs('abc'), { a: 'good', b: 'skip', c: 'bad' }), { range: cs('bc') });
+eq('next: a skip next to the bad commit', next(cs('abcd'), { a: 'good', b: 'good', c: 'skip', d: 'bad' }), { range: cs('cd') });
+eq('next: all skipped', next(cs('abc'), { a: 'skip', b: 'skip', c: 'bad' }), { range: cs('abc') });
+eq('next: no skip, adjacent', next(cs('abc'), { a: 'good', b: 'bad', c: 'bad' }), { culprit: { sha: 'b' } });
+const has = { c: { boom: false, extra: false }, d: { boom: true, extra: true } };
+eq('addedBy: skips, then the commit that added the scenarios', addedBy(cs('cd'), { c: 'skip', d: 'bad' }, ['boom', 'extra'], has), [{ sha: 'd', scenario: 'boom' }, { sha: 'd', scenario: 'extra' }]);
+eq('addedBy: a range with a commit that was run says nothing', addedBy(cs('cd'), { c: 'unknown', d: 'bad' }, ['boom'], has), []);
+eq('bisectLine: the note sits beside the range', bisectLine({ of: 'r', range: ['cc', 'dd'], added: [{ sha: 'dd', scenario: 'boom' }], ran: 1, fromRecords: 0 }), 'r: narrowed to cc dd; dd added boom, which fails there; earlier commits cannot run it; checks run 1, from records 0');
+eq('unreproduced: a skip on the failing commit is not bisected', /^the named scenarios cannot run on the failing commit/.test(unreproduced('rehearsal', 'skip')), true);
+eq('verdict: a saved skip is known', verdict('c1', { kind: 'rehearsal', names: ['boom'] }, { ledger: [{ commit: 'c1', kind: 'rehearsal', names: ['boom'], verdict: 'skip', at: '1' }] }), 'skip');
+const parsed = jsonlParse('{"commit":"c1","kind":"rehearsal","verdict":"skip"}\n{"commit":"c1","kind":"rehearsal","verdict":"maybe"}\n', 'verdict');
+eq('ledger: skip is a record, another word is a damaged line', [parsed.records.length, parsed.damaged.map((d) => d.line)], [1, [2]]);
+EOJ
+(cd "$T" && deno run --no-config -A "$T/rules7.js") || fail "7a. the rules"
+echo "ok 7a planCheck, judge, next with skips, addedBy and the report line"
+
+# 7b. a bisect over trees where the named scenarios do and do not run: a scratch repository of its own, whose commits c0..c5 each get a tree by a word:
+#   has (the scenarios and a verdict.ts), hasx (also "extra"), onlyx (only "extra"), abs (verdict.ts, none of the named), nov (no verdict.ts), nosc (its export runs to its end and holds no scenarios), mod (its export fails on a module that is not fetched, cue's own exit 1), kil (its export is killed: exit 137).
+# The stub check writes a verdict by f.txt (bad from K on, naming "boom"), or one with a skipped scenario when UNFINISHED is set, and records its ONLY in CALLS7.
+R=$T/r7; B7=$T/bin7; mkdir -p "$B7"; export CALLS7=$T/calls7
+cp "$T/bin/gh" "$B7/gh"
+cat > "$B7/mise" <<'EOS'
+#!/bin/sh
+case "$*" in
+  *tests/scenarios/*) [ ! -f tests/scenarios/killed ] || exit 137; [ ! -f tests/scenarios/ids.json ] || { cat tests/scenarios/ids.json; exit 0; }; echo "err: cannot find module example.com/dep: not fetched" >&2; exit 1 ;;
+  *"cue export"*) cat "$CONFIG" ;;
+  *) exit 1 ;;
+esac
+EOS
+cat > "$T/check7.sh" <<'EOS'
+printf 'ONLY=%s\n' "$ONLY" >> "$CALLS7"
+n=$(echo "$ONLY" | tr , '\n' | wc -l | tr -d ' ')
+if [ -n "${UNFINISHED:-}" ]; then printf '{"passed":0,"cached":0,"byOtherLane":0,"skipped":1,"failed":0,"failedIds":[],"knownGaps":[]}' > "$SCENARIOS_VERDICT"
+elif [ "$(cat f.txt)" -ge "$K" ]; then printf '{"passed":0,"cached":0,"byOtherLane":0,"skipped":0,"failed":1,"failedIds":["boom"],"knownGaps":[]}' > "$SCENARIOS_VERDICT"
+else printf '{"passed":%s,"cached":0,"byOtherLane":0,"skipped":0,"failed":0,"failedIds":[],"knownGaps":[]}' "$n" > "$SCENARIOS_VERDICT"; fi
+exit 1
+EOS
+chmod +x "$B7/mise"
+tree7() { # <word>, in apps/demo
+  rm -f tests/scenarios/ids.json tests/scenarios/killed tests/scenarios/verdict.ts
+  echo 'x: 1' > tests/scenarios/s.cue
+  case "$1" in
+    nov) echo '{"scenarios":{"boom":{},"other":{}}}' > tests/scenarios/ids.json ;;
+    *) cp "$here/../harness/files/tests/scenarios/verdict.ts" tests/scenarios/verdict.ts ;;
+  esac
+  case "$1" in
+    has) echo '{"scenarios":{"boom":{},"other":{}}}' > tests/scenarios/ids.json ;;
+    hasx) echo '{"scenarios":{"boom":{},"extra":{},"other":{}}}' > tests/scenarios/ids.json ;;
+    onlyx) echo '{"scenarios":{"extra":{},"other":{}}}' > tests/scenarios/ids.json ;;
+    abs) echo '{"scenarios":{"other":{}}}' > tests/scenarios/ids.json ;;
+    nosc) echo '{"other":{}}' > tests/scenarios/ids.json ;;
+    kil) : > tests/scenarios/killed ;;
+  esac
+}
+mk7() { # the words of c0..c5
+  rm -rf "$R" "$T/origin7.git"; git init -q -b main "$R"; cd "$R"; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios; cd apps/demo
+  cp "$here/causes.js" "$here/cron.js" release-cron/
+  sed "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" "$here/release-cron.ts" > release-cron/release-cron.ts
+  printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > tests/scenarios/select.ts
+  printf '[env]\nX = "1"\n' > .mise.toml; printf '#!/bin/sh\nexit 0\n' > saytw; chmod +x saytw
+  c7=(); local i=0 w
+  for w in "$@"; do
+    tree7 "$w"; echo "$i" > f.txt
+    git add -A f.txt saytw .mise.toml tests; git -c user.email=t@t -c user.name=t commit -qm "change $i (#$i)"; c7+=("$(git rev-parse HEAD)"); i=$((i + 1))
+  done
+  cp "$here/../harness/files/tests/scenarios/verdict.ts" tests/scenarios/verdict.ts   # the run's own copy, untracked: what a commit's tree has is decided by the commit
+  cd "$R"; git clone -q --bare . "$T/origin7.git"; git remote add origin "$T/origin7.git"
+}
+run7() { # <K> <the names the failed run's log marks>
+  export HOME=$T/home7; rm -rf "$HOME"; mkdir -p "$HOME"; state=$HOME/.cache/pronto/release-cron/demo; mkdir -p "$state/bisect" "$state/runs"; : > "$CALLS7"
+  cat > "$CONFIG" <<EOJ
+{"cron": {"steps": {"prepare":"prepare","slot":"slot","rehearse":"rehearse","android":"android","preview":"preview","beside":"rehearse+preview","preRelease":"pre-release","release":"release","confirm":"confirm","error":"error"},
+ "scheduler": {"kind": "launchd"}, "target": {"kind": "command", "release": ["true"], "serving": ["true"], "servingAfterRelease": false, "origin": "https://x.example"},
+ "rehearsal": {"command": null, "slot": false, "holder": "x"}, "notify": {"kind": "none"}, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "sh $T/check7.sh"}, "probes": {}}}
+EOJ
+  export K=$1
+  for n in $2; do echo "✗ $n (3s) at step 2"; done > "$state/runs/$S3.log"
+  { echo "{\"app\":\"demo\",\"started\":\"$S1\",\"outcome\":\"released\",\"commit\":\"${c7[0]}\"}"; echo "{\"app\":\"demo\",\"started\":\"$S3\",\"outcome\":\"failed\",\"commit\":\"${c7[5]}\",\"why\":\"the rehearsal failed\"}"; } > "$state/runs.jsonl"
+}
+bisect7() { code=0; (cd "$R/apps/demo" && env PATH="$B7:$PATH" perl -e 'alarm shift; exec @ARGV' 180 deno run -A release-cron/release-cron.ts demo bisect > "$out" 2>&1) || code=$?; }
+last() { tail -1 "$state/bisect/bisects.jsonl" | deno eval --no-config "const r = JSON.parse(await new Response(Deno.stdin.readable).text()); console.log(JSON.stringify(r[Deno.args[0]] ?? null))" "$1"; }
+sha8() { echo "${1:0:8}"; }
+
+# 7b. skips the search goes past; the culprit stands where a good commit is adjacent. A verdict the v2 file holds is never read.
+for shape in "has nov nov has has has" "has has abs has has has"; do
+  mk7 $shape; run7 4 boom
+  printf '{"commit":"%s","kind":"rehearsal","names":["boom"],"verdict":"good","at":"2026-12-01T01:00:00.000Z"}\n' "${c7[4]}" > "$state/bisect/verdicts.v2.jsonl"
+  bisect7
+  [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7b ($shape): exit $code"; }
+  grep -q "culprit $(sha8 "${c7[4]}")" "$out" || { cat "$out" >&2; fail "7b ($shape): the culprit is ${c7[4]:0:8} (a good verdict of the v2 file is not read)"; }
+  [ "$(grep -c '^ONLY=boom$' "$CALLS7")" = 3 ] || { cat "$out" >&2; fail "7b ($shape): three checks run (the failing commit, a good one, the culprit): $(tr '\n' ' ' < "$CALLS7")"; }
+  grep -q '"verdict":"skip"' "$state/bisect/verdicts.v3.jsonl" || fail "7b ($shape): the skip is saved"
+  ! grep -q "\"verdict\":\"good\".*\"commit\":\"${c7[2]}\"\|\"commit\":\"${c7[2]}\".*\"verdict\":\"good\"" "$state/bisect/verdicts.v3.jsonl" || fail "7b ($shape): a skipped commit is never saved as good"
+done
+echo "ok 7b a skip is never tested, the search goes past it and the culprit stands beside a good commit"
+
+# 7c. a range that holds skips names no culprit, says which commits were not tested, and the commit that added the scenarios is a note.
+mk7 has has has abs abs has; run7 5 boom; bisect7
+[ "$code" -eq 0 ] || { cat "$out" >&2; fail "7c: exit $code"; }
+! grep -q "^bisect: culprit" "$out" || { cat "$out" >&2; fail "7c: a range with a skip names no culprit"; }
+[ "$(last culprit)" = null ] || fail "7c: no culprit is recorded"
+[ "$(last range)" = "[\"${c7[3]}\",\"${c7[4]}\",\"${c7[5]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7c: the range is the skips and the bad commit: $(last range)"; }
+[ "$(last skipped)" = "[\"${c7[3]}\",\"${c7[4]}\"]" ] || fail "7c: the report says which commits were not tested: $(last skipped)"
+grep -q "$(sha8 "${c7[5]}") added boom, which fails there; earlier commits cannot run it" "$out" || { cat "$out" >&2; fail "7c: the note beside the range"; }
+echo "ok 7c a range with skips names no culprit, lists the untested commits and notes the commit that added the scenario"
+mk7 has nov abs nosc abs has; run7 5 boom; bisect7
+[ "$code" -eq 0 ] || { cat "$out" >&2; fail "7d: exit $code"; }
+[ "$(last culprit)" = null ] && [ "$(last range)" = "$(printf '["%s","%s","%s","%s","%s"]' "${c7[1]}" "${c7[2]}" "${c7[3]}" "${c7[4]}" "${c7[5]}")" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7d: every commit before the bad one is a skip: no culprit, the whole range"; }
+[ "$(grep -c '^ONLY=' "$CALLS7")" = 1 ] || fail "7d: only the failing commit ran a check: $(tr '\n' ' ' < "$CALLS7")"
+echo "ok 7d all skipped: no culprit, one check run"
+
+# 7e. a partly absent set runs the present ids alone.
+mk7 hasx hasx hasx onlyx hasx hasx; run7 4 "boom extra"; bisect7
+[ "$code" -eq 0 ] || { cat "$out" >&2; fail "7e: exit $code"; }
+grep -q "culprit $(sha8 "${c7[4]}")" "$out" || { cat "$out" >&2; fail "7e: the culprit is ${c7[4]:0:8}"; }
+grep -qx 'ONLY=extra' "$CALLS7" || fail "7e: the tree with one of the two runs that one: $(tr '\n' ' ' < "$CALLS7")"
+grep -qx 'ONLY=boom,extra' "$CALLS7" || fail "7e: the others run both"
+echo "ok 7e a partly absent set runs the present ids only"
+
+# 7f. the failing commit itself cannot run them: not bisected, says why, names nobody; the skip is a fact of the commit and is saved.
+mk7 has has has has has nov; run7 4 boom; bisect7
+[ "$code" -eq 0 ] || { cat "$out" >&2; fail "7f: exit $code"; }
+[ "$(last culprit)" = null ] && [ "$(last range)" = null ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7f: no culprit and no range"; }
+case "$(last why)" in *"cannot run on the failing commit"*"not bisected"*) ;; *) fail "7f: it says why: $(last why)" ;; esac
+[ ! -s "$CALLS7" ] || fail "7f: no check is run"
+grep -q "\"commit\":\"${c7[5]}\".*\"verdict\":\"skip\"" "$state/bisect/verdicts.v3.jsonl" || fail "7f: the skip of the failing commit is saved"
+echo "ok 7f a failing commit the scenarios cannot run on is not bisected, names nobody"
+
+# 7g. a failed export (cue killed, or exit 1 for a module that is not fetched on this machine) is no fact of the tree: inconclusive, never a saved skip; three tries end the bisect.
+for broke in kil mod; do
+mk7 has has $broke has has has; run7 4 boom
+for r in 1 2 3; do
+  bisect7
+  if [ "$r" -lt 3 ]; then [ "$code" -eq 1 ] || { cat "$out" >&2; fail "7g $broke.$r: an inconclusive check stops the run unrecorded (exit $code)"; }
+  else [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7g.3: the third inconclusive check ends it (exit $code)"; }; fi
+  [ "$(wc -l < "$state/bisect/inconclusive.jsonl")" -eq "$r" ] || { cat "$out" "$state/bisect/inconclusive.jsonl" >&2; fail "7g $broke.$r: one try per run"; }
+done
+[ "$(last culprit)" = null ] && [ "$(last range)" = null ] || fail "7g: no commit named"
+grep -q "the third inconclusive check" "$out" || fail "7g: it says the third try ended it"
+! grep -q '"skip"' "$state/bisect/verdicts.v3.jsonl" || fail "7g: a failed export is not saved as a skip"
+[ "$(grep -c '^ONLY=' "$CALLS7")" = 1 ] || fail "7g: no check is started after the inconclusive one, in any run: $(tr '\n' ' ' < "$CALLS7")"
+done
+echo "ok 7g a failed export (killed, or a missing module) is inconclusive, three tries end the bisect, no skip is saved"
+
+# 7h. a check that did not run its scenarios to an end (one skipped) is inconclusive the same way: one check a run, three tries, no commit named.
+mk7 has has has has has has; run7 4 boom; export UNFINISHED=1
+for r in 1 2 3; do
+  bisect7
+  if [ "$r" -lt 3 ]; then [ "$code" -eq 1 ] || { cat "$out" >&2; fail "7h.$r: exit $code, not a stop"; }; else [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7h.3: exit $code"; }; fi
+  [ "$(grep -c '^ONLY=' "$CALLS7")" = "$r" ] || fail "7h.$r: exactly one more check this run: $(tr '\n' ' ' < "$CALLS7")"
+done
+unset UNFINISHED
+[ "$(last culprit)" = null ] && grep -q "the third inconclusive check" "$out" || fail "7h: three unfinished checks end it, no commit named"
+[ ! -s "$state/bisect/verdicts.v3.jsonl" ] || fail "7h: no verdict is saved for a check that judged nothing"
+echo "ok 7h an unfinished check is inconclusive: one check a run, three tries, then stop"
