@@ -526,6 +526,7 @@ if (verb === "bisect") {
   // that ran to its end and holds no scenarios) or may be the machine's. A failed export is never sure: `cue` exits 1 for a module it could not fetch
   // or a registry that did not answer as for an error in the commit's files, and no exit code or message tells them apart, so a skip saved for it
   // could hide a good commit for ever. It is inconclusive, and three tries end the bisect.
+  const idsBy: Record<string, string[]> = {};
   const scenariosOf = (sha: string): { all?: Record<string, { flags?: string[]; slow?: boolean }>; why: string; sure: boolean } => {
     checkoutAt(sha);
     const sdir = `${bwt}/${appRel}/tests/scenarios`;
@@ -538,8 +539,27 @@ if (verb === "bisect") {
     if (!r.ok) return { why, sure: false };
     try {
       const all = JSON.parse(r.out).scenarios;
+      if (all && typeof all === "object") idsBy[sha] = Object.keys(all);
       return all && typeof all === "object" ? { all, why: "", sure: true } : { why, sure: true };
     } catch { return { why, sure: false }; }
+  };
+  let ran = 0;
+  // A yield is not recorded: the next bisect takes the same failed run up, on the verdicts kept.
+  const stop = (why: string, record: "yes" | "no" = "yes") => {
+    say(why);
+    if (record !== "no" && !/yields/.test(why)) ledgerAppend(`${dir}/bisects.jsonl`, { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords: 0, why });
+    unlock(); Deno.exit(0);
+  };
+  // A check that ended without judging the commit (killed, no verdict, an unreadable one) leaves the run open for the next
+  // bisect, twice; the third such check records the bisect as stopped, so one stuck run never holds back the later ones.
+  const inconclusiveOf = (sha: string, why: string): never => {
+    ledgerAppend(`${dir}/inconclusive.jsonl`, { of: failed.started, commit: sha, why, at: new Date().toISOString() });
+    // A line that cannot be read is skipped and said; a file that cannot be read at all stops the bisect, recorded, rather than counting as no attempts.
+    let tries: { of?: string }[];
+    try { tries = jsonl(`${dir}/inconclusive.jsonl`, "inconclusive", true); }
+    catch (e) { return stop(`${why}; ${dir}/inconclusive.jsonl could not be read (${e}): the bisect stops, no commit named`) as never; }
+    if (tries.filter((r) => r.of === failed.started).length >= 3) return stop(`${why}: the third inconclusive check of run ${failed.started}, the bisect stops, no commit named`) as never;
+    say(`${why}: the bisect stops unrecorded, to be run again`); unlock(); Deno.exit(1);
   };
   // A failure that flags, time or load decide is not the commit's: say so, bisect nothing.
   // The failed commit's scenarios as its runner reads them (the same CUE export, in the bisect's checkout at that commit),
@@ -558,7 +578,7 @@ if (verb === "bisect") {
       unlock(); Deno.exit(0);
     };
     const found = scenariosOf(failed.commit);
-    if (!found.all) unknown(found.why);
+    if (!found.all) { if (!found.sure) inconclusiveOf(failed.commit, `${found.why}, so the failing commit is not judged`); unknown(found.why); }
     const all = found.all!;
     const missing = sig.names.filter((n) => !(n in all));
     if (missing.length) unknown(`${failed.commit.slice(0, 8)} has no scenario ${missing.join(", ")}`);
@@ -580,14 +600,8 @@ if (verb === "bisect") {
     const since = (sh("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H", `${failed.commit}..${mainRefOf(app)}`], undefined, {}, 60).out ?? "").split("\n").filter(Boolean).reverse();
     return stopsBisect(h, starter, h > 0 && sh("kill", ["-0", String(h)]).ok, after?.commit ?? null, fixedBy(since, sig, evidence()));
   };
-  // A yield is not recorded: the next bisect takes the same failed run up, on the verdicts kept.
-  const stop = (why: string, record: "yes" | "no" = "yes") => {
-    say(why);
-    if (record !== "no" && !/yields/.test(why)) ledgerAppend(`${dir}/bisects.jsonl`, { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords: 0, why });
-    unlock(); Deno.exit(0);
-  };
   const fromRecords = list.filter((c) => known[c.sha] !== "unknown").length;
-  let ran = 0, step = next(list, known), why = "";
+  let step = next(list, known), why = "";
   // Skipped at the start, not only before a later check: a run holds the lock, a later run released, or main is already green for the failure.
   if (!dry) { const h = halt(); if (h) stop(h); }
   // The check runs the old commits' code as this account, which a keyless rehearsal exists to keep from it: records only, nothing run.
@@ -612,23 +626,17 @@ if (verb === "bisect") {
     });
   }
   const check = async (sha: string) => {
-    // A check that ended without judging the commit (killed, no verdict, an unreadable one) leaves the run open for the next
-    // bisect, twice; the third such check records the bisect as stopped, so one stuck run never holds back the later ones.
-    const inconclusive = (why: string): never => {
-      ledgerAppend(`${dir}/inconclusive.jsonl`, { of: failed.started, commit: sha, why, at: new Date().toISOString() });
-      // A line that cannot be read is skipped and said; a file that cannot be read at all stops the bisect, recorded, rather than counting as no attempts.
-      let tries: { of?: string }[];
-      try { tries = jsonl(`${dir}/inconclusive.jsonl`, "inconclusive", true); }
-      catch (e) { return stop(`${why}; ${dir}/inconclusive.jsonl could not be read (${e}): the bisect stops, no commit named`) as never; }
-      if (tries.filter((r) => r.of === failed.started).length >= 3) return stop(`${why}: the third inconclusive check of run ${failed.started}, the bisect stops, no commit named`) as never;
-      say(`${why}: the bisect stops unrecorded, to be run again`); unlock(); Deno.exit(1);
-    };
+    const inconclusive = (why: string): never => inconclusiveOf(sha, why);
     // The commit's testability is decided here, from the tree's own files, before any setup or check (PRONTO-1732): a named check is judged only on
     // the named scenarios the tree has, and a tree where they cannot run is a skip, never good. Only a fact of the tree is saved as a skip.
     let only: string[] = [];
     if (sig.names.length) {
       const sc = scenariosOf(sha);
-      const plan = planCheck({ ids: sc.all ? Object.keys(sc.all) : null, writesVerdict: exists(`${bwt}/${appRel}/tests/scenarios/verdict.ts`), unsure: sc.all || sc.sure ? "" : sc.why }, sig);
+      // Only a file that is not there is a tree without verdicts; a stat that fails any other way is the machine's.
+      const vfile = `${bwt}/${appRel}/tests/scenarios/verdict.ts`;
+      let vwhy = "", vabsent = false;
+      try { Deno.statSync(vfile); } catch (e) { if (e instanceof Deno.errors.NotFound) vabsent = true; else vwhy = `${vfile} could not be read (${e})`; }
+      const plan = planCheck({ ids: sc.all ? Object.keys(sc.all) : null, writesVerdict: !vabsent, unsure: vwhy || (sc.all || sc.sure ? "" : sc.why) }, sig);
       if ("inconclusive" in plan) inconclusive(`${plan.inconclusive}, so ${sha.slice(0, 8)} is not judged`);
       if ("skip" in plan) { say(`${sha.slice(0, 8)}: skipped, ${plan.skip}`); return "skip"; }
       only = plan.only;
@@ -688,6 +696,7 @@ if (verb === "bisect") {
       }
     }
     what = "check";
+    ran++;
     const p = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", ...lowPriority(["sh", "-c", b.command], Deno.build.os)], cwd: `${bwt}/${appRel}`, env, clearEnv: true, stdin: "null", stdout: "piped", stderr: "piped" }).spawn();
     group = p.pid;
     const f = Deno.openSync(logf, { write: true, create: true, truncate: true });
@@ -727,7 +736,6 @@ if (verb === "bisect") {
     if (!v) {
       say(`running the failing commit ${failing.slice(0, 8)} first: the check must fail here too`);
       v = await check(failing);
-      ran++;
       verdicts(failing, v);
     }
     const not = unreproduced(sig.kind, v);
@@ -739,7 +747,6 @@ if (verb === "bisect") {
       { const h = halt(); if (h) stop(h); }
       say(`running ${(step.test as { sha: string }).sha.slice(0, 8)} (${sig.names.length ? `ONLY=${sig.names.join(",")}` : "the whole check"})`);
       const v = await check((step.test as { sha: string }).sha);
-      ran++;
       known[(step.test as { sha: string }).sha] = v;
       verdicts((step.test as { sha: string }).sha, v);
       say(`${(step.test as { sha: string }).sha.slice(0, 8)}: ${v}`);
@@ -755,8 +762,7 @@ if (verb === "bisect") {
           { const h = halt(); if (h) stop(h); }
           say(`confirming the last release's commit ${green.commit.slice(0, 8)} (ONLY=${sig.names.join(",")})`);
           v = await check(green.commit);
-          ran++;
-          verdicts(green.commit, v);
+              verdicts(green.commit, v);
           say(`${green.commit.slice(0, 8)}: ${v}`);
         }
         greenRested = true;
@@ -790,9 +796,11 @@ if (verb === "bisect") {
     if (skipped.length) {
       result.skipped = skipped.map((c) => c.sha);
       say(`not tested (the named scenarios cannot run there): ${skipped.map((c) => c.sha.slice(0, 8)).join(", ")}`);
-      const has = Object.fromEntries(chain.map((c) => [c.sha, Object.fromEntries(sig.names.map((n) => [n, sh("git", ["--git-dir", repo, "grep", "-q", "-F", "-e", n, c.sha, "--", `${appRel}/tests/scenarios`]).ok]))]));
-      // A scenario the last release's tree has was not added here, whatever the commits between did with it.
-      const added = addedBy(chain, greenSkip ? { ...known, [green.commit]: "skip" } : known, sig.names.filter((n) => !(greenSkip ? has[green.commit][n] : sh("git", ["--git-dir", repo, "grep", "-q", "-F", "-e", n, green.commit, "--", `${appRel}/tests/scenarios`]).ok)), has);
+      // The exports of each commit decide it (never a text search: `boom` is in `boomerang`); a tree whose export cannot be read says nothing, and then there is no note.
+      const idsOf = (sha: string): string[] | undefined => idsBy[sha] ?? (scenariosOf(sha).all ? idsBy[sha] : undefined);
+      const hasIds = (sha: string) => { const ids = idsOf(sha); return ids ? Object.fromEntries(sig.names.map((n) => [n, ids.includes(n)])) : undefined; };
+      const has = Object.fromEntries(range.map((c) => [c.sha, hasIds(c.sha)]));
+      const added = addedBy(range, known, sig.names, has, hasIds(green.commit));
       if (added.length) { result.added = added; for (const a of added) say(`${a.sha.slice(0, 8)} added ${a.scenario}, which fails there; earlier commits cannot run it`); }
     }
   }

@@ -235,8 +235,13 @@ eq('next: a skip next to the bad commit', next(cs('abcd'), { a: 'good', b: 'good
 eq('next: all skipped', next(cs('abc'), { a: 'skip', b: 'skip', c: 'bad' }), { range: cs('abc') });
 eq('next: no skip, adjacent', next(cs('abc'), { a: 'good', b: 'bad', c: 'bad' }), { culprit: { sha: 'b' } });
 const has = { c: { boom: false, extra: false }, d: { boom: true, extra: true } };
-eq('addedBy: skips, then the commit that added the scenarios', addedBy(cs('cd'), { c: 'skip', d: 'bad' }, ['boom', 'extra'], has), [{ sha: 'd', scenario: 'boom' }, { sha: 'd', scenario: 'extra' }]);
-eq('addedBy: a range with a commit that was run says nothing', addedBy(cs('cd'), { c: 'unknown', d: 'bad' }, ['boom'], has), []);
+const before = { boom: false, extra: false };
+eq('addedBy: skips, then the commit that added the scenarios', addedBy(cs('cd'), { c: 'skip', d: 'bad' }, ['boom', 'extra'], has, before), [{ sha: 'd', scenario: 'boom' }, { sha: 'd', scenario: 'extra' }]);
+eq('addedBy: one commit after a release without the scenario', addedBy(cs('d'), { d: 'bad' }, ['boom'], has, before), [{ sha: 'd', scenario: 'boom' }]);
+eq('addedBy: a range with a commit that was run says nothing', addedBy(cs('cd'), { c: 'unknown', d: 'bad' }, ['boom'], has, before), []);
+eq('addedBy: the release has it already', addedBy(cs('cd'), { c: 'skip', d: 'bad' }, ['boom'], has, { boom: true }), []);
+eq('addedBy: an export that could not be read says nothing', [addedBy(cs('cd'), { c: 'skip', d: 'bad' }, ['boom'], { c: undefined, d: has.d }, before), addedBy(cs('cd'), { c: 'skip', d: 'bad' }, ['boom'], has, undefined)], [[], []]);
+eq('addedBy: a skipped commit that has the id (no verdict.ts) did not lack it', addedBy(cs('cd'), { c: 'skip', d: 'bad' }, ['boom'], { c: { boom: true }, d: has.d }, before), []);
 eq('bisectLine: the note sits beside the range', bisectLine({ of: 'r', range: ['cc', 'dd'], added: [{ sha: 'dd', scenario: 'boom' }], ran: 1, fromRecords: 0 }), 'r: narrowed to cc dd; dd added boom, which fails there; earlier commits cannot run it; checks run 1, from records 0');
 eq('unreproduced: a skip on the failing commit is not bisected', /^the named scenarios cannot run on the failing commit/.test(unreproduced('rehearsal', 'skip')), true);
 eq('verdict: a saved skip is known', verdict('c1', { kind: 'rehearsal', names: ['boom'] }, { ledger: [{ commit: 'c1', kind: 'rehearsal', names: ['boom'], verdict: 'skip', at: '1' }] }), 'skip');
@@ -247,7 +252,7 @@ EOJ
 echo "ok 7a planCheck, judge, next with skips, addedBy and the report line"
 
 # 7b. a bisect over trees where the named scenarios do and do not run: a scratch repository of its own, whose commits c0..c5 each get a tree by a word:
-#   has (the scenarios and a verdict.ts), hasx (also "extra"), onlyx (only "extra"), abs (verdict.ts, none of the named), nov (no verdict.ts), nosc (its export runs to its end and holds no scenarios), mod (its export fails on a module that is not fetched, cue's own exit 1), kil (its export is killed: exit 137).
+#   has (the scenarios and a verdict.ts), hasx (also "extra"), onlyx (only "extra"), abs (verdict.ts, none of the named), nov (no verdict.ts), nosc (its export runs to its end and holds no scenarios), boomer (only a scenario named boomerang), cut (an export cut short that exits 0), dirfile (tests/scenarios is a file), mod (its export fails on a module that is not fetched, cue's own exit 1), kil (its export is killed: exit 137).
 # The stub check writes a verdict by f.txt (bad from K on, naming "boom"), or one with a skipped scenario when UNFINISHED is set, and records its ONLY in CALLS7.
 R=$T/r7; B7=$T/bin7; mkdir -p "$B7"; export CALLS7=$T/calls7
 cp "$T/bin/gh" "$B7/gh"
@@ -269,7 +274,10 @@ exit 1
 EOS
 chmod +x "$B7/mise"
 tree7() { # <word>, in apps/demo
+  [ ! -f tests/scenarios ] || rm -f tests/scenarios
+  mkdir -p tests/scenarios
   rm -f tests/scenarios/ids.json tests/scenarios/killed tests/scenarios/verdict.ts
+  printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > tests/scenarios/select.ts
   echo 'x: 1' > tests/scenarios/s.cue
   case "$1" in
     nov) echo '{"scenarios":{"boom":{},"other":{}}}' > tests/scenarios/ids.json ;;
@@ -281,6 +289,9 @@ tree7() { # <word>, in apps/demo
     onlyx) echo '{"scenarios":{"extra":{},"other":{}}}' > tests/scenarios/ids.json ;;
     abs) echo '{"scenarios":{"other":{}}}' > tests/scenarios/ids.json ;;
     nosc) echo '{"other":{}}' > tests/scenarios/ids.json ;;
+    boomer) echo '{"scenarios":{"boomerang":{},"other":{}}}' > tests/scenarios/ids.json ;;
+    cut) printf '{"scenarios":{"boom"' > tests/scenarios/ids.json ;;
+    dirfile) rm -rf tests/scenarios; echo 'not a folder' > tests/scenarios ;;
     kil) : > tests/scenarios/killed ;;
   esac
 }
@@ -309,7 +320,7 @@ EOJ
   for n in $2; do echo "✗ $n (3s) at step 2"; done > "$state/runs/$S3.log"
   { echo "{\"app\":\"demo\",\"started\":\"$S1\",\"outcome\":\"released\",\"commit\":\"${c7[0]}\"}"; echo "{\"app\":\"demo\",\"started\":\"$S3\",\"outcome\":\"failed\",\"commit\":\"${c7[5]}\",\"why\":\"the rehearsal failed\"}"; } > "$state/runs.jsonl"
 }
-bisect7() { code=0; (cd "$R/apps/demo" && env PATH="$B7:$PATH" perl -e 'alarm shift; exec @ARGV' 180 deno run -A release-cron/release-cron.ts demo bisect > "$out" 2>&1) || code=$?; }
+bisect7() { code=0; (cd "$R/apps/demo" && env PATH="$B7:$PATH" perl -e 'alarm shift; exec @ARGV' 180 deno run -A release-cron/release-cron.ts demo bisect "$@" > "$out" 2>&1) || code=$?; }
 last() { tail -1 "$state/bisect/bisects.jsonl" | deno eval --no-config "const r = JSON.parse(await new Response(Deno.stdin.readable).text()); console.log(JSON.stringify(r[Deno.args[0]] ?? null))" "$1"; }
 sha8() { echo "${1:0:8}"; }
 
@@ -323,6 +334,8 @@ for shape in "has nov nov has has has" "has has abs has has has"; do
   [ "$(grep -c '^ONLY=boom$' "$CALLS7")" = 3 ] || { cat "$out" >&2; fail "7b ($shape): three checks run (the failing commit, a good one, the culprit): $(tr '\n' ' ' < "$CALLS7")"; }
   grep -q '"verdict":"skip"' "$state/bisect/verdicts.v3.jsonl" || fail "7b ($shape): the skip is saved"
   ! grep -q "\"verdict\":\"good\".*\"commit\":\"${c7[2]}\"\|\"commit\":\"${c7[2]}\".*\"verdict\":\"good\"" "$state/bisect/verdicts.v3.jsonl" || fail "7b ($shape): a skipped commit is never saved as good"
+  : > "$CALLS7"; bisect7 "$S3"
+  [ ! -s "$CALLS7" ] && grep -q "culprit $(sha8 "${c7[4]}")" "$out" || { cat "$out" >&2; fail "7b ($shape): a second bisect settles on the ledger, the saved skip is not checked again: $(tr '\n' ' ' < "$CALLS7")"; }
 done
 echo "ok 7b a skip is never tested, the search goes past it and the culprit stands beside a good commit"
 
@@ -334,10 +347,13 @@ mk7 abs has has abs abs has; run7 5 boom; bisect7
 [ "$(last range)" = "[\"${c7[3]}\",\"${c7[4]}\",\"${c7[5]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7c: the range is the skips and the bad commit: $(last range)"; }
 [ "$(last skipped)" = "[\"${c7[3]}\",\"${c7[4]}\"]" ] || fail "7c: the report says which commits were not tested: $(last skipped)"
 grep -q "$(sha8 "${c7[5]}") added boom, which fails there; earlier commits cannot run it" "$out" || { cat "$out" >&2; fail "7c: the note beside the range"; }
+grep -q "^release-cron: .*Not tested, the named scenarios cannot run there: .*added boom, which fails there" "$out" || { cat "$out" >&2; fail "7c: the told note says which commits were not tested, and the commit that added the scenario"; }
 echo "ok 7c a range with skips names no culprit, lists the untested commits and notes the commit that added the scenario"
 mk7 has nov abs nosc abs has; run7 5 boom; bisect7
 [ "$code" -eq 0 ] || { cat "$out" >&2; fail "7d: exit $code"; }
 [ "$(last culprit)" = null ] && [ "$(last range)" = "$(printf '["%s","%s","%s","%s","%s"]' "${c7[1]}" "${c7[2]}" "${c7[3]}" "${c7[4]}" "${c7[5]}")" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7d: every commit before the bad one is a skip: no culprit, the whole range"; }
+! grep -q "added boom" "$out" || { cat "$out" >&2; fail "7d: no note: c1 has boom (no verdict.ts) and was never run, so it did not just lack it"; }
+[ "$(last ran)" = 2 ] || fail "7d: ran counts the checks that ran, not the skips: $(last ran)"
 [ "$(grep -c '^ONLY=' "$CALLS7")" = 2 ] || fail "7d: only the failing commit and the last release (which the range starts on) ran a check: $(tr '\n' ' ' < "$CALLS7")"
 echo "ok 7d all skipped: no culprit, one check run"
 
@@ -431,3 +447,24 @@ unset UNFINISHED
 [ "$(last culprit)" = null ] && grep -q "the third inconclusive check" "$out" || fail "7h: three unfinished checks end it, no commit named"
 [ ! -s "$state/bisect/verdicts.v3.jsonl" ] || fail "7h: no verdict is saved for a check that judged nothing"
 echo "ok 7h an unfinished check is inconclusive: one check a run, three tries, then stop"
+
+# 7j. a boomerang is not a boom (the exports decide, never a text search); an export cut short that exits 0, and a scenario folder that is a file, are the run's doubt.
+mk7 abs boomer boomer has has has; run7 3 boom; bisect7
+[ "$(last culprit)" = null ] && [ "$(last range)" = "[\"${c7[1]}\",\"${c7[2]}\",\"${c7[3]}\"]" ] || { cat "$state/bisect/bisects.jsonl" >&2; fail "7j: a range"; }
+grep -q "$(sha8 "${c7[3]}") added boom, which fails there" "$out" && ! grep -q "$(sha8 "${c7[1]}") added" "$out" || { cat "$out" >&2; fail "7j: the commit that added boom is c3, not the first with boomerang"; }
+for broke in cut dirfile; do
+  mk7 has has $broke has has has; run7 4 boom
+  bisect7
+  [ "$code" -eq 1 ] || { cat "$out" >&2; fail "7j $broke: exit $code, an inconclusive try"; }
+  [ "$(wc -l < "$state/bisect/inconclusive.jsonl")" -eq 1 ] && ! grep -q '"skip"' "$state/bisect/verdicts.v3.jsonl" || { cat "$out" >&2; fail "7j $broke: one try, no skip saved"; }
+done
+# a failed export on the failing commit is a try too: three runs end it, and nothing is recorded before
+mk7 has has has has has kil; run7 4 boom
+for r in 1 2 3; do
+  bisect7
+  if [ "$r" -lt 3 ]; then [ "$code" -eq 1 ] && [ ! -s "$state/bisect/bisects.jsonl" ] || { cat "$out" >&2; fail "7j failing.$r: an inconclusive try, nothing recorded (exit $code)"; }
+  else [ "$code" -eq 0 ] && grep -q "the third inconclusive check" "$out" || { cat "$out" >&2; fail "7j failing.3: the third ends it"; }; fi
+  [ "$(wc -l < "$state/bisect/inconclusive.jsonl")" -eq "$r" ] || fail "7j failing.$r: one try a run"
+done
+[ "$(last culprit)" = null ] && [ "$(last range)" = null ] || fail "7j failing: no commit named"
+echo "ok 7j ids decide the note, a cut export or a folder that is a file is a try, a failed export on the failing commit is three tries"

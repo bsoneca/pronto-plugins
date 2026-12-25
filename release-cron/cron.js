@@ -705,11 +705,16 @@ export const judge = ({ verdict, unread, code, only }) => {
   return verdict.failed === 0 && !verdict.skipped && !verdict.cached && !verdict.byOtherLane && verdict.passed >= new Set(only).size ? "good" : "inconclusive";
 };
 
-// What a range of the bisect says when its commits but the last are skips: the last commit added the scenarios (`has`: sha -> name ->
-// whether its tree has it), which fail there, and earlier commits cannot run them. {sha, scenario} for each; none for another range.
-export const addedBy = (range, known, names, has) => range.length > 1 && range.slice(0, -1).every((c) => known[c.sha] === "skip")
-  ? names.flatMap((n) => { const c = introducedBy(range, Object.fromEntries(range.map((m) => [m.sha, has[m.sha]?.[n] ?? false])), false); return c ? [{ sha: c.sha, scenario: n }] : []; })
-  : [];
+// The note beside a range whose commits but the last are skips (PRONTO-1732): the last commit, the one the check found bad, added the named
+// scenarios, which fail there, and earlier commits cannot run them. `has`: sha -> name -> whether that tree's export has the id, `before` the same for
+// the last release's tree; a missing entry (an export that could not be read) says nothing, and a note is made only when every earlier commit and the
+// release are known to lack the id. {sha, scenario} for each; none for another range.
+export const addedBy = (range, known, names, has, before) => {
+  const last = range.at(-1);
+  const earlier = range.slice(0, -1);
+  if (!last || known[last.sha] !== "bad" || !earlier.every((c) => known[c.sha] === "skip")) return [];
+  return names.filter((n) => before?.[n] === false && has[last.sha]?.[n] === true && earlier.every((c) => has[c.sha]?.[n] === false)).map((n) => ({ sha: last.sha, scenario: n }));
+};
 
 // Whether a bisect may name a commit, from the failing commit's own check: "bad" reproduced the run's
 // failure, and the search goes on; anything else did not, and the why says so. A release failure the
