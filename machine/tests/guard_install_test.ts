@@ -20,10 +20,11 @@ const alive = (pid: number) => { try { Deno.kill(pid, "SIGCONT"); return true; }
 const exists = (p: string) => Deno.stat(p).then(() => true, () => false);
 
 const L0 = "dev.pronto.cue-guard", L1 = "dev.pronto.cue-guard.b";
+// A stand-in guard lives while the process of the test does: a test run that is interrupted or killed leaves nothing behind (GUARD_TEST_PID, whatever the runner does on INT).
+const STAND_IN = 'while kill -0 "$GUARD_TEST_PID" 2>/dev/null; do sleep 1; done\n';
 const GUARD_OLD = `#!/bin/sh
 case "$1" in --version) exit 2 ;; esac
-exec sleep 1000
-`;
+${STAND_IN}`;
 // launchctl as the install uses it, over one process of the test per label. A counter file in FAKE_T named for a mode makes that many of the next
 // calls misbehave: bootstrap-fail (exit 1), decoy (the job runs a process that never says it started), die-soon (it dies after a second).
 const FAKE_LAUNCHCTL = `#!/bin/sh
@@ -39,15 +40,42 @@ case "$1" in
     l=$(plutil -extract Label raw -- "$3"); prog=$FAKE_ROOT$(plutil -extract ProgramArguments.0 raw -- "$3")
     if use bootstrap-fail; then exit 1; fi
     alive "$l" && exit 1
-    if use decoy; then sleep 1000 </dev/null >/dev/null 2>&1 &
-    elif use die-soon; then sleep 1 </dev/null >/dev/null 2>&1 &
+    if use decoy; then ( while kill -0 "$GUARD_TEST_PID" 2>/dev/null; do sleep 1; done ) </dev/null >/dev/null 2>&1 &
+    elif use die-soon; then ( sleep 1 ) </dev/null >/dev/null 2>&1 &
     else GUARD_INTERVAL_US=50000 "$prog" </dev/null >/dev/null 2>>"$FAKE_LOG" & fi
     echo $! > "$T/$l.pid"; echo "$prog" > "$T/$l.prog" ;;
   bootout)
     l=\${2#system/}
-    if [ -f "$T/$l.pid" ]; then kill "$(cat "$T/$l.pid")" 2>/dev/null; rm -f "$T/$l.pid"; sleep 0.2; fi ;;
+    if [ -f "$T/$l.pid" ]; then
+      p=$(cat "$T/$l.pid")
+      # Only a process of this machine: a pid file outlives a process that ended by itself, and the pid may be someone else's now.
+      if [ "$p" -gt 1 ] 2>/dev/null; then case "$(ps -o args= -p "$p" 2>/dev/null)" in *"$FAKE_ROOT"*) kill "$p" 2>/dev/null ;; esac; fi
+      rm -f "$T/$l.pid"; sleep 0.2
+    fi ;;
 esac
 `;
+
+const machines = new Set<Machine>();
+// Whatever ends this run (its end, INT, TERM), the guards the fake launchctl started in the background end with it, found by their pid files.
+// A pid is killed only if it is above 1 and its command line is of this machine (its folder is in it): a pid file outlives a process that ended by itself.
+// The runner itself exits on INT and is killed with KILL before any of this runs: the stand-ins end by GUARD_TEST_PID then (see STAND_IN, guard.c).
+const cleanup = () => {
+  for (const m of machines) {
+    try {
+      for (const e of Deno.readDirSync(`${m.root}/fake`)) {
+        if (!e.name.endsWith(".pid")) continue;
+        const pid = Number(Deno.readTextFileSync(`${m.root}/fake/${e.name}`).trim());
+        if (!(pid > 1)) continue;
+        const args = new TextDecoder().decode(new Deno.Command("ps", { args: ["-o", "args=", "-p", String(pid)], stdout: "piped", stderr: "null" }).outputSync().stdout);
+        if (args.includes(m.root)) { try { Deno.kill(pid, "SIGKILL"); } catch { /* gone */ } }
+      }
+    } catch { /* none */ }
+    try { Deno.removeSync(m.root, { recursive: true }); } catch { /* gone */ }
+  }
+};
+addEventListener("unload", cleanup);
+// TERM: clean up, then end as TERM ends a process (the listener is removed and the signal sent again), since Deno refuses Deno.exit inside a test.
+{ const h = () => { Deno.removeSignalListener("SIGTERM", h); cleanup(); Deno.kill(Deno.pid, "SIGTERM"); }; Deno.addSignalListener("SIGTERM", h); }
 
 class Machine {
   root = Deno.realPathSync(Deno.makeTempDirSync({ prefix: "guard-root-" }));
@@ -57,11 +85,12 @@ class Machine {
   bin = (l = L0) => `${this.root}/Library/PrivilegedHelperTools/${l}`;
   plist = (l = L0) => `${this.root}/Library/LaunchDaemons/${l}.plist`;
   env: Record<string, string> = {
-    GUARD_TEST: this.root, GUARD_LAUNCHCTL: this.fake, GUARD_CFLAGS: `-DFIXTURE -DFIXTURE_NAME="${NAME}"`, GUARD_WAIT: "3", GUARD_STABLE: "1",
+    GUARD_TEST: this.root, GUARD_LAUNCHCTL: this.fake, GUARD_FIXTURE_NAME: NAME, GUARD_TEST_PID: String(Deno.pid), GUARD_WAIT: "3", GUARD_STABLE: "1",
     FAKE_T: `${this.root}/fake`, FAKE_ROOT: this.root, FAKE_LOG: this.log, HOME: this.root, GUARD_MEMSIZE_GIB: "128", CUE_MEM_GB: "40",
     TMPDIR: `${this.root}/tmp`, PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
   };
   constructor() {
+    machines.add(this);
     for (const d of ["Library/PrivilegedHelperTools", "Library/LaunchDaemons", "private/var/db", "var/log", "fake", "tmp", "hook"]) Deno.mkdirSync(`${this.root}/${d}`, { recursive: true, mode: 0o755 });
     Deno.writeTextFileSync(this.fake, FAKE_LAUNCHCTL, { mode: 0o755 });
     Deno.writeTextFileSync(this.bin(), GUARD_OLD, { mode: 0o755 });
@@ -80,7 +109,7 @@ class Machine {
   hook = (step: string, ...sigs: string[]) => Deno.writeTextFile(`${this.root}/hook/${step}`, sigs.join(" "));
   fail = (mode: string, n = 1) => Deno.writeTextFile(`${this.root}/fake/${mode}`, `${n}\n`);
   async current() { return (await Deno.readTextFile(`${this.state}/current`).catch(() => "")).trim(); }
-  async done() { for (const l of [L0, L1]) await this.launchctl("bootout", `system/${l}`); await Deno.remove(this.root, { recursive: true }).catch(() => {}); }
+  async done() { for (const l of [L0, L1]) await this.launchctl("bootout", `system/${l}`); await Deno.remove(this.root, { recursive: true }).catch(() => {}); machines.delete(this); }
 }
 
 // What must hold when an install or a restore ends, however: a guard runs, if one ran before; no label other than the running ones is left.
@@ -279,7 +308,7 @@ Deno.test("a restore: signals at its steps leave a guard running; a kept guard t
     assertEquals((await silent.guard("install")).code, 0);
     const newPid = await silent.pid(L1);
     // The kept guard says it is a version, then never says it started: the restore holds it to its version.
-    await Deno.writeTextFile(`${silent.state}/previous/guard`, "#!/bin/sh\n# cue-guard-version=abcdefabcdef\nexec sleep 1000\n", { mode: 0o755 });
+    await Deno.writeTextFile(`${silent.state}/previous/guard`, `#!/bin/sh\n# cue-guard-version=abcdefabcdef\n${STAND_IN}`, { mode: 0o755 });
     const r = await silent.guard("restore");
     assertEquals(r.code, 1, r.out + r.err);
     assertEquals(await silent.pid(L1), newPid, "the running guard stays");
@@ -403,7 +432,7 @@ Deno.test("the install never runs an installed binary: it reads its version from
   const m = new Machine();
   try {
     // A stand-in that would leave a mark if it were run with any argument.
-    await Deno.writeTextFile(m.bin(), `#!/bin/sh\ntouch '${m.root}/was-run'\ncase "$1" in --version) exit 2 ;; esac\nexec sleep 1000\n`, { mode: 0o755 });
+    await Deno.writeTextFile(m.bin(), `#!/bin/sh\ntouch '${m.root}/was-run'\ncase "$1" in --version) exit 2 ;; esac\n${STAND_IN}`, { mode: 0o755 });
     await m.start(); // the fake launchctl runs the file itself: that run is the fake's, not the install's
     for (let i = 0; i < 40 && !(await exists(`${m.root}/was-run`)); i++) await sleep(50);
     await Deno.remove(`${m.root}/was-run`).catch(() => {});
@@ -443,7 +472,7 @@ Deno.test("a second install or restore while one runs is refused before it chang
       await sleep(1500);
       const r = await m.guard(second);
       assertEquals(r.code, 1, `${second}: ${r.out}${r.err}`);
-      assertMatch(r.err, /another install or restore is running/, second);
+      assertMatch(r.err, /another install or restore is running/, `${second}: ${r.out}${r.err}`);
       const done = await first;
       assertEquals(done.code, 0, `${second}: ${done.out}${done.err}`);
       assertEquals(await m.running(), [L1], `${second}: the guard the first proved is the one that runs, not rolled back by the second`);
@@ -757,3 +786,31 @@ Deno.test("a launchctl read that fails from the proof onwards leaves no work fol
     assertEquals((await m.running()).length, 1);
   } finally { await m.done(); }
 });
+
+Deno.test("test mode builds only a stand-in named cue-t- and six of 0-9a-f, whatever flags the caller has: nothing else is built, and nothing is touched", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    const pid = await m.pid();
+    const flagsOnly = { GUARD_CFLAGS: `-DFIXTURE_NAME="cue" -UFIXTURE` }; // flags of a caller are not read at all
+    for (const [what, env] of [
+      ["no name", { GUARD_FIXTURE_NAME: "" }], ["the name cue", { GUARD_FIXTURE_NAME: "cue" }], ["a name of another shape", { GUARD_FIXTURE_NAME: "x" }],
+      ["capitals", { GUARD_FIXTURE_NAME: "cue-t-ABCDEF" }], ["too short", { GUARD_FIXTURE_NAME: "cue-t-abcde" }], ["too long", { GUARD_FIXTURE_NAME: "cue-t-abcdef0" }],
+      ["a name with a quote", { GUARD_FIXTURE_NAME: 'cue-t-abc"ef' }], ["flags and no name", { GUARD_FIXTURE_NAME: "", ...flagsOnly }],
+    ] as const) {
+      // `build`, not `install`: if the check ever regressed, this must not start a guard.
+      const r = await sh(`sh '${guardDir}install.sh' build`, { ...m.env, ...env });
+      assertEquals(r.code, 2, `${what}: ${r.out}${r.err}`);
+      assertMatch(r.err, /refusing to build a guard that could be the production one/, what);
+      assertEquals(await m.pid(), pid, `${what}: nothing was touched`);
+    }
+    const none = await sh(`env -u GUARD_FIXTURE_NAME sh '${guardDir}install.sh' build`, m.env);
+    assertEquals(none.code, 2, none.out + none.err);
+    // Flags of a caller change nothing: the guard built is the stand-in with the name asked for.
+    const ok = await sh(`sh '${guardDir}install.sh' build`, { ...m.env, ...flagsOnly });
+    assertEquals(ok.code, 0, ok.out + ok.err);
+    const dir = ok.out.trim();
+    try { assertMatch((await sh(`strings '${dir}/guard' | grep -c '^cue-t-'`)).out.trim(), /^[1-9]/); assertEquals((await sh(`'${dir}/guard' --audit`)).out.includes("version="), true); } finally { await Deno.remove(dir, { recursive: true }).catch(() => {}); }
+  } finally { await m.done(); }
+});
+
