@@ -202,8 +202,15 @@ groups: {
 		"test_a_tenants_seed_is_a_file_git_tracks",
 		"test_the_dev_door_is_held_again_in_trusted_code",
 		"test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace",
+		"test_a_refused_release_registers_no_client_and_an_accepted_one_registers_after_the_last_refusal",
+		"test_a_registration_that_changes_more_than_a_clients_id_is_refused_before_anything_is_written",
+		"test_a_check_registers_nothing_and_the_rc_registers_at_its_own_origin_after_validation",
+		"test_a_runtime_without_the_export_that_shapes_the_settings_is_refused_before_anything_is_registered",
+		"test_an_app_that_names_the_broker_as_its_issuer_is_validated_with_the_settings_registration_leaves",
+		"test_a_release_stopped_before_its_first_write_registers_no_client",
 	]
 	"tenant-release": cases: [
+		"test_a_tenant_migration_the_server_refuses_stops_the_release_before_a_client_is_registered",
 		"test_a_tenant_two_step_database_needs_the_pod_proxy",
 		"test_a_tenants_failed_rollout_reads_no_node_usage_and_keeps_no_file",
 		"test_a_tenant_may_not_ask_for_door_egress",
@@ -290,7 +297,9 @@ groups: {
 		"test_build_include_stages_the_ignored_files_it_names",
 	]
 	"cluster-rollout": cases: [
+		"test_a_cluster_part_that_meets_a_foreign_object_stops_the_release_before_a_client_is_registered",
 		"test_the_cluster_part_is_applied_at_step_4b_and_checked_by_a_check",
+		"test_a_clustered_release_whose_part_makes_its_own_namespace_passes_its_check_and_its_first_release",
 		"test_the_engine_refuses_a_cluster_part_for_a_preview_or_a_tenant",
 	]
 	"quiesce-rollout": cases: [
@@ -326,6 +335,10 @@ groups: {
 		"test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one",
 		"test_a_tenants_database_stage_is_read_only_inside_the_staged_tree",
 		"test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered",
+		"test_the_settings_register_ts_is_given_are_the_effective_ones",
+		"test_the_manifests_applied_are_the_ones_validated_but_for_the_clients_ids",
+		"test_an_app_with_no_client_to_register_renders_the_same_manifests",
+		"test_planning_the_clients_reads_discovery_and_never_registers",
 		"test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings",
 		"test_the_dev_door_makes_the_rcs_caddy_dial_auth_without_the_sidecar",
 	]

@@ -233,6 +233,36 @@ export def registered-clients [provided: record, origin: string, app_dir: string
 	(call registered-clients 'registered-clients $p.provided $p.origin $p.app_dir | to json' {provided: ($provided | reject -o secretValues), origin: $origin, app_dir: $app_dir}).stdout | from json
 }
 
+# The settings `registered-clients` leaves, but for each client's id, which stays "origin" (1.28 on): upstream's own `registerClients` (identity/register.ts) run over the settings
+# `brokeredSettings` shapes by the deployment's broker, with a fetch that reads the issuers' discovery documents (a GET writes nothing, and decides whether an issuer is
+# a pronto broker, which adds OIDC_<P>_BROKERED, from 1.31) and answers each registration (a POST) in the process with the client "origin", so nothing is registered.
+# The release renders and validates its manifests over these settings before any client exists, and the clients' ids are the only thing registering adds to them.
+# `deno eval` runs with every permission whatever flags it is given (--allow-net and --allow-read do nothing for it), so the fetch below is the only guard: it lets through a GET of a string or URL, answers an
+# exact POST in the process and throws on any other request (a Request object, another method, a lowercase one). Upstream's own code does the shaping, so none of it is copied here; a runtime without those exports fails here, naming it, before anything is registered.
+export def shaped-clients [provided: record, origin: string]: nothing -> record {
+	let broker = ($provided.broker? | default "")
+	if ($broker | is-empty) and ($provided.oidc | values | where {|v| $v == "origin" } | is-empty) { return $provided.oidc }
+	let entry = ((dir) | path join identity register.ts)
+	let code = (r#'import { brokeredSettings, registerClients } from 'ENTRY'
+const p = JSON.parse(await new Response(Deno.stdin.readable).text())
+const vars = p.broker === '' ? p.settings : brokeredSettings(p.settings, p.broker)
+const fetcher = (input: unknown, init?: RequestInit) => {
+  const method = init?.method
+  if (typeof input === 'string' || input instanceof URL) {
+    if (method === undefined || method === 'GET') return fetch(input, init)
+    if (method === 'POST') return Promise.resolve(Response.json({ client_id: 'origin' }))
+  }
+  throw new Error(`planning the OIDC clients refuses a ${typeof input === 'string' || input instanceof URL ? method : 'Request object'} request: nothing may be written`)
+}
+console.log(JSON.stringify(await registerClients(vars, p.origin, fetcher as unknown as typeof fetch, null)))'# | str replace ENTRY $"file://($entry)")
+	let payload = {settings: ($provided.oidc | insert OIDC_PROVIDERS ($provided.providers | str join ",")), broker: $broker, origin: $origin}
+	let r = ($payload | to json | ^deno eval --no-config $code | complete)
+	if $r.exit_code != 0 {
+		error make {msg: $"pronto runtime (version): planning the OIDC clients with identity/register.ts's brokeredSettings and registerClients failed, before anything was registered: ($r.stderr | str trim)"}
+	}
+	$r.stdout | from json | reject -o OIDC_PROVIDERS
+}
+
 # upstream's register-clients: the OIDC settings with the client ids an issuer registered for `origin`, for each provider
 # whose client id is "origin" (any other passes through). Runs deno and writes to the issuer: a check never calls it.
 # Upstream registered no clients before 1.15.0, so a runtime below it has no register-clients and the settings come back as they are.

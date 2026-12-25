@@ -50,3 +50,45 @@ def test_the_engine_refuses_a_cluster_part_for_a_preview_or_a_tenant [] {
 }
 
 # --- quiesce and hooks.beforeJobs (PRONTO-740 S4c) ---
+
+def test_a_cluster_part_that_meets_a_foreign_object_stops_the_release_before_a_client_is_registered [] {
+	print "test a Node.clusterPart naming an object that exists and is not its own stops the release before any client is registered and before the verified record is cleared (PRONTO-1823)..."
+	let part = (cluster-part-for aprende)
+	let policy = ($part.objects | where kind == "ValidatingAdmissionPolicy" | first)
+	let resource = "validatingadmissionpolicies.admissionregistration.k8s.io"
+	let release = {|w| in-world $w --runtime (runtime-dir-1-28) -c (script $w $"(inputs $w) let node = \($node | upsert waits.primary 1 | upsert waits.standbys 1 | upsert clusterPart (($part | to nuon))\); release-app $app_info $node $meta $compose $facts [] (pushed-json)") }
+	let w = (sandbox-1-28)
+	"let s = (open --raw /dev/stdin | from json); $s | to json --raw" | save -f ($w.dir | path join register.nu)
+	mkdir ($w.state | path join live_object $resource)
+	{kind: "ValidatingAdmissionPolicy", metadata: {name: $policy.metadata.name}} | to json | save -f ($w.state | path join live_object $resource $policy.metadata.name)
+	let r = (do $release $w)
+	assert ($r.exit_code != 0) "the release was not stopped"
+	assert (has $r.stderr "are not this part's") $r.stderr
+	assert (not ($w.dir | path join register_in.log | path exists)) "a client was registered"
+	assert equal (calls $w | where {|c| $c =~ '^patch configmap pronto-release' }) [] "the verified record was cleared"
+	rm -rf $w.dir
+}
+
+def test_a_clustered_release_whose_part_makes_its_own_namespace_passes_its_check_and_its_first_release [] {
+	print "test a Node.clusterPart that makes the Namespace its ServiceAccount and token Secret live in passes --check and goes on to apply while the Namespace is absent, naming what the check does not ask the server (a dry run does not store the Namespace) (PRONTO-1823)..."
+	let part = (cluster-part-for aprende)
+	assert ($part.objects | any {|o| $o.kind == "ServiceAccount" and $o.metadata.namespace == "studio-system" }) "the fixture part has a ServiceAccount in its own Namespace"
+	let node = {|w, tail| in-world $w --runtime (runtime-dir-1-28) -c (script $w $"(inputs $w) let node = \($node | upsert waits.primary 1 | upsert waits.standbys 1 | upsert clusterPart (($part | to nuon))\); release-app $app_info $node $meta $compose $facts [] (pushed-json) ($tail)") }
+	# the check
+	let w = (sandbox-1-28)
+	let k = (do $node $w "--check")
+	assert equal $k.exit_code 0 $"the check was refused: ($k.stdout)\n($k.stderr)"
+	assert (has $k.stdout "a check does not ask the server about ServiceAccount/studio-system/builder") $k.stdout
+	assert (has $k.stdout "Secret/studio-system/builder-token") $k.stdout
+	let log = (calls $w)
+	assert ($log | any {|l| $l =~ '^apply --server-side --field-manager=pronto-aprende --dry-run=server -f - <- Namespace/studio-system' }) "the Namespace itself is still asked"
+	assert (not ($log | any {|l| $l =~ 'dry-run=server.*ServiceAccount/builder' })) "a dry run of the ServiceAccount was sent to a server that cannot hold its Namespace"
+	assert equal (writes $w) []
+	rm -rf $w.dir
+	# the release: its pre-check passes, so it goes on to the part itself (the fake has no type check to wait on, as in the first case above)
+	let w = (sandbox-1-28)
+	let r = (do $node $w "")
+	assert (not (has $r.stderr "not found")) $r.stderr
+	assert ((calls $w) | any {|l| $l =~ '^apply --server-side --field-manager=pronto-aprende -f - <- ValidatingAdmissionPolicy/' }) "the release did not reach the part's policies"
+	rm -rf $w.dir
+}

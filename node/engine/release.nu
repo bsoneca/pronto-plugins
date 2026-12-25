@@ -2270,8 +2270,10 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	if $tenant and ($node.doorEgress? | default false) { error make {msg: "Node.doorEgress is the operator's: a tenant's release gives its door no egress past the cluster"} }
 	# A tenant's clients are registered at the operator's host (--host, which the binding checked against the Node), never at an origin the Node names.
 	let origin = if $check { '' } else if $tenant { $"https://($node.host)" } else { $node.origin }
-	let data = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
-	let objects = (render objects $app_info.cue_path $data $node.preview --tenant $tenant_ns --host $tenant_host)
+	# PRONTO-1823: the manifests are rendered and validated before any client is registered, over the settings as registration will leave them but for each client's id (still
+	# "origin"), so a release that is refused leaves no client registered for an origin that never deployed. The registration is below, in the release's try, after the server's dry run and before the first write of its objects (the Namespace and the Lease, idempotent, come first).
+	let planned = (render release-data $app_info.dir $compose $facts $pushed $origin --plan=(not $check) --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
+	let objects = (render objects $app_info.cue_path $planned $node.preview --tenant $tenant_ns --host $tenant_host)
 	# The game's own release.cue rendered these: what its publisher may write is checked again here, whatever schema it loaded. A container that
 	# leaves allowPrivilegeEscalation unset is made to say false first, and what it will retire is the engine's to decide, before any write.
 	let objects = if $tenant { tenant harden-objects $objects } else { $objects }
@@ -2282,11 +2284,11 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let retire = if $tenant { tenant check-retire $node (tenant retire-kinds) $objects } else { $node.retire }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app)-oidc"] } else { [] }
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
-	let parts = (namespace-split $objects)
 	let stray = ($objects | where kind == Job | get metadata.name | where {|n| $n not-in ($node.jobOrder | each {|j| $"($app)-($j)" }) })
 	if ($stray | is-not-empty) { error make {msg: $"Jobs ($stray | str join ', ') are not in jobOrder"} }
 	# A volume claim that exists is never resized here (the node's local-path storage cannot grow one): a render that asks for another size stops the release, a check too, before any write.
 	check-volume-sizes $objects $ns
+	let parts = (namespace-split $objects)
 	# 4. the namespace, and the server's word on the rest
 	if $check {
 		print $"node: (stamp) check: server dry run of ($objects | length) objects in ($ns)"
@@ -2364,6 +2366,27 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# A preview's pods name a PriorityClass below every other pod's (Release.previewYield): it is applied before the objects that name it.
 		if ($node.preview | is-not-empty) { apply-objects [(preview-priority-class $node.previewYield)] }
 		dry-run $parts.rest $ns --tenant=$tenant
+		# 3b. PRONTO-1823: the clients are registered now, after every refusal that can be known before a write (the checks above, the live reads, the lease, quiesce.when, the server's
+		# dry run of the validated render), at the effective issuers (Node.auth.oidc is merged before registration). A failure here leaves the way out of any other failure of this try.
+		# The manifests applied are the ones validated but for the clients' ids: the data may differ in those alone (`registered-ids`), and the render over it in the leaves they fill
+		# (`same-but-clients`, which refuses any other difference, such as a hash made from the settings, before anything is applied). With no client to register the data is the
+		# planned data and the manifests are the validated ones. What is applied below is read from the final objects.
+		# The two refusals of the writes below that are known without writing (the part's foreign objects, a tenant's patch the server refuses) are asked first, as their dry passes.
+		if $tenant { tenant migrate-superuser $ns $objects $live_clusters --dry-only | ignore }
+		if $clustered { cluster apply-cluster-part $node.clusterPart $app --check | ignore }
+		let objects = if ($origin | is-empty) { $objects } else {
+			let registered = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
+			let ids = (render registered-ids $planned $registered)
+			if ($ids | is-empty) { $objects } else {
+				let final = (render objects $app_info.cue_path $registered $node.preview --tenant $tenant_ns --host $tenant_host)
+				let final = if $tenant { tenant harden-objects $final } else { $final }
+				render same-but-clients $objects $final $ids
+				$final
+			}
+		}
+		let parts = (namespace-split $objects)
+		let deployments = (of-kind $objects Deployment)
+		let jobs = (of-kind $objects Job)
 		# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
 		# trusts, is invalidated before the first write that can change it, the cluster's permissions and policies (4b) and its
 		# superuser included, so a release that fails halfway can never leave an old commit marked verified over a cluster that no
