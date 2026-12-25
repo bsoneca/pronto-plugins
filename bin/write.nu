@@ -4,11 +4,27 @@
 # regeneration. A `merge` file is JSON several hosts share (sayt reads one
 # .say.json): this host's keys are merged into it, its lists replaced whole,
 # and the other hosts' keys kept.
+# A path's canonical form when part of it does not exist yet: the deepest ancestor
+# that exists is resolved through its symlinks, the components below it are kept
+# as written. A `..` below it is refused, since nothing there can be resolved.
+def canonical [path: string] {
+	mut base = $path
+	mut rest = []
+	while not ($base | path exists) {
+		$rest = ($rest | prepend ($base | path basename))
+		$base = ($base | path dirname)
+	}
+	if ($rest | any {|c| $c == ".." }) { error make {msg: $"($path) cannot be resolved"} }
+	$rest | reduce --fold ($base | path expand) {|c, acc| $acc | path join $c }
+}
+
 def main [files: path, app: path] {
 	open --raw $files | from json | transpose path spec | each {|f|
 		let dest = $app | path join $f.path
 		# A symlink inside the app must not carry a write out of it.
-		if not (($dest | path dirname | path expand) | str starts-with ($app | path expand)) { error make {msg: $"($f.path) resolves outside the app"} }
+		let root = canonical $app
+		let dir = canonical ($dest | path dirname)
+		if not ($dir == $root or ($dir | str starts-with ($root | path join ""))) { error make {msg: $"($f.path) resolves outside the app"} }
 		if $f.spec.seed and ($dest | path exists) {
 			print $"kept    ($f.path)"
 		} else if ($f.spec.merge? | default false) and ($dest | path exists) {
