@@ -1907,6 +1907,7 @@ mkdir $pc
 mkdir $"($pc)/tests/scenarios" $"($pc)/tests/unit"
 'package scenarios
 scenarios: look: {flags: ["seen"], production: true, steps: [{by: "tester", open: "/"}]}
+scenarios: local: {flags: ["shown"], steps: [{by: "tester", open: "/"}]}
 ' | save $"($pc)/tests/scenarios/pc.cue"
 'package unit
 cases: u1: {flags: ["feat", "waived", "plain"], steps: [{call: "x"}]}
@@ -1960,6 +1961,24 @@ pcspec true false
 let pb = (pclive [push $pc --flip waived])
 check ($pb.exit_code == 0 and (pcflag waived) == true and (pcj-last).note =~ "live check waived for waived: owner, 2026-11-12: no live page shows it") "production check: a waived flag is pushed, the waiver in the journal note"
 check ((glob $"($pcstore)/versions/*.meta.json" | each {|f| open --raw $f | from json } | where {|m| ($m.metadata.note? | default "") =~ "live check waived for waived" } | is-not-empty) and not ((open --raw $"($pcstore)/flags.json") | str contains "liveWaived")) "production check: the waiver is on the version's note and never in the live document"
+
+# What `cases --json` says of each flag is what the pushes above met: the devflow's pending-flags list prints it, so it never reads yes where push refuses.
+pcspec false false false "" "flags: shown: {default: false, local: true}\n"
+let pcv = (pclive [cases $pc --json])
+check ($pcv.exit_code == 0) "cases --json: answers with no error"
+let v = ($pcv.stdout | from json | each {|r| {($r.flag): $r.flip} } | into record)
+check ($v.seen == "production" and $v.shown == "scenario only" and $v.feat == "unit only" and $v.bare == "none" and $v.waived == "unit only") "cases --json: production, a scenario that is not one, unit cases only and no cases are told apart"
+pcspec true false false "" "flags: shown: {default: false, local: true}\n"
+let v2 = ((pclive [cases $pc --json]).stdout | from json | each {|r| {($r.flag): $r.flip} } | into record)
+check ($v2.waived == "waived" and $v2.feat == "unit only") "cases --json: the owner's liveWaived reads waived, and only for the flag it is on"
+# A waiver is no case: a waived flag with no cases is refused by a real push for having none, so it is not listed as waived.
+pcspec true false false "" "flags: shown: {default: false, local: true}\nflags: nocase: {default: false, local: true, liveWaived: \"owner: no live page\"}\n"
+let v3 = ((pclive [cases $pc --json]).stdout | from json | each {|r| {($r.flag): $r.flip} } | into record)
+let pn0 = (pcgen)
+let pn = (pclive [push $pc --flip nocase])
+check ($v3.nocase == "none" and $pn.exit_code != 0 and ($pn.stderr | flat | str contains "has no cases") and (pcgen) == $pn0 and (pcon nocase) == false) "cases --json: a waived flag with no cases reads none, and a real push refuses it for having none"
+let pcnot = (pclive [push $pc --flip shown --dry-run])
+check ($pcnot.exit_code != 0 and ($pcnot.stderr | flat | str contains "production check")) "cases --json: a scenario that is no production one is what push refuses too"
 
 # (c) a production scenario naming the flag: pushed, its case run on production.
 let pcc = (pclive [push $pc --flip seen])

@@ -3,12 +3,12 @@
 // app's flags and where they are live, the live value is asked of production's OFREP, and flow.js pendingFlags says
 // which wait for their flip. The line is what `status` and `pronto-devflow flags` print.
 import { cmd } from "../intents/shell.ts";
-import { driftFlags, newPending, pendingFlags, pendingLine, unavailableLines } from "./flow.js";
+import { driftFlags, newPending, pendingFlags, unavailableLines } from "./flow.js";
+import { pendingLine, withVerdicts } from "./flagcases.js";
 import { cueBin, type DevFlow } from "./spec.ts";
 
 type Run = (c: string, args: string[], cwd?: string, env?: Record<string, string>) => Promise<{ ok: boolean; out: string; err: string }>;
 type Flags = Record<string, { default: unknown; note?: string }>;
-type Entries = Record<string, { flags?: string[]; steps?: { flag?: string }[] }>;
 
 export const cacheDir = () => {
   const base = Deno.env.get("XDG_CACHE_HOME") ?? (Deno.env.get("HOME") ? `${Deno.env.get("HOME")}/.cache` : "");
@@ -188,20 +188,20 @@ async function addedAt(dir: string, app: string, flag: string, run: Run): Promis
   return r.out.trim().split("\n").filter(Boolean).pop() ?? null;
 }
 
-/** Whether a scenario (tests/scenarios, in `flags` or a step's `flag`) or a unit case (tests/unit, in `flags`) names each of `names`: what a flip runs, and what `pronto-flags push` refuses a flag without. */
-async function casesOf(dir: string, names: string[], run: Run): Promise<Record<string, boolean | null>> {
-  let scenarios: Entries, unit: Entries;
+/** What a flip of each of `names` is met with, as `pronto-flags cases --json` says it (flags/live.nu `flip-verdict`, the rule `pronto-flags push` asks
+ * of the flag: `production`, `waived`, `scenario only`, `unit only` or `none`), or null where it could not be read. */
+export async function casesOf(dir: string, names: string[], run: Run): Promise<Record<string, string | null>> {
+  const unknown = Object.fromEntries(names.map((n) => [n, null]));
   try {
-    scenarios = await exportOf<Entries>(dir, "tests/scenarios", "scenarios", run) ?? {};
-    unit = await exportOf<Entries>(dir, "tests/unit", "cases", run) ?? {};
+    await buildModules(dir, run);
+    const r = await run(new URL("../bin/pronto-flags", import.meta.url).pathname, ["cases", dir, "--json"], dir, cueEnv(dir));
+    // The cases cannot be read here (a spec that needs its generate step): unknown, never "none".
+    if (!r.ok) return unknown;
+    const said = Object.fromEntries((JSON.parse(r.out.trim().split("\n").pop() ?? "[]") as { flag: string; flip: string }[]).map((c) => [c.flag, c.flip]));
+    return Object.fromEntries(names.map((n) => [n, said[n] ?? null]));
   } catch {
-    // The cases cannot be read here (a spec that needs its generate step): unknown, never "no".
-    return Object.fromEntries(names.map((n) => [n, null]));
+    return unknown;
   }
-  const named = new Set<string>();
-  for (const e of Object.values(scenarios)) for (const f of [...(e.flags ?? []), ...(e.steps ?? []).map((s) => s.flag ?? "")]) named.add(f);
-  for (const e of Object.values(unit)) for (const f of e.flags ?? []) named.add(f);
-  return Object.fromEntries(names.map((n) => [n, named.has(n)]));
 }
 
 /** The pending flags of every app of the flow's `flagsRepo` at origin/main, held ones left out, and the drift (live true, spec false). A failure of the clone throws, naming it; a failure inside one app (its CUE, its OFREP) leaves
@@ -235,7 +235,7 @@ async function pendingIn(flow: DevFlow, now: Date, run: Run) {
       unavailable.push({ app, reason: (e as Error).message });
     }
   }
-  return { pending: pendingFlags(apps, flow.flagsHeld, now), drift: driftFlags(apps), unavailable };
+  return { pending: withVerdicts(pendingFlags(apps, flow.flagsHeld, now), apps) as { app: string; flag: string; age: string; note: string; cases: string | null }[], drift: driftFlags(apps), unavailable };
 }
 
 /** The flags `--new` has reported, kept between runs: one small JSON file of `app/flag` names, written whole to a temporary file and renamed. */

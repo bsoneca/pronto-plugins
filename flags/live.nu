@@ -923,11 +923,15 @@ def changed-flags [old: record, doc: record]: nothing -> list<string> {
 # A flag's cases: the scenarios (tests/scenarios/*.cue) that name it in `flags` or a step's `flag`,
 # which of them are marked `production`, and the unit cases (tests/unit/*.cue) that name it.
 def cases-of [app: path, flag: string] {
-	let scen = (entries (cue-dir $app tests/scenarios scenarios) | where {|e|
+	cases-in (entries (cue-dir $app tests/scenarios scenarios)) (entries (cue-dir $app tests/unit cases)) $flag
+}
+# The same from the app's scenarios and unit cases already exported (`entries`), so a listing of every flag exports them once.
+def cases-in [scenarios: list<any>, units: list<any>, flag: string] {
+	let scen = ($scenarios | where {|e|
 		let named = ($e.v.flags? | default []) | append ($e.v.steps? | default [] | each {|st| [($st.flag? | default null), ($st.with? | default null)] } | flatten | compact)
 		$flag in $named
 	})
-	let unit = (entries (cue-dir $app tests/unit cases) | where {|e| $flag in ($e.v.flags? | default []) })
+	let unit = ($units | where {|e| $flag in ($e.v.flags? | default []) })
 	let prod = ($scen | where {|e| ($e.v.production? | default false) == true })
 	# A production scenario that signs in (a `signIn` step) needs a tester's account, which a flip no longer has
 	# (PRONTO-284): it is listed, not run.
@@ -936,9 +940,27 @@ def cases-of [app: path, flag: string] {
 }
 def has-cases [c: record]: nothing -> bool { ($c.scenarios | is-not-empty) or ($c.unit | is-not-empty) }
 
+# What a flip of a flag from off to on is met with, from its cases `c` (cases-of) and the spec's flags: the one rule `production-check`
+# asks and `cases` and the devflow's pending-flags list report, so the list agrees with push on the flag's cases and its production
+# check (push can still refuse for other reasons: no flagsLive.url or flagsCases.live for production cases, an `after` flag off live).
+# `production`: a production scenario that needs no sign-in names it; `waived`: the owner's `liveWaived` stands for the production check
+# and the flag has cases (push's no-cases check asks them of a waived flag too); else what the flag has instead: `scenario only` (none of them `production`, or only ones that sign in), `unit only`, or `none`.
+def flip-verdict [c: record, spec_flags: record]: nothing -> string {
+	if ($c.production | is-not-empty) { return "production" }
+	if (waiver-of $spec_flags $c.flag) != "" and (has-cases $c) { return "waived" }
+	if ($c.scenarios | is-not-empty) { "scenario only" } else if ($c.unit | is-not-empty) { "unit only" } else { "none" }
+}
+def waiver-of [spec_flags: record, flag: string]: nothing -> string {
+	$spec_flags | get -o $flag | default {} | get -o liveWaived | default ""
+}
+
+# The cases of each flag (or the one), each with the `flip` verdict a push of it turning on gets.
 export def cases [app: path, flag?: string] {
 	let names = if $flag != null { [$flag] } else { cue-of $app flagd.document | get flags | columns }
-	$names | each {|f| cases-of $app $f }
+	let sf = (cue-of $app flags | default {})
+	let scen = (entries (cue-dir $app tests/scenarios scenarios))
+	let units = (entries (cue-dir $app tests/unit cases))
+	$names | each {|f| let c = (cases-in $scen $units $f); $c | insert flip (flip-verdict $c $sf) }
 }
 
 # The app's command, run with sh in its folder with the env given; ok and what it printed.
@@ -1209,9 +1231,9 @@ def prerequisite-check [spec_flags: record, old: record, doc: record, changed: l
 # owner's to give, not the operator's flag to type. Refuses with nothing written; else the waiver notes for the journal.
 # A dry run calls it too, so it never reports a push the real run refuses.
 def production-check [app: path, spec_flags: record, old: record, doc: record, changed: list<string>]: nothing -> list<string> {
-	let asked = (turning-on $old $doc $changed | each {|f| cases-of $app $f } | where {|c| $c.production | is-empty })
+	let asked = (turning-on $old $doc $changed | each {|f| cases-of $app $f } | where {|c| (flip-verdict $c $spec_flags) != "production" })
 	if ($asked | is-empty) { return [] }
-	let waivers = ($asked | each {|c| {flag: $c.flag, why: ($spec_flags | get -o $c.flag | default {} | get -o liveWaived | default "")} })
+	let waivers = ($asked | each {|c| {flag: $c.flag, why: (waiver-of $spec_flags $c.flag)} })
 	let unchecked = ($waivers | where why == "" | get flag)
 	if ($unchecked | is-not-empty) {
 		error make {msg: $"a push turns on ($unchecked | str join ', '), which goes from off to on with no production check: a feature ships with a live, anonymous, read-only check of itself. Either add a scenario with `production: true` naming the flag in `flags` \(tests/scenarios/*.cue; skills/pronto-issue/SKILL.md, step 2; flags/README.md\), or set `liveWaived` in the flag's spec to the owner's words waiving it, copied from the owner and never written by an agent: in flags_spec.cue, or in the source it is generated from \(an app whose flags_spec.cue is generated, like aprende's from spec/flags.cue, carries it there\). --untested does not waive it. Nothing written."}
@@ -2444,4 +2466,6 @@ def dry-env [on: bool]: nothing -> record { if $on { {PRONTO_FLAGS_DRY_RUN: "1"}
 def "main show" [app: path, --flip: string = "", --drop: string = "", --sync: string = ""] { show $app --flip (flip-names $flip) --drop (names $drop) --sync (names $sync) }
 def "main record" [app: path, --expect: string, --version: string, --flags: string = "", --dry-run] { with-env (dry-env $dry_run) { record $app --expect $expect --version $version --flags (names $flags) } }
 def "main drift" [app: path] { if (drift $app) > 0 { exit 1 } }
-def "main cases" [app: path, flag?: string] { cases $app $flag | table -e | print }
+def "main cases" [app: path, flag?: string, --json] {
+	if $json { cases $app $flag | select flag flip | to json -r | print } else { cases $app $flag | table -e | print }
+}
