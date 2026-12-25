@@ -14,6 +14,9 @@
 //   - tests/scenarios/app.ts, when it has one: what its own step kinds do, and the few moments the
 //     app adds to (a browser's first script, a page's load, a sign-up, a payment, a failure's
 //     report). Its default export is a `Hooks`; it imports nothing of this file but its types.
+/// <reference lib="deno.ns" />
+/// <reference lib="dom" />
+/// <reference lib="dom.iterable" />
 import { ofrepFlag, onlySelection, select, sha } from "./scenarios/select.ts";
 import { devices, request, type APIRequestContext, type BrowserContext, type CDPSession, type Locator, type Page, type Route } from "npm:playwright@1.65.1";
 import { launch as launchBrowser } from "./browser.ts";
@@ -148,7 +151,7 @@ function flagOn(name: string): Promise<boolean> {
 }
 
 export type Actor = { key: string; name: string; def: ActorDef; ctx: BrowserContext; page: Page; cdp: CDPSession; auth: string; consoles: string[]; trail: string[]; asked: string[]; blocked: Refused[]; hot: boolean; releases: Map<string, () => void>; data: Record<string, any> };
-export const sleep = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
+export const sleep = (s: number) => new Promise<void>((r) => setTimeout(r, s * 1000));
 // A non-finite number would stringify as null: a value holding one equals nothing.
 const finiteJson = (v: unknown) => { let bad = false; const j = JSON.stringify(v, (_, x) => { if (typeof x === "number" && !Number.isFinite(x)) bad = true; return x; }); return bad ? null : j; };
 export const same = (a: unknown, b: unknown) => { const x = finiteJson(a), y = finiteJson(b); return x !== null && y !== null && x === y; };
