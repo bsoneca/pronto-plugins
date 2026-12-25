@@ -61,8 +61,15 @@ export const skillTrial = { attempt, baseline: BASELINE };
 const tuningFile = (store, experiment) => join(store, `${experiment}.tuning`);
 export function tuning(store, experiment, lookup, maxAttempts) {
   const path = tuningFile(store, experiment), record = JSON.stringify({ lookup, maxAttempts });
-  try { Deno.writeTextFileSync(path, record, { createNew: true, mode: 0o600 }); }
-  catch (error) {
+  try {
+    Deno.writeTextFileSync(path, record, { createNew: true, mode: 0o600 });
+    // A cap that starts after attempts were spent would not bound them.
+    if (spent(store, experiment, 'development').total.attempts) {
+      Deno.removeSync(path);
+      throw new Error('Development attempts exist before the tuning record');
+    }
+  } catch (error) {
+    if (error.message === 'Development attempts exist before the tuning record') throw error;
     if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
     privateEntry(path, false);
     if (Deno.readTextFileSync(path) !== record) throw new Error('Evaluation differs from the recorded tuning');

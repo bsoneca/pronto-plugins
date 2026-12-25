@@ -225,6 +225,17 @@ try {
   assert.throws(() => evaluate({ ...base, store: capped.store, experiment: 'cap', maxAttempts: 2, instruction: RULES.always, ids: DEVELOPMENT }),
     /Attempt limit/);
   assert.equal(attemptsIn(capped.store), 2);
+  // A damaged record is refused, never rewritten, and a record cannot start after attempts exist.
+  const damaged = fresh();
+  Deno.writeTextFileSync(`${damaged.store}/ruined.tuning`, '', { mode: 0o600 });
+  assert.throws(() => evaluate({ ...base, store: damaged.store, experiment: 'ruined', instruction: RULES.always, ids: ['tax'] }), /differs from the recorded tuning/);
+  assert.equal(Deno.readTextFileSync(`${damaged.store}/ruined.tuning`), '');
+  assert.equal(attemptsIn(damaged.store), 0);
+  const after = fresh();
+  reserve(after.store, 'early', 'development', 'tax').settle({ tokens: 0, elapsedMs: 1 });
+  assert.throws(() => evaluate({ ...base, store: after.store, experiment: 'early', instruction: RULES.always, ids: ['tax'] }), /before the tuning record/);
+  assert.ok(!Array.from(Deno.readDirSync(after.store)).some(entry => entry.name.endsWith('.tuning')));
+  assert.equal(attemptsIn(after.store), 1);
   // Development stops once the instruction is frozen.
   assert.throws(() => evaluate({ ...base, store: gain.store, experiment: gain.experiment, instruction: RULES.always, ids: ['tax'] }),
     /already frozen/);
