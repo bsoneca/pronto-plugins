@@ -314,8 +314,8 @@ previous_check() {
 # the record that makes the other label look current is removed instead, and the install that follows keeps it running until its replacement has proved itself.
 recover_hint() {
   if ! is_running "$1"; then
-    # Loaded and not running: no guard runs now, and there is nothing to remove but the job itself.
-    echo "$1 is loaded and not running, so no guard runs now: stop it (sudo launchctl bootout system/$1), then run: bin/pronto-machine guard install"
+    # Loaded, and not running its own binary: idle, or a process of another program under the label. Whether another label runs is not known here.
+    echo "$1 is loaded and is not running its own binary (idle, or another program): stop it (sudo launchctl bootout system/$1), then run: bin/pronto-machine guard install"
   elif [ "$1" = "$base" ]; then
     echo "$1 may be the only guard there is: do not stop it. Remove the record of the other one (sudo rm -f $state/current), then run: bin/pronto-machine guard install, which keeps $1 running until its replacement has proved itself"
   else
@@ -340,7 +340,7 @@ settle() {
       # The current guard is down. Leftover files with no job are what an install killed on the way left: they are removed, and the install that
       # follows is what repairs. A leftover that runs is not touched, since it may be the only guard there is.
       if ! is_running "$cur" && loaded "$st_l"; then
-        die "the current guard ($cur) does not run and $st_l does: not touching either. To go on: $(recover_hint "$st_l"); see $log"
+        die "the current guard ($cur) does not run and $st_l is loaded: not touching either. To go on: $(recover_hint "$st_l"); see $log"
       fi
       echo "guard: removing $st_l, left over by an install that did not finish"
       retire "$st_l" || die "$st_l would not stop"
