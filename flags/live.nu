@@ -1985,6 +1985,23 @@ def record-spec [wapp: path, trust: record]: nothing -> record {
 	}
 }
 
+# Where else the app says a flag's default (PRONTO-1881): the files cue names when a probe value is unified into the
+# flag's default, apart from `file`, which the record edits. A flag whose default is a reference to a value in another
+# file, or whose block is in another file, cannot be recorded into `file`; the note names them so the value is written
+# there by hand. "" where cue names none or cannot be run. The scratch file is removed on every outcome.
+def flag-elsewhere [file: path, text: string, flag: string, trust: record]: nothing -> string {
+	let pkg = ($text | parse -r '(?m)^package\s+(?<p>\w+)' | get -o 0.p)
+	let dir = ($file | path dirname)
+	let scratch = ($dir | path join "zz_probe.cue")
+	if $pkg == null or ($scratch | path exists) { return "" }
+	$"package ($pkg)\nflags: ($flag | to json): default: {zzProbe: 1}\n" | save -f --raw $scratch
+	let r = (try { with-env $trust { do { cd $dir; ^$env.SAYT_MISE_BIN exec -- cue export . --out json } | complete } } catch { {exit_code: 1, stderr: ""} })
+	rm -f $scratch
+	let here = ($file | path basename)
+	let files = ($r.stderr | parse -r '(?m)^\s*(?<f>[^\s:]+\.cue):\d+:\d+' | get f | each {|f| $f | str replace -r '^\./' '' } | where {|f| $f not-in ["zz_probe.cue" "flags_plugin.cue"] and ($f | path basename) != $here } | uniq)
+	if ($files | is-empty) { "" } else { $"; ($flag)'s default is also declared in ($files | str join ', '), which the record does not edit: set the value there by hand" }
+}
+
 def record-work [at: record, app: path, version: string, cases: string, want: list<record>, ctx: record, top: string, scratch: string, prefix: string, branch: string]: nothing -> record {
 	let wapp = if $prefix == "" { $scratch } else { $scratch | path join $prefix }
 	let trust = {MISE_TRUSTED_CONFIG_PATHS: $scratch}
@@ -1996,7 +2013,9 @@ def record-work [at: record, app: path, version: string, cases: string, want: li
 	mut text = (open --raw $file)
 	let read = $text
 	let refs = (with-env $trust { resolve-ref-keys $file $read })
-	for d in $diffs { $text = (splice-default $text $d.flag $d.live --resolved $refs) }
+	for d in $diffs {
+		$text = (try { splice-default $text $d.flag $d.live --resolved $refs } catch {|e| error make {msg: ($e.msg + (flag-elsewhere $file $read $d.flag $trust))} })
+	}
 	$text | save -f --raw $file
 	let declared = (($file | path expand) != ($wapp | path join "flags_spec.cue" | path expand))
 	if not $declared { record-verify $wapp $trust $spec $diffs }
