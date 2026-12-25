@@ -41,5 +41,19 @@ def main [] {
 	let sib = (apply $scratch {"../app2/c.txt": $spec} $app)
 	check "a sibling folder sharing the app's name prefix is refused" ($sib.exit_code != 0 and not (($real | path join app2 c.txt) | path exists))
 
+	# A link to nothing inside the app, pointing outside: on the way, and as the last folder.
+	^ln -s ($out | path join missing) ($real | path join app gone)
+	let dang = (apply $scratch {"gone/sub/d.txt": $spec} $app)
+	check "a dangling link inside the app, as a folder on the way, is refused" ($dang.exit_code != 0 and ($dang.stderr | str contains "points to nothing") and not (($out | path join missing) | path exists))
+	let dang2 = (apply $scratch {"gone/d.txt": $spec} $app)
+	check "a dangling link inside the app, as the last folder before the file, is refused" ($dang2.exit_code != 0 and ($dang2.stderr | str contains "points to nothing") and not (($out | path join missing) | path exists))
+
+	# A relative app path, none of whose parts exist yet, ends in a refusal and not a loop.
+	{"e.txt": $spec} | to json | save --force ($scratch | path join files.json)
+	let rel = (do { cd $scratch; ^$nu.current-exe -c $"source ($env.FILE_PWD | path join write.nu); main ($scratch | path join files.json) nowhere/app" | complete })
+	check "a relative app path that does not exist is a result, not a loop" ($rel.exit_code == 0 and (($scratch | path join nowhere app e.txt) | path exists))
+	let none = (apply $scratch {"f.txt": $spec} ($scratch | path join no such app))
+	check "an app folder that does not exist is written, below its own root" ($none.exit_code == 0 and (($scratch | path join no such app f.txt) | path exists))
+
 	rm -rf $scratch
 }

@@ -8,11 +8,16 @@
 # that exists is resolved through its symlinks, the components below it are kept
 # as written. A `..` below it is refused, since nothing there can be resolved.
 def canonical [path: string] {
-	mut base = $path
+	let abs = if ($path | str starts-with "/") { $path } else { $env.PWD | path join $path }
+	mut base = $abs
 	mut rest = []
 	while not ($base | path exists) {
+		# A link that points to nothing reads as missing, and where it leads is unknown.
+		if (^test -L $base | complete | get exit_code) == 0 { error make {msg: $"($path) goes through a link that points to nothing"} }
+		let up = ($base | path dirname)
+		if $up == $base or $up == "" { error make {msg: $"($path) cannot be resolved"} }
 		$rest = ($rest | prepend ($base | path basename))
-		$base = ($base | path dirname)
+		$base = $up
 	}
 	if ($rest | any {|c| $c == ".." }) { error make {msg: $"($path) cannot be resolved"} }
 	$rest | reduce --fold ($base | path expand) {|c, acc| $acc | path join $c }
