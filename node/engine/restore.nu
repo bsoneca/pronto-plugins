@@ -734,8 +734,9 @@ def main [
 	if ($namespace | is-not-empty) {
 		if ($cluster | is-empty) { error make {msg: "--namespace goes with --cluster"} }
 		if ($server | is-not-empty) or ($from_server | is-not-empty) { error make {msg: "--server and --from-server go with an app: a database that is no app runs against the current kubeconfig"} }
-		let name = ($cluster | str replace -r '-db$' '')
-		if $verb == "drill" { drill $name $namespace --cluster $cluster --store $store --keep=$keep --named $named } else { restore-to $name $namespace $to --cluster $cluster --store $store --target-time $target_time --server-name $server_name --drop-lake=$drop_lake --follow=$follow --name $name --archive-path $archive_path }
+		# the app's short name, not `name`: that is the flag --name
+		let short = ($cluster | str replace -r '-db$' '')
+		if $verb == "drill" { drill $short $namespace --cluster $cluster --store $store --keep=$keep --named $named } else { restore-to $short $namespace $to --cluster $cluster --store $store --target-time $target_time --server-name $server_name --drop-lake=$drop_lake --follow=$follow --name $name --archive-path $archive_path }
 		return
 	}
 	let app_info = (runtime resolve-app $app)

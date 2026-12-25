@@ -79,6 +79,7 @@ def main [] {
 	test_the_options_are_refused_from_the_command_line
 	test_main_reads_from_one_server_and_writes_on_another
 	test_main_hands_on_the_context_and_the_archive_path_on_both_paths
+	test_a_database_that_is_no_app_gets_the_name_it_is_given
 	print "\nAll node restore tests passed."
 }
 
@@ -1470,4 +1471,21 @@ def test_main_hands_on_the_context_and_the_archive_path_on_both_paths [] {
 	run-main $p --to prod --server port2 --server-name app-3 | ignore
 	assert equal (open --raw ($p | path join ssh.log) | lines | length) 2 "the same host on another port is another server"
 	rm -rf $p
+}
+
+def test_a_database_that_is_no_app_gets_the_name_it_is_given [] {
+	print "test restore --namespace --cluster --follow --name makes the Cluster, its stores and its policies under --name, not under the name the app is derived from..."
+	let d = (fake-world)
+	[(netpol "app-db-ingress" "app-db")] | wrap items | to json | save -f ($d | path join netpols)
+	let r = (with-env {PATH: ([$d] | append $env.PATH)} {
+		cd $env.FILE_PWD
+		^$nu.current-exe --no-config-file restore.nu restore --namespace prod --cluster app-db --to scratch --follow --name app-copy --server-name app-3 | complete
+	})
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	let made = (glob ($d | path join "stdin.*") | each {|f| open --raw $f | from json } | where {|x| ($x | get -o kind) != null })
+	assert equal ($made | where kind == Cluster | get metadata.name) ["app-copy"]
+	assert equal ($made | where kind == ObjectStore | get metadata.name) ["app-copy-backup"]
+	assert equal ($made | where kind == Backup | get metadata.name) ["app-copy-first"]
+	assert equal ($made | where kind == NetworkPolicy | get metadata.name) ["app-copy-ingress"]
+	rm -rf $d
 }
