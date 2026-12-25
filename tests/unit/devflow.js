@@ -195,7 +195,6 @@ function boardOf(seed) {
     if (lost === k) { lost = null; throw new Error(`${k} answer lost`); }
     return r;
   })]));
-  board.parents = !seed.noParents;
   const take = () => log.splice(0, log.length);
   return { board, take, served, moves, projects, states, issues, comments, modIssues, labels, byId, inboxId: () => projects.find((p) => p.identifier === 'SUGEST')?.id };
 }

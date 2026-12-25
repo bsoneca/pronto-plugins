@@ -207,7 +207,6 @@ export class Plane implements Board {
   issues = (project: string, light = false) => this.all<Issue>(`${this.p(project)}/issues/${light ? `?fields=${LIGHT}` : ""}`);
   /** An issue by its key, PRONTO-123. */
   issue = (key: string) => this.call("GET", `${this.ws()}/issues/${key}/`) as Promise<Issue>;
-  readonly parents = true;
   createIssue = (project: string, fields: NewIssue) => this.call("POST", `${this.p(project)}/issues/`, fields) as Promise<Issue>;
   private updateIssue = (project: string, id: string, fields: Record<string, unknown>) => this.call("PATCH", `${this.p(project)}/issues/${id}/`, fields) as Promise<Issue>;
   moveIssue = (project: string, id: string, state: string) => this.updateIssue(project, id, { state });

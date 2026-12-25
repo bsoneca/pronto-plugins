@@ -265,9 +265,7 @@ export class GitHubProjects implements Board {
     if (!m) throw new Error(`${key} is not a ${this.identifier} key`);
     return await this.byNumber(Number(m[1]));
   }
-  readonly parents = false;
   async createIssue(_project: string, f: NewIssue): Promise<Issue> {
-    if (f.parent) throw new Error("github-projects keeps no parent link between issues: file without --parent");
     const made = await this.rest("POST", `${this.repo()}/issues`, { title: f.name, body: f.description_html, labels: f.labels });
     const item = await this.itemOf(made.node_id);
     // A new issue starts in the state asked, else the default one.

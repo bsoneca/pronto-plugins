@@ -28,8 +28,8 @@ export interface Issue {
 }
 export interface Cycle extends Named { start_date: string | null; end_date: string | null }
 export interface Member { id: string; display_name?: string; email?: string }
-/** What an issue is made with: its title, a description in HTML, a priority in the board's own word, a state's id and labels' ids, and the id of the umbrella it is a child of, when it has one. */
-export interface NewIssue { name: string; description_html: string; priority: string; state: string; labels: string[]; parent?: string }
+/** What an issue is made with: its title, a description in HTML, a priority in the board's own word, a state's id and labels' ids. */
+export interface NewIssue { name: string; description_html: string; priority: string; state: string; labels: string[] }
 
 /** A comment as a board answers it: its HTML (or Markdown) and when it was made (ISO). */
 export interface Comment {
@@ -38,8 +38,6 @@ export interface Comment {
 }
 
 export interface Board {
-  /** Whether an issue can be made a child of another (NewIssue.parent). */
-  readonly parents?: boolean;
   /** The signed-in member: whoever the token is. */
   me(): Promise<Member>;
   /** The project's members. */
