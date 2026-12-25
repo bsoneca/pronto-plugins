@@ -46,10 +46,22 @@ Write it into an app, byte for byte, with:
 ```
 
 which writes `node/{release,render,runtime,build,tunnel,push,registry,rollback,restore,layout}.nu` (layout.nu is `common/layout.nu`, a symlink here as build.nu is: where pronto wrote the door's Caddyfile, on either layout, for push.nu's door check) and `node/schema/node.cue` into
-each app and, with `--release-rule` only (PRONTO-1891: the rule takes over `./saytw release@k8s`, so an app that releases to the node
-another way, as Bonk Chess does through release-cron until P5-H, must not get it from a regeneration), merges a `release@k8s` rule into its
-`.say.json`. Without the flag `.say.json` is not touched, so an app that holds the rule keeps it (verify@k8s is the runtime's own: it checks the app's public address, from upstream 1.32 the k8s deployment's `domain` in config.json, which must equal the host the release serves, Node.hosts.production (a tenant's host for a tenant): a release refuses otherwise) (priority -1, stop: the same mechanism as the
-gcp engine, so it runs before the runtime's own `k8s` rule and stops it; its key is `deploy-node` because sayt sorts equal priorities by key, and upstream 1.28's `deployment-k8s` (also -1, stop) must come after it). `build.nu` is `gcp/engine/build.nu`
+each app.
+
+The release rule is separate and opt-in (PRONTO-1891: the rule takes over `./saytw release@k8s`, so an app that releases to the node
+another way, as Bonk Chess does through release-cron until P5-H, must not get it from a regeneration). `--release-rule`, which may stand anywhere after `--engine`, merges a
+`release@k8s` rule into the app's `.say.json`. An app that keeps the rule in its own hand-kept `.say.yaml` (pronto's `.say.json` is
+generated, so a rule written there would be dropped, and from sayt 0.52 a rule of the `.say.yaml` overrides one of the same name in the `.say.json`)
+records the opt-in there (PRONTO-1893): `bin/pronto-node --engine` never rewrites that file or writes a second copy into `.say.json`. It compares the
+`deploy-node` rule it finds with the engine's and, when they differ, fails before writing anything and prints the rule to put there.
+Without the flag an app's `.say.json` is not touched, and a stale rule held only there is not checked.
+
+The rule has priority -1 and stop, the same mechanism as the gcp engine, so it runs before the runtime's own `k8s` rule and stops it. Its key is
+`deploy-node` because sayt sorts equal priorities by key, and upstream 1.28's `deployment-k8s` (also -1, stop) must come after it.
+verify@k8s is the runtime's own: it checks the app's public address (from upstream 1.32 the k8s deployment's `domain` in config.json), which must equal
+the host the release serves, Node.hosts.production (a tenant's host for a tenant): a release refuses otherwise.
+
+`build.nu` is `gcp/engine/build.nu`
 (a symlink here; the node engine reads only its `stamp`), two copies to compare. To change the engine: change `node/engine/`
 here, merge it, then in the app's repository move the pin to that merge and run `bin/pronto-node --engine`
 on every app that holds it, in one pull request.
