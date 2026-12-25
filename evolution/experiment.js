@@ -19,7 +19,7 @@ export function validate(type, value) {
   if (check.status !== 0) throw new Error(`Invalid ${type}`);
 }
 
-function privateEntry(path, directory) {
+export function privateEntry(path, directory) {
   const stat = Deno.lstatSync(path);
   if (stat.uid !== Deno.uid() || (stat.mode & 0o777) !== (directory ? 0o700 : 0o600) ||
       (directory ? !stat.isDirectory : !stat.isFile || stat.nlink !== 1)) throw new Error('Unsafe store');
@@ -36,7 +36,7 @@ function retire(store, hash) {
 
 // Only a dedicated controller directory is accepted. Never follow a link or
 // sweep arbitrary names. A reservation survives a crash and consumes a slot.
-export function sweep(store, now) {
+export function privateStore(store) {
   if (Deno.realPathSync(store) !== store) throw new Error('Unsafe store');
   privateEntry(store, true);
   for (let dir = store; ; dir = dirname(dir)) {
@@ -44,6 +44,10 @@ export function sweep(store, now) {
     catch (error) { if (!(error instanceof Deno.errors.NotFound)) throw error; }
     if (dir === dirname(dir)) break;
   }
+}
+
+export function sweep(store, now) {
+  privateStore(store);
   for (const { name } of Deno.readDirSync(store)) {
     const path = join(store, name);
     privateEntry(path, false);

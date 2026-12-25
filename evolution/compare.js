@@ -1,4 +1,4 @@
-function median(times) {
+export function median(times) {
   times.sort((a, b) => a - b);
   const mid = Math.floor(times.length / 2);
   return times.length % 2 ? times[mid] : (times[mid - 1] + times[mid]) / 2;

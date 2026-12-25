@@ -12,6 +12,9 @@ try {
     worker.postMessage(inputs);
   });
   console.log(JSON.stringify(rows));
+} catch {
+  // The candidate failed. Any other exit is the sandbox, not the candidate.
+  console.log(JSON.stringify({ error: 'candidate' }));
 } finally {
   worker.terminate();
 }
