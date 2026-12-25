@@ -14,6 +14,19 @@ README, `node/engine/push.nu` and the node release's probes against it. The guar
 (`bin/pronto-doorguard`, then `generate`); until then its door answers an empty 404, and the node release's door check accepts
 either body, so a release never fails on a door that still has the older guard.
 
+## No dot segment (PRONTO-1521)
+
+The door refuses paths with dot segments, encoded or not: the block's second handle answers the door's own 404
+(`respond "doorguard" 404`) to a request whose path as sent has a `.` or `..` segment, written plainly or encoded (`%2e`, `%2f`,
+and those encoded again, to any depth, in their `%` and in their letters and digits), and a segment that a `?` or `#` ends counts
+too. Names such as `a..b` or `.well-known`, a `..` in the query string, a double slash and
+every other encoded character answer as before.
+
+An app takes the rule when its doorguard pin moves (`bin/pronto-doorguard`, then `generate`).
+
+`guarded()` places the block before the first top-level `handle` of the `(app)` snippet. It reads text, so it cannot see a proxying
+directive above that handle in another form; `guard_test.ts` asks `caddy adapt` instead, for a door of the generated shape.
+
 ## The bind (PRONTO-669)
 
 The same step puts `bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}` as the first line of every site block (`:{$PORT:8080} {`, `https://localhost:… {`,

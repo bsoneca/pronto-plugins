@@ -27,10 +27,21 @@ export const GUARD = `  @daprapi path_regexp daprapi (?i)^/(${PREFIXES.join("|")
 /** The guard's 404 body (PRONTO-1462): a probe tells the door's own 404 from PostgREST's PGRST125 (a JSON body) or a proxied one.
  * A door built before this answered an empty body; the node release's probes accept both until every pin has moved. */
 export const BODY = "doorguard";
+
+/** The door refuses a path with a dot segment (PRONTO-1521), encoded or not: the path as sent, decoded once, has a `.` or `..` segment
+ * written plainly or as an encoded `.` or `/`, the escape itself encoded again to any depth (its `%` as `%25`, its letters and digits
+ * as escapes of their own), and ended by a `/`, a `?`, a `#` or the end of the path. Names such as `a..b` or `.well-known`, and a `..`
+ * in the query string, are not dot segments and answer as before. */
+export const DOTTED =
+  "  @dotted expression `{http.request.orig_uri.path}.matches('(?i)(^|/|%(25)*(2|%(25)*32)(f|%(25)*[46]6))([.]|%(25)*(2|%(25)*32)(e|%(25)*[46]5)){1,2}(/|%(25)*(2|%(25)*32)(f|%(25)*[46]6)|[?#]|$)')`";
 export const BLOCK = [
   `  ${MARKER}`,
   GUARD,
   "  handle @daprapi {",
+  `    respond "${BODY}" 404`,
+  "  }",
+  DOTTED,
+  "  handle @dotted {",
   `    respond "${BODY}" 404`,
   "  }",
 ];
