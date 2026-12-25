@@ -23,9 +23,9 @@ export interface Settings {
   /** The author's grants, as billing_spec.cue declares them (billing_plugin.cue's #billingGrants). */
   grants?: string;
   /** Where the flags are asked (OFREP), the grants among them as the flag billing_grants: a flagd's
-   * own origin; `mesh`, the app's flagd through the pod's dapr sidecar, as the door reaches it on a
-   * node; or `origin`, the app's own door, whose /ofrep/ takes the account from a session alone, so a
-   * per-account flag asked with none (the trial's, PRONTO-82) answers for no account there. */
+   * own origin; or `mesh`, the app's flagd through the pod's dapr sidecar, as the door reaches it on a
+   * node. Not the app's own door (it answers for a session alone, and only the `client` flags): `origin`
+   * is refused at start. */
   flags?: string;
   /** The flag that turns the free trial on, evaluated per account at `flags`; none, and a
    * document with a trial is all it takes. */
@@ -111,19 +111,17 @@ export function service(s: Settings) {
   const doc = JSON.parse(s.document) as { plans: Record<string, unknown>; trial?: { plans: string[] } };
   const plans = Object.keys(doc.plans);
 
-  // One flag as flagd evaluates it now, for `account` where it is per account. Asked directly (a
-  // flagd's origin, or `mesh`), flagd is told the account and the host the app is reached at in the
-  // headers it reads them from (flags_plugin.cue's --context-from-header), as the door tells it; asked
-  // through the door, the door says both, the account from the session `auth` carries.
-  const flagsAt = !s.flags ? "" : s.flags === "origin" ? origin : s.flags === "mesh" ? "http://localhost:3500" : s.flags.replace(/\/$/, "");
+  // One flag as flagd evaluates it now, for `account` where it is per account. flagd is told the account and
+  // the host the app is reached at in the headers it reads them from (flags_plugin.cue's --context-from-header),
+  // as the door tells it.
+  if (s.flags === "origin") throw new Error("BILLING_FLAGS=origin is no longer supported: set it to mesh, or to the flagd's own origin (http://host:port)");
+  const flagsAt = !s.flags ? "" : s.flags === "mesh" ? "http://localhost:3500" : s.flags.replace(/\/$/, "");
   const host = new URL(origin).hostname;
-  function ofrep(key: string, account?: string, auth?: string | null, timeoutMs = 10_000): Promise<Response> {
+  function ofrep(key: string, account?: string, timeoutMs = 10_000): Promise<Response> {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (s.flags === "mesh") headers["dapr-app-id"] = "flagd";
-    if (s.flags !== "origin") {
-      headers["x-pronto-host"] = host;
-      if (account) headers["x-pronto-account"] = account;
-    } else if (auth) headers.authorization = auth;
+    headers["x-pronto-host"] = host;
+    if (account) headers["x-pronto-account"] = account;
     return fetcher(`${flagsAt}/ofrep/v1/evaluate/flags/${encodeURIComponent(key)}`, {
       method: "POST", headers, body: JSON.stringify({ context: account ? { targetingKey: account } : {} }), signal: AbortSignal.timeout(timeoutMs),
     });
@@ -248,13 +246,13 @@ export function service(s: Settings) {
     return answer.value;
   }
 
-  // What the strict flag says now (for `account`, with the reader's `auth`, where there is one): true, false, or
+  // What the strict flag says now (for `account`): true, false, or
   // undefined when it cannot say (a lookup that fails, an answer that is no boolean). No flag configured, or no
   // flagd to ask: false. Callers that only act on a true use `strictOn`.
-  async function strictAnswer(account?: string, auth?: string | null): Promise<boolean | undefined> {
+  async function strictAnswer(account?: string): Promise<boolean | undefined> {
     if (!s.strictFlag || !s.flags) return false;
     try {
-      const res = await ofrep(s.strictFlag, account, auth);
+      const res = await ofrep(s.strictFlag, account);
       if (!res.ok) {
         await res.body?.cancel();
         return undefined;
@@ -267,15 +265,14 @@ export function service(s: Settings) {
   }
   // Where the strict path needs an answer: a configured strict flag that cannot be asked fails the request, never
   // quietly reads as off. (The grants health keeps the last mode instead: see `attempt`.)
-  const strictOn = async (account?: string, auth?: string | null): Promise<boolean> => {
-    const answer = await strictAnswer(account, auth);
+  const strictOn = async (account?: string): Promise<boolean> => {
+    const answer = await strictAnswer(account);
     if (answer === undefined) throw new Error(`flag ${s.strictFlag}: cannot be asked`);
     return answer;
   };
 
   // In flag mode, whether the reader's calls go through the airlock's door, as flagd evaluates the flag now:
-  // through the door, with the reader's own session, which its OFREP route reads the account from; asked
-  // directly, for the reader's account. Unset flag: no word, the broker's own way.
+  // asked of flagd directly, for the reader's account. Unset flag: no word, the broker's own way.
   //
   // Only a lookup that succeeds with true uses the door. A deploy never changes behaviour, only a flag does, and the
   // released path is direct: with stripe_door off, a flagd outage must not break a paid checkout. So a lookup that
@@ -283,12 +280,12 @@ export function service(s: Settings) {
   // does not answer within rules.cue's doorLookupTimeoutMs, takes the direct route (false) and logs one warning
   // carrying billing_alert=stripe_door_lookup_failed, the line an alert rule counts. `failOpen` false (the route
   // probe, a diagnostic and no payment path) throws instead, for the usual 502.
-  async function doorOn(account: string | undefined, auth: string | null, failOpen = true): Promise<boolean | undefined> {
+  async function doorOn(account: string | undefined, failOpen = true): Promise<boolean | undefined> {
     if (s.doorMode === "always") return true;
     if (!s.doorFlag) return undefined;
     if (!s.flags) throw new Error("BILLING_DOOR_FLAG needs BILLING_FLAGS: where to ask it");
     try {
-      const res = await ofrep(s.doorFlag, account, auth, RULES.doorLookupTimeoutMs);
+      const res = await ofrep(s.doorFlag, account, RULES.doorLookupTimeoutMs);
       const answer = res.ok ? await res.json() as { value?: unknown } : (await res.body?.cancel(), null);
       if (!res.ok || typeof answer?.value !== "boolean") throw new Error(`flag ${s.doorFlag}: flagd answered ${res.status}`);
       return answer.value;
@@ -319,7 +316,7 @@ export function service(s: Settings) {
     if (path === "/billing/trial/consent") {
       // The broker's: the ticket is the proof, so there is no reader.
       const a = await args(req);
-      if (typeof a.account !== "string" || typeof a.ticket !== "string" || !(await trialOn(a.account, await strictOn(a.account, null)))) return json(404, { error: "not found" });
+      if (typeof a.account !== "string" || typeof a.ticket !== "string" || !(await trialOn(a.account, await strictOn(a.account)))) return json(404, { error: "not found" });
       const res = await asService("billing_trial_take", { account: a.account, ticket: a.ticket });
       if (!res.ok) throw new Error(`billing_trial_take answered ${res.status}: ${brief(await res.text())}`);
       const consent = await res.json();
@@ -330,8 +327,8 @@ export function service(s: Settings) {
     // The door lookup comes first, and fails open: a lookup that fails takes the direct route and the ticket check
     // goes on as it would with the flag off. Its answer (undefined when no door flag is configured) goes on to the
     // broker as it is.
-    const door = { door: await doorOn(account, req.headers.get("authorization")) };
-    const strict = await strictOn(account, req.headers.get("authorization"));
+    const door = { door: await doorOn(account) };
+    const strict = await strictOn(account);
     if (!(await trialOn(account, strict))) return json(404, { error: "not found" });
     const a = await args(req, 8192);
     const held = await trialStatus(account);
@@ -359,7 +356,7 @@ export function service(s: Settings) {
   // `auth`: the reader's session, for a call made on the reader's behalf, which then says which way
   // its Stripe calls go (doorOn); a call with none (the broker's own consent check) says nothing.
   async function toBroker(path: string, args: Record<string, unknown>, auth?: string | null, known?: { door: boolean | undefined }): Promise<Response> {
-    const door = known ? known.door : auth !== undefined && typeof args.account === "string" ? await doorOn(args.account, auth) : undefined;
+    const door = known ? known.door : auth !== undefined && typeof args.account === "string" ? await doorOn(args.account) : undefined;
     const res = await fetcher(`${brokerAt}${path}`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tenant: origin, ...args, ...(door === undefined ? {} : { door }) }),
       signal: AbortSignal.timeout(20_000),
@@ -437,7 +434,7 @@ export function service(s: Settings) {
         // The limiter comes first: an anonymous probe is metered before it reaches flagd or the broker.
         if (!routeTaken(req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "")) return json(429, { error: "too many requests; try again in a minute" });
         // A diagnostic, no payment path: a lookup that fails is the usual 502, before the broker is asked.
-        const door = await doorOn(undefined, null, false);
+        const door = await doorOn(undefined, false);
         if (door !== true) return json(404, { error: "not found" });
         const res = await toBroker("/route", {}, null, { door });
         if (!res.ok) return res;
