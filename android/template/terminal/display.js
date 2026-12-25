@@ -29,6 +29,7 @@ const readSheets = () => {
   return Promise.resolve();
 };
 
+let heard = 0;
 let waiting = false;
 let lastCard = "";
 const draw = () => {
@@ -39,6 +40,8 @@ const draw = () => {
   const fullscreen = document.documentElement?.getAttribute("data-display") === "fullscreen";
   const { card, unsupported } = compile(document, { sheets: [...sheets, ...live], fonts, width: globalThis.innerWidth, height: globalThis.innerHeight });
   if (fullscreen) card.pronto_display = "fullscreen";
+  // A card is older than what a person typed since; the host tells by how many inputs the page had heard (Fields.kt).
+  card.pronto_heard = heard;
   const json = JSON.stringify(card);
   for (const u of unsupported) reported.has(u) || (reported.add(u), console.warn("unsupported on Android:", u));
   if (json !== lastCard) { lastCard = json; __native_emit(json); }
@@ -49,6 +52,8 @@ const soon = () => { if (!waiting) { waiting = true; setTimeout(draw, 16); } };
 globalThis.__onResize = (dp, hdp) => { globalThis.innerWidth = dp; if (hdp) globalThis.innerHeight = hdp; soon(); };
 // A typed value lands on the field, and the field's own input event follows.
 globalThis.__onInput = (id, value) => {
+  heard++;
+  soon();
   const el = elementOf(id);
   if (!el || el.value === value) return;
   el.value = value;

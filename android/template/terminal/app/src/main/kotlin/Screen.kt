@@ -24,7 +24,6 @@ import com.yandex.div.json.expressions.ExpressionResolver
 import com.yandex.div2.DivAction
 import com.yandex.div2.DivCustom
 import com.yandex.div2.DivData
-import kotlinx.coroutines.Job
 import org.json.JSONObject
 
 // The page's cards, drawn by DivKit. Everything of the host that knows the renderer is here: MainActivity owns the
@@ -33,18 +32,18 @@ class Screen(
     private val activity: AppCompatActivity,
     // An action of the drawn page: pronto://<kind>/<element id>.
     private val onGesture: (Uri) -> Unit,
-    // A field's id and the value a person gave it; the job ends once the page has it.
-    private val onInput: (String, String) -> Job?,
+    // A field's id and the value a person gave it.
+    private val onInput: (String, String) -> Unit,
     private val onDrawn: () -> Unit,
 ) {
     // The scrolling page, padded by MainActivity to keep the insets clear.
     val view: NestedScrollView
     private val divView: Div2View
-    private val shown = HashMap<String, String>()
     // A field's variable lives here, not in a card: a redraw is a new card, and DivKit's reused
     // input keeps typing into the variable it was first bound to. So that variable is one that
     // outlives every card, and what a person types reaches the page from it.
-    private val fields = DivVariableController()
+    private val variables = DivVariableController()
+    private val fields = Fields()
 
     init {
         val fonts = activity.assets.open("terminal-fonts.json").bufferedReader().use { JSONObject(it.readText()) }
@@ -54,7 +53,7 @@ class Screen(
                     override val typeface: Typeface by lazy { Typeface.Builder(activity.assets, fonts.getString(family)).build() ?: Typeface.DEFAULT }
                 }
             })
-            .divVariableController(fields)
+            .divVariableController(variables)
             .divCustomContainerViewAdapter(SceneAdapter(activity))
             .actionHandler(object : DivActionHandler() {
                 override fun handleAction(action: DivAction, view: DivViewFacade, resolver: ExpressionResolver): Boolean {
@@ -75,26 +74,24 @@ class Screen(
     // The card names its fields' variables and the page's values; they are this screen's, so a
     // value the page changed (a form's reset) is set here, and one a person typed is already there.
     fun show(card: JSONObject) {
-        val variables = card.optJSONArray("variables")
+        val heard = card.optInt("pronto_heard")
+        card.remove("pronto_heard")
+        val values = card.optJSONArray("variables")
         card.remove("variables")
-        for (i in 0 until (variables?.length() ?: 0)) {
-            val v = variables!!.getJSONObject(i)
+        for (i in 0 until (values?.length() ?: 0)) {
+            val v = values!!.getJSONObject(i)
             val name = v.getString("name")
             val value = v.optString("value")
-            if (!fields.isDeclared(name)) {
-                shown[name] = value
+            val taken = fields.paged(name, value, heard)
+            if (!variables.isDeclared(name)) {
                 val field = Variable.StringVariable(name, value)
                 field.addObserver { changed ->
                     val now = changed.getValue().toString()
-                    if (shown[name] != now) {
-                        shown[name] = now
-                        onInput(name.removePrefix("v_"), now)
-                    }
+                    if (fields.typed(name, now)) onInput(name.removePrefix("v_"), now)
                 }
-                fields.declare(field)
-            } else if (shown[name] != value) {
-                shown[name] = value
-                fields.get(name)?.set(value)
+                variables.declare(field)
+            } else if (taken) {
+                variables.get(name)?.set(value)
             }
         }
         divView.setData(DivData(DivParsingEnvironment(ParsingErrorLogger.LOG), card), DivDataTag("screen"))
