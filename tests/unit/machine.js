@@ -297,9 +297,23 @@ echo "${Deno.pid} 3 prio=release" > job-8/weight; chmod 664 job-8/weight`);
 // owner on real ones. A table is the machine's processes as one read of them gave; a pid in a case is only ever one a
 // marker file or an exact owner pid named, and every case stops all it started on every path.
 const slotUrl = new URL("../../harness/files/tests/slot.ts", import.meta.url).pathname;
+// errno is zeroed before a call: one an earlier call left (60) is not read as this call's (getuid never sets it). In a process of its
+// own: the libc calls need --allow-ffi, which a unit run does not give.
+async function errnoZeroed() {
+  const code = `const { callErrno } = await import(${JSON.stringify(slotUrl)});
+const mac = Deno.build.os === "darwin";
+const { loc, getuid } = Deno.dlopen(mac ? "libSystem.B.dylib" : "libc.so.6", { loc: { name: mac ? "__error" : "__errno_location", parameters: [], result: "pointer" }, getuid: { parameters: [], result: "u32" } }).symbols;
+const cell = new Int32Array(Deno.UnsafePointerView.getArrayBuffer(loc(), 4));
+cell[0] = 60;
+const stale = cell[0], { errno } = callErrno(loc, () => getuid());
+console.log(JSON.stringify({ stale, errno }));`;
+  const o = await new Deno.Command(Deno.execPath(), { args: ["eval", "--no-config", "--no-lock", code], stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(25_000) }).output();
+  if (!o.success) throw new Error(`errnoZeroed: ${new TextDecoder().decode(o.stderr)}`);
+  return JSON.parse(new TextDecoder().decode(o.stdout));
+}
 export async function ownPure() {
   const slot = await import("../../harness/files/tests/slot.ts");
-  const { planReap, reapDead, nestedIn, stopMembers, recordOf, readAgain, TRANSIENT_ERRNO, linuxErrno, callErrno, sleepSync } = slot;
+  const { planReap, reapDead, nestedIn, stopMembers, recordOf, readAgain, TRANSIENT_ERRNO, linuxErrno, sleepSync } = slot;
   // A read that answers from `script` in turn (the last answer repeats); the pauses are counted, not waited.
   const scripted = (script) => { let n = 0; return { read: () => ({ pid: 9, ...script[Math.min(n++, script.length - 1)] }), reads: () => n }; };
   const again = (script) => { const s = scripted(script); const pauses = []; const r = readAgain(s.read, TRANSIENT_ERRNO.darwin, 3, (ms) => pauses.push(ms)); return { errno: r.errno ?? 0, reads: s.reads(), pauses: pauses.length }; };
@@ -362,15 +376,7 @@ export async function ownPure() {
     linuxErrnos: [new Deno.errors.NotFound("x"), new Deno.errors.PermissionDenied("x"), new Deno.errors.Interrupted("x"), new Deno.errors.WouldBlock("x"), new Deno.errors.TimedOut("x"), new Error("x")].map(linuxErrno),
     goneNotRetried: [3, 1].map((errno) => again([{ errno }, { uid: 501 }]).reads),
     budgetStops: (() => { const budget = { left: 25 }; const s = scripted([{ errno: 60 }]); const pauses = []; const r = readAgain(s.read, TRANSIENT_ERRNO.darwin, 5, (ms) => pauses.push(ms), budget); return { errno: r.errno ?? 0, reads: s.reads(), pauses, left: budget.left }; })(),
-    // errno is zeroed before the call: one an earlier call left (60) is not read as this call's (getuid never sets it).
-    errnoZeroed: (() => {
-      const lib = Deno.dlopen(Deno.build.os === "darwin" ? "libSystem.B.dylib" : "libc.so.6", { loc: { name: Deno.build.os === "darwin" ? "__error" : "__errno_location", parameters: [], result: "pointer" }, getuid: { parameters: [], result: "u32" } });
-      const cell = new Int32Array(Deno.UnsafePointerView.getArrayBuffer(lib.symbols.loc(), 4));
-      cell[0] = 60;
-      const stale = cell[0], got = callErrno(lib.symbols.loc, () => lib.symbols.getuid());
-      lib.close();
-      return { stale, errno: got.errno };
-    })(),
+    errnoZeroed: await errnoZeroed(),
     // The wait sleeps: 60 ms of it costs the process well under 60 ms of cpu (a spin costs all of it).
     sleepsNotSpins: (() => { const c0 = process.cpuUsage(), t0 = performance.now(); sleepSync(60); const c = process.cpuUsage(c0); return { waited: performance.now() - t0 >= 55, idle: (c.user + c.system) / 1000 < 25 }; })(),
     ownUidRead: failedOnly([{ pid: 104, errno: 13, uid: 501 }]),
