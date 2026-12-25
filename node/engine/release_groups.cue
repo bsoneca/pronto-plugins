@@ -206,6 +206,8 @@ groups: {
 		"test_a_registration_that_changes_more_than_a_clients_id_is_refused_before_anything_is_written",
 		"test_a_check_registers_nothing_and_the_rc_registers_at_its_own_origin_after_validation",
 		"test_a_runtime_without_the_export_that_shapes_the_settings_is_refused_before_anything_is_registered",
+		"test_an_app_that_names_the_broker_as_its_issuer_is_validated_with_the_settings_registration_leaves",
+		"test_a_release_stopped_before_its_first_write_registers_no_client",
 	]
 	"tenant-release": cases: [
 		"test_a_tenant_two_step_database_needs_the_pod_proxy",

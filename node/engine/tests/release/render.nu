@@ -721,14 +721,14 @@ def test_the_manifests_applied_are_the_ones_validated_but_for_the_clients_ids []
 def test_an_app_with_no_client_to_register_renders_the_same_manifests [] {
 	print "test an app with no client to register: the planned data is the registered data, and the render over it is the same..."
 	let w = (sandbox)
-	let body = $"(inputs $w) let planned = \(render release-data $app_info.dir $compose $facts (pushed-json) '' --plan\); let registered = \(render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test'\); {ids: \(render registered-ids $planned $registered\), same: \($planned == $registered\)} | to json --raw"
+	let body = $"(inputs $w) let planned = \(render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' --plan\); let registered = \(render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test'\); {ids: \(render registered-ids $planned $registered\), same: \($planned == $registered\)} | to json --raw"
 	let r = (in-world $w -c (script $w $body))
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	assert equal ($r.stdout | from json) {ids: [], same: true}
 	rm -rf $w.dir
 	# on 1.28, a provider the broker signs in through is shaped before registration: the planned data holds the broker's settings and the client still "origin"
 	let w = (sandbox-1-28)
-	let body = $"(inputs $w) let planned = \(render release-data $app_info.dir $compose $facts (pushed-json) '' --plan\); $planned.App.auth.oidc | to json --raw"
+	let body = $"(inputs $w) let planned = \(render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' --plan\); $planned.App.auth.oidc | to json --raw"
 	let r = (in-world $w --runtime (runtime-dir-1-28) -c (script $w $body))
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let oidc = ($r.stdout | from json)

@@ -595,7 +595,7 @@ def test_a_refused_release_registers_no_client_and_an_accepted_one_registers_aft
 	assert equal $vars.OIDC_GOOGLE_CLIENT_ID "registered-google" "the applied auth Deployment holds the registered id"
 	assert equal $vars.OIDC_GOOGLE_ISSUER "https://id.example.com" "and the broker's issuer"
 	assert equal $vars.OIDC_GOOGLE_AUTHORIZE_PARAMS "provider=google" "and the settings the broker shapes, which the validated render already held"
-	assert (not ($applied | to json --raw | str contains "\"origin\"")) "no placeholder reaches the cluster"
+	assert (not ($vars | values | any {|v| $v == "origin" })) "the placeholder is only in the server's dry run of the validated render, never in what is applied"
 	rm -rf $w.dir
 	# the fault: a Job the jobOrder does not name
 	let w = (sandbox-1-28)
@@ -609,14 +609,14 @@ def test_a_refused_release_registers_no_client_and_an_accepted_one_registers_aft
 }
 
 def test_a_registration_that_changes_more_than_a_clients_id_is_refused_before_anything_is_written [] {
-	print "test a registration that also moves a setting (the issuer) is refused before anything is applied, naming it..."
+	print "test a registration that also moves a setting (the issuer) is refused before any object is applied, naming it..."
 	let w = (sandbox-1-28)
 	registering $w --extra "| upsert OIDC_GOOGLE_ISSUER 'https://other.example.com'"
 	let r = (release-on-1-28 $w)
 	assert ($r.exit_code != 0) "the release must be refused"
 	assert (has $r.stderr "OIDC_GOOGLE_ISSUER") $r.stderr
 	assert (has $r.stderr "nothing is applied") $r.stderr
-	assert equal (writes $w) [] "nothing was written"
+	assert equal (writes $w | where {|c| not ($c | str ends-with "<- Namespace/aprende") }) [] "nothing but the Namespace, applied before registration as always, was written"
 	rm -rf $w.dir
 }
 
@@ -659,5 +659,60 @@ def test_a_runtime_without_the_export_that_shapes_the_settings_is_refused_before
 	assert ($err | str contains "1.28.2") $err
 	assert equal (register-lines $w) [] "no client was registered"
 	assert equal (writes $w) [] "nothing was written"
+	rm -rf $w.dir
+}
+
+# The compose project of an app that names the broker as the issuer of its provider itself and leaves the client to register (brawl-chess, studio): from pronto 1.54 upstream's
+# registerClients marks such a provider OIDC_<P>_BROKERED when the issuer is a pronto broker, which brokeredSettings only does for an issuer it fills in itself.
+def explicit-issuer [w: record, --broker] {
+	let compose = (open ($w.dir | path join compose.json) | update services.auth.environment {PRONTO_CONFIG: "{\"deployments\":{}}", OIDC_GOOGLE_ISSUER: "https://id.explicit.example", OIDC_GOOGLE_CLIENT_ID: "origin"})
+	$compose | to json | save -f ($w.dir | path join compose.json)
+	if $broker { "https://id.explicit.example\n" | save -f ($w.dir | path join brokers) }
+}
+
+def test_an_app_that_names_the_broker_as_its_issuer_is_validated_with_the_settings_registration_leaves [] {
+	print "test a provider with its own issuer that is a pronto broker and a client still \"origin\" is planned with OIDC_<P>_BROKERED (what registerClients adds), registers once, and applies what it validated; an issuer that is no broker gets none..."
+	for broker in [true false] {
+		let w = (sandbox-1-28)
+		explicit-issuer $w --broker=$broker
+		registering $w
+		let r = (release-on-1-28 $w)
+		assert equal $r.exit_code 0 $"broker ($broker): ($r.stdout)\n($r.stderr)"
+		assert equal (register-lines $w | length) 1 "registered once"
+		let applied = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten)
+		let vars = ($applied | where kind == "Deployment" and metadata.name == "aprende-auth" | last | get spec.template.spec.containers | first | get env | each {|e| [$e.name ($e.value? | default "")] } | into record)
+		assert equal $vars.OIDC_GOOGLE_ISSUER "https://id.explicit.example"
+		assert equal $vars.OIDC_GOOGLE_CLIENT_ID "registered-google" "the registered id is applied"
+		assert equal ($vars | get -o OIDC_GOOGLE_BROKERED) (if $broker { "true" } else { null }) "the brokered mark is the issuer's"
+		rm -rf $w.dir
+	}
+}
+
+def test_a_release_stopped_before_its_first_write_registers_no_client [] {
+	print "test a release the server's dry run refuses, one quiesce.when answers busy, and one whose registration fails, each leaves no client registered (the first two) and applies nothing (all three)..."
+	# the server's dry run refuses the Cluster
+	let w = (sandbox-1-28)
+	registering $w
+	"Cluster" | save -f ($w.state | path join reject)
+	let r = (release-on-1-28 $w)
+	assert ($r.exit_code != 0) "the dry run's refusal stops the release"
+	assert equal (register-lines $w) [] "and no client was registered"
+	rm -rf $w.dir
+	# quiesce.when says busy
+	let w = (sandbox-1-28)
+	registering $w
+	let r = (in-world $w --runtime (runtime-dir-1-28) -c (script $w (with-node $w "upsert waits.primary 1 | upsert waits.standbys 1 | upsert quiesce.deployments [aprende-crud] | upsert quiesce.when [sh -c 'echo busy']" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")))
+	assert ($r.exit_code != 0) "busy stops the release"
+	assert (has $r.stderr "quiesce.when says busy") $r.stderr
+	assert equal (register-lines $w) [] "and no client was registered"
+	rm -rf $w.dir
+	# the registration itself fails: the release ends as any other failure of its try does, with no object applied
+	let w = (sandbox-1-28)
+	"error make {msg: 'issuer refused the client'}\n" | save -f ($w.dir | path join register.nu)
+	let r = (release-on-1-28 $w)
+	assert ($r.exit_code != 0) "a failed registration stops the release"
+	assert (has $r.stderr "issuer refused the client") $r.stderr
+	assert (not (writes $w | any {|c| $c | str contains "Deployment/aprende-auth" })) "no Deployment was applied"
+	assert (not (writes $w | any {|c| $c | str contains "Job/" })) "no Job was applied"
 	rm -rf $w.dir
 }

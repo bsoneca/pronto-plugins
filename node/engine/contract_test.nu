@@ -155,24 +155,32 @@ exec "$REAL_CUE" "$@"
 	r#'
 #!/bin/sh
 d="$(dirname "$0")/.."
-case "$1" in eval) exec NU_EXE --no-config-file "$d/shape.nu" ;; esac
+case "$1" in eval) case "$*" in *registerClients*) ;; *) NO_REGISTER_CLIENTS=1; export NO_REGISTER_CLIENTS ;; esac; exec NU_EXE --no-config-file "$d/shape.nu" ;; esac
 case "$*" in
 	*register.ts*)
 		in=$(cat)
 		broker=$(echo "$*" | sed -n 's/.*--broker \([^ ]*\).*/\1/p')
-		if [ -n "$broker" ]; then in=$(printf '{"settings":%s,"broker":"%s"}' "$in" "$broker" | NU_EXE --no-config-file "$d/shape.nu"); fi
+		in=$(printf '{"settings":%s,"broker":"%s"}' "$in" "$broker" | NU_EXE --no-config-file "$d/shape.nu")
 		printf '%s' "$in" ;;
 	*) cat >/dev/null; echo fake.service.token ;;
 esac
 '# | str replace --all NU_EXE ($nu.current-exe | to nuon) | str trim --left | save -f ($d | path join bin deno)
 	r#'
+const here = (path self .)
 let p = (open --raw /dev/stdin | from json)
+let broker = ($p.broker? | default "")
 mut out = $p.settings
 for prov in ($p.settings.OIDC_PROVIDERS? | default "" | split row "," | each { str trim } | where {|x| $x != "" and $x != "bluesky" }) {
 	let up = ($prov | str upcase)
 	let own = ($p.settings | get -o $"OIDC_($up)_ISSUER" | default "")
-	if $own != "" and not (($p.settings | get -o $"OIDC_($up)_CLIENT_ID") == "origin" and ($p.settings | get -o $"OIDC_($up)_AUTHORIZE_PARAMS") == $"provider=($prov)") { continue }
-	$out = ($out | reject -o $"OIDC_($up)_INTERNAL" $"OIDC_($up)_CLIENT_SECRET" $"OIDC_($up)_CREDENTIAL" | merge {$"OIDC_($up)_ISSUER": $p.broker, $"OIDC_($up)_CLIENT_ID": "origin", $"OIDC_($up)_SCOPE": "openid profile email", $"OIDC_($up)_AUTHORIZE_PARAMS": $"provider=($prov)"})
+	if $broker == "" or ($own != "" and not (($p.settings | get -o $"OIDC_($up)_CLIENT_ID") == "origin" and ($p.settings | get -o $"OIDC_($up)_AUTHORIZE_PARAMS") == $"provider=($prov)")) { continue }
+	$out = ($out | reject -o $"OIDC_($up)_INTERNAL" $"OIDC_($up)_CLIENT_SECRET" $"OIDC_($up)_CREDENTIAL" | merge {$"OIDC_($up)_ISSUER": $broker, $"OIDC_($up)_CLIENT_ID": "origin", $"OIDC_($up)_SCOPE": "openid profile email", $"OIDC_($up)_AUTHORIZE_PARAMS": $"provider=($prov)"})
+}
+# registerClients (the eval's script says so, or it is register.ts's main): a provider whose issuer is a pronto broker (those listed, one a line, in the file `brokers` beside the fakes) and whose client is still "origin" is marked brokered, from 1.54
+let brokers = (if ($here | path join brokers | path exists) { open --raw ($here | path join brokers) | lines } else { [] })
+for prov in (if ($env.NO_REGISTER_CLIENTS? | is-empty) { $out.OIDC_PROVIDERS? | default "" | split row "," | each { str trim } | where {|x| $x != "" } } else { [] }) {
+	let up = ($prov | str upcase)
+	if ($out | get -o $"OIDC_($up)_CLIENT_ID") == "origin" and ($out | get -o $"OIDC_($up)_ISSUER") in $brokers { $out = ($out | upsert $"OIDC_($up)_BROKERED" "true") }
 }
 $out | to json --raw
 '# | save -f ($d | path join shape.nu)

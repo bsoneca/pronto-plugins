@@ -161,7 +161,7 @@ export def migrate-environment [dir: string, compose: record]: nothing -> record
 # `origin` is the release's public origin, where the clients of an issuer that registers them are registered (upstream's
 # register-clients); empty, nothing is registered (a check writes nowhere).
 # `auth_oidc` is Node.auth.oidc: its settings win over the ones derived here, and the clients are registered at what they say.
-# `plan` (with an empty origin, which registers nothing) gives the settings as registration will leave them but for each client's id, still "origin": the data a release renders and
+# `plan` registers nothing, whatever the origin: it gives the settings as registration at `origin` will leave them but for each client's id, still "origin": the data a release renders and
 # validates its manifests over before it registers a client (`registered-ids` and `same-but-clients` hold the render it applies to that one).
 # `auth_door` is Node.auth's origin and rpId (the dev door, which the schema allows only on the rc): they become release.auth.origin and rpId, the auth service's WEBAUTHN_ORIGIN and WEBAUTHN_RP_ID; absent, the data has neither.
 export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string, --auth-oidc: record = {}, --auth-door: record = {}, --name: string = "", --plan]: nothing -> record {
@@ -173,7 +173,7 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	# From 1.28 the clients are registered for the deployment's providers at its broker, and the answer carries them beside the settings: the release data takes neither,
 	# but the deployment the auth service reads its providers from (its name, and the configuration the compose project's image holds).
 	let from_deployment = (has-deployments)
-	let oidc = if ($origin | is-empty) { if $plan and $from_deployment { $provided | update oidc (shaped-clients $provided) } else { $provided } } else if $from_deployment { $provided | update oidc (registered-clients $provided $origin $dir) } else { $provided | update oidc (register-clients $provided.oidc $origin $dir) }
+	let oidc = if $plan { if $from_deployment { $provided | update oidc (shaped-clients $provided $origin) } else { $provided } } else if ($origin | is-empty) { $provided } else if $from_deployment { $provided | update oidc (registered-clients $provided $origin $dir) } else { $provided | update oidc (register-clients $provided.oidc $origin $dir) }
 	let auth_deployment = if $from_deployment {
 		let config = ($compose.services.auth.environment?.PRONTO_CONFIG? | default "")
 		if $config == "" { error make {msg: "the compose project's auth service reads no deployment's configuration, PRONTO_CONFIG: generate the app before releasing it"} }
