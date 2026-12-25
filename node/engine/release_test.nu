@@ -201,6 +201,8 @@ case "$*" in
       *"/crud/v1.0/"*|*"/CRUD/v1.0/"*|*"/img/v1.0"*|*"/Img/v1.0"*|*"/blobs/v1.0"*|*"/BLOBS/v1.0"*|*"/electric/v1.0"*)
         # a guarded path: the doorguard's own 404 and its body; guard_old is a door whose doorguard pin is older (an empty body), guard_postgrest one with no guard
         if [ -f "$d/guard_postgrest" ]; then echo '{"code":"PGRST125","message":"Invalid path specified in request URL"}' > "$out"; printf 404; exit 0; fi
+        # guard_other_404: a proxied 404 of another body on /img, /blobs and /electric only (the /crud paths keep the guard's answer)
+        case "$*" in *"/crud/"*|*"/CRUD/"*) ;; *) if [ -f "$d/guard_other_404" ]; then echo 'not found' > "$out"; printf 404; exit 0; fi ;; esac
         if [ -f "$d/guard_old" ]; then : > "$out"; printf 404; exit 0; fi
         printf doorguard > "$out"; printf 404; exit 0 ;;
       *"/crud/"*) echo '{"code":"PGRST125","message":"Invalid path specified in request URL"}' > "$out"; printf 404; exit 0 ;;

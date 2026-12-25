@@ -417,3 +417,32 @@ Deno.test("caddy runs the guard's route before every prefix's proxy, and the che
   const late = order(await adapted(after.join("\n")));
   assert(late.guard !== undefined && PREFIXES.some((p) => late.guard! > late[p]), `a guard after the proxies is seen: ${JSON.stringify(late)}`);
 });
+
+// PRONTO-1462 review: a cut never reaches a line outside the block's own two ends, and the line it names is the file's as given.
+Deno.test("a begin with no end before a whole block later is refused, not cut through the lines between", () => {
+  const lines = withOld().split("\n");
+  const at = lines.indexOf(BEGIN);
+  const stray = [...lines.slice(0, at), BEGIN, "  forward_auth auth:9000 {", "    uri /check", "  }", ...lines.slice(at)];
+  assertThrows(() => guarded(stray.join("\n")), Error, `another begin at line ${at + 5}`);
+  assert(stray.join("\n").includes("forward_auth"));
+});
+
+Deno.test("a legacy block indented deeper than two spaces ends at its own closing brace, and no other handler goes with it", () => {
+  const four = (extra: string[]) => caddy.replace("  handle /favicon.ico {", [`    ${MARKER}`, `    ${OLD.trim()}`, "    handle @daprapi {", "      respond 404", ...extra, "  handle /favicon.ico {"].join("\n"));
+  const out = guarded(four(["    }"]));
+  assertEquals(out, guarded(caddy), "the four-space block is replaced whole, the favicon handler is kept");
+  assert(out.includes("handle /favicon.ico {"));
+});
+
+Deno.test("a legacy block whose handle is never closed is refused, not run into the next handler", () => {
+  const open = caddy.replace("  handle /favicon.ico {", [`  ${MARKER}`, OLD, "  handle @daprapi {", "    respond 404", "  handle /favicon.ico {"].join("\n"));
+  assertThrows(() => guarded(open), Error, "not the whole");
+  const deeper = caddy.replace("  handle /favicon.ico {", [`    ${MARKER}`, `    ${OLD.trim()}`, "    handle @daprapi {", "      respond 404", "  handle /favicon.ico {"].join("\n"));
+  assertThrows(() => guarded(deeper), Error, "not the whole");
+});
+
+Deno.test("a half block names its line as the file gave it, bind lines and cut blocks not counted", () => {
+  const given = `:8080 {\n  encode gzip\n${BEGIN}\n  handle /x {\n    respond 200\n  }\n`;
+  // the file's lines: 1 site, 2 encode, 3 begin: the splice puts a bind after the site, which once shifted the number
+  assertThrows(() => guarded(given), Error, "begin at line 3, end at line none");
+});

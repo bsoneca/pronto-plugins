@@ -1558,6 +1558,13 @@ def test_the_door_must_not_answer_the_dapr_api [] {
 	assert ($unguarded.exit_code != 0) "PostgREST's 404 where the guard's belongs fails the release"
 	assert (has $unguarded.stderr "that is not the doorguard's 404") $unguarded.stderr
 	rm -f ($w.dir | path join guard_postgrest)
+	# a body that is not PostgREST's either, on the prefixes /crud does not cover: each probe checks the body, not only /crud's
+	"" | save -f ($w.dir | path join guard_other_404)
+	let other = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert ($other.exit_code != 0) "a 404 with another body on /img, /blobs and /electric fails the release"
+	assert (has $other.stderr "that is not the doorguard's 404") $other.stderr
+	assert (($other.stderr | str contains "/img/") or ($other.stderr | str contains "/blobs/") or ($other.stderr | str contains "/electric/")) $other.stderr
+	rm -f ($w.dir | path join guard_other_404)
 	for prefix in [crud img blobs electric] {
 		assert (($w.dir | path join door_curl.log | open --raw | lines | where {|l| $l | str contains $"/($prefix)/v1.0/metadata" } | length) >= 1) $"the /($prefix) probe is asked"
 	}

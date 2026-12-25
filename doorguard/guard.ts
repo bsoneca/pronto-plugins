@@ -43,22 +43,27 @@ function without(lines: string[]): string[] {
   const at = (i: number) => (i < 0 ? "none" : String(i + 1));
   for (let from = lines.indexOf(BEGIN); from >= 0 || lines.includes(END); from = lines.indexOf(BEGIN)) {
     const to = from < 0 ? -1 : lines.indexOf(END, from + 1);
-    if (from < 0 || to < 0) {
-      throw new Error(`doorguard: docker/Caddyfile has a half of the guard's block (begin at line ${at(from)}, end at line ${at(from < 0 ? lines.indexOf(END) : to)}): remove the stray marker by hand, nothing was changed`);
+    const again = from < 0 || to < 0 ? -1 : lines.indexOf(BEGIN, from + 1);
+    if (from < 0 || to < 0 || (again >= 0 && again < to)) {
+      throw new Error(`doorguard: docker/Caddyfile has a half of the guard's block (begin at line ${at(from)}, end at line ${at(from < 0 ? lines.indexOf(END) : to)}${again >= 0 && again < to ? `, another begin at line ${at(again)}` : ""}): remove the stray marker by hand, nothing was changed`);
     }
     lines = [...lines.slice(0, from), ...lines.slice(to + 1)];
   }
   const m = lines.findIndex((l) => l.trim() === MARKER);
   if (m >= 0) {
-    let end = m + 1;
-    while (end < lines.length && !/^\s*handle @daprapi \{/.test(lines[end]) && /^\s*(@daprapi |#)/.test(lines[end])) end++;
-    const handle = end;
-    if (handle < lines.length && /^\s*handle @daprapi \{/.test(lines[handle])) {
-      while (end < lines.length && lines[end] !== "  }") end++;
+    let handle = m + 1;
+    while (handle < lines.length && !/^\s*handle @daprapi \{/.test(lines[handle]) && /^\s*(@daprapi |#)/.test(lines[handle])) handle++;
+    const fail = (end: number) =>
+      new Error(`doorguard: docker/Caddyfile has the guard's marker at line ${m + 1} but not the whole \`handle @daprapi { … }\` after it (its end: ${at(end)}): remove it by hand, nothing was changed`);
+    if (handle >= lines.length || !/^\s*handle @daprapi \{/.test(lines[handle])) throw fail(-1);
+    // The block ends at the `}` of the handle's own indentation; a line at that indentation or shallower before it is another directive's.
+    const indent = lines[handle].match(/^\s*/)![0];
+    let end = handle + 1;
+    while (end < lines.length && lines[end] !== `${indent}}`) {
+      if (lines[end].trim() !== "" && lines[end].match(/^\s*/)![0].length <= indent.length) throw fail(-1);
+      end++;
     }
-    if (handle >= lines.length || end >= lines.length || !/^\s*handle @daprapi \{/.test(lines[handle])) {
-      throw new Error(`doorguard: docker/Caddyfile has the guard's marker at line ${m + 1} but not the whole \`handle @daprapi { … }\` after it (its end: ${at(end >= lines.length ? -1 : end)}): remove it by hand, nothing was changed`);
-    }
+    if (end >= lines.length) throw fail(-1);
     lines = [...lines.slice(0, m), ...lines.slice(end + 1)];
   }
   return lines;
@@ -89,7 +94,7 @@ export function bound(caddyfile: string): string {
 /** The Caddyfile with the guard before its first top-level `handle`, and the comments that
  * belong to it; an earlier guard is taken out first. */
 export function guarded(caddyfile: string): string {
-  const lines = without(bound(caddyfile).split("\n"));
+  const lines = bound(without(caddyfile.split("\n")).join("\n")).split("\n");
   const at = lines.findIndex((l) => /^\s*handle (\/|@)/.test(l));
   if (at < 0) throw new Error("doorguard: docker/Caddyfile has no top-level `handle /…` or `handle @…` to place the Dapr guard before");
   let start = at;

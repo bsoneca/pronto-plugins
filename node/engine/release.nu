@@ -1655,7 +1655,7 @@ export def check-door [node: record, gateway: string, --direct] {
 		let ip = ($service.spec.clusterIP? | default "")
 		if not ($ip =~ '^[0-9.]+$') { error make {msg: $"the door check found no ClusterIP on the Envoy Gateway Service ($service.metadata.name): it cannot be dialled from the pod"} }
 		let asked = (run-door-probes $node $remote --address $ip)
-		print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img and /blobs answer no sidecar and no service"
+		print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img, /blobs and /electric answer no sidecar and no service"
 		return
 	}
 	let local = (tunnel free-ports 1 | first)
@@ -1673,7 +1673,7 @@ export def check-door [node: record, gateway: string, --direct] {
 	})
 	^kill $pid | complete | ignore
 	rm -f $log
-	print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img and /blobs answer no sidecar and no service"
+	print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img, /blobs and /electric answer no sidecar and no service"
 }
 
 # The commit an app's folder is, "" when it is none: a dirty one (modified or untracked files under the app) was not built from
