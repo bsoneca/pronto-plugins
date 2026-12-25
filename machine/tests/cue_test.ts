@@ -1460,6 +1460,20 @@ Deno.test("a watchdog marker is found by the pid of the cue that was killed, aft
   assertMatch(lines[lines.length - 1].split("\t")[8], /^\d+:total/, lines.join("|"));
 });
 
+Deno.test("the newest markers are the ones in the line: the run's own is there beside eight older ones", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await Deno.mkdir(`${dir}/wd/killed`, { recursive: true });
+  for (let i = 0; i < 8; i++) { const f = `${dir}/wd/killed/${900000 + i}.read`; await Deno.writeTextFile(f, "total 1\n"); await Deno.utime(f, new Date(Date.now() - 20000 - i * 1000), new Date(Date.now() - 20000 - i * 1000)); }
+  await Deno.writeTextFile(`${dir}/bin/cue`, `#!/bin/sh\nsleep 1\nprintf 'over 9.5\\n' > "${dir}/wd/killed/$$"\nkill -9 $$\n`);
+  await Deno.chmod(`${dir}/bin/cue`, 0o755);
+  for (let k = 0; k < 3; k++) {
+    await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: `${dir}/signals.log`, CUE_WATCHDOG_DIR: `${dir}/wd` });
+    const last = (await Deno.readTextFile(`${dir}/signals.log`)).trim().split("\n").pop()!.split("\t")[8];
+    assert.ok(/(^| )\d+:over/.test(last), `the run's own marker is in: ${last}`);
+  }
+});
+
 Deno.test("outside the pool, a caller with stderr closed still gets its run", async () => {
   const dir = await Deno.makeTempDir();
   await fake(dir);
@@ -1477,9 +1491,10 @@ for (const [path, env] of [["claimed", { CUE_UNKNOWN_GB: "1" }], ["direct", {}]]
       await fake(dir);
       if (path === "direct") await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1" });
       await fake(dir, 0, 30);
+      const before = (await Deno.readTextFile(`${dir}/times`).catch(() => "")).split("\n").length;
       const child = new Deno.Command(wrapper, { args: ["vet", "./spec"], cwd: dir, clearEnv: true, stdin: "null", stdout: "null", stderr: "null", // not piped: the fake's own sleep outlives it and would hold a pipe open
         env: { PATH: `${runtime}:${dir}/bin:${deno}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, STACK_POOL: `${dir}/pool`, CUE_MIN_FREE_PCT: "0", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: `${dir}/signals.log`, ...env } }).spawn();
-      await new Promise((r) => setTimeout(r, 1500));
+      for (let i = 0; i < 100 && (await Deno.readTextFile(`${dir}/times`).catch(() => "")).split("\n").length <= before; i++) await new Promise((r) => setTimeout(r, 100)); // until this fake cue has started
       child.kill(`SIG${sig}` as Deno.Signal);
       const out = await child.status;
       const log = await Deno.readTextFile(`${dir}/signals.log`).catch(() => "");

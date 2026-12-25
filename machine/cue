@@ -312,7 +312,7 @@ signalnote() {
       [ "$sn_sig" != PIPE ] || [ -n "${got_sig:-}" ] || return 0
     fi
     if [ -n "${got_sig:-}" ]; then sn_sig="$got_sig(sent-to-the-wrapper)"
-    elif [ "${sn_claimed:-}" = 1 ] && { [ "$1" = 129 ] || [ "$1" = 130 ]; }; then sn_sig="cancelled-in-the-pool($1)"; fi
+    elif [ "${sn_claimed:-}" = 1 ] && { [ "$1" = 129 ] || [ "$1" = 130 ]; }; then sn_sig="$([ "$1" = 129 ] && echo HUP || echo INT)-to-cue-or-its-claim($1)"; fi
     sn_par=; sn_p=$$; sn_i=0
     while [ "$sn_i" -lt 8 ] && [ "${sn_p:-0}" -gt 1 ]; do
       sn_pp=; sn_comm=
@@ -327,13 +327,13 @@ EOF
     sn_min=$(( ( $(date +%s) - $2 ) / 60 + 1 ))
     sn_wd=
     # A marker is <pid> until slot.ts has read it for its retry, <pid>.read after.
-    for sn_f in $(find "$sn_dir" -type f -mmin "-$sn_min" 2>/dev/null | head -5); do sn_b=${sn_f##*/}; sn_wd="$sn_wd${sn_wd:+ }${sn_b%.read}:$(cut -d' ' -f1 "$sn_f" 2>/dev/null)"; done
+    for sn_f in $(find "$sn_dir" -type f -mmin "-$sn_min" -exec ls -t {} + 2>/dev/null | head -5); do sn_b=${sn_f##*/}; sn_wd="$sn_wd${sn_wd:+ }${sn_b%.read}:$(cut -d' ' -f1 "$sn_f" 2>/dev/null)"; done
     sn_log=${CUE_SIGNAL_LOG:-${HOME:-${TMPDIR:-/tmp}}/.cache/pronto/cue-signals.log}
     mkdir -p "${sn_log%/*}"
     sn_sz=$(wc -c < "$sn_log" 2>/dev/null | tr -d ' ')
     [ "${sn_sz:-0}" -gt 1048576 ] && mv -f "$sn_log" "$sn_log.1"
     # Arguments can hold values: the log is the user's alone, whatever mode an older one had.
-    ( umask 077; : >> "$sn_log" ) && chmod 600 "$sn_log" "$sn_log.1" 2>/dev/null
+    ( umask 077; : >> "$sn_log" ) && for sn_c in "$sn_log" "$sn_log.1"; do [ -f "$sn_c" ] && [ ! -L "$sn_c" ] && chmod 600 "$sn_c"; done
     sn_args=$(printf '%s' "$orig_args" | tr '\t\n' '  ')
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$$" "$sn_sig" "$(printf '%s' "$(pwd)" | tr '\t\n' '  ')" "$sn_args" "$sn_par" "${3:-unknown}" "${sn_wd:-none}" "$([ "${guardhit:-}" = 1 ] && echo guard || echo no)" >> "$sn_log" && sn_written=1
   } 2>/dev/null
@@ -414,9 +414,9 @@ if [ "$mem" = 0 ]; then
     if [ -n "$exportpath" ]; then /usr/bin/time -f '%M %e %U %S' -o "$t" "$real" "$@" <&3 >"$out" & else /usr/bin/time -f '%M %e %U %S' -o "$t" "$real" "$@" <&3 & fi
   fi
   pid=$!
-  trap 'got_sig=TERM; pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null' TERM
-  trap 'got_sig=INT; pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null' INT
-  trap 'got_sig=HUP; pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null' HUP
+  trap 'kill -0 "$pid" 2>/dev/null && got_sig=TERM; pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null' TERM
+  trap 'kill -0 "$pid" 2>/dev/null && got_sig=INT; pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null' INT
+  trap 'kill -0 "$pid" 2>/dev/null && got_sig=HUP; pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null' HUP
   wait "$pid"; code=$?
   while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
   # What `time` itself said, in the caller's stderr after cue's own: a SIGKILL of the child is exit 1 plus "command terminated abnormally".
@@ -510,9 +510,9 @@ else
   "$deno" run -A --no-config --no-lock "$slot" --mem "$mem" --cores-claim "$coresclaim" --wait-out "$waitfile" --mem-learn "$learned" --cores-learn "$cores" --what "cue ${folder:-.}" -- "$run" "$@" <&3 &
 fi
 pid=$!
-trap 'got_sig=TERM; kill -TERM "$pid" 2>/dev/null' TERM
-trap 'got_sig=INT; kill -TERM "$pid" 2>/dev/null' INT
-trap 'got_sig=HUP; kill -TERM "$pid" 2>/dev/null' HUP
+trap 'kill -0 "$pid" 2>/dev/null && got_sig=TERM; kill -TERM "$pid" 2>/dev/null' TERM
+trap 'kill -0 "$pid" 2>/dev/null && got_sig=INT; kill -TERM "$pid" 2>/dev/null' INT
+trap 'kill -0 "$pid" 2>/dev/null && got_sig=HUP; kill -TERM "$pid" 2>/dev/null' HUP
 wait "$pid"; code=$?
 while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
 guardnote "$code" "$started"
