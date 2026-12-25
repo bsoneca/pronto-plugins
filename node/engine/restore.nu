@@ -530,14 +530,19 @@ def exists-in-cluster [object: string]: nothing -> bool {
 def scratch-evidence [scratch: string]: nothing -> string {
 	let read = {|label: string, body: closure| try { let t = (do $body | str trim); if ($t | is-empty) { $"($label): nothing" } else { $"($label): ($t)" } } catch {|e| $"($label): could not be read \(($e.msg)\)" } }
 	let lines = [
-		(do $read "Cluster phase" {|| k -n $scratch get cluster drill-db -o "jsonpath={.status.phase}" })
-		(do $read "Cluster phaseReason" {|| k -n $scratch get cluster drill-db -o "jsonpath={.status.phaseReason}" })
+		(do $read "Cluster phase" {|| k -n $scratch get cluster drill-db -o "jsonpath={.status.phase}" --request-timeout=15s })
+		(do $read "Cluster phaseReason" {|| k -n $scratch get cluster drill-db -o "jsonpath={.status.phaseReason}" --request-timeout=15s })
 		(do $read "pods waiting" {||
-			(kj -n $scratch get pods).items | each {|p|
+			(kj -n $scratch get pods --request-timeout=15s).items | each {|p|
 				($p.status.initContainerStatuses? | default [] | append ($p.status.containerStatuses? | default [])) | where {|c| ($c.state?.waiting? | default null) != null } | each {|c| $"($p.metadata.name)/($c.name) ($c.state.waiting.reason? | default '?'): ($c.state.waiting.message? | default '')" }
 			} | flatten | str join "; "
 		})
-		(do $read "recovery job's last lines" {|| k -n $scratch logs -l "cnpg.io/cluster=drill-db,cnpg.io/jobRole=full-recovery" --tail=20 --all-containers | lines | each {|l| $l | str trim } | str join " | " })
+		(do $read "pods not ready" {||
+			(kj -n $scratch get pods --request-timeout=15s).items | each {|p|
+				($p.status.conditions? | default []) | where {|c| $c.status == "False" } | each {|c| $"($p.metadata.name) ($c.type) ($c.reason? | default '?'): ($c.message? | default '')" }
+			} | flatten | str join "; "
+		})
+		(do $read "recovery job's last lines" {|| k -n $scratch logs -l "cnpg.io/cluster=drill-db,cnpg.io/jobRole=full-recovery" --tail=20 --all-containers --ignore-errors --request-timeout=15s | lines | each {|l| $l | str trim } | str join " | " })
 	]
 	$"\n($lines | str join "\n")"
 }
@@ -545,20 +550,26 @@ def scratch-evidence [scratch: string]: nothing -> string {
 # The image the database runs, on the server it is restored on. A released app's is `<server's own registry>/<repo>:<tag>@<digest>`, an address every server has for its own registry, so the target's registry has
 # it only when something was released there. `images` is `{own, target_own, source, target}`: the address a server calls its registry, the target's, and the addresses through which this machine reaches the
 # source's and the target's (the tunnels' `registry` forwards); null when both are one server. An image from anywhere else the target pulls itself and is left alone. What is not there is copied with crane,
-# digest and all, then its digest is read back; a copy that fails or comes back with another digest refuses the command before it writes (this is the one thing written first, and only an image under a tag the
-# target does not hold: a tag the target already has is never moved). Answers the image's name on the target.
-export def ensure-image [image: string, images: any]: nothing -> string {
+# digest and all, then its digest is read back; a copy that fails or comes back with another digest refuses the command before it writes a database, namespace or backup (the one thing written first is the image, under the tag
+# `drill-<12 hex of the digest>` of its own: the target's other tags are never read or moved). Answers the image's name on the target.
+export def ensure-image [image: string, images: any, --refuse-without-crane]: nothing -> string {
 	let p = (image-plan $image $images)
 	if $p == null { return $image }
-	if (which crane | is-empty) { error make {msg: $"the database image ($image) is in the server's own registry, which the other server does not have until a release puts it there, and crane copies it: crane is not installed. Nothing was written"} }
+	# Without crane the registry cannot be asked, so whether a copy is needed is not known: a drill refuses, a restore (which worked without crane before) goes on, and says so.
+	if (which crane | is-empty) {
+		if $refuse_without_crane { error make {msg: $"the database image ($image) is in the server's own registry, which the other server does not have until a release puts it there, and crane copies it: crane is not installed. No database, namespace or backup was written"} }
+		print -e $"WARNING: crane is not installed, so whether the other server's registry holds ($image) is not known and it was not copied: the Cluster is made with its name there, and its pod cannot start without it"
+		return $p.target_ref
+	}
 	let there = $"($images.target)/($p.repo)@($p.digest)"
 	if (^crane manifest --insecure $there | complete).exit_code == 0 { return $p.target_ref }
-	let tag = if ($p.tag | is-not-empty) and (^crane digest --insecure $"($images.target)/($p.repo):($p.tag)" | complete).exit_code != 0 { $p.tag } else { $"drill-($p.digest | str replace 'sha256:' '' | str substring 0..<12)" }
-	let dest = $"($images.target)/($p.repo):($tag)"
+	# Always to a tag of its own, named by the digest: the target's version tags are never read, so a read that fails cannot lead to moving one. A manifest read that failed only costs one more copy.
+	let dest = $"($images.target)/($p.repo):drill-($p.digest | str replace 'sha256:' '' | str substring 0..<12)"
+	let left = "No database, namespace or backup was written; the target's registry may hold part of the image"
 	let copy = (^crane copy --insecure $"($images.source)/($p.repo)@($p.digest)" $dest | complete)
-	if $copy.exit_code != 0 { error make {msg: $"the database image ($image) is not in the other server's registry and could not be copied there: ($copy.stderr | str trim). Nothing was written on either server"} }
+	if $copy.exit_code != 0 { error make {msg: $"the database image ($image) is not in the other server's registry and could not be copied there: ($copy.stderr | str trim). ($left)"} }
 	let got = (^crane digest --insecure $dest | complete)
-	if $got.exit_code != 0 or ($got.stdout | str trim) != $p.digest { error make {msg: $"the database image was copied to the other server's registry as ($tag), but its digest there is ($got.stdout | str trim), not ($p.digest): ($got.stderr | str trim). Nothing was written on either server"} }
+	if $got.exit_code != 0 or ($got.stdout | str trim) != $p.digest { error make {msg: $"the database image was copied to the other server's registry as ($dest), but its digest there could not be confirmed as ($p.digest) \(read: ($got.stdout | str trim) ($got.stderr | str trim)\). ($left)"} }
 	$p.target_ref
 }
 
@@ -582,7 +593,7 @@ export def image-plan [image: string, images: any]: nothing -> any {
 # With `target_kubeconfig` (and `target_node`, the app's render for that server) the scratch namespace, the store and the scratch database are made on that server; everything else, the database, its store and its
 # Secrets, is read from the current one, and the only things written there are the base backup and the closed WAL file. A Google store is then read there as `account` with the provider, audience and credential file
 # of `target_node` (node-google), never the live database's: the scratch store names no key and no Secret of one is copied. A render with none refuses before the first write.
-export def drill [app: string, namespace: string, --cluster: string = "", --store: string = "", --scratch: string = "restore-drill", --keep, --named: any = null, --account: string = "backup-restore", --target-kubeconfig: string = "", --target-node: any = null, --target-server: string = "", --where: string = "", --images: any = null, --ready-limit: duration = 1hr, --poll: duration = 5sec] {
+export def drill [app: string, namespace: string, --cluster: string = "", --store: string = "", --scratch: string = "restore-drill", --keep, --named: any = null, --account: string = "backup-restore", --target-kubeconfig: string = "", --target-node: any = null, --source-node: any = null, --target-server: string = "", --where: string = "", --images: any = null, --ready-limit: duration = 1hr, --poll: duration = 5sec] {
 	let on_target = {|body| if ($target_kubeconfig | is-empty) { do $body } else { with-env {KUBECONFIG: $target_kubeconfig} { do $body } } }
 	let cluster = if ($cluster | is-empty) { $"($app)-db" } else { $cluster }
 	let source = (kj -n $namespace get cluster $cluster)
@@ -596,11 +607,18 @@ export def drill [app: string, namespace: string, --cluster: string = "", --stor
 	# On another server a store at Google is read with that server's own sign-in, taken from the app's render for it: the live Cluster's token and credential file name the app's own server's pool.
 	let other_google = ($target_kubeconfig | is-not-empty) and ((store-kind (kj -n $namespace get objectstore $store)) in [key keyless])
 	let google = if $other_google { node-google $target_node $store --server $target_server --account $account } else { wiring-of $namespace $cluster $store --account $account }
-	# A keyless store whose live credential file names the provider the render gives: that server's token would be refused by it, since each server has a provider of its own.
-	if $other_google and ((store-kind (kj -n $namespace get objectstore $store)) == "keyless") {
-		let live = (wiring-of $namespace $cluster $store --account $account)
-		if $live != null and (($live.configmap.data."credentials.json" | from json).audience == ($google.configmap.data."credentials.json" | from json).audience) {
-			error make {msg: $"the app's render for the server ($target_server) gives the same Google provider as the live database's credential file \(($target_node.backups.google.token.provider)\): that server's token would be refused there. Nothing was written"}
+	# Each server has a provider of its own: a render that gives the same one for both (a stored-key store included), or the live credential file's own, makes a token the new server would refuse.
+	if $other_google {
+		let mine = ($source_node.backups?.google?.token?.provider? | default null)
+		if $mine != null and $mine == $target_node.backups.google.token.provider {
+			error make {msg: $"the app's renders for its own server and for the server ($target_server) give the same Google provider \(($mine)\): the token of the new server would be refused there. Nothing was written"}
+		}
+		let live_cluster = (kj -n $namespace get cluster $cluster)
+		if (store-kind (kj -n $namespace get objectstore $store)) == "keyless" and (credential-configmaps $live_cluster.spec.projectedVolumeTemplate?.sources? | is-not-empty) {
+			let live = (wiring-of $namespace $cluster $store --account $account)
+			if $live != null and (($live.configmap.data."credentials.json" | from json).audience == ($google.configmap.data."credentials.json" | from json).audience) {
+				error make {msg: $"the app's render for the server ($target_server) gives the same Google provider as the live database's credential file \(($target_node.backups.google.token.provider)\): that server's token would be refused there. Nothing was written"}
+			}
 		}
 	}
 	# The Cluster is built before anything is written, with a position that is no one's: a source it cannot be made from fails here, not after a base backup.
@@ -615,7 +633,7 @@ export def drill [app: string, namespace: string, --cluster: string = "", --stor
 			if $class != null and not (exists-in-cluster $"storageclass/($class)") { error make {msg: $"the server has no storage class ($class), which the database asks for. Nothing was written"} }
 		}
 	}
-	let source = ($source | update spec.imageName (ensure-image $source.spec.imageName $images))
+	let source = ($source | update spec.imageName (ensure-image $source.spec.imageName $images --refuse-without-crane))
 	# 1. A base backup now, so the drill restores today's data; or the backup and position it was given.
 	let live = ($named == null)
 	let name = $"drill-(date now | format date '%Y%m%d%H%M%S')"
@@ -666,7 +684,7 @@ export def drill [app: string, namespace: string, --cluster: string = "", --stor
 	# The scratch namespace goes whatever happened, and its deletion is checked: one that is not deleted holds a restored
 	# database. Its failure joins the drill's own, and is never hidden by it or by a pass.
 	let cleanup = if $keep { null } else {
-		let d = (do $on_target {|| ^kubectl delete namespace $scratch --wait=false | complete })
+		let d = (do $on_target {|| ^kubectl delete namespace $scratch --wait=false --request-timeout=15s | complete })
 		if $d.exit_code != 0 { $"deleting the scratch namespace ($scratch) failed, so a restored database is still there: ($d.stderr | str trim)" } else { null }
 	}
 	if $failure != null and $cleanup != null { error make {msg: $"($failure); and ($cleanup)"} }
@@ -883,8 +901,8 @@ def main [
 				tunnel with-tunnel $other.api $other.build {|fwd2|
 					let target = (tunnel kubeconfig $other.context $fwd2.api)
 					try {
-						let images = {own: $"127.0.0.1:($node.build.registry.port)", target_own: $"127.0.0.1:($other.build.registry.port)", source: $"127.0.0.1:($fwd.registry)", target: $"127.0.0.1:($fwd2.registry)"}
-						with-env {KUBECONFIG: $kubeconfig} { drill $node.name $node.namespace --keep=$keep --named $named --target-kubeconfig $target --target-node $other --target-server $server --where $"server ($server): ($other.api.ssh), context ($other.context)" --images $images }
+						let images = {own: $node.build.registry.host, target_own: $other.build.registry.host, source: $"127.0.0.1:($fwd.registry)", target: $"127.0.0.1:($fwd2.registry)"}
+						with-env {KUBECONFIG: $kubeconfig} { drill $node.name $node.namespace --keep=$keep --named $named --target-kubeconfig $target --target-node $other --source-node $node --target-server $server --where $"server ($server): ($other.api.ssh), context ($other.context)" --images $images }
 					} finally { rm -f $target }
 				}
 			} else if $same {
@@ -894,7 +912,7 @@ def main [
 				tunnel with-tunnel $other.api $other.build {|fwd2|
 					let target = (tunnel kubeconfig $other.context $fwd2.api)
 					try {
-						with-env {KUBECONFIG: $kubeconfig} { restore-to $node.name $node.namespace $to --target-time $target_time --server-name $server_name --drop-lake=$drop_lake --tunnelled --follow=$follow --name $name --target-kubeconfig $target --target-context $other.context --archive-path $archive_path --images {own: $"127.0.0.1:($node.build.registry.port)", target_own: $"127.0.0.1:($other.build.registry.port)", source: $"127.0.0.1:($fwd.registry)", target: $"127.0.0.1:($fwd2.registry)"} }
+						with-env {KUBECONFIG: $kubeconfig} { restore-to $node.name $node.namespace $to --target-time $target_time --server-name $server_name --drop-lake=$drop_lake --tunnelled --follow=$follow --name $name --target-kubeconfig $target --target-context $other.context --archive-path $archive_path --images {own: $node.build.registry.host, target_own: $other.build.registry.host, source: $"127.0.0.1:($fwd.registry)", target: $"127.0.0.1:($fwd2.registry)"} }
 					} finally { rm -f $target }
 				}
 			}
