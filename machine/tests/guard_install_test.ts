@@ -34,7 +34,9 @@ use() { f="$T/$1"; [ -f "$f" ] || return 1; n=$(cat "$f"); [ "$n" -gt 0 ] || ret
 case "$1" in
   print)
     [ -f "$T/print-error" ] && exit 1
-    l=\${2#system/}; alive "$l" || exit 113
+    l=\${2#system/}
+    if [ -f "$T/$l.idle" ]; then printf 'system/%s = {\\n\\tstate = not running\\n}\\n' "$l"; exit 0; fi
+    alive "$l" || exit 113
     printf 'system/%s = {\\n\\tstate = running\\n\\tprogram = %s\\n\\tpid = %s\\n}\\n' "$l" "$(cat "$T/$l.prog")" "$(cat "$T/$l.pid")" ;;
   bootstrap)
     l=$(plutil -extract Label raw -- "$3"); prog=$FAKE_ROOT$(plutil -extract ProgramArguments.0 raw -- "$3")
@@ -45,7 +47,7 @@ case "$1" in
     else GUARD_INTERVAL_US=50000 "$prog" </dev/null >/dev/null 2>>"$FAKE_LOG" & fi
     echo $! > "$T/$l.pid"; echo "$prog" > "$T/$l.prog" ;;
   bootout)
-    l=\${2#system/}
+    l=\${2#system/}; rm -f "$T/$l.idle" "$T/$l.other"
     if [ -f "$T/$l.pid" ]; then
       p=$(cat "$T/$l.pid")
       # Only a process of this machine: a pid file outlives a process that ended by itself, and the pid may be someone else's now.
@@ -99,7 +101,13 @@ class Machine {
     Deno.chmodSync(this.bin(), 0o755);
   }
   /** The old guard, running as the first guard is. */
-  async start() { await this.launchctl("bootstrap", "system", this.plist()); }
+  async start() {
+    await this.launchctl("bootstrap", "system", this.plist());
+    // The stand-in must be alive before a case goes on: under load a freshly written script has failed to start (its stderr is in the fake's log),
+    // and a case that then ran against "no guard" passed or failed for a reason that was not its own.
+    for (let i = 0; i < 50; i++) { if ((await this.pid()) > 0 && alive(await this.pid())) return; await sleep(100); }
+    throw new Error(`the stand-in guard did not start: ${await Deno.readTextFile(this.log).catch(() => "(no log)")}`);
+  }
   guard = (...args: string[]) => sh(`sh '${guardDir}install.sh' ${args.join(" ")}`, this.env);
   launchctl = (...args: string[]) => sh(`'${this.fake}' ${args.join(" ")}`, this.env);
   async pid(l = L0) { return Number((await this.launchctl("print", `system/${l}`)).out.match(/pid = (\d+)/)?.[1] ?? 0); }
@@ -378,6 +386,8 @@ Deno.test("install refuses what a user could swap, before it changes anything", 
       await m.start();
       await setup(m);
       const before = await m.pid();
+      // The case is about a guard that RUNS: one that is gone is debris, which an install clears (see the test on a link); fail here, at the cause.
+      assert.ok(before > 0 && alive(before), `${what}: the stand-in guard is not running before the install, so the case would test something else`);
       const r = await m.guard("install");
       assertEquals(r.code, 1, `${what}: ${r.out}${r.err}`);
       assertMatch(r.err, why, what);
@@ -779,8 +789,8 @@ Deno.test("a launchctl read that fails from the proof onwards leaves no work fol
     const left = [];
     for await (const e of Deno.readDir(`${m.root}/tmp`)) if (e.name.startsWith("cue-guard.")) left.push(e.name);
     assertEquals(left, [], "no work folder is left behind");
-    assertEquals((await m.running()).length >= 0, true);
     await Deno.remove(`${m.root}/fake/print-error`);
+    assert.ok((await m.running()).includes(L0), "the old guard was never stopped: it still runs");
     const again = await m.guard("install");
     assertEquals(again.code, 0, again.out + again.err);
     assertEquals((await m.running()).length, 1);
@@ -811,6 +821,43 @@ Deno.test("test mode builds only a stand-in named cue-t- and six of 0-9a-f, what
     assertEquals(ok.code, 0, ok.out + ok.err);
     const dir = ok.out.trim();
     try { assertMatch((await sh(`strings '${dir}/guard' | grep -c '^cue-t-'`)).out.trim(), /^[1-9]/); assertEquals((await sh(`'${dir}/guard' --audit`)).out.includes("version="), true); } finally { await Deno.remove(dir, { recursive: true }).catch(() => {}); }
+  } finally { await m.done(); }
+});
+
+Deno.test("the first guard loaded but not running, with no current record: the message says to stop the job, not to remove a record that is not there, and that way works", async () => {
+  const m = new Machine();
+  try {
+    await Deno.writeTextFile(`${m.root}/fake/${L0}.idle`, "1\n"); // loaded, idle: launchctl says "state = not running"
+    assert.ok(!(await exists(`${m.state}/current`)), "there is no current record");
+    const r = await m.guard("install");
+    assertEquals(r.code, 1, r.out + r.err);
+    assertMatch(r.err, /dev\.pronto\.cue-guard is loaded and no guard is recorded as current: not touching it\. To go on: dev\.pronto\.cue-guard is loaded and not running, so no guard runs now: stop it \(sudo launchctl bootout system\/dev\.pronto\.cue-guard\), then run: bin\/pronto-machine guard install/);
+    assert.ok(!r.err.includes("Remove the record"), "no record to remove is named");
+    await m.launchctl("bootout", `system/${L0}`); // the step the message gives
+    const fixed = await m.guard("install");
+    assertEquals(fixed.code, 0, fixed.out + fixed.err);
+    assertEquals((await m.running()).length, 1);
+    assertEquals((await m.guard("check")).code, 0);
+  } finally { await m.done(); }
+});
+
+Deno.test("a link at the binary's path is never taken for the running guard: refused while a guard runs; with none running it is removed as debris, and what it pointed to is left alone", async () => {
+  const m = new Machine();
+  try {
+    await m.start();
+    await Deno.rename(m.bin(), `${m.root}/real`); await Deno.symlink(`${m.root}/real`, m.bin());
+    const realSha = await m.sha(`${m.root}/real`);
+    const refused = await m.guard("install");
+    assertEquals(refused.code, 1, refused.out + refused.err);
+    assertMatch(refused.err, /not installing over it/);
+    assertEquals((await Deno.lstat(m.bin())).isSymlink, true, "the link is as it was");
+    await m.launchctl("bootout", `system/${L0}`); // no guard runs now
+    const r = await m.guard("install");
+    assertEquals(r.code, 0, r.out + r.err);
+    assertMatch(r.out, /removing the files of dev\.pronto\.cue-guard, left by an install that did not finish/);
+    assertEquals((await Deno.lstat(m.bin())).isSymlink, false, "what stands there now is a file the install wrote");
+    assertEquals(await m.sha(`${m.root}/real`), realSha, "the link's target was never touched");
+    assertEquals((await m.guard("check")).code, 0);
   } finally { await m.done(); }
 });
 

@@ -210,7 +210,8 @@ status() {
   if [ "$s_rc" = 113 ]; then echo "- 0 -"; return 0; fi
   if [ "$s_rc" != 0 ]; then echo "unreadable 0 -"; return 0; fi
   s_field() { printf '%s\n' "$s_out" | sed -n "s/^[[:space:]]*$1 = //p" | head -n 1; }
-  echo "$(s_field state) $(s_field pid) $(s_field program)" | awk '{ print ($1 ? $1 : "-"), ($2 ? $2 : 0), ($3 ? $3 : "-") }'
+  # launchctl says "state = not running" for a job that is loaded and idle: one word.
+  echo "$(s_field state | tr ' ' '_') $(s_field pid) $(s_field program)" | awk '{ print ($1 ? $1 : "-"), ($2 ? $2 : 0), ($3 ? $3 : "-") }'
 }
 loaded() {
   l_s=$(status "$1" | cut -d' ' -f1)
@@ -312,7 +313,10 @@ previous_check() {
 # recover_hint <label that runs>: how to go on when nothing is touched. The base label may be the only guard there is (the first one), so it is not stopped:
 # the record that makes the other label look current is removed instead, and the install that follows keeps it running until its replacement has proved itself.
 recover_hint() {
-  if [ "$1" = "$base" ]; then
+  if ! is_running "$1"; then
+    # Loaded and not running: no guard runs now, and there is nothing to remove but the job itself.
+    echo "$1 is loaded and not running, so no guard runs now: stop it (sudo launchctl bootout system/$1), then run: bin/pronto-machine guard install"
+  elif [ "$1" = "$base" ]; then
     echo "$1 may be the only guard there is: do not stop it. Remove the record of the other one (sudo rm -f $state/current), then run: bin/pronto-machine guard install, which keeps $1 running until its replacement has proved itself"
   else
     echo "stop $1 (sudo launchctl bootout system/$1; no guard runs until the next step), then run: bin/pronto-machine guard install, which puts a new guard in place of both"
@@ -328,7 +332,7 @@ settle() {
     if loaded "$st_l" || [ -e "$(bin_of "$st_l")" ] || [ -e "$(plist_of "$st_l")" ]; then
       if [ -z "$cur" ]; then
         # No guard is recorded: files without a job are what an install killed on a Mac with no guard left behind; a job is not touched.
-        ! loaded "$st_l" || die "$st_l runs and no guard is recorded as current: not touching it. To go on: $(recover_hint "$st_l")"
+        ! loaded "$st_l" || die "$st_l is loaded and no guard is recorded as current: not touching it. To go on: $(recover_hint "$st_l")"
         echo "guard: removing the files of $st_l, left by an install that did not finish"
         retire "$st_l" || die "$st_l would not stop"
         continue
