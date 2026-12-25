@@ -67,6 +67,9 @@ def main [] {
 	test_a_restore_onto_another_server_reads_here_and_writes_there
 	test_a_restore_without_the_new_options_is_what_it_was
 	test_the_return_copy_is_made_beside_the_old_database
+	test_a_peer_policy_is_copied_to_the_target_only_where_it_already_is
+	test_the_token_audience_of_the_target_is_the_one_asked_for
+	test_a_following_cluster_is_no_drill_and_the_archive_path_keeps_the_scheme
 	test_the_return_copy_refuses_what_differs_and_a_plain_restore_refuses_all
 	test_a_compare_of_what_is_there_is_exact_where_it_must_be
 	test_the_copy_on_another_server_signs_in_with_that_servers_provider
@@ -75,6 +78,7 @@ def main [] {
 	test_the_printed_steps_name_the_server_they_are_for
 	test_the_options_are_refused_from_the_command_line
 	test_main_reads_from_one_server_and_writes_on_another
+	test_main_hands_on_the_context_and_the_archive_path_on_both_paths
 	print "\nAll node restore tests passed."
 }
 
@@ -257,8 +261,8 @@ case "$*" in
   *"get cluster app-db"*"-o json"*)
     if [ -f "$d/cluster.json" ]; then cat "$d/cluster.json"; exit 0; fi
     if [ -f "$d/lake_role" ]; then roles='[{"name":"authenticator"},{"name":"lake","passwordSecret":{"name":"lake-pw"}}]'; else roles='[{"name":"authenticator"}]'; fi
-    k=''
-    { [ -f "$d/keyless" ] || [ -f "$d/keytoken" ]; } && k=',"projectedVolumeTemplate":{"sources":[{"serviceAccountToken":{"path":"token","audience":"p","expirationSeconds":3600}},{"configMap":{"name":"app-backup-google","items":[{"key":"credentials.json","path":"credentials.json"}]}}]},"env":[{"name":"GOOGLE_APPLICATION_CREDENTIALS","value":"/projected/credentials.json"},{"name":"GOOGLE_CLOUD_PROJECT","value":"proj"}]'
+    k=''; aud=p; is_target && aud=p-target
+    { [ -f "$d/keyless" ] || [ -f "$d/keytoken" ]; } && k=',"projectedVolumeTemplate":{"sources":[{"serviceAccountToken":{"path":"token","audience":"'"$aud"'","expirationSeconds":3600}},{"configMap":{"name":"app-backup-google","items":[{"key":"credentials.json","path":"credentials.json"}]}}]},"env":[{"name":"GOOGLE_APPLICATION_CREDENTIALS","value":"/projected/credentials.json"},{"name":"GOOGLE_CLOUD_PROJECT","value":"proj"}]'
     printf '{"spec":{"imageName":"i","postgresUID":999,"postgresGID":999,"storage":{"size":"1Gi","storageClass":"local-path"},"managed":{"roles":%s}%s}}' "$roles" "$k" ;;
   *"get objectstore"*)
     if [ -f "$d/stores" ]; then name=$(echo "$*" | sed 's/.*get objectstore \([^ ]*\).*/\1/'); grep -qx "$name" "$d/stores" || exit 1; echo "{\"apiVersion\":\"barmancloud.cnpg.io/v1\",\"kind\":\"ObjectStore\",\"metadata\":{\"name\":\"$name\"},\"spec\":{\"configuration\":{\"s3Credentials\":{\"accessKeyId\":{\"name\":\"creds\"}}}}}"; exit 0; fi
@@ -1086,16 +1090,42 @@ def test_a_following_copy_refuses_what_would_make_it_write_where_it_reads [] {
 }
 
 def test_the_network_policies_that_name_the_cluster_name_the_copy [] {
-	print "test the policies that select the old Cluster are copied for the new one under names of their own, those of other pods are left, and one naming it by an expression is refused..."
+	print "test the policies that select the old Cluster are copied whole for the new one, those of other pods only for the rules that name it and only where the target holds them already, and an expression naming this Cluster is refused..."
 	let own = (netpol "app-db-ingress" "app-db" {ingress: [{from: [{podSelector: {matchLabels: {"cnpg.io/cluster": "app-db"}}}]}]})
-	let docs = (netpol-docs [$own (netpol "other" "other-db") (netpol "from-game" "x" {ingress: [{from: [{podSelector: {matchLabels: {"cnpg.io/cluster": "app-db"}}}]}]}) (netpol "plain" "app-db")] "app-db" "app-return")
-	assert equal ($docs | get metadata.name) ["app-return-ingress" "plain-app-return"]
+	let services = {apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "app-backends"}, spec: {podSelector: {matchLabels: {app: "backend"}}, policyTypes: ["Ingress" "Egress"], ingress: [{from: [{podSelector: {matchLabels: {app: "caddy"}}}]}], egress: [{to: [{podSelector: {matchLabels: {"cnpg.io/cluster": "app-db"}}}], ports: [{port: 5432, protocol: "TCP"}]} {to: [{podSelector: {matchLabels: {app: "dns"}}}]}]}}
+	let policies = [$own (netpol "other" "other-db") $services]
+	let docs = (netpol-docs $policies "app-db" "app-return")
+	assert equal ($docs | get metadata.name) ["app-return-ingress"] "a policy of other pods is not copied where the target has none"
 	assert equal $docs.0.spec.podSelector.matchLabels {"cnpg.io/cluster": "app-return"}
 	assert equal $docs.0.spec.ingress.0.from.0.podSelector.matchLabels {"cnpg.io/cluster": "app-return"}
 	assert equal ($docs.0.metadata | columns) [name]
+	let both = (netpol-docs $policies "app-db" "app-return" ["app-backends"])
+	assert equal ($both | get metadata.name) ["app-return-ingress" "app-backends-app-return"]
+	let peer = $both.1.spec
+	assert equal $peer.policyTypes ["Egress"] "only the direction of the rule that names the Cluster"
+	assert equal ($peer | get -o ingress) null "no ingress rule is copied"
+	assert equal $peer.egress [{to: [{podSelector: {matchLabels: {"cnpg.io/cluster": "app-return"}}}], ports: [{port: 5432, protocol: "TCP"}]}] "only the rule that names it, for the new Cluster"
+	assert equal $peer.podSelector {matchLabels: {app: "backend"}}
 	let expr = {apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "e"}, spec: {podSelector: {matchExpressions: [{key: "cnpg.io/cluster", operator: "In", values: ["app-db"]}]}}}
 	let said = (try { netpol-docs [$expr] "app-db" "app-return" | ignore; "no error" } catch {|e| $e.msg })
 	assert ($said | str contains "matchExpressions") $said
+	let elsewhere = ($expr | update spec.podSelector.matchExpressions [{key: "cnpg.io/cluster", operator: "In", values: ["other-db"]}])
+	assert equal (netpol-docs [$elsewhere] "app-db" "app-return") [] "an expression that names another Cluster is no matter of this one"
+}
+
+def test_a_peer_policy_is_copied_to_the_target_only_where_it_already_is [] {
+	print "test a restore --follow copies the services' policy for the new Cluster only when the target holds that policy under its name..."
+	let services = {apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "app-backends", namespace: "prod"}, spec: {podSelector: {matchLabels: {app: "backend"}}, policyTypes: ["Egress"], egress: [{to: [{podSelector: {matchLabels: {"cnpg.io/cluster": "app-db"}}}]}]}}
+	for has in [[] ["networkpolicy/app-backends"]] {
+		let d = (target-world $has)
+		[$services] | wrap items | to json | save -f ($d | path join netpols)
+		let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod prod --follow --name app-return --server-name app-3 --target-kubeconfig /old.yaml")
+		assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+		let made = (glob ($d | path join "stdin.*") | each {|f| open --raw $f | from json } | where {|x| ($x | get -o kind) != null })
+		let names = ($made | where kind == NetworkPolicy | get metadata.name)
+		assert equal $names (if ($has | is-empty) { [] } else { ["app-backends-app-return"] }) $"target has ($has | to json)"
+		rm -rf $d
+	}
 }
 
 def test_a_following_restore_makes_the_policies_and_the_replica [] {
@@ -1326,7 +1356,7 @@ def test_the_options_are_refused_from_the_command_line [] {
 # tunnel, and a kubectl that says which context a call ran in.
 def main-world []: nothing -> string {
 	let d = (fake-world)
-	"contexts:\n- name: ctx-current\n- name: ctx-bonk\n" | save -f ($d | path join base.yaml)
+	"contexts:\n- name: ctx-current\n- name: ctx-bonk\n- name: ctx-port2\n" | save -f ($d | path join base.yaml)
 	r#'
 #!/bin/sh
 d="$(dirname "$0")"
@@ -1338,12 +1368,15 @@ exec sleep 60
 	^chmod +x ($d | path join ssh) ($d | path join nc)
 	mkdir ($d | path join app)
 	'_s: *"current" | string @tag(server)
+// the server port2 is the host of the default, on another API port
+_h: [if _s == "port2" {"current"}, _s][0]
+_p: [if _s == "port2" {6444}, 6443][0]
 Node: {
 	name: "app"
 	namespace: "prod"
 	context: "ctx-\(_s)"
 	backups: {}
-	api: {ssh: "deploy@\(_s).example", remotePort: 6443}
+	api: {ssh: "deploy@\(_h).example", remotePort: _p}
 	build: {builder: "local", registry: {port: 5000}}
 }
 ' | save -f ($d | path join app release.cue)
@@ -1380,4 +1413,61 @@ def test_main_reads_from_one_server_and_writes_on_another [] {
 	assert ((squash $same.stderr) | str contains "restore into another") $same.stderr
 	assert equal (open --raw ($e | path join ssh.log) | lines | length) 1 "one tunnel"
 	rm -rf $e
+}
+
+def test_the_token_audience_of_the_target_is_the_one_asked_for [] {
+	print "test on another server both the credential file and the token the Cluster asks for name the target's own audience..."
+	let d = (target-world ["configmap/app-backup-google" "cluster/app-db"])
+	"" | save -f ($d | path join keyless)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod prod --follow --name app-return --server-name app-3 --target-kubeconfig /old.yaml")
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	let made = (glob ($d | path join "stdin.*") | each {|f| open --raw $f | from json } | where {|x| ($x | get -o kind) != null })
+	let c = ($made | where kind == Cluster | first)
+	let token = ($c.spec.projectedVolumeTemplate.sources | where {|x| ($x.serviceAccountToken? | default null) != null } | first)
+	assert equal $token.serviceAccountToken.audience "p-target"
+	assert ($r.stdout | str contains "configmap/app-backup-google") "the credential file is the target's own: its audience is what made it equal"
+	rm -rf $d
+	# without a Cluster of the app on the target, the source's token is kept
+	let e = (target-world ["configmap/app-backup-google"])
+	"" | save -f ($e | path join keyless)
+	let r2 = (run-nu $e "use restore.nu [restore-to]; restore-to app prod prod --follow --name app-return --server-name app-3 --target-kubeconfig /old.yaml")
+	assert equal $r2.exit_code 0 $"($r2.stdout)($r2.stderr)"
+	let made2 = (glob ($e | path join "stdin.*") | each {|f| open --raw $f | from json } | where {|x| ($x | get -o kind) != null })
+	let t2 = ((($made2 | where kind == Cluster | first).spec.projectedVolumeTemplate.sources) | where {|x| ($x.serviceAccountToken? | default null) != null } | first)
+	assert equal $t2.serviceAccountToken.audience "p"
+	rm -rf $e
+}
+
+def test_a_following_cluster_is_no_drill_and_the_archive_path_keeps_the_scheme [] {
+	print "test a drill's Cluster cannot follow, and an archive path on another kind of storage than the store is refused before a write..."
+	let said = (try { recovery-cluster (live) "c" "app-2" "app-backup" --archive-as app-3 --follow --drill | ignore; "no error" } catch {|e| $e.msg })
+	assert ($said | str contains "does not follow") $said
+	let d = (fake-world)
+	"" | save -f ($d | path join keytoken)
+	let r = (run-nu $d "use restore.nu [restore-to]; restore-to app prod scratch --follow --server-name app-3 --archive-path s3://b/app-3")
+	assert ($r.exit_code != 0)
+	assert ((squash $r.stderr) | str contains "another kind of storage") $r.stderr
+	assert (not (open --raw ($d | path join calls.log) | str contains " create ")) "nothing written"
+	rm -rf $d
+}
+
+def test_main_hands_on_the_context_and_the_archive_path_on_both_paths [] {
+	print "test main gives the printed steps the target's context and the store the archive path, whether the target is the same server or another, and takes another API port of the same host for another server..."
+	for case in [{args: [--from-server bonk], ctx: "ctx-current", servers: 2} {args: [--from-server bonk --server bonk], ctx: "ctx-bonk", servers: 1}] {
+		let d = (main-world)
+		"" | save -f ($d | path join keytoken)
+		# a Cluster create refused ends the run with the steps that remain, which name the server
+		"" | save -f ($d | path join failcluster)
+		let r = (run-main $d --to scratch --follow --name app-return --server-name app-3 --archive-path gs://b/app-3 ...$case.args)
+		assert ($r.exit_code != 0) "the Cluster is refused"
+		assert ($r.stderr | str contains $"kubectl --context ($case.ctx)") $"($case.args | str join ' '): ($r.stderr)"
+		let made = (glob ($d | path join "stdin.*") | each {|f| open --raw $f | from json } | where {|x| ($x | get -o kind) != null })
+		assert ("app-return-archive" in ($made | where kind == ObjectStore | get metadata.name)) $"the archive path reached the store: ($case.args | str join ' ')"
+		assert equal (open --raw ($d | path join ssh.log) | lines | length) $case.servers
+		rm -rf $d
+	}
+	let p = (main-world)
+	run-main $p --to prod --server port2 --server-name app-3 | ignore
+	assert equal (open --raw ($p | path join ssh.log) | lines | length) 2 "the same host on another port is another server"
+	rm -rf $p
 }

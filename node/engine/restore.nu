@@ -300,19 +300,39 @@ export def google-wiring [cluster: record, cm: record, --account: string = ""]: 
 	}
 }
 
-# The policies of `from` that select the Cluster `cluster` (by its `cnpg.io/cluster` label), as documents for the Cluster `restored`: the label's value is the new name wherever it stands in the
-# policy, and so is the policy's name (its own with `cluster` replaced, else suffixed), since policies of a namespace add up and one of the same name would be refused or replaced. A policy that selects
-# other pods (the services', whose rule names the Cluster as a peer) is not copied: it would isolate those pods where the target has no such policy, and what the services may reach is the release's.
-# One that names the Cluster by an expression, which the rename would not follow, is refused.
-export def netpol-docs [policies: list, cluster: string, restored: string]: nothing -> list {
+# Whether a rule's peers (`from` of an ingress rule, `to` of an egress one) include the Cluster's pods by its label.
+def names-cluster [rule: record, side: string, cluster: string]: nothing -> bool {
+	($rule | get -o $side | default []) | any {|peer| (($peer.podSelector?.matchLabels? | default {}) | get -o "cnpg.io/cluster") == $cluster }
+}
+
+# What a policy of other pods (the services') adds for the new Cluster: only the rules that name the source Cluster as a peer, and only the directions they are in, so the copy can only add access.
+def peer-spec [p: record, cluster: string]: nothing -> any {
+	let ing = ($p.spec.ingress? | default [] | where {|r| names-cluster $r from $cluster })
+	let eg = ($p.spec.egress? | default [] | where {|r| names-cluster $r to $cluster })
+	if ($ing | is-empty) and ($eg | is-empty) { return null }
+	({podSelector: $p.spec.podSelector, policyTypes: ((if ($ing | is-not-empty) { ["Ingress"] } else { [] }) | append (if ($eg | is-not-empty) { ["Egress"] } else { [] }))}
+		| merge (if ($ing | is-empty) { {} } else { {ingress: $ing} })
+		| merge (if ($eg | is-empty) { {} } else { {egress: $eg} }))
+}
+
+# The policies of `from` for the Cluster `restored`, the label's value being the new name wherever it stands, and so the policy's name (its own with `cluster` replaced, else suffixed), since policies of a
+# namespace add up and one of the same name would be refused or replaced. Two kinds: those that select the source Cluster (its own pods' rules), whole; and those of other pods (the services')
+# whose rules name it as a peer, only the rules that do, and only when the target already holds that policy under its own name (`present`): those pods are then restricted there already, so the copy only adds
+# the way to the new Cluster, and nothing is isolated that was not. One that names the Cluster by an expression, which the rename would not follow, is refused.
+export def netpol-docs [policies: list, cluster: string, restored: string, present: list = []]: nothing -> list {
 	let needle = $"\"cnpg.io/cluster\":\"($cluster)\""
 	let swap = $"\"cnpg.io/cluster\":\"($restored)\""
-	let expr = ($policies | where {|p| ($p | to json -r | str contains "\"key\":\"cnpg.io/cluster\"") } | each {|p| $p.metadata.name })
+	let by_expr = ('"key":"cnpg\.io/cluster","operator":"[A-Za-z]+","values":\[[^\]]*"' + ($cluster | str replace -a "." "\\.") + '"')
+	let expr = ($policies | where {|p| ($p | to json -r) =~ $by_expr } | each {|p| $p.metadata.name })
 	if ($expr | is-not-empty) { error make {msg: $"the network policies ($expr | str join ', ') name the Cluster with matchExpressions, which a copy for another Cluster cannot follow: make theirs by hand"} }
-	$policies | where {|p| (($p.spec?.podSelector?.matchLabels? | default {}) | get -o "cnpg.io/cluster") == $cluster } | each {|p|
-		let name = if ($p.metadata.name | str contains $cluster) { $p.metadata.name | str replace $cluster $restored } else { $"($p.metadata.name)-($restored)" }
-		({apiVersion: $p.apiVersion, kind: $p.kind, metadata: ({name: $name} | merge (if ($p.metadata.labels? | default null) == null { {} } else { {labels: $p.metadata.labels} })), spec: $p.spec} | to json -r | str replace -a $needle $swap | from json)
-	}
+	$policies | each {|p|
+		let own = ((($p.spec?.podSelector?.matchLabels? | default {}) | get -o "cnpg.io/cluster") == $cluster)
+		let spec = if $own { $p.spec } else if $p.metadata.name in $present { peer-spec $p $cluster } else { null }
+		if $spec != null {
+			let name = if ($p.metadata.name | str contains $cluster) { $p.metadata.name | str replace $cluster $restored } else { $"($p.metadata.name)-($restored)" }
+			({apiVersion: $p.apiVersion, kind: $p.kind, metadata: ({name: $name} | merge (if ($p.metadata.labels? | default null) == null { {} } else { {labels: $p.metadata.labels} })), spec: $spec} | to json -r | str replace -a $needle $swap | from json)
+		}
+	} | compact
 }
 
 # Whether an object already in the target is what the restore would write there, so a following copy may use it: a Secret by its data and type (never printed), a ConfigMap by its data, anything else by
@@ -589,15 +609,22 @@ export def restore-to [app: string, from: string, to: string, --cluster: string 
 	let first = $"($restored)-first"
 	let secrets = (source-secrets $source)
 	let store_obj = (kj -n $from get objectstore $store)
+	if ($archive_path | is-not-empty) {
+		let have = ($store_obj.spec.configuration?.destinationPath? | default "")
+		let scheme = {|u| $u | split row "://" | first }
+		if ($have | is-not-empty) and (do $scheme $have) != (do $scheme $archive_path) { error make {msg: $"--archive-path ($archive_path) is on another kind of storage than the store it is copied from \(($have)\): the store keeps its sign-in, which would not fit"} }
+	}
+	# What it makes is made on the server `target_kubeconfig` names (everything read here is from the source's).
+	let on_target = {|body| if ($target_kubeconfig | is-empty) { do $body } else { with-env {KUBECONFIG: $target_kubeconfig} { do $body } } }
 	# Policies are copied for a copy that follows only: a plain restore never made any.
-	let netpols = if $follow { netpol-docs (kj -n $from get networkpolicy).items $cluster $restored } else { [] }
+	let items = if $follow { (kj -n $from get networkpolicy).items } else { [] }
+	let present = if $follow { do $on_target {|| $items | get metadata.name | where {|n| exists-in $to $"networkpolicy/($n)" } } } else { [] }
+	let netpols = if $follow { netpol-docs $items $cluster $restored $present } else { [] }
 	let docs = ((store-docs $from $store --as (if $follow { $read_store } else { "" }) --archive-as $write_store --archive-path $archive_path)
 		| append ($secrets | where {|n| $n != (store-secret $store_obj) } | each {|n| secret-doc $from $n })
 		| append (if $google == null { [] } else { [$google.configmap] })
 		| append $netpols
 		| append $recovery)
-	# What it makes is made on the server `target_kubeconfig` names (everything above was read from the source's).
-	let on_target = {|body| if ($target_kubeconfig | is-empty) { do $body } else { with-env {KUBECONFIG: $target_kubeconfig} { do $body } } }
 	do $on_target {||
 	k get namespace $to | ignore
 	refuse-existing $to [$"cluster/($restored)" $"backup/($first)"]
@@ -608,7 +635,15 @@ export def restore-to [app: string, from: string, to: string, --cluster: string 
 		if not (exists-in $to $"configmap/($cm)") { $docs } else {
 			let have = ((kj -n $to get configmap $cm).data."credentials.json" | from json)
 			let file = ($google.configmap.data."credentials.json" | from json | upsert audience $have.audience | to json)
-			$docs | each {|d| if $d.kind == "ConfigMap" and $d.metadata.name == $cm { $d | update data {"credentials.json": $file} } else { $d } }
+			let docs = ($docs | each {|d| if $d.kind == "ConfigMap" and $d.metadata.name == $cm { $d | update data {"credentials.json": $file} } else { $d } })
+			# The token the Cluster asks Kubernetes for has an audience too, and each server's pool admits its own: the one of the target's own Cluster.
+			if not (exists-in $to $"cluster/($cluster)") { $docs } else {
+				let tokens = ((kj -n $to get cluster $cluster).spec.projectedVolumeTemplate?.sources? | default [] | where {|x| ($x.serviceAccountToken? | default null) != null })
+				if ($tokens | is-empty) { $docs } else {
+					let aud = $tokens.0.serviceAccountToken.audience
+					$docs | each {|d| if $d.kind == "Cluster" and ($d.spec.projectedVolumeTemplate? | default null) != null { $d | update spec.projectedVolumeTemplate.sources {|r| $r.spec.projectedVolumeTemplate.sources | each {|x| if ($x.serviceAccountToken? | default null) != null { $x | update serviceAccountToken.audience $aud } else { $x } } } } else { $d } }
+				}
+			}
 		}
 	}
 	# A plain restore never meets what it would make. A copy that follows is made beside a database of the same app (the return copy, on the old server), whose Secrets, store and credential file are already there:
