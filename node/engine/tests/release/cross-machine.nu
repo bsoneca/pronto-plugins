@@ -1507,6 +1507,21 @@ def test_a_deferred_prune_exits_four [] {
 	rm -rf $w.dir
 }
 
+def test_a_release_with_the_engines_own_setting_holds_the_registry_clean_up [] {
+	print "test a release's registry maintenance under the engine's own setting (held for every app) collects nothing, records pending with the reason and exits 4 on --prune..."
+	let w = (sandbox --held)
+	seed-record $w {sha: "abc", verified: "abc", pruned: "", prune_error: ""}
+	let r = (with-registry $w 200 {|port| in-world $w $release_nu --app $w.app --prune })
+	assert equal $r.exit_code 4 $"($r.stdout)\n($r.stderr)"
+	assert (has $r.stdout "clean-up is held") $r.stdout
+	assert (has $r.stderr "deferred, not done") $r.stderr
+	let patch = (calls $w | where {|c| ($c | str starts-with "patch configmap pronto-release") and ($c | str contains "pruned") } | last)
+	assert (has $patch '"pruned":"pending"') $patch
+	assert (has $patch "the clean-up is held") $patch
+	assert (not ((calls $w) | any {|c| ($c | str contains "garbage-collect") or ($c | str contains "rollout restart") })) "nothing was collected or restarted"
+	rm -rf $w.dir
+}
+
 def test_the_door_must_not_answer_the_dapr_api [] {
 	print "test a release fails when the door answers the Dapr sidecar's metadata, passes on the doorguard's 404 (its body, or an older door's empty one) and fails on PostgREST's, on a curl failure, a timeout or a 502..."
 	let w = (sandbox)

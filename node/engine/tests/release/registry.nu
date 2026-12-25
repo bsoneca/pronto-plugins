@@ -77,15 +77,16 @@ def test_a_held_cleanup_deletes_and_collects_nothing_and_the_release_goes_on [] 
 		for verb in [prune collect] {
 			let w = (sandbox)
 			# an upload is not open, a blob cache is on and a restart is owed: all that would make a collection run and restart
-			let r = (with-recording-registry $w {|port|
+			held-scene $w
+			let r = (with-fake-registry $w {|port|
 				let args = if $verb == "prune" { $"'127.0.0.1:($port)' $build" } else { "$build ''" }
 				in-world $w -c $"use ($engine_dir | path join registry.nu); let build = ($held); registry ($verb) ($args)"
 			})
 			assert equal $r.exit_code 0 $"($verb) held: ($r.stdout)($r.stderr)"
 			assert (has $r.stdout "clean-up is held") $r.stdout
 			assert (has $r.stdout "the registry holds") "the held line says the registry's size"
-			assert (not ((requests-seen $w) | str contains "DELETE")) $"($verb) held deletes no tag"
-			assert (not ((calls $w) | any {|x| ($x | str contains "garbage-collect") or ($x | str contains "rollout restart") or ($x | str contains "restart-pending") })) $"($verb) held collects and restarts nothing"
+			assert (not ((requests-seen $w) | str contains "DELETE")) $"($verb) held deletes no tag and no revision"
+			assert (not ((calls $w) | any {|x| ($x | str contains "garbage-collect") or ($x | str contains "rollout restart") or ($x | str contains "restart-pending") or ($x | str contains "_manifests/revisions") })) $"($verb) held lists no revision, collects and restarts nothing"
 			assert (not (($w.state | path join lease registry-gc-lock) | path exists)) "and the lock is released"
 			rm -rf $w.dir
 		}
@@ -97,12 +98,127 @@ def test_a_held_cleanup_deletes_and_collects_nothing_and_the_release_goes_on [] 
 	rm -rf $w.dir
 	# `on` is today's engine: the stale keep tag is deleted and the registry collected
 	let w = (sandbox)
-	let r = (with-recording-registry $w {|port|
+	held-scene $w
+	let r = (with-fake-registry $w {|port|
 		in-world $w -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; registry prune '127.0.0.1:($port)' $build"
 	})
 	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
 	assert ((requests-seen $w) | str contains "DELETE /v2/app/manifests/keep-0000000000000000") "on deletes the stale keep tag"
+	assert equal (digest-deletes $w | length) 2 "and both revisions, which the stale keep- tag alone reached"
 	assert ((calls $w) | any {|x| $x | str contains "garbage-collect" }) "and collects"
+	rm -rf $w.dir
+}
+
+# One repository with a stale keep- tag on an image and a second, untagged image: what a held clean-up must leave and an `on` one deletes.
+def held-scene [w: record] {
+	let a = (registry-image "held-a")
+	let b = (registry-image "held-b")
+	registry-scene $w {app: {tags: {"keep-0000000000000000": $a}, manifests: [$a $b]}}
+}
+
+# The scene of the clean-up of revisions: `app` holds an index X, named by the cluster and tagged by nothing yet, with two children, and two
+# untagged images; `other` has an image tagged `release` and an untagged one that a stale keep- tag alone kept; `solo` has an untagged image and no tag at all.
+def cleanup-scene [w: record, --delete = true, --fail-delete-at = 0, --refuse: list<string> = []]: nothing -> record {
+	let c1 = (registry-image "child-1")
+	let c2 = (registry-image "child-2")
+	let x = (registry-index [$c1 $c2])
+	let u1 = (registry-image "untagged-1")
+	let u2 = (registry-image "untagged-2")
+	let y = (registry-image "tagged-y")
+	let v = (registry-image "kept-by-a-stale-keep-tag")
+	let wi = (registry-image "solo-w")
+	registry-scene $w {
+		app: {tags: {}, manifests: [$x $c1 $c2 $u1 $u2]}
+		other: {tags: {release: $y, "keep-1111111111111111": $v}, manifests: [$y $v]}
+		solo: {tags: {}, manifests: [$wi]}
+	} --delete=$delete --fail-delete-at $fail_delete_at --refuse $refuse
+	$"127.0.0.1:5000/app:release@($x.digest)" | save -f ($w.state | path join inuse)
+	{x: $x, c1: $c1, c2: $c2, u1: $u1, u2: $u2, y: $y, v: $v, w: $wi}
+}
+
+const prune_on = "let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}"
+
+def test_the_collection_deletes_by_digest_what_no_tag_of_a_repository_reaches_and_runs_without_the_flag [] {
+	print "test every revision no tag of its repository reaches is deleted by digest, a live image keep-tagged by the prune survives with its children, and the collection has no --delete-untagged..."
+	let w = (sandbox)
+	let m = (cleanup-scene $w)
+	let r = (with-fake-registry $w {|port|
+		in-world $w -c $"use ($engine_dir | path join registry.nu); ($prune_on); registry prune '127.0.0.1:($port)' $build"
+	})
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	let deleted = (digest-deletes $w)
+	let gone = ($deleted | where status == "202" | each {|d| $"($d.repo)@($d.digest)" } | sort)
+	let want = ([[app $m.u1] [app $m.u2] [other $m.v] [solo $m.w]] | each {|p| $"($p.0)@($p.1.digest)" } | sort)
+	assert equal $gone $want "exactly the revisions no tag of their repository reaches"
+	assert equal ($deleted | length) 4 "and no other delete, the index X and its children (keep-tagged by the prune, though no other repository names them) and `release` included"
+	let state = (open ($w.dir | path join registry.json))
+	assert (($m.x.digest in ($state.repos.app.manifests | columns)) and ($m.c1.digest in ($state.repos.app.manifests | columns)) and ($m.c2.digest in ($state.repos.app.manifests | columns))) "the live index and its children are still there"
+	assert (($state.repos.app.tags | columns | any {|t| $t | str starts-with "keep-" })) "keep-tagged by the prune"
+	assert (($m.y.digest in ($state.repos.other.manifests | columns))) "the image `release` tags is still there"
+	let log = (calls $w)
+	assert ($log | any {|x| $x | str contains "garbage-collect" }) "collected"
+	assert (not ($log | any {|x| $x | str contains "delete-untagged" })) "without --delete-untagged"
+	rm -rf $w.dir
+}
+
+def test_a_registry_that_may_not_delete_stops_the_clean_up_before_its_first_delete [] {
+	print "test a registry with storage.delete.enabled off fails the step clearly before any delete and collects nothing..."
+	let w = (sandbox)
+	cleanup-scene $w --delete=false | ignore
+	let r = (with-fake-registry $w {|port|
+		in-world $w -c $"use ($engine_dir | path join registry.nu); ($prune_on); registry prune '127.0.0.1:($port)' $build"
+	})
+	assert ($r.exit_code != 0) "the prune fails"
+	assert (has $r.stderr "storage.delete.enabled is off") $r.stderr
+	assert equal (digest-deletes $w | length) 0 "no revision was deleted"
+	assert (not ((calls $w) | any {|x| $x | str contains "garbage-collect" })) "nothing is collected"
+	rm -rf $w.dir
+}
+
+def test_a_manifest_a_tag_names_that_cannot_be_read_stops_the_clean_up_before_any_delete [] {
+	print "test a tag whose manifest the registry cannot answer stops the step before it deletes anything, in any repository..."
+	let w = (sandbox)
+	cleanup-scene $w --refuse ["other/release"] | ignore
+	let r = (with-fake-registry $w {|port|
+		in-world $w -c $"use ($engine_dir | path join registry.nu); ($prune_on); registry prune '127.0.0.1:($port)' $build"
+	})
+	assert ($r.exit_code != 0) "the prune fails"
+	assert (has $r.stderr "answered 503 for other/release") $r.stderr
+	assert equal (digest-deletes $w | length) 0 "no revision was deleted, not even those of the repositories read before it"
+	assert (not ((calls $w) | any {|x| $x | str contains "garbage-collect" })) "nothing is collected"
+	rm -rf $w.dir
+}
+
+def test_a_clean_up_stopped_after_some_deletes_is_safe_and_the_next_one_finishes [] {
+	print "test a registry that fails one delete stops the step with some revisions deleted and nothing collected, and the next prune deletes the rest, never one a tag reaches..."
+	let w = (sandbox)
+	let m = (cleanup-scene $w --fail-delete-at 3)
+	let first = (with-fake-registry $w {|port|
+		in-world $w -c $"use ($engine_dir | path join registry.nu); ($prune_on); registry prune '127.0.0.1:($port)' $build"
+	})
+	assert ($first.exit_code != 0) "the first prune fails"
+	assert (has $first.stderr "answered 500") $first.stderr
+	assert equal (digest-deletes $w | where status == "202" | length) 2 "two revisions were deleted before it"
+	assert (not ((calls $w) | any {|x| $x | str contains "garbage-collect" })) "and nothing was collected"
+	let second = (with-fake-registry $w {|port|
+		in-world $w -c $"use ($engine_dir | path join registry.nu); ($prune_on); registry prune '127.0.0.1:($port)' $build"
+	})
+	assert equal $second.exit_code 0 $"($second.stdout)($second.stderr)"
+	let state = (open ($w.dir | path join registry.json))
+	let left = ($state.repos | items {|name, r| $r.manifests | columns | each {|d| $"($name)@($d)" } } | flatten | sort)
+	let want = ([[app $m.x] [app $m.c1] [app $m.c2] [other $m.y]] | each {|p| $"($p.0)@($p.1.digest)" } | sort)
+	assert equal $left $want "only what a tag reaches is left, the three untagged and the stale keep- tag's image gone"
+	assert ((calls $w) | any {|x| $x | str contains "garbage-collect" }) "and the second prune collected"
+	rm -rf $w.dir
+}
+
+def test_the_collection_script_runs_garbage_collect_without_the_untagged_flag [] {
+	print "test the script the pod runs is `registry garbage-collect` on the config alone..."
+	let w = (sandbox)
+	let r = (in-world $w -c $"use ($engine_dir | path join registry.nu); registry gc-script /tmp/stamp 500")
+	assert equal $r.exit_code 0 $r.stderr
+	assert (has $r.stdout "registry garbage-collect /etc/distribution/config.yml &") $r.stdout
+	assert (not (has $r.stdout "delete-untagged")) "no --delete-untagged"
 	rm -rf $w.dir
 }
 
