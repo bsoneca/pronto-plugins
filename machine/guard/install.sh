@@ -277,8 +277,9 @@ retire() {
   as_root "$launchctl" bootout "system/$1" 2>/dev/null || true
   rt_n=20
   while [ "$rt_n" -gt 0 ] && loaded "$1"; do rt_n=$(( rt_n - 1 )); sleep 0.25; done
+  # A job that would not stop keeps its files: removing them would leave a loaded job with nothing to run or to put back.
+  ! loaded "$1" || return 1
   as_root /bin/rm -f "$(bin_of "$1")" "$(plist_of "$1")"
-  ! loaded "$1"
 }
 # load_label <label>: bootstraps the job; bootout of an earlier one returns before it is gone, so it is asked again until it takes.
 load_label() {
@@ -310,16 +311,28 @@ previous_check() {
   plistcheck "$state/previous/plist" "$pc_label"
 }
 
-# recover_hint <label that runs>: how to go on when nothing is touched. The base label may be the only guard there is (the first one), so it is not stopped:
-# the record that makes the other label look current is removed instead, and the install that follows keeps it running until its replacement has proved itself.
+# recover_hint <label that is loaded>: how to go on when nothing is touched. Whether the guard under that label is kept or stopped depends on whether it can be kept:
+# one that runs with both its files is the guard there is (it may be the only one), so it is not stopped: the record is made to name it, and the install that
+# follows keeps it running until its replacement has proved itself. One that runs without both files cannot be kept (it could not be copied aside, or put back),
+# and one that does not run is idle or not a guard: those are stopped first.
 recover_hint() {
+  rh_other=
+  if [ -f "$state/current" ]; then
+    rh_cur=$(cat "$state/current" 2>/dev/null || true)
+    case $rh_cur in "$base"|"$base.b") [ "$rh_cur" = "$1" ] || rh_other=$rh_cur ;; esac
+  fi
+  rh_rec=
+  [ -z "$rh_other" ] || rh_rec=" and remove the record of $rh_other (sudo rm -f $state/current)"
   if ! is_running "$1"; then
-    # Loaded, and not running its own binary: idle, or a process of another program under the label. Whether another label runs is not known here.
-    echo "$1 is loaded and is not running its own binary (idle, or another program): stop it (sudo launchctl bootout system/$1), then run: bin/pronto-machine guard install"
+    # Loaded, and not running its own binary: idle, or a process of another program under the label. A guard that died a moment ago looks idle until
+    # launchd starts it again (ThrottleInterval, 2 s), so look again before stopping it. Whether another label runs is not known here.
+    echo "$1 is loaded and is not running its own binary (idle, or another program; a guard launchd is about to restart looks the same for 2 seconds, so check again first): then stop it (sudo launchctl bootout system/$1)$rh_rec, and run: bin/pronto-machine guard install"
+  elif [ ! -e "$(bin_of "$1")" ] || [ ! -e "$(plist_of "$1")" ]; then
+    echo "$1 runs, but its binary or its plist is missing, so it cannot be kept: stop it (sudo launchctl bootout system/$1; no guard runs until the next step)$rh_rec, then run: bin/pronto-machine guard install"
   elif [ "$1" = "$base" ]; then
     echo "$1 may be the only guard there is: do not stop it. Remove the record of the other one (sudo rm -f $state/current), then run: bin/pronto-machine guard install, which keeps $1 running until its replacement has proved itself"
   else
-    echo "stop $1 (sudo launchctl bootout system/$1; no guard runs until the next step), then run: bin/pronto-machine guard install, which puts a new guard in place of both"
+    echo "$1 may be the only guard there is: do not stop it. Record it as the current one (sudo /usr/bin/install -d -o $user -g $group -m 755 $state && echo $1 | sudo tee $state/current >/dev/null && sudo chmod 644 $state/current), then run: bin/pronto-machine guard install, which keeps $1 running until its replacement has proved itself"
   fi
 }
 
