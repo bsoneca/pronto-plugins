@@ -41,7 +41,9 @@ def test-data [expression: string, --external] {
 
 # A scratch world: the fake tools, their state, and the fixture app with the engine's schema written
 # into it as the engine writes it into an app.
-def sandbox [--fixture: string = "aprende"]: nothing -> record {
+# `--held` leaves the engine's own setting, the registry clean-up held for every app: the other tests of a release run the clean-up (their copy of the
+# schema says `on`, the one place that setting can be changed from), since what they hold is the clean-up's own behaviour.
+def sandbox [--fixture: string = "aprende", --held]: nothing -> record {
 	let d = (mktemp -d -t node-test.XXXXXX | str trim)
 	for p in [bin state state/revision $fixture] { mkdir ($d | path join $p) }
 	^cp -R (release-input $"fixtures/($fixture)/." --members '**/*') ($d | path join $fixture)
@@ -51,6 +53,7 @@ def sandbox [--fixture: string = "aprende"]: nothing -> record {
 	open $mod | str replace -r 'pronto@v1": v: "[^"]+"' $'pronto@v1": v: "v($pin)"' | save -f $mod
 	mkdir ($d | path join $fixture node schema)
 	cp ($engine_dir | path join schema node.cue) ($d | path join $fixture node schema node.cue)
+	if not $held { let f = ($d | path join $fixture node schema node.cue); open --raw $f | str replace 'collect: "held"' 'collect: "on"' | save -f $f }
 	cp (release-input fixtures/fake-kubectl) ($d | path join bin kubectl)
 	r#'
 #!/bin/sh

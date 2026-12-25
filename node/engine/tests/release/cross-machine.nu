@@ -1415,7 +1415,7 @@ def test_a_failed_lease_renewal_is_a_warning_and_the_record_starts_unknown [] {
 def test_a_scan_that_fails_aborts_the_collection_and_a_deferred_one_is_pending [] {
 	print "test a failed upload scan aborts the collection, and a deferred collection is recorded pending, not pruned..."
 	let w = (sandbox)
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	"" | save -f ($w.state | path join find_fail)
 	let r = (in-world $w -c $"($use) registry collect $build ''")
 	assert ($r.exit_code != 0) "a scan that fails stops the collection"
@@ -1504,6 +1504,21 @@ def test_a_deferred_prune_exits_four [] {
 	assert (has $r.stderr "deferred, not done") $r.stderr
 	let patch = (calls $w | where {|c| ($c | str starts-with "patch configmap pronto-release") and ($c | str contains "pruned") } | last)
 	assert (has $patch '"pruned":"pending"') $patch
+	rm -rf $w.dir
+}
+
+def test_a_release_with_the_engines_own_setting_holds_the_registry_clean_up [] {
+	print "test a release's registry maintenance under the engine's own setting (held for every app) collects nothing, records pending with the reason and exits 4 on --prune..."
+	let w = (sandbox --held)
+	seed-record $w {sha: "abc", verified: "abc", pruned: "", prune_error: ""}
+	let r = (with-registry $w 200 {|port| in-world $w $release_nu --app $w.app --prune })
+	assert equal $r.exit_code 4 $"($r.stdout)\n($r.stderr)"
+	assert (has $r.stdout "clean-up is held") $r.stdout
+	assert (has $r.stderr "deferred, not done") $r.stderr
+	let patch = (calls $w | where {|c| ($c | str starts-with "patch configmap pronto-release") and ($c | str contains "pruned") } | last)
+	assert (has $patch '"pruned":"pending"') $patch
+	assert (has $patch "the clean-up is held") $patch
+	assert (not ((calls $w) | any {|c| ($c | str contains "garbage-collect") or ($c | str contains "rollout restart") })) "nothing was collected or restarted"
 	rm -rf $w.dir
 }
 

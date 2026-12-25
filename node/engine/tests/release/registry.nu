@@ -33,7 +33,7 @@ def test_a_failed_read_stops_the_prune_before_it_deletes_anything [] {
 	print "test a kubectl get that fails stops the prune before any delete or exec, and only a missing CRD is skipped..."
 	let w = (sandbox)
 	"" | save -f ($w.state | path join get_fail_pods)
-	let body = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:1' $build"
+	let body = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; registry prune '127.0.0.1:1' $build"
 	let r = (in-world $w -c $body)
 	assert ($r.exit_code != 0)
 	assert (has $r.stderr "kubectl get pods -A failed, so the prune stops before it deletes anything") $r.stderr
@@ -54,7 +54,7 @@ def test_a_live_image_that_cannot_be_checked_stops_the_prune [] {
 	let digest = ("sha256:" + (0..63 | each {"a"} | str join))
 	$"127.0.0.1:5000/aprende-crud:release@($digest)" | save -f ($w.state | path join inuse)
 	let r = (with-registry $w 503 {|port|
-		let body = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:($port)' $build"
+		let body = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; registry prune '127.0.0.1:($port)' $build"
 		in-world $w -c $body
 	})
 	assert ($r.exit_code != 0)
@@ -63,17 +63,169 @@ def test_a_live_image_that_cannot_be_checked_stops_the_prune [] {
 	assert (not (($w.state | path join lease registry-gc-lock) | path exists)) "and the lock it took is released"
 	# a 404: the registry does not hold it, nothing to protect: the prune goes on to the collection
 	let r404 = (with-registry $w 404 {|port|
-		let body = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:($port)' $build"
+		let body = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; registry prune '127.0.0.1:($port)' $build"
 		in-world $w -c $body
 	})
 	assert (not (has $r404.stderr "the registry answered")) $r404.stderr
 	rm -rf $w.dir
 }
 
+def test_a_held_cleanup_deletes_and_collects_nothing_and_the_release_goes_on [] {
+	print "test a held clean-up (the default, and a record without the setting) deletes no tag, collects nothing, restarts nothing and records the collection deferred; `on` does both..."
+	let tail = "registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'"
+	for held in [$"{($tail), collect: 'held'}}" $"{($tail)}}"] {
+		for verb in [prune collect] {
+			let w = (sandbox)
+			# an upload is not open, a blob cache is on and a restart is owed: all that would make a collection run and restart
+			held-scene $w
+			let r = (with-fake-registry $w {|port|
+				let args = if $verb == "prune" { $"'127.0.0.1:($port)' $build" } else { "$build ''" }
+				in-world $w -c $"use ($engine_dir | path join registry.nu); let build = ($held); registry ($verb) ($args)"
+			})
+			assert equal $r.exit_code 0 $"($verb) held: ($r.stdout)($r.stderr)"
+			assert (has $r.stdout "clean-up is held") $r.stdout
+			assert (has $r.stdout "the registry holds") "the held line says the registry's size"
+			assert (not ((requests-seen $w) | str contains "DELETE")) $"($verb) held deletes no tag and no revision"
+			assert (not ((calls $w) | any {|x| ($x | str contains "garbage-collect") or ($x | str contains "rollout restart") or ($x | str contains "restart-pending") or ($x | str contains "_manifests/revisions") })) $"($verb) held lists no revision, collects and restarts nothing"
+			assert (not (($w.state | path join lease registry-gc-lock) | path exists)) "and the lock is released"
+			rm -rf $w.dir
+		}
+	}
+	# the held answer is a reason, so the release records the collection `pending` (deferred), never `true`
+	let w = (sandbox)
+	let held = (in-world $w -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry collect $build ''")
+	assert (has $held.stdout "clean-up is held") $held.stdout
+	rm -rf $w.dir
+	# `on` is today's engine: the stale keep tag is deleted and the registry collected
+	let w = (sandbox)
+	held-scene $w
+	let r = (with-fake-registry $w {|port|
+		in-world $w -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; registry prune '127.0.0.1:($port)' $build"
+	})
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	assert ((requests-seen $w) | str contains "DELETE /v2/app/manifests/keep-0000000000000000") "on deletes the stale keep tag"
+	assert equal (digest-deletes $w | length) 2 "and both revisions, which the stale keep- tag alone reached"
+	assert ((calls $w) | any {|x| $x | str contains "garbage-collect" }) "and collects"
+	rm -rf $w.dir
+}
+
+# One repository with a stale keep- tag on an image and a second, untagged image: what a held clean-up must leave and an `on` one deletes.
+def held-scene [w: record] {
+	let a = (registry-image "held-a")
+	let b = (registry-image "held-b")
+	registry-scene $w {app: {tags: {"keep-0000000000000000": $a}, manifests: [$a $b]}}
+}
+
+# The scene of the clean-up of revisions: `app` holds an index X, named by the cluster and tagged by nothing yet, with two children, and two
+# untagged images; `other` has an image tagged `release` and an untagged one that a stale keep- tag alone kept; `solo` has an untagged image and no tag at all.
+def cleanup-scene [w: record, --delete = true, --fail-delete-at = 0, --refuse: list<string> = []]: nothing -> record {
+	let c1 = (registry-image "child-1")
+	let c2 = (registry-image "child-2")
+	let x = (registry-index [$c1 $c2])
+	let u1 = (registry-image "untagged-1")
+	let u2 = (registry-image "untagged-2")
+	let y = (registry-image "tagged-y")
+	let v = (registry-image "kept-by-a-stale-keep-tag")
+	let wi = (registry-image "solo-w")
+	registry-scene $w {
+		app: {tags: {}, manifests: [$x $c1 $c2 $u1 $u2]}
+		other: {tags: {release: $y, "keep-1111111111111111": $v}, manifests: [$y $v]}
+		solo: {tags: {}, manifests: [$wi]}
+	} --delete=$delete --fail-delete-at $fail_delete_at --refuse $refuse
+	$"127.0.0.1:5000/app:release@($x.digest)" | save -f ($w.state | path join inuse)
+	{x: $x, c1: $c1, c2: $c2, u1: $u1, u2: $u2, y: $y, v: $v, w: $wi}
+}
+
+const prune_on = "let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}"
+
+def test_the_collection_deletes_by_digest_what_no_tag_of_a_repository_reaches_and_runs_without_the_flag [] {
+	print "test every revision no tag of its repository reaches is deleted by digest, a live image keep-tagged by the prune survives with its children, and the collection has no --delete-untagged..."
+	let w = (sandbox)
+	let m = (cleanup-scene $w)
+	let r = (with-fake-registry $w {|port|
+		in-world $w -c $"use ($engine_dir | path join registry.nu); ($prune_on); registry prune '127.0.0.1:($port)' $build"
+	})
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	let deleted = (digest-deletes $w)
+	let gone = ($deleted | where status == "202" | each {|d| $"($d.repo)@($d.digest)" } | sort)
+	let want = ([[app $m.u1] [app $m.u2] [other $m.v] [solo $m.w]] | each {|p| $"($p.0)@($p.1.digest)" } | sort)
+	assert equal $gone $want "exactly the revisions no tag of their repository reaches"
+	assert equal ($deleted | length) 4 "and no other delete, the index X and its children (keep-tagged by the prune, though no other repository names them) and `release` included"
+	let state = (open ($w.dir | path join registry.json))
+	assert (($m.x.digest in ($state.repos.app.manifests | columns)) and ($m.c1.digest in ($state.repos.app.manifests | columns)) and ($m.c2.digest in ($state.repos.app.manifests | columns))) "the live index and its children are still there"
+	assert (($state.repos.app.tags | columns | any {|t| $t | str starts-with "keep-" })) "keep-tagged by the prune"
+	assert (($m.y.digest in ($state.repos.other.manifests | columns))) "the image `release` tags is still there"
+	let log = (calls $w)
+	assert ($log | any {|x| $x | str contains "garbage-collect" }) "collected"
+	assert (not ($log | any {|x| $x | str contains "delete-untagged" })) "without --delete-untagged"
+	rm -rf $w.dir
+}
+
+def test_a_registry_that_may_not_delete_stops_the_clean_up_before_its_first_delete [] {
+	print "test a registry with storage.delete.enabled off fails the step clearly before any delete and collects nothing..."
+	let w = (sandbox)
+	cleanup-scene $w --delete=false | ignore
+	let r = (with-fake-registry $w {|port|
+		in-world $w -c $"use ($engine_dir | path join registry.nu); ($prune_on); registry prune '127.0.0.1:($port)' $build"
+	})
+	assert ($r.exit_code != 0) "the prune fails"
+	assert (has $r.stderr "storage.delete.enabled is off") $r.stderr
+	assert equal (digest-deletes $w | length) 0 "no revision was deleted"
+	assert (not ((calls $w) | any {|x| $x | str contains "garbage-collect" })) "nothing is collected"
+	rm -rf $w.dir
+}
+
+def test_a_manifest_a_tag_names_that_cannot_be_read_stops_the_clean_up_before_any_delete [] {
+	print "test a tag whose manifest the registry cannot answer stops the step before it deletes anything, in any repository..."
+	let w = (sandbox)
+	cleanup-scene $w --refuse ["other/release"] | ignore
+	let r = (with-fake-registry $w {|port|
+		in-world $w -c $"use ($engine_dir | path join registry.nu); ($prune_on); registry prune '127.0.0.1:($port)' $build"
+	})
+	assert ($r.exit_code != 0) "the prune fails"
+	assert (has $r.stderr "answered 503 for other/release") $r.stderr
+	assert equal (digest-deletes $w | length) 0 "no revision was deleted, not even those of the repositories read before it"
+	assert (not ((calls $w) | any {|x| $x | str contains "garbage-collect" })) "nothing is collected"
+	rm -rf $w.dir
+}
+
+def test_a_clean_up_stopped_after_some_deletes_is_safe_and_the_next_one_finishes [] {
+	print "test a registry that fails one delete stops the step with some revisions deleted and nothing collected, and the next prune deletes the rest, never one a tag reaches..."
+	let w = (sandbox)
+	let m = (cleanup-scene $w --fail-delete-at 3)
+	let first = (with-fake-registry $w {|port|
+		in-world $w -c $"use ($engine_dir | path join registry.nu); ($prune_on); registry prune '127.0.0.1:($port)' $build"
+	})
+	assert ($first.exit_code != 0) "the first prune fails"
+	assert (has $first.stderr "answered 500") $first.stderr
+	assert equal (digest-deletes $w | where status == "202" | length) 2 "two revisions were deleted before it"
+	assert (not ((calls $w) | any {|x| $x | str contains "garbage-collect" })) "and nothing was collected"
+	let second = (with-fake-registry $w {|port|
+		in-world $w -c $"use ($engine_dir | path join registry.nu); ($prune_on); registry prune '127.0.0.1:($port)' $build"
+	})
+	assert equal $second.exit_code 0 $"($second.stdout)($second.stderr)"
+	let state = (open ($w.dir | path join registry.json))
+	let left = ($state.repos | items {|name, r| $r.manifests | columns | each {|d| $"($name)@($d)" } } | flatten | sort)
+	let want = ([[app $m.x] [app $m.c1] [app $m.c2] [other $m.y]] | each {|p| $"($p.0)@($p.1.digest)" } | sort)
+	assert equal $left $want "only what a tag reaches is left, the three untagged and the stale keep- tag's image gone"
+	assert ((calls $w) | any {|x| $x | str contains "garbage-collect" }) "and the second prune collected"
+	rm -rf $w.dir
+}
+
+def test_the_collection_script_runs_garbage_collect_without_the_untagged_flag [] {
+	print "test the script the pod runs is `registry garbage-collect` on the config alone..."
+	let w = (sandbox)
+	let r = (in-world $w -c $"use ($engine_dir | path join registry.nu); registry gc-script /tmp/stamp 500")
+	assert equal $r.exit_code 0 $r.stderr
+	assert (has $r.stdout "registry garbage-collect /etc/distribution/config.yml &") $r.stdout
+	assert (not (has $r.stdout "delete-untagged")) "no --delete-untagged"
+	rm -rf $w.dir
+}
+
 def test_the_collection_waits_for_releases_in_flight [] {
 	print "test the collection is skipped while another release holds a lease or the collector's lock, runs with only its own, and a release waits out no lock..."
 	let w = (sandbox)
-	let build = "{registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}"
+	let build = "{registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}"
 	let use = $"use ($engine_dir | path join registry.nu); let build = ($build);"
 	# a release's lease is a labelled Lease, taken in one call before the push
 	let a = (in-world $w -c $"($use) registry lease-acquire $build aprende aprende")
@@ -113,7 +265,7 @@ def test_the_collection_waits_for_releases_in_flight [] {
 def test_a_stale_lock_is_taken_over_against_its_resource_version [] {
 	print "test a stale collector lock is replaced against the resourceVersion read, a conflict leaves it, and a lease is renewed in place..."
 	let w = (sandbox)
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	seed-lease $w registry-gc-lock collector-dead 7200
 	let r = (in-world $w -c $"($use) registry collect $build ''")
 	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
@@ -144,7 +296,7 @@ def test_a_stale_lock_is_taken_over_against_its_resource_version [] {
 def test_a_dead_collectors_lock_frees_the_node_after_its_short_hold [] {
 	print "test a collector lock taken and never released stops a release only for its short hold, not for an hour..."
 	let w = (sandbox)
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	# killed mid-prune 5 min ago: still within its hold, the release waits for it and is refused
 	seed-lease $w registry-gc-lock collector-killed 300 --duration 600
 	let held = (in-world $w -c $"($use) registry lease-acquire $build aprende aprende --wait 0")
@@ -190,7 +342,7 @@ def test_a_dead_collectors_lock_frees_the_node_after_its_short_hold [] {
 def test_a_renewing_collector_is_not_taken_over [] {
 	print "test a collector renews its lock between the phases of its work, so a live one is never taken for dead, and one taken over stops before it collects..."
 	let w = (sandbox)
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	# a full collection renews the lock before the garbage collection and before the restart
 	let r = (in-world $w -c $"($use) registry collect $build ''")
 	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
@@ -253,7 +405,7 @@ def test_a_renewing_collector_is_not_taken_over [] {
 
 def test_a_collector_that_lost_its_lock_neither_restarts_nor_goes_on_collecting [] {
 	print "test a lock lost after the collection skips the restart and leaves it owed, and a renewer that loses the lock or fails three times kills its own collection..."
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	# the lock is taken over as the garbage collection runs: the strict renewal before the restart refuses, and nothing is restarted
 	let w = (sandbox)
 	"" | save -f ($w.state | path join lock_stolen_at_gc)
@@ -333,7 +485,7 @@ def test_a_collector_that_lost_its_lock_neither_restarts_nor_goes_on_collecting 
 
 def test_a_collection_that_may_still_run_keeps_its_lock [] {
 	print "test an exec that failed without the script's word keeps the lock whatever a count finds, and a script that ended is killed and confirmed gone before the lock is released..."
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	# the stream dropped before any word of the script: its command may still be delivered, so the lock stays even when no process is found
 	let w = (sandbox)
 	"" | save -f ($w.state | path join gc_fail)
@@ -381,7 +533,7 @@ def test_a_collection_that_may_still_run_keeps_its_lock [] {
 
 def test_the_registry_pod_comes_from_the_api_and_is_exactly_one [] {
 	print "test the registry's pod is found by its Deployment's selector (its hostname is the node's), and two running pods start no collection..."
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	let w = (sandbox)
 	"" | save -f ($w.state | path join two_pods)
 	let r = (in-world $w -c $"($use) registry collect $build ''")
@@ -488,7 +640,7 @@ def test_the_in_pod_watchdog_stops_a_collection_whose_lock_is_not_renewed [] {
 def test_a_renewal_that_lands_after_the_previous_hold_is_lost [] {
 	print "test a renewal whose patch is acknowledged after the previous hold ended is lost ownership, though the patch succeeded..."
 	let w = (sandbox)
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	# 1 s into a 14 s hold passes its margin (7 s: half a short hold); the API server answers 16 s later, past the hold's end
 	seed-lease $w registry-gc-lock collector-late 1 --duration 14
 	"16" | save -f ($w.state | path join lease_patch_slow)
@@ -501,7 +653,7 @@ def test_a_renewal_that_lands_after_the_previous_hold_is_lost [] {
 def test_a_renewal_must_leave_the_next_step_its_time [] {
 	print "test a renewal acknowledged with less of its new hold left than the next step needs is refused, though the patch succeeded..."
 	let w = (sandbox)
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	seed-lease $w registry-gc-lock collector-need 1 --duration 600
 	# a fresh renewal leaves about the whole 600 s: it covers a 590 s step, not a 700 s one (the stand-in for a patch that ate its hold)
 	let covered = (in-world $w -c $"($use) registry lock-renew $build collector-need --strict --need 590sec")
@@ -530,7 +682,7 @@ def test_the_prune_stops_before_deleting_a_tag_when_a_renewal_fails [] {
 	print "test a renewal that fails between the prune's phases stops it before it touches a keep tag..."
 	let w = (sandbox)
 	"" | save -f ($w.state | path join lease_patch_fail)
-	let body = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:1' $build"
+	let body = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; registry prune '127.0.0.1:1' $build"
 	let r = (in-world $w -c $body)
 	assert ($r.exit_code != 0)
 	assert (has $r.stderr "was not renewed, so the collection stops") $r.stderr
@@ -586,7 +738,7 @@ def test_every_keep_tag_delete_is_guarded_by_a_renewal [] {
 	# the sixth, before the last delete, fails: two are deleted, the last is not
 	"6" | save -f ($w.state | path join lease_patch_fail_from)
 	let r = (with-tag-registry $w $tags {|port|
-		in-world $w -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:($port)' $build"
+		in-world $w -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; registry prune '127.0.0.1:($port)' $build"
 	})
 	assert ($r.exit_code != 0) "a renewal that fails before a delete stops the prune"
 	assert (has $r.stderr "was not renewed, so the collection stops") $r.stderr
@@ -597,7 +749,7 @@ def test_every_keep_tag_delete_is_guarded_by_a_renewal [] {
 	let k = (sandbox)
 	"" | save -f ($k.dir | path join delete_fail)
 	let kept = (with-tag-registry $k $tags {|port|
-		in-world $k -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:($port)' $build"
+		in-world $k -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; registry prune '127.0.0.1:($port)' $build"
 	})
 	assert ($kept.exit_code != 0) "a failed delete stops the prune"
 	assert (has $kept.stderr "[lock kept]") $kept.stderr
@@ -606,7 +758,7 @@ def test_every_keep_tag_delete_is_guarded_by_a_renewal [] {
 	# every renewal succeeding: all three keep tags are deleted, one renewal each
 	let o = (sandbox)
 	let all = (with-tag-registry $o $tags {|port|
-		in-world $o -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:($port)' $build"
+		in-world $o -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; registry prune '127.0.0.1:($port)' $build"
 	})
 	assert equal $all.exit_code 0 $"($all.stdout)($all.stderr)"
 	assert equal (open --raw ($o.state | path join .. deleted) | lines | length) 3 "all keep tags are deleted"
@@ -679,14 +831,14 @@ s.serve_forever()
 # The prune of a sandbox whose registry listens on `port`, its lock renewed every second of the engine's own clock.
 def prune-slow [w: record, port: string]: nothing -> record {
 	with-env {PRONTO_TEST_REGISTRY_RENEW_SECONDS: "1"} {
-		in-world $w -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:($port)' $build"
+		in-world $w -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; registry prune '127.0.0.1:($port)' $build"
 	}
 }
 
 # The same prune, answering what a release records of its failure: the first 250 characters of its message (settle-maintenance cuts it there).
 def prune-recorded [w: record, port: string]: nothing -> record {
 	with-env {PRONTO_TEST_REGISTRY_RENEW_SECONDS: "1"} {
-		in-world $w -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; let m = \(try { registry prune '127.0.0.1:($port)' $build; '' } catch {|e| $e.msg }\); print \($m | str substring 0..249\)"
+		in-world $w -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; let m = \(try { registry prune '127.0.0.1:($port)' $build; '' } catch {|e| $e.msg }\); print \($m | str substring 0..249\)"
 	}
 }
 
@@ -798,7 +950,7 @@ def test_a_prune_longer_than_one_hold_keeps_its_lock_and_a_lost_one_stops [] {
 def test_the_lock_is_released_against_what_was_read_and_its_failure_is_told [] {
 	print "test the collector's lock is deleted against the uid and version read, a refused delete is told, an empty registry has nothing to collect, and a prune reads the cluster only under the lock..."
 	let w = (sandbox)
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	# the lock taken over between this collector's read and its delete: the delete is refused (409), and nothing of another's is deleted
 	"" | save -f ($w.state | path join lock_taken_over)
 	let a = (in-world $w -c $"($use) registry collect $build ''")
@@ -848,7 +1000,7 @@ def test_only_a_confirmed_absence_is_created [] {
 def test_the_registry_restarts_after_its_collection_when_it_caches_blobs [] {
 	print "test the registry is restarted after garbage collection while it caches blob descriptors, and not when it does not or an upload is open..."
 	let w = (sandbox)
-	let body = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry collect $build"
+	let body = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}; registry collect $build"
 	let r = (in-world $w -c $body)
 	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
 	let log = (calls $w)

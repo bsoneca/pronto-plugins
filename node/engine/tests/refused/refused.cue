@@ -43,6 +43,9 @@ unlookedOperator: (schema.#Manifests & {
 }).objects
 
 // An app whose own name is not the release's.
+// An app asking the node's registry clean-up on for everyone.
+collectOn: (schema.#Release & _base & {build: registry: collect: "on"}).build.registry.collect
+
 otherApp: (schema.#Manifests & {
 	app:      {name: "other", namespace: "app"}
 	release:  schema.#Release & _base

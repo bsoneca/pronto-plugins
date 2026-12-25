@@ -985,6 +985,12 @@ import (
 			port:       *5000 | int & >0 & <65536
 			namespace:  *"pronto-registry" | string
 			deployment: *"registry" | string
+			// Whether a release's clean-up of the registry may garbage-collect and delete keep tags. The registry is the node's, one
+			// for every app, so this is the engine's to set, once, for all of them (once every app's engine copy is this version: an older
+			// copy ignores it, and until then the server's hold, not this setting, holds the registry): "held" collects nothing and deletes no tag, says so
+			// in the release output, and lets the release finish. An app's release.cue cannot change it ("on" conflicts with it). Turning
+			// the clean-up on is a change of this line, here, with every app's engine pin moved to it together.
+			collect: "held"
 		}
 		// Files git ignores that the images' Dockerfiles COPY (what the app's `generate` writes and keeps out of
 		// the repository): staged though ignored, each one exact (no glob, no `..`), and a release fails when

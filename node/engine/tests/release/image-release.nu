@@ -402,7 +402,7 @@ def test_an_open_upload_or_a_held_lock_blocks_the_registry_restart [] {
 	# another collector holds the lock: the restart waits for nobody and is refused
 	let l = (sandbox)
 	seed-lease $l registry-gc-lock collector-other 5
-	let build = "{registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}"
+	let build = "{registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}"
 	let c = (in-world $l -c $"use ($engine_dir | path join registry.nu); registry restart-alone ($build) ''")
 	assert equal $c.exit_code 0 $"($c.stdout)($c.stderr)"
 	assert (has $c.stdout "another release is collecting") $c.stdout
