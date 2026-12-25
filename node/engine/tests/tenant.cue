@@ -48,6 +48,28 @@ _tenantRefuse: {
 
 _tenantES: externalsecret.#Cases & {ns: _tenantNs}
 
+// What a tenant's release may name as its registry (tenant.nu check-pins refuses every row that is `refused`): the node's own, and each field moved alone. The
+// moved values are written out here, apart from the schema, so the check cannot be compared with itself.
+tenantRegistryPins: [string]: {registry: {host: string, port: int, namespace: string}, refused: bool}
+tenantRegistryPins: {
+	"the node's own":    {registry: {host: schema.#NodeRegistry.host, port: schema.#NodeRegistry.port, namespace: schema.#NodeRegistry.namespace}, refused: false}
+	"another host":      {registry: {host: "evil.example:5000", port: 5000, namespace: "pronto-registry"}, refused: true}
+	"another port":      {registry: {host: "127.0.0.1:5000", port: 5001, namespace: "pronto-registry"}, refused: true}
+	"another namespace": {registry: {host: "127.0.0.1:5000", port: 5000, namespace: "elsewhere"}, refused: true}
+}
+
+// The path an image of a tenant's Deployment or Cluster must begin with (tenant.nu check-objects and approved-cluster-image), for the namespace `ns`: the node's registry and
+// the tenant's own namespace. The others are written out, apart from the schema.
+tenantImagePrefixes: [string]: {prefix: string, ok: bool}
+tenantImagePrefixes: {
+	"the node's registry, the tenant's namespace":     {prefix: "\(schema.#NodeRegistry.host)/ns", ok: true}
+	"another host, the tenant's namespace":            {prefix: "evil.example:5000/ns", ok: false}
+	"another port of the node's host":                 {prefix: "127.0.0.1:5001/ns", ok: false}
+	"a longer port that begins as the node's":         {prefix: "127.0.0.1:50000/ns", ok: false}
+	"the node's registry, another namespace":          {prefix: "\(schema.#NodeRegistry.host)/other", ok: false}
+	"the node's registry, a namespace that continues": {prefix: "\(schema.#NodeRegistry.host)/ns-b", ok: false}
+}
+
 cases: {
 	"a tenant release lives in its namespace, at its host, under its own path of the registry": {
 		_got: {
@@ -57,6 +79,19 @@ cases: {
 			registry: _tenant.release.environment.registry
 		}
 		_want: {ns: _tenantNs, host: _tenantHost, origin: "https://\(_tenantHost)", registry: "127.0.0.1:5000/\(_tenantNs)"}
+	}
+	"the registry's address is written once, in the schema: every default and a tenant's pin are it": {
+		_got: {
+			operator:  (schema.#Release & {name: "app", context: "contabo2", api: ssh: "deploy@node.example", hosts: production: _tenantHost}).build.registry
+			tenant:    _tenant.release.build.registry
+			admission: (schema.#TenantAdmission & {label: "x"}).registry
+		}
+		// written out, so a change of the node's registry is a change of this case too
+		_want: {
+			operator:  {host: "127.0.0.1:5000", port: 5000, namespace: "pronto-registry", deployment: "registry", collect: "held"}
+			tenant:    _want.operator
+			admission: "127.0.0.1:5000"
+		}
 	}
 	"a tenant release writes no Namespace and no NetworkPolicy of upstream's": {
 		_got:  [for o in _tenant.objects if o.kind == "Namespace" || o.kind == "NetworkPolicy" {o.kind}]
