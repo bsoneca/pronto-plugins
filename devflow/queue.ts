@@ -322,9 +322,12 @@ export async function pull(board: Board, ctx: Ctx, lane: string, opts: { now: ()
   return { outcome: "empty", lines };
 }
 
-/** Files an issue: a bug (the `bug` label) at its priority's place (flow.js bugPlace), else in the
+/** Files an issue (a child of `parent`, an issue key, when it has one): a bug (the `bug` label) at its priority's place (flow.js bugPlace), else in the
  * Backlog, in its app's module. It joins no cycle: there are none. */
-export async function file(board: Board, ctx: Ctx, f: { title: string; app: string; bug?: boolean; priority?: string; flag?: string; body?: string }) {
+export async function file(board: Board, ctx: Ctx, f: { title: string; app: string; bug?: boolean; priority?: string; flag?: string; body?: string; parent?: string }) {
+  // A board with no parent link, or an umbrella it lacks, is refused before anything is made (a label, a project item).
+  if (f.parent !== undefined && !board.parents) throw new Error("--parent: this board keeps no parent link between issues");
+  const parent = f.parent !== undefined ? await board.issue(f.parent).catch((e) => { throw new Error(`--parent ${f.parent}: ${(e as Error).message}`); }) : undefined;
   const priority = f.priority ? priorityOf(f.priority, ctx.priorities) : f.bug ? ctx.priorities.P2 : "none";
   const place = f.bug ? bugPlace(f.priority ?? "P2", ctx.priorities) : { role: "backlog" };
   const body = [f.body ? `<p>${esc(f.body).replace(/\n/g, "<br>")}</p>` : "", f.flag ? `<p>Flag: ${esc(f.flag)}</p>` : ""].join("");
@@ -333,7 +336,7 @@ export async function file(board: Board, ctx: Ctx, f: { title: string; app: stri
     const have = (await board.labels(ctx.project)).find((x) => x.name === "bug");
     labels = [have ? have.id : (await board.createLabel(ctx.project, "bug", "#ef4444")).id];
   }
-  const made = await board.createIssue(ctx.project, { name: f.title, description_html: body || "<p></p>", priority, state: ctx.roleId(place.role as Role), labels });
+  const made = await board.createIssue(ctx.project, { name: f.title, description_html: body || "<p></p>", priority, state: ctx.roleId(place.role as Role), labels, ...(parent ? { parent: parent.id } : {}) });
   const mod = (await board.modules(ctx.project)).find((m) => m.name === f.app);
   if (mod) await board.addToModule(ctx.project, mod.id, [made.id]);
   return { key: ctx.key(made), state: nameOf(ctx.flow.roles, place.role as Role), module: mod ? f.app : null };
