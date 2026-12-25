@@ -68,10 +68,13 @@ cases: {
 		}, why: "a breaker open past the limit ends red at once, even with --warn"},
 	]}
 
-	"no token and no project on a board that answered are not failures: exit 0 under --warn, 1 without, asked once": {suite: "devflow", steps: [
+	"no token is the one warning under --warn; a project that is missing with a token is red at once, asked once": {suite: "devflow", steps: [
 		{call: "hookrun.connectRun", args: [{noToken: true, warn: true}], holds: {ok: false, code: 0, reads: 1, waits: []}},
 		{call: "hookrun.connectRun", args: [{noToken: true}], holds: {ok: false, code: 1, reads: 1}},
-		{call: "hookrun.connectRun", args: [{reads: ["noproject"], warn: true}], holds: {ok: false, code: 0, reads: 1, waits: []}, why: "the board answered: no retry changes it"},
+		{call: "hookrun.connectRun", args: [{reads: ["noproject"], warn: true}], holds: {
+			ok: false, code: 1, reads: 1, waits: [],
+			say: "::error::ACME-7: no project ACME in acme: run bin/pronto connect plane; its issue was not moved",
+		}, why: "a wrong setup or a token that lost its access would lose every merge silently: no retry, red, also under --warn"},
 		{call: "hookrun.connectRun", args: [{reads: ["noproject"]}], holds: {ok: false, code: 1, reads: 1}},
 	]}
 
@@ -98,6 +101,36 @@ cases: {
 			code: 0, say: "ACME-7: stays (closed #5, https://github.com/acme/app/pull/9 is open)", wrote: ["link https://github.com/acme/app/pull/5"],
 		}, why: "the issue is not sent back to Implementing under the pull request that is open"},
 		{call: "hookrun.run", args: [{event: "closed", links: ["https://github.com/acme/app/pull/9"], open: []}], holds: {code: 0, say: "#7 Review → Implementing"}, why: "no other is open: it goes back, as before"},
+		{call: "hookrun.run", args: [{event: "closed", failMove: true, then: {link: "https://github.com/acme/app/pull/6"}}], holds: {
+			code: 0, say: "ACME-7: stays (closed #5, https://github.com/acme/app/pull/6 is open)", wrote: ["link https://github.com/acme/app/pull/5", "move? implementing"],
+		}, why: "#6 opened between the tries: the retry plans again with the check and does not move Review back"},
+	]}
+
+	"a retry never moves an issue backwards: the kept plan is used only where the issue already is": {suite: "devflow", steps: [
+		{call: "hookrun.run", args: [{failMove: true, then: {state: "live"}}], holds: {
+			code: 0, say: "#7 stays Live (merged)", wrote: ["link https://github.com/acme/app/pull/5", "move? merged"],
+		}, why: "someone set Live between the tries: Live is not written over with Merged, and no comment"},
+		{call: "hookrun.run", args: [{failMove: true, then: {state: "done"}}], holds: {
+			code: 0, say: "#7 stays Done (merged)", wrote: ["link https://github.com/acme/app/pull/5", "move? merged"],
+		}, why: "likewise Done"},
+		{call: "hookrun.run", args: [{failMove: true}], holds: {
+			code: 0, say: "#7 Review → Merged",
+			wrote: ["link https://github.com/acme/app/pull/5", "move? merged", "move merged", "comment <p>Review → Merged: pull request #5 merged</p>"],
+		}, why: "the move was not made and nothing changed: the plan is made again and done once"},
+	]}
+
+	"a pull request gh cannot read does not fail a closed event: it is said, taken as not open, and asked once": {suite: "devflow", steps: [
+		{call: "hookrun.run", args: [{event: "closed", links: ["https://github.com/acme/app/pull/9"], unreadable: ["https://github.com/acme/app/pull/9"], failMove: true}], holds: {
+			code: 0, say: "#7 Review → Implementing", opens: 1, waits: [2000],
+			log: [
+				"devflow: WARNING: https://github.com/acme/app/pull/9 could not be read (gh: HTTP 404: Not Found): taken as not open",
+				"devflow: ACME-7's board update failed (try 1): plane PATCH /issues/i7/: 503 bad gateway; trying again in 2 s",
+			],
+		}, why: "pronto's job cannot read its pull requests (PRONTO-4248): the issue moves as it did before the check, gh is not asked again by the board's retry"},
+	]}
+
+	"the process ends when its work or its deadline does, though a flip step is still pending": {suite: "devflow", steps: [
+		{call: "hookrun.processRun", args: [{slow: 6}], holds: {code: 0, early: true}, why: "the move is told, the flip step's gh sleeps 6 s, the deadline is 0.4 s: the process exits at once with the move's exit"},
 	]}
 
 	"the reason in an ::error:: line has % and CR escaped": {suite: "devflow", steps: [

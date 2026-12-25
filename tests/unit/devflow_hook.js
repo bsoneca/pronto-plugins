@@ -19,24 +19,26 @@ const ANSWERS = {
 };
 
 const PR = { number: 5, title: 'ACME-7: x', html_url: 'https://github.com/acme/app/pull/5' };
-const FLOW = { roles: { review: 'Review', merged: 'Merged', implementing: 'Implementing' }, infra: [], design: [] };
-const STATES = [{ id: 'review', name: 'Review' }, { id: 'merged', name: 'Merged' }, { id: 'implementing', name: 'Implementing' }];
+const FLOW = { roles: { review: 'Review', merged: 'Merged', implementing: 'Implementing', live: 'Live', done: 'Done' }, infra: [], design: [] };
+const STATES = [{ id: 'review', name: 'Review' }, { id: 'merged', name: 'Merged' }, { id: 'implementing', name: 'Implementing' }, { id: 'live', name: 'Live' }, { id: 'done', name: 'Done' }];
 
 /** A fake clock that moves only when the hook waits: `breaker` the offset of `down-until`, `open` the urls of pull requests that are open. */
-function clockOf({ breaker = null, open = [] } = {}) {
+function clockOf({ breaker = null, open = [], unreadable = [] } = {}) {
   let t = 1_000_000;
   const start = t;
   const waits = [];
   const log = [];
+  const calls = { open: 0 };
   return {
     waits,
     log,
+    calls,
     clock: {
       now: () => t,
       sleep: (ms) => (waits.push(ms), (t += ms), Promise.resolve()),
       until: () => Promise.resolve(breaker === null ? null : start + breaker),
       say: (l) => log.push(l),
-      open: (url) => Promise.resolve(open.includes(url)),
+      open: (url) => (calls.open++, unreadable.includes(url) ? Promise.reject(new Error('gh: HTTP 404: Not Found')) : Promise.resolve(open.includes(url))),
     },
   };
 }
@@ -45,13 +47,17 @@ function clockOf({ breaker = null, open = [] } = {}) {
  * ("ok", "down" (a 503), "weird" (a 503 whose text holds a % and a CR), "breaker" (refused: the breaker is open), "missing" (Plane's 404), "proxy404"),
  * the later calls failing as `later` says ("missing": the link read answers a Plane 404), `breaker` the offset of `down-until`, `warn` the hook's
  * --warn, `moveLost` that the first move is made and its answer lost (a timeout), `commentFails` how many comments fail first, `links` the
- * issue's links and `open` those of them that are open pull requests. */
-export async function run({ reads = ['ok'], later = null, breaker = null, warn = false, event = 'merged', state = 'review', moveLost = false, commentFails = 0, links = [], open = [] } = {}) {
-  const { clock, waits, log } = clockOf({ breaker, open });
+ * issue's links, `open` those of them that are open pull requests and `unreadable` those gh cannot read, `failMove` that the first move fails without
+ * being made and `then` what changes before the next try (`{state}` set by someone, `{link}` another pull request opened). */
+export async function run({ reads = ['ok'], later = null, breaker = null, warn = false, event = 'merged', state = 'review', moveLost = false, commentFails = 0, links = [], open = [], unreadable = [], failMove = false, then = null } = {}) {
+  const opened = [...open];
+  const { clock, waits, log, calls } = clockOf({ breaker, open: opened, unreadable });
   const wrote = [];
   let asked = 0;
   let at = state;
   let lost = moveLost;
+  let failing1 = failMove;
+  const extra = [];
   let failing = commentFails;
   const board = {
     states: () => Promise.resolve(STATES),
@@ -60,9 +66,17 @@ export async function run({ reads = ['ok'], later = null, breaker = null, warn =
       const a = ANSWERS[reads[Math.min(asked++, reads.length - 1)]];
       return a ? Promise.reject(a) : Promise.resolve({ id: 'i7', sequence_id: 7, name: 'x', state: at, description_html: '<p>x</p>' });
     },
-    links: () => (later === 'missing' ? Promise.reject(ANSWERS.missing) : Promise.resolve([...links, ...wrote.filter((w) => w.startsWith('link ')).map((w) => w.slice(5))].map((url) => ({ url })))),
+    links: () => (later === 'missing' ? Promise.reject(ANSWERS.missing) : Promise.resolve([...links, ...extra, ...wrote.filter((w) => w.startsWith('link ')).map((w) => w.slice(5))].map((url) => ({ url })))),
     link: (_p, _id, url) => (wrote.push(`link ${url}`), Promise.resolve({})),
     moveIssue: (_p, _id, to) => {
+      if (failing1) {
+        // The move is not made, and before the next try the world changes: the issue is moved by someone (`then.state`) or another pull request opens (`then.link`).
+        failing1 = false;
+        wrote.push(`move? ${to}`);
+        if (then?.state) at = then.state;
+        if (then?.link) (extra.push(then.link), opened.push(then.link));
+        return Promise.reject(Object.assign(new Error('plane PATCH /issues/i7/: 503 bad gateway'), { status: 503 }));
+      }
       wrote.push(`move ${to}`);
       at = to;
       if (lost) {
@@ -81,7 +95,7 @@ export async function run({ reads = ['ok'], later = null, breaker = null, warn =
     },
   };
   const r = await tell({ board, project: 'p' }, 'ACME-7', PR, event, event, FLOW, warn, clock);
-  return { say: r.say, code: r.code, waits, reads: asked, wrote, log };
+  return { say: r.say, code: r.code, waits, reads: asked, wrote, log, opens: calls.open };
 }
 
 /** `connect` (the board's first read, the projects) for ACME-7: `reads` answered in turn ("ok", "down" (a 503), "breaker" (refused), "noproject" (the
@@ -164,4 +178,42 @@ export const annotate = (s) => annotated(s);
 /** What status reads of a pull request (now.ts `prStateOf`) when gh answers `answer`. */
 export async function prState(answer) {
   return await prStateOf('https://github.com/acme/app/pull/1', () => Promise.resolve({ ok: true, out: JSON.stringify({ autoMergeRequest: null, statusCheckRollup: [], labels: [], comments: [], ...answer }), err: '' }));
+}
+
+/** `hook.ts pr` run as a process (the way the job runs it) on a merged pull request of PRONTO-1 in Review, a fake Plane answering in the process's own
+ * `fetch` (a preload), and a fake `gh` whose `api` call (the flip step's) sleeps `slow` seconds, under a deadline of 400 ms: the exit, whether it ended
+ * before the slow call did, and what it printed. A flip step still pending when the move was told must not keep the process alive. */
+export function processRun({ slow = 6 } = {}) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    Deno.mkdirSync(`${dir}/repo/devflow`, { recursive: true });
+    Deno.mkdirSync(`${dir}/bin`);
+    Deno.copyFileSync(new URL('../../devflow/devflow.cue', import.meta.url), `${dir}/repo/devflow/devflow.cue`);
+    Deno.writeTextFileSync(`${dir}/bin/gh`, `#!/bin/sh\nsleep ${slow}\n`, { mode: 0o755 });
+    Deno.writeTextFileSync(`${dir}/event.json`, JSON.stringify({ action: 'closed', repository: { full_name: 'acme/app' }, pull_request: { number: 5, title: 'PRONTO-1: x', html_url: 'https://github.com/acme/app/pull/5', merged: true, labels: [], head: { ref: 'x' }, base: { sha: 'a' }, merge_commit_sha: 'b' } }));
+    Deno.writeTextFileSync(`${dir}/plane.js`, `
+const states = ['Backlog', 'Refine', 'Ready', 'Implementing', 'Review', 'Merged', 'Live', 'Done', 'Cancelled'].map((name) => ({ id: 's-' + name, name, group: 'started' }));
+const issue = { id: 'i-1', name: 'x', sequence_id: 1, state: 's-Review', priority: 'none', description_html: '<p>x</p>', labels: [] };
+const answers = {
+  '/workspaces/pronto/projects/': [{ id: 'p1', name: 'pronto', identifier: 'PRONTO' }],
+  '/workspaces/pronto/projects/p1/states/': states,
+  '/workspaces/pronto/projects/p1/modules/': [],
+  '/workspaces/pronto/projects/p1/issues/': [issue],
+  '/workspaces/pronto/issues/PRONTO-1/': issue,
+  '/workspaces/pronto/projects/p1/issues/i-1/links/': [],
+};
+globalThis.fetch = (url, init) => {
+  const a = init?.method && init.method !== 'GET' ? {} : answers[new URL(String(url)).pathname.replace('/api/v1', '')];
+  return Promise.resolve(a === undefined ? new Response('{"error":"not faked"}', { status: 404, headers: { 'content-type': 'application/json' } }) : new Response(JSON.stringify(a), { status: 200 }));
+};
+`);
+    const env = { ...Deno.env.toObject(), PLANE_TOKEN: 'test-token', PLANE_CALLS_DIR: `${dir}/calls`, XDG_CACHE_HOME: `${dir}/cache`, PATH: `${dir}/bin:${Deno.env.get('PATH')}`, GITHUB_EVENT_PATH: `${dir}/event.json`, HOOK_DEADLINE_MS: '400' };
+    const t0 = Date.now();
+    const r = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '-A', '--preload', `${dir}/plane.js`, new URL('../../devflow/hook.ts', import.meta.url).pathname, 'pr', `${dir}/repo`, '--warn'], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    const ms = Date.now() - t0;
+    const out = new TextDecoder().decode(r.stdout).replaceAll(dir, '<dir>');
+    return { code: r.code, early: ms < slow * 1000 - 500, lines: out.split('\n').filter(Boolean), err: new TextDecoder().decode(r.stderr).slice(0, 300) };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
 }

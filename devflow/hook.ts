@@ -37,7 +37,9 @@ export type Owed = { to: string; html: string; line: string };
  * (hook.ts `tell`): the plan is made once, and a later try only does what is not done. */
 export async function move(b: Conn, issue: Issue, event: string, why: string, flow: DevFlow, modules?: string[], again?: { owed?: Owed }): Promise<string> {
   const s = await stateIds(b);
-  let owed = again?.owed;
+  // A kept plan is used only when the issue is already where it said: then only the comment is left. Anywhere else (the move did not happen,
+  // or someone moved the issue meanwhile) it is planned again from the issue as it is now, and never written over what was done since.
+  let owed = again?.owed && issue.state === s.id(again.owed.to) ? again.owed : undefined;
   if (!owed) {
     const from = s.name(issue.state);
     // Where it ends: its flag's flip, or without a flag its release or merge (flow.js doneAt).
@@ -46,11 +48,14 @@ export async function move(b: Conn, issue: Issue, event: string, why: string, fl
     const role = moveFor(event, roleOf(flow.roles, from), doneAt(flagOf(issue.description_html), mods, [...flow.infra, ...flow.design]));
     const to = role ? nameOf(flow.roles, role) : null;
     const key = `#${issue.sequence_id}`;
-    if (!to) return `${key} stays ${from} (${event})`;
+    if (!to) {
+      if (again) again.owed = undefined;
+      return `${key} stays ${from} (${event})`;
+    }
     owed = { to, html: `<p>${esc(from)} → ${esc(to)}: ${esc(why)}</p>`, line: `${key} ${from} → ${to}` };
     if (again) again.owed = owed;
+    await b.board.moveIssue(b.project, issue.id, s.id(to));
   }
-  if (issue.state !== s.id(owed.to)) await b.board.moveIssue(b.project, issue.id, s.id(owed.to));
   await b.board.comment(b.project, issue.id, owed.html);
   return owed.line;
 }
@@ -77,15 +82,16 @@ async function pr(warn: boolean, flow: DevFlow) {
     // move, whatever the move did, and has no retries of its own, so it cannot keep the move from being written or said.
     if (b && event === "merged") await fileFlips(p, ev.repository?.full_name ?? "", b, flow).catch((e) => console.log(`devflow: WARNING: no flip issues filed: ${(e as Error).message.split("\n")[0]}`));
   }, STARTED + DEADLINE_MS - Date.now());
-  if (code) Deno.exit(code);
+  // Always: what is still pending (a flip step that hangs, a gh child) must not keep the job alive past its deadline.
+  Deno.exit(code);
 }
 
 /** When this process started: the retry window and the deadline run from it. */
 const STARTED = Date.now();
 
 /** The whole hook ends by this long after it started (a job is killed at 10 minutes, with no word): what is still running then is left, and the
- * `::error::` line is said. The retry window (TRY_FOR_MS) ends well before it, so the deadline only meets a call that hangs or the flip issues. */
-export const DEADLINE_MS = 8 * 60_000;
+ * `::error::` line is said. The retry window (TRY_FOR_MS) ends well before it, so the deadline only meets a call that hangs or the flip issues (HOOK_DEADLINE_MS shortens it, for the cases). */
+export const DEADLINE_MS = Number(Deno.env.get("HOOK_DEADLINE_MS") ?? "") || 8 * 60_000;
 
 /** Runs the board step, says what it says, then the flip step, and gives the job's exit; both are raced against `ms`, so the line that
  * tells a lost move to someone is always printed: `::error::` when the move was not told in time, a warning when only the flip issues
@@ -124,14 +130,14 @@ export function isMissing(e: unknown): boolean {
 /** A reason as a workflow command's message: `%`, CR and LF are escaped, or the annotation would end early or swallow what follows. */
 export const annotated = (s: string) => s.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 
-/** How long a hook tries a failing board again, from its first failure: well inside a job's 10 minutes, since one more call may still
+/** How long a hook tries a failing board again, from the start of the process: well inside a job's 10 minutes, since one more call may still
  * take its own 30 s timeouts (plane.ts) after this ends. */
 export const TRY_FOR_MS = 150_000;
 
 /** What `tryAgain` reads from the world: the clock, the wait, the shared breaker's `down-until` (plane.ts) and where a try is said. */
 export type Clock = { now: () => number; sleep: (ms: number) => Promise<void>; until: () => Promise<number | null>; say: (line: string) => void; open: (url: string) => Promise<boolean> };
 const realClock: Clock = { now: Date.now, sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)), until: () => downUntil(callsDir()), say: (l) => console.log(l),
-  // Whether a pull request is open, through gh; a read that fails throws, so it is tried again and never read as "not open".
+  // Whether a pull request is open, through gh; a read that fails throws (`tell` says it and goes on).
   open: async (url) => {
     const r = await cmd("gh", ["pr", "view", url, "--json", "state", "-q", ".state"]);
     if (!r.ok) throw new Error(`gh pr view ${url}: ${r.err.trim().split("\n")[0]}`);
@@ -169,15 +175,16 @@ export async function tryAgain<T>(what: string, op: () => Promise<T>, c: Clock, 
 }
 
 /** The signed-in board, its projects read with the same retries as `tell`. `{b}` when it is there; else what to say and the job's exit:
- * no token, or no such project on a board that answered, are not failures of the board (exit 0 under `warn`); a board that never answered
- * is one (`::error::`, exit 1 even under `warn`). `open` is boardOf. */
+ * only no token is not a failure (exit 0 under `warn`); a project missing on a board that answered, or a board that never answered, is one
+ * (`::error::`, exit 1 even under `warn`, the first at once). `open` is boardOf. */
 export async function connect(key: string, flow: DevFlow, warn: boolean, c: Clock = realClock, end = c.now() + TRY_FOR_MS, open: typeof boardOf = boardOf): Promise<{ b: Conn } | { say: string; code: number }> {
   try {
     const b = await tryAgain(`${key}'s board read`, () => open(flow).catch((e) => { throw (e as { missing?: boolean }).missing ? new Final(e) : e; }), c, end);
     if (b) return { b };
     return { say: `${key}: the board is not reachable yet (no PLANE_TOKEN): not told`, code: warn ? 0 : 1 };
   } catch (e) {
-    if (e instanceof Final) return { say: `devflow: ${(e as Error).message}\n${key}: the board has no such project: not told`, code: warn ? 0 : 1 };
+    // With a token, a project that is not there is a wrong setup or a token that lost its access: every merge would be lost silently, so it is red, at once.
+    if (e instanceof Final) return { say: `::error::${annotated(`${key}: ${(e as Error).message}; its issue was not moved`)}`, code: 1 };
     return { say: `::error::${annotated(`${key}: the board could not be read (${(e as Error).message.split("\n")[0]}); its issue was not moved: re-run this job`)}`, code: 1 };
   }
 }
@@ -186,19 +193,32 @@ export async function connect(key: string, flow: DevFlow, warn: boolean, c: Cloc
  * (each step is the same twice: a link is added once, a move to where the issue is already stays). `say` is what to print and `code`
  * the job's exit: 0; 1 when the board could not be read or written even after the retries, so the job shows red and someone
  * re-runs it (automerge waits for ci and the gate, not for this job, so the merge is not held); an issue that is not on the board
- * (a 404) is only warned about with `warn`, as a missing key is. */
+ * (a 404) is only warned about with `warn`, as a missing key is. A `closed` event first looks for another linked pull request that is open (the
+ * issue then stays in Review); that read needs a job that can read pull requests, which pronto's board job cannot yet (PRONTO-4248, its token has
+ * `contents: read` only), so there it says the pull request could not be read and moves the issue as it always did. */
 export async function tell(b: Conn, key: string, p: { number: number; title: string; html_url: string }, event: ReturnType<typeof prEvent>, action: string, flow: DevFlow, warn: boolean, c: Clock = realClock, end = c.now() + TRY_FOR_MS): Promise<{ say: string; code: number }> {
   const again: { owed?: Owed } = {};
+  // Each other pull request is asked of gh once, outside the board's retries (a retry of the board never asks again). One gh cannot read
+  // (the job's token reads no pull request in a private repository: PRONTO-4248) is said and taken as not open, so the move is made as
+  // it was before this check.
+  const asked = new Map<string, boolean>();
+  const opened = async (url: string) => {
+    if (!asked.has(url)) {
+      asked.set(url, await c.open(url).catch((e) => (c.say(`devflow: WARNING: ${url} could not be read (${(e as Error).message.split("\n")[0]}): taken as not open`), false)));
+    }
+    return asked.get(url)!;
+  };
   try {
     const say = await tryAgain(`${key}'s board update`, async () => {
       // Only the issue's own read says "not there": a 404 of a later call is a failure like any other.
       const issue = await b.board.issue(key).catch((e) => { throw isMissing(e) ? new Final(e) : e; });
       const links = await b.board.links(b.project, issue.id);
       if (!links.some((l) => l.url === p.html_url)) await b.board.link(b.project, issue.id, p.html_url, `#${p.number} ${p.title}`);
-      // A closed event tried again after another pull request opened for the issue must not send it back to Implementing under that one.
-      if (event === "closed" && !again.owed) {
+      // A closed event leaves the issue in Review while another of its pull requests is open (a retry after #6 opened must not send it back under it),
+      // unless the plan is already done and only its comment is left.
+      if (event === "closed" && !(again.owed && issue.state === (await stateIds(b)).id(again.owed.to))) {
         for (const l of links.filter((l) => /\/pull\/\d+$/.test(l.url) && l.url !== p.html_url)) {
-          if (await c.open(l.url)) return `${key}: stays (closed #${p.number}, ${l.url} is open)`;
+          if (await opened(l.url)) return `${key}: stays (closed #${p.number}, ${l.url} is open)`;
         }
       }
       return event ? await move(b, issue, event, `pull request #${p.number} ${event}`, flow, undefined, again) : `${key}: nothing to do for ${action}`;
