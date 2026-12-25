@@ -150,7 +150,32 @@ exec "$REAL_CUE" "$@"
 '# | str trim --left | save -f ($d | path join bin cue)
 	# deno signs the service token (service-token.ts) and registers the OIDC clients (register.ts, which answers the settings it was
 	# given, as it does for a provider whose client id is not "origin"); both releases ask it, and it is not run for real here
-	"#!/bin/sh\ncase \"$*\" in *register.ts*) cat ;; *) cat >/dev/null; echo fake.service.token ;; esac\n" | save -f ($d | path join bin deno)
+	# The engine renders its manifests before it registers, over the settings as `register.ts` shapes them by the broker (`deno eval` of upstream's brokeredSettings, run here by shape.nu, a
+	# nu copy of it) and `register.ts` shapes the same by `--broker`, so both releases hold the same settings.
+	r#'
+#!/bin/sh
+d="$(dirname "$0")/.."
+case "$1" in eval) exec NU_EXE --no-config-file "$d/shape.nu" ;; esac
+case "$*" in
+	*register.ts*)
+		in=$(cat)
+		broker=$(echo "$*" | sed -n 's/.*--broker \([^ ]*\).*/\1/p')
+		if [ -n "$broker" ]; then in=$(printf '{"settings":%s,"broker":"%s"}' "$in" "$broker" | NU_EXE --no-config-file "$d/shape.nu"); fi
+		printf '%s' "$in" ;;
+	*) cat >/dev/null; echo fake.service.token ;;
+esac
+'# | str replace --all NU_EXE ($nu.current-exe | to nuon) | str trim --left | save -f ($d | path join bin deno)
+	r#'
+let p = (open --raw /dev/stdin | from json)
+mut out = $p.settings
+for prov in ($p.settings.OIDC_PROVIDERS? | default "" | split row "," | each { str trim } | where {|x| $x != "" and $x != "bluesky" }) {
+	let up = ($prov | str upcase)
+	let own = ($p.settings | get -o $"OIDC_($up)_ISSUER" | default "")
+	if $own != "" and not (($p.settings | get -o $"OIDC_($up)_CLIENT_ID") == "origin" and ($p.settings | get -o $"OIDC_($up)_AUTHORIZE_PARAMS") == $"provider=($prov)") { continue }
+	$out = ($out | reject -o $"OIDC_($up)_INTERNAL" $"OIDC_($up)_CLIENT_SECRET" $"OIDC_($up)_CREDENTIAL" | merge {$"OIDC_($up)_ISSUER": $p.broker, $"OIDC_($up)_CLIENT_ID": "origin", $"OIDC_($up)_SCOPE": "openid profile email", $"OIDC_($up)_AUTHORIZE_PARAMS": $"provider=($prov)"})
+}
+$out | to json --raw
+'# | save -f ($d | path join shape.nu)
 	# the registry answers 200 through the tunnel, which the preflight reads with curl
 	# and the door check's probes (a path of the Dapr API) answer the door's own 404; nc finds the port-forward up
 	"#!/bin/sh\ncase \"$*\" in *\"/v1.0\"*) printf 404 ;; *) echo 200 ;; esac\n" | save -f ($d | path join bin curl)

@@ -233,6 +233,23 @@ export def registered-clients [provided: record, origin: string, app_dir: string
 	(call registered-clients 'registered-clients $p.provided $p.origin $p.app_dir | to json' {provided: ($provided | reject -o secretValues), origin: $origin, app_dir: $app_dir}).stdout | from json
 }
 
+# The settings `registered-clients` registers the clients of, as upstream's own `brokeredSettings` (identity/register.ts, 1.28 on) makes them: the deployment's broker
+# stands in for each provider that names no issuer, with the client "origin" that registration then replaces. Pure: nothing is fetched or written, so the release can
+# render and validate its manifests over these settings before any client exists. It runs upstream's export through deno (the release has deno for register.ts), so the
+# shaping is never copied here; a runtime without the export fails here, naming it, before anything is registered.
+export def shaped-clients [provided: record]: nothing -> record {
+	let broker = ($provided.broker? | default "")
+	if ($broker | is-empty) { return $provided.oidc }
+	let entry = ((dir) | path join identity register.ts)
+	let code = (r#'import { brokeredSettings } from 'ENTRY'; const p = JSON.parse(await new Response(Deno.stdin.readable).text()); console.log(JSON.stringify(brokeredSettings(p.settings, p.broker)))'# | str replace ENTRY $"file://($entry)")
+	let payload = {settings: ($provided.oidc | insert OIDC_PROVIDERS ($provided.providers | str join ",")), broker: $broker}
+	let r = ($payload | to json | ^deno eval --no-config --allow-read $code | complete)
+	if $r.exit_code != 0 {
+		error make {msg: $"pronto runtime (version) has no brokeredSettings export in identity/register.ts that the engine can run, and it renders a release's manifests with it before registering its clients: ($r.stderr | str trim)"}
+	}
+	$r.stdout | from json | reject -o OIDC_PROVIDERS
+}
+
 # upstream's register-clients: the OIDC settings with the client ids an issuer registered for `origin`, for each provider
 # whose client id is "origin" (any other passes through). Runs deno and writes to the issuer: a check never calls it.
 # Upstream registered no clients before 1.15.0, so a runtime below it has no register-clients and the settings come back as they are.

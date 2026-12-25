@@ -242,8 +242,35 @@ esac
 printf 200
 '# | str trim --left | save -f ($d | path join bin curl)
 	# deno registers the OIDC clients (register.ts: it answers the settings it was given, as for a provider whose client id is
-	# not "origin") and signs the service token; it is not run for real here, and every call is logged
-	"#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/../deno.log\"\ncase \"$*\" in *register.ts*) cat ;; *) cat >/dev/null; echo fake.service.token ;; esac\n" | save -f ($d | path join bin deno)
+	# not "origin") and signs the service token; it is not run for real here, and every call is logged. Two stand-ins a test opts into by writing the file:
+	# register.nu (the answer: the settings with the ids a registration gave, from a script that reads the settings on stdin), and always shape.nu, which is
+	# upstream's brokeredSettings (`deno eval` of the engine's shaped-clients) written in nu (a file eval_fails makes that eval fail, as a runtime without the export does). What register.ts was given is kept in register_in.log.
+	r#'
+#!/bin/sh
+d="$(dirname "$0")/.."
+echo "$*" >> "$d/deno.log"
+case "$1" in eval) if [ -f "$d/eval_fails" ]; then echo "error: The requested module does not provide an export named 'brokeredSettings'" >&2; exit 1; fi; exec NU_EXE --no-config-file "$d/shape.nu" ;; esac
+case "$*" in
+	*register.ts*)
+		in=$(cat); printf '%s\n' "$in" | tr -d '\n' >> "$d/register_in.log"; echo >> "$d/register_in.log"
+		# register.ts's main shapes the settings by the broker (brokeredSettings) before it registers
+		broker=$(echo "$*" | sed -n 's/.*--broker \([^ ]*\).*/\1/p')
+		if [ -n "$broker" ]; then in=$(printf '{"settings":%s,"broker":"%s"}' "$in" "$broker" | NU_EXE --no-config-file "$d/shape.nu"); fi
+		if [ -f "$d/register.nu" ]; then printf '%s' "$in" | NU_EXE --no-config-file "$d/register.nu"; else printf '%s' "$in"; fi ;;
+	*) cat >/dev/null; echo fake.service.token ;;
+esac
+'# | str replace NU_EXE ($nu.current-exe | to nuon) --all | str trim --left | save -f ($d | path join bin deno)
+	r#'
+let p = (open --raw /dev/stdin | from json)
+mut out = $p.settings
+for prov in ($p.settings.OIDC_PROVIDERS? | default "" | split row "," | each { str trim } | where {|x| $x != "" and $x != "bluesky" }) {
+	let up = ($prov | str upcase)
+	let own = ($p.settings | get -o $"OIDC_($up)_ISSUER" | default "")
+	if $own != "" and not (($p.settings | get -o $"OIDC_($up)_CLIENT_ID") == "origin" and ($p.settings | get -o $"OIDC_($up)_AUTHORIZE_PARAMS") == $"provider=($prov)") { continue }
+	$out = ($out | reject -o $"OIDC_($up)_INTERNAL" $"OIDC_($up)_CLIENT_SECRET" $"OIDC_($up)_CREDENTIAL" | merge {$"OIDC_($up)_ISSUER": $p.broker, $"OIDC_($up)_CLIENT_ID": "origin", $"OIDC_($up)_SCOPE": "openid profile email", $"OIDC_($up)_AUTHORIZE_PARAMS": $"provider=($prov)"})
+}
+$out | to json --raw
+'# | save -f ($d | path join shape.nu)
 	# tools the preflight wants on the PATH: they are not run here
 	"#!/bin/sh\nexit 0\n" | save -f ($d | path join bin docker-buildx)
 	for t in [kubectl sops nc ssh docker crane curl docker-buildx deno] { ^chmod +x ($d | path join bin $t) }
