@@ -1139,7 +1139,7 @@ check ($r_ref.exit_code == 0 and (rjournal | last).record == "pr" and ($ref_spec
 # refuses, in the journal, and the note names that file, so whoever flipped knows where to write the value by hand.
 let ref_text = (open --raw $"($rapp)/flags_spec.cue")
 for c in [
-	{file: "values.cue", other: "package rec\nsrcDefault: false\n", spec: "package rec\nflags: {\n\tsrcflag: {default: srcDefault, local: true}\n}\nflagsLive: {dir: \"flagstore\"}\n", flag: "srcflag"}
+	{file: "values.cue", other: "package rec\nsrcDefault: false\nreads: flags.srcflag.default\n", spec: "package rec\nflags: {\n\tsrcflag: {default: srcDefault, local: true}\n}\nflagsLive: {dir: \"flagstore\"}\n", flag: "srcflag"}
 	{file: "more.cue", other: "package rec\nflags: moved: {default: false, local: true}\n", spec: "package rec\nflags: base: {default: false, local: true}\nflagsLive: {dir: \"flagstore\"}\n", flag: "moved"}
 ] {
 	$c.other | save -f --raw $"($rapp)/($c.file)"
@@ -1152,7 +1152,7 @@ for c in [
 	rrun [push $rapp --untested "rec"] | ignore
 	let head_before = (^git --git-dir $rorigin rev-parse refs/heads/fix/flags-record-rec | str trim)
 	let r_other = (rrun [push $rapp --flip $c.flag --untested "rec"])
-	check ($r_other.exit_code == 0 and (rjournal | last).record == "failed" and ((rjournal | last).note | str contains $c.file) and (^git --git-dir $rorigin rev-parse refs/heads/fix/flags-record-rec | str trim) == $head_before) $"record: ($c.flag) is declared in ($c.file), not in flags_spec.cue: refused softly, the note names ($c.file), nothing pushed"
+	check ($r_other.exit_code == 0 and (rjournal | last).record == "failed" and ((rjournal | last).note | str contains $"is also declared in ($c.file), which the record") and (^git --git-dir $rorigin rev-parse refs/heads/fix/flags-record-rec | str trim) == $head_before) $"record: ($c.flag) is declared in ($c.file), not in flags_spec.cue: refused softly, the note names ($c.file), nothing pushed"
 	rm -f $"($rapp)/($c.file)"
 	rm -f $"($dir)/rgh.created"
 }
