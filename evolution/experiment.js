@@ -25,6 +25,15 @@ function privateEntry(path, directory) {
       (directory ? !stat.isDirectory : !stat.isFile || stat.nlink !== 1)) throw new Error('Unsafe store');
 }
 
+function retire(store, hash) {
+  const marker = join(store, `${hash}.expired`);
+  try { Deno.writeTextFileSync(marker, '', { createNew: true, mode: 0o600 }); }
+  catch (error) {
+    if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
+    privateEntry(marker, false);
+  }
+}
+
 // Only a dedicated controller directory is accepted. Never follow a link or
 // sweep arbitrary names. A reservation survives a crash and consumes a slot.
 export function sweep(store, now) {
@@ -43,12 +52,7 @@ export function sweep(store, now) {
     if (!match) throw new Error('Unexpected store entry');
     if (Number(match[1]) <= now) {
       // Retire the plan before freeing any attempts, even across a clock rollback.
-      const marker = join(store, `${match[2]}.expired`);
-      try { Deno.writeTextFileSync(marker, '', { createNew: true, mode: 0o600 }); }
-      catch (error) {
-        if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
-        privateEntry(marker, false);
-      }
+      retire(store, match[2]);
       Deno.removeSync(path);
     }
   }
@@ -65,13 +69,14 @@ export function dispatch(plan, { approval, capacity, store, trace }) {
   const names = Array.from(Deno.readDirSync(store), entry => entry.name);
   const count = names.filter(name => name.startsWith(prefix)).length;
   const arm = count % 2 ? 'candidate' : 'baseline';
-  const prior = arm === 'candidate' && Deno.readTextFileSync(join(store, `${prefix}${count - 1}.json`));
-  const incomplete = arm === 'candidate' && (!prior || JSON.parse(prior).verdict === 'inconclusive');
-  const patch = arm === 'baseline' ? {} : example.repair;
+  const retired = names.includes(`${hash}.expired`);
+  const prior = !retired && count > 0 && Deno.readTextFileSync(join(store, `${prefix}${count - 1}.json`));
+  const incomplete = count > 0 && (!prior || JSON.parse(prior).verdict === 'inconclusive');
   const verifier = Deno.readTextFileSync('evolution/calibrate.js');
   const { coverage, reading, available } = capacity() ?? {};
   const usage = usageParse(JSON.stringify(reading)).reading;
   const now = Date.now();
+  const started = performance.now();
   const age = usage && now - Date.parse(usage.at);
   const deadline = Math.min(e.startsMs + e.runtimeMs, e.expiresMs);
   const payload = {
@@ -82,7 +87,7 @@ export function dispatch(plan, { approval, capacity, store, trace }) {
     covered: coverage === 'subscription',
     capacity: available === true && !!usage && age >= 0 && age < e.freshnessMs &&
       now < Date.parse(usage.resets) && usage.used < 100 - e.reserve,
-    budget: !names.includes(`${hash}.expired`) && !incomplete && count < e.attempts &&
+    budget: !retired && !incomplete && count < e.attempts &&
       count < 2 * e.repetitions && now >= e.startsMs && now < deadline,
     isolated: Deno.build.os === 'darwin' && Deno.statSync('/usr/bin/sandbox-exec').isFile &&
       isolationDigest() === e.isolation,
@@ -92,43 +97,31 @@ export function dispatch(plan, { approval, capacity, store, trace }) {
   const path = join(store, `${prefix}${count}.json`);
   using file = Deno.openSync(path, { createNew: true, write: true, mode: 0o600 });
   record('admitted');
-  const source = Deno.makeTempDirSync({ dir: '/private/tmp' });
-  let status = { code: 127, success: false };
-  let finished;
-  try {
-    const scratch = join(source, 'scratch');
-    Deno.mkdirSync(scratch, { mode: 0o700 });
-    Deno.writeTextFileSync(join(source, 'example.json'), JSON.stringify(example));
-    Deno.writeTextFileSync(join(source, 'calibrate.js'), verifier);
-    Deno.writeTextFileSync(join(source, 'check.js'), `
-      import { trial } from './calibrate.js';
-      import example from './example.json' with { type: 'json' };
-      const result = trial(example.parent, ${JSON.stringify(patch)}, example.checks);
-      if (result.verdict !== 'verified') Deno.exit(42);
-    `);
-    const remaining = deadline - Date.now();
-    if (remaining > 0) {
-      try {
-        status = new Deno.Command('gtimeout', {
-          args: ['-s', 'KILL', `${remaining / 1000}`, '/bin/sh', 'evolution/native.sh', source, scratch, 'check.js'],
-          stdin: 'null', stdout: 'null', stderr: 'null',
-        }).outputSync();
-      } catch (error) {
-        if (!(error instanceof Deno.errors.NotFound)) throw error;
-      }
-    }
-    finished = Date.now();
-  } finally { Deno.removeSync(source, { recursive: true }); }
+  const launch = Date.now();
+  const remaining = deadline - Math.max(launch, now + performance.now() - started);
+  const status = remaining > 0 && launch >= now ? new Deno.Command(Deno.execPath(), {
+    args: ['run', '--no-config', '--cached-only', '-A', new URL('./attempt.js', import.meta.url).href,
+      String(Deno.pid), String(remaining), arm, plan.fixture.tree, plan.fixture.dependencies, e.isolation],
+    stdin: 'null', stdout: 'null', stderr: 'null',
+  }).outputSync() : { code: 127, success: false };
+  const elapsedMs = Math.floor(performance.now() - started);
+  const finished = Date.now();
   const gateExit = status.signal === 'SIGKILL' ? 137 : status.code;
-  const timedOut = finished >= deadline;
+  // A step shorter than the run can leave wall readings in order. Allow
+  // five seconds of cumulative clock correction before retiring the plan.
+  const rollback = launch < now || finished < launch || finished - now + 5000 < elapsedMs;
+  const timedOut = finished >= deadline || now + elapsedMs >= deadline;
+  if (rollback || timedOut) retire(store, hash);
+  const failure = rollback ? 'infrastructure' : timedOut ? 'timeout' :
+    gateExit === 42 ? 'regression' : status.success ? 'none' : 'infrastructure';
   const result = {
     experiment: e.id, caseId: e.caseId, arm, repetition: Math.floor(count / 2) + 1,
-    patch: e[arm], gateExit, tokens: 0, elapsedMs: finished - now,
-    failure: timedOut ? 'timeout' : gateExit === 42 ? 'regression' : status.success ? 'none' : 'infrastructure',
-    verdict: timedOut || gateExit === 42 ? 'failed' : status.success ? 'verified' : 'inconclusive',
+    patch: e[arm], gateExit, tokens: 0, elapsedMs, failure,
+    verdict: failure === 'infrastructure' ? 'inconclusive' : failure === 'none' ? 'verified' : 'failed',
   };
   validate('Result', result);
-  if (Date.now() >= e.expiresMs) { sweep(store, Date.now()); return null; }
+  const checked = Math.max(finished, Date.now());
+  if (checked >= e.expiresMs) { sweep(store, checked); return null; }
   const bytes = new TextEncoder().encode(JSON.stringify(result));
   if (file.writeSync(bytes) !== bytes.length) throw new Error('Incomplete result');
   return result;
