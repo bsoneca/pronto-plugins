@@ -2181,10 +2181,11 @@ export def placeholder-database-major [app: string, namespaces: list<string>]: n
 # The same check as `check-read-secrets`, before anything is built, pushed, leased or registered: over a render with placeholder digests and no origin (what
 # `--check` renders, which writes and registers nothing), so a Secret that no render can make and the namespace and the SOPS file lack is refused at the start,
 # not after the images are built and pushed. The check after the real render stays (it is the authoritative one).
-export def early-secret-check [app_info: record, node: record, compose: record, facts: record, services: list<string>, secrets: list, --tenant] {
+# `--database-base` (a tenant's) is the approved entry its database stage sits on (`push tenant-database-base`), the one the live release copies.
+export def early-secret-check [app_info: record, node: record, compose: record, facts: record, services: list<string>, secrets: list, --tenant, --database-base: any] {
 	let major = (placeholder-database-major $app_info.name (if $tenant { [$node.namespace] } else { [$node.namespace $node.name] }))
 	let placeholders = (render placeholder-pushed $services "release" $major)
-	let pushed = if $tenant and "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
+	let pushed = if $tenant and $database_base != null { $placeholders | insert "database-base" {tag: $database_base.major, digest: $database_base.digest} } else { $placeholders }
 	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
 	let objects = if $tenant { render objects $app_info.cue_path $data $node.preview --tenant $node.namespace --host $node.host } else { render objects $app_info.cue_path $data $node.preview }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app_info.name)-oidc"] } else { [] }
@@ -2666,7 +2667,9 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 	check-release-refusals $facts
 	tenant-preflight $app_info $node $push_kubeconfig --check=$check --build=$build
 	let services = (render build-services $compose $meta.render.enabled (render own-images $node) $facts)
-	early-secret-check $app_info $node $compose $facts $services [] --tenant
+	# The database stage is read the way the live release reads it, in a check too: a base the engine does not approve is refused here, before a lease or a build.
+	let database_base = (push tenant-database-base $app_info.dir $node $services)
+	early-secret-check $app_info $node $compose $facts $services [] --tenant --database-base $database_base
 	let building = ((not $check) or $build)
 	# The registry's lease, as the push identity: no other release collects the registry's garbage under this release's pushes.
 	let lease = if $building { tenant with-push $push_kubeconfig { registry lease-acquire $node.build $node.name $node.namespace } } else { "" }
@@ -2675,7 +2678,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 		if $lease != "" { tenant with-push $push_kubeconfig { renew-lease $node $lease --before-live } }
 		let pushed = if $check and not $build {
 			let placeholders = (render placeholder-pushed $services "release" (placeholder-database-major $app_info.name [$node.namespace]))
-			if "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
+			if $database_base != null { $placeholders | insert "database-base" {tag: $database_base.major, digest: $database_base.digest} } else { $placeholders }
 		} else {
 			print $"node: (stamp) building ($services | str join ', ') for ($app_info.name) on the tenants' buildkitd"
 			push tenant-images $app_info.dir $node $services (if $check { "check" } else { "release" }) $push_kubeconfig

@@ -494,6 +494,30 @@ def test_a_tenants_database_base_must_be_one_the_engine_approves [] {
 	assert (has $r.stderr "does more than copy SQL") $r.stderr
 	assert equal (writes $w) []
 	rm -rf $w.dir
+	# --check without --build reads the same stage: what the live release refuses, the check refuses, and it builds and writes nothing
+	let w = (tenant-world)
+	"bonitao/mecha-database:9.9.9@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | save -f ($w.dir | path join base_ref)
+	let r = (tenant-release $w --check)
+	assert ($r.exit_code != 0) "a check passed on an unapproved base the live release refuses"
+	assert (has $r.stderr "which the engine does not approve") $r.stderr
+	assert equal (writes $w) []
+	assert (not ($w.dir | path join docker.log | path exists) or not (open --raw ($w.dir | path join docker.log) | str contains "buildx bake")) "a check built something"
+	rm -rf $w.dir
+	let w = (tenant-world)
+	"RUN apt-get install evil\n" | save --append ($w.app | path join Dockerfile.database)
+	let r = (tenant-release $w --check)
+	assert ($r.exit_code != 0) "a check passed on a stage with a RUN"
+	assert (has $r.stderr "does more than copy SQL") $r.stderr
+	rm -rf $w.dir
+	# a stage on an approved entry that is not the first: the check's Cluster names that entry's digest, not the first entry's
+	let w = (tenant-world)
+	"bonitao/mecha-database:0.78.0@sha256:1decf240bd1b85eedda05e075d4bb98a31f9d92aed5c771be92527eebcfc4108" | save -f ($w.dir | path join base_ref)
+	let ok = (tenant-release $w --check)
+	assert equal $ok.exit_code 0 $"($ok.stdout)\n($ok.stderr)"
+	let images = (cluster-applies $w | get image)
+	assert ($images | is-not-empty) "the check applied no Cluster"
+	for image in $images { assert ($image | str ends-with "game-database-base:18@sha256:1decf240bd1b85eedda05e075d4bb98a31f9d92aed5c771be92527eebcfc4108") $"the check named ($image), not the stage's own approved entry" }
+	rm -rf $w.dir
 	# a copy that does not read back at the approved digest
 	let w = (tenant-world)
 	"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | save -f ($w.dir | path join crane_digest)

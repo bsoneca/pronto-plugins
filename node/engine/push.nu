@@ -493,6 +493,65 @@ export def rebase-paths [text: string, from: string, to: string]: nothing -> str
 	$text | str replace -a -r ("(?m)" + $escaped + "([/\"'\\s]|$)") ($to + '${1}')
 }
 
+# What a tenant's release reads of its app before anything is built, written under `work`: the app staged (`<work>/app`), its compose project (`<work>/release.compose.yaml`), the
+# Dockerfiles as the engine rewrites them, and the database stage's approved base (its entry of `#TenantDatabaseImages`, or null with no database service). It reads the
+# app and writes only under `work`. The live release and `--check` both call it, so what the check approves is what the release builds. Answers {staged, approved_base}.
+export def stage-tenant-build [dir: string, work: string, ns: string, node: record, services: list<string>]: nothing -> record {
+	let staged = ($work | path join app)
+	let count = (stage-context $dir $work $staged $node.build.include --tenant)
+	verify-door-guard $staged $services
+	print $"node: (stamp) build context: ($count) files"
+	let compose = (render compose-run-tenant $staged --profile "*" config)
+	if $compose.exit_code != 0 { error make {msg: $"docker compose config failed in ($dir): ($compose.stderr | str trim)"} }
+	# The staged copy is what bake may read: a path the project names inside the app's own folder (an absolute build context a flatten wrote)
+	# is the staged copy's, so the grant below covers it and nothing outside the app is added to it.
+	# The release tree first (it renames a served context to its -release service), then only the requested services and what they build from are read, staged and handed to bake (PRONTO-2206): an unrelated service's build options are not this release's.
+	let rebased = (runtime release-tree (rebase-paths $compose.stdout $dir $staged) | tenant build-closure $services)
+	# The tenants' buildkitd is shared: no build key that reaches past the context, and every Dockerfile's cache mounts are the namespace's own (PRONTO-1945), on the staged copy the
+	# build reads and never on the author's files.
+	$rebased | tenant check-build-keys
+	mut staged_files = []
+	for s in (($rebased | from yaml | get -o services | default {}) | transpose name v) {
+		let build = ($s.v | get -o build)
+		if $build == null or not ($build | describe | str starts-with "record") { continue }
+		let file = ($build | get -o context | default "." | path join ($build | get -o dockerfile | default "Dockerfile") | path expand)
+		if $file in $staged_files { continue }
+		if not ($file | str starts-with $"(($staged | path expand))/") or not ($file | path exists) or (($file | path type) != "file") {
+			error make {msg: $"a tenant's service ($s.name) builds from ($file), which is not a regular file inside the staged app"}
+		}
+		open --raw $file | tenant stage-dockerfile $ns | save -f $file
+		$staged_files = ($staged_files | append $file)
+	}
+	$rebased | save -f ($work | path join release.compose.yaml)
+	# The Cluster runs the engine's approved database base, never the tenant's: the database stage must only copy SQL onto a base the engine approves (#TenantDatabaseImages).
+	# Said before anything is built; the engine's own ref is what is copied below.
+	let approved_base = if "database" in $services {
+		let base = ($rebased | render database-base --within $staged)
+		let ok = (tenant approved-database-base $base (tenant database-images))
+		if $ok == null {
+			let what = if $base == null { "does more than copy SQL onto a base pinned by digest (a RUN, an ADD, an ENV, a copy from another stage or into postgres's own folders)" } else { $"sits on ($base.ref), which the engine does not approve" }
+			error make {msg: $"a game's database stage ($what): a tenant's database runs an approved database image \(mecha's, by digest\) and its stage only copies SQL onto it. A new extension is a new mecha release the engine approves first."}
+		}
+		$ok
+	} else { null }
+	{staged: $staged, approved_base: $approved_base}
+}
+
+# The approved database base a tenant's `--check` without `--build` would release: the staging and read-only check the live release makes, in a folder removed after,
+# with nothing built, pushed or written to the node. Null when `services` has no database.
+export def tenant-database-base [app_dir: string, node: record, services: list<string>]: nothing -> any {
+	if "database" not-in $services { return null }
+	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-check.XXXXXX | str trim | path expand)
+	try {
+		let r = (stage-tenant-build ($app_dir | path expand) $work $node.namespace $node $services)
+		rm -rf $work
+		$r.approved_base
+	} catch {|e|
+		rm -rf $work
+		error make $e.raw
+	}
+}
+
 # A tenant's build (`release.nu --tenant`): the images built on the tenants' sandboxed buildkitd (`node.tenant.buildkit`), which writes each
 # as an OCI archive and never pushes; then pushed, as the push identity (`push_kubeconfig`, or the pod's own account), through a
 # port-forward to the registry pod, to `<registry>/<namespace>/<app>-<service>:<tag>`. An untrusted Dockerfile never reaches the operator's
@@ -508,43 +567,9 @@ export def tenant-images [app_dir: string, node: record, services: list<string>,
 	let dir = ($app_dir | path expand)
 	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-build.XXXXXX | str trim | path expand)
 	try {
-		let staged = ($work | path join app)
-		let count = (stage-context $dir $work $staged $node.build.include --tenant)
-		verify-door-guard $staged $services
-		print $"node: (stamp) build context: ($count) files"
-		let compose = (render compose-run-tenant $staged --profile "*" config)
-		if $compose.exit_code != 0 { error make {msg: $"docker compose config failed in ($dir): ($compose.stderr | str trim)"} }
-		# The staged copy is what bake may read: a path the project names inside the app's own folder (an absolute build context a flatten wrote)
-		# is the staged copy's, so the grant below covers it and nothing outside the app is added to it.
-		# The release tree first (it renames a served context to its -release service), then only the requested services and what they build from are read, staged and handed to bake (PRONTO-2206): an unrelated service's build options are not this release's.
-		let rebased = (runtime release-tree (rebase-paths $compose.stdout $dir $staged) | tenant build-closure $services)
-		# The tenants' buildkitd is shared: no build key that reaches past the context, and every Dockerfile's cache mounts are the namespace's own (PRONTO-1945), on the staged copy the
-		# build reads and never on the author's files.
-		$rebased | tenant check-build-keys
-		mut staged_files = []
-		for s in (($rebased | from yaml | get -o services | default {}) | transpose name v) {
-			let build = ($s.v | get -o build)
-			if $build == null or not ($build | describe | str starts-with "record") { continue }
-			let file = ($build | get -o context | default "." | path join ($build | get -o dockerfile | default "Dockerfile") | path expand)
-			if $file in $staged_files { continue }
-			if not ($file | str starts-with $"(($staged | path expand))/") or not ($file | path exists) or (($file | path type) != "file") {
-				error make {msg: $"a tenant's service ($s.name) builds from ($file), which is not a regular file inside the staged app"}
-			}
-			open --raw $file | tenant stage-dockerfile $ns | save -f $file
-			$staged_files = ($staged_files | append $file)
-		}
-		$rebased | save -f ($work | path join release.compose.yaml)
-		# The Cluster runs the engine's approved database base, never the tenant's: the database stage must only copy SQL onto a base the engine approves (#TenantDatabaseImages).
-		# Said before anything is built; the engine's own ref is what is copied below.
-		let approved_base = if "database" in $services {
-			let base = ($rebased | render database-base --within $staged)
-			let ok = (tenant approved-database-base $base (tenant database-images))
-			if $ok == null {
-				let what = if $base == null { "does more than copy SQL onto a base pinned by digest (a RUN, an ADD, an ENV, a copy from another stage or into postgres's own folders)" } else { $"sits on ($base.ref), which the engine does not approve" }
-				error make {msg: $"a game's database stage ($what): a tenant's database runs an approved database image \(mecha's, by digest\) and its stage only copies SQL onto it. A new extension is a new mecha release the engine approves first."}
-			}
-			$ok
-		} else { null }
+		let built = (stage-tenant-build $dir $work $ns $node $services)
+		let staged = $built.staged
+		let approved_base = $built.approved_base
 		let out = ($work | path join oci)
 		mkdir $out
 		let sets = ($services | each {|s| ["--set" $"($s).output=type=oci,dest=($out)/($s).tar" "--set" $"($s).tags="] } | flatten)
