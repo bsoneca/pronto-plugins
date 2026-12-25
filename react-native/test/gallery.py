@@ -139,7 +139,7 @@ type_in('Secret', 'hush')
 heard('secret=hush')
 assert not any(n.get('text') == 'hush' for n in nodes()), 'the password is on the screen'
 assert [n for n in nodes() if n.get('content-desc') == 'Locked' or n.get('text') == 'fixed'][0].get('enabled') == 'false'
-type_in('Note', 'line')
+type_in('Note', 'liner')  # the page keeps four letters, in capitals
 heard('note=LINE')
 until('the field shows what the page made of it', lambda: any(n.get('content-desc') == 'Note' and n.get('text') == 'LINE' for n in nodes()))
 shell('input', 'keyevent', 'KEYCODE_BACK')  # the keyboard

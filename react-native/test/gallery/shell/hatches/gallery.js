@@ -7,7 +7,7 @@ export default function mount(screen) {
   at("hold").setAttribute("data-hatch-hold", "hold");
   const fields = ["name", "secret", "note", "colour"];
   const listeners = [
-    ["note", "input", () => { at("note").value = at("note").value.toUpperCase(); }],
+    ["note", "input", () => { at("note").value = at("note").value.toUpperCase().slice(0, 4); }],
     ...fields.map((id) => [id, "input", () => say(`${id}=${at(id).value}`)]),
     ["agree", "change", () => say(`agree=${at("agree").checked}`)],
     ["one", "change", () => say(`one=${at("one").checked}`)],

@@ -80,27 +80,22 @@ function Picture({node, style}) {
   </Box>;
 }
 
-// A field's text is the person's while they type and the page's otherwise. A card compiled before the page
-// had the last keystroke still holds the older value, so none is taken until the page has them all. That is
-// settled as a card arrives, in the order the host sent it, never as React gets to draw it: by then the
-// keystroke may have been heard and the older card would look like the page's answer.
+// A field's text is the person's while they type and the page's otherwise, as Fields.kt has it for the default
+// host: a card says how many inputs the page had heard, and one older than the field's last is not taken from.
 const fields = new Map();
+let sent = 0;
 const redraws = new Set();
 const redraw = () => redraws.forEach(f => f());
 const watch = f => { redraws.add(f); return () => redraws.delete(f); };
-function pageSays(variables) {
+function pageSays(variables, heard) {
   const names = new Set(variables.map(v => v.name));
   for (const name of fields.keys()) if (!names.has(name)) fields.delete(name);
   for (const {name, value} of variables) {
     const field = fields.get(name);
-    if (!field) fields.set(name, {value, unheard: 0});
-    else if (!field.unheard) field.value = value;
+    if (!field) fields.set(name, {value, last: 0});
+    else if (heard >= field.last) field.value = value;
   }
   redraw();
-}
-function pageHeard(name) {
-  const field = fields.get(name);
-  if (field?.unheard) field.unheard--;
 }
 function useValue(name) {
   const value = useSyncExternalStore(watch, () => fields.get(name)?.value);
@@ -108,7 +103,7 @@ function useValue(name) {
     const field = fields.get(name);
     if (!field) return;
     field.value = next;
-    field.unheard++;
+    field.last = ++sent;
     redraw();
     terminal.input(name, next);
   }];
@@ -198,13 +193,13 @@ function Terminal({base, fonts}) {
   useEffect(() => {
     const frames = DeviceEventEmitter.addListener('prontoFrame', json => {
       const card = JSON.parse(json);
-      pageSays(card.variables ?? []);
+      pageSays(card.variables ?? [], card.pronto_heard);
       setPage({base, fonts, root: card.states[0].div});
     });
-    const heard = DeviceEventEmitter.addListener('prontoHeard', pageHeard);
     fields.clear();
+    sent = 0;
     terminal.ready();
-    return () => { frames.remove(); heard.remove(); };
+    return () => frames.remove();
   }, []);
   useEffect(() => { if (page) terminal.drawn(); }, [page]);
   return page && <Page.Provider value={page}>

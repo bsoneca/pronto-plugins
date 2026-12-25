@@ -23,7 +23,6 @@ import com.facebook.react.uimanager.SimpleViewManager
 import com.facebook.react.uimanager.ThemedReactContext
 import com.facebook.react.uimanager.annotations.ReactProp
 import com.facebook.soloader.SoLoader
-import kotlinx.coroutines.Job
 import org.json.JSONObject
 
 private fun fonts(context: android.content.Context) =
@@ -49,7 +48,7 @@ class TerminalApplication : Application() {
 class Screen(
     private val activity: AppCompatActivity,
     private val onGesture: (Uri) -> Unit,
-    private val onInput: (String, String) -> Job?,
+    private val onInput: (String, String) -> Unit,
     private val onDrawn: () -> Unit,
 ) {
     private val host = DefaultReactHost.getDefaultReactHost(activity.applicationContext, listOf(MainReactPackage(), TerminalPackage()),
@@ -86,19 +85,13 @@ class Screen(
     }
 
     fun send() {
-        if (card.isNotEmpty()) tell("prontoFrame", card)
+        if (card.isNotEmpty()) host.currentReactContext?.emitDeviceEvent("prontoFrame", card)
     }
-
-    private fun tell(event: String, what: String) = host.currentReactContext?.emitDeviceEvent(event, what)
 
     fun drawn() = onDrawn()
     fun gesture(url: String) = onGesture(Uri.parse(url))
 
-    // Said from the UI thread, as the cards are, so it comes behind any card compiled before the page had the
-    // value: index.js takes no value from those.
-    fun input(variable: String, value: String) {
-        onInput(variable.removePrefix("v_"), value)?.invokeOnCompletion { activity.runOnUiThread { tell("prontoHeard", variable) } }
-    }
+    fun input(variable: String, value: String) = onInput(variable.removePrefix("v_"), value)
 
     companion object {
         // The React host outlives an activity (a reload recreates it), so its module asks for the screen there is.
