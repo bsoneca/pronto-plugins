@@ -304,16 +304,42 @@ export def google-wiring [cluster: record, cm: record, --account: string = ""]: 
 	}
 }
 
+# The token settings of a render for a server (`backups.google.token`), each needed to sign in there: refused, before anything is written, when there are none or a provider or an audience is missing or empty.
+def sign-in-of [node: any, server: string]: nothing -> record {
+	let where = if ($server | is-empty) { "the server" } else { $"the server ($server)" }
+	let t = (($node | default {}).backups?.google?.token? | default null)
+	if $t == null or ($t.provider? | default "" | is-empty) or ($t.audience? | default "" | is-empty) {
+		error make {msg: $"the app's render for ($where) has no backups.google.token with a provider and an audience \(and its project, service account\): there is no sign-in for a store at Google there. Nothing was written"}
+	}
+	$t
+}
+
+# The sign-in of a database read on one server, for its copy on another: the credential file's audience is the provider of `node` (the app's render for that server) and the token the Cluster asks Kubernetes for
+# has the audience of its pool, so file and token agree and both name the server the copy runs on. Refuses, before anything is written, when the render has no `backups.google.token` (a copy would sign in as the
+# source's server, and Google would refuse it only after the restore has waited its hour), and when its provider is the one the source's file already names.
+export def target-sign-in [google: record, node: any, server: string]: nothing -> record {
+	let where = if ($server | is-empty) { "the target server" } else { $"the server ($server)" }
+	let t = (sign-in-of $node $server)
+	let want = $"//iam.googleapis.com/($t.provider)"
+	let file = ($google.configmap.data."credentials.json" | from json)
+	if ($file.audience? | default "") == $want {
+		error make {msg: $"the app's render for ($where) gives the same Google provider as the source's credential file \(($t.provider)\): the token of the copy would be refused there. Nothing was written"}
+	}
+	# Only the token the credential file reads is the sign-in's: another projected token of the Cluster keeps its audience.
+	let path = ($file.credential_source?.file? | default "")
+	let mine = ($google.projectedVolumeTemplate.sources | where {|x| ($x.serviceAccountToken? | default null) != null and $"/projected/($x.serviceAccountToken.path)" == $path })
+	if ($mine | is-empty) { error make {msg: $"the credential file reads its token from ($path), and the Cluster's projected volume has no token at that path: the copy's audience cannot be set. Nothing was written"} }
+	$google
+	| update configmap.data {|g| {"credentials.json": ($file | upsert audience $want | to json)} }
+	| update projectedVolumeTemplate.sources {|g| $g.projectedVolumeTemplate.sources | each {|x| if ($x.serviceAccountToken? | default null) != null and $"/projected/($x.serviceAccountToken.path)" == $path { $x | update serviceAccountToken.audience $t.audience } else { $x } } }
+}
+
 # What a keyless Google store needs in a Cluster on another server, from the app's render for that server (`render node-config <release.cue> "" --server <name>`) and from nothing the live
 # database holds: the token volume with the audience that server's pool admits, the credential file naming that server's provider and `account` (the login to read as), and the variables.
 # Each server has a pool and a provider of its own (infra/gcp/backups.cue), so the live Cluster's file and token, which name the app's own server's, would be refused there. Refuses when the render
 # has no `backups.google.token`: there is nothing to sign in with. The same shape as `google-wiring`.
 export def node-google [node: record, store: string, --server: string = "", --account: string = "backup-restore"]: nothing -> record {
-	let t = ($node.backups?.google?.token? | default null)
-	if $t == null {
-		let where = if ($server | is-empty) { "the server" } else { $"the server ($server)" }
-		error make {msg: $"the app's render for ($where) has no backups.google.token \(its project, provider, service account and audience\): there is no sign-in for a store at Google there, so nothing was written"}
-	}
+	let t = (sign-in-of $node $server)
 	let name = $"($store)-google"
 	let file = {
 		type: "external_account"
@@ -338,10 +364,41 @@ def names-cluster [rule: record, side: string, cluster: string]: nothing -> bool
 	($rule | get -o $side | default []) | any {|peer| (($peer.podSelector?.matchLabels? | default {}) | get -o "cnpg.io/cluster") == $cluster }
 }
 
-# What a policy of other pods (the services') adds for the new Cluster: only the rules that name the source Cluster as a peer, and only the directions they are in, so the copy can only add access.
+# The directions a policy governs: its policyTypes, or, when it names none, Ingress, and Egress too when it has egress rules (Kubernetes' own default).
+def policy-types [p: record]: nothing -> list {
+	let named = ($p.spec?.policyTypes? | default null)
+	if $named != null { $named } else { ["Ingress"] | append (if ($p.spec?.egress? | default [] | is-not-empty) { ["Egress"] } else { [] }) }
+}
+
+# The source's policies of other pods that name the Cluster as a peer, with the directions the copy would govern, and which the target holds already by name and by content: the same pods selected, and at
+# least those directions, so the pods the copy adds a rule for are restricted there already and nothing is isolated that was free. A policy of the same name that selects other pods, or governs fewer of
+# those directions, is another policy: `held` leaves it out and `differing` names it, so the restore says it skipped it.
+def peer-needs [source: list, target: list, cluster: string]: nothing -> list {
+	$source | each {|p|
+		let own = ((($p.spec?.podSelector?.matchLabels? | default {}) | get -o "cnpg.io/cluster") == $cluster)
+		let copy = if $own { null } else { peer-spec $p $cluster }
+		if $copy != null {
+			let have = ($target | where {|t| $t.metadata.name == $p.metadata.name })
+			let same = ($have | is-not-empty) and (($have.0.spec?.podSelector? | default {}) == ($p.spec?.podSelector? | default {})) and ($copy.policyTypes | all {|d| $d in (policy-types $have.0) })
+			{name: $p.metadata.name, held: $same, differing: (($have | is-not-empty) and not $same)}
+		}
+	} | compact
+}
+
+export def present-policies [source: list, target: list, cluster: string]: nothing -> list {
+	peer-needs $source $target $cluster | where held | get name
+}
+
+export def differing-policies [source: list, target: list, cluster: string]: nothing -> list {
+	peer-needs $source $target $cluster | where differing | get name
+}
+
+# What a policy of other pods (the services') adds for the new Cluster: only the rules that name the source Cluster as a peer, and only the directions they are in and the policy governs (an egress rule of a
+# policy whose policyTypes leave Egress out does nothing there, and a copy that governed it would isolate pods the source leaves open), so the copy can only add access.
 def peer-spec [p: record, cluster: string]: nothing -> any {
-	let ing = ($p.spec.ingress? | default [] | where {|r| names-cluster $r from $cluster })
-	let eg = ($p.spec.egress? | default [] | where {|r| names-cluster $r to $cluster })
+	let types = (policy-types $p)
+	let ing = if "Ingress" in $types { $p.spec.ingress? | default [] | where {|r| names-cluster $r from $cluster } } else { [] }
+	let eg = if "Egress" in $types { $p.spec.egress? | default [] | where {|r| names-cluster $r to $cluster } } else { [] }
 	if ($ing | is-empty) and ($eg | is-empty) { return null }
 	({podSelector: $p.spec.podSelector, policyTypes: ((if ($ing | is-not-empty) { ["Ingress"] } else { [] }) | append (if ($eg | is-not-empty) { ["Egress"] } else { [] }))}
 		| merge (if ($ing | is-empty) { {} } else { {ingress: $ing} })
@@ -358,14 +415,18 @@ export def netpol-docs [policies: list, cluster: string, restored: string, prese
 	let by_expr = ('"key":"cnpg\.io/cluster","operator":"[A-Za-z]+","values":\[[^\]]*"' + ($cluster | str replace -a "." "\\.") + '"')
 	let expr = ($policies | where {|p| ($p | to json -r) =~ $by_expr } | each {|p| $p.metadata.name })
 	if ($expr | is-not-empty) { error make {msg: $"the network policies ($expr | str join ', ') name the Cluster with matchExpressions, which a copy for another Cluster cannot follow: make theirs by hand"} }
-	$policies | each {|p|
+	let made = ($policies | each {|p|
 		let own = ((($p.spec?.podSelector?.matchLabels? | default {}) | get -o "cnpg.io/cluster") == $cluster)
 		let spec = if $own { $p.spec } else if $p.metadata.name in $present { peer-spec $p $cluster } else { null }
 		if $spec != null {
 			let name = if ($p.metadata.name | str contains $cluster) { $p.metadata.name | str replace $cluster $restored } else { $"($p.metadata.name)-($restored)" }
 			({apiVersion: $p.apiVersion, kind: $p.kind, metadata: ({name: $name} | merge (if ($p.metadata.labels? | default null) == null { {} } else { {labels: $p.metadata.labels} })), spec: $spec} | to json -r | str replace -a $needle $swap | from json)
 		}
-	} | compact
+	} | compact)
+	# Two policies of the source that come out under one name would be one create refused halfway through, or one copy lost: `x` becomes `x-<restored>`, and `x-<cluster>` becomes the same.
+	let twice = ($made | get metadata.name | uniq --repeated)
+	if ($twice | is-not-empty) { error make {msg: $"the network policies of ($cluster) would be made twice under the name ($twice | str join ', ') for ($restored): rename one of them in the source, or make the copy's policies by hand. Nothing was written"} }
+	$made
 }
 
 # Whether an object already in the target is what the restore would write there, so a following copy may use it: a Secret by its data and type (never printed), a ConfigMap by its data, anything else by
@@ -720,7 +781,7 @@ export def lake-refusal [app: string, runs_events: bool, drop_lake: bool]: nothi
 # never does. For an app that runs events (its lake writer's Deployment is there), only with `drop_lake`: the restored `lake` database is then dropped.
 # A restore never writes over anything: when the Cluster, its first Backup or any Secret, store or credential file it would make is already in `to` it stops before the first write, since a second restore
 # would otherwise point a running recovered database at a new, empty folder (and, with --drop-lake, drop its `lake`). What it writes it makes with `create`.
-export def restore-to [app: string, from: string, to: string, --cluster: string = "", --store: string = "", --target-time: string = "", --server-name: string = "", --drop-lake, --ready-limit: duration = 1hr, --poll: duration = 5sec, --tunnelled, --follow, --name: string = "", --target-kubeconfig: string = "", --target-context: string = "", --archive-path: string = "", --images: any = null] {
+export def restore-to [app: string, from: string, to: string, --cluster: string = "", --store: string = "", --target-time: string = "", --server-name: string = "", --drop-lake, --ready-limit: duration = 1hr, --poll: duration = 5sec, --tunnelled, --follow, --name: string = "", --target-kubeconfig: string = "", --target-context: string = "", --target-node: any = null, --target-server: string = "", --archive-path: string = "", --images: any = null] {
 	# Another server's namespace may have the very name of the source's: only on the same server is it the database's own.
 	if $to == $from and ($target_kubeconfig | is-empty) { error make {msg: $"--to is the namespace the database lives in (($from)): restore into another"} }
 	let cluster = if ($cluster | is-empty) { $"($app)-db" } else { $cluster }
@@ -740,7 +801,9 @@ export def restore-to [app: string, from: string, to: string, --cluster: string 
 	let refusal = (lake-refusal $app $runs_events $drop_lake)
 	if $refusal != null { error make {msg: $refusal} }
 	if $follow and $runs_events { error make {msg: $"($app) runs events, and a copy that follows is read only: the restored lake database cannot be dropped on it. Restore without --follow, or drop the lake after the copy is promoted"} }
+	# On another server the copy signs in with that server's own provider and token audience, from the app's render for it: the source's file and token name the source's server, whose pool the other's Google would refuse.
 	let google = (wiring-of $from $cluster $store)
+	let google = if $google == null or ($target_kubeconfig | is-empty) { $google } else { target-sign-in $google $target_node $target_server }
 	# Everything it will write, built (and so checked against the source) and looked for in `to` before the first write.
 	# A copy that follows reads the source's folder and writes its own: its stores have names of its own, so one the target already holds under the source's name (another server's folder) is never taken for it.
 	let read_store = if $follow { $"($restored)-backup" } else { $store }
@@ -758,7 +821,10 @@ export def restore-to [app: string, from: string, to: string, --cluster: string 
 	let on_target = {|body| if ($target_kubeconfig | is-empty) { do $body } else { with-env {KUBECONFIG: $target_kubeconfig} { do $body } } }
 	# Policies are copied for a copy that follows only: a plain restore never made any.
 	let items = if $follow { (kj -n $from get networkpolicy).items } else { [] }
-	let present = if $follow { do $on_target {|| $items | get metadata.name | where {|n| exists-in $to $"networkpolicy/($n)" } } } else { [] }
+	let held = if $follow { do $on_target {|| (kj -n $to get networkpolicy).items } } else { [] }
+	let present = if $follow { present-policies $items $held $cluster } else { [] }
+	let skipped = if $follow { differing-policies $items $held $cluster } else { [] }
+	if ($skipped | is-not-empty) { print $"not copied, as the policy of that name in ($to) differs from the source's \(other pods, or fewer directions\), so the new Cluster has no rule there: ($skipped | str join ', ')" }
 	let netpols = if $follow { netpol-docs $items $cluster $restored $present } else { [] }
 	let docs = ((store-docs $from $store --as (if $follow { $read_store } else { "" }) --archive-as $write_store --archive-path $archive_path)
 		| append ($secrets | where {|n| $n != (store-secret $store_obj) } | each {|n| secret-doc $from $n })
@@ -768,24 +834,6 @@ export def restore-to [app: string, from: string, to: string, --cluster: string 
 	do $on_target {||
 	k get namespace $to | ignore
 	refuse-existing $to [$"cluster/($restored)" $"backup/($first)"]
-	# Another server's Kubernetes signs its tokens with its own key, and Google trusts each by a provider of its own: the credential file the copy gets there names the audience of the file the target's own
-	# Cluster already uses, not the source's. Without such a file in the target the source's is made, which Google refuses until a provider for this server exists.
-	let docs = if $google == null or ($target_kubeconfig | is-empty) { $docs } else {
-		let cm = $google.configmap.metadata.name
-		if not (exists-in $to $"configmap/($cm)") { $docs } else {
-			let have = ((kj -n $to get configmap $cm).data."credentials.json" | from json)
-			let file = ($google.configmap.data."credentials.json" | from json | upsert audience $have.audience | to json)
-			let docs = ($docs | each {|d| if $d.kind == "ConfigMap" and $d.metadata.name == $cm { $d | update data {"credentials.json": $file} } else { $d } })
-			# The token the Cluster asks Kubernetes for has an audience too, and each server's pool admits its own: the one of the target's own Cluster.
-			if not (exists-in $to $"cluster/($cluster)") { $docs } else {
-				let tokens = ((kj -n $to get cluster $cluster).spec.projectedVolumeTemplate?.sources? | default [] | where {|x| ($x.serviceAccountToken? | default null) != null })
-				if ($tokens | is-empty) { $docs } else {
-					let aud = $tokens.0.serviceAccountToken.audience
-					$docs | each {|d| if $d.kind == "Cluster" and ($d.spec.projectedVolumeTemplate? | default null) != null { $d | update spec.projectedVolumeTemplate.sources {|r| $r.spec.projectedVolumeTemplate.sources | each {|x| if ($x.serviceAccountToken? | default null) != null { $x | update serviceAccountToken.audience $aud } else { $x } } } } else { $d } }
-				}
-			}
-		}
-	}
 	# A plain restore never meets what it would make. A copy that follows is made beside a database of the same app (the return copy, on the old server), whose Secrets, store and credential file are already there:
 	# an object whose content is what would be written is used and said so, never counted as made (a failed run must not delete it); one that differs refuses, before any write.
 	let there = (existing-docs $to $docs)
@@ -912,7 +960,7 @@ def main [
 				tunnel with-tunnel $other.api $other.build {|fwd2|
 					let target = (tunnel kubeconfig $other.context $fwd2.api)
 					try {
-						with-env {KUBECONFIG: $kubeconfig} { restore-to $node.name $node.namespace $to --target-time $target_time --server-name $server_name --drop-lake=$drop_lake --tunnelled --follow=$follow --name $name --target-kubeconfig $target --target-context $other.context --archive-path $archive_path --images {own: $node.build.registry.host, target_own: $other.build.registry.host, source: $"127.0.0.1:($fwd.registry)", target: $"127.0.0.1:($fwd2.registry)"} }
+						with-env {KUBECONFIG: $kubeconfig} { restore-to $node.name $node.namespace $to --target-time $target_time --server-name $server_name --drop-lake=$drop_lake --tunnelled --follow=$follow --name $name --target-kubeconfig $target --target-context $other.context --target-node $other --target-server $server --archive-path $archive_path --images {own: $node.build.registry.host, target_own: $other.build.registry.host, source: $"127.0.0.1:($fwd.registry)", target: $"127.0.0.1:($fwd2.registry)"} }
 					} finally { rm -f $target }
 				}
 			}
