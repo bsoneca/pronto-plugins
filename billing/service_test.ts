@@ -475,6 +475,41 @@ Deno.test("a neighbour not up yet keeps /billing/health 200 in the window and 50
   eq(await health(), [503, { error: "grants not written" }], "past the window it is not");
 });
 
+Deno.test("a neighbour that stops being ready after a first success turns /billing/health 503 at once, inside the window", async () => {
+  let status = 204, value = "[]";
+  const fetcher = ((input: string | URL | Request) => {
+    const url = String(input);
+    if (url === "http://crud/rpc/billing_grant") return Promise.resolve(new Response(status === 204 ? null : "", { status }));
+    if (url.endsWith("/billing_strict")) return Promise.resolve(Response.json({ value: true }));
+    if (url.endsWith("/billing_grants")) return Promise.resolve(Response.json({ value }));
+    return Promise.resolve(new Response("", { status: 404 }));
+  }) as typeof fetch;
+  const s = service({ origin: "https://a.example", broker: "https://b.example", crud: "http://crud", serviceJwt: "t", document: JSON.stringify({ owner: "o", plans: { analysis: {} } }), flags: "http://flagd:8693", strictFlag: "billing_strict", fetcher });
+  const health = async () => (await s(new Request("https://a.example/billing/health"))).status;
+  eq(await s.attempt(1000), true, "written");
+  eq(await health(), 200, "healthy after the success");
+  value = JSON.stringify(ANA); // a changed set is written again, and crud answers NotReady: the wait is for a start, not for a service that was up
+  status = 503;
+  await quiet(async () => { eq(await s.attempt(2000), false, "not written"); });
+  eq(await health(), 503, "a revoked grant may be honoured: unhealthy");
+  status = 204;
+  eq(await s.attempt(3000), true, "written again");
+  eq(await health(), 200, "a later success is healthy again");
+});
+
+Deno.test("a failure no wait can mend in the startup window stays on /billing/health through a later not-ready, until a success", async () => {
+  let answer = () => Response.json({ code: "22P02" }, { status: 400 });
+  const { s, health } = healthStage(() => answer());
+  await quiet(async () => { eq(await s.attempt(1000), false, "refused"); });
+  eq(await health(), [503, { error: "grants not written" }], "unhealthy");
+  answer = () => new Response("", { status: 503 });
+  await quiet(async () => { eq(await s.attempt(2000), false, "now only not up yet"); });
+  eq(await health(), [503, { error: "grants not written" }], "the wait does not clear what was found wrong");
+  answer = () => new Response(null, { status: 204 });
+  eq(await s.attempt(3000), true, "written");
+  eq(await health(), [200, { ok: true }], "a success clears it");
+});
+
 Deno.test("what a failed grants call is: not up yet, or a failure", async () => {
   const cases: [string, () => Response, boolean][] = [
     ["connection refused", () => { throw new TypeError("error sending request", { cause: new Error("tcp connect error: Connection refused (os error 61)") }); }, true],
