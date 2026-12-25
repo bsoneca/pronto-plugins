@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"encoding/json"
 	"list"
 	"strings"
 
@@ -24,7 +25,8 @@ _production: schema.#Manifests & {
 	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
 }
 
-// o, but for its containers' PGRST_DB_POOL (crudPool, which upstream's render does not set): the one thing the engine adds to crud.
+// o, but for its containers' PGRST_DB_POOL (crudPool, which upstream's render does not set): the one thing the engine adds to crud; and for the readiness and liveness
+// probes' timing, which the engine tunes (Release.probes, scale_database.cue holds them).
 _withoutPool: {
 	in: {...}
 	out: {
@@ -36,7 +38,7 @@ _withoutPool: {
 				spec: {
 					for k, v in in.spec.template.spec if k != "containers" {(k): v}
 					containers: [for c in in.spec.template.spec.containers {
-						for k, v in c if k != "env" {(k): v}
+						for k, v in c if k != "env" && k != "readinessProbe" && k != "livenessProbe" {(k): v}
 						if c.env != _|_ {env: [for e in c.env if e.name != "PGRST_DB_POOL" {e}]}
 					}]
 				}
@@ -55,10 +57,13 @@ cases: {
 		_got:       _nsLabels
 		_want:      {"pronto.dev/release": "app"}
 		_untouched: [for o in _production.objects if o.kind != "Namespace" && o.metadata.name != "app-initdb" {
-			if o.metadata.name == "app-crud" && o.kind == "Deployment" {(_withoutPool & {in: o}).out}
-			if o.metadata.name != "app-crud" || o.kind != "Deployment" {o}
+			if o.kind == "Deployment" {(_withoutPool & {in: o}).out}
+			if o.kind != "Deployment" {o}
 		}]
-		_upstream:  [for o in _production.upstream if o.kind != "Namespace" && o.metadata.name != "app-initdb" {o}]
+		_upstream:  [for o in _production.upstream if o.kind != "Namespace" && o.metadata.name != "app-initdb" {
+			if o.kind == "Deployment" {(_withoutPool & {in: o}).out}
+			if o.kind != "Deployment" {o}
+		}]
 		same:       list.MinItems(len(_upstream)) & _untouched
 		same:       _upstream
 	}
@@ -175,7 +180,7 @@ cases: {
 }
 
 // A preview's namespace and host, and no backups in it.
-_withBackups: _base & {backups: {bucket: "b", path: "app/db"}}
+_withBackups: _base & {backups: {bucket: "bkt", path: "app/db"}}
 _preview: schema.#Manifests & {
 	release:  schema.#Release & _withBackups & {preview: "rc", hosts: rc: "rc.example.com"}
 	upstream: (_fixture & {ns: "app-rc", host: "rc.example.com", reg: release.environment.registry}).objects
@@ -184,6 +189,26 @@ _previewNoHost: schema.#Release & _base & {preview: "pr-3"}
 _prodBackups: schema.#Manifests & {
 	release:  schema.#Release & _withBackups
 	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+}
+
+// The same database's backups at Contabo, at Google with a stored key, with the token beside the key, and with the token alone.
+_google: {provider: "projects/1/locations/global/workloadIdentityPools/backup-node/providers/node-k3s", serviceAccount: "backup-app@proj-1.iam.gserviceaccount.com", project: "proj-1"}
+_googleKey: schema.#Manifests & {
+	release:  schema.#Release & _base & {backups: {bucket: "bkt", path: "app/db", google: {}}}
+	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+}
+_googleBoth: schema.#Manifests & {
+	release:  schema.#Release & _base & {backups: {bucket: "bkt", path: "app/db", google: {token: _google}}}
+	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+}
+_googleKeyless: schema.#Manifests & {
+	release:  schema.#Release & _base & {backups: {bucket: "bkt", path: "app/db", google: {token: _google, keyless: true}}}
+	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+}
+_of: {
+	kind: string
+	m:    _
+	out:  [for o in m.objects if o.kind == kind {o}][0]
 }
 
 cases: {
@@ -234,7 +259,130 @@ cases: {
 			plugin:   _db.spec.plugins[0].parameters.barmanObjectName
 			wal:      _db.spec.plugins[0].isWALArchiver
 		}
-		_want: {store: "app-backup", dest: "s3://b/app/db", secret: "app-backup-s3", retain: "30d", schedule: "app-nightly", method: "plugin", plugin: "app-backup", wal: true}
+		_want: {store: "app-backup", dest: "s3://bkt/app/db", secret: "app-backup-s3", retain: "30d", schedule: "app-nightly", method: "plugin", plugin: "app-backup", wal: true}
+	}
+	"every store is gzip for base backups and WAL and is cleaned every 6 hours, whatever the store": {
+		_got: [for m in [_prodBackups, _googleKey, _googleBoth, _googleKeyless] {
+			let o = (_of & {kind: "ObjectStore", "m": m}).out
+			true & (({data: o.spec.configuration.data, wal: o.spec.configuration.wal, sidecar: o.spec.instanceSidecarConfiguration}) == (_gzipEvery))
+		}]
+		// logLevel is what the API server adds: stated, so the file equals the live object.
+		_gzipEvery: {data: {compression: "gzip"}, wal: {compression: "gzip"}, sidecar: {retentionPolicyIntervalSeconds: 21600, logLevel: "info"}}
+		_want: [true, true, true, true]
+	}
+	"a store at Contabo renders as before, apart from gzip and its cleaning interval": {
+		_store: (_of & {kind: "ObjectStore", m: _prodBackups}).out
+		_got:   true & ((_store) == (_expected))
+		_expected: {
+			apiVersion: "barmancloud.cnpg.io/v1"
+			kind:       "ObjectStore"
+			metadata: {name: "app-backup", namespace: "app"}
+			spec: {
+				configuration: {
+					destinationPath: "s3://bkt/app/db"
+					endpointURL:     "https://usc1.contabostorage.com"
+					s3Credentials: {
+						accessKeyId:     {name: "app-backup-s3", key: "ACCESS_KEY_ID"}
+						secretAccessKey: {name: "app-backup-s3", key: "ACCESS_SECRET_KEY"}
+					}
+					data: compression: "gzip"
+					wal: compression:  "gzip"
+				}
+				retentionPolicy: "30d"
+				instanceSidecarConfiguration: {retentionPolicyIntervalSeconds: 21600, logLevel: "info"}
+			}
+		}
+		_want: true
+	}
+	"a stored key at Google changes only the store: the Cluster renders exactly as it did at Contabo, so no pod is replaced": {
+		_store: (_of & {kind: "ObjectStore", m: _googleKey}).out.spec
+		_got: {
+			cluster: true & (((_of & {kind: "Cluster", m: _googleKey}).out) == ((_of & {kind: "Cluster", m: _prodBackups}).out))
+			others:  true & (([for o in _googleKey.objects if o.kind != "ObjectStore" {o}]) == ([for o in _prodBackups.objects if o.kind != "ObjectStore" {o}]))
+			store:   true & ((_store) == (_expected))
+		}
+		// A Google store keeps 21 days; Contabo's keeps 30.
+		_expected: {
+			configuration: {
+				destinationPath: "gs://bkt/app/db"
+				googleCredentials: applicationCredentials: {name: "app-backup-gcs", key: "credentials.json"}
+				data: compression: "gzip"
+				wal: compression:  "gzip"
+			}
+			retentionPolicy: "21d"
+			instanceSidecarConfiguration: {retentionPolicyIntervalSeconds: 21600, logLevel: "info"}
+		}
+		_want: {cluster: true, others: true, store: true}
+	}
+	"the token beside the key changes only the Cluster and adds the credential file: its store is the stored key's": {
+		_c:   (_of & {kind: "Cluster", m: _googleBoth}).out
+		_k:   (_of & {kind: "Cluster", m: _prodBackups}).out
+		_cfg: (_of & {kind: "ConfigMap", m: _googleBoth}).out
+		_got: {
+			store:  true & (((_of & {kind: "ObjectStore", m: _googleBoth}).out) == ((_of & {kind: "ObjectStore", m: _googleKey}).out))
+			// the Cluster is Contabo's but for the two fields the token needs
+			spec:   true & (({for k, v in _c.spec if k != "projectedVolumeTemplate" && k != "env" {(k): v}}) == (_k.spec))
+			volume: true & ((_c.spec.projectedVolumeTemplate) == (_volume))
+			env:    true & ((_c.spec.env) == (_env))
+			// the ConfigMap the volume asks for is the one that is rendered
+			asked:  _c.spec.projectedVolumeTemplate.sources[1].configMap.name
+			made:   _cfg.metadata.name
+			file:   _cfg.data."credentials.json"
+			secret: _googleBoth.release.backups.credentials
+		}
+		_volume: sources: [
+			{serviceAccountToken: {path: "token", audience: "backup-node", expirationSeconds: 3600}},
+			{configMap: {name: "app-backup-google", items: [{key: "credentials.json", path: "credentials.json"}]}},
+		]
+		_env: [
+			{name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/projected/credentials.json"},
+			{name: "GOOGLE_CLOUD_PROJECT", value: "proj-1"},
+		]
+		_want: {
+			store: true, spec: true, volume: true, env: true
+			asked: "app-backup-google"
+			made:  "app-backup-google"
+			file: json.Marshal({
+				type:               "external_account"
+				audience:           "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/backup-node/providers/node-k3s"
+				subject_token_type: "urn:ietf:params:oauth:token-type:jwt"
+				token_url:          "https://sts.googleapis.com/v1/token"
+				credential_source: file: "/projected/token"
+				service_account_impersonation_url: "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/backup-app@proj-1.iam.gserviceaccount.com:generateAccessToken"
+			})
+			secret: "app-backup-gcs"
+		}
+	}
+	"the token alone switches the store to the pod's own sign-in and the release reads no Secret: its Cluster is the token and key's": {
+		// barman-cloud refuses a Google store with no `googleCredentials`; `gkeEnvironment` and no key leave the pod's own environment to sign in.
+		_store: (_of & {kind: "ObjectStore", m: _googleKeyless}).out.spec
+		_got: {
+			cluster: true & (((_of & {kind: "Cluster", m: _googleKeyless}).out) == ((_of & {kind: "Cluster", m: _googleBoth}).out))
+			file:    true & (((_of & {kind: "ConfigMap", m: _googleKeyless}).out) == ((_of & {kind: "ConfigMap", m: _googleBoth}).out))
+			store:   true & ((_store) == (_expected))
+			secret:  _googleKeyless.release.backups.credentials
+		}
+		_expected: {
+			configuration: {
+				destinationPath: "gs://bkt/app/db"
+				googleCredentials: gkeEnvironment: true
+				data: compression: "gzip"
+				wal: compression:  "gzip"
+			}
+			retentionPolicy: "21d"
+			instanceSidecarConfiguration: {retentionPolicyIntervalSeconds: 21600, logLevel: "info"}
+		}
+		_want: {cluster: true, file: true, store: true, secret: null}
+	}
+	"a Google store under database.backup, the path Studio takes, is the same store": {
+		_t: _tuned & {release: database: backup: {bucket: "bkt", path: "app/db", google: {token: _google, keyless: true}}}
+		_got: {
+			dest:  [for o in _t.objects if o.kind == "ObjectStore" {o.spec.configuration.destinationPath}][0]
+			creds: [for o in _t.objects if o.kind == "ObjectStore" {o.spec.configuration.googleCredentials}][0]
+			env:   [for e in _t.cluster.spec.env {e.name}]
+			maps:  [for o in _t.objects if o.kind == "ConfigMap" && o.metadata.name == "app-backup-google" {o.metadata.name}]
+		}
+		_want: {dest: "gs://bkt/app/db", creds: {gkeEnvironment: true}, env: ["GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT"], maps: ["app-backup-google"]}
 	}
 	"a tenant gets a quota, a limit range and no more": {
 		_t: schema.#Manifests & {

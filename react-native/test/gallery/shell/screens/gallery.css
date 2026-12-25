@@ -1,0 +1,10 @@
+.screen { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.line { display: flex; gap: 12px; align-items: center; }
+input, textarea, select { border: 2px solid #336699; border-radius: 6px; padding: 8px; font-size: 16px; color: #111111; background-color: #ffffff; }
+#fade { height: 24px; background-image: linear-gradient(90deg, #ff0000, #0000ff); }
+#tiles { height: 24px; background-color: #00ff00; background-image: url(/shell/img/wide.png); background-size: cover; }
+#stripes { height: 24px; background-image: linear-gradient(90deg, #000000 10px, #ffffff 10px); background-size: 40px 100%; }
+#bevel { height: 24px; background-color: #808080; border-style: solid; border-width: 4px; border-color: #ffffff #000000 #000000 #ffffff; }
+#card { padding: 12px; background-color: #ffffff; border-radius: 0 16px 0 16px; box-shadow: 0 4px 12px #000000; border-top: 0; opacity: 0.9; }
+#scene { height: 120px; }
+#dock { position: fixed; left: 0; right: 0; bottom: 0; height: 40px; background-color: #ff00ff; color: #ffffff; }

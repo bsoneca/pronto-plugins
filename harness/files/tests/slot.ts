@@ -2337,8 +2337,8 @@ export const retryClaim = (attempt: number, claimed: number, signal: string | nu
 export const recordMem = (claimed: number, resident: number) => Math.round(Math.max(claimed, resident) * 100) / 100;
 const killedFor = (pid: number) => {
   const dir = Deno.env.get("CUE_WATCHDOG_DIR") ?? `${Deno.env.get("HOME")}/.cache/pronto/cue-watchdog`;
-  // Read once and removed: a later process given the same pid is not taken for it.
-  try { const why = Deno.readTextFileSync(`${dir}/killed/${pid}`).trim().split(" ")[0]; Deno.removeSync(`${dir}/killed/${pid}`); return why; } catch { return ""; }
+  // Read once and renamed (<pid>.read, which the cue wrapper still finds for its signal line and the watchdog removes after a day): a later process given the same pid is not taken for it.
+  try { const why = Deno.readTextFileSync(`${dir}/killed/${pid}`).trim().split(" ")[0]; Deno.renameSync(`${dir}/killed/${pid}`, `${dir}/killed/${pid}.read`); return why; } catch { return ""; }
 };
 
 // The run owner (PRONTO-684: every gate stops what it starts). A run is the command a claim runs and everything
@@ -2359,15 +2359,40 @@ const killedFor = (pid: number) => {
 // gone), a library or symbol that cannot be opened, fail the run, with their cause. Another uid's EPERM is skipped.
 // The ledger, <pool>/runs/<rootpid>-<rootstart>, says which runs are live: a claim inside one does not own.
 const ESRCH = 3, EPERM = 1;
+// What one read of the process table may spend waiting in all, over every pid it read again (ms).
+const TABLE_RETRY_MS = 200;
 // A read that timed out or was interrupted says nothing about the pid: read again, a few times, before it counts.
 // macOS: EINTR 4, EAGAIN 35, ETIMEDOUT 60 (2026-11-26: "pid 1644 could not be read (errno 60)" failed a gate after lint
 // passed); Linux: EINTR 4, EAGAIN 11, ETIMEDOUT 110. A read that fails every time still fails, closed. `pause` is given
 // so a case runs without waiting.
 export const TRANSIENT_ERRNO: Readonly<Record<"darwin" | "linux", readonly number[]>> = { darwin: [4, 35, 60], linux: [4, 11, 110] };
-export function readAgain(read: () => PidRow, transient: readonly number[], tries = 3, pause: (ms: number) => void = (ms) => { const end = performance.now() + ms; while (performance.now() < end) { /* wait */ } }): PidRow {
+// Waits `ms` asleep, not by keeping a core busy: a thread's wait on a value nothing sets ends only at its timeout.
+export const sleepSync = (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+// `budget.left` (ms) is what one table read may spend waiting in all: a machine whose reads keep timing out is not waited on for
+// ever; a pause that would pass it is not taken, and the row stays as it was read, with its errno, so it fails closed.
+export function readAgain(read: () => PidRow, transient: readonly number[], tries = 3, pause: (ms: number) => void = sleepSync, budget?: { left: number }): PidRow {
   let r = read();
-  for (let i = 1; i < tries && r.errno !== undefined && transient.includes(r.errno); i++) { pause(10 * i); r = read(); }
+  for (let i = 1; i < tries && r.errno !== undefined && transient.includes(r.errno); i++) {
+    const ms = 10 * i;
+    if (budget) { if (ms > budget.left) break; budget.left -= ms; }
+    pause(ms); r = read();
+  }
   return r;
+}
+// What a failed read of /proc/<pid> says, as the errno a darwin read gives: a pid gone (ESRCH), one that is not ours to read
+// (EPERM), a read interrupted, out of tries or timed out (EINTR 4, EAGAIN 11, ETIMEDOUT 110: read again), anything else -1.
+// No errno is never taken for a pid that is gone.
+export const linuxErrno = (e: unknown): number =>
+  e instanceof Deno.errors.NotFound ? ESRCH : e instanceof Deno.errors.PermissionDenied ? EPERM
+  : e instanceof Deno.errors.Interrupted ? 4 : e instanceof Deno.errors.WouldBlock ? 11 : e instanceof Deno.errors.TimedOut ? 110 : -1;
+// A foreign call and the errno it left: errno is zeroed just before it, so a value read after it is the call's own and never an
+// earlier call's (a pid that exits mid-read must not look like a timeout from before). 0 after a failed call is read as unknown (-1) by the caller.
+export function callErrno<T>(errnoloc: () => Deno.PointerValue, call: () => T): { r: T; errno: number } {
+  const at = errnoloc() as Deno.PointerObject;
+  const cell = new Int32Array(Deno.UnsafePointerView.getArrayBuffer(at, 4));
+  cell[0] = 0;
+  const r = call();
+  return { r, errno: cell[0] };
 }
 export type PidRow = { pid: number; errno?: number; uid?: number; start?: number; ppid?: number; responsible?: number; zombie?: boolean;
   // Linux, for a child of the supervisor only: the PRONTO_RUN its environ carries, or that it could not be read.
@@ -2489,11 +2514,18 @@ const orphaned = async () => {
     await Promise.race([child.status, sleep(10000)]);
     if (!finished) { try { child.kill("SIGKILL"); } catch { /* gone */ } await Promise.race([child.status, sleep(5000)]); }
   }
-  const rec = m.recordOf(m.readRecords(), Deno.pid, superpid, superstart);
+  // The supervisor may have died before it recorded this keeper as the run's root (PRONTO-5008): the run is then known by what this
+  // keeper knows of itself, its pid and its start time, which is all the members are attributed to.
+  const mine = sys.row(Deno.pid);
+  const rec = m.recordOf(m.readRecords(), Deno.pid, superpid, superstart)
+    ?? (mine.errno === undefined && mine.start !== undefined ? { rootpid: Deno.pid, rootstart: mine.start, superpid, superstart, uid: sys.uid, what: "keeper", state: "running" } : undefined);
+  const runs = (Deno.env.get("STACK_POOL") || "/tmp/pronto-stacks") + "/runs";
   if (rec) {
     await m.stopMembers(sys, rec);
-    try { Deno.removeSync((Deno.env.get("STACK_POOL") || "/tmp/pronto-stacks") + "/runs/" + rec.rootpid + "-" + rec.rootstart); } catch { /* gone */ }
+    try { Deno.removeSync(runs + "/" + rec.rootpid + "-" + rec.rootstart); } catch { /* gone */ }
   }
+  // What the dead supervisor left pending, between its spawn and the root's name, is nobody's.
+  try { for (const e of Deno.readDirSync(runs)) if (e.name.startsWith("pending-" + superpid + "-" + superstart + "-")) Deno.removeSync(runs + "/" + e.name); } catch { /* none */ }
   try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ }
 };
 let sys, tick = 0;
@@ -2711,8 +2743,8 @@ export function ownSys(): RealSys {
   };
   const darwinRow = (pid: number): PidRow => {
     const info = new Uint8Array(136);
-    const n = sym.proc_pidinfo(pid, 3, 0n, info, 136) as number;
-    if (n !== 136) return { pid, errno: errno() || -1 };
+    const { r: n, errno: err } = callErrno(sym.errnoloc, () => sym.proc_pidinfo(pid, 3, 0n, info, 136) as number);
+    if (n !== 136) return { pid, errno: err || -1 };
     const dv = new DataView(info.buffer);
     const row: PidRow = { pid, uid: dv.getUint32(20, true), ppid: dv.getUint32(16, true), zombie: dv.getUint32(4, true) === 5,
       start: Number(dv.getBigUint64(120, true)) * 1e6 + Number(dv.getBigUint64(128, true)) };
@@ -2720,8 +2752,8 @@ export function ownSys(): RealSys {
   };
   const withResponsible = (row: PidRow): PidRow => {
     if (row.errno !== undefined || row.uid !== uid || row.zombie) return row;
-    const r = sym.responsibility_get_pid_responsible_for_pid(row.pid) as number;
-    return r > 0 ? { ...row, responsible: r } : { ...row, errno: errno() || -1 };
+    const { r, errno: err } = callErrno(sym.errnoloc, () => sym.responsibility_get_pid_responsible_for_pid(row.pid) as number);
+    return r > 0 ? { ...row, responsible: r } : { ...row, errno: err || -1 };
   };
   const linuxRow = (pid: number): PidRow => {
     try {
@@ -2736,7 +2768,7 @@ export function ownSys(): RealSys {
       }
       return row;
     } catch (e) {
-      return { pid, errno: e instanceof Deno.errors.NotFound ? ESRCH : e instanceof Deno.errors.PermissionDenied ? EPERM : -1 };
+      return { pid, errno: linuxErrno(e) };
     }
   };
   const readRow = (pid: number) => linux ? linuxRow(pid) : withResponsible(darwinRow(pid));
@@ -2745,15 +2777,17 @@ export function ownSys(): RealSys {
     if (linux) {
       let pids: number[];
       try { pids = [...Deno.readDirSync("/proc")].filter((e) => /^[0-9]+$/.test(e.name)).map((e) => Number(e.name)); } catch (e) { return { os: "linux", uid, listError: `/proc: ${e instanceof Error ? e.message : e}`, rows: [] }; }
-      return { os: "linux", uid, rows: pids.map(linuxRow) };
+      const budget = { left: TABLE_RETRY_MS };
+      return { os: "linux", uid, rows: pids.map((p) => readAgain(() => linuxRow(p), TRANSIENT_ERRNO.linux, 3, sleepSync, budget)) };
     }
     let cap = (sym.proc_listallpids(null, 0) as number);
     if (!(cap > 0)) return { os: "darwin", uid, listError: `proc_listallpids sizing returned ${cap} (errno ${errno()})`, rows: [] };
+    const budget = { left: TABLE_RETRY_MS };
     for (let tries = 0; tries < 5; tries++) {
       const buf = new Int32Array(cap + 256 + (cap >> 1));
       const got = sym.proc_listallpids(ptr(buf), buf.byteLength) as number;
       if (got <= 0) return { os: "darwin", uid, listError: `proc_listallpids returned ${got} (errno ${errno()})`, rows: [] };
-      if (got < buf.length) return { os: "darwin", uid, rows: [...buf.subarray(0, got)].filter((p) => p > 0).map((p) => readAgain(() => withResponsible(darwinRow(p)), TRANSIENT_ERRNO.darwin)) };
+      if (got < buf.length) return { os: "darwin", uid, rows: [...buf.subarray(0, got)].filter((p) => p > 0).map((p) => readAgain(() => withResponsible(darwinRow(p)), TRANSIENT_ERRNO.darwin, 3, sleepSync, budget)) };
       cap = buf.length * 2;
     }
     return { os: "darwin", uid, listError: "the process list kept growing while it was read", rows: [] };
@@ -2766,13 +2800,13 @@ export function ownSys(): RealSys {
     if (now.start !== start) return "changed";
     if (now.zombie) return "gone";
     if (linux) {
-      const fd = sym.syscall(434n, BigInt(pid), 0n, 0n, 0n) as number | bigint;
-      if (Number(fd) < 0) return errno() === ESRCH ? "gone" : `pidfd_open: errno ${errno()}`;
+      const { r: fd, errno: openErr } = callErrno(sym.errnoloc, () => sym.syscall(434n, BigInt(pid), 0n, 0n, 0n) as number | bigint);
+      if (Number(fd) < 0) return openErr === ESRCH ? "gone" : `pidfd_open: errno ${openErr}`;
       try {
         // The pid may have been another process when the pidfd was opened: its start time is checked once more, through it.
         if (row(pid).start !== start) return "changed";
-        const r = Number(sym.syscall(424n, BigInt(fd), BigInt(SIG[sig]), 0n, 0n));
-        return r === 0 ? "sent" : errno() === ESRCH ? "gone" : `pidfd_send_signal: errno ${errno()}`;
+        const { r, errno: sendErr } = callErrno(sym.errnoloc, () => Number(sym.syscall(424n, BigInt(fd), BigInt(SIG[sig]), 0n, 0n)));
+        return r === 0 ? "sent" : sendErr === ESRCH ? "gone" : `pidfd_send_signal: errno ${sendErr}`;
       } finally { sym.close(Number(fd)); }
     }
     try { Deno.kill(pid, sig); return "sent"; } catch (e) { return e instanceof Deno.errors.NotFound ? "gone" : e instanceof Error ? e.message : String(e); }

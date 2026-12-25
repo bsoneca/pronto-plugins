@@ -1638,3 +1638,26 @@ cases: "a refused post is judged by its body, each part alone, and a failure nev
 		{get: "at", expect: ["GET /auth/oidc/google/start?a=x"], why: "an empty body is no body"},
 	]
 }
+
+// What an http step does with a redirect it was answered (harness/files/tests/scenarios/redirect.ts): a write is never sent again by a
+// 307, 308 or any 3xx but 301, 302 and 303; a 303, or a 301/302 after a write, asks again as GET; a read follows.
+cases: "an http step asks a write again only after a 301, 302 or 303, as GET; any other 3xx is its answer, even with a Location that is no address": {
+	suite: "harness"
+	steps: [
+		{call: "harness.redirect", args: [307, "POST", "/x"], expect: "answer", why: "a 307 would send the write again with its body"},
+		{call: "harness.redirect", args: [308, "DELETE", "http://door.test:9/x"], expect: "answer", why: "a 308 too, onto another port"},
+		{call: "harness.redirect", args: [307, "PUT", "http://["], expect: "answer", why: "the Location is not read: no address is no failure"},
+		{call: "harness.redirect", args: [300, "POST", "/x"], expect: "answer", why: "any other 3xx"},
+		{call: "harness.redirect", args: [304, "PATCH", "/x"], expect: "answer"},
+		{call: "harness.redirect", args: [305, "POST", "http://id.door.test/x"], expect: "answer"},
+		{call: "harness.redirect", args: [307, "POST"], expect: "answer", why: "no Location: its answer, as before"},
+		{call: "harness.redirect", args: [303, "POST", "/x"], expect: "GET http://door.test/x", why: "a 303 asks again as GET, no body"},
+		{call: "harness.redirect", args: [301, "POST", "/x"], expect: "GET http://door.test/x", why: "a 301 after a write"},
+		{call: "harness.redirect", args: [302, "DELETE", "c"], expect: "GET http://door.test/a/c", why: "a 302 after a write, a relative Location"},
+		{call: "harness.redirect", args: [307, "GET", "/x"], expect: "same http://door.test/x", why: "a read follows a 307"},
+		{call: "harness.redirect", args: [308, "HEAD", "/x"], expect: "same http://door.test/x"},
+		{call: "harness.redirect", args: [300, "GET", "/x"], expect: "same http://door.test/x", why: "and any other 3xx"},
+		{call: "harness.redirect", args: [303, "GET", "/x"], expect: "GET http://door.test/x"},
+		{call: "harness.redirect", args: [302, "GET", "/x"], expect: "same http://door.test/x", why: "a read stays a read"},
+	]
+}

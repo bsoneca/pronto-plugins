@@ -677,14 +677,14 @@ export def migrating-secrets [items: list, objects: list]: nothing -> list<strin
 # Takes the Clusters `superuser-migrations` names (read once, at check time: `items`) off the superuser, as the namespace's publisher, before the release applies anything
 # else, by the engine's own patch and never one by hand. The patch is the rendered Cluster's spec, the object the dry run approved (the legacy Cluster predates the engine's
 # uid, image and field rules, which the admission policy judges on the whole object), with no `superuserSecret`. The server judges every patch first (a dry run), so a refusal stops
-# the release before any Cluster is written. Returns the names it patched.
-export def migrate-superuser [namespace: string, objects: list, items: list]: nothing -> list<string> {
+# the release before any Cluster is written. Returns the names it patched. `--dry-only` makes the dry runs alone: the release asks them before it registers a client, then patches.
+export def migrate-superuser [namespace: string, objects: list, items: list, --dry-only]: nothing -> list<string> {
 	let names = (superuser-migrations $items $objects)
 	let bodies = ($names | each {|n|
 		let c = ($objects | where {|o| ($o.kind? | default "") == "Cluster" and ($o.metadata?.name? | default "") == $n } | first)
 		{name: $n, body: ({spec: ($c.spec | upsert superuserSecret null)} | to json --raw)}
 	})
-	for dry in [true false] {
+	for dry in (if $dry_only { [true] } else { [true false] }) {
 		for b in $bodies {
 			let r = if $dry {
 				^kubectl patch $"cluster.postgresql.cnpg.io/($b.name)" -n $namespace --type merge --dry-run=server -p $b.body | complete

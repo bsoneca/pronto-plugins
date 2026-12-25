@@ -52,6 +52,46 @@ self=$(cd "$(dirname "$0")" && pwd)
 # C locale, whose decimal is a point. Under pt_BR `printf "%.1f"` says "20,0", which slot.ts refused,
 # and "20.00" in a learned file read as 20. Only awk's: cue and the commands under it keep the caller's.
 awk() { LC_ALL=C command awk "$@"; }
+# guardnote <exit code> <epoch it started>: the cue guard (machine/guard), a root daemon that stops the cues when together they
+# hold more than its limit, kills with SIGKILL and logs a line after the kill, with this wrapper among the killed process's
+# ancestors (anc=). When the run failed, this looks for that line and says on stderr that the guard stopped the run and
+# why, so a check that was killed does not just fail. Best effort: the exit code is never changed. A claimed run's exit is 137
+# (a killed process), so there the line is waited for, up to 0.4 s (the guard writes it within milliseconds of the kill); `time` (the run outside the pool) reports a killed
+# child as exit 1, like any failure, so there the line is looked for only when the guard's log was written since this run began, and then once more after 0.2 s.
+guardnote() {
+  [ "$1" != 0 ] || return 0
+  glog=${CUE_GUARD_LOG:-/var/log/dev.pronto.cue-guard.log}
+  [ -r "$glog" ] || return 0
+  gtry=1
+  if [ "$1" = 137 ]; then gtry=3
+  else
+    gm=$(stat -f %m "$glog" 2>/dev/null || stat -c %Y "$glog" 2>/dev/null)
+    [ "${gm:-0}" -ge "$2" ] 2>/dev/null || return 0
+    gtry=2
+  fi
+  gline=
+  while [ "$gtry" -gt 0 ]; do
+    gline=$(tail -n 300 "$glog" 2>/dev/null | awk -v me="$$" -v since="$2" '
+      function kv(k,   i) { for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) return substr($i, length(k) + 2); return "" }
+      / stopped pid=/ && kv("t") + 0 >= since + 0 && ("," kv("anc") ",") ~ ("," me ",") {
+        line = kv("workerGiB") " " kv("totalGiB") " " kv("limitGiB") " " kv("reason") " " ((kv("count") + 0 == 1 || kv("workerGiB") + 0 >= kv("limitGiB") + 0) ? "alone" : "shared") }
+      END { print line }')
+    [ -n "$gline" ] && break
+    gtry=$((gtry - 1)); [ "$gtry" -gt 0 ] && sleep 0.2
+  done
+  [ -n "$gline" ] || return 0
+  guardhit=1
+  set -- $gline
+  # A run that held the limit by itself is stopped again whenever it is run again: it is not told to wait. The log rounds to a tenth of a GiB, so a
+  # worker of 44.0 beside a limit of 44.0 is one that held it, and a stop of the only cue (count=1) is one that did alone.
+  if [ "$5" = alone ]; then
+    echo "cue: stopped by the cue guard (dev.pronto.cue-guard, log $glog): this evaluation alone held $1 GiB, which reaches the guard's limit of $3 GiB, so running it again stops it again. It needs a higher limit with the virtual machines off (PRONTO-4905). The exit code stays as the run had it." >&2
+  else
+    echo "cue: stopped by the cue guard (dev.pronto.cue-guard, log $glog): the cues on this Mac together held $2 GiB, over its limit of $3 GiB ($4), and this one held $1 GiB. The exit code stays as the run had it; run it again when other evaluations have finished." >&2
+  fi
+  return 0
+}
+
 # Machine-wide CUE_MEM_GB file (~/.config/pronto/cue-mem-gb, e.g. lowered 64 -> 52 for the factory VM):
 # read when CUE_MEM_GB is not set in the caller's environment so launchd jobs, shells and runners share one value.
 if [ -z "${CUE_MEM_GB:-}" ]; then
@@ -96,6 +136,9 @@ if [ -z "$real" ]; then
 fi
 [ -n "$CUE_BUDGET_WRAPPED" ] && exec "$real" "$@"
 export CUE_BUDGET_WRAPPED=1
+orig_args=$*
+# Not inherited from the environment: an exported value would make a passing run look killed.
+timekilled= guardhit= got_sig= sn_claimed=
 
 case "$1" in vet|export|eval|def|cmd|trim) ;; *) exec "$real" "$@" ;; esac
 [ "$CUE_BUDGET" = off ] && exec "$real" "$@"
@@ -251,6 +294,55 @@ cachelog() {
   } 2>/dev/null
   return 0
 }
+# signalnote <exit code> <epoch it started> <peak GB or empty>: a run that ended by a signal (an exit of 128 plus its number: a claimed run's 137, what
+# `time` re-raises outside the pool) leaves one line in ~/.cache/pronto/cue-signals.log (rotated at 1 MB), tab-separated: epoch, time, this wrapper's
+# pid, the signal, the folder, the arguments, its parents (pid:name, up to 8), the peak memory (GB), the watchdog's markers written since the run began
+# (cue pid:reason, any cue's, since a marker is named by the killed cue's pid, which this wrapper does not hold) and whether the cue guard's line was found.
+# It says so on stderr unless the guard's message already did. Best effort: the exit code is never changed and nothing is run again. Outside the pool `time` reports a SIGKILL of
+# its child as exit 1; cue's stderr is kept apart from `time`'s (descriptor 4), so `time`'s "command terminated abnormally" tells that from a failure of cue's own (GNU time writes
+# its own wording into the -o file instead and exits 128+signal, which is read as any signal). Limits: a caller's own descriptor 4 no longer reaches cue on that
+# path, and the peak of a failed claimed run is what slot.ts learned, which can be an older run's.
+signalnote() {
+  { [ "${timekilled:-}" = 1 ] || [ -n "${got_sig:-}" ] || { [ "$1" -gt 128 ] && [ "$1" -le 159 ]; }; } 2>/dev/null || return 0
+  sn_written=
+  { if [ "${timekilled:-}" = 1 ]; then sn_sig=KILL
+    else
+      sn_sig=$(kill -l $(( $1 - 128 )) 2>/dev/null); sn_sig=${sn_sig:-$(( $1 - 128 ))}
+      # A pipe closed by its reader (`cue ... | head`) is not a failure of the run.
+      [ "$sn_sig" != PIPE ] || [ -n "${got_sig:-}" ] || return 0
+    fi
+    if [ -n "${got_sig:-}" ]; then sn_sig="$got_sig(sent-to-the-wrapper)"
+    elif [ "${sn_claimed:-}" = 1 ] && { [ "$1" = 129 ] || [ "$1" = 130 ]; }; then sn_sig="$([ "$1" = 129 ] && echo HUP || echo INT)-to-cue-or-its-claim($1)"; fi
+    sn_par=; sn_p=$$; sn_i=0
+    while [ "$sn_i" -lt 8 ] && [ "${sn_p:-0}" -gt 1 ]; do
+      sn_pp=; sn_comm=
+      read -r sn_pp sn_comm <<EOF || break
+$(ps -o ppid=,comm= -p "$sn_p" 2>/dev/null)
+EOF
+      [ -n "$sn_pp" ] || break
+      sn_par="$sn_par${sn_par:+ }$sn_p:${sn_comm##*/}"
+      sn_p=${sn_pp:-0}; sn_i=$((sn_i + 1))
+    done
+    sn_dir=${CUE_WATCHDOG_DIR:-${HOME:-/tmp}/.cache/pronto/cue-watchdog}/killed
+    sn_min=$(( ( $(date +%s) - $2 ) / 60 + 1 ))
+    sn_wd=
+    # A marker is <pid> until slot.ts has read it for its retry, <pid>.read after.
+    for sn_f in $(find "$sn_dir" -type f -mmin "-$sn_min" -exec ls -t {} + 2>/dev/null | head -5); do sn_b=${sn_f##*/}; sn_wd="$sn_wd${sn_wd:+ }${sn_b%.read}:$(cut -d' ' -f1 "$sn_f" 2>/dev/null)"; done
+    sn_log=${CUE_SIGNAL_LOG:-${HOME:-${TMPDIR:-/tmp}}/.cache/pronto/cue-signals.log}
+    mkdir -p "${sn_log%/*}"
+    sn_sz=$(wc -c < "$sn_log" 2>/dev/null | tr -d ' ')
+    [ "${sn_sz:-0}" -gt 1048576 ] && mv -f "$sn_log" "$sn_log.1"
+    # Arguments can hold values: the log is the user's alone, whatever mode an older one had.
+    ( umask 077; : >> "$sn_log" ) && for sn_c in "$sn_log" "$sn_log.1"; do [ -f "$sn_c" ] && [ ! -L "$sn_c" ] && chmod 600 "$sn_c"; done
+    sn_args=$(printf '%s' "$orig_args" | tr '\t\n' '  ')
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$$" "$sn_sig" "$(printf '%s' "$(pwd)" | tr '\t\n' '  ')" "$sn_args" "$sn_par" "${3:-unknown}" "${sn_wd:-none}" "$([ "${guardhit:-}" = 1 ] && echo guard || echo no)" >> "$sn_log" && sn_written=1
+  } 2>/dev/null
+  if [ "${guardhit:-}" != 1 ]; then
+    if [ -n "$sn_written" ]; then echo "cue: ended by signal $sn_sig (exit $1): one line with the time, folder, arguments, parents, peak memory and the watchdog's markers is in $sn_log. The exit code stays as it is and nothing is run again." >&2
+    else echo "cue: ended by signal $sn_sig (exit $1); the line for it could not be written to ${sn_log:-the signal log}. The exit code stays as it is and nothing is run again." >&2; fi
+  fi
+  return 0
+}
 logkind=; outcome=unkeyed; saved=0
 vetted=$self/cue-budget/vetted.ts
 [ -f "$vetted" ] || vetted=$self/vetted.ts
@@ -310,17 +402,30 @@ if [ "$mem" = 0 ]; then
   # its stdin kept, which a background command would lose.
   if { : <&0; } 2>/dev/null; then exec 3<&0; else exec 3</dev/null; fi
   started=$(date +%s)
+  # A caller with stderr closed: `4>&2` would fail and lose the run.
+  ( : >&2 ) || exec 2>/dev/null
   if [ -z "$measure" ]; then
     if [ -n "$exportpath" ]; then "$real" "$@" <&3 >"$out" & else "$real" "$@" <&3 & fi
   elif [ "$measure" = -l ]; then
-    if [ -n "$exportpath" ]; then /usr/bin/time -l -o "$t" "$real" "$@" <&3 >"$out" & else /usr/bin/time -l -o "$t" "$real" "$@" <&3 & fi
+    # cue gets the caller's stderr (descriptor 4) and `time` its own file ($t.err): a killed child makes `time` print "command terminated abnormally"
+    # on its stderr, which is what tells a SIGKILL (time exits 1 for it) from a cue that failed by itself. `exec` keeps the pid, so signals reach cue.
+    if [ -n "$exportpath" ]; then /usr/bin/time -l -o "$t" sh -c 'exec "$@" 2>&4 4>&-' sh "$real" "$@" <&3 >"$out" 4>&2 2>"$t.err" & else /usr/bin/time -l -o "$t" sh -c 'exec "$@" 2>&4 4>&-' sh "$real" "$@" <&3 4>&2 2>"$t.err" & fi
   else
     if [ -n "$exportpath" ]; then /usr/bin/time -f '%M %e %U %S' -o "$t" "$real" "$@" <&3 >"$out" & else /usr/bin/time -f '%M %e %U %S' -o "$t" "$real" "$@" <&3 & fi
   fi
   pid=$!
-  trap 'pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null' TERM INT HUP
+  trap 'kill -0 "$pid" 2>/dev/null && got_sig=TERM; pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null' TERM
+  trap 'kill -0 "$pid" 2>/dev/null && got_sig=INT; pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null' INT
+  trap 'kill -0 "$pid" 2>/dev/null && got_sig=HUP; pkill -TERM -P "$pid" 2>/dev/null; kill -TERM "$pid" 2>/dev/null' HUP
   wait "$pid"; code=$?
   while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
+  # What `time` itself said, in the caller's stderr after cue's own: a SIGKILL of the child is exit 1 plus "command terminated abnormally".
+  timekilled=
+  if [ -s "$t.err" ]; then
+    cat "$t.err" >&2
+    if [ "$code" = 1 ] && grep -q 'command terminated abnormally' "$t.err" 2>/dev/null; then timekilled=1; fi
+  fi
+  guardnote "$code" "$started"
   # Its peak (GB) into the learned file, its CPU seconds beside it (<id>.secs), its seconds for the store.
   measured=$(awk -v s="$scale" '{ gsub(",", ".") } /maximum resident set size/ { v = $1 } / real / { r = $1; c = $3 + $5 } /^[0-9]+ [0-9.]+ [0-9.]+ [0-9.]+$/ { v = $1; r = $2; c = $3 + $4 } END { if (v != "") printf "%.2f %.2f %.2f\n", v / s, r, c }' "$t" 2>/dev/null)
   if [ -n "$measured" ] && [ "$learned" != /dev/null ]; then
@@ -334,7 +439,8 @@ if [ "$mem" = 0 ]; then
     if [ -s "$learned.cores.$$" ]; then mv "$learned.cores.$$" "$learned.cores" 2>/dev/null; fi
     foldernote
   fi
-  rm -f "$t" "$learned.$$" "$learned.secs.$$" "$learned.cores.$$" 2>/dev/null
+  signalnote "$code" "$started" "${measured%% *}"
+  rm -f "$t" "$t.err" "$learned.$$" "$learned.secs.$$" "$learned.cores.$$" 2>/dev/null
   if [ -n "$exportpath" ]; then
     took=$(printf '%s\n' "$measured" | awk '{ print $2 }')
     [ -n "$took" ] || took=$(( $(date +%s) - started ))
@@ -404,9 +510,14 @@ else
   "$deno" run -A --no-config --no-lock "$slot" --mem "$mem" --cores-claim "$coresclaim" --wait-out "$waitfile" --mem-learn "$learned" --cores-learn "$cores" --what "cue ${folder:-.}" -- "$run" "$@" <&3 &
 fi
 pid=$!
-trap 'kill -TERM "$pid" 2>/dev/null' TERM INT HUP
+trap 'kill -0 "$pid" 2>/dev/null && got_sig=TERM; kill -TERM "$pid" 2>/dev/null' TERM
+trap 'kill -0 "$pid" 2>/dev/null && got_sig=INT; kill -TERM "$pid" 2>/dev/null' INT
+trap 'kill -0 "$pid" 2>/dev/null && got_sig=HUP; kill -TERM "$pid" 2>/dev/null' HUP
 wait "$pid"; code=$?
 while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
+guardnote "$code" "$started"
+sn_claimed=1
+signalnote "$code" "$started" "$(cut -d' ' -f1 "$learned" 2>/dev/null)"
 took=$(( $(date +%s) - started ))
 waited=$(cat "$waitfile" 2>/dev/null); waited=${waited:-0}
 [ "$waitfile" = /dev/null ] || rm -f "$waitfile"

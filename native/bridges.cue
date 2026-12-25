@@ -41,6 +41,11 @@ bridges: {
 	"__native_exit": {group: "app", result: "void", why: "the page went back past its first entry: the host leaves"}
 	"__native_open": {group: "app", args: ["string"], why: "an address the page left for: the system opens it"}
 	"__native_asset": {group: "assets", args: ["string"], result: "string", why: "a file the app ships, by its path"}
+	"__native_audio": {
+		group: "assets", args: ["int", "string", "int", "int"]
+		answers: {name: "__onAudio", args: ["int", "string"]}
+		why: "play an asset by id, path, offset and byte count (-1 for the whole file); an empty path stops that id"
+	}
 	"__native_uuid": {group: "crypto", result: "string", why: "a random UUID, as crypto.randomUUID"}
 	"__native_random": {group: "crypto", args: ["int"], result: "json", why: "n random bytes as a JSON list of integers, as crypto.getRandomValues"}
 	"__native_locale": {group: "locale", result: "string", why: "the device's language tag"}
@@ -81,6 +86,7 @@ callbacks: {
 	"__onLink": {args: ["string"], why: "the system opened the app at an address"}
 	"__goBack": {args: [], why: "the system's back"}
 	"__onTimer": {args: ["int"], why: "a timer fired"}
+	"__onAudio": {args: ["int", "string"], why: "a clip's id and playback state: playing, ended, stopped or error"}
 	"__onFetch": {args: ["int", "int", "json", "string"], why: "a response (id, status, headers, body)"}
 	"__onFetchFailed": {args: ["int", "string"], why: "a request failed (id, message)"}
 	"__onPasskey": {args: ["int", "bool", "json"], why: "a ceremony ended (id, whether it worked, the response or the error)"}

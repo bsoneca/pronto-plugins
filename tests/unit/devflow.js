@@ -157,7 +157,7 @@ function boardOf(seed) {
     },
     createIssue: (p, f) => {
       write('createIssue', f.name);
-      const made = { id: id('i'), name: f.name, sequence_id: issues[p].length + 100, state: f.state, priority: f.priority, description_html: f.description_html, labels: f.labels, project: p };
+      const made = { id: id('i'), name: f.name, sequence_id: issues[p].length + 100, state: f.state, priority: f.priority, description_html: f.description_html, labels: f.labels, parent: f.parent, project: p };
       issues[p].push(made);
       return { ...made };
     },
@@ -599,9 +599,10 @@ export async function filed(seed, flags) {
   const f = boardOf(seed);
   const flow = flowOf(seed);
   const ctx = await contextOf(f.board, flow, 'p-acme', false);
-  const r = await fileIssue(f.board, ctx, flags);
+  const r = await fileIssue(f.board, ctx, flags).catch((e) => ({ refused: String(e.message) }));
   const made = f.issues['p-acme'].find((i) => i.sequence_id >= 100);
-  return { ...r, writes: f.take(), priority: made.priority, labels: made.labels, madeState: ctx.stateName(made.state) };
+  if (!made) return { ...r, writes: f.take() };
+  return { ...r, writes: f.take(), parent: made.parent ?? null, priority: made.priority, labels: made.labels, madeState: ctx.stateName(made.state) };
 }
 
 /** `status` as the verb runs it (devflow/queue.ts status), `runs` times on one board with the cache the verb
@@ -2024,7 +2025,7 @@ export async function whyIssueRun(spec) {
   const f = boardOf(seed);
   const flow = { ...flowOf(seed), prs: { repos: MCP_REPOS, idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: ['review (practices)', 'review (security)'] } }, stuckHours: 6 };
   const calls = [];
-  const gh = mcpGh({ kinds: spec.kinds, timeline: spec.timeline }, calls);
+  const gh = mcpGh({ kinds: spec.kinds, timeline: spec.timeline, view: spec.view }, calls);
   const at = new Date(DEFAULT_NOW);
   const r = await whyIssue(f.board, 'p-acme', flow, 'ACME-1', at, { gh, repo: '/work/acme', git: () => Promise.resolve({ ok: false, out: '', err: '' }), say: (e) => String(e.message ?? e) });
   const lines = whyIssueLines(r, at);

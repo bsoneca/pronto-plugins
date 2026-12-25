@@ -425,6 +425,13 @@ cases: {
 		{call: "queue.filed", args: [{}, {title: "idea", app: "aprende"}]}, {pick: ["state", "priority", "labels.length", "writes"], expect: ["Backlog", "none", 0, ["createIssue idea", "addToModule aprende"]]},
 		{call: "queue.filed", args: [{}, {title: "idea", app: "nope"}]}, {pick: ["module", "writes"], expect: [null, ["createIssue idea"]]},
 	]}
+	"file --parent files the issue already linked to its umbrella, and an umbrella the board lacks is refused before anything is filed (PRONTO-1543)": {suite: "devflow", steps: [
+		{call: "queue.filed", args: [{issues: [{seq: 7, name: "umbrella", state: "Ready", module: "aprende"}]}, {title: "part", app: "aprende", parent: "ACME-7"}]}, {pick: ["key", "parent", "writes"], expect: ["ACME-101", "i-acme-7", ["createIssue part", "addToModule aprende"]], why: "the made issue carries the umbrella's id, as Plane's parent field takes it"},
+		{call: "queue.filed", args: [{issues: [{seq: 7, name: "umbrella", state: "Ready", module: "aprende"}]}, {title: "part", app: "aprende"}]}, {pick: ["parent"], expect: [null], why: "without --parent the issue has none"},
+		{call: "queue.filed", args: [{issues: [{seq: 7, name: "umbrella", state: "Ready", module: "aprende"}]}, {title: "orphan", app: "aprende", bug: true, parent: "ACME-99"}]}, {pick: ["refused", "writes"], expect: ["--parent ACME-99: plane GET /workspaces/acme/issues/ACME-99/: 404 {\"detail\":\"Not found.\"}", []], why: "no such umbrella: nothing is created, not the issue, not its bug label or module (the lookup comes before the label)"},
+		{call: "queue.filed", args: [{kind: "github-projects", issues: [{seq: 7, name: "umbrella", state: "Ready", module: "aprende"}]}, {title: "part", app: "aprende", bug: true, parent: "ACME-7"}]}, {pick: ["refused", "writes"], expect: ["--parent: this board keeps no parent link between issues", []], why: "a board without parent links refuses first: no bug label made, no issue, no module"},
+		{call: "queue.filed", args: [{issues: [{seq: 7, name: "umbrella", state: "Ready", module: "aprende"}]}, {title: "part", app: "aprende", parent: ""}]}, {pick: ["refused", "writes"], expect: ["--parent : plane GET /workspaces/acme/issues//: 404 {\"detail\":\"Not found.\"}", []], why: "an empty parent is a parent asked for, never an unlinked issue"},
+	]}
 	"restore puts a Cancelled issue back to the state its own history says it left, and nothing else (PRONTO-2046)": {suite: "devflow", steps: [
 		{call: "queue.restored", args: [{issues: [{seq: 4, name: "fix crash", state: "Cancelled", module: "aprende", created: "2026-11-01T10:00:00Z", moves: [
 			{state: "Implementing", from: "Ready", at: "2026-11-02T10:00:00Z"}, {state: "Review", from: "Implementing", at: "2026-11-03T10:00:00Z"},
@@ -496,6 +503,25 @@ cases: {
 		{call: "queue.waited", args: [{issues: [{seq: 238, name: "Flip daily_notify on in aprende", state: "Implementing", module: "aprende"}]}, "ACME-238", "https://github.com/acme/repo/pull/9"]}, {pick: ["state", "labels.length", "lines", "said", "writes"], expect: [
 			"Implementing", 1, ["ACME-238 waits for the release holding #9: it holds no slot until then"], ["<p>waits for the release holding #9</p>"], ["link i-acme-238 https://github.com/acme/repo/pull/9", "createLabel waits-release", "setLabels ACME-238 l-1", "comment i-acme-238"],
 		], why: "a flip issue still waits for the release holding the fix, the label made on first use"},
+	]}
+	"status names an issue in Review whose pull request merged, with no read beyond the ones it makes for stuck (PRONTO-5039)": {suite: "devflow", steps: [
+		{call: "queue.statusRuns", args: [{now: "2026-11-17T15:00:00Z", commit: "2026-11-17T14:00:00Z", issues: [
+			{seq: 4, name: "merged under it", state: "Review", module: "aprende", updated: "2026-11-17T09:00:00Z", links: ["https://github.com/acme/app/pull/9"]},
+			{seq: 5, name: "closed unmerged", state: "Review", module: "aprende", updated: "2026-11-17T09:00:00Z", links: ["https://github.com/acme/app/pull/10"]},
+			{seq: 6, name: "merged, another open", state: "Review", module: "aprende", updated: "2026-11-17T09:00:00Z", links: ["https://github.com/acme/app/pull/11", "https://github.com/acme/app/pull/12"]},
+			{seq: 8, name: "merged a minute ago", state: "Review", module: "aprende", updated: "2026-11-17T09:00:00Z", links: ["https://github.com/acme/app/pull/14"]},
+			{seq: 7, name: "merged but implementing", state: "Implementing", module: "aprende", updated: "2026-11-17T09:00:00Z", links: ["https://github.com/acme/app/pull/13"]},
+		], prRead: {
+			"https://github.com/acme/app/pull/9": {read: true, pr: null, merged: "2026-11-17T13:00:00Z"},
+			"https://github.com/acme/app/pull/10": {read: true, pr: null},
+			"https://github.com/acme/app/pull/11": {read: true, pr: null, merged: "2026-11-17T13:00:00Z"},
+			"https://github.com/acme/app/pull/12": {read: true, pr: {ci: "pass", auto: true}},
+			"https://github.com/acme/app/pull/14": {read: true, pr: null, merged: "2026-11-17T14:59:00Z"},
+			"https://github.com/acme/app/pull/13": {read: true, pr: null, merged: "2026-11-17T13:00:00Z"},
+		}}]}, {pick: ["0.json.stuck", "0.links"], expect: [
+			[{key: "ACME-4", state: "Review", age: "6h", why: "PR acme/app#9 merged, the board still says Review (the hook did not move it: re-run its job, or it was moved back by hand)"}],
+			5,
+		], why: "only ACME-4 is named: a closed one, one merged a minute ago (its hook is still on it), one with another open pull request, and an Implementing issue are not, and each issue's links are read once, as before"},
 	]}
 	"a flip issue waiting for its release holds no slot, is not stuck, and status lists it apart (PRONTO-666)": {suite: "devflow", steps: [
 		{call: "queue.statusRuns", args: [{issues: [

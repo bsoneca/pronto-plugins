@@ -6,7 +6,7 @@
 
 use scratch.nu
 use layout.nu
-use runtime.nu [has-release-1-20-fields has-named-release has-deployments deployment runtime-services auth-provider-environment program-providers-expr register-clients registered-clients]
+use runtime.nu [has-release-1-20-fields has-named-release has-deployments deployment runtime-services auth-provider-environment program-providers-expr register-clients registered-clients shaped-clients]
 
 export def nearest-on-path [found: list<string>, dirs: list<string>]: nothing -> string {
 	let dirs = ($dirs | each {|d| $d | path expand })
@@ -93,18 +93,19 @@ export def refusals [compose: record]: nothing -> list<string> {
 # under the preview (a `-t preview=` tag).
 # A tenant's release (`--tenant`, `--host`) passes its namespace and host as the tags `tenant` and `tenantHost`, which the app's
 # release.cue binds into Node.tenant.
-def tags [preview: string, tenant: string = "", host: string = ""]: nothing -> list<string> {
-	(if ($preview | is-empty) { [] } else { [-t $"preview=($preview)"] }) | append (if ($tenant | is-empty) { [] } else { [-t $"tenant=($tenant)" -t $"tenantHost=($host)"] })
+def tags [preview: string, tenant: string = "", host: string = "", server: string = ""]: nothing -> list<string> {
+	(if ($preview | is-empty) { [] } else { [-t $"preview=($preview)"] }) | append (if ($server | is-empty) { [] } else { [-t $"server=($server)"] }) | append (if ($tenant | is-empty) { [] } else { [-t $"tenant=($tenant)" -t $"tenantHost=($host)"] })
 }
 
-def cue-export [cue_path: string, expr: string, preview: string, tenant: string, host: string, ...more: string]: nothing -> any {
-	let r = (do { cd ($cue_path | path dirname); ^cue export --expression $expr --out json ...(tags $preview $tenant $host) ($cue_path | path basename) ...$more } | complete)
+def cue-export [cue_path: string, expr: string, preview: string, tenant: string, host: string, ...more: string, --server: string = ""]: nothing -> any {
+	let r = (do { cd ($cue_path | path dirname); ^cue export --expression $expr --out json ...(tags $preview $tenant $host $server) ($cue_path | path basename) ...$more } | complete)
 	if $r.exit_code != 0 { error make {msg: $"($cue_path): ($expr): ($r.stderr | str trim)"} }
 	$r.stdout | from json
 }
 
 # The release's own settings (its Node), and the app's metadata, as release.cue states them.
-export def node-config [cue_path: string, preview: string, --tenant: string = "", --host: string = ""]: nothing -> record { cue-export $cue_path "Node" $preview $tenant $host }
+# `--server` names the server the release is for, as the tag `server` (the app's release.cue declares it; none given, no tag: the default server).
+export def node-config [cue_path: string, preview: string, --tenant: string = "", --host: string = "", --server: string = ""]: nothing -> record { cue-export $cue_path "Node" $preview $tenant $host --server $server }
 export def app-meta [cue_path: string, preview: string, --tenant: string = "", --host: string = ""]: nothing -> record {
 	cue-export $cue_path "{name: App.name, namespace: App.namespace, type: App.type, image: App.image, render: App.render}" $preview $tenant $host
 }
@@ -160,8 +161,10 @@ export def migrate-environment [dir: string, compose: record]: nothing -> record
 # `origin` is the release's public origin, where the clients of an issuer that registers them are registered (upstream's
 # register-clients); empty, nothing is registered (a check writes nowhere).
 # `auth_oidc` is Node.auth.oidc: its settings win over the ones derived here, and the clients are registered at what they say.
+# `plan` registers nothing, whatever the origin: it gives the settings as registration at `origin` will leave them but for each client's id, still "origin": the data a release renders and
+# validates its manifests over before it registers a client (`registered-ids` and `same-but-clients` hold the render it applies to that one).
 # `auth_door` is Node.auth's origin and rpId (the dev door, which the schema allows only on the rc): they become release.auth.origin and rpId, the auth service's WEBAUTHN_ORIGIN and WEBAUTHN_RP_ID; absent, the data has neither.
-export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string, --auth-oidc: record = {}, --auth-door: record = {}, --name: string = ""]: nothing -> record {
+export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string, --auth-oidc: record = {}, --auth-door: record = {}, --name: string = "", --plan]: nothing -> record {
 	let runtime = (runtime-services $compose $facts)
 	let derived = (auth-provider-environment ($compose.services.auth.environment? | default {}) (release-providers $dir))
 	let bad = ($auth_oidc | columns | where {|k| not ($k =~ '^OIDC_[A-Z0-9_]+$') or ($k =~ '_CLIENT_SECRET$') })
@@ -170,7 +173,7 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	# From 1.28 the clients are registered for the deployment's providers at its broker, and the answer carries them beside the settings: the release data takes neither,
 	# but the deployment the auth service reads its providers from (its name, and the configuration the compose project's image holds).
 	let from_deployment = (has-deployments)
-	let oidc = if ($origin | is-empty) { $provided } else if $from_deployment { $provided | update oidc (registered-clients $provided $origin $dir) } else { $provided | update oidc (register-clients $provided.oidc $origin $dir) }
+	let oidc = if $plan { if $from_deployment { $provided | update oidc (shaped-clients $provided $origin) } else { $provided } } else if ($origin | is-empty) { $provided } else if $from_deployment { $provided | update oidc (registered-clients $provided $origin $dir) } else { $provided | update oidc (register-clients $provided.oidc $origin $dir) }
 	let auth_deployment = if $from_deployment {
 		let config = ($compose.services.auth.environment?.PRONTO_CONFIG? | default "")
 		if $config == "" { error make {msg: "the compose project's auth service reads no deployment's configuration, PRONTO_CONFIG: generate the app before releasing it"} }
@@ -196,6 +199,61 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 		image: {pushed: ($pushed | items {|svc, p| [$svc {tag: $p.tag, digest: $p.digest}] } | into record)}
 		auth: ($oidc | reject -o secretValues providers broker | merge $auth_deployment | merge $auth_door)
 	} | merge $named | merge $migrate | merge $events | merge $restate | merge (if (has-release-1-20-fields) { {realms: ($facts.realms? | default [])} } else { {} }))} | merge $node)
+}
+
+# The client ids a registration gave: what the data of a release with its clients registered (`registered`) holds beside the data it planned (`release-data --plan`).
+# Registration may change a provider's client id from "origin" and nothing else: any other difference between the two is an error, since the manifests that were
+# validated would then not be the ones applied. Answers each change as {key, was, now}; none when no client was registered.
+export def registered-ids [planned: record, registered: record]: nothing -> list {
+	if ($planned | reject -o App.auth.oidc) != ($registered | reject -o App.auth.oidc) {
+		error make {msg: "registering the OIDC clients changed the release data beyond the clients' ids: the manifests validated are not the ones to apply, and nothing is applied"}
+	}
+	let was = ($planned.App.auth?.oidc? | default {})
+	let now = ($registered.App.auth?.oidc? | default {})
+	if ($was | columns) != ($now | columns) {
+		error make {msg: $"registering the OIDC clients changed which settings the release has \(($was | columns | append ($now | columns) | uniq --unique | str join ', ')\), not only their ids: nothing is applied"}
+	}
+	let moved = ($was | items {|k, v| {key: $k, was: $v, now: ($now | get $k)} } | where {|c| $c.was != $c.now })
+	let other = ($moved | where {|c| not ($c.key =~ '^OIDC_[A-Z0-9_]*_CLIENT_ID$') or $c.was != "origin" })
+	if ($other | is-not-empty) {
+		error make {msg: $"registering the OIDC clients changed ($other | get key | str join ', '), which is no provider's client id still \"origin\": nothing is applied"}
+	}
+	$moved
+}
+
+# The leaves of a render, each at its path: a record's fields, a list's items, an empty one itself.
+def leaves [v: any, path: string]: nothing -> list {
+	let kind = ($v | describe --detailed | get type)
+	if $kind == "record" and ($v | is-not-empty) {
+		$v | items {|k, x| leaves $x $"($path).($k)" } | flatten
+	} else if $kind == "list" and ($v | is-not-empty) {
+		$v | enumerate | each {|e| leaves $e.item $"($path)[($e.index)]" } | flatten
+	} else {
+		[{path: $path, value: $v}]
+	}
+}
+
+# The manifests applied are the ones validated but for the clients' ids: `final` (the render over the registered data) equals `validated` (the render over the
+# planned data, which every check ran on) leaf for leaf, and each leaf that differs went from a client id still "origin" to one registration gave (`ids`, from `registered-ids`).
+# Any other difference is an error naming where, so a hash or annotation made from the settings, an object that appears or goes, is refused, not applied unchecked.
+export def same-but-clients [validated: list, final: list, ids: list] {
+	if ($validated | length) != ($final | length) {
+		error make {msg: $"the manifests rendered with the registered clients are not the ones validated \(they differ in shape: ($validated | length) objects, then ($final | length)\): nothing is applied"}
+	}
+	# Only the objects that differ are read leaf by leaf.
+	let changed = ($validated | enumerate | zip $final | where {|p| $p.0.item != $p.1 })
+	let a = ($changed | each {|p| leaves $p.0.item $"[($p.0.index)]" } | flatten)
+	let b = ($changed | each {|p| leaves $p.1 $"[($p.0.index)]" } | flatten)
+	if ($a | get -o path) != ($b | get -o path) {
+		let only = ($a | get path | where {|p| $p not-in ($b | get path) } | append ($b | get path | where {|p| $p not-in ($a | get path) }) | first 3 | str join ", ")
+		error make {msg: $"the manifests rendered with the registered clients are not the ones validated \(they differ in shape at ($only)\): nothing is applied"}
+	}
+	let given = ($ids | get now)
+	let moved = ($a | zip $b | where {|p| $p.0.value != $p.1.value })
+	let wrong = ($moved | where {|p| $p.0.value != "origin" or $p.1.value not-in $given })
+	if ($wrong | is-not-empty) {
+		error make {msg: $"the manifests rendered with the registered clients differ from the ones validated at ($wrong | each {|p| $p.0.path } | first 3 | str join ', '), which is no client id: nothing is applied"}
+	}
 }
 
 # The OIDC client secrets the release writes to a Secret of their own (never into a manifest).

@@ -14,6 +14,9 @@
 //   - tests/scenarios/app.ts, when it has one: what its own step kinds do, and the few moments the
 //     app adds to (a browser's first script, a page's load, a sign-up, a payment, a failure's
 //     report). Its default export is a `Hooks`; it imports nothing of this file but its types.
+/// <reference lib="deno.ns" />
+/// <reference lib="dom" />
+/// <reference lib="dom.iterable" />
 import { ofrepFlag, onlySelection, select, sha } from "./scenarios/select.ts";
 import { devices, request, type APIRequestContext, type BrowserContext, type CDPSession, type Locator, type Page, type Route } from "npm:playwright@1.65.1";
 import { launch as launchBrowser } from "./browser.ts";
@@ -21,6 +24,7 @@ import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
 import { databaseRefusal, openHref, placeOf, psqlEnv, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file, readRestarts, readSwap, restartsSince, loadWaits, ownLoadWait, readLoad, stepLimit, type Failure, type Restart } from "./scenarios/flakes.ts";
+import { AttemptErrors, declaredErrors, declaredRequired, flakeRerunAllowed, settlePageErrors, watchPageErrors, type PageErrorEntry } from "./scenarios/pageerrors.ts";
 import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
 import { gpuOutcome, gpuPolicy, PROBE, type GL } from "./scenarios/gpu.ts";
@@ -28,6 +32,7 @@ import { personStrip, signUp, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
 import { whenSession } from "./scenarios/session.ts";
 import { blockedHolds, refuse, type Refused } from "./scenarios/blocked.ts";
+import { follow } from "./scenarios/redirect.ts";
 
 // A verdict left by an earlier run is removed before anything that can fail, so a run that dies early leaves no stale green one.
 const verdictFile = Deno.env.get("SCENARIOS_VERDICT");
@@ -122,9 +127,9 @@ async function liveBrowser() {
   return browser;
 }
 const anon: APIRequestContext = await request.newContext({ ignoreHTTPSErrors: true });
-const pageErrors: string[] = [];
-// The scenarios whose page threw: failed in the verdict, whatever their steps did.
-const pageErrorIds = new Set<string>();
+const pageErrorEntries: PageErrorEntry[] = [];
+// The scenarios whose page threw: failed in the verdict, whatever their steps did (pageErrorEntries, settled at the end by pageerrors.ts).
+// pageErrorEntries holds the thrown errors of every attempt of every scenario; what an attempt provoked of its declared errors is on its Run (AttemptErrors).
 
 // A flag (flags_spec.cue) as the door answers it, asked once and held: a step marked with one runs
 // only where that flag is on. A flag the door says is off, disabled or not there (ofrepFlag, scenarios/select.ts)
@@ -146,7 +151,7 @@ function flagOn(name: string): Promise<boolean> {
 }
 
 export type Actor = { key: string; name: string; def: ActorDef; ctx: BrowserContext; page: Page; cdp: CDPSession; auth: string; consoles: string[]; trail: string[]; asked: string[]; blocked: Refused[]; hot: boolean; releases: Map<string, () => void>; data: Record<string, any> };
-export const sleep = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
+export const sleep = (s: number) => new Promise<void>((r) => setTimeout(r, s * 1000));
 // A non-finite number would stringify as null: a value holding one equals nothing.
 const finiteJson = (v: unknown) => { let bad = false; const j = JSON.stringify(v, (_, x) => { if (typeof x === "number" && !Number.isFinite(x)) bad = true; return x; }); return bad ? null : j; };
 export const same = (a: unknown, b: unknown) => { const x = finiteJson(a), y = finiteJson(b); return x !== null && y !== null && x === y; };
@@ -191,6 +196,13 @@ export class Run {
   stuck = "";
   // The actors whose pages stopped answering.
   silent = new Set<string>();
+  // What this attempt provoked of its declared page errors, and each page's flush of the reports in flight (scenarios/pageerrors.ts).
+  readonly provoked = new AttemptErrors();
+  readonly flushes = new Map<Page, { flush: (ms?: number) => Promise<"answered" | "silent">; key: string }>();
+  // The steps that did not run here (a flag off, another place), as objects: a declared error is required only if its own step, the actor's, ran (pageerrors.ts declaredRequired).
+  readonly skippedSteps = new Set<object>();
+  // The declared errors that did not come, set once every step passed; the runner counts the last attempt's.
+  missingErrors: PageErrorEntry[] = [];
   // Where a silent page's main thread was when paused: its top frames, innermost first. Bounded, as
   // everything asked of a silent page is: a renderer that does not pause in 15 s says so.
   // A silent page that paused with frames is a loop in the app's own code, never a throttling wedge (which has no JS
@@ -251,6 +263,13 @@ export class Run {
   // within the step's own timeout (a click's 30 s, a check's 60 s) fails the step before the minute
   // is up. Asked again for that minute, a page that never answers is silent; one that answers failed
   // the step itself.
+  // Asks a page for the reports in flight (an answer comes after every report sent before it). A page that does not answer in the minute wedged()
+  // gives it is silent, and follows the stuck path: a throttled one is run again, an unthrottled one fails, never a pass on errors unknown.
+  async flushPage(p: Page) {
+    const w = this.flushes.get(p);
+    if (!w || this.silent.has(w.key)) return;
+    if (await w.flush(60_000) === "silent") { this.silent.add(w.key); this.stuck ||= `${w.key}'s page has not answered for a minute`; }
+  }
   // Every actor not yet silent is asked, even once one is: two pages in one game can loop together.
   async wedged(): Promise<string> {
     for (const a of this.actors.values()) {
@@ -340,7 +359,13 @@ export class Run {
     page.on("request", (r) => { const u = call(r.url()); if (u) mark(`asked ${r.method()} ${u}`); });
     page.on("response", (r) => { const u = call(r.url()); if (u) mark(`answered ${r.status()} ${r.request().method()} ${u}`); });
     page.on("requestfailed", (r) => { const u = call(r.url()); if (u) mark(`failed ${r.method()} ${u}: ${r.failure()?.errorText ?? "?"}`); });
-    page.on("pageerror", (e) => { pageErrorIds.add(this.s.id); pageErrors.push(`${this.s.id}/${key}: ${e.message}`); });
+    // An error this actor's scenario provokes on purpose is declared on the actor (`expectPageErrors`, its full message): it is not a failure, and not seeing it is.
+    const declared = declaredErrors(a.def.expectPageErrors, this.id);
+    const watch = await watchPageErrors(page, (message) => {
+      if (declared.includes(message)) { this.provoked.provoke(key, message); return; }
+      pageErrorEntries.push({ id: this.s.id, kind: "thrown", message, line: `${this.s.id}/${key}: ${message}` });
+    }, new URL(URL_).origin);
+    this.flushes.set(page, { flush: watch.flush, key });
     page.on("console", (m) => { a.consoles.push(`${key} ${m.type()}: ${m.text()}`); if (a.consoles.length > 60) a.consoles.shift(); });
     hooks.tab?.(this, a);
     await cdp.send("WebAuthn.enable");
@@ -447,7 +472,7 @@ export class Run {
     if (g.onHere) this.onHere.add(g.onHere);
     if (g.off) this.skipped.add(g.off);
     if (g.also) this.skipped.add(g.also);
-    if (!g.run) return;
+    if (!g.run) { this.skippedSteps.add(st); return; }
     if (g.flip && st.flag !== undefined) {
       // A flip tests its flag (FLAG, by `pronto-flags push`) as the tester, for whom alone the canary turns it on:
       // asked with the tester's session once the actor has it (the steps before its sign-in run as they are), and
@@ -507,12 +532,17 @@ export class Run {
     if (spec.loaded.adopted && gestures.some((k) => k in st)) await this.adopted(p, t);
     // Actions.
     if ("open" in st) {
+      // Errors queued in the page are reported before it is left; one that does not answer is no failure here, so `open` can replace a hung navigation.
+      await this.flushes.get(p)?.flush(5000);
       await p.goto(openHref(await this.fill(st.open), URL_, onProduction || this.readOnly)); return this.loaded(p);
     }
-    if ("reload" in st) { await p.reload(); return this.loaded(p); }
+    if ("reload" in st) { await this.flushes.get(p)?.flush(5000); await p.reload(); return this.loaded(p); }
     if ("revisit" in st) {
       // The tab closed, and the app opened again in a new one: the tab's sessionStorage goes with it.
       const to = await this.fill(st.revisit);
+      await this.heat(null);
+      await this.flushPage(p);
+      if (this.stuck) throw new Error(this.stuck);
       await p.close();
       await this.tab(a);
       await a.page.goto(openHref(to, URL_, onProduction || this.readOnly));
@@ -987,10 +1017,11 @@ export class Run {
     // only the runner's network reaches, nor pass on the door's answer), keeps nothing, and a failure quotes its status
     // alone. A path on the door follows redirects only onto the door's own host or a name under it, on any port (its
     // sign-in start sends a browser to the broker: id.<host> where it is released, another port at hand); a redirect
-    // anywhere else is its answer. A hop that leaves the door's origin is asked in a context of its own, with no session,
-    // cookie or body (a 307/308 that would carry the body is its answer); it carries the step's User-Agent and Accept
-    // headers, nothing else (the broker reads the User-Agent, PRONTO-738: signin_webview_live), since only the app's own names are
-    // followed. An answer that ends on another origin is neither kept nor quoted.
+    // anywhere else is its answer. A write (not GET or HEAD) is asked again only after a 301, 302 or 303, as GET; any other 3xx (307 and 308 above all) is never
+    // followed: the answer is the step's, with or without a body, on the door's origin or off it, since a server's redirect must not send a write twice.
+    // A hop that leaves the door's origin is asked in a context of its own, with no session, cookie or body; it carries the
+    // step's User-Agent and Accept headers, nothing else (the broker reads the User-Agent, PRONTO-738: signin_webview_live),
+    // since only the app's own names are followed. An answer that ends on another origin is neither kept nor quoted.
     const door = new URL(URL_), url = new URL(path, URL_), foreign = url.origin !== door.origin;
     const ours = (u: URL) => u.hostname === door.hostname || u.hostname.endsWith(`.${door.hostname}`);
     if (foreign && (h.keep || h.keepText || h.body !== undefined)) throw new Error(`${h.method} ${path}: a step to another origin sends no body and keeps nothing`);
@@ -1027,13 +1058,10 @@ export class Run {
                 ? await via.fetch(at.href, { method, headers, data, failOnStatusCode: false, maxRedirects: 0 })
                 : await (apart ??= await request.newContext({ ignoreHTTPSErrors: true })).fetch(at.href, { method, headers: owned, failOnStatusCode: false, maxRedirects: 0 });
               const to = res.status() >= 300 && res.status() < 400 ? res.headers()["location"] : undefined;
-              const next = to === undefined ? undefined : new URL(to, at);
-              if (!next || hop >= 20 || !ours(next)) return res;
-              // As a browser would: a 303, or a 301/302 after a write, asks again with GET and no body.
-              if (res.status() === 303 || ((res.status() === 301 || res.status() === 302) && method !== "GET" && method !== "HEAD")) { method = "GET"; data = undefined; }
-              // A hop off the door's origin carries no body: one that would (307/308 after a write) is the answer.
-              if (next.origin !== door.origin && data !== undefined) return res;
-              at = next;
+              const again = follow(res.status(), method, to, at);
+              if (again.answer || hop >= 20 || !ours(again.next)) return res;
+              if (again.get) { method = "GET"; data = undefined; }
+              at = again.next;
             }
           })();
         return { status: res.status(), headers: res.headers(), text: await res.text(), away: foreign || end.origin !== door.origin };
@@ -1119,11 +1147,21 @@ export class Run {
     if (this.readOnly) for (const a of this.actors.values()) await a.page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => {});
     const off =(this.skipped.size ? `; steps behind ${[...this.skipped].sort().join(", ")} skipped, off here` : "") +
       (this.onHere.size ? `; steps for ${[...this.onHere].sort().join(", ")} off skipped, on here` : "");
+    // The reports of the page errors still in flight come before the pages close, with the CPU throttle off so a throttled page answers: a page that does not
+    // answer in the minute wedged() gives it is silent, and follows the stuck path below. Only a scenario whose every step passed settles them.
+    // Bounded: a throttled page that loops answers nothing, not even the call that turns the throttle off.
+    await Promise.race([this.heat(null), sleep(5)]);
+    await Promise.all([...this.actors.values()].map((a) => this.flushPage(a.page)));
+    // A page silent here is paused for where its main thread was, as a failing step's report does: a loop in the app's own code is never run again as a throttling wedge (`looped`).
+    const where: string[] = [];
+    for (const a of this.actors.values()) if (this.silent.has(a.key)) where.push(`  ${a.key}'s page: silent; its main thread was in:`, ...(await this.busyAt(a)).map((l) => `    ${l}`));
     // Passed only once its contexts closed: a page that stops answering after its last step fails it, named.
-    const { open, rejected } = await this.close();
+    const { open, rejected } = await this.close(this.silent.size > 0);
+    // Every actor the scenario names is held to its declared errors, one that never opened a page too.
+    this.missingErrors = this.provoked.missing(this.s.id, Object.entries(this.s.actors).map(([key, def]) => ({ key, declared: (def.expectPageErrors ?? []).map((t: string) => ({ message: declaredErrors([t], this.id)[0], required: declaredRequired(t, this.s.steps, this.skippedSteps, key) })) })), { passed: true, unknown: this.silent.size > 0 || this.crash });
     if (this.refused.length) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.wrote()}`;
     // A page that crashed or went silent after the last step's answer fails it too: a crash is never a pass.
-    if (this.crash || this.silent.size) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.stuck}`;
+    if (this.crash || this.silent.size) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${this.stuck}${where.length ? `\n${where.join("\n")}` : ""}`;
     if (open.length) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${open.join(", ")}'s context did not close in 30 s (a page that stopped answering)`;
     // A close Playwright rejected is no close: the scenario fails, named, and is never recorded green.
     if (rejected.length) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${rejected.join("; ")}`;
@@ -1155,7 +1193,8 @@ const absentPass = Deno.env.get("ONLY_ABSENT") === "pass";
 const picked = onlySelection(Deno.env.get("ONLY"), Object.values(spec.scenarios).map((s) => s.id), absentPass);
 const only = picked.only;
 // An ONLY id this tree lacks fails the run, unless ONLY_ABSENT=pass: release-cron's bisect runs ONLY=<the scenarios
-// failing at the head> on older trees, where a scenario not yet written is rightly not run (that tree is good for it).
+// failing at the head> on older trees, where a scenario not yet written is rightly not run (release-cron's bisect no longer sets it: it decides before
+// the check which named ids a tree has, and a tree without the scenario is a skip, never a good commit for it; a release run still sets it with an empty ONLY).
 if (picked.fail) { console.error(`scenarios: ONLY names no scenario of this tree: ${picked.absent.join(", ")}`); Deno.exit(1); }
 if (picked.absent.length) console.log(`scenarios: ONLY names no scenario of this tree (ONLY_ABSENT=pass): ${picked.absent.join(", ")}`);
 const wanted = Object.values(spec.scenarios).filter((s) => !only || only.includes(s.id));
@@ -1270,6 +1309,8 @@ await runShared(queue, Math.min(lanes, queue.length), async (s, beside) => {
   // answering, one paused in the app's own loop, or a crashed renderer is never run again: it fails (AGENTS.md: a
   // flake is fixed at its cause; only a wedged browser is run again).
   for (let again = 0; r.stuck && r.slowed && !r.looped && !r.crash && again < 2; again++) { console.log(`↻ ${s.id}: ${r.stuck} (a throttled renderer's wedge), run again`); r = new Run(s, neighbours); f = await r.run(); }
+  // A declared error that did not come counts from the last attempt only: an earlier attempt's throws never satisfy it.
+  pageErrorEntries.push(...r.missingErrors);
   // A failure after every step passed has no step to name: its facts are taken as it is reported.
   if (f) failures.set(s.id, r.failure ?? await r.facts());
   if (r.crash || (r.silent.size > 0 && (!r.slowed || r.looped))) silentFails.add(s.id);
@@ -1293,7 +1334,7 @@ if (noneShown) console.log(`scenarios: every one asked for was left out (not run
 // once the pass is over. One that passes alone flaked under load: it stays failed, and is said and filed.
 const flaked: string[] = [];
 const unmarked: unknown[] = [];
-if (!shared && !isDeployed && !pageErrors.length && ran.length > 1) {
+if (!shared && !isDeployed && flakeRerunAllowed(pageErrorEntries, spec.pageErrors?.reportOnly) && ran.length > 1) {
   for (const id of flakeCandidates(failed, gapped, closedGaps)) {
     if (silentFails.has(id)) { console.log(`✗ ${id}: a page stopped answering in the app's own code: not a flake, not run again`); continue; }
     const r = new Run(spec.scenarios[id]);
@@ -1313,7 +1354,9 @@ if (browserClosing.state === "rejected") console.log(`✗ the browser failed to 
 const browserHung = browserClosing.state !== "closed";
 // The failed set is settled before the record is written, and the record, the verdict and the summary all use it (verdict.ts settleRun):
 // a scenario whose page threw, and every scenario of a browser that did not close, counts as failed in all three, and its old green record goes.
-const { failedAll, green } = settleRun({ ran, failed, pageErrorIds: [...pageErrorIds], pageErrors, browser: browserClosing });
+const pageSettled = settlePageErrors(pageErrorEntries, spec.pageErrors?.reportOnly);
+const pageErrorIds = new Set(pageSettled.failedIds);
+const { failedAll, green } = settleRun({ ran, failed, pageErrorIds: pageSettled.failedIds, pageErrors: pageSettled.blocking, browser: browserClosing });
 selection.commit(green, [...failedAll]);
 // What blocks: every failure but the known gaps', which are said apart.
 const { blocking, knownGaps } = splitFailures(failedAll, gapped, pageErrorIds);
@@ -1325,10 +1368,10 @@ let verdictUnwritten = false;
 if (verdictFile) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: selection.cached.length, byOtherLane: shared ? selection.run.length - ran.length - noGpu.length : 0, skipped: skipped.length + noGpu.length, failed: blocking.length, failedIds: blocking.sort(), knownGaps }); }
 catch (e) { verdictUnwritten = true; console.error(`scenarios: the verdict could not be written to ${verdictFile}: ${e}`); }
 console.log(`scenarios: ${ran.length - failedAll.size} passed (${selection.cached.length} cached${shared ? `, ${selection.run.length - ran.length - noGpu.length} run by another lane` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}${noGpu.length ? `, ${noGpu.length} not run here (need a GPU: ${noGpu.join(", ")})` : ""}), ${blocking.length} failed${knownGaps.length ? `, ${knownGaps.length} known gap${knownGaps.length > 1 ? "s" : ""} (${knownGaps.join(", ")})` : ""}, in ${Math.round((Date.now() - t0) / 1000)}s`);
-if (pageErrors.length) console.log(`page errors:\n${pageErrors.join("\n")}`);
+if (pageSettled.printed) console.log(pageSettled.printed);
 if (flaked.length) console.log(`flakes under load: ${flaked.join(", ")}`);
 if (unmarked.length) throw new AggregateError(unmarked, `flake filing threw (the board refused, a marker not written, or git): ${unmarked.map(String).join("; ")}`);
-if (blocking.length || pageErrors.length || browserHung || noneShown) Deno.exit(1);
+if (blocking.length || pageSettled.blocking.length || browserHung || noneShown) Deno.exit(1);
 if (verdictUnwritten) Deno.exit(3);
 
 // Files a flake once a week per scenario (a marker under ~/.cache/pronto/flakes/<app>); FLAKES_FILE=0 files none.

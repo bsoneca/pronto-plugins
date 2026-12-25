@@ -386,7 +386,6 @@ cases: "the run owner plans a run's members from a table, reuses of a pid includ
 		{use: "r"},
 		{get: "ownUidRead", expect: 1, why: "a read error on a live pid of this uid fails the plan, closed"},
 		{use: "r"},
-		{use: "r"},
 		{get: "timedOutThenReadable", expect: {errno: 0, reads: 3, pauses: 2}, why: "a read that timed out (errno 60) twice and then answers is read: the pid is a member candidate, not a failure"},
 		{use: "r"},
 		{get: "alwaysTimedOut", expect: {errno: 60, reads: 3, pauses: 2}, why: "a read that times out every time is read three times, then fails closed with its errno"},
@@ -395,7 +394,17 @@ cases: "the run owner plans a run's members from a table, reuses of a pid includ
 		{use: "r"},
 		{get: "notTransient", expect: {errno: 22, reads: 1, pauses: 0}, why: "an error that is not a timeout is not read again"},
 		{use: "r"},
-		{get: "linuxTimedOut", expect: 0, why: "Linux's ETIMEDOUT (110) is read again too"},
+		{get: "linuxTimedOut", expect: {errno: 0, reads: 2}, why: "a /proc read that timed out is mapped to Linux's ETIMEDOUT (110) and read again"},
+		{use: "r"},
+		{get: "linuxErrnos", expect: [3, 1, 4, 11, 110, -1], why: "a /proc read maps gone to ESRCH, not ours to EPERM, interrupted, would-block and timed out to the errnos read again, and anything else to -1 (closed)"},
+		{use: "r"},
+		{get: "goneNotRetried", expect: [1, 1], why: "ESRCH and EPERM are answers about the pid, never retried"},
+		{use: "r"},
+		{get: "budgetStops", expect: {errno: 60, reads: 2, pauses: [10], left: 15}, why: "a table read's retry budget bounds the waiting: a pause that would pass it is not taken and the row fails closed with its errno"},
+		{use: "r"},
+		{get: "errnoZeroed", expect: {stale: 60, errno: 0}, why: "errno is zeroed before a call, so what is read after it is that call's"},
+		{use: "r"},
+		{get: "sleepsNotSpins", expect: {waited: true, idle: true}, why: "waiting between tries sleeps and does not keep a core busy"},
 		{use: "r"},
 		{get: "listError", expect: ["the process list could not be read: proc_listallpids returned -1 (errno 1)"], why: "a list that cannot be read fails with its cause"},
 		{use: "r"},
@@ -588,6 +597,64 @@ cases: "a SIGKILLed supervisor's run is ended by its keeper": {
 		{get: "keeperGone", expect: true, why: "and ends itself, not 12 h later"},
 		{use: "r"},
 		{get: "recordGone", expect: true, why: "removing the run's record and folder"},
+	]
+}
+cases: "a supervisor killed after its keeper started the command and before the root was recorded: the keeper stops all the run owns": {
+	suite: "machine"
+	steps: [
+		{call: "machine.ownBarrier", args: ["before"]},
+		{keep: "r"},
+		{get: "launched", expect: true, why: "the run started and its detached descendant, which ignores TERM, is running"},
+		{use: "r"},
+		{get: "cmdGone", expect: true, why: "the command is stopped"},
+		{use: "r"},
+		{get: "sleepGone", expect: true, why: "and the descendant that hid by setsid and ignores TERM: told KILL"},
+		{use: "r"},
+		{get: "keeperGone", expect: true, why: "and the keeper ends itself"},
+		{use: "r"},
+		{get: "recordGone", expect: true, why: "leaving no record and no keeper folder in the pool"},
+		{use: "r"},
+		{get: "bystanderKept", expect: true, why: "an unrelated process of the same account, started after the keeper, is left alone"},
+		{use: "r"},
+		{get: "reuseKept", expect: true, why: "signal() given a pid with a start time that is not the process's (a reused pid) answers changed and leaves the process alone"},
+	]
+}
+cases: "a supervisor killed after the root was recorded: the keeper stops all the run owns": {
+	suite: "machine"
+	steps: [
+		{call: "machine.ownBarrier", args: ["after"]},
+		{keep: "r"},
+		{get: "launched", expect: true, why: "the run started and its detached descendant, which ignores TERM, is running"},
+		{use: "r"},
+		{get: "cmdGone", expect: true, why: "the command is stopped"},
+		{use: "r"},
+		{get: "sleepGone", expect: true, why: "and the descendant that hid by setsid and ignores TERM: told KILL"},
+		{use: "r"},
+		{get: "keeperGone", expect: true, why: "and the keeper ends itself"},
+		{use: "r"},
+		{get: "recordGone", expect: true, why: "leaving no record and no keeper folder in the pool"},
+		{use: "r"},
+		{get: "bystanderKept", expect: true, why: "an unrelated process of the same account, started after the keeper, is left alone"},
+		{use: "r"},
+		{get: "reuseKept", expect: true, why: "signal() given a pid with a start time that is not the process's (a reused pid) answers changed and leaves the process alone"},
+	]
+}
+cases: "a run that ends normally: the owner stops what its command left": {
+	suite: "machine"
+	steps: [
+		{call: "machine.ownBarrier", args: ["normal"]},
+		{keep: "r"},
+		{get: "exited", expect: true, why: "the owner returns the command's code, 0"},
+		{use: "r"},
+		{get: "launched", expect: true, why: "the run started and its detached descendant, which ignores TERM, is running"},
+		{use: "r"},
+		{get: "cmdGone", expect: true, why: "the command is stopped"},
+		{use: "r"},
+		{get: "sleepGone", expect: true, why: "and the descendant that hid by setsid and ignores TERM: told KILL"},
+		{use: "r"},
+		{get: "keeperGone", expect: true, why: "and the keeper ends itself"},
+		{use: "r"},
+		{get: "recordGone", expect: true, why: "leaving no record and no keeper folder in the pool"},
 	]
 }
 cases: "a child killed by SIGKILL reads as signal 9, as the memory watchdog's retry needs": {

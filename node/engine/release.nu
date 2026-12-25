@@ -7,6 +7,7 @@
 # over an ssh tunnel (tunnel.nu).
 #
 #   nu node/release.nu [--app <dir>] [--preview <name>] [--check [--build]] [--delete]
+#   nu node/release.nu --access [--app <dir>] [--preview <name>]   report where the database's policies and grants differ from the app's files (access.nu)
 #   nu node/release.nu --unquiesce [--app <dir>] [--preview <name>]   put back the replicas of a release that died quiesced
 #   nu node/release.nu --tenant <namespace> --host <host> [--push-kubeconfig <file>] [--check [--build]]   a tenant's release (tenant.nu)
 #
@@ -40,6 +41,8 @@
 use scratch.nu
 use runtime.nu
 use runtime.nu [validated_pins]
+use access.nu
+use restore.nu [bootstrap-of]
 use render.nu
 use tunnel.nu
 use rollback.nu
@@ -49,6 +52,8 @@ use registry.nu
 use nslease.nu
 use tenant.nu
 use cluster.nu
+export use mask.nu [mask-credentials mask-message]
+const mask_module = (path self mask.nu)
 
 # The operators the preflight reads: where each runs and the image tag that states its version.
 const operator_pods = [
@@ -75,6 +80,430 @@ def --wrapped kubectl-json [...args: string]: nothing -> any {
 	let r = (^kubectl ...$args -o json | complete)
 	if $r.exit_code != 0 { error make {msg: $"kubectl ($args | first 3 | str join ' '): ($r.stderr | str trim)"} }
 	$r.stdout | from json
+}
+
+# --- what a rollout that did not finish leaves behind (PRONTO-4872) ---
+# A rollout wait that fails is followed by the rollback, which deletes the pods that did not become ready, so without this nothing says whether the node
+# was slow or the pod had a fault. `rollout-wait` is every wait of a Deployment's rollout in the flow: when it fails it first reads what the Deployment's pods that
+# are not ready say (`rollout-evidence`, which only reads), then fails with kubectl's own error, unchanged.
+# What goes to the CI output: the Deployment's and the pods' conditions and states, reasons, exit codes, restart counts, events and the node usage the metrics
+# API answers. Never what the app wrote: its logs and a container's termination message go to a file the release user alone can read (mode 0600, in a folder of
+# mode 0700 outside the repository; `evidence-keep`), masked, and the output says its path and line count. A release with nowhere lasting to write (a tenant's,
+# which runs in a pod) does not read the logs and says so. An event can quote the app (a failed probe's body), so events are masked, and so is every message taken
+# from the API (`mask-message`), before a line is cut. Nothing is read from a Secret, and no environment value is printed: the pod's JSON is read whole, and only
+# its node name, container names, status and labels are used.
+# Order: the Deployment, its ReplicaSets, its pods and each pod's events first (the cheapest and the most useful), then the node usage, the logs last: a log read that
+# hangs uses up the time bound, and what is read before it is already printed.
+# Bounds (`evidence-limits`): all reads together take `seconds` at most, each one `call` seconds at most (a process of its own, killed when it hangs), an answer is read
+# up to 1 MiB; at most `pods` pods and `containers` containers each are described, `events` events a pod, and a line is cut at `width` characters; a log is read as its
+# last `logLines` lines and at most `logBytes` bytes (`kubectl logs --tail --limit-bytes`). The two time bounds can be shortened by PRONTO_EVIDENCE_SECONDS and
+# PRONTO_EVIDENCE_CALL_SECONDS, and the program that runs kubectl bounded named by PRONTO_EVIDENCE_PYTHON (python3) and the program that copies the file (PRONTO_EVIDENCE_CAT, cat): the tests use them. Each answer is parsed on its
+# own, so one that is broken or too big is NOT READ and the rest goes on. A read that fails, times out or is skipped prints `NOT READ`, a part the bounds left out
+# says so, and the closing line counts both: "complete" is said only when nothing was missed.
+const evidence_seconds = 60
+const evidence_call_seconds = 10
+const evidence_pods = 4
+const evidence_containers = 6
+const evidence_log_lines = 200
+const evidence_log_bytes = 262144
+const evidence_events = 8
+const evidence_width = 240
+
+export def evidence-limits []: nothing -> record {
+	{seconds: $evidence_seconds, call: $evidence_call_seconds, pods: $evidence_pods, containers: $evidence_containers, events: $evidence_events, width: $evidence_width, logLines: $evidence_log_lines, logBytes: $evidence_log_bytes}
+}
+
+def evidence-bound [name: string, default: int]: nothing -> int { $env | get -o $name | default $default | into int }
+
+# Where a release's evidence files go: PRONTO_EVIDENCE_DIR ("off": nowhere), else the release user's state folder; "" when there is no home to keep it in.
+export def evidence-dir []: nothing -> string {
+	let set = ($env.PRONTO_EVIDENCE_DIR? | default "")
+	if $set == "off" { return "" }
+	if $set != "" { return $set }
+	let home = ($env.HOME? | default "")
+	if not ($home | str starts-with "/") { return "" }
+	$home | path join .local state pronto-release evidence
+}
+
+# Writes `text` as the new file `name` in the evidence folder `dir`: {ok, why}. The folder must be an absolute path, not a symbolic link (chmod would change what it
+# points at; a trailing `/` or `/.` is taken off before that test) and the release user's own; it is made mode 0700 and the file is mode 0600. A write that fails
+# or takes longer than `seconds` leaves no partial file. Then the folder's own evidence files (this exact name: pronto-evidence-<namespace>-<what>-<yyyymmddThhmmss>-<pid>.log)
+# older than 14 days are deleted, and nothing else.
+export def evidence-keep [dir: string, name: string, text: string, seconds: float = 10.0]: nothing -> record {
+	let script = 'd="$1"
+while :; do case "$d" in ?*/) d="${d%/}" ;; ?*/.) d="${d%/.}" ;; *) break ;; esac; done
+case "$d" in /*) ;; *) echo "the folder is not an absolute path" >&2; exit 3 ;; esac
+if [ -L "$d" ]; then echo "the folder is a symbolic link" >&2; exit 3; fi
+umask 077
+mkdir -p "$d" || exit 4
+if [ ! -d "$d" ] || [ ! -O "$d" ]; then echo "the folder is not a folder of the release user" >&2; exit 3; fi
+chmod 700 "$d" || exit 4
+f="$d/$2"
+if ! ${PRONTO_EVIDENCE_CAT:-cat} > "$f"; then rm -f "$f"; echo "the write failed" >&2; exit 5; fi
+find "$d" -maxdepth 1 -type f -mtime +14 -name "pronto-evidence-*.log" 2>/dev/null | grep -E "/pronto-evidence-[a-z0-9._-]+-[0-9]{8}T[0-9]{6}-[0-9]+[.]log$" | while IFS= read -r old; do rm -f "$old"; done
+exit 0'
+	# the write has the evidence's time bound too (a folder on a stuck disk): a process of its own, killed with its children, its partial file removed
+	let runner = 'import subprocess,sys,os,signal
+t=float(sys.argv[1]); d=sys.argv[3]; n=sys.argv[4]
+p=subprocess.Popen(["sh","-c",sys.argv[2],"sh",d,n],stdin=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+try:
+    _,err=p.communicate(sys.stdin.buffer.read(),timeout=t)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid,signal.SIGKILL); p.communicate()
+    try: os.remove(os.path.join(d.rstrip("/"),n))
+    except OSError: pass
+    sys.stderr.write("the write took longer than its time bound and was stopped"); sys.exit(124)
+sys.stderr.write(err.decode("utf-8","replace")); sys.exit(p.returncode)'
+	let python = ($env.PRONTO_EVIDENCE_PYTHON? | default "python3")
+	let w = if (which $python | is-empty) {
+		$text | ^sh -c $script sh $dir $name | complete
+	} else {
+		$text | ^$python -I -c $runner ($seconds | into string) $script $dir $name | complete
+	}
+	{ok: ($w.exit_code == 0), why: (mask-message ($w.stderr | str trim))}
+}
+
+# The text with what the CI runner would read as a command broken up: `##[` (read anywhere in a line) and `::`.
+def break-commands [text: string]: nothing -> string {
+	$text | str replace -a '##[' '# #[' | str replace -r -a ':{2,}' ': :'
+}
+
+# kubectl, run in a process that is killed after `seconds` (124 and a word of it) or when the evidence's deadline has passed (125); an answer over 1 MiB is not read (126); no
+# python3 is 127. The last 4 KiB of stderr are kept (the first, partial line dropped, and a line says so).
+def --wrapped bounded-kubectl [deadline: datetime, ...args: string]: nothing -> record {
+	let left = (($deadline - (date now)) / 1sec)
+	if $left <= 0 { return {exit_code: 125, stdout: "", stderr: $"skipped: the evidence's time budget was spent"} }
+	let python = ($env.PRONTO_EVIDENCE_PYTHON? | default "python3")
+	if (which $python | is-empty) { return {exit_code: 127, stdout: "", stderr: $"($python) is missing, so no read can be bounded"} }
+	let secs = ([$left (evidence-bound PRONTO_EVIDENCE_CALL_SECONDS $evidence_call_seconds)] | math min | into string)
+	let script = 'import subprocess,sys
+t=float(sys.argv[1])
+try:
+    r=subprocess.run(["kubectl"]+sys.argv[2:],capture_output=True,timeout=t,stdin=subprocess.DEVNULL)
+except subprocess.TimeoutExpired:
+    sys.stderr.write("no answer in %s s: killed" % sys.argv[1]); sys.exit(124)
+if len(r.stdout)>1048576:
+    sys.stderr.write("the answer was over 1 MiB, so it was not read"); sys.exit(126)
+err=r.stderr
+cut=len(err)>4096
+if cut:
+    err=err[-4096:]
+    i=err.find(b"\n")
+    err=err[i+1:] if i>=0 else b""
+sys.stdout.write(r.stdout.decode("utf-8","replace")); sys.stderr.write(err.decode("utf-8","replace")+("\n[stderr was cut to its last 4 KiB]" if cut else "")); sys.exit(r.returncode)'
+	^$python -I -c $script $secs ...$args | complete
+}
+
+# One line of evidence on stderr (where the release's own account of a failure goes). Any text taken from the API or the app was masked before it got here
+# (`mask-message`), so the cut can never leave half a secret that its mask no longer recognises. Line breaks are joined, the line is cut, then broken up for the runner.
+def evidence-line [text: string] {
+	let one = ($text | str replace -r -a '\s*[\r\n]+\s*' ' / ')
+	print -e (break-commands (if ($one | str length -g) > $evidence_width { $"($one | str substring -g 0..<$evidence_width)..." } else { $one }))
+}
+
+# What a failed read said, in a line (masked before it is cut).
+def evidence-why [r: record]: nothing -> string {
+	# the whole of stderr is masked first (a name on an earlier line hides what follows it), and only then shortened to its last two lines; the word that it was cut is added after
+	let marker = "[stderr was cut to its last 4 KiB]"
+	let all = ($r.stderr | str trim | lines | where {|l| $l | str trim | is-not-empty })
+	let cut = ($all | any {|l| $l == $marker })
+	let said = ($all | where {|l| $l != $marker } | str join " / ")
+	let masked = (if ($said | is-empty) { "" } else { mask-message $said })
+	let short = ($masked | split row " / " | last 2 | str join " / ")
+	let short = (if $cut { ([$short $marker] | where {|t| $t != "" } | str join " / ") } else { $short })
+	$"exit ($r.exit_code)(if ($short | is-empty) { '' } else { ': ' + $short })"
+}
+
+# The app's text masked in a child process (nu, or PRONTO_EVIDENCE_NU), bounded like a read: {ok, text, why}. A regex that fails inside it (the regex engine's backtracking limit is a panic,
+# which no `try` catches) ends the child, never the release; a child that fails, takes too long or cannot be started gives no text at all, so none of the unmasked text is ever printed or kept.
+def mask-child [text: string, mode: string, deadline: datetime]: nothing -> record {
+	let left = (($deadline - (date now)) / 1sec)
+	if $left <= 0 { return {ok: false, text: "", why: "skipped: the evidence's time budget was spent"} }
+	let python = ($env.PRONTO_EVIDENCE_PYTHON? | default "python3")
+	if (which $python | is-empty) { return {ok: false, text: "", why: $"($python) is missing, so the masking cannot be bounded"} }
+	let child = ($env.PRONTO_EVIDENCE_NU? | default $nu.current-exe)
+	let secs = ([$left (evidence-bound PRONTO_EVIDENCE_CALL_SECONDS $evidence_call_seconds)] | math min | into string)
+	let fn = if $mode == "message" { "mask-message" } else { "mask-credentials" }
+	let script = $"use '($mask_module)' ($fn); let t = \(open --raw /dev/stdin | decode utf-8); ($fn) $t"
+	let runner = 'import subprocess,sys,os,signal
+t=float(sys.argv[1])
+p=subprocess.Popen(sys.argv[2:],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
+try:
+    out,_=p.communicate(sys.stdin.buffer.read(),timeout=t)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid,signal.SIGKILL)
+    try: p.communicate(timeout=2)
+    except Exception: pass
+    sys.exit(124)
+sys.stdout.buffer.write(out); sys.exit(p.returncode)'
+	let r = (try { $text | ^$python -I -c $runner $secs $child --no-config-file -c $script | complete } catch { {exit_code: 127, stdout: "", stderr: ""} })
+	if $r.exit_code == 0 { {ok: true, text: ($r.stdout | str trim --right), why: ""} } else if $r.exit_code == 124 { {ok: false, text: "", why: "the masking took longer than its time bound and was stopped"} } else { {ok: false, text: "", why: $"the masking failed \(exit ($r.exit_code)), so the text was not kept"} }
+}
+
+# A read's answer as JSON, parsed on its own: {ok, value, why}. A read that failed, or an answer that is not JSON, is not read.
+def evidence-answer [r: record, --items]: nothing -> record {
+	if $r.exit_code != 0 { return {ok: false, value: null, why: (evidence-why $r)} }
+	let v = (try { {value: ($r.stdout | from json)} } catch { null })
+	if $v == null { return {ok: false, value: null, why: "the answer was not JSON, so it was not read"} }
+	# a list answer must be a record that holds a list of items: `{}` is not an empty list
+	if $items and not ((($v.value | describe) | str starts-with "record") and (($v.value | get -o items | describe) =~ '^(list|table)')) {
+		return {ok: false, value: null, why: "the answer had no list of items, so it was not read"}
+	}
+	{ok: true, value: $v.value, why: ""}
+}
+
+# A container's state or last state in a line: its kind, reason, exit code and times. A termination message is the app's own text and goes to the file (`state-message`).
+def evidence-state [s: any]: nothing -> string {
+	if ($s | describe) !~ '^record' or ($s | is-empty) { return "none" }
+	let kind = ($s | columns | first)
+	let d = ($s | get $kind)
+	match $kind {
+		"waiting" => $"waiting \(($d.reason? | default '?')): (mask-message ($d.message? | default ''))"
+		"running" => $"running since ($d.startedAt? | default '?')"
+		"terminated" => $"terminated \(exit ($d.exitCode? | default '?'), ($d.reason? | default 'no reason'), signal ($d.signal? | default 0)), started ($d.startedAt? | default '?'), finished ($d.finishedAt? | default '?')"
+		_ => $kind
+	}
+}
+
+# The termination message of a container's state, or "".
+def state-message [s: any]: nothing -> string {
+	if ($s | describe) !~ '^record' or ($s | is-empty) { return "" }
+	$s | get -o terminated.message | default ""
+}
+
+# Whether a pod is ready (its Ready condition is True).
+def pod-ready [pod: record]: nothing -> bool {
+	(($pod.status?.conditions? | default []) | where type == "Ready" | get -o 0.status | default "") == "True"
+}
+
+# Prints what the Deployment's pods that are not ready say, never failing and never waiting past its bounds; answers nothing. `ev` is {keep: the folder for the app's logs, "" where
+# there is none, tenant: whether this is a tenant's release}.
+def rollout-evidence [target: string, ns: string, why: string, ev: record] {
+	try { rollout-evidence-read $target $ns $why $ev } catch {|e|
+		evidence-line $"node: (stamp) the evidence of ($target) stopped early and is INCOMPLETE: (mask-message $e.msg)"
+	}
+}
+
+def rollout-evidence-read [target: string, ns: string, why: string, ev: record] {
+	let keep = $ev.keep
+	let deadline = ((date now) + ((evidence-bound PRONTO_EVIDENCE_SECONDS $evidence_seconds) * 1sec))
+	mut unread = 0
+	mut left = 0
+	mut file = []
+	mut described = []
+	evidence-line $"node: (stamp) ($target) in ($ns) did not finish its rollout \((mask-message ($why | str trim | lines | get -o 0 | default ''))): what its pods that are not ready say, read before anything is rolled back or deleted"
+	let d = (evidence-answer (bounded-kubectl $deadline get $target -n $ns -o json))
+	if not $d.ok {
+		evidence-line $"  NOT READ: ($target): ($d.why)"
+		evidence-line $"node: (stamp) the evidence of ($target) is INCOMPLETE: the Deployment was not read, so its pods are not known"
+		return
+	}
+	let dep = $d.value
+	let st = ($dep.status? | default {})
+	evidence-line $"  deployment: replicas ($dep.spec?.replicas? | default '?'), updated ($st.updatedReplicas? | default 0), ready ($st.readyReplicas? | default 0), available ($st.availableReplicas? | default 0), unavailable ($st.unavailableReplicas? | default 0)"
+	for c in ($st.conditions? | default []) { evidence-line $"  deployment condition: ($c.type)=($c.status) \(($c.reason? | default '')): (mask-message ($c.message? | default ''))" }
+	let revision = (($dep.metadata?.annotations? | default {}) | get -o "deployment.kubernetes.io/revision" | default "")
+	let labels = ($dep.spec?.selector?.matchLabels? | default {})
+	if ($labels | is-empty) {
+		evidence-line "  NOT READ: the pods: the Deployment has no matchLabels selector"
+		$unread += 1
+	} else {
+		let sel = ($labels | items {|k, v| $"($k)=($v)" } | str join ",")
+		# the new ReplicaSet is the one at the Deployment's revision: its pods are the ones the failed rollout made, and come first
+		let rs = (evidence-answer --items (bounded-kubectl $deadline get replicasets -n $ns -l $sel -o json))
+		let new_hash = if $rs.ok {
+			try { $rs.value | get -o items | default [] | where {|r| $revision != "" and ((($r.metadata?.annotations? | default {}) | get -o "deployment.kubernetes.io/revision" | default "") == $revision) } | get -o 0 | default {} | get -o metadata.labels | default {} | get -o "pod-template-hash" | default "" } catch { "" }
+		} else { "" }
+		if not $rs.ok {
+			evidence-line $"  NOT READ: the ReplicaSets \(-l ($sel)): ($rs.why); the pods follow newest first, the new ReplicaSet's not known"
+			$unread += 1
+		} else if $new_hash == "" {
+			evidence-line "  NOT READ: the new ReplicaSet was not found among the Deployment's ReplicaSets; the pods follow newest first"
+			$unread += 1
+		}
+		let nh = $new_hash
+		let p = (evidence-answer --items (bounded-kubectl $deadline get pods -n $ns -l $sel -o json))
+		if not $p.ok {
+			evidence-line $"  NOT READ: the pods \(-l ($sel)): ($p.why)"
+			$unread += 1
+		} else {
+			let all = ($p.value | get -o items | default [])
+			let waiting = ($all | where {|x| ($x.status?.phase? | default "") != "Succeeded" and not (pod-ready $x) })
+			let is_new = {|x| $nh != "" and ((($x.metadata?.labels? | default {}) | get -o "pod-template-hash" | default "") == $nh) }
+			let fresh = ($waiting | where {|x| do $is_new $x } | sort-by {|x| $x.metadata.creationTimestamp? | default "" } --reverse)
+			let older = ($waiting | where {|x| not (do $is_new $x) } | sort-by {|x| $x.metadata.creationTimestamp? | default "" } --reverse)
+			let ordered = ($fresh | append $older)
+			let of_new = if $nh != "" { $", ($fresh | length) of the new ReplicaSet" } else { "" }
+			let capped = if ($waiting | length) > $evidence_pods { $", the first ($evidence_pods) follow: the new ReplicaSet's pods first, then the newest" } else { "" }
+			evidence-line $"  pods: ($all | length), not ready: ($waiting | length)($of_new)($capped)"
+			if ($all | is-empty) {
+				evidence-line "  the Deployment has no pods"
+			} else if ($waiting | is-empty) {
+				evidence-line "  every pod of the Deployment is ready now: the failure is the Deployment's own (see its conditions above)"
+			}
+			if ($waiting | length) > $evidence_pods {
+				$left += (($waiting | length) - $evidence_pods)
+				evidence-line $"  (($waiting | length) - $evidence_pods) more pod\(s) that are not ready LEFT OUT by the limit"
+			}
+			for pod in ($ordered | first $evidence_pods) {
+				let r = (try { pod-evidence $pod $ns $deadline (do $is_new $pod) ($nh != "") } catch {|e|
+					evidence-line $"  pod ($pod.metadata?.name? | default '?'): NOT READ: its account stopped early: (mask-message $e.msg)"
+					{unread: 1, left: 0, terms: [], containers: [], name: ($pod.metadata?.name? | default "")}
+				})
+				$unread += $r.unread
+				$left += $r.left
+				$described = ($described | append $r)
+			}
+		}
+	}
+	# the server: its load average is not read (the release has no login on it but the tunnel); what the metrics API answers is, where the release may ask
+	if $ev.tenant {
+		evidence-line "  server load: LEFT OUT: a tenant's release does not read the node's usage (its publisher has no right to)"
+		$left += 1
+	} else {
+		let top = (bounded-kubectl $deadline top nodes --no-headers)
+		if $top.exit_code == 0 {
+			evidence-line "  server load: the load average is NOT READ (the release has no shell on the server); node usage by the metrics API (name, CPU, CPU%, memory, memory%):"
+			for l in ($top.stdout | lines | where {|l| $l | str trim | is-not-empty }) { evidence-line $"    ($l)" }
+		} else {
+			evidence-line $"  server load: NOT READ: kubectl top nodes: (evidence-why $top)"
+			$unread += 1
+		}
+	}
+	# what the app wrote comes last, in a file, never in the output; with nowhere to keep it, it is not read at all
+	if ($described | is-not-empty) {
+		if $keep == "" {
+			evidence-line "  container logs and termination messages: NOT KEPT, this release has nowhere lasting to write them (a tenant's release runs in a pod, or the folder is off), so they were not read"
+			$left += 1
+		} else {
+			for pd in $described {
+				for t in ($pd.terms? | default []) {
+					let tm = (mask-child $t.text "message" $deadline)
+					if $tm.ok { $file = ($file | append $"=== ($t.who) termination message\n($tm.text)") } else {
+						evidence-line $"    termination message of ($t.who): NOT READ: ($tm.why)"
+						$unread += 1
+					}
+				}
+				if ($pd.containers | is-empty) { continue }
+				evidence-line $"  logs of pod ($pd.name):"
+				for c in $pd.containers {
+					let cur = (bounded-kubectl $deadline logs $pd.name -n $ns -c $c.name $"--tail=($evidence_log_lines)" $"--limit-bytes=($evidence_log_bytes)")
+					let got = (evidence-log $"container ($c.name) log \(current)" $cur $deadline)
+					$unread += $got.unread
+					if $got.text != "" { $file = ($file | append $"=== ($pd.name)/($c.name) log \(current)\n($got.text)") }
+					if $c.restarts > 0 {
+						let prev = (bounded-kubectl $deadline logs $pd.name -n $ns -c $c.name --previous $"--tail=($evidence_log_lines)" $"--limit-bytes=($evidence_log_bytes)")
+						let gone = (evidence-log $"container ($c.name) log \(previous run)" $prev $deadline)
+						$unread += $gone.unread
+						if $gone.text != "" { $file = ($file | append $"=== ($pd.name)/($c.name) log \(previous run)\n($gone.text)") }
+					} else {
+						evidence-line $"    container ($c.name) log \(previous run): none, the container has not restarted"
+					}
+				}
+			}
+			if ($file | is-not-empty) {
+				let name = $"pronto-evidence-($ns)-($target | str replace -a '/' '-')-(date now | format date '%Y%m%dT%H%M%S')-($nu.pid).log"
+				let text = ($file | str join "\n")
+				let w = (evidence-keep $keep $name $text ([(($deadline - (date now)) / 1sec) 2.0] | math max))
+				if $w.ok {
+					evidence-line $"  container logs and termination messages: ($text | lines | length) lines, masked, mode 0600, in ($keep | path join $name)"
+				} else {
+					evidence-line $"  container logs and termination messages: NOT KEPT, writing ($keep) failed: ($w.why)"
+					$unread += 1
+				}
+			}
+		}
+	}
+	if $unread == 0 and $left == 0 {
+		evidence-line $"node: (stamp) the evidence of ($target) is complete: every part was read and none left out"
+	} else {
+		evidence-line $"node: (stamp) the evidence of ($target) is INCOMPLETE: ($unread) part\(s) NOT READ and ($left) item\(s) LEFT OUT by the limits, listed above"
+	}
+}
+
+# One pod's account: its conditions, containers (state and last state) and recent events. The termination messages of its containers go to the returned `file` lines, and the
+# containers whose logs are read after (`containers`: name and restarts). Answers {name, unread, left, file, containers}: the parts not read, the items the limits left out.
+def pod-evidence [pod: record, ns: string, deadline: datetime, is_new: bool, known: bool]: nothing -> record {
+	let name = $pod.metadata.name
+	mut unread = 0
+	mut left = 0
+	mut terms = []
+	mut containers = []
+	let which = if not $known { "" } else if $is_new { " [new ReplicaSet]" } else { " [older ReplicaSet]" }
+	let ending = if ($pod.metadata?.deletionTimestamp? | default null) != null { $" TERMINATING since ($pod.metadata.deletionTimestamp)" } else { "" }
+	evidence-line $"  pod ($name)($which)($ending): phase ($pod.status?.phase? | default '?'), node ($pod.spec?.nodeName? | default 'none yet'), created ($pod.metadata.creationTimestamp? | default '?'), started ($pod.status?.startTime? | default 'never')"
+	for c in ($pod.status?.conditions? | default []) {
+		evidence-line $"    condition ($c.type)=($c.status)(if ($c.reason? | default '' | is-empty) { '' } else { ' (' + $c.reason + ')' }) since ($c.lastTransitionTime? | default '?')(if ($c.message? | default '' | is-empty) { '' } else { ': ' + (mask-message $c.message) })"
+	}
+	let statuses = (($pod.status?.initContainerStatuses? | default []) | each {|s| $s | insert kind init } | append (($pod.status?.containerStatuses? | default []) | each {|s| $s | insert kind main }))
+	let names = (($pod.spec?.initContainers? | default [] | each {|c| {name: $c.name, kind: init} }) | append ($pod.spec?.containers? | default [] | each {|c| {name: $c.name, kind: main} }))
+	if ($names | length) > $evidence_containers {
+		$left += (($names | length) - $evidence_containers)
+		evidence-line $"    only the first ($evidence_containers) of ($names | length) containers are shown: (($names | length) - $evidence_containers) LEFT OUT by the limit"
+	}
+	for c in ($names | first $evidence_containers) {
+		let s = ($statuses | where name == $c.name | get -o 0)
+		if $s == null {
+			evidence-line $"    container ($c.name) \(($c.kind)): no status yet"
+			$containers = ($containers | append {name: $c.name, restarts: 0})
+		} else {
+			evidence-line $"    container ($c.name) \(($c.kind)): ready ($s.ready? | default false), restarts ($s.restartCount? | default 0), image ($s.image? | default '?')"
+			evidence-line $"      state: (evidence-state ($s.state? | default {}))"
+			evidence-line $"      last state: (evidence-state ($s.lastState? | default {}))"
+			for m in [(state-message ($s.state? | default {})) (state-message ($s.lastState? | default {}))] {
+				if $m != "" { $terms = ($terms | append {who: $"($name)/($c.name)", text: $m}) }
+			}
+			$containers = ($containers | append {name: $c.name, restarts: ($s.restartCount? | default 0)})
+		}
+	}
+	let ev = (evidence-answer --items (bounded-kubectl $deadline get events -n $ns --field-selector $"involvedObject.kind=Pod,involvedObject.name=($name)" -o json))
+	if not $ev.ok {
+		evidence-line $"    events: NOT READ: ($ev.why)"
+		$unread += 1
+	} else {
+		let events = (try { $ev.value | get -o items | default [] | sort-by {|e| $e.lastTimestamp? | default ($e.eventTime? | default ($e | get -o metadata.creationTimestamp | default "")) } } catch { null })
+		if $events == null {
+			evidence-line "    events: NOT READ: the answer was not a list of events"
+			$unread += 1
+		} else if ($events | is-empty) {
+			evidence-line "    events: none recorded"
+		} else {
+			let older = ([(($events | length) - $evidence_events) 0] | math max)
+			$left += $older
+			evidence-line $"    events \(the last ([($events | length) $evidence_events] | math min) of ($events | length)(if $older > 0 { ', ' + ($older | into string) + ' older LEFT OUT by the limit' } else { '' })):"
+			for e in ($events | last $evidence_events) {
+				evidence-line $"      ($e.lastTimestamp? | default ($e.eventTime? | default '?')) ($e.type? | default '') ($e.reason? | default '') x($e.count? | default 1): (mask-message ($e.message? | default ''))"
+			}
+		}
+	}
+	{name: $name, unread: $unread, left: $left, terms: $terms, containers: $containers}
+}
+
+# A log read: {unread: 1 when it was not read, text: its masked text for the file}. The output says only whether it was read and how long.
+def evidence-log [label: string, r: record, deadline: datetime]: nothing -> record {
+	if $r.exit_code != 0 {
+		evidence-line $"    ($label): NOT READ: (evidence-why $r)"
+		return {unread: 1, text: ""}
+	}
+	let lines = ($r.stdout | lines | where {|l| $l | str trim | is-not-empty })
+	if ($lines | is-empty) { evidence-line $"    ($label): read, and empty"; return {unread: 0, text: ""} }
+	let m = (mask-child ($lines | str join "\n") "log" $deadline)
+	if not $m.ok {
+		evidence-line $"    ($label): NOT READ: ($m.why)"
+		return {unread: 1, text: ""}
+	}
+	evidence-line $"    ($label): ($lines | length) lines read \(their text is in the file named below)"
+	{unread: 0, text: $m.text}
+}
+
+# `kubectl rollout status` of a Deployment (or a pod's workload) with the evidence of a failure printed first: the error is kubectl's own, as `kubectl-ok` makes it.
+# `ev` is {keep, tenant} (`rollout-evidence`).
+def rollout-wait [target: string, ns: string, seconds: int, ev: record] {
+	try { kubectl-ok rollout status $target -n $ns $"--timeout=($seconds)s" } catch {|e|
+		# its own try: nothing it does (a stderr that cannot be written to) may replace kubectl's error
+		try { rollout-evidence $target $ns $e.msg $ev } catch { null }
+		error make {msg: $e.msg}
+	}
 }
 
 # A clock's CronJob of an earlier engine (PRONTO-3841), or null when there is none: {suspended, active} (the pokes running now). A failed read is an
@@ -169,7 +598,7 @@ def clock-wait-idle [name: string, namespace: string] {
 # back to 0 (retried) and, only when that worked, the CronJob back to running, and the error says which clock runs; when the Lease is no longer ours nothing is
 # reverted. A CronJob already gone (a `retire` named it) needs no suspend: the pod is scaled up and waited for. If the delete fails, the pod runs and the CronJob
 # stays suspended: one clock.
-def clock-handover [app: string, namespace: string, clock: string, rollout_seconds: int, lease: string] {
+def clock-handover [app: string, namespace: string, clock: string, rollout_seconds: int, lease: string, evidence: record] {
 	let name = $"($app)-($clock)-clock"
 	let pod = $"deployment/($name)"
 	let present = try { (clock-cronjob $name $namespace) != null } catch {|e|
@@ -177,7 +606,7 @@ def clock-handover [app: string, namespace: string, clock: string, rollout_secon
 	}
 	let up = [
 		{what: "scale the pod to 1", run: {|| kubectl-ok scale $pod -n $namespace --replicas=1 }}
-		{what: "wait for the pod", run: {|| kubectl-ok rollout status $pod -n $namespace $"--timeout=($rollout_seconds)s" }}
+		{what: "wait for the pod", run: {|| rollout-wait $pod $namespace $rollout_seconds $evidence }}
 	]
 	let steps = if $present {
 		[
@@ -844,14 +1273,40 @@ export def cluster-steps [rendered: any, live: any]: nothing -> list {
 	[($rendered | upsert spec.imageName $live_image) $rendered]
 }
 
-# Whether applying the rendered Cluster over the live one restarts Postgres: a new image, or a parameter the render names that differs (parameters count as
-# restart-needing, as in cluster-steps). No live Cluster (a first release) has nothing to restart.
+# The seconds a pod of the Cluster has to stop: spec.stopDelay, which CloudNativePG (v1.30.1, pkg/specs/pods.go and GetMaxStopDelay) copies to each instance
+# pod's terminationGracePeriodSeconds; absent or 0 is its default, 1800.
+export def effective-stop-delay [cluster: any]: nothing -> int {
+	let d = ($cluster | get -o spec.stopDelay | default 0)
+	if $d > 0 { $d } else { 1800 }
+}
+
+# Whether the render names a parameter that differs from the live Cluster's (a parameter the render does not name is not one: the live object carries defaults).
+def parameters-differ [rendered: any, live: any]: nothing -> bool {
+	let want = ($rendered | get -o spec.postgresql.parameters | default {})
+	let have = ($live | get -o spec.postgresql.parameters | default {})
+	$want | columns | any {|k| ($have | get -o $k) != ($want | get $k) }
+}
+
+# Whether applying the rendered Cluster over the live one restarts Postgres or rolls its pod: a new image, a parameter the render names that differs (parameters count as
+# restart-needing, as in cluster-steps), or another effective stopDelay (adding or removing `smartShutdown` writes or removes it): CloudNativePG copies it to the pod's
+# terminationGracePeriodSeconds, a field of the pod it cannot change in place, so it deletes and recreates the pod (PRONTO-4722). No live Cluster (a first release) has nothing to restart.
 export def restarts-database [rendered: any, live: any]: nothing -> bool {
 	if $rendered == null or $live == null { return false }
 	let live_image = ($live | get -o spec.imageName)
-	let want = ($rendered | get -o spec.postgresql.parameters | default {})
-	let have = ($live | get -o spec.postgresql.parameters | default {})
-	($live_image != null and ($rendered | get -o spec.imageName) != $live_image) or ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
+	($live_image != null and ($rendered | get -o spec.imageName) != $live_image) or (parameters-differ $rendered $live) or ((effective-stop-delay $rendered) != (effective-stop-delay $live))
+}
+
+# Whether an instance pod of the Cluster is terminating or has a grace other than `grace` (a pod that names no grace is not stale). A read that fails stops the release,
+# before anything is written (as config-hashes does): taking it for "no" would bring the stall back on a retry, the time the node's API stalls most.
+def stale-pods [app: string, namespace: string, grace: int]: nothing -> bool {
+	let read = (try { {items: (kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items), error: ""} } catch {|e| {items: [], error: $e.msg} })
+	if $read.error != "" {
+		# only now (a failed read) is Electric's held state asked: the extra read is no cost to a release whose pods read fine
+		let held = (try { let d = (kubectl-json get deployment $"($app)-electric" -n $namespace); if (held-value $d) != null and ($d | get -o spec.replicas) == 0 { true } else { null } } catch { null })
+		let held_note = if $held != null { $"; ($app)-electric is still stopped \(held at 0 by an earlier release\): once no other release is running, `release.nu --unquiesce` puts it back" } else { "" }
+		error make {msg: $"the instance pods of cluster/($app)-db in ($namespace) could not be read, so whether one has still to roll for its stopDelay is unknown, and Electric cannot be left running or stopped on a guess: ($read.error)($held_note)"}
+	}
+	$read.items | any {|p| $p.metadata.deletionTimestamp? != null or (($p.spec.terminationGracePeriodSeconds? | default $grace) != $grace) }
 }
 
 # One instance's own status, as CloudNativePG's instance manager reports it (`kubectl cnpg status` reads the same, through the API server's pod proxy):
@@ -880,33 +1335,41 @@ export def config-hashes [app: string, namespace: string]: nothing -> record {
 }
 
 # What the configuration step still waits on, read once: [] when the Cluster is healthy, every instance ready, and each instance on a configuration
-# it had not loaded before (`before`; an instance that was not there then is new, so on the new one) with no restart pending.
-def cluster-config-waits [app: string, namespace: string, before: record]: nothing -> list<string> {
+# it had not loaded before (`before`; an instance that was not there then is new, so on the new one; null: no parameter changed, so no new configuration is required, and
+# an unreadable hash is no reason to wait) with no restart pending, and every instance pod not terminating and on the grace the Cluster's stopDelay asks (PRONTO-4722:
+# a reload gives the old pod a new hash and a healthy phase before the operator has deleted it, and that pod's own grace is the old one).
+def cluster-config-waits [app: string, namespace: string, before: any, rolls: bool]: nothing -> list<string> {
 	let c = (kubectl-json get $"cluster.postgresql.cnpg.io/($app)-db" -n $namespace)
 	let phase = ($c | get -o status.phase | default "")
 	let want = ($c | get -o spec.instances | default 1)
 	let ready = ($c | get -o status.readyInstances | default 0)
 	let pods = ($c | get -o status.instanceNames | default [])
+	let prior = if $before == null { {} } else { $before }
 	let per_pod = ($pods | each {|pod|
 		let st = (instance-status $namespace $pod)
-		if $st.status == null { $"($pod)'s status unreadable \(($st.error)\)" } else if ($st.status | get -o pendingRestart | default false) { $"($pod) pending a restart" } else if ($st.status | get -o loadedConfigurationHash | default "") in ["" ($before | get -o $pod | default "")] { $"($pod) still on its old configuration" } else { null }
+		if $st.status == null { $"($pod)'s status unreadable \(($st.error)\)" } else if ($st.status | get -o pendingRestart | default false) { $"($pod) pending a restart" } else if $before != null and ($st.status | get -o loadedConfigurationHash | default "") in ["" ($prior | get -o $pod | default "")] { $"($pod) still on its old configuration" } else { null }
 	} | compact)
-	[(if $phase != "Cluster in healthy state" { $"phase '($phase)'" }) (if $ready < $want or ($pods | length) < $want { $"($ready) of ($want) instances ready" })] | compact | append $per_pod
+	let grace = (effective-stop-delay $c)
+	let per_grace = if not $rolls { [] } else { try { kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items | each {|p|
+		let name = $p.metadata.name
+		if $p.metadata.deletionTimestamp? != null { $"($name) is terminating" } else if ($p.spec.terminationGracePeriodSeconds? | default 0) != $grace { $"($name) has a grace of ($p.spec.terminationGracePeriodSeconds? | default 'none') s, the Cluster's stopDelay is ($grace) s: its pod is not rolled yet" } else { null }
+	} | compact } catch {|e| [$"the instance pods are unreadable \(($e.msg)\)"] } }
+	[(if $phase != "Cluster in healthy state" { $"phase '($phase)'" }) (if $ready < $want or ($pods | length) < $want { $"($ready) of ($want) instances ready" })] | compact | append $per_pod | append $per_grace
 }
 
 # After the configuration step, polled to a deadline: done when cluster-config-waits is empty on two reads in a row (one read can land between the
 # operator's restarts of two instances). The error names what it still waits on; the image step is never applied after it.
-def wait-cluster-config [app: string, namespace: string, before: record, seconds: int] {
-	print $"node: (stamp) waiting for cluster ($app)-db in ($namespace) to run its new parameters on every instance"
+def wait-cluster-config [app: string, namespace: string, before: any, seconds: int, rolls: bool] {
+	print $"node: (stamp) waiting for cluster ($app)-db in ($namespace) to run its new configuration on every instance"
 	let deadline = ((date now) + ($seconds * 1sec))
 	mut settled = 0
 	loop {
-		let waiting = (cluster-config-waits $app $namespace $before)
+		let waiting = (cluster-config-waits $app $namespace $before $rolls)
 		$settled = if ($waiting | is-empty) { $settled + 1 } else { 0 }
 		if $settled >= 2 { return }
 		if (date now) > $deadline {
 			let what = if ($waiting | is-empty) { "a second settled read" } else { $waiting | str join ', ' }
-			error make {msg: $"cluster/($app)-db did not settle on its new parameters within ($seconds) s: waiting on ($what). The new parameters are applied and stay; the database image was not changed"}
+			error make {msg: (if $rolls { $"cluster/($app)-db did not settle on its new configuration within ($seconds) s: waiting on ($what). The new settings \(parameters, stopDelay\) are applied and stay; the database image was not changed" } else { $"cluster/($app)-db did not settle on its new parameters within ($seconds) s: waiting on ($what). The new parameters are applied and stay; the database image was not changed" })}
 		}
 		sleep 3sec
 	}
@@ -1081,19 +1544,19 @@ def check-daprd [app: string, namespace: string, components: list<string>] {
 
 # The door is public and dials its own Dapr sidecar, with `dapr-app-id` set on every route (Dapr takes the target from that
 # header before it reads a `/v1.0/invoke/<id>/` path, so the path never picks a service). Its `/crud/v1.0/metadata` must be
-# PostgREST's answer (a 404, `PGRST125`), never the sidecar's metadata (a 200 JSON body with `"runtimeVersion"`), and no Dapr API
+# the doorguard's own 404 (not PostgREST's `PGRST125`), never the sidecar's metadata (a 200 JSON body with `"runtimeVersion"`), and no Dapr API
 # path may reach the sidecar or another service: explicit invocation of the door's own service (`/crud/v1.0/invoke/caddy/method/health`,
 # which would answer `ok`), the same path spelled with encoded dots and slashes, a `..` out of the prefix (sent as is), and the
-# other prefixes that strip and pass the rest on (`/img`, `/blobs`), also spelled in upper case (the door's matchers ignore case). Every `/crud` probe must answer PostgREST's 404; the others
+# other prefixes that strip and pass the rest on (`/img`, `/blobs`), also spelled in upper case (the door's matchers ignore case). Every guarded probe must answer the doorguard's own 404 (its `doorguard` body, or empty from an older doorguard); the others
 # fail on a 200 with the sidecar's metadata or a service's bare `ok`. A curl failure, a timeout or any 5xx fails the release
 # (inconclusive is a failure). Nothing here depends on DNS: the probes dial the Envoy Gateway data-plane Service of the release's
 # Gateway through a `kubectl port-forward` and plain HTTP with the public `Host` (the way the node's cloudflared dials it; the
 # Gateway has no HTTPS listener). A preview with no public host of its own has nothing to ask.
 export def door-probes [] {
 	[
-		{path: "/crud/v1.0/metadata", as_is: false, strict: true}
-		{path: "/crud/v1.0/invoke/caddy/method/health", as_is: false, strict: true}
-		{path: "/crud/v1.0/invoke/auth/method/auth/health", as_is: false, strict: true}
+		{path: "/crud/v1.0/metadata", as_is: false, strict: true, guard: true}
+		{path: "/crud/v1.0/invoke/caddy/method/health", as_is: false, strict: true, guard: true}
+		{path: "/crud/v1.0/invoke/auth/method/auth/health", as_is: false, strict: true, guard: true}
 		{path: "/crud/v1.0/%2e/invoke/caddy/method/health", as_is: false, strict: false}
 		{path: "/crud/v1.0%2Finvoke%2Fcaddy%2Fmethod%2Fhealth", as_is: false, strict: false}
 		{path: "/crud/x/../v1.0/invoke/caddy/method/health", as_is: true, strict: false}
@@ -1102,6 +1565,7 @@ export def door-probes [] {
 		{path: "/img/v1.0-alpha1/metadata", as_is: false, strict: false, guard: true}
 		{path: "/blobs/v1.0/metadata", as_is: false, strict: false, guard: true}
 		{path: "/blobs/v1.0-alpha1/metadata", as_is: false, strict: false, guard: true}
+		{path: "/electric/v1.0/metadata", as_is: false, strict: false, guard: true}
 		# Caddy's path matchers ignore case, so the upper-case spellings must meet the guard too (PRONTO-916): a case-sensitive guard
 		# lets `/CRUD/v1.0/metadata` through to the sidecar as `/v1.0/metadata`. Each must be the door's own 404.
 		{path: "/CRUD/v1.0/metadata", as_is: false, strict: true, guard: true}
@@ -1120,6 +1584,14 @@ def wait-forward [pid: int, port: int, log: string, --seconds: int = 30] {
 		if (date now) > $deadline { error make {msg: $"the door check's kubectl port-forward did not answer on 127.0.0.1:($port) in ($seconds) s: (open --raw $log | str trim)"} }
 		sleep 250ms
 	}
+}
+
+# What a guard probe's 404 body must be (PRONTO-1462): the doorguard's own, `doorguard`, or empty, which a door built from an app whose
+# doorguard pin is older still answers (an app takes the new body only when its pin moves, so a release must not fail on the old one).
+# PostgREST's PGRST125 (a JSON body) or any proxied 404 is neither: the guard did not answer. Returns why not, or "" when it did.
+export def guard-body-refusal [body: string]: nothing -> string {
+	let text = ($body | str trim)
+	if $text in ["" "doorguard"] { "" } else { "that is not the doorguard's 404 (its body is `doorguard`, or empty from an older doorguard)" }
 }
 
 # The probes, each through `http://127.0.0.1:<port>` with the public Host; the first that fails ends the check.
@@ -1141,16 +1613,20 @@ def run-door-probes [node: record, port: int, --address: string = "127.0.0.1"]: 
 			if $status == "200" and (($body =~ '"runtimeVersion"') or ($body =~ '"appConnectionProperties"') or (($body | str trim) == "ok")) {
 				error make {msg: $"the door reaches the Dapr API: ($node.host)($probe.path) answered 200 with ($body | str substring 0..200); the caddy Dapr configuration did not take"}
 			}
-			# The plain spellings answer 404: the doorguard's own (an empty body; it matches first and covers /crud too) or PostgREST's
-			# (PGRST125) where an older door has no guard. Never the sidecar's or a service's answer, which the 200 check above refuses.
+			# The plain spellings answer 404, and the guarded ones (every `guard: true` probe, /crud's included) the doorguard's own, body
+			# checked below: a door without the guard cannot be built (push.nu), so PostgREST's PGRST125 is no longer taken for it.
 			# The normalized ones are cleaned by Caddy before they route (a redirect to the clean path, or the file server): they only
 			# must not reach the sidecar or a service.
 			if $probe.strict and $status != "404" {
-				error make {msg: $"the door's ($probe.path) answered ($status), not a 404 \(the doorguard's, or PostgREST's PGRST125\): ($body | str substring 0..200)"}
+				error make {msg: $"the door's ($probe.path) answered ($status), not the doorguard's 404: ($body | str substring 0..200)"}
 			}
-			# A Dapr API path under /img or /blobs is the door's own 404 (doorguard): never a proxied answer, whatever the app runs.
+			# A Dapr API path under any guarded prefix is the door's own 404 (doorguard): never a proxied answer, whatever the app runs.
 			if ($probe.guard? | default false) and $status != "404" {
 				error make {msg: $"the door's ($probe.path) answered ($status), not the door's own 404: the doorguard block is missing from its Caddyfile"}
+			}
+			if ($probe.guard? | default false) {
+				let why = (guard-body-refusal $body)
+				if ($why | is-not-empty) { error make {msg: $"the door's ($probe.path) answered 404, ($why): ($body | str substring 0..200)"} }
 			}
 			$asked = $asked + 1
 		}
@@ -1179,7 +1655,7 @@ export def check-door [node: record, gateway: string, --direct] {
 		let ip = ($service.spec.clusterIP? | default "")
 		if not ($ip =~ '^[0-9.]+$') { error make {msg: $"the door check found no ClusterIP on the Envoy Gateway Service ($service.metadata.name): it cannot be dialled from the pod"} }
 		let asked = (run-door-probes $node $remote --address $ip)
-		print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img and /blobs answer no sidecar and no service"
+		print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img, /blobs and /electric answer no sidecar and no service"
 		return
 	}
 	let local = (tunnel free-ports 1 | first)
@@ -1197,17 +1673,28 @@ export def check-door [node: record, gateway: string, --direct] {
 	})
 	^kill $pid | complete | ignore
 	rm -f $log
-	print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img and /blobs answer no sidecar and no service"
+	print $"node: (stamp) the door's Dapr API is closed: ($asked) probes under /crud, /img, /blobs and /electric answer no sidecar and no service"
+}
+
+# The commit an app's folder is, "" when it is none: a dirty one (modified or untracked files under the app) was not built from
+# HEAD, and its record would make cd skip a release of what HEAD is.
+def tree-commit [app_dir: string]: nothing -> string {
+	let dirty = (do { cd $app_dir; ^git status --porcelain -- . } | complete | if $in.exit_code == 0 { $in.stdout | str trim | is-not-empty } else { true })
+	if $dirty { "" } else { do { cd $app_dir; ^git rev-parse HEAD } | complete | if $in.exit_code == 0 { $in.stdout | str trim } else { "" } }
+}
+
+# What the namespace records of its release (`pronto-release`), {} where nothing was recorded.
+def recorded-release [ns: string]: nothing -> record {
+	let r = (^kubectl get configmap pronto-release -n $ns --ignore-not-found -o json | complete)
+	if $r.exit_code != 0 { error make {msg: $"reading the recorded release of ($ns) failed: ($r.stderr | str trim)"} }
+	if ($r.stdout | str trim | is-empty) { {} } else { $r.stdout | from json | get -o data | default {} }
 }
 
 # The record of what runs: `sha` (what `--serving` prints, empty for a tree that was not a commit), and `verified`, empty
 # until the app's cd has checked the public site for it (`--verified`).
 export def record-release [app_dir: string, node: record, pushed: record, --tenant] {
 	let git_root = (do { cd $app_dir; ^git rev-parse --show-toplevel } | complete)
-	# The commit is recorded only for a tree that is that commit: a dirty one (modified or untracked files under the app) was
-	# not built from HEAD, and its record would make cd skip a release of what HEAD is.
-	let dirty = (do { cd $app_dir; ^git status --porcelain -- . } | complete | if $in.exit_code == 0 { $in.stdout | str trim | is-not-empty } else { true })
-	let sha = if $dirty { "" } else { do { cd $app_dir; ^git rev-parse HEAD } | complete | if $in.exit_code == 0 { $in.stdout | str trim } else { "" } }
+	let sha = (tree-commit $app_dir)
 	let pin = if $git_root.exit_code == 0 { $git_root.stdout | str trim | path join .github node-engine.pin } else { "" }
 	# The pin is a regular file in a real `.github` folder (a link at either place would carry whatever it points at into the namespace's ConfigMap, which a tenant reads)
 	# and a commit's 40 hex digits: anything else records nothing.
@@ -1459,6 +1946,19 @@ const live_roles_sql = "WITH r AS (SELECT oid, rolname, rolcanlogin, rolinherit,
 # What a read of the live database runs as: a session that cannot write, whatever the SQL says.
 const read_only = ["env" "PGOPTIONS=-c default_transaction_read_only=on"]
 
+# Who may read and write what in the namespace's database, read from its primary in a session that cannot write (access.nu).
+export def live-access [app: string, ns: string]: nothing -> list<string> {
+	let r = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
+	if $r.exit_code != 0 { error make {msg: $"reading the database cluster ($app)-db in ($ns) failed: ($r.stderr | str trim)"} }
+	if ($r.stdout | str trim | is-empty) { error make {msg: $"($ns) has no database cluster ($app)-db to read"} }
+	let cluster = ($r.stdout | from json)
+	let primary = ($cluster | get -o status.currentPrimary | default "")
+	if ($primary | is-empty) { error make {msg: $"the database cluster ($app)-db in ($ns) names no primary to read"} }
+	let lines = ($access.sql | db-exec $ns $primary ...$read_only psql -U postgres -d ((bootstrap-of $cluster).database | default "app") -XAtq -v ON_ERROR_STOP=1 -f - | lines | where {|l| $l != "" })
+	if ($lines | is-empty) { error make {msg: $"($primary) in ($ns) answered no policy or grant at all"} }
+	$lines
+}
+
 # What psql prints once the copy is committed (see copy-schema).
 const copy_committed = "pronto-schema-copy-committed"
 
@@ -1489,7 +1989,7 @@ def live-comment-sql [from: string, live_pod: string, live_db: string, db: strin
 def carry-comment [from: string, source: record, ns: string, pod: string, db: string] {
 	let has = ("SELECT coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = current_database()" | db-exec $ns $pod psql -U postgres -d $db -XAtq -f - | str trim)
 	if ($has | is-not-empty) { return }
-	let live_db = ($source | get -o spec.bootstrap.initdb.database | default "app")
+	let live_db = ((bootstrap-of $source).database | default "app")
 	let sql = (live-comment-sql $from ($source.status.currentPrimary) $live_db $db)
 	if ($sql | is-empty) { return }
 	print $"node: (stamp) giving ($ns)'s database the comment of ($from)'s"
@@ -1508,10 +2008,10 @@ export def copy-schema [app: string, from: string, ns: string] {
 	let cluster = $"cluster.postgresql.cnpg.io/($app)-db"
 	let target = (kubectl-json get $cluster -n $ns)
 	let source = (kubectl-json get $cluster -n $from)
-	let live_db = ($source | get -o spec.bootstrap.initdb.database | default "app")
+	let live_db = ((bootstrap-of $source).database | default "app")
 	let live_pod = $source.status.currentPrimary
 	let pod = ($target | get -o status.currentPrimary | default $"($app)-db-1")
-	let db = ($target | get -o spec.bootstrap.initdb.database | default $live_db)
+	let db = ((bootstrap-of $target).database | default $live_db)
 	if (($target | get -o metadata.annotations | default {} | get -o "pronto.dev/schema-from") == $from) {
 		print $"node: (stamp) the schema of ($from) is already in ($ns)"
 		carry-comment $from $source $ns $pod $db
@@ -1584,6 +2084,51 @@ export def check-node-build [node: record, fwd: record] {
 	}
 }
 
+# The Secret a release reads for its backups' store, and what to leave out of the SOPS decrypt: a production release reads it (none for a store that
+# signs in with the token alone), a preview writes no backups and so reads none and leaves the file's out.
+export def backups-secret [node: record]: nothing -> record {
+	let on = (($node.backups? | default null) != null and ($node.preview | is-empty))
+	let reads = if ($node.backups? | default null) != null { $node.backups.credentials? | default null } else { null }
+	{on: $on, reads: $reads, skip: (if $reads != null and not $on { [$reads] } else { [] })}
+}
+
+# Why the backups' Secret cannot be read, or null: a production release reads it from the SOPS file or from the namespace, and a store that signs in
+# with the token alone reads none. `live` says whether the namespace already holds a Secret of that name.
+export def backups-secret-missing [b: record, secrets: list, live: closure, namespace: string]: nothing -> any {
+	if (not $b.on) or $b.reads == null { return null }
+	if ($secrets | where {|s| $s.metadata.name == $b.reads } | is-not-empty) { return null }
+	if (do $live $b.reads) { return null }
+	$"Node.backups reads the Secret ($b.reads), which is neither in the SOPS file nor in ($namespace)"
+}
+
+# What stops a keyless store from being applied now, as a list of reasons: the store and the pods never change in one release. `cluster` is the live
+# Cluster (null when there is none: a new database may start keyless), `pods` its instance pods. A live Cluster that archives through the plugin must
+# already carry the token volume, and so must every running pod, since the Cluster's spec alone does not prove they have rolled.
+export def keyless-blockers [node: record, cluster: any, pods: list]: nothing -> list<string> {
+	let google = ($node.backups?.google? | default null)
+	if $google == null or ($google.keyless? | default false) != true or ($node.preview | is-not-empty) or $cluster == null { return [] }
+	let archives = ($cluster.spec?.plugins? | default [] | any {|p| $p.name == "barman-cloud.cloudnative-pg.io" })
+	if not $archives { return [] }
+	# The operator's own volume, `projected`: Kubernetes gives nearly every pod a `kube-api-access-…` token volume too, which proves nothing about Google.
+	let has_volume = {|v| ($v.name? == "projected") and ($v.projected?.sources? | default [] | any {|x| ($x.serviceAccountToken? | default null) != null }) }
+	[
+		...(if ($cluster.spec?.projectedVolumeTemplate? | default null) == null { [$"the live Cluster ($cluster.metadata.name) archives through the plugin but has no projectedVolumeTemplate: apply the token step first \(google.token, without keyless\), roll its pods, and only then keyless"] } else { [] })
+		...($pods | where {|p| not ($p.spec?.volumes? | default [] | any $has_volume) } | each {|p| $"pod ($p.metadata.name) has no token volume yet: the token step has not rolled it" })
+	]
+}
+
+export def check-token-before-keyless [name: string, node: record] {
+	let google = ($node.backups?.google? | default null)
+	if $google == null or ($google.keyless? | default false) != true or ($node.preview | is-not-empty) { return }
+	let db = $"($name)-db"
+	let r = (^kubectl get $"cluster.postgresql.cnpg.io/($db)" -n $node.namespace --ignore-not-found -o json | complete)
+	if $r.exit_code != 0 { error make {msg: $"reading the Cluster ($db): ($r.stderr | str trim)"} }
+	if ($r.stdout | str trim | is-empty) { return }
+	let pods = (kubectl-json get pods -n $node.namespace -l $"cnpg.io/cluster=($db),cnpg.io/podRole=instance" | get items)
+	let why = (keyless-blockers $node ($r.stdout | from json) $pods)
+	if ($why | is-not-empty) { error make {msg: $"Node.backups.google.keyless is refused: ($why | str join '; '). The token step and keyless are separate releases: confirm the token step has rolled every pod before merging keyless."} }
+}
+
 # Everything that is read before anything is built or written: the pin, the tools, the operators, the node's builder and registry, who owns
 # the namespace, the SOPS file, the backups' credentials. Answers the file's Secrets, decrypted, for the
 # release to apply (a preview's without the backups' credentials).
@@ -1599,13 +2144,14 @@ export def preflight [app_info: record, node: record, fwd: record, --check, --ad
 	check-node-build $node $fwd
 	check-ownership $app_info.name $node --adopt=$adopt
 	if ($schema_from | is-not-empty) { check-schema-source $app_info.name $node $schema_from }
-	let backups_on = (($node.backups? | default null) != null and ($node.preview | is-empty))
-	let skip = if ($node.backups? | default null) != null and not $backups_on { [$node.backups.credentials] } else { [] }
+	let b = (backups-secret $node)
+	let backups_on = $b.on
+	let reads = $b.reads
+	let skip = $b.skip
 	let secrets = if $secrets_file == null { [] } else { decrypt-secrets $secrets_file $node.namespace --without $skip }
-	if $backups_on and ($secrets | where {|s| $s.metadata.name == $node.backups.credentials } | is-empty) {
-		let live = ((^kubectl get secret $node.backups.credentials -n $node.namespace | complete).exit_code == 0)
-		if not $live { error make {msg: $"Node.backups reads the Secret ($node.backups.credentials), which is neither in the SOPS file nor in ($node.namespace)"} }
-	}
+	let missing = (backups-secret-missing $b $secrets {|name| (^kubectl get secret $name -n $node.namespace | complete).exit_code == 0 } $node.namespace)
+	if $missing != null { error make {msg: $missing} }
+	check-token-before-keyless $app_info.name $node
 	# the files the services seed, before anything is built or written
 	seed-files $app_info.dir $node | ignore
 	# the Secrets the services read are checked over a placeholder render before the build (early-secret-check) and again after the real one (check-read-secrets): the render may make them
@@ -1632,6 +2178,7 @@ export def check-read-secrets [node: record, objects: list, secrets: list, engin
 # The Postgres major a check's placeholder database image carries: the one the live Cluster runs
 # (`status.pgDataImageInfo.majorVersion`, or the tag of its `spec.imageName` while the status is still empty; a read-only get, in
 # the first of `namespaces` that has a Cluster), else the pinned base's PG_MAJOR (`#TenantDatabaseImages`). A real release reads the base image's own, so only a check needs this.
+# The fallback is the first entry's major, not the stage's own: right while every approved image is the same major (18), so whoever approves another major must pass the stage's entry here.
 export def placeholder-database-major [app: string, namespaces: list<string>]: nothing -> string {
 	for ns in ($namespaces | uniq) {
 		let r = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
@@ -1649,10 +2196,11 @@ export def placeholder-database-major [app: string, namespaces: list<string>]: n
 # The same check as `check-read-secrets`, before anything is built, pushed, leased or registered: over a render with placeholder digests and no origin (what
 # `--check` renders, which writes and registers nothing), so a Secret that no render can make and the namespace and the SOPS file lack is refused at the start,
 # not after the images are built and pushed. The check after the real render stays (it is the authoritative one).
-export def early-secret-check [app_info: record, node: record, compose: record, facts: record, services: list<string>, secrets: list, --tenant] {
+# `--database-base` (a tenant's) is the approved entry its database stage sits on (`push tenant-database-base`), the one the live release copies.
+export def early-secret-check [app_info: record, node: record, compose: record, facts: record, services: list<string>, secrets: list, --tenant, --database-base: any] {
 	let major = (placeholder-database-major $app_info.name (if $tenant { [$node.namespace] } else { [$node.namespace $node.name] }))
 	let placeholders = (render placeholder-pushed $services "release" $major)
-	let pushed = if $tenant and "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
+	let pushed = if $tenant and $database_base != null { $placeholders | insert "database-base" {tag: $database_base.major, digest: $database_base.digest} } else { $placeholders }
 	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
 	let objects = if $tenant { render objects $app_info.cue_path $data $node.preview --tenant $node.namespace --host $node.host } else { render objects $app_info.cue_path $data $node.preview }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app_info.name)-oidc"] } else { [] }
@@ -1710,6 +2258,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let ns = $node.namespace
 	let tenant_ns = (if $tenant { $node.namespace } else { "" })
 	let tenant_host = (if $tenant { $node.host } else { "" })
+	# where the logs of pods that fail a rollout are kept (a tenant's release runs in a pod: nowhere lasting)
+	let evidence = {keep: (if $tenant { "" } else { evidence-dir }), tenant: $tenant}
 	# The app's cluster part (4b) is the live release's alone: the schema refuses it for a preview or a tenant, and this refuses it again
 	let clustered = (($node.clusterPart? | default null) != null)
 	if $clustered and ($tenant or ($node.preview | is-not-empty)) { error make {msg: "Node.clusterPart is applied by the live release alone, never a preview's or a tenant's"} }
@@ -1720,8 +2270,10 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	if $tenant and ($node.doorEgress? | default false) { error make {msg: "Node.doorEgress is the operator's: a tenant's release gives its door no egress past the cluster"} }
 	# A tenant's clients are registered at the operator's host (--host, which the binding checked against the Node), never at an origin the Node names.
 	let origin = if $check { '' } else if $tenant { $"https://($node.host)" } else { $node.origin }
-	let data = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
-	let objects = (render objects $app_info.cue_path $data $node.preview --tenant $tenant_ns --host $tenant_host)
+	# PRONTO-1823: the manifests are rendered and validated before any client is registered, over the settings as registration will leave them but for each client's id (still
+	# "origin"), so a release that is refused leaves no client registered for an origin that never deployed. The registration is below, in the release's try, after the server's dry run and before the first write of its objects (the Namespace and the Lease, idempotent, come first).
+	let planned = (render release-data $app_info.dir $compose $facts $pushed $origin --plan=(not $check) --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
+	let objects = (render objects $app_info.cue_path $planned $node.preview --tenant $tenant_ns --host $tenant_host)
 	# The game's own release.cue rendered these: what its publisher may write is checked again here, whatever schema it loaded. A container that
 	# leaves allowPrivilegeEscalation unset is made to say false first, and what it will retire is the engine's to decide, before any write.
 	let objects = if $tenant { tenant harden-objects $objects } else { $objects }
@@ -1732,11 +2284,11 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let retire = if $tenant { tenant check-retire $node (tenant retire-kinds) $objects } else { $node.retire }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app)-oidc"] } else { [] }
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
-	let parts = (namespace-split $objects)
 	let stray = ($objects | where kind == Job | get metadata.name | where {|n| $n not-in ($node.jobOrder | each {|j| $"($app)-($j)" }) })
 	if ($stray | is-not-empty) { error make {msg: $"Jobs ($stray | str join ', ') are not in jobOrder"} }
 	# A volume claim that exists is never resized here (the node's local-path storage cannot grow one): a render that asks for another size stops the release, a check too, before any write.
 	check-volume-sizes $objects $ns
+	let parts = (namespace-split $objects)
 	# 4. the namespace, and the server's word on the rest
 	if $check {
 		print $"node: (stamp) check: server dry run of ($objects | length) objects in ($ns)"
@@ -1763,9 +2315,16 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	# (the old primary is already "ready" on it), so there Electric is put back only once the instances run the new configuration: its hashes are read now too.
 	let stops_electric = ($node | get -o database.stopElectric | default false)
 	let electric = $"($app)-electric"
-	let electric_restart = $stops_electric and (restarts-database (of-kind $objects Cluster | get -o 0) $live_cluster)
+	# PRONTO-4722: a retry after a release that applied the new stopDelay and died before the pods rolled: render and live Cluster agree, but an instance pod still has the old grace
+	# (or is terminating), and that stop is as long as it was. Judged from the pods, only where Electric is stopped.
+	let pods_stale = if $stops_electric and $live_cluster != null and (of-kind $objects Cluster | is-not-empty) { stale-pods $app $ns (effective-stop-delay (of-kind $objects Cluster | first)) } else { false }
+	let electric_restart = $stops_electric and ((restarts-database (of-kind $objects Cluster | get -o 0) $live_cluster) or $pods_stale)
 	let config_only = $electric_restart and ($live_cluster | get -o spec.imageName) == (of-kind $objects Cluster | first | get spec.imageName)
-	let config_before = if ($cluster_steps | length) > 1 or $config_only { config-hashes $app $ns } else { {} }
+	# A change of stopDelay alone loads no new configuration (the hash is of the Postgres parameters only), so only a parameter that differs makes the wait require a new hash.
+	# A changed stopDelay rolls the pods with no image (so do resources, affinity, priorityClassName and a removed parameter, which this does not cover): where Electric is stopped, the wait also requires the recreated pods.
+	# An app that does not stop Electric keeps the old wait: a pod that takes its grace (up to 1800 s) to stop must not fail its release.
+	let pods_roll = $stops_electric and ($pods_stale or ($live_cluster != null and (of-kind $objects Cluster | is-not-empty) and ((effective-stop-delay (of-kind $objects Cluster | first)) != (effective-stop-delay $live_cluster))))
+	let config_before = if ($cluster_steps | length) > 1 or ($config_only and (parameters-differ (of-kind $objects Cluster | first) $live_cluster)) { config-hashes $app $ns } else if $config_only { null } else { {} }
 	# One release of a namespace at a time (nslease.nu): the Lease is taken before the first write, so a second release is refused with nothing written.
 	# A namespace that does not exist yet has none to take: its Namespace is applied (it is idempotent) and the Lease taken then. A tenant's Role that
 	# cannot hold the Lease releases without it (the Role is the provisioner's).
@@ -1782,8 +2341,11 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# the invalidation waits for the server's word on the render, so a render it refuses leaves a record that is still true.)
 		let quiescing = ($node.quiesce.deployments | is-not-empty)
 		# PRONTO-4323: Electric, which `database.stopElectric` stops around a restart of the database, is put back the same way.
+		# A release that stops Electric again (electric_restart) leaves the one a dead release held at 0 until its own stop: putting it back here would let the operator delete the pod in the window before that stop.
+		# The failure path below puts back every name in `held_names`, Electric included; only this first put-back leaves it out.
 		let held_names = ($node.quiesce.deployments | append (if $stops_electric { [$electric] } else { [] }))
-		if ($held_names | is-not-empty) and (unquiesce $ns --only $held_names | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
+		let early_names = ($node.quiesce.deployments | append (if $stops_electric and not $electric_restart { [$electric] } else { [] }))
+		if ($early_names | is-not-empty) and (unquiesce $ns --only $early_names | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
 		# The services' clocks (PRONTO-3841), and those an earlier engine's CronJob still pokes for (read here, right after the leftover quiesce is put back and before anything can stop the release).
 		let clocks = ($node.services? | default {} | transpose name svc | where {|r| ($r.svc.clock? | default null) != null } | get name)
 		let legacy_clocks = (clock-cronjobs $app $ns $clocks)
@@ -1804,6 +2366,27 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# A preview's pods name a PriorityClass below every other pod's (Release.previewYield): it is applied before the objects that name it.
 		if ($node.preview | is-not-empty) { apply-objects [(preview-priority-class $node.previewYield)] }
 		dry-run $parts.rest $ns --tenant=$tenant
+		# 3b. PRONTO-1823: the clients are registered now, after every refusal that can be known before a write (the checks above, the live reads, the lease, quiesce.when, the server's
+		# dry run of the validated render), at the effective issuers (Node.auth.oidc is merged before registration). A failure here leaves the way out of any other failure of this try.
+		# The manifests applied are the ones validated but for the clients' ids: the data may differ in those alone (`registered-ids`), and the render over it in the leaves they fill
+		# (`same-but-clients`, which refuses any other difference, such as a hash made from the settings, before anything is applied). With no client to register the data is the
+		# planned data and the manifests are the validated ones. What is applied below is read from the final objects.
+		# The two refusals of the writes below that are known without writing (the part's foreign objects, a tenant's patch the server refuses) are asked first, as their dry passes.
+		if $tenant { tenant migrate-superuser $ns $objects $live_clusters --dry-only | ignore }
+		if $clustered { cluster apply-cluster-part $node.clusterPart $app --check | ignore }
+		let objects = if ($origin | is-empty) { $objects } else {
+			let registered = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
+			let ids = (render registered-ids $planned $registered)
+			if ($ids | is-empty) { $objects } else {
+				let final = (render objects $app_info.cue_path $registered $node.preview --tenant $tenant_ns --host $tenant_host)
+				let final = if $tenant { tenant harden-objects $final } else { $final }
+				render same-but-clients $objects $final $ids
+				$final
+			}
+		}
+		let parts = (namespace-split $objects)
+		let deployments = (of-kind $objects Deployment)
+		let jobs = (of-kind $objects Job)
 		# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
 		# trusts, is invalidated before the first write that can change it, the cluster's permissions and policies (4b) and its
 		# superuser included, so a release that fails halfway can never leave an old commit marked verified over a cluster that no
@@ -1847,7 +2430,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 				print $"node: (stamp) cluster/($app)-db changes both its image and its parameters: the parameters first, on ($previous_image)"
 				apply-rendered ($manifests | where kind != Cluster | append ($cluster_steps | first)) $ns
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
-				wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys)
+				wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys) $pods_roll
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 				print $"node: (stamp) cluster/($app)-db: its parameters are in effect; now its image"
 				apply-objects [($cluster_steps | last)] $ns
@@ -1903,7 +2486,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			if $ns_lease != "" { nslease renew $ns $ns_lease }
 			# PRONTO-4323: the primary is up on its new image: Electric comes back, before the standbys are waited for (it dials the primary, and the
 			# instances still restarting hold no walsender of Electric's). Step 12 applies its Deployment at the render's replicas again.
-			if $config_only { wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys); if $ns_lease != "" { nslease renew $ns $ns_lease } }
+			if $config_only { wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys) $pods_roll; if $ns_lease != "" { nslease renew $ns $ns_lease } }
 			if ($electric_stopped | is-not-empty) { unquiesce-retry $ns $electric_stopped | ignore }
 			if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys; if $ns_lease != "" { nslease renew $ns $ns_lease } }
 			if ($schema_from | is-not-empty) { copy-schema $app $schema_from $ns; if $ns_lease != "" { nslease renew $ns $ns_lease } }
@@ -1941,7 +2524,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			ensure-replicas ($quiesced | where {|n| $n not-in $held_clock_names }) $ns
 			let runtime_names = ($runtime_services | columns)
 			for name in $runtime_names {
-				kubectl-ok rollout status $"deployment/($app)-($name)" -n $ns $"--timeout=($node.waits.rollout * 5)s"
+				rollout-wait $"deployment/($app)-($name)" $ns ($node.waits.rollout * 5) $evidence
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
 			# Where the app runs events, upstream's own `rollouts` names what is waited on: vector beside its sidecar, the lake writer (which only vector dials) bare.
@@ -1951,13 +2534,13 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			# the metrics export has no sidecar: its rollout alone
 			for d in ($components | append $rolled_out.bare | each {|c| $"deployment/($app)-($c)" } | append (if ($node.metricsExport? | default null) != null { [$"deployment/($app)-metrics-export"] } else { [] })) {
 				print $"node: (stamp) waiting for ($d) rollout"
-				kubectl-ok rollout status $d -n $ns $"--timeout=($node.waits.rollout)s"
+				rollout-wait $d $ns $node.waits.rollout $evidence
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
 			# a clock has no sidecar and no probe: its pod running is all there is to wait for (one held at 0 for a CronJob is waited for at step 14b)
 			for c in ($clocks | where {|c| $c not-in ($held_clocks | each {|l| $l.clock }) }) {
 				print $"node: (stamp) waiting for deployment/($app)-($c)-clock rollout"
-				kubectl-ok rollout status $"deployment/($app)-($c)-clock" -n $ns $"--timeout=($node.waits.rollout)s"
+				rollout-wait $"deployment/($app)-($c)-clock" $ns $node.waits.rollout $evidence
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
 			# the Deployments are out at the render's replicas: their record is spent
@@ -2000,10 +2583,27 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			kubectl-ok delete $r.resource $r.name -n $ns --ignore-not-found
 		}
 		# 14b. a clock that replaces an earlier engine's CronJob: the handover (clock-handover), a clock at a time
-		for c in $held_clocks { clock-handover $app $ns $c.clock $node.waits.rollout $ns_lease }
+		for c in $held_clocks { clock-handover $app $ns $c.clock $node.waits.rollout $ns_lease $evidence }
 		for c in $finishing_clocks { clock-finish $app $ns $c.clock $ns_lease }
 		# 15. record
 		record-release $app_info.dir $node $pushed --tenant=$tenant
+	} catch {|e|
+		# An exit before the database step (the clocks, quiesce.when, the dry run, the secrets) leaves an Electric an earlier release held at 0, which the failure path of the database step never sees:
+		# it is put back here, when the namespace is still this release's. After that step the failure path has done it already, and this finds nothing held. A restore that does not happen or fails is said.
+		let note = if $stops_electric and $electric_restart {
+			let verdict = if $ns_lease == "" { "ours" } else { try { nslease verdict $ns $ns_lease } catch { "unknown" } }
+			if $verdict != "ours" {
+				print -e $"node: (stamp) warning: ($electric) may still be stopped: the pronto-release Lease of ($ns) is not this release's, so it was not put back; once the other release has ended, `release.nu --unquiesce` puts it back if it is still at 0"
+				$"; ($electric) may still be stopped \(the namespace is not this release's\): once the other release has ended, `release.nu --unquiesce` puts it back if it is still at 0"
+			} else {
+				try { unquiesce-retry $ns [$electric] | ignore; "" } catch {|q|
+					print -e $"node: (stamp) warning: ($electric) was not put back: ($q.msg); `release.nu --unquiesce` puts it back"
+					# the failure path of the database step has said it already: once is enough
+					if ($e.msg | str contains "the quiesced Deployments were not put back") { "" } else { $"; ($electric) was not put back, `release.nu --unquiesce` puts it back: ($q.msg)" }
+				}
+			}
+		} else { "" }
+		if $note == "" { error make $e.raw } else { error make {msg: ((error-text $e) + $note)} }
 	} finally {
 		# the Lease goes whatever happened (after the undo, and after the record): nothing but this release's own is deleted
 		if $ns_lease != "" { try { nslease free $ns $ns_lease } catch {|d| print -e $"node: (stamp) warning: the release Lease of ($ns) was not deleted, it expires in ($seconds) s: ($d.msg)" } }
@@ -2022,7 +2622,8 @@ def tenant-preflight [app_info: record, node: record, push_kubeconfig: string, -
 		error make {msg: $"the pronto runtime is ($pin); this engine is validated against ($validated_pins | str join ', '), see node/engine/contract_test.nu: move the pin there first"}
 	}
 	let building = ((not $check) or $build)
-	require-tools (["kubectl"] | append (if $building { ["docker" "crane" "tar"] } else { [] }))
+	# tar: `--check` stages the app too, to read its database stage (push.nu stage-context).
+	require-tools (["kubectl" "tar"] | append (if $building { ["docker" "crane"] } else { [] }))
 	tenant check-namespace $node
 	if $building {
 		tenant check-push-rights $node $push_kubeconfig --door=(not $check)
@@ -2105,7 +2706,9 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 	check-release-refusals $facts
 	tenant-preflight $app_info $node $push_kubeconfig --check=$check --build=$build
 	let services = (render build-services $compose $meta.render.enabled (render own-images $node) $facts)
-	early-secret-check $app_info $node $compose $facts $services [] --tenant
+	# The database stage is read the way the live release reads it, in a check too: a base the engine does not approve is refused here, before a lease or a build.
+	let database_base = (push tenant-database-base $app_info.dir $node $services)
+	early-secret-check $app_info $node $compose $facts $services [] --tenant --database-base $database_base
 	let building = ((not $check) or $build)
 	# The registry's lease, as the push identity: no other release collects the registry's garbage under this release's pushes.
 	let lease = if $building { tenant with-push $push_kubeconfig { registry lease-acquire $node.build $node.name $node.namespace } } else { "" }
@@ -2114,7 +2717,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 		if $lease != "" { tenant with-push $push_kubeconfig { renew-lease $node $lease --before-live } }
 		let pushed = if $check and not $build {
 			let placeholders = (render placeholder-pushed $services "release" (placeholder-database-major $app_info.name [$node.namespace]))
-			if "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
+			if $database_base != null { $placeholders | insert "database-base" {tag: $database_base.major, digest: $database_base.digest} } else { $placeholders }
 		} else {
 			print $"node: (stamp) building ($services | str join ', ') for ($app_info.name) on the tenants' buildkitd"
 			push tenant-images $app_info.dir $node $services (if $check { "check" } else { "release" }) $push_kubeconfig
@@ -2209,6 +2812,7 @@ def main [
 	--build                    # with --check: build and push the images under the tag `check`, then dry-run with their digests
 	--delete                   # delete the preview's namespace (a preview only)
 	--serving                  # print `serving <sha>`: the commit the release recorded in the namespace (empty when none); writes nothing
+	--access                   # only report where the live database's policies, row security and grants differ from what the app's files build (access.nu); writes nothing. Exit 5: they differ
 	--unquiesce                # only put back the replicas of Deployments a release left quiesced (Node.quiesce); releases nothing
 	--prune                    # only the registry maintenance: prune and collect, and record the outcome (a release's retry); releases nothing. Exit 4: deferred (recorded pending), not a failure
 	--verified: string = ""    # the commit cd's public checks passed for: recorded as verified when it is the one the node serves, refused when not (`--serving` then prints it as verified)
@@ -2224,16 +2828,16 @@ def main [
 		if ($host | is-empty) { error make {msg: "--tenant needs --host, the one address its namespace was given"} }
 		if ($preview | is-not-empty) or $delete or ($schema_from | is-not-empty) { error make {msg: "a tenant's release is never a preview, a deletion or a schema copy: --tenant goes without --preview, --delete and --schema-from"} }
 		if $adopt { error make {msg: "a tenant's namespace is its provisioner's: --adopt is not a tenant's"} }
-		if $serving or ($verified | is-not-empty) or $prune or $unquiesce { error make {msg: "--serving, --verified, --prune and --unquiesce are the operator's: not with --tenant"} }
+		if $serving or ($verified | is-not-empty) or $prune or $unquiesce or $access { error make {msg: "--serving, --verified, --prune, --unquiesce and --access are the operator's: not with --tenant"} }
 		if ($env.KUBECONFIG? | default "" | is-empty) or not ($env.KUBECONFIG | path exists) { error make {msg: "a tenant's release runs with the KUBECONFIG it is given: none is set (or the file is missing)"} }
 	}
 	let verifying = ($verified | is-not-empty)
-	if ([$serving $verifying $prune $unquiesce] | where {|f| $f } | length) > 1 or (([$serving $verifying $prune $unquiesce] | any {|f| $f }) and ($check or $build or $delete or $adopt)) { error make {msg: "--serving, --verified, --prune and --unquiesce go with no other flag, and one at a time"} }
+	if ([$serving $verifying $prune $unquiesce $access] | where {|f| $f } | length) > 1 or (([$serving $verifying $prune $unquiesce $access] | any {|f| $f }) and ($check or $build or $delete or $adopt)) { error make {msg: "--serving, --verified, --prune, --unquiesce and --access go with no other flag, and one at a time"} }
 	if $check and $delete { error make {msg: "--check and --delete cannot be given together: a check writes nothing, a delete is a write"} }
 	if $build and not $check { error make {msg: "--build only goes with --check: a release always builds"} }
 	if ($schema_from | is-not-empty) {
 		if ($preview | is-empty) { error make {msg: "--schema-from copies a database's schema into a preview: it needs --preview"} }
-		if $delete or $serving or $verifying or $prune or $unquiesce { error make {msg: "--schema-from goes with a release of a preview, not --delete, --serving, --verified, --prune or --unquiesce"} }
+		if $delete or $serving or $verifying or $prune or $unquiesce or $access { error make {msg: "--schema-from goes with a release of a preview, not --delete, --serving, --verified, --prune, --unquiesce or --access"} }
 	}
 	let app_info = (runtime resolve-app $app)
 	if ($tenant | is-not-empty) {
@@ -2251,9 +2855,7 @@ def main [
 			let kubeconfig = (tunnel kubeconfig $node.context $fwd.api)
 			try {
 				with-env {KUBECONFIG: $kubeconfig} {
-					let r = (^kubectl get configmap pronto-release -n $node.namespace --ignore-not-found -o json | complete)
-					if $r.exit_code != 0 { error make {msg: $"reading the recorded release of ($node.namespace) failed: ($r.stderr | str trim)"} }
-					let data = if ($r.stdout | str trim | is-empty) { {} } else { $r.stdout | from json | get -o data | default {} }
+					let data = (recorded-release $node.namespace)
 					let maintenance = match ($data | get -o pruned | default "") { "true" => "ok", "false" => "failed", "pending" => "pending", _ => "unknown" }
 					print $"serving (($data | get -o sha | default '') | str trim) verified (($data | get -o verified | default '') | str trim) maintenance ($maintenance)"
 				}
@@ -2261,6 +2863,24 @@ def main [
 				rm -f $kubeconfig
 			}
 		}
+		return
+	}
+	if $access {
+		let head = (tree-commit $app_info.dir)
+		if $head == "" { error make {msg: $"($app_info.dir) is not a clean commit: --access compares the live database with the files of the commit it serves"} }
+		let live = (tunnel with-tunnel $node.api $node.build {|fwd|
+			let kubeconfig = (tunnel kubeconfig $node.context $fwd.api)
+			try { with-env {KUBECONFIG: $kubeconfig} {
+				# Other files would call an old policy put back by hand the same, or a released one a difference.
+				let served = (recorded-release $node.namespace | get -o sha | default "" | str trim)
+				if $served != $head { error make {msg: $"($node.namespace) serves (if $served == "" { "no recorded commit" } else { $served }) and this folder is ($head): check that commit out and run --access there"} }
+				live-access $node.name $node.namespace
+			} } finally { rm -f $kubeconfig }
+		})
+		let stated = (access stated $app_info.dir ($node | get -o database.logins | default {}))
+		let diff = (access compare $live $stated)
+		access text $diff $node.namespace | each {|l| print $l } | ignore
+		if ($diff.live_only | is-not-empty) or ($diff.stated_only | is-not-empty) { exit 5 }
 		return
 	}
 	if $unquiesce {

@@ -1,18 +1,62 @@
 // What the factory's cases call beyond the pure JS modules (tests/unit/factory_*.cue, namespace `factoryrun`):
 // records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
-export { calibration, trial } from '../../factory/evolution/calibrate.js';
-export { compare as compareFixes } from '../../factory/evolution/compare.js';
-import { replay as replayEvolution } from '../../factory/evolution/replay.js';
-export async function evolutionTrees() {
+export { calibration, trial } from '../../evolution/calibrate.js';
+export { sources } from '../../evolution/lookup.js';
+export { free as generatedFree } from '../../evolution/shipping/shipping.js';
+export { free as handwrittenFree } from '../../evolution/shipping/behavior.js';
+export { compare as compareFixes } from '../../evolution/compare.js';
+import { prepareVerification } from '../../evolution/admit.js';
+export function evolutionAdmission(change) {
   const root = Deno.makeTempDirSync();
   try {
-    const report = await replayEvolution(root);
-    return { report, remaining: Array.from(Deno.readDirSync(root)) };
+    const base = `${root}/base`, candidate = `${root}/candidate`, target = 'apps/shipping';
+    const path = `${target}/policy.cue`;
+    for (const dir of [base, candidate]) {
+      Deno.mkdirSync(`${dir}/${target}`, { recursive: true });
+      Deno.writeTextFileSync(`${dir}/${path}`, 'minimum: 5001');
+      Deno.writeTextFileSync(`${dir}/${target}/test.js`, 'protected');
+    }
+    const source = `${candidate}/${path}`, test = `${candidate}/${target}/test.js`;
+    if (change !== 'empty') Deno.writeTextFileSync(source, 'minimum: 5000');
+    if (change === 'mode') Deno.chmodSync(source, 0o755);
+    if (change === 'oversized') Deno.truncateSync(source, 2 * 1024 * 1024);
+    if (change === 'add') Deno.writeTextFileSync(`${candidate}/.extra`, '');
+    if (change === 'delete') Deno.removeSync(test);
+    if (change === 'protected') Deno.writeTextFileSync(test, 'bypass');
+    if (change === 'symlink' || change === 'hardlink') {
+      Deno.removeSync(source);
+      Deno.writeTextFileSync(`${root}/outside`, 'minimum: 5000');
+      if (change === 'symlink') Deno.symlinkSync(`${root}/outside`, source);
+      else Deno.linkSync(`${root}/outside`, source);
+    }
+    const verbs = change === 'missing' ? [] : ['./saytw test', './saytw integrate'];
+    const gates = change === 'excluded' ? {} : { [target]: verbs };
+    const { steps, edits } = prepareVerification(base, candidate, {
+      gates, target, editable: [path], privateChecks: change === 'unchecked' ? [] : ['boundary'],
+    });
+    return { commands: steps, paths: [...edits.keys()], text: new TextDecoder().decode(edits.get(path)) };
   } finally {
     Deno.removeSync(root, { recursive: true });
   }
 }
-import example from '../../factory/evolution/example.json' with { type: 'json' };
+
+export async function evolutionTrees(...args) {
+  const root = Deno.makeTempDirSync();
+  try {
+    // Keep the worker flag local to replay, not the shared unit runner.
+    const driver = new URL('./evolution_disk.js', import.meta.url).pathname;
+    const result = await new Deno.Command(Deno.execPath(), {
+      args: ['run', '--no-config', '--no-prompt', '--unstable-worker-options', `--allow-read=${root}`,
+        `--allow-write=${root}`, driver, root, JSON.stringify(args)],
+      signal: AbortSignal.timeout(10000),
+    }).output();
+    if (!result.success) throw new Error(new TextDecoder().decode(result.stderr));
+    return { report: JSON.parse(new TextDecoder().decode(result.stdout)), remaining: Array.from(Deno.readDirSync(root)) };
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+  }
+}
+import example from '../../evolution/example.json' with { type: 'json' };
 export const evolutionExample = () => example;
 import { dedupe, fallbackHopsOf, ledgerRow, priceRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
 import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, sessionListUsd, spendForCaps, undated } from '../../factory/ledger.ts';

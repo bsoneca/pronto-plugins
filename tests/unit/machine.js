@@ -3,6 +3,7 @@
 // vetted.ts (../../machine/vetted.ts) run on a small CUE module (fixtures/cuemod; its fake-cue stands in
 // for the cue binary, which the key only reads the size and time of), its store a fresh folder made and removed
 // by the shell (the runner may not write). Each call of `vetted` is one run of the script.
+import process from "node:process";
 const fixture = new URL("./fixtures/cuemod", import.meta.url).pathname;
 const vetted = new URL("../../machine/vetted.ts", import.meta.url).pathname;
 const sh = async (script) => new TextDecoder().decode((await new Deno.Command("sh", { args: ["-c", script], stdout: "piped" }).output()).stdout).trim();
@@ -296,9 +297,23 @@ echo "${Deno.pid} 3 prio=release" > job-8/weight; chmod 664 job-8/weight`);
 // owner on real ones. A table is the machine's processes as one read of them gave; a pid in a case is only ever one a
 // marker file or an exact owner pid named, and every case stops all it started on every path.
 const slotUrl = new URL("../../harness/files/tests/slot.ts", import.meta.url).pathname;
+// errno is zeroed before a call: one an earlier call left (60) is not read as this call's (getuid never sets it). In a process of its
+// own: the libc calls need --allow-ffi, which a unit run does not give.
+async function errnoZeroed() {
+  const code = `const { callErrno } = await import(${JSON.stringify(slotUrl)});
+const mac = Deno.build.os === "darwin";
+const { loc, getuid } = Deno.dlopen(mac ? "libSystem.B.dylib" : "libc.so.6", { loc: { name: mac ? "__error" : "__errno_location", parameters: [], result: "pointer" }, getuid: { parameters: [], result: "u32" } }).symbols;
+const cell = new Int32Array(Deno.UnsafePointerView.getArrayBuffer(loc(), 4));
+cell[0] = 60;
+const stale = cell[0], { errno } = callErrno(loc, () => getuid());
+console.log(JSON.stringify({ stale, errno }));`;
+  const o = await new Deno.Command(Deno.execPath(), { args: ["eval", "--no-config", "--no-lock", code], stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(25_000) }).output();
+  if (!o.success) throw new Error(`errnoZeroed: ${new TextDecoder().decode(o.stderr)}`);
+  return JSON.parse(new TextDecoder().decode(o.stdout));
+}
 export async function ownPure() {
   const slot = await import("../../harness/files/tests/slot.ts");
-  const { planReap, reapDead, nestedIn, stopMembers, recordOf, readAgain, TRANSIENT_ERRNO } = slot;
+  const { planReap, reapDead, nestedIn, stopMembers, recordOf, readAgain, TRANSIENT_ERRNO, linuxErrno, sleepSync } = slot;
   // A read that answers from `script` in turn (the last answer repeats); the pauses are counted, not waited.
   const scripted = (script) => { let n = 0; return { read: () => ({ pid: 9, ...script[Math.min(n++, script.length - 1)] }), reads: () => n }; };
   const again = (script) => { const s = scripted(script); const pauses = []; const r = readAgain(s.read, TRANSIENT_ERRNO.darwin, 3, (ms) => pauses.push(ms)); return { errno: r.errno ?? 0, reads: s.reads(), pauses: pauses.length }; };
@@ -356,7 +371,14 @@ export async function ownPure() {
     alwaysTimedOut: again([{ errno: 60 }]),
     readableFirst: again([{ uid: 501, start: 1 }]),
     notTransient: again([{ errno: 22 }]),
-    linuxTimedOut: (() => { const s = scripted([{ errno: 110 }, { uid: 501 }]); return readAgain(s.read, TRANSIENT_ERRNO.linux, 3, () => {}).errno ?? 0; })(),
+    // A /proc read that failed, as the table maps it, then read again: EINTR, EAGAIN and ETIMEDOUT are tried again; gone and not-ours are not.
+    linuxTimedOut: (() => { const s = scripted([{ errno: linuxErrno(new Deno.errors.TimedOut("x")) }, { uid: 501 }]); const r = readAgain(s.read, TRANSIENT_ERRNO.linux, 3, () => {}); return { errno: r.errno ?? 0, reads: s.reads() }; })(),
+    linuxErrnos: [new Deno.errors.NotFound("x"), new Deno.errors.PermissionDenied("x"), new Deno.errors.Interrupted("x"), new Deno.errors.WouldBlock("x"), new Deno.errors.TimedOut("x"), new Error("x")].map(linuxErrno),
+    goneNotRetried: [3, 1].map((errno) => again([{ errno }, { uid: 501 }]).reads),
+    budgetStops: (() => { const budget = { left: 25 }; const s = scripted([{ errno: 60 }]); const pauses = []; const r = readAgain(s.read, TRANSIENT_ERRNO.darwin, 5, (ms) => pauses.push(ms), budget); return { errno: r.errno ?? 0, reads: s.reads(), pauses, left: budget.left }; })(),
+    errnoZeroed: await errnoZeroed(),
+    // The wait sleeps: 60 ms of it costs the process well under 60 ms of cpu (a spin costs all of it).
+    sleepsNotSpins: (() => { const c0 = process.cpuUsage(), t0 = performance.now(); sleepSync(60); const c = process.cpuUsage(c0); return { waited: performance.now() - t0 >= 55, idle: (c.user + c.system) / 1000 < 25 }; })(),
     ownUidRead: failedOnly([{ pid: 104, errno: 13, uid: 501 }]),
     listError: planReap(table([], { listError: "proc_listallpids returned -1 (errno 1)" }), rec, 2000).failed,
     age: planReap(table([root, row(101, { responsible: 100, start: 1_000_000 })]), { ...rec, rootstart: 1000 }, 3000)[ "members" ][0].age,
@@ -510,6 +532,67 @@ async function ownFailure(kill) {
 }
 export const ownKeeperKilled = () => ownFailure("keeper");
 export const ownSupervisorKilled = () => ownFailure("supervisor");
+// The supervisor killed at a startup barrier (PRONTO-5008): the fixture holds it where the case says, with a descendant of the command
+// detached by setsid that ignores TERM already running, and the case kills it there, by its exact pid. The keeper must stop the command,
+// that descendant and its own folder, with or without the run's final record. A bystander (an unrelated process of the same account, started
+// after the keeper and ignoring TERM too) must be left alone; and `signal()` (the call every stop goes through) must leave a process whose pid a stop
+// meant for another holder of it (a start time that differs). The keeper's own path is not tried with a wrong start time.
+// `normal` is the run without a death: the owner itself ends the descendant. macOS only, as ownFailure.
+export async function ownBarrier(mode = "before") {
+  const out = { launched: false, exited: true, cmdGone: false, sleepGone: false, keeperGone: false, recordGone: false, bystanderKept: false, reuseKept: false };
+  if (linuxOff) { const plain = await ownPlain(); return Object.fromEntries(Object.keys(out).map((k) => [k, plain.ok])); }
+  const tmp = await sh("mktemp -d");
+  const pids = [];
+  try {
+    const fixture = new URL("./fixtures/own_barrier.ts", import.meta.url).pathname;
+    const run = (args, env) => new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", fixture, ...args], env: { STACK_POOL: `${tmp}/pool`, ...env }, stdout: "piped", stderr: "piped" }).spawn();
+    // The supervisor's own pipes are not read: what it started holds them open, and waiting for their end would wait for that.
+    const supervise = (args, env) => new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", fixture, ...args], env: { STACK_POOL: `${tmp}/pool`, ...env }, stdin: "null", stdout: "null", stderr: "null" }).spawn();
+    const m = `${tmp}/sleeper`;
+    const sup = supervise([tmp, mode], { M: m, IGN: "1", SCRIPT: rootScript(mode === "normal") });
+    pids.push(sup.pid);
+    let keeper = 0, cmd = 0, sleeper = 0, bystander = 0;
+    if (mode === "normal") {
+      const st = await sup.status;
+      out.exited = st.code === 0 && JSON.parse(Deno.readTextFileSync(`${tmp}/result`)).code === 0;
+      sleeper = readPid(m);
+      [keeper, cmd] = rootPids(`${tmp}/barrier`);
+      pids.push(keeper, cmd, sleeper);
+      out.launched = sleeper > 0 && keeper > 0 && cmd > 0;
+      out.cmdGone = await until(() => gone(cmd), 30000);
+      out.keeperGone = await until(() => gone(keeper), 30000);
+    } else {
+      // The barrier is reached, and the descendant is running: both are waited for, never slept on.
+      out.launched = await until(() => rootPids(`${tmp}/barrier`).length === 2 && readPid(m) > 0, 30000);
+      [keeper, cmd] = rootPids(`${tmp}/barrier`);
+      sleeper = readPid(m);
+      pids.push(keeper, cmd, sleeper);
+      // The bystander starts after the keeper, as the run's own would.
+      await new Deno.Command("perl", { args: ["-MPOSIX", "-e", 'fork and exit; POSIX::setsid(); $SIG{TERM}="IGNORE"; open F, ">$ENV{M}.tmp"; print F $$; close F; rename "$ENV{M}.tmp", $ENV{M}; exec "/bin/sleep", "300"'], env: { M: `${tmp}/bystander` }, stdout: "null", stderr: "null" }).output();
+      await until(() => readPid(`${tmp}/bystander`) > 0, 5000);
+      bystander = readPid(`${tmp}/bystander`);
+      pids.push(bystander);
+      Deno.kill(sup.pid, "SIGKILL");
+      await sup.status;
+      out.cmdGone = await until(() => gone(cmd), 30000);
+      out.keeperGone = await until(() => gone(keeper), 30000);
+    }
+    out.sleepGone = sleeper > 0 && await until(() => gone(sleeper), 30000);
+    out.recordGone = await until(async () => (await sh(`ls '${tmp}/pool/runs' 2>/dev/null | wc -l`)) === "0", 10000);
+    if (mode === "normal") {
+      out.bystanderKept = true; out.reuseKept = true;
+    } else {
+      out.bystanderKept = !(await gone(bystander));
+      const re = await run([tmp, "reuse", String(bystander)], {}).output();
+      out.reuseKept = /"answer":"changed"/.test(decode(re.stdout)) && !(await gone(bystander));
+    }
+  } finally {
+    // Every path: what the case started and is still running is stopped, by its exact pid (a sleeper only while it is a sleep).
+    for (const pid of pids) if (pid > 0 && !(await gone(pid))) { const c = await sh(`ps -o command= -p ${pid}`); if (/sleep|deno|sh -c|slot|own_barrier/.test(c)) { try { Deno.kill(pid, "SIGKILL"); } catch { /* gone */ } } }
+    await sh(`rm -rf '${tmp}'`);
+  }
+  return out;
+}
 // A child killed by SIGKILL reads as signal 9 (the memory watchdog's pressure retry tests for it), through a nested claim too.
 export async function ownSignals() {
   const slot = await import("../../harness/files/tests/slot.ts");

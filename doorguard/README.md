@@ -8,6 +8,25 @@ case: Caddy's `handle /crud/*` matcher and its `strip_prefix` ignore case while 
 pattern is `(?i)^/(crud|img|blobs|electric)/v1\.0(-alpha1)?(/|$)` (`/CRUD/v1.0/metadata` once missed a
 case-sensitive one and reached daprd as `/v1.0/metadata`, PRONTO-916).
 
+The prefixes are one list, `PREFIXES` in `guard.ts`, which builds the pattern; a case in `guard_test.ts` reads this
+README, `node/engine/push.nu` and the node release's probes against it. The guard answers `respond "doorguard" 404`
+(PRONTO-1462), a body a probe tells from PostgREST's `PGRST125` (JSON) or a proxied 404. An app takes it when its doorguard pin moves
+(`bin/pronto-doorguard`, then `generate`); until then its door answers an empty 404, and the node release's door check accepts
+either body, so a release never fails on a door that still has the older guard.
+
+## No dot segment (PRONTO-1521)
+
+The door refuses paths with dot segments, encoded or not: the block's second handle answers the door's own 404
+(`respond "doorguard" 404`) to a request whose path as sent has a `.` or `..` segment, written plainly or encoded (`%2e`, `%2f`,
+and those encoded again, to any depth, in their `%` and in their letters and digits), and a segment that a `?` or `#` ends counts
+too. Names such as `a..b` or `.well-known`, a `..` in the query string, a double slash and
+every other encoded character answer as before.
+
+An app takes the rule when its doorguard pin moves (`bin/pronto-doorguard`, then `generate`).
+
+`guarded()` places the block before the first top-level `handle` of the `(app)` snippet. It reads text, so it cannot see a proxying
+directive above that handle in another form; `guard_test.ts` asks `caddy adapt` instead, for a door of the generated shape.
+
 ## The bind (PRONTO-669)
 
 The same step puts `bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}` as the first line of every site block (`:{$PORT:8080} {`, `https://localhost:… {`,
@@ -30,10 +49,11 @@ after pronto's writer and the API's route) splices a `# doorguard:begin` … `# 
 before the first top-level `handle` of docker/Caddyfile (and the comments above it). It is
 idempotent, replaces a block whose content differs (an older, case-sensitive guard an adopter carries is
 rewritten by the next `generate`, after `bin/pronto-doorguard <app-dir>` has refreshed `doorguard/guard.ts`),
-and fails where the Caddyfile has no such `handle`.
+and fails where the Caddyfile has no such `handle`. It cuts only between a block's own begin and end lines (or, for a legacy block,
+the marker and the `}` of its `handle @daprapi`): where one end is missing it fails naming both line numbers, and no other Caddy line is removed.
 
 The node release (`node/engine/push.nu`) refuses to build an app whose docker/Caddyfile lacks the
 block, or carries an older case-sensitive one, naming this plugin; the door check then asks `/img` and `/blobs`
 (and `-alpha1`) and the upper-case spellings `/CRUD`, `/Img` and `/BLOBS`, and fails on anything but 404.
 
-Test: `deno test --no-config --allow-read --allow-write --allow-run --allow-env doorguard/guard_test.ts` (the last case adapts the Caddyfile with `caddy` when it is on PATH).
+Test: `deno test --no-config --allow-read --allow-write --allow-run --allow-env doorguard/guard_test.ts` (two cases adapt the Caddyfile with `caddy` when it is on PATH: the bind, and that the guard's route runs before every prefix's proxy).

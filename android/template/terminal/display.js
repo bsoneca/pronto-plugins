@@ -1,11 +1,13 @@
 // The page, drawn: on any DOM change the document compiles to a DivKit card and
 // goes to the host; a native gesture comes back as the DOM event it is on the web.
+import { dispatchGesture } from "./browser.js";
 import { compile, elementOf, idOf } from "./compile.js";
 
 // The sheets are the web's: the stylesheets the app's shell/index.html links, in its order, then
 // any the shell links or writes into the page as it runs. A file is the asset at its path under
 // /shell/, where the web serves it.
 let sheets = [];
+const fonts = new Set(Object.keys(JSON.parse(__native_asset("terminal-fonts.json"))));
 const loaded = new Map();
 const assetOf = (href) => {
   const path = new URL(href, document.querySelector("base")?.getAttribute("href") ?? location.href).pathname;
@@ -27,17 +29,19 @@ const readSheets = () => {
   return Promise.resolve();
 };
 
+let heard = 0;
 let waiting = false;
 let lastCard = "";
 const draw = () => {
   waiting = false;
   const live = [...document.querySelectorAll('link[rel~="stylesheet"], style')]
     .map((s) => s.localName === "style" ? s.textContent : assetOf(s.getAttribute("href") || "")).filter((s) => s !== null);
-  // A page that asks for the whole screen (<html data-display="fullscreen">, as a manifest's display) is
-  // given the viewport's height too, and its card says so: MainActivity then hides the system bars.
+  // Both modes use the viewport for CSS lengths. Only fullscreen hides the system bars.
   const fullscreen = document.documentElement?.getAttribute("data-display") === "fullscreen";
-  const { card, unsupported } = compile(document, { sheets: [...sheets, ...live], width: globalThis.innerWidth, height: fullscreen ? globalThis.innerHeight : undefined });
+  const { card, unsupported } = compile(document, { sheets: [...sheets, ...live], fonts, width: globalThis.innerWidth, height: globalThis.innerHeight });
   if (fullscreen) card.pronto_display = "fullscreen";
+  // A card is older than what a person typed since; the host tells by how many inputs the page had heard (Fields.kt).
+  card.pronto_heard = heard;
   const json = JSON.stringify(card);
   for (const u of unsupported) reported.has(u) || (reported.add(u), console.warn("unsupported on Android:", u));
   if (json !== lastCard) { lastCard = json; __native_emit(json); }
@@ -48,21 +52,23 @@ const soon = () => { if (!waiting) { waiting = true; setTimeout(draw, 16); } };
 globalThis.__onResize = (dp, hdp) => { globalThis.innerWidth = dp; if (hdp) globalThis.innerHeight = hdp; soon(); };
 // A typed value lands on the field, and the field's own input event follows.
 globalThis.__onInput = (id, value) => {
+  heard++;
+  soon();
   const el = elementOf(id);
   if (!el || el.value === value) return;
   el.value = value;
-  el.dispatchEvent(new Event("input", { bubbles: true }));
-  el.dispatchEvent(new Event("change", { bubbles: true }));
+  dispatchGesture(el, new Event("input", { bubbles: true }));
+  dispatchGesture(el, new Event("change", { bubbles: true }));
 };
 const HELD = new Set(["pointerdown", "pointerup"]);
 const press = (kind, el) => {
-  if (el.type === "checkbox") { el.checked = !el.checked; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); }
-  if (el.type === "radio") { el.checked = true; el.dispatchEvent(new Event("change", { bubbles: true })); }
+  if (el.type === "checkbox") { el.checked = !el.checked; dispatchGesture(el, new Event("input", { bubbles: true })); dispatchGesture(el, new Event("change", { bubbles: true })); }
+  if (el.type === "radio") { el.checked = true; dispatchGesture(el, new Event("change", { bubbles: true })); }
   // A press start and end (a ticked hatch's held control) are pointerdown and pointerup; a long tap a contextmenu.
   const type = HELD.has(kind) || kind === "contextmenu" ? kind : "click";
   const ev = new CustomEvent(type, { bubbles: true, cancelable: true, composed: true });
   ev.button = kind === "contextmenu" ? 2 : 0;
-  el.dispatchEvent(ev);
+  dispatchGesture(el, ev);
   // A link's own action, which no handler took: one to another origin leaves for the system
   // browser; one of the app's is the shell's (its router took it, or it is a route).
   const a = type === "click" && !ev.defaultPrevented ? el.closest("a[href]") : null;

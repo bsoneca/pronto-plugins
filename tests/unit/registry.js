@@ -13,6 +13,9 @@ import * as otp from '../../identity/broker/otp.ts';
 import * as idcore from '../../identity/broker/core.ts';
 import * as devflow from '../../devflow/flow.js';
 import * as flagsexport from './devflow_flags.js';
+import * as removalsrun from './devflow_removals.js';
+import * as hookrun from './devflow_hook.js';
+import * as removals from '../../devflow/removals.js';
 import * as now from '../../devflow/now.ts';
 import * as replay from '../../devflow/replay.js';
 import * as whatif from '../../devflow/whatif.js';
@@ -74,5 +77,5 @@ import * as vault from './vault.js';
 import * as vaultpv2 from './vault_pv2.js';
 
 export function registry(_suite) {
-  return { factory, factoryvm, factoryspike, factorygw, factoryjob, factorymeter, factoryreg, factoryrun, factorysub, vault, vaultpv2, stripe, billing, billingNames, devflow, flagsexport, route, now, replay, whatif, events, fixfirst, notify, buzz, buzztell, render, ghboard, inbox, queue, deploy, targets, targetsFile, identity, idcore, phone, otp, fb, gh, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, driverruns, status, statusrun, alerts, alertsrun, prober, runners, fleet, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, flagsmirror, daprheal, registries, dapr, native };
+  return { factory, factoryvm, factoryspike, factorygw, factoryjob, factorymeter, factoryreg, factoryrun, factorysub, vault, vaultpv2, stripe, billing, billingNames, devflow, flagsexport, removalsrun, hookrun, removals, route, now, replay, whatif, events, fixfirst, notify, buzz, buzztell, render, ghboard, inbox, queue, deploy, targets, targetsFile, identity, idcore, phone, otp, fb, gh, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, driverruns, status, statusrun, alerts, alertsrun, prober, runners, fleet, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, flagsmirror, daprheal, registries, dapr, native };
 }

@@ -63,7 +63,7 @@ export def manifests [
 	--facebook # The broker offers Facebook (FACEBOOK_APP_ID in --settings): its Secret also holds FACEBOOK_APP_SECRET
 	--github # The broker offers GitHub (GITHUB_CLIENT_ID in --settings): its Secret also holds GITHUB_CLIENT_SECRET
 	--backup: string = ""          # The database's backups, s3://bucket/folder (common/db_backup.nu); none when empty
-	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…
+	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…; or google, or google,<provider>,<login> for a gs:// bucket (common/db_backup.nu)
 ]: nothing -> string {
 	if ($backup | is-not-empty) and ($backup_endpoint | is-empty) { error make {msg: "--backup needs --backup-endpoint"} }
 	let labels = {"app.kubernetes.io/name": $name, "app.kubernetes.io/part-of": "pronto-identity"}
@@ -208,7 +208,7 @@ export def main [
 	--door-asked # With --airlock: each exchange through the door when its tenant asks (the app's flag signin_door); the broker keeps its secret until a deploy without it
 	--door-tenants: string = "" # With --door-asked: the tenants whose flag is asked (comma separated, `*` for a port); the others go straight to Google
 	--backup: string = ""          # The database's backups, s3://bucket/folder: required, as --backup-endpoint, unless --no-backup
-	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…
+	--backup-endpoint: string = "" # The bucket's S3 endpoint, https://…; or google, or google,<provider>,<login> for a gs:// bucket (common/db_backup.nu)
 	--no-backup                    # Apply the database with no off-node backup: a cluster that had one loses it
 ] {
 	if ([$ssh $kubeconfig $domain $google_client_id] | any { is-empty }) { error make {msg: "--ssh, --kubeconfig, --domain and --google-client-id are all required"} }
@@ -270,7 +270,7 @@ export def main [
 	# The broker's database first, and its wait: the broker is replaced only once what it keeps is there to read
 	# (its login's Secret is made in the cluster, then the cluster starts).
 	# The backup's keys are there before the archiver starts, and the database is applied with the backup both times.
-	if not $no_backup { db_backup keys-present $remote $kubectl $namespace $"($service)-db-backup-s3" }
+	if not $no_backup { db_backup keys-present $remote $kubectl $namespace $"($service)-db" $backup_endpoint }
 	manifests --database-only --domain $domain --sources (sources) --namespace $namespace --name $service --backup $backup --backup-endpoint $backup_endpoint | do $remote $"($kubectl) apply -f -" | print
 	do $remote $"($kubectl) wait --for=condition=Ready cluster.postgresql.cnpg.io/($service)-db -n ($namespace) --timeout=300s" | print
 	$yaml | do $remote $"($kubectl) apply -f -" | print

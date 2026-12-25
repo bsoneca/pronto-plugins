@@ -5,11 +5,13 @@
 #
 # State (all optional): namespaces/<ns> (exists), revision/<deployment> (an int; apply of a Deployment
 # bumps it), stuck_image (the image the database's primary runs until the Cluster's image is patched), stuck_after_patch (once the Cluster's image is patched the old pod is Terminating past its grace), lease_steal_on_patch (the Lease is taken over by the patch), new_image (the image the last apply set: what new_pod_stopping's pod runs), history/<deployment> (the revisions it has had, space-separated, written on each apply: `rollout undo --to-revision=N` fails when N is not in it), reject (a Kind that a server dry run refuses), job_fail, rollout_fail (a name),
+# cluster_stop_delay (the Cluster's spec.stopDelay and the pods' terminationGracePeriodSeconds; absent: 1800), roll_reads and roll_terminating_reads (counts, after a real apply of the Cluster: the instance pods are still the old ones, then Terminating, while the instance's hash and phase are already the new ones),
+# pod_terminating_after_reads (a count of instance-pod reads after the apply that answer a Terminating pod on the new grace), lease_steal_on_reject (the Lease is taken as the server dry run is refused), pod_terminating_reads (a count of instance-pod reads before the apply that answer a Terminating pod on the Cluster's grace), read_fail_pods (every read of the instance pods fails), pod_grace (the instance pods' grace until the roll, before and after an apply of the Cluster),
 # lake_role_missing (the database Cluster's managed roles lack `lake`), pvc/<name> (the storage a live volume claim asks for), bare (pods without daprd), cluster_instances_ready (how many of the database's instances are ready, a number: all of the Cluster's by default), operators.json (image tags by deployment), noprimary, old_pod_stopping (the instance pod is Terminating past its grace), standby_on_new (a second instance runs the new image), stopping_reads (a count: the old pod is Terminating inside its grace for that many instance-pod reads), noprimary_reads (a count: no primary for that many reads), lease_get_fail_pods (the first instance-pod read makes the Lease unreadable), new_pod_stopping (a new-image instance is Terminating inside its grace), lease_steal_pods (the first instance-pod read finds the release's Lease taken over), buildkit_down and
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace,
 # read_fail_cluster and read_fail_configmap (any read of a namespace, of the database Cluster, or of a ConfigMap, fails as an API error: each its own), cluster_params, cluster_phase (and cluster_phase_before, cluster_instances_ready_before: what the Cluster reported before the release applied it), pending_restart and status_fail (the Cluster's parameters, its phase, and its instances' own status: see the pod proxy below) and
-# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), lock_stolen_at_gc (the same, once the garbage collection begins), gc_sleep (a count: the garbage collection takes that many seconds, unless the collector's kill finds its process in the fake /proc), gc_fail (the garbage collection's exec ends non-zero at once with no word of the script, as a dropped stream does), gc_exit (it ends non-zero with the script's last word: the script ran and ended), pod_gone (the kill and the count find the registry's pod NotFound), gc_zombie (its process stays in the fake /proc after it ends: a kill that does not take), gc_unkillable (the collection has no process the kill finds), gc_other (another collector's collection runs in the pod too), registry_pending (the registry Deployment's restart-pending annotation: what an annotate leaves), lock_aged_at_du (the lock's last renewal is past its hold when the registry's size is read, holder unchanged), lock_stolen_at_du (another collector takes the registry-gc-lock over when the registry's size is read before its collection), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_slow (a count: a patch of the registry-gc-lock Lease lands after that many seconds), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), exec_drop_dump (a count: that many pg_dump reads are cut and kubectl exits 1 with its own error), exit_late (a count: that many pg_dump reads end with kubectl exiting 1 after the whole output), dump_fail (pg_dump fails: its closing line carries status 1), dump_binary (a pg_dump's output ends in bytes that are not UTF-8), pack_flip, pack_cut, pack_text (a count each: that many dumps arrive with their closing line and a payload with a character changed, cut on a base64 boundary, or not base64), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
+# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), lock_stolen_at_gc (the same, once the garbage collection begins), gc_sleep (a count: the garbage collection takes that many seconds, unless the collector's kill finds its process in the fake /proc), gc_fail (the garbage collection's exec ends non-zero at once with no word of the script, as a dropped stream does), gc_exit (it ends non-zero with the script's last word: the script ran and ended), pod_gone (the kill and the count find the registry's pod NotFound), gc_zombie (its process stays in the fake /proc after it ends: a kill that does not take), gc_unkillable (the collection has no process the kill finds), gc_other (another collector's collection runs in the pod too), registry_pending (the registry Deployment's restart-pending annotation: what an annotate leaves), lock_aged_at_du (the lock's last renewal is past its hold when the registry's size is read, holder unchanged), lock_stolen_at_du (another collector takes the registry-gc-lock over when the registry's size is read before its collection), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_slow (a count: a patch of the registry-gc-lock Lease lands after that many seconds), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), exec_drop_dump (a count: that many pg_dump reads are cut and kubectl exits 1 with its own error), exit_late (a count: that many pg_dump reads end with kubectl exiting 1 after the whole output), dump_fail (pg_dump fails: its closing line carries status 1), dump_binary (a pg_dump's output ends in bytes that are not UTF-8), pack_flip, pack_cut, pack_text (a count each: that many dumps arrive with their closing line and a payload with a character changed, cut on a base64 boundary, or not base64), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), live_object/<resource>/<name> (an object a get answers, as JSON), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), bootstrap/<ns> (that namespace's Cluster bootstrap block, JSON), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
 # object with nothing and exit 0, as kubectl does.
 #
 # Dapr (PRONTO-959): dapr_config/<name> (what a read of that Configuration answers, uid/generation; "uid-<name>/1" by default, one more generation when an apply brings a spec it did not have), dapr_config_missing/<name> (NotFound), dapr_config_forbidden/<name>, dapr_config_flaky/<name> (a count of reads that fail as a dropped connection does, or "always").
@@ -19,6 +21,11 @@
 # fails), patch_fail_restore (a name whose patch that drops the annotation fails), no_selector (a name whose Deployment has no matchLabels), no_replicas (a name whose apply leaves its
 # replicas as they are, as a render without spec.replicas does). A patch of a Deployment sets its replicas (and moves its generation) and its annotation (null drops it); a Deployment's
 # pods, asked by its selector `fake-quiesce=<name>`, are one while its replicas are above 0.
+#
+# Rollout evidence (PRONTO-4872): evidence/<deployment>.json is what a Deployment whose rollout fails and its pods say when the engine reads them:
+# {"deployment": {...its JSON}, "replicasets": [...their JSON], "pods": [...their JSON], "events": {"<pod>": [...]}, "logs": {"<pod>/<container>": text, "<pod>/<container>/previous": text},
+# "top": the lines `top nodes` prints, "refuse": [reads the API refuses: deployment, replicasets, pods, events, logs, top], "refuseText": what a refusal adds to its message, "garble"/"big"/"empty": [reads that answer something that is not JSON, over 1 MiB, or `{}`], and the file rollout_fail_text: what a failed `rollout status` adds to its message, "hang": [reads that never answer]}. `kubectl logs` of a
+# container with no entry says the container is not available, as an API server does; `--tail` and `--limit-bytes` cut a log as the API server does (the last lines, then the first bytes of those).
 import json, os, sys
 
 d = os.environ["FAKE_DIR"]
@@ -123,6 +130,18 @@ def steal():
         cur["spec"]["holderIdentity"] = "other-host/7/thief"
         server_stamp(cur)
         json.dump(cur, open(lease_path("pronto-release"), "w"))
+
+# A step that takes long, as a node under load runs it: `spec` is "<seconds> <delay>", the collector's lock aged by `seconds` (its last renewal
+# moved back, as the time that passed would) after `delay` real seconds, so a test sees the lock run out without waiting out its hold.
+def age_lock(spec):
+    import datetime, time
+    seconds, delay = spec.split()
+    time.sleep(float(delay))
+    if os.path.exists(lease_path("registry-gc-lock")):
+        cur = json.load(open(lease_path("registry-gc-lock")))
+        at = datetime.datetime.fromisoformat(cur["spec"]["renewTime"].replace("Z", "+00:00")) - datetime.timedelta(seconds=float(seconds))
+        cur["spec"]["renewTime"] = at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        json.dump(cur, open(lease_path("registry-gc-lock"), "w"))
 
 if verb in ("create", "replace") and any(o.get("kind") == "Lease" for o in objs):
     os.makedirs(d + "/lease", exist_ok=True)
@@ -286,7 +305,7 @@ if verb == "patch" and len(args) > 2 and args[1] == "deployment":
             print(f"deployment.apps/{name} patched")
             sys.exit(0)
         fail("Error from server (BadRequest): the fake takes only the strategy's JSON patch")
-    if read("patch_fail_restore") == name and body.get("metadata", {}).get("annotations", {}).get("pronto.dev/quiesced-replicas", "x") is None:
+    if name in read("patch_fail_restore").split() and body.get("metadata", {}).get("annotations", {}).get("pronto.dev/quiesced-replicas", "x") is None:
         fail("Unable to connect to the server: net/http: TLS handshake timeout")
     os.makedirs(d + "/replicas", exist_ok=True)
     os.makedirs(d + "/quiesced", exist_ok=True)
@@ -361,7 +380,14 @@ if verb == "apply":
         # a Job an earlier release left holds its pod template immutably: applying a new one in place is refused
         if dry and o.get("kind") == "Job" and o["metadata"]["name"] in read("existing_jobs").split():
             fail(f'The Job "{o["metadata"]["name"]}" is invalid: spec.template: Invalid value: field is immutable')
+        # (a tenant's namespace is its provisioner's and exists, so the publisher's and the pusher's calls are not asked) a server dry run stores nothing, so a namespaced object whose Namespace is not there yet (only dry-run in the same call) is refused, as the server refuses it
+        ns = o.get("metadata", {}).get("namespace")
+        if dry and ns and ns not in ("default", "kube-system", "kube-public") and o.get("kind") != "Namespace" and not exists("namespaces/" + ns) and os.path.basename(os.environ.get("KUBECONFIG", "")) not in ("publisher.kubeconfig", "push.kubeconfig"):
+            fail(f'Error from server (NotFound): namespaces "{ns}" not found')
         if dry and o.get("kind") == read("reject"):
+            # lease_steal_on_reject: another release takes the namespace just as the dry run is refused
+            if exists("lease_steal_on_reject"):
+                steal()
             fail(f'Error from server: admission webhook denied the request: {o.get("kind")}/{o["metadata"]["name"]}')
     if not dry:
         # fail_apply_deployments: the Deployments' apply is refused before anything is written (PRONTO-3841)
@@ -410,9 +436,17 @@ if verb == "apply":
             if kind == "Cluster" and not o.get("_yaml"):
                 open(d + "/cluster_image", "w").write(o["spec"]["imageName"])
                 open(d + "/new_image", "w").write(o["spec"]["imageName"])
-                if "parameters" in o["spec"].get("postgresql", {}):
+                # the hash is of the parameters only: an apply that names the parameters the instances already have loads no new configuration
+                same_params = exists("cluster_params") and json.loads(read("cluster_params")) == o["spec"].get("postgresql", {}).get("parameters")
+                if "parameters" in o["spec"].get("postgresql", {}) and not same_params:
                     open(d + "/cluster_params_before", "w").write(read("cluster_params"))
                     open(d + "/cluster_params", "w").write(json.dumps(o["spec"]["postgresql"]["parameters"], sort_keys=True))
+                # stopDelay: what the pods' terminationGracePeriodSeconds will be (absent or 0: CloudNativePG's 1800); `stop_delay_before` is what they were
+                open(d + "/stop_delay_before", "w").write(read("cluster_stop_delay", "1800"))
+                if o["spec"].get("stopDelay"):
+                    open(d + "/cluster_stop_delay", "w").write(str(o["spec"]["stopDelay"]))
+                elif exists("cluster_stop_delay"):
+                    os.remove(d + "/cluster_stop_delay")
                 open(d + "/cluster_applied", "w").write("")
                 open(d + "/cluster_instances", "w").write(str(o["spec"].get("instances", 1)))
             if kind == "Cluster" and o.get("_yaml"):
@@ -477,8 +511,86 @@ if verb == "get" and args[1:2] == ["--raw"] and args[2].endswith("/proxy/pg/stat
     params = read("cluster_params_before") if spend("stale") else read("cluster_params")
     out({"pendingRestart": pending, "loadedConfigurationHash": "" if exists("empty_hash") else hashlib.sha256(params.encode()).hexdigest()})
 
+# Rollout evidence (PRONTO-4872), read by the engine after a failed rollout wait.
+def evidence_files():
+    if not os.path.isdir(d + "/evidence"):
+        return []
+    return [json.load(open(d + "/evidence/" + f)) for f in sorted(os.listdir(d + "/evidence"))]
+
+def evidence_say(ev, what, text):
+    # garble: the read answers something that is not JSON; big: more than 1 MiB of it
+    if what in ev.get("garble", []):
+        print("{not json")
+        sys.exit(0)
+    if what in ev.get("empty", []):
+        print("{}")
+        sys.exit(0)
+    if what in ev.get("big", []):
+        print(" " * 1100000 + text)
+        sys.exit(0)
+    print(text)
+    sys.exit(0)
+
+def evidence_read(ev, what):
+    if what in ev.get("hang", []):
+        import time
+        time.sleep(3600)
+    if what in ev.get("refuse", []):
+        fail(f"Error from server (Forbidden): {what} is forbidden: User cannot list resource" + ev.get("refuseText", ""))
+
+if verb == "get" and exists("evidence") and len(args) > 1:
+    if args[1].startswith("deployment/"):
+        for ev in evidence_files():
+            if ev["deployment"]["metadata"]["name"] == args[1].split("/")[1]:
+                evidence_read(ev, "deployment")
+                out(ev["deployment"])
+    if args[1] == "replicasets" and opt("-l"):
+        for ev in evidence_files():
+            if ",".join(f"{k}={v}" for k, v in ev["deployment"]["spec"]["selector"]["matchLabels"].items()) == opt("-l"):
+                evidence_read(ev, "replicasets")
+                evidence_say(ev, "replicasets", json.dumps({"items": ev.get("replicasets", [])}))
+    if args[1] == "pods" and opt("-l"):
+        for ev in evidence_files():
+            if ",".join(f"{k}={v}" for k, v in ev["deployment"]["spec"]["selector"]["matchLabels"].items()) == opt("-l"):
+                evidence_read(ev, "pods")
+                evidence_say(ev, "pods", json.dumps({"items": ev["pods"]}))
+    if args[1] == "events":
+        pod = opt("--field-selector").split("involvedObject.name=")[1]
+        for ev in evidence_files():
+            if any(p["metadata"]["name"] == pod for p in ev["pods"]):
+                evidence_read(ev, "events")
+                evidence_say(ev, "events", json.dumps({"items": ev.get("events", {}).get(pod, [])}))
+
+if verb == "logs" and exists("evidence"):
+    for ev in evidence_files():
+        if any(p["metadata"]["name"] == args[1] for p in ev["pods"]):
+            evidence_read(ev, "logs")
+            key = args[1] + "/" + opt("-c") + ("/previous" if "--previous" in args else "")
+            if key not in ev.get("logs", {}):
+                fail(f'Error from server (BadRequest): container "{opt("-c")}" in pod "{args[1]}" is waiting to start: ContainerCreating')
+            text = ev["logs"][key]
+            flags = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in args if a.startswith("--") and "=" in a}
+            if "--tail" in flags:
+                text = "".join(text.splitlines(True)[-int(flags["--tail"]):])
+            if "--limit-bytes" in flags:
+                text = text.encode()[:int(flags["--limit-bytes"])].decode("utf-8", "ignore")
+            print(text, end="")
+            sys.exit(0)
+
+if verb == "top" and exists("evidence"):
+    for ev in evidence_files():
+        evidence_read(ev, "top")
+        print(ev.get("top", ""))
+        sys.exit(0)
+
 if verb == "get":
     what = args[1]
+    # slow_read: "<seconds> <delay>": a read of a kind in every namespace is a slow one (age_lock)
+    if exists("slow_read") and "-A" in args:
+        age_lock(read("slow_read"))
+    # slow_leases: "<seconds> <delay>": the list of the releases' leases is a slow one (age_lock)
+    if exists("slow_leases") and what == "leases":
+        age_lock(read("slow_leases"))
     # a Dapr Configuration's uid/generation (jsonpath): dapr_config/<name> holds what it answers ("uid-<name>/1" by default), dapr_config_missing/<name> is NotFound
     if what == "configurations.dapr.io":
         if exists("dapr_config_missing/" + args[2]):
@@ -624,6 +736,8 @@ if verb == "get":
     if what == "pods":
         sel = opt("-l") or ""
         if "cnpg.io/podRole=instance" in sel:
+            if exists("read_fail_pods"):
+                fail("Unable to connect to the server: net/http: TLS handshake timeout")
             image = read("cluster_image", "none")
             # old_pod_stopping: the database's one instance pod has been Terminating, its deletionTimestamp (the end of its grace) 100 s ago (CloudNativePG restarting a single instance in place)
             # lease_steal_pods: the first instance-pod read finds the release's Lease taken over by another release
@@ -654,7 +768,41 @@ if verb == "get":
                 soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": soon}, "spec": {"containers": [{"name": "postgres", "image": "reg/old"}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}] + standby})
             n = int(read("cluster_instances_ready", read("cluster_instances", "1")))
-            out({"items": [{"metadata": {"name": "db-%d" % i}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
+            # The pods' terminationGracePeriodSeconds is the Cluster's stopDelay (CloudNativePG sets it when it creates the pod). roll_reads and roll_terminating_reads (counts, after a real
+            # apply of the Cluster) keep the roll apart from the reload: for roll_reads instance-pod reads the pods are still the old ones (ready, the grace they had before the apply),
+            # for the next roll_terminating_reads they are Terminating, then they are the new ones. The instance's status (hash, phase) is already the new one throughout, as after a reload.
+            grace = int(read("cluster_stop_delay", "1800"))
+            old_grace = int(read("stop_delay_before", str(grace)))
+            # pod_grace: the pods were made with this grace (an interrupted release applied the Cluster's stopDelay and died before they rolled): they keep it until the roll
+            if exists("pod_grace"):
+                old_grace = int(read("pod_grace"))
+                if not exists("cluster_applied"):
+                    out({"items": [{"metadata": {"name": "db-%d" % i}, "spec": {"terminationGracePeriodSeconds": old_grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
+            def spend_roll(what):
+                if not exists("cluster_applied") or int(read(what, "0")) <= 0:
+                    return False
+                left = int(read(what)) - 1
+                open(d + "/" + what, "w").write(str(left))
+                return True
+            # pod_terminating_reads: a count; before any apply of the Cluster the pods are Terminating, on the Cluster's own grace (the pod was already recreated for it)
+            if not exists("cluster_applied") and int(read("pod_terminating_reads", "0")) > 0:
+                import datetime
+                left_t = int(read("pod_terminating_reads")) - 1
+                open(d + "/pod_terminating_reads", "w").write(str(left_t))
+                soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                out({"items": [{"metadata": {"name": "db-%d" % i, "deletionTimestamp": soon}, "spec": {"terminationGracePeriodSeconds": grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}} for i in range(1, n + 1)]})
+            # pod_terminating_after_reads: a count; after a real apply of the Cluster the pods are Terminating on the Cluster's own grace (so only the Terminating check can hold the wait)
+            if spend_roll("pod_terminating_after_reads"):
+                import datetime
+                soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                out({"items": [{"metadata": {"name": "db-%d" % i, "deletionTimestamp": soon}, "spec": {"terminationGracePeriodSeconds": grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}} for i in range(1, n + 1)]})
+            if spend_roll("roll_reads"):
+                out({"items": [{"metadata": {"name": "db-%d" % i}, "spec": {"terminationGracePeriodSeconds": old_grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
+            if spend_roll("roll_terminating_reads"):
+                import datetime
+                soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                out({"items": [{"metadata": {"name": "db-%d" % i, "deletionTimestamp": soon}, "spec": {"terminationGracePeriodSeconds": old_grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}} for i in range(1, n + 1)]})
+            out({"items": [{"metadata": {"name": "db-%d" % i}, "spec": {"terminationGracePeriodSeconds": grace, "containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
         if "cnpg.io/instanceRole=primary" in sel:
             if exists("noprimary"):
                 out({"items": []})
@@ -710,11 +858,17 @@ if verb == "get":
         # the database Cluster: its image when one was recorded, its primary and database, and the namespace it was copied into
         # (`schema_from/<ns>`, written by an annotate of pronto.dev/schema-from)
         cluster = {"metadata": {"annotations": ({"pronto.dev/schema-from": read("schema_from/" + (ns or ""))} if exists("schema_from/" + (ns or "")) else {})}, "spec": {"bootstrap": {"initdb": {"database": "app"}}}, "status": {"currentPrimary": "db-1", "managedRolesStatus": {"byStatus": {"reconciled": ["authenticator"] + ([] if exists("lake_role_missing") else ["lake"]), "pending-reconciliation": []}}}}
+        # bootstrap/<ns>: that namespace's Cluster bootstrap block, as JSON, in place of initdb with `app` (a restored Cluster, a base backup, or one that names no database)
+        if exists("bootstrap/" + (ns or "")):
+            cluster["spec"]["bootstrap"] = json.loads(read("bootstrap/" + (ns or "")))
         if exists("previous_image"):
             cluster["spec"]["imageName"] = read("previous_image")
         # cluster_params: its postgresql.parameters (JSON), as last applied; cluster_phase: its status.phase (healthy by default)
         if exists("cluster_params"):
             cluster["spec"]["postgresql"] = {"parameters": json.loads(read("cluster_params"))}
+        # cluster_stop_delay: its spec.stopDelay, as last applied (absent: not named, CloudNativePG's 1800)
+        if exists("cluster_stop_delay"):
+            cluster["spec"]["stopDelay"] = int(read("cluster_stop_delay"))
         n = int(read("cluster_instances", "1"))
         cluster["spec"]["instances"] = n
         # instance_names_after: the instances' names once the Cluster was applied (a pod replaced under a new name)
@@ -741,6 +895,10 @@ if verb == "get":
         fail(f'Error from server (NotFound): {what.split(".")[0]}s "{args[2]}" not found')
     if what == "externalsecret":
         sys.exit(0)
+    # live_object/<resource>/<name>: an object that exists in the cluster, as JSON (a policy another hand made, for the cluster part's foreign refusal)
+    lp = d + "/live_object/" + what + "/" + (args[2] if len(args) > 2 else "")
+    if os.path.exists(lp):
+        out(json.load(open(lp)))
     sys.exit(0)
 
 if verb == "annotate" and len(args) > 2 and args[1] == "deployment":
@@ -791,13 +949,16 @@ if verb == "rollout":
         if read("rollout_fail") == args[2].split("/")[-1]:
             os.remove(d + "/rollout_fail")
     if args[1] == "restart":
+        # slow_restart: "<seconds> <delay>": the restart is a slow one (age_lock)
+        if exists("slow_restart") and not exists("registry_restarted"):
+            age_lock(read("slow_restart"))
         open(d + "/registry_restarted", "w").close()
     if args[1] == "status":
         target = next((a for a in args[2:] if a.startswith("deploy/")), args[2])
         if exists("lease_steal"):
             steal()
         if exists("rollout_fail") and read("rollout_fail") == target.split("/")[-1]:
-            fail(f"error: deployment \"{target.split('/')[-1]}\" exceeded its progress deadline")
+            fail(f"error: deployment \"{target.split('/')[-1]}\" exceeded its progress deadline" + read("rollout_fail_text"))
         # lease_steal_on_clock_rollout: another release takes the namespace once a clock's pod is up, before the CronJob is deleted
         if exists("lease_steal_on_clock_rollout") and target.split("/")[-1].endswith("-clock"):
             steal()
@@ -828,6 +989,9 @@ if verb == "exec":
             sys.stdout = io.StringIO()
         if cmd.startswith("pg_dump "):
             print("-- pgroll rows\nCOPY pgroll.migrations FROM stdin;" if "--data-only" in cmd else "CREATE TABLE public.game ();")
+        elif "row security of" in stdin:
+            # `--access`: who may read and write what (db_access, a line a fact)
+            print(read("db_access", ""))
         elif "current_setting('pronto.schema_from'" in stdin:
             print(read("db_marked/" + (ns or ""), ""))
         elif "COMMENT ON DATABASE" in stdin:
@@ -906,6 +1070,11 @@ if verb == "exec":
                 open(d + "/exit_late", "w").write(str(int(read("exit_late", "0")) - 1))
                 fail("error: stream reset")
         sys.exit(0)
+    # slow_exec: "<seconds> <delay>": the registry's scans (find) and its first `du` are slow ones (age_lock)
+    if exists("slow_exec") and ("find " in cmd or ("du -sh" in cmd and not exists("slow_exec_du_done"))):
+        age_lock(read("slow_exec"))
+        if "du -sh" in cmd:
+            open(d + "/slow_exec_du_done", "w").write("")
     if "find " in cmd and "-maxdepth 0" in cmd and exists("no_repositories"):
         fail("find: '/var/lib/registry/docker/registry/v2/repositories': No such file or directory")
     if "find " in cmd and exists("find_fail"):

@@ -1,0 +1,149 @@
+# Pronto Evolution
+
+Evolution runs independently of Factory and Docker. The old `bin/pronto-factory evolution` command forwards to `bin/pronto-evolution`.
+
+Run the [Evolution example](acceptance.md) from the repository root:
+
+```sh
+./saytw --script ./evolution/run.nu calibrate
+./saytw --script ./evolution/run.nu replay
+./saytw --script ./evolution/run.nu lookup
+./saytw --script ./evolution/verify.nu
+```
+
+`bin/pronto-evolution calibrate` and `replay` call the same Sayt script. Calibration checks the shipping rule in memory. Replay creates a fresh directory per trial and runs a bundled JavaScript rule in a worker. Only a numeric threshold can change the program. The controller scores the answers against its own checks and removes the tree. Exit 0 means calibration passed, 1 means failure and 2 means invalid command or extra positional arguments. Verification checks that both entry points agree.
+
+Read `comparisons` in the replay JSON. `review` invites human review, `keep` retains the baseline and `inconclusive` withholds a recommendation. A lost fix or protected edit blocks review. Only identical nonempty sets of verified fixes can win on time, given a declared minimum difference. The synthetic example reports no invented timings.
+
+`bin/pronto-evolution lookup` shows the baseline candidates relative to [the pinned shipping example](shipping). Both JavaScript files deny free shipping at exactly 5000 cents. The lookup checks `shipping.js` against a fresh CUE export and traces it to the generator and policy. The handwritten `behavior.js` owns its own comparison. The list is alphabetical, not a prediction of which edit will fix the bug.
+
+Once Sayt, mise, CUE and Deno are cached, the example runs offline. It takes no user-supplied code or repository, credentials, board connection or publish option.
+
+On macOS, run verification directly. Replay starts Deno under `sandbox-exec` with a clean environment, read-only staged modules and a disposable writable home. It stops if macOS cannot apply the profile, including inside another `sandbox-exec`. Verification tests the profile with Deno's own restrictions lifted. Other platforms retain the bundled Deno worker checks only. This tests trusted calibration code, not untrusted patches or the full app gate.
+
+Regenerate the fixture with `./saytw --script tools.nu cue export ./evolution -e example --out json > evolution/example.json`.
+
+## Check an offline experiment
+
+On macOS, `verify.nu` also runs a capped pair against the bundled shipping fixture. The controller checks [closed records](records.cue), a separately supplied plan digest, the pinned inputs and a fresh synthetic dev-flow reading before each attempt. The example simulates subscription coverage. It neither confirms a real account nor calls a model.
+
+The owner checks the fixture and verifier against the plan before staging them. It checks the launcher and sandbox profile and uses them from the checkout. The controller reserves an attempt before reporting admission. Both arms share one deadline. A timeout fails the attempt and retires the plan. An early kill or missing runner leaves the result inconclusive. An empty reservation or inconclusive result on either arm blocks further attempts in that plan only.
+
+Each attempt uses the harness’s macOS process owner without claiming another scheduler slot. If the controller, timer or launcher dies, the owner stops descendants even if they ignore TERM or start a new session. If SIGKILL stops the owner after registration, the harness keeper can take about 16 seconds to stop the processes. The staging directory can remain. Before registration, a descendant that ignores TERM can survive owner death (PRONTO-5008).
+
+The controller measures duration with a monotonic clock. It retires the plan and reports an inconclusive result when wall time moves backward between readings or falls more than five seconds behind elapsed time. This allows gradual clock correction. A backward step of five seconds or less can go undetected if the readings stay in order.
+
+Each result lives in an owner-only file in a dedicated private directory outside Git. On access, the controller removes expired results and keeps only an empty marker named for the plan digest. Moving the clock back cannot reopen that plan. The example removes its whole temporary store on exit. There is no background cleanup service.
+
+To compare the recorded decisions with the [Spectron rules](spectron/experiment/experiment.cue), run:
+
+```sh
+log=$(mktemp)
+./saytw --script ./evolution/verify.nu > "$log"
+/bin/bash evolution/spectron/check.sh --experiment "$log"
+rm "$log"
+```
+
+Spectron checks the five admission conditions together. The disk and process tests check how the controller obtains those conditions, including a sleeping process that must time out.
+
+## Run the pinned Bonk Chess gate
+
+On an Apple Silicon Mac with Xcode and Command Line Tools, Homebrew coreutils and OpenSSL 4, jq and GitHub CLI, run:
+
+```sh
+bin/pronto-evolution bonk
+```
+
+The first run needs network access and `gh` read access to the private source repository. No local app checkout is needed. The launcher runs `./saytw --script ./evolution/run.nu bonk` without loading the plugin project's unrelated mise configuration.
+
+Cold runs occasionally need a lock refresh. The app resolves two dependency graphs without a lock, so a new release in a permitted range can change what it runs. Setup refuses that change and shows the pinned (−) and resolved (+) versions. Run `bash evolution/graphs.sh refresh` from the repository root, review both lock files under `evolution/cases`, then rerun `bin/pronto-evolution bonk`. The new locks select a fresh cache entry.
+
+The [case](cases/bonk.json) selects the GitHub archive, paths, tree hash, PGlite manifest and file hashes, and tools. [Materialization](materialize.sh) extracts only the selected paths and downloads the published runtime layers over HTTPS without Docker. After verifying both inputs, [preparation](prepare.sh) installs the app dependencies in an empty home without GitHub credentials. Only register trusted cases: setup runs `saytw` and the host scheduler runs `tests/slot.ts` outside the sandbox.
+
+The controller caches private inputs under `~/Library/Caches/pronto-evolution`, keyed by the case, gate and preparation scripts. Keep that directory private. A warm run rechecks the tree, runtime and local tool archive before use. A mismatch stops the run. Move the affected cache entry aside to prepare it again. The tool checksum detects accidental corruption, not a hostile writer with access to the cache.
+
+Each invocation creates a disposable checkout and home, with no earlier Bayt results. It checks the export, queues the job on the Mac, then runs generation, a clean-tree check, lint and the full unit gate under a 30-minute deadline after admission. The inner queue shares the outer reservation. A zero exit means these checks passed. Integration, private regression checks and live proposals are separate.
+
+After bootstrapping Deno, the Mac's shared scheduler reserves two slots and 4 GiB for setup, including the PostgreSQL build and CUE check. The sandbox claims two slots and at least 12 GiB. The scheduler samples the whole process tree once a second. A higher peak raises the next replay's reservation. The controller requires the registered generation, lint and test results even on exit 0. For Sayt's silent builtin it requires the invocation and the successful test fingerprint.
+
+The scheduler prints queue updates to the terminal. The controller copies the sandbox output through a pipe, so the app cannot truncate the log. If a leftover process holds the pipe open, the gate fails at its 30-minute limit. The app can still print fake passing lines. Use this gate only with the pinned, trusted source.
+
+Cancel with Ctrl-C or signal the entire launcher process group. Signalling only the outer Sayt launcher does not reach the gate. On INT, TERM or HUP the gate signals the scheduler and waits for teardown before removing its working tree.
+
+The [app profile](bonk.sb) is for **trusted calibration only**. It permits connections to servers on the Mac's loopback interface, including services unrelated to the test. It allows PostgreSQL shared memory, subprocesses and read-only access to installed tools. The gate keeps `/opt/homebrew/bin` last on `PATH` for host utilities. The sandbox denies external connections and writes outside the run directory. Never run a proposed patch under this profile.
+
+## Reproduce the Academy regression
+
+Run `bin/pronto-evolution academy` on the same Mac. On first use it needs `gh` read access. It fetches only the Academy source trees from the parent and repair of PRONTO-4583. Every replay checks both tree hashes before running either probe in the network-denied native sandbox. The controller keeps the expected answers outside the probe.
+
+With no progress, the broken parent must mark both units `soon`. The repair must mark the level-based unit `new` and leave the unfinished unit `soon`. A different failure, a passing parent or missing evidence stops the run. The probe ignores app stdout and ordinary worker messages. The worker removes the Deno runtime global before loading the app. App code still shares the worker's JavaScript realm and could hard-code an answer. This checks the pinned historical regression only. Never use it to judge untrusted code.
+
+With Spectron installed, run `./saytw --script tools.nu mise exec deno@2.5.0 -- bash evolution/academy-check.sh` after the first run. It exercises a private cache copy and checks the traces, including a control that skips the parent. To check a combined Academy log directly, use `bash evolution/spectron/check.sh --academy academy.log`.
+
+## Check admission with Spectron
+
+With Spectron on `PATH`, check the [flow](spectron/gate.cue) alone or pass one complete combined log per invocation:
+
+```sh
+bin/pronto-evolution bonk >gate.log 2>&1
+bash evolution/spectron/check.sh gate.log
+```
+
+The flow covers one invocation, from a cache miss or hit through verification and sandbox admission to success or refusal. The trace checks the recorded transitions. It cannot verify file contents or OS permissions itself. `./saytw --script ./evolution/verify.nu` exercises the cache refusal and sandbox boundaries without downloading an app.
+
+PR CI runs neither `evolution/verify.nu` nor `evolution/gate-check.sh`. Run verification on macOS before review. A green CI result alone says nothing about sandbox isolation or cache refusal.
+
+## Check the OpenEvolve adapter on macOS
+
+Install `openevolve==0.4.1` in a Python 3.12 virtual environment, activate it, then run:
+
+```sh
+./saytw --script tools.nu mise exec deno@2.5.0 -- "$VIRTUAL_ENV/bin/python" -B evolution/ranking.py
+```
+
+OpenEvolve's evaluator sends the bundled rankings through the native sandbox. The controller checks each result against the original lookup. The seed and reverse order preserve all paths. Adding, dropping or duplicating a path fails, and an edit outside the approved programs never reaches the worker. `owners_first` counts synthetic cases where the right source comes first. It does not measure verified repairs. This command never starts a model or accepts new proposals.
+
+## Freeze and audit a ranking on macOS
+
+`audit-check.js` runs from `verify.nu` and exercises [the audit](audit.js) on synthetic defects. There is no command that audits a program you supply. The audit does not call a model. Like `ranking.py`, it takes only rankings from a set the controller approves. Admitting generated rankings later first needs a guard against hard-coded answers and at least 10 repetitions: a ranking that is right with chance p passes n repetitions with chance p^n.
+
+Each development attempt takes a reservation in the controller's private store before it runs, names its defect and marks that defect's family, which no audit may then use. Freezing records the total of those attempts and a pin: the code that decides (`compare.js`, `calibrate.js`, `audit.js`, `experiment.js`, `records.cue`), the Deno and CUE versions, every defect and check, the worker, the sandbox files and the seed. The audit reads the worker and sandbox files once, compares the pin and the development total again, and stages every attempt from those bytes. The audit defects put the owner first for one defect and second for another, so reversing the list loses.
+
+Opening the audit first proves the sandbox with a known-good ranking. It then checks every audit family and, only if all are unused, marks them spent in sorted order before any answer is read. A refusal spends nothing. A loss, an error or a kill leave the families used, so the same defects cannot judge a second ranking. Use one store for a controller: someone who can write it can delete the markers or copy it, and nothing here stops that.
+
+The ranking runs in a fresh sandbox for every candidate attempt, and the baseline's seed runs through the same sandbox, so both arms pay its cost. If the orders differ between repetitions the pair is unstable. A random ranking over two paths is unstable half the time with two repetitions and more often with more. A ranking that errors, times out, is killed or changes the paths has failed. The controller edits the first path and its own gate decides. A gate counts only if it fails the parent and passes the known repair, so a test edit, a missing gate or an always-pass gate cannot count as a fix. A sandbox that cannot start leaves the pair incomplete.
+
+Every attempt is reserved before it runs and settled with its elapsed time, also on an error. Usage must be a non-negative integer. An attempt with no usage is counted and reported as unknown. The report, written to the store after it is checked against the closed record, lists gained, lost, incomplete, rejected and retained defects, the noise, the order of arms and the usage. It never contains a patch.
+
+Check the openings with Spectron after verification:
+
+```sh
+log=$(mktemp)
+./saytw --script ./evolution/verify.nu > "$log"
+/bin/bash evolution/spectron/check.sh --audit "$log"
+rm "$log"
+```
+
+## Tune the lookup's instruction with GEPA on macOS
+
+With the lookup frozen, GEPA tunes the one paragraph that tells the engineer when to consult it. The trial compares the finalist instruction with the current one, `Always consult the lookup before editing.`, on separate defects. Both arms run the same frozen lookup, never no lookup, and only the instruction text differs. The report names the lookup, the baseline and the finalist by digest, and lists gained, lost and incomplete defects as the lookup audit does. A gain cannot offset a lost fix, and a defect whose gate cannot show it is inconclusive. [`skill.js`](skill.js) reuses the freeze, the family spending, the reservations and the report of [the audit](audit.js); a freeze with a `lookup` is the only difference.
+
+**These checks prove the contract, not that any wording helps real engineers.** No model runs. Proposals and reflections are synthetic, and the engineer is a closed rule that reads one of three approved texts and decides only whether to follow the lookup. The controller's gate decides whether the edit fixes the defect. The code refuses a reflection model without a metered provider, and nothing falls back to a paid API. Admitting a model's wording needs the design's [live admission](../docs/pronto-evolution.md#decisions-before-the-first-live-model-call) first.
+
+The adapter in [`skill.py`](skill.py) runs in a lab worker with `gepa==0.1.4`, pinned by wheel hash in [`gepa.txt`](gepa.txt) and apart from the OpenEvolve environment. GEPA's own loop calls the adapter, which sends opaque development case ids to the controller. It never sees an audit defect, check or result. A row and the reflective dataset hold a case id, a failure category and the lookup count. A candidate may change only its `instruction`. A proposal outside the approved texts is refused and still charged, and the controller caps the attempts besides GEPA's budget. The first evaluation of an experiment records its lookup and cap in the private store. A later request with another lookup or a higher cap is refused before it reserves anything, and only that lookup can freeze. A store has one controller: two controllers on one store can pass the cap by one. The controller process may write only its private store and temporary files, so an installed skill is never edited.
+
+`verify.nu` runs [`skill-check.js`](skill-check.js) on the controller side and does **not** cover the GEPA half. Run that on its own:
+
+```sh
+evolution/gepa.sh install            # once, with network; `install --offline` reads only uv's cache
+evolution/gepa.sh check              # exits 3 when the environment is missing
+```
+
+The check needs no network and no credentials. Deno is denied the network for the controller's own code, but `--deny-net` does not cover the `cue` and `gtimeout` processes it starts. The check patches Python's `socket.connect` and asserts it was never called: a tripwire, not a block. No operating-system block covers the Python process. None is needed for what runs today, which is trusted code and synthetic proposals. One is required before any model-written code or live proposer runs; add it to the live-admission decisions first. It exits non-zero when GEPA 0.1.4 is missing. A case whose lookup cannot run is missing evidence: the adapter refuses it instead of scoring it zero, and the attempt stays charged. Spectron reads the openings of both audits:
+
+```sh
+log=$(mktemp)
+./saytw --script ./evolution/verify.nu > "$log"
+/bin/bash evolution/spectron/check.sh --audit "$log"
+rm "$log"
+```

@@ -27,6 +27,7 @@ _runtime:  _ @embed(file="runtime.nu", type=text)
 _build:    _ @embed(file="build.nu", type=text)
 _tunnel:   _ @embed(file="tunnel.nu", type=text)
 _scratch:  _ @embed(file="scratch.nu", type=text)
+_access:   _ @embed(file="access.nu", type=text)
 _push:     _ @embed(file="push.nu", type=text)
 _registry: _ @embed(file="registry.nu", type=text)
 _nslease:  _ @embed(file="nslease.nu", type=text)
@@ -35,6 +36,7 @@ _rollback: _ @embed(file="rollback.nu", type=text)
 _restore:  _ @embed(file="restore.nu", type=text)
 _cluster:  _ @embed(file="cluster.nu", type=text)
 _layout:   _ @embed(file="layout.nu", type=text)
+_mask:     _ @embed(file="mask.nu", type=text)
 _schema:   _ @embed(file="schema/node.cue", type=text)
 
 // The engine's files, from the app's root.
@@ -45,6 +47,7 @@ _schema:   _ @embed(file="schema/node.cue", type=text)
 	"node/build.nu":        _build
 	"node/tunnel.nu":       _tunnel
 	"node/scratch.nu":      _scratch
+	"node/access.nu":       _access
 	"node/push.nu":         _push
 	"node/registry.nu":     _registry
 	"node/nslease.nu":      _nslease
@@ -53,6 +56,7 @@ _schema:   _ @embed(file="schema/node.cue", type=text)
 	"node/restore.nu":      _restore
 	"node/cluster.nu":      _cluster
 	"node/layout.nu":       _layout
+	"node/mask.nu":         _mask
 	"node/schema/node.cue": _schema
 }
 

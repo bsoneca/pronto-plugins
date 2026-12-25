@@ -634,7 +634,7 @@ $"#!/bin/sh\necho \"$@\" >> ($dir)/gh.log\n" | save -f $"($fakegh)/gh"
 chmod +x $"($fakegh)/gh"
 pspec true "light"
 let f12 = (rlive [push $app --flip premium=false --dry-run] {PATH: ([$fakegh] | append $env.PATH)})
-check ($f12.exit_code == 0 and ($f12.stdout | str contains "dry run: nothing written") and (recorded | length) == $rec12 and not ($"($dir)/gh.log" | path exists)) "--dry-run: record not called, gh not touched"
+check ($f12.exit_code == 0 and ($f12.stdout | str contains "dry run: nothing written") and (recorded | length) == $rec12 and not ($"($dir)/gh.log" | path exists)) $"--dry-run: record not called, gh not touched \(exit ($f12.exit_code), stderr: ($f12.stderr)\)"
 
 # (13) --sync keeps PRONTO-1191: it writes the spec's reach (accounts), and there is nothing to record.
 pspec false "light"
@@ -802,6 +802,95 @@ let mlbtext = "package x\nflags: premium: {\n\tnote: \"\"\"\n\t\t\tflags: theme:
 $mlbtext | save -f $mlb
 let mlbr = (splice-file $mlb theme "true")
 check ($mlbr.exit_code == 0 and ($mlbr.stdout | str contains "flags: theme: {default: true}") and ($mlbr.stdout | str contains "\t\t\tflags: theme: {\n")) "splice: a note line that looks like `flags: <name>: {` is no block"
+
+# (7c) Reference keys (`(expr): {` in the `flags: {` block): cue itself says which flag each names; a key nothing can read or resolve refuses the record even beside a literal match.
+def ref-fixture [name: string, body: string, imports: string = ""]: nothing -> string {
+	let d = $"($dir)/ref-($name)"
+	mkdir $d
+	'[tools]
+"github:cue-lang/cue" = "0.16.1"
+' | save -f $"($d)/.mise.toml"
+	^$real trust -q $"($d)/.mise.toml"
+	$"package refs\n($imports)_n: {cs: \"creator_studio\", p: {flag: {name: \"pickup\"}}}\n($body)" | save -f --raw $"($d)/flags_spec.cue"
+	$d
+}
+def ref-splice [d: string, flag: string, value: string] {
+	^$nu.current-exe -c $"use ($here)/../live.nu [resolve-ref-keys splice-default]; let f = '($d)/flags_spec.cue'; let t = \(open --raw $f); try { splice-default $t ($flag) ($value) --resolved \(resolve-ref-keys $f $t) } catch {|e| print -e $e.msg; exit 1 }" | complete
+}
+let rk = (ref-fixture found "flags: {\n\tpremium: {default: false}\n\t(_n.cs): {\n\t\tdefault: false // off\n\t}\n\t(_n.p.flag.name): {default: false}\n}\n")
+let rk1 = (ref-splice $rk creator_studio "true")
+check ($rk1.exit_code == 0 and ($rk1.stdout | str contains "\t\tdefault: true // off") and ($rk1.stdout | str contains "(_n.p.flag.name): {default: false}") and ($rk1.stdout | str contains "premium: {default: false}")) "splice: a flag under a reference key is found by the name cue gives it, and only its own default changes"
+let rk2 = (ref-splice $rk pickup "true")
+check ($rk2.exit_code == 0 and ($rk2.stdout | str contains "(_n.p.flag.name): {default: true}") and ($rk2.stdout | str contains "default: false // off")) "splice: a flag under a deeper reference key is found too"
+let rk3 = (ref-splice $rk premium "true")
+check ($rk3.exit_code == 0 and ($rk3.stdout | str contains "premium: {default: true}") and not (($rk3.stdout | split row "default: true" | length) > 2)) "splice: a literal key still matches in a file with reference keys"
+check (not ($"($rk)/zz_refkeys.cue" | path exists)) "splice: the scratch file of the resolution is gone"
+let rkn = (ref-splice $rk nonesuch "true")
+check ($rkn.exit_code != 0 and ($rkn.stderr | str contains "none of its 2 reference keys evaluates to that name")) "splice: no block and no reference key for the flag is refused, saying so"
+let rka_text = "flags: {\n\tcreator_studio: {default: false}\n\t(_n.cs): {default: false}\n}\n"
+let rka = (ref-fixture ambiguous $rka_text)
+let rka1 = (ref-splice $rka creator_studio "true")
+check ($rka1.exit_code != 0 and ($rka1.stderr | str contains "2 blocks opening it, literally or through a reference key") and ($rka1.stderr | str contains "lines 4, 5") and (open --raw $"($rka)/flags_spec.cue" | str ends-with $rka_text)) "splice: a literal block and a reference block for one flag are ambiguous and refused, the file as it was"
+let rkt_text = "flags: {\n\t(_n.cs): {default: false}\n\t(_n.cs): {default: false}\n}\n"
+let rkt = (ref-fixture twice $rkt_text)
+let rkt1 = (ref-splice $rkt creator_studio "true")
+check ($rkt1.exit_code != 0 and ($rkt1.stderr | str contains "2 blocks opening it") and (open --raw $"($rkt)/flags_spec.cue" | str ends-with $rkt_text)) "splice: two reference blocks for one flag are ambiguous and refused"
+let rku_text = "flags: {\n\tpremium: {default: false}\n\t(_n.nope): {default: false}\n}\n"
+let rku = (ref-fixture unresolvable $rku_text)
+let rku1 = (ref-splice $rku premium "true")
+check ($rku1.exit_code != 0 and ($rku1.stderr | str contains "cue cannot evaluate the reference keys") and (open --raw $"($rku)/flags_spec.cue" | str ends-with $rku_text) and not ($"($rku)/zz_refkeys.cue" | path exists)) "splice: a reference key cue cannot evaluate refuses the record beside a literal match, the file as it was and no scratch file left"
+let rki = (ref-fixture imports "flags: {\n\t(strings.ToLower(\"CREATOR_STUDIO\")): {default: false}\n\t(s.ToUpper(\"x\")): {default: false}\n}\n" "// head\nimport (\n\t// among them\n\t\"strings\" // trailing\n\n\t// between\n)\n// after the first\nimport s \"strings\" // aliased, with a comment\n")
+let rki1 = (ref-splice $rki creator_studio "true")
+check ($rki1.exit_code == 0 and ($rki1.stdout | str contains "(strings.ToLower(\"CREATOR_STUDIO\")): {default: true}") and ($rki1.stdout | str contains "(s.ToUpper(\"x\")): {default: false}")) "splice: imports among comments, with a comment after a path, are all carried to the resolution"
+let rkv = (ref-fixture undefined "flags: {\n\tpremium: {default: false}\n\t(_n.cs): {default: false}\n\t(_missing.x): {default: false}\n}\n")
+let rkv1 = (ref-splice $rkv premium "true")
+check ($rkv1.exit_code != 0 and ($rkv1.stderr | str contains "_missing") and ($rkv1.stderr | str contains "the key at line 6")) "splice: an undefined reference is refused with cue's own words and the key's line"
+let rkq_text = "flags: {\n\t(_n.cs): { // was (old): {\n\t\tdefault: false\n\t}\n}\n"
+let rkq = (ref-fixture comment $rkq_text)
+let rkq1 = (ref-splice $rkq creator_studio "true")
+check ($rkq1.exit_code == 0 and ($rkq1.stdout | str contains "default: true")) "splice: a `): {` in a comment after the key does not widen the expression"
+# A real cue module, so that an import carried under its alias is evaluated: `@v0` on the path, and `[` after the alias.
+def ref-module [name: string, body: string, imports: string]: nothing -> string {
+	let d = (ref-fixture $name $body $imports)
+	mkdir $"($d)/cue.mod" $"($d)/names"
+	"module: \"example.com/m@v0\"\nlanguage: version: \"v0.9.0\"\n" | save -f --raw $"($d)/cue.mod/module.cue"
+	"package names\ncs: \"creator_studio\"\n" | save -f --raw $"($d)/names/n.cue"
+	$d
+}
+let rkj = (ref-module versioned "flags: {\n\t(names.cs): {default: false}\n}\n" "import \"example.com/m/names@v0\"\n")
+let rki3 = (ref-splice $rkj creator_studio "true")
+check ($rki3.exit_code == 0 and ($rki3.stdout | str contains "(names.cs): {default: true}")) "splice: an import path with `@v0` is named by the path's last part and carried, and cue resolves through it"
+let rkb = (ref-module indexed "flags: {\n\t(names[\"cs\"]): {default: false}\n}\n" "import \"example.com/m/names\"\n")
+let rkb1 = (ref-splice $rkb creator_studio "true")
+check ($rkb1.exit_code == 0 and ($rkb1.stdout | str contains "default: true")) "splice: an alias followed by `[` carries its import"
+let rkc = (ref-fixture strings "flags: {\n\t(strings.ToLower(\"CREATOR_STUDIO\")): {default: false}\n}\n" "// \"quoted\" word\nimport (\"strings\")\n// a \"comment\" between\n")
+let rkc1 = (ref-splice $rkc creator_studio "true")
+check ($rkc1.exit_code == 0 and ($rkc1.stdout | str contains "default: true")) "splice: a one-line `import (\"p\")` and a comment with a quoted word are read"
+let rks2 = (ref-fixture instring "flags: {\n\t(strings.ToLower(\"X\")): {default: false}\n}\nnote: \"\"\"\nimport \"strings\"\n\"\"\"\n")
+let rks3 = (ref-splice $rks2 x "true")
+check ($rks3.exit_code != 0 and ($rks3.stderr | str contains "reference \"strings\" not found")) "splice: an `import` line inside a string is not carried"
+for odd in ["flags: {\n\tpremium: {default: false}\n\t\"\\(_n.cs)\": {default: false}\n}\n" "flags: {\n\tpremium: {default: false}\n}\nflags: (_n.cs): {default: false}\n"] {
+	let o = (ref-fixture odd $odd)
+	let o1 = (ref-splice $o premium "true")
+	check ($o1.exit_code != 0 and ($o1.stderr | str contains "cannot be read") and (open --raw $"($o)/flags_spec.cue" | str contains $odd)) $"splice: a key this tool does not read refuses the record beside a literal match: ($odd | str replace -a "\n" ' ')"
+}
+let rks = (ref-fixture notconcrete "flags: {\n\tpremium: {default: false}\n\t(string): {default: false}\n}\n")
+let rks1 = (ref-splice $rks premium "true")
+check ($rks1.exit_code != 0 and ($rks1.stderr | str contains "cue cannot evaluate the reference keys") and not ($"($rks)/zz_refkeys.cue" | path exists)) "splice: a key that is no concrete name is refused by cue's own error, no scratch file left"
+let rkr = (ref-fixture norun "flags: {\n\tpremium: {default: false}\n\t(_n.cs): {default: false}\n}\n")
+let rkr1 = (with-env {SAYT_MISE_BIN: "/nonexistent/mise"} { ref-splice $rkr premium "true" })
+check ($rkr1.exit_code != 0 and ($rkr1.stderr | str contains "cue cannot be run") and not ($"($rkr)/zz_refkeys.cue" | path exists)) "splice: cue that cannot be started refuses the record and leaves no scratch file"
+let rkx = (ref-fixture existing "flags: {\n\tpremium: {default: false}\n\t(_n.cs): {default: false}\n}\n")
+"package refs\n// mine\n" | save -f --raw $"($rkx)/zz_refkeys.cue"
+let rkx1 = (ref-splice $rkx premium "true")
+check ($rkx1.exit_code != 0 and ($rkx1.stderr | str contains "is there already") and (open --raw $"($rkx)/zz_refkeys.cue") == "package refs\n// mine\n") "splice: a zz_refkeys.cue already in the app is refused and left as it was"
+let rkm_text = "flags: {\n\tpremium: {default: false}\n\t(\n\t\t_n.cs\n\t): {default: false}\n}\n"
+let rkm = (ref-fixture multiline $rkm_text)
+let rkm1 = (ref-splice $rkm premium "true")
+check ($rkm1.exit_code != 0 and ($rkm1.stderr | str contains "on one line, so its name cannot be read") and (open --raw $"($rkm)/flags_spec.cue" | str ends-with $rkm_text)) "splice: a reference key not on one line refuses the record beside a literal match, the file as it was"
+let rkl = (ref-fixture literal "flags: {\n\tpremium: {default: false}\n}\n")
+let rkl1 = (with-env {SAYT_MISE_BIN: "/nonexistent/mise"} { ref-splice $rkl premium "true" })
+check ($rkl1.exit_code == 0 and ($rkl1.stdout | str contains "premium: {default: true}")) "splice: a file with no reference keys runs no cue"
 
 # ---- The real record, in a scratch worktree of the app's repo, with a git origin and a gh stand-in ----
 let rorigin = $"($dir)/rorigin.git"
@@ -1032,6 +1121,19 @@ let r_fast = (rrun [push $rapp --flip premium --untested "rec"] {PRONTO_FLAGS_GE
 let took = ((date now) - $t0)
 let left = (^ps -axo command | lines | where {|l| ($l | str contains "sleep 777") and not ($l | str contains "ps -axo") })
 check ($r_fast.exit_code == 0 and (rjournal | last).record == "pr" and $took < 10sec and ($left | is-empty)) "record: a generate that succeeds returns at once and leaves no watcher sleep behind"
+
+# A flag under a reference key from an imported package is recorded by the real record: the resolution carries the import.
+"package rec\nimport \"strings\"\nflags: {\n\t(strings.ToLower(\"REFLAG\")): {default: false, local: true}\n}\nflagsLive: {dir: \"flagstore\"}\n" | save -f --raw $"($rapp)/flags_spec.cue"
+rg add -A
+rg commit -q -m refkey
+rg push -q origin HEAD:main
+let ref_head = (^git --git-dir $rorigin commit-tree main^{tree} -p main -m "rec: record live flag defaults" -m "Records: {}" | str trim)
+^git --git-dir $rorigin update-ref refs/heads/fix/flags-record-rec $ref_head
+rm -f $"($dir)/rgh.created"
+rrun [push $rapp --untested "rec"] | ignore
+let r_ref = (rrun [push $rapp --flip reflag --untested "rec"] {MISE_PARANOID: "1", MISE_TRUSTED_CONFIG_PATHS: ($rwork | path expand)})
+let ref_spec = (^git -C $rorigin show "fix/flags-record-rec:apps/rec/flags_spec.cue")
+check ($r_ref.exit_code == 0 and (rjournal | last).record == "pr" and ($ref_spec | str contains "(strings.ToLower(\"REFLAG\")): {default: true, local: true}") and ((^git -C $rorigin diff --name-only main fix/flags-record-rec | lines) == ["apps/rec/flags_spec.cue"])) "record: a flag under a reference key from an imported package is recorded, in the app's spec alone"
 
 # A mirror (flagsLive.mirrors): each write of the object is applied to a node's ConfigMap over ssh;
 # a failing mirror warns, unless it is required. ssh is a stand-in that keeps what it was sent, and answers the read of the node's

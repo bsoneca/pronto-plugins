@@ -4,6 +4,17 @@
 import { RULES } from '../../billing/rules.ts';
 const root = new URL('../../billing/', import.meta.url).pathname;
 
+/** `name` as a CUE string literal, every character but printable ASCII escaped, so a raw BOM or a line separator never reaches CUE's scanner. A lone surrogate stays one escape, which CUE refuses. */
+function cueString(name) {
+  const body = [...name].map((c) => {
+    const cp = c.codePointAt(0);
+    if (c === '"' || c === '\\') return `\\${c}`;
+    if (cp >= 0x20 && cp < 0x7f) return c;
+    return cp > 0xffff ? `\\U${cp.toString(16).padStart(8, '0')}` : `\\u${cp.toString(16).padStart(4, '0')}`;
+  }).join('');
+  return `"${body}"`;
+}
+
 /** Whether the app's CUE spec accepts `name` as a plan's name. */
 export async function cueAccepts(name) {
   const plugin = await Deno.readTextFile(`${root}app/billing_plugin.cue`);
@@ -12,7 +23,7 @@ export async function cueAccepts(name) {
   const dir = await Deno.makeTempDir({ prefix: 'billing-name-' });
   try {
     const rules = (await Deno.readTextFile(`${root}rules.cue`)).replace(/^package billing$/m, 'package billing\n\nimport "strings"\n');
-    await Deno.writeTextFile(`${dir}/rules.cue`, `${rules}\n_billingRules: rules\n#Name: ${line[1]}\nname: #Name\nname: ${JSON.stringify(name)}\n`);
+    await Deno.writeTextFile(`${dir}/rules.cue`, `${rules}\n_billingRules: rules\n#Name: ${line[1]}\nname: #Name\nname: ${cueString(name)}\n`);
     const out = await new Deno.Command(Deno.env.get('CUE') ?? 'cue', { args: ['vet', `${dir}/rules.cue`], stdout: 'null', stderr: 'null' }).output();
     return out.success;
   } finally {
@@ -32,6 +43,11 @@ export async function accepted(name) {
   const [cue, broker] = [await cueAccepts(name), await brokerAccepts(name)];
   if (cue !== broker) throw new Error(`cue ${cue ? 'accepts' : 'refuses'} but the broker ${broker ? 'accepts' : 'refuses'} ${JSON.stringify(name)}`);
   return cue;
+}
+
+/** `accepted` of the name whose UTF-16 code units are `units`: how a case names a lone surrogate, which CUE cannot write. */
+export function acceptedUnits(units) {
+  return accepted(String.fromCharCode(...units));
 }
 
 /** A plan name as the broker keeps it. */

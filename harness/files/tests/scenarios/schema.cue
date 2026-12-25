@@ -79,6 +79,19 @@ select: {
 	live: [...string] | *[]
 	outside: [...string] | *[]
 }
+
+// What a page error does to a run: by default it fails its scenario. `reportOnly` is for an app that cannot yet: it maps each open issue key (the bug
+// behind it) to the exact message of the page error (the whole message, no pattern). A thrown error with one of those messages is printed with its key
+// and does not fail; any other thrown error fails (a message belongs to one key). A declared error (`expectPageErrors`) that did not come, and a page that did not answer, still fail.
+pageErrors: {
+	reportOnly?: close({[=~"^[A-Z][A-Z0-9]*-[0-9]+$"]: string & !=""})
+	if reportOnly != _|_ {
+		_named: len(reportOnly) & >0
+		// One message, one key: two keys for the same text would say which issue it is by the order of the map.
+		_distinct: list.UniqueItems([for _, m in reportOnly {m}]) & true
+	}
+}
+
 // The stack's database, for a `database` step (POSTGRES_DB, where set, wins).
 database?: string
 // The app's passkey sign-in, for a `signIn` step: what opens it (the first of them shown) and its
@@ -90,7 +103,9 @@ scenarios: [string]~(Id,_): #Scenario & {id: Id}
 // A person: each in a browser of its own, a guest the terminal mints at boot, or an account once its
 // steps sign it up. On the app's `screen`, or the one of its `screens` it names; in the app's
 // `locale`, or its own.
-#Actor: {name: string, device?: string, locale?: string}
+// `expectPageErrors`: the full messages (exact; the literal {run} is the run's id, nothing else is a pattern) of the uncaught errors, unhandled rejections or reportError calls its page throws on purpose, one
+// the scenario provokes (never to quiet an error the app does not mean to throw). Each is no failure; one that does not occur is.
+#Actor: {name: string, device?: string, locale?: string, expectPageErrors?: [...string]}
 
 #Scenario: {
 	id: string
@@ -329,7 +344,8 @@ _http: {
 		// On the app's door, or a whole URL on another origin (a published game's address), which is asked
 		// as no one in a request context of its own (no session, cookie, header or body), keeps nothing and
 		// follows no redirect: a 3xx is its answer. A path on the door follows redirects onto its own host
-		// or a name under it, on any port, and no further.
+		// or a name under it, on any port, and no further; a write is asked again only after a 301, 302 or 303 (as GET); any
+		// other 3xx, 307 and 308 above all, is the step's answer.
 		path: string
 		// Sent as JSON, or as it is when a string.
 		body?: _

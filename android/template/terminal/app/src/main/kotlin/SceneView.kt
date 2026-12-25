@@ -7,12 +7,6 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.util.Log
-import android.view.View
-import com.yandex.div.core.DivCustomContainerViewAdapter
-import com.yandex.div.core.state.DivStatePath
-import com.yandex.div.core.view2.Div2View
-import com.yandex.div.json.expressions.ExpressionResolver
-import com.yandex.div2.DivCustom
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -26,23 +20,9 @@ import kotlin.math.sin
 import org.json.JSONObject
 
 // A hatch's 3D scene (the hatch contract's "Contract v3"), drawn natively. compile.js turns a scene element into
-// one DivKit custom div, "pronto-scene", whose custom_props are the typed scene; this adapter makes a
+// one DivKit custom div, "pronto-scene", whose custom_props are the typed scene; the Screen makes a
 // SceneView of it, as the Unity host's ProntoScene draws the same nodes: the six primitives at Unity's sizes, a
 // directional light, Unity's left-handed transforms, a camera, and the anims and audio of the nodes that appeared.
-class SceneAdapter(private val context: Context) : DivCustomContainerViewAdapter {
-    override fun isCustomTypeSupported(type: String) = type == "pronto-scene"
-
-    override fun createView(div: DivCustom, divView: Div2View, expressionResolver: ExpressionResolver, path: DivStatePath): View =
-        SceneView(context).also { it.bind(div.customProps ?: JSONObject()) }
-
-    override fun bindView(view: View, div: DivCustom, divView: Div2View, expressionResolver: ExpressionResolver, path: DivStatePath) {
-        (view as SceneView).bind(div.customProps ?: JSONObject())
-    }
-
-    override fun release(view: View, div: DivCustom) {
-        (view as SceneView).stopSounds()
-    }
-}
 
 private class Model(val key: String, val shape: String, val color: Int, val pos: FloatArray, val rot: FloatArray, val scale: FloatArray)
 

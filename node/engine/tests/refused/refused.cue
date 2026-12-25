@@ -49,6 +49,16 @@ otherApp: (schema.#Manifests & {
 	upstream: [_ns]
 }).objects
 
+// A store's compression and cleaning interval are the engine's: an app can turn neither off, and a Google store has no S3 endpoint.
+backupsNoGzip:       schema.#Release & _base & {backups: {bucket: "bkt", path: "p", compression: "none"}}
+backupsOwnInterval:  schema.#Release & _base & {backups: {bucket: "bkt", path: "p", retentionPolicyIntervalSeconds: 300}}
+backupsGoogleS3:     schema.#Release & _base & {backups: {bucket: "bkt", path: "p", google: {}, endpoint: "https://usc1.contabostorage.com"}}
+backupsKeylessNoToken: schema.#Release & _base & {backups: {bucket: "bkt", path: "p", google: keyless: true}}
+backupsBucketUrl:      schema.#Release & _base & {backups: {bucket: "s3://bkt", path: "p"}}
+backupsBucketShort:    schema.#Release & _base & {backups: {bucket: "b", path: "p"}}
+backupsEmptySecret:    schema.#Release & _base & {backups: {bucket: "bkt", path: "p", credentials: ""}}
+backupsGoogleNoGzip: schema.#Release & _base & {backups: {bucket: "bkt", path: "p", google: {}, compression: "none"}}
+
 // Retiring what must never be: state, credentials, archives, aliases, cluster-wide kinds, option-like names.
 retireCluster:        schema.#Release & _base & {retire: [{kind: "Cluster", name: "app-db"}]}
 retirePVC:            schema.#Release & _base & {retire: [{kind: "PersistentVolumeClaim", name: "data"}]}
@@ -193,7 +203,7 @@ tenantClusterNoBase: (_tm & {extra: [{apiVersion: "postgresql.cnpg.io/v1", kind:
 // A tenant's database login that is a member of a role that reaches the instance pod or the cluster (#TenantRefusedRoles).
 tenantLoginRole: (_tm & {extra: [], rel: {database: logins: reader: inRoles: ["pg_read_server_files"]}}).objects
 tenantPreview: (_tm & {extra: [], rel: {preview: "rc", hosts: rc: "rc.example.com"}}).objects
-tenantBackups: (_tm & {extra: [], rel: {backups: {bucket: "b", path: "p"}}}).objects
+tenantBackups: (_tm & {extra: [], rel: {backups: {bucket: "bkt", path: "p"}}}).objects
 tenantCeilingEgress: (_tm & {extra: [], rel: {tenant: egress: [{ports: [{port: 443}]}]}}).objects
 tenantStudioBuilderJail: (schema.#Manifests & {
 	release:  schema.#Release & _tbase & {name: "studio", services: builder: {port: 8690, jail: true}}

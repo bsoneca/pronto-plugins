@@ -121,6 +121,7 @@ class TerminalEngine(
     private val asked = AtomicLong()
     private val random = SecureRandom()
     private lateinit var qjs: QuickJs
+    val audio = AudioClips(context.assets) { id, state -> call("__onAudio", "$id", JSONObject.quote(state)) }
 
     // Always sealed at rest (SealedStore.kt, or the unlock's data key); what an earlier build left in plain preferences moves in once, at
     // the first use, and the marker says so (Kv.kt, Adoption).
@@ -159,6 +160,10 @@ class TerminalEngine(
     private fun bridge() {
         qjs.function("__native_log") { a -> Log.i("pronto", "${a[0]}: ${a[1]}") }
         qjs.function("__native_emit") { a -> _tree.value = a[0] as String }
+        qjs.function("__native_audio") { a ->
+            audio.request((a[0] as Number).toLong(), a[1] as String, (a[2] as Number).toLong(), (a[3] as Number).toLong())
+            null
+        }
         qjs.function("__native_base") { _ -> base }
         qjs.function("__native_start") { _ -> start }
         qjs.function("__native_uuid") { _ -> UUID.randomUUID().toString() }
@@ -238,6 +243,13 @@ class TerminalEngine(
     private fun fetch(id: Long, url: String, method: String, headers: JSONObject, body: String?) {
         net.execute {
             try {
+                if (method == "GET" && url.startsWith("$base/shell/") && URL(url).path.endsWith(".mp3", true)) {
+                    val path = URL(url).path.removePrefix("/shell/")
+                    val length = context.assets.openFd(path).use { it.length }
+                    val meta = JSONObject().put("content-type", "audio/mpeg").put("content-length", length)
+                    call("__onFetch", "$id", "200", JSONObject.quote(meta.toString()), "null")
+                    return@execute
+                }
                 val shipped = if (method == "GET") packaged(url) else null
                 if (shipped != null) {
                     val type = if (url.substringBefore('?').endsWith(".json")) "application/json" else "text/plain"
@@ -273,6 +285,19 @@ class TerminalEngine(
         val locale = ULocale.forLanguageTag(tag.ifEmpty { Locale.getDefault().toLanguageTag() })
         return when (kind) {
             "canonical" -> locale.toLanguageTag()
+            "locale" -> {
+                val parsed = try { ULocale.Builder().setLanguageTag(tag).build() }
+                    catch (_: android.icu.util.IllformedLocaleException) { return "null" }
+                JSONObject().apply {
+                    put("tag", parsed.toLanguageTag())
+                    put("baseName", ULocale(parsed.baseName).toLanguageTag())
+                    put("language", parsed.language.ifEmpty { "und" })
+                    if (parsed.script.isNotEmpty()) put("script", parsed.script)
+                    if (parsed.country.isNotEmpty()) put("region", parsed.country)
+                    put("textInfo", JSONObject().put("direction", if (parsed.isRightToLeft) "rtl" else "ltr"))
+                }.toString()
+            }
+            "maximize" -> ULocale.addLikelySubtags(locale).toLanguageTag()
             "plural" -> PluralRules.forLocale(locale).select(value.toDouble())
             "number" -> NumberFormat.getInstance(locale).apply {
                 if (o.has("maximumFractionDigits")) maximumFractionDigits = o.getInt("maximumFractionDigits")
@@ -326,7 +351,11 @@ class TerminalEngine(
         // imports inlined, a bound one the hatch contract's driver; so they are named so here. QuickJS
         // evaluates a module as it is added, and a hatch may read the browser (window, navigator) at its
         // top, so they are added once terminal.js has set it up; then the shell boots (main.js __boot).
-        for (name in hatches("modules/hatches")) qjs.addModule("$base/shell/${name.removePrefix("modules/")}", asset(name))
+        for (name in hatches("modules/hatches")) {
+            val url = "$base/shell/${name.removePrefix("modules/")}"
+            // QuickJS leaves import.meta empty. Hatches resolve sibling assets against their web URL.
+            qjs.addModule(url, "import.meta.url = ${JSONObject.quote(url)};\n${asset(name)}")
+        }
         qjs.evaluate<Any?>("__boot(); undefined", "boot.js", false)
     }
 
@@ -368,6 +397,7 @@ class TerminalEngine(
 
     override fun close() {
         scope.cancel()
+        audio.foreground(false)
         requests.values.forEach { c -> net.execute { c.disconnect() } }
         js.submit { if (::qjs.isInitialized) qjs.close() }.get()
         js.shutdown()

@@ -55,10 +55,11 @@ Deno.test("a flagd that cannot be asked takes no grant away", async () => {
   eq(handed, [ANA], "nothing handed over after the first");
 });
 
-Deno.test("in a release, the flag through the app's own door", async () => {
-  const { handed, base } = stage(() => Response.json({ value: JSON.stringify(ANA) }));
-  await service({ ...base, flags: "origin" }).grant();
-  eq(handed, [ANA], "read at https://a.example/ofrep/");
+Deno.test("BILLING_FLAGS=origin is refused at start, not taken as an address", () => {
+  const { base } = stage(() => Response.json({ value: JSON.stringify(ANA) }));
+  let said = "";
+  try { service({ ...base, flags: "origin" }); } catch (e) { said = (e as Error).message; }
+  eq(said.includes("BILLING_FLAGS=origin is no longer supported") && said.includes("mesh"), true, "a message that names the value and what to use");
 });
 
 // The free trial: what the service answers and asks of the database and the broker, with the
@@ -317,10 +318,6 @@ Deno.test("asked directly, flagd is told the account and the host; through the m
   await (await mesh.ask(mesh.make({ flags: "mesh" }), "/billing/trial/consent", { account: ANA_ID, ticket: "t".repeat(32) })).body?.cancel();
   eq(mesh.flagAsks.map((a) => [a.url, a.headers["dapr-app-id"], a.headers["x-pronto-account"]]),
     [["http://localhost:3500/ofrep/v1/evaluate/flags/free_trial", "flagd", ANA_ID]], "the pod's sidecar, to the app-id flagd");
-  const door = trialStage();
-  await (await door.ask(door.make({ flags: "origin" }), "/billing/trial/consent", { account: ANA_ID, ticket: "t".repeat(32) })).body?.cancel();
-  eq(door.flagAsks.map((a) => [a.url, a.headers["x-pronto-account"], a.headers["x-pronto-host"]]),
-    [["https://a.example/ofrep/v1/evaluate/flags/free_trial", undefined, undefined]], "the door says both itself: the page's headers would be stripped");
 });
 
 Deno.test("always requests the same transport as a true door flag on every broker path, without asking the flag", async () => {
@@ -357,9 +354,6 @@ Deno.test("the door flag is read for the reader and told to the broker; a lookup
   eq(res.status, 200, "on");
   await res.body?.cancel();
   eq(on.doorAsks, [{ auth: null, account: ANA_ID, body: { context: { targetingKey: ANA_ID } } }], "asked of flagd directly, for the reader");
-  const viaDoor = trialStage();
-  await (await viaDoor.ask(viaDoor.make({ doorFlag: "stripe_door", flags: "origin" }), "/billing/trial")).body?.cancel();
-  eq(viaDoor.doorAsks.map((a) => [a.auth, a.account]), [["Bearer reader", null]], "through the door, with the reader's own session");
   eq(on.broker.map((b) => b.body.door), [true], "the broker is told");
   const off = trialStage({ door: () => Response.json({ value: false }) });
   await (await off.ask(off.make({ doorFlag: "stripe_door" }), "/billing/trial")).body?.cancel();

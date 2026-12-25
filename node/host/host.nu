@@ -198,7 +198,7 @@ export def render [host: record]: nothing -> list<record> {
 		{path: $heal_script, mode: "755", text: (lines (open --raw ($here | path join dapr-heal.sh)))}
 		{path: $heal_service, mode: "644", text: (lines ([
 			$heal_head "[Unit]" "Description=Roll the workloads whose pods run no Dapr sidecar" "After=k3s.service" ""
-			"[Service]" "Type=oneshot" $"ExecStart=/bin/bash ($heal_script)" "Nice=19"
+			"[Service]" "Type=oneshot" $"ExecStart=/bin/bash ($heal_script)" "Nice=19" "TimeoutStartSec=10min"
 		] | str join "\n"))}
 		{path: $heal_timer, mode: "644", text: (lines ([
 			$heal_head "[Unit]" "Description=Run pronto-dapr-heal.service" ""

@@ -10,3 +10,13 @@ Deno.test("the vendored postgres driver runs on a Deno started without --unstabl
   if (JSON.stringify(got.globals) !== JSON.stringify(["function", "object", "function", "function"])) throw new Error(`Node globals missing: ${JSON.stringify(got.globals)}`);
   if (!/^PostgresError: stub says no$/.test(got.rejected)) throw new Error(`the driver did not reach the stub's error: ${got.rejected}`);
 });
+
+// The one postgres.js both brokers run (common/vendor, a link at each broker's vendor/): bundle.sh writes its checksum beside it,
+// so a hand edit, a different bundle or a damaged copy fails here, not in a broker's first query.
+Deno.test("the vendored postgres driver is the file bundle.sh checksummed", async () => {
+  const dir = new URL("../../common/vendor/", import.meta.url);
+  const want = (await Deno.readTextFile(new URL("postgres.js.sha256", dir))).trim().split(/\s+/)[0];
+  const digest = await crypto.subtle.digest("SHA-256", await Deno.readFile(new URL("postgres.js", dir)));
+  const got = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (got !== want) throw new Error(`common/vendor/postgres.js is ${got}, bundle.sh wrote ${want}: run common/vendor/bundle.sh to change the driver, never edit it`);
+});

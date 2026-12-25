@@ -5,6 +5,31 @@
 package unit
 
 cases: {
+	"a URL binding cleared by the shell matches an empty href guard, not an ordinary placeholder": {suite: "android", steps: [
+		{call: "android.render", args: [#"<p><a href="{url}">bound</a></p><p><a href="">empty</a></p><p><a>plain</a></p><p><a href="/page">open</a></p>"#, #"p:has(a[href=""]) { display: none }"#, {emptyHref: true}]},
+		{pick: ["items.length", "items.0.text", "items.1.items.0.text", "whats"], expect: [2, "plain", "open", []]},
+	]}
+
+	"auto-fit collapses only unused tracks, while auto-fill reserves them": {suite: "android", steps: [
+		{call: "android.render", args: [#"<div><button>A</button><button hidden>B</button><button>C</button><button>D</button></div>"#, "div { display:grid; grid-template-columns:repeat(auto-fit,minmax(64px,1fr)); gap:16px }", {width: 372}]},
+		{pick: ["items.0.items.0.items.length", "items.0.items.0.items.0.width.weight", "items.0.items.0.items.2.margins"], expect: [3, 108, null]},
+		{call: "android.render", args: ["<div><button>A</button><button>B</button></div>", "div { display:grid; grid-template-columns:repeat(auto-fill,minmax(64px,1fr)); gap:16px }", {width: 372}]},
+		{pick: ["items.0.items.0.items.length", "items.0.items.0.items.0.width.weight"], expect: [3, 77]},
+		{call: "android.render", args: ["<div><button>A</button><button>B</button></div>", "div { display:grid; grid-template-columns:repeat(auto-fit,minmax(64px,1fr)); gap:16px } button:first-child { grid-column:span 2 }", {width: 372}]},
+		{pick: ["items.0.items.0.items.length", "items.0.items.0.items.0.width.weight"], expect: [2, 232]},
+	]}
+
+	"a viewport minimum allows scrolling and flex growth consumes space before auto margins": {suite: "android", steps: [
+		{call: "android.render", args: ["<main><section><header>title</header><article>body</article><footer>next</footer></section></main>", "main, section { display:flex; flex-direction:column; gap:16px } main { min-height:100dvh; box-sizing:border-box; padding:16px } section, article { flex:1 } footer { margin-top:auto }", {height: 780}]},
+		{get: "items.0.items.0"},
+		{value: "$", holds: {height: {type: "wrap_content", min_size: {value: 748}}, content_alignment_vertical: "space-between", items: [{item_spacing: 16, items: [{text: "title"}, {text: "body", height: {type: "wrap_content"}}]}, {text: "next"}]}},
+	]}
+
+	"a packaged fallback font and tiled stripes follow the sheet": {suite: "android", steps: [
+		{call: "android.render", args: ["<p>hello</p>", "p { font-family: Missing, 'Round Face', sans-serif; background-image: linear-gradient(#aaa 1px, transparent 1px); background-size: 24px 20px }", {fonts: ["round face"], height: 50}]},
+		{pick: ["items.0.font_family", "items.0.background.0.color_map.4.position", "items.0.background.0.color_map.11.position", "whats"], expect: ["round face", 0.4, 1, []]},
+	]}
+
 	"a bar takes its percentage of the chart content height": {suite: "android", steps: [
 		{call: "android.render", args: [#"<div><div style="height:25%"></div><div style="height:0%"></div></div>"#, "body > div { display: flex; align-items: flex-end; height: 140px; padding: 10px; box-sizing: border-box } div div { flex: 1; min-height: 2px; background: blue }"]},
 		{pick: ["items.0.items.0.height", "items.0.items.0.alignment_vertical", "items.0.items.1.height", "whats"], expect: [{type: "fixed", value: 30}, "bottom", {type: "fixed", value: 2}, []]},
@@ -240,6 +265,9 @@ cases: {
 		{get: "items.0"},
 		{value: "$", holds: {accessibility: {type: "radio", is_checked: true}, border: {corner_radius: 10}}},
 		{get: "actions.0.url", matches: "^pronto://tap/e[0-9]+$"},
+		{call: "android.render", args: [#"<input type="radio" checked>"#, "input { padding: 8px }"]},
+		{get: "items.0"},
+		{get: "paddings", matches: "^undefined$", why: "an app's padding for its text fields leaves the mark its room"},
 	]}
 
 	"ids are stable across compiles and name the element": {suite: "android", steps: [
@@ -252,16 +280,22 @@ cases: {
 		{call: "android.repeats", args: [#"<div class="x"><p>t</p><input name="q" value="v"></div>"#, ".x { padding: 4px }"], expect: true, why: "the same page is the same card"},
 	]}
 
-	"a grid of equal tracks becomes a grid view with its gaps as margins": {suite: "android", steps: [
+	"window capture can claim a nested link before the target and stop a later tap": {suite: "android", steps: [
+		{call: "android.linkTaps", args: [], expect: ["/next", true, "document", "span", false, "document"]},
+	]}
+
+	"equal grid tracks share the row even on a short last line": {suite: "android", steps: [
 		{call: "android.render", args: [#"<div class="g"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div></div>"#, ".g { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px }"]},
 		{get: "items.0"},
-		{value: "$", holds: {type: "grid", column_count: 2}},
-		{pick: ["items.0.margins", "items.1.margins", "items.2.margins", "items.3.margins", "items.4.margins", "items.length"], expect: [{right: 10, bottom: 10}, {bottom: 10}, {right: 10, bottom: 10}, {bottom: 10}, {right: 10}, 5]},
+		{value: "$", holds: {type: "container", orientation: "vertical", item_spacing: 10}},
+		{pick: ["items.length", "items.0.orientation", "items.0.items.0.margins", "items.0.items.1.margins", "items.0.items.0.width.weight", "items.0.items.1.width.weight", "items.2.items.0.width.weight", "items.2.items.1.width.weight"], expect: [3, "horizontal", {right: 10}, null, 192.5, 192.5, 192.5, 192.5]},
+		{call: "android.render", args: [#"<div><button>1</button><button>2</button><button>3</button><button style="grid-column: 1 / -1">next</button></div>"#, "div { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px }"]},
+		{pick: ["items.0.items.0.items.length", "items.0.items.0.items.2.width.weight", "items.0.items.1.items.length", "items.0.items.1.items.0.width.weight"], expect: [3, 125, 1, 395]},
 	]}
 
 	"repeat(auto-fit, minmax(x, 1fr)) is as many columns as the width holds": {suite: "android", steps: [
 		{call: "android.render", args: [#"<div class="g"><p>1</p><p>2</p><p>3</p><p>4</p></div>"#, ".g { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 16px }", {width: 411}]},
-		{get: "items.0.column_count", expect: 3, why: "floor((411 + 16) / (120 + 16))"},
+		{pick: ["items.0.items.length", "items.0.items.0.items.length", "items.0.items.0.items.0.width.weight"], expect: [2, 3, 121], why: "395 dp holds three tracks of 121 with two 16 dp gaps"},
 		{call: "android.render", args: [#"<div class="g"><p>1</p><p>2</p></div>"#, ".g { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: 1rem }", {width: 300}]},
 		{get: "items.0.type", expect: "container", why: "14rem = 224 and 300 holds one column: a vertical container, not a grid"},
 	]}
@@ -291,7 +325,7 @@ cases: {
 		{keep: "page"},
 		{get: "items.0.items.length", expect: 2},
 		{use: "page"},
-		{call: "android.reported", args: ["$"], expect: ["display: contents inside a grid of tracks of unequal size | div"]},
+		{call: "android.reported", args: ["$"], expect: ["display: contents inside a weighted grid | div"]},
 	]}
 
 	"on a fullscreen page, position: fixed with every inset is a layer over the screen; one edge pinned is pinned; the rest is reported": {suite: "android", steps: [
@@ -347,7 +381,7 @@ cases: {
 	"a single-column grid is a vertical container spaced by the row gap; justify-self places a child": {suite: "android", steps: [
 		{call: "android.render", args: [#"<form class="f"><label>Name <input></label><button>Go</button></form>"#, ".f { display: grid; gap: 12px } .f label { display: grid; gap: 4px } .f button { justify-self: start; min-height: 2.75rem }"]},
 		{get: "items.0"},
-		{value: "$", holds: {type: "container", orientation: "vertical", item_spacing: 12, items: [{orientation: "vertical", item_spacing: 4}, {type: "text", text: "Go", alignment_horizontal: "left", width: {type: "wrap_content"}, height: {type: "wrap_content", min_size: {value: 48}}}]}, why: "min-height 2.75rem is the content box: 44 and the button's padding and border"},
+		{value: "$", holds: {type: "container", orientation: "vertical", item_spacing: 12, items: [{orientation: "vertical", item_spacing: 4}, {type: "text", text: "Go", alignment_horizontal: "left", width: {type: "wrap_content"}, height: {type: "wrap_content", min_size: {value: 44}}}]}, why: "min-height 2.75rem is the button's border box, padding and border in it, as a browser's default is"},
 	]}
 
 	"flex rows and columns: direction, gap, justify, align, grow, wrap": {suite: "android", steps: [
@@ -374,6 +408,16 @@ cases: {
 		{use: "page"},
 		{get: "items.3"},
 		{value: "$", holds: {layout_mode: "wrap", item_spacing: 4, line_spacing: 8}},
+		{call: "android.render", args: [#"<div class="w"><b class="chip">Mathematics</b><i class="line">bar</i></div>"#,
+			".w { display: flex; flex-wrap: wrap } .w > * { flex: 1 } .w .chip { max-width: 90px } .w .line { flex-basis: 100% }"]},
+		{get: "items.0.items"},
+		{map: {get: "width"}},
+		{value: "$", expect: [{type: "wrap_content", max_size: {value: 90}, constrained: true}, {type: "match_parent"}], why: "a wrapping row has no width to share: its child has its content's or, by its basis, a whole line"},
+		{call: "android.render", args: [#"<div class="w"><button>Go</button></div>"#, ".w { display: flex; flex-wrap: wrap } button { padding: 8px; min-height: 44px }"]},
+		{get: "items.0.items.0.height", expect: {type: "wrap_content", min_size: {value: 44}}, why: "a wrapping line has no height to stretch to before its children give it one"},
+		{call: "android.render", args: [#"<div class="c"><i></i><i class="end"></i></div>"#, ".c { display: flex; flex-direction: column; align-items: center } i { width: 56px; height: 56px; background: #f00 } .end { align-self: flex-end }"]},
+		{get: "items.0.items"},
+		{map: {get: "alignment_horizontal"}, expect: ["center", "right"], why: "a child of a set width is placed as the column says, as one of its content's width is"},
 	]}
 
 	"an auto margin in a flex row stands for the free space": {suite: "android", steps: [
@@ -753,9 +797,9 @@ cases: {
 		]},
 	]}
 
-	"a page that fills the screen is given its height: vh lengths resolve, and only then": {suite: "android", steps: [
+	"vh lengths resolve only with a known viewport": {suite: "android", steps: [
 		{call: "android.render", args: [#"<div class="b">x</div>"#, ":root { --cell: min(calc(100vw / 9), calc(100vh / 12)) } .b { width: var(--cell); height: var(--cell) }"]},
-		{get: "whats", expect: ["width: min(calc(100vw / 9), calc(100vh / 12))", "height: min(calc(100vw / 9), calc(100vh / 12))"], why: "a scrolled page has no height of its own (display.js gives none): unsupported, as before"},
+		{get: "whats", expect: ["width: min(calc(100vw / 9), calc(100vh / 12))", "height: min(calc(100vw / 9), calc(100vh / 12))"], why: "without either height the compiler cannot resolve vh"},
 		{call: "android.render", args: [#"<div class="b">x</div>"#, ":root { --cell: min(calc(100vw / 9), calc(100vh / 12)) } .b { width: var(--cell); height: var(--cell) }", {height: 800}]},
 		{get: "items"},
 		{map: {pick: ["width", "height"]}},

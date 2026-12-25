@@ -5,7 +5,9 @@ package infra
 
 import "list"
 
-#Member: =~"^((user|serviceAccount|group|domain|principalSet|principal):.+|allUsers|allAuthenticatedUsers)$"
+// projectOwner, projectEditor and projectViewer name whoever holds that basic role on a project. Google grants them on every new bucket, so a state that
+// takes one away has to be able to name the ones it keeps.
+#Member: =~"^((user|serviceAccount|group|domain|principalSet|principal|projectOwner|projectEditor|projectViewer):.+|allUsers|allAuthenticatedUsers)$"
 
 // Members are a set, so that the same grant from two sources unifies into one.
 #Members: [#Member]: true
@@ -459,6 +461,11 @@ import "list"
 	// object, and it is not `deleteAfterDays`, which ends objects by age). Needs versioning, which it turns on.
 	keepNoncurrentDays?: int & >0
 	if keepNoncurrentDays != _|_ {versioning: true}
+
+	// Of the versions that stopped being live, the newest this many are kept and older ones deleted, whatever their age: the rule `pronto-flags setup`
+	// writes on a flags bucket (50). Needs versioning, which it turns on.
+	keepNewerVersions?: int & >0
+	if keepNewerVersions != _|_ {versioning: true}
 	iam: [Role=string]: #Members
 	// Made here rather than adopted: it was not there to import.
 	made: *false | bool

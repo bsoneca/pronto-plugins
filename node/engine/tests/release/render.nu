@@ -31,7 +31,8 @@ def test_release_data_on_the_deployments_runtime [] {
 	assert ("providers" not-in ($auth | columns)) "providers are not release data"
 	assert ("broker" not-in ($auth | columns)) "the broker is not release data"
 	assert ("secretValues" not-in ($auth | columns)) "no secret value is release data"
-	assert equal $auth.oidc {OIDC_GOOGLE_CLIENT_ID: "client-1"} "the settings are the compose project's, the secret apart"
+	# (register.ts shapes the settings by the broker before it registers, which the fake does too; its answer is those settings, the client still "origin")
+	assert equal $auth.oidc {OIDC_GOOGLE_CLIENT_ID: "origin", OIDC_GOOGLE_ISSUER: "https://id.example.com", OIDC_GOOGLE_SCOPE: "openid profile email", OIDC_GOOGLE_AUTHORIZE_PARAMS: "provider=google"} "the settings are the compose project's as the broker shapes them, the secret apart"
 	assert equal $auth.oidcSecrets ["OIDC_GOOGLE_CLIENT_SECRET"]
 	assert equal $auth.env {SECURITY_NOTIFY_URL: "https://notify.example.com/hook"} "the notify URL is a plain setting"
 	assert equal $auth.secrets ["SECURITY_NOTIFY_SECRET"] "its secret is a Secret key"
@@ -652,4 +653,168 @@ def test_the_dev_door_makes_the_rcs_caddy_dial_auth_without_the_sidecar [] {
 	}
 	assert equal (do $same $on_rc) (do $same $off_rc) "only caddy's PRONTO_UPSTREAM_AUTH and the auth container's WEBAUTHN settings differ"
 	rm -rf $w.dir
+}
+
+# --- PRONTO-1823 ---
+
+def test_the_settings_register_ts_is_given_are_the_effective_ones [] {
+	print "test register.ts is given Node.auth.oidc's issuer, not the one compose derived (the settings are merged before they are registered)..."
+	let w = (sandbox)
+	let compose = (open ($w.dir | path join compose.json) | update services.auth {environment: {OIDC_PROVIDERS: "google", OIDC_GOOGLE_ISSUER: "http://localhost:9000", OIDC_GOOGLE_CLIENT_ID: "origin"}})
+	$compose | to json | save -f ($w.dir | path join compose.json)
+	let over = {OIDC_GOOGLE_ISSUER: "https://id.bonkchess.com"}
+	let r = (in-world $w -c (script $w $"(inputs $w) render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' --auth-oidc ($over | to nuon) | to json --raw"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let given = (open --raw ($w.dir | path join register_in.log) | lines | each {|l| $l | from json })
+	assert equal ($given | length) 1 "one registration"
+	assert equal ($given | first | get OIDC_GOOGLE_ISSUER) "https://id.bonkchess.com" "register.ts is given the effective issuer"
+	assert equal ($given | first | get OIDC_GOOGLE_CLIENT_ID) "origin" "for a client it is to register"
+	rm -rf $w.dir
+}
+
+# registered-ids and same-but-clients: what keeps the manifests applied the ones validated.
+def test_the_manifests_applied_are_the_ones_validated_but_for_the_clients_ids [] {
+	print "test a registration may fill a client id and nothing else: any other change of the data or of the render is refused naming where, and with no client to register the data is unchanged..."
+	let w = (sandbox)
+	let run = {|body: string|
+		let r = (in-world $w -c (script $w $body))
+		{code: $r.exit_code, out: $r.stdout, err: ($r.stderr | str replace -ra '[\s|]+' ' ')}
+	}
+	let data = '{App: {name: a, auth: {oidc: {OIDC_G_CLIENT_ID: "origin", OIDC_G_ISSUER: "https://id.example.com"}, oidcSecrets: []}}}'
+	let with = {|f: string| $"let planned = ($data); let registered = \($planned | ($f)\); render registered-ids $planned $registered | to json --raw" }
+	# a client id filled
+	let ok = (do $run (do $with "update App.auth.oidc.OIDC_G_CLIENT_ID 'c1'"))
+	assert equal $ok.code 0 $ok.err
+	assert equal ($ok.out | from json) [{key: "OIDC_G_CLIENT_ID", was: "origin", now: "c1"}]
+	# nothing registered: no change
+	let none = (do $run (do $with "update App.name 'a'"))
+	assert equal ($none.out | from json) [] "no client registered, no change"
+	# the issuer moved, a setting added, another part of the data moved, an id that was already a real one
+	for f in ["update App.auth.oidc.OIDC_G_ISSUER 'https://x.example.com'" "update App.auth.oidc.OIDC_G_CLIENT_ID 'c1' | insert App.auth.oidc.OIDC_G_SCOPE 'openid'" "update App.name 'b'" "update App.auth.oidc.OIDC_G_CLIENT_ID 'c1' | update App.auth.oidcSecrets ['S']"] {
+		let r = (do $run (do $with $f))
+		assert ($r.code != 0) $"($f) was not refused"
+		assert ($r.err | str contains "nothing is applied") $r.err
+	}
+	let was_real = (do $run $"let planned = {App: {auth: {oidc: {OIDC_G_CLIENT_ID: 'real'}}}}; render registered-ids $planned {App: {auth: {oidc: {OIDC_G_CLIENT_ID: 'c1'}}}}")
+	assert ($was_real.code != 0) "a client id that was not the placeholder was changed"
+	# the render: the same but for the id, then an id leaf, then anything else
+	let objs = '[{kind: Deployment, spec: {env: [{name: OIDC_G_CLIENT_ID, value: origin}, {name: X, value: keep}], annotations: {"pronto.dev/config": "h1"}}}]'
+	let ids = '[{key: OIDC_G_CLIENT_ID, was: origin, now: c1}]'
+	let render_check = {|f: string| do $run $"let v = ($objs); let ids = ($ids); render same-but-clients $v \($v | ($f)\) $ids" }
+	assert equal (do $render_check "update 0.spec.env.0.value 'c1'").code 0 "the id leaf may change"
+	assert equal (do $render_check "update 0.kind 'Deployment'").code 0 "an identical render passes"
+	let hash = (do $render_check "update 0.spec.env.0.value 'c1' | update 0.spec.annotations.'pronto.dev/config' 'h2'")
+	assert ($hash.code != 0) "a hash that moved with the id is refused"
+	assert ($hash.err | str contains "[0].spec.annotations") $hash.err
+	let other = (do $render_check "update 0.spec.env.1.value 'changed'")
+	assert ($other.code != 0) "another leaf moved"
+	let wrong_id = (do $render_check "update 0.spec.env.0.value 'not-given'")
+	assert ($wrong_id.code != 0) "a leaf that became something registration did not give"
+	let shape = (do $render_check "insert 0.spec.extra 1")
+	assert ($shape.code != 0) "a field appeared"
+	assert ($shape.err | str contains "shape") $shape.err
+	let gone = (do $render_check "append {kind: Service}")
+	assert ($gone.code != 0) "an object appeared"
+	rm -rf $w.dir
+}
+
+def test_an_app_with_no_client_to_register_renders_the_same_manifests [] {
+	print "test an app with no client to register: the planned data is the registered data, and the render over it is the same..."
+	let w = (sandbox)
+	let body = $"(inputs $w) let planned = \(render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' --plan\); let registered = \(render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test'\); {ids: \(render registered-ids $planned $registered\), same: \($planned == $registered\)} | to json --raw"
+	let r = (in-world $w -c (script $w $body))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal ($r.stdout | from json) {ids: [], same: true}
+	rm -rf $w.dir
+	# on 1.28, a provider the broker signs in through is shaped before registration: the planned data holds the broker's settings and the client still "origin"
+	let w = (sandbox-1-28)
+	let body = $"(inputs $w) let planned = \(render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' --plan\); $planned.App.auth.oidc | to json --raw"
+	let r = (in-world $w --runtime (runtime-dir-1-28) -c (script $w $body))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let oidc = ($r.stdout | from json)
+	assert equal $oidc.OIDC_GOOGLE_ISSUER "https://id.example.com" "the broker's issuer is in the planned data"
+	assert equal $oidc.OIDC_GOOGLE_CLIENT_ID "origin" "and the client is still to be registered"
+	assert (not ($w.dir | path join register_in.log | path exists)) "planning registers nothing"
+	rm -rf $w.dir
+}
+
+# The planning script run for real: real deno, a real runtime's register.ts, an issuer on 127.0.0.1 that counts what it is asked. A fake deno would only read the script's text.
+def test_planning_the_clients_reads_discovery_and_never_registers [] {
+	print "test shaped-clients (real deno, runtime 1.31.1's register.ts) reads an issuer's discovery document and marks a broker's provider BROKERED, registers nothing (zero POSTs), and a request that is not a GET or an exact POST of a string or URL is thrown, whatever upstream's code asks for..."
+	assert ((which deno) | is-not-empty) "deno is not on the PATH: this case runs the planning script for real and is not skipped"
+	let rt = (runtime-dir-1-31)
+	let dir = (mktemp -d -t node-plan.XXXXXX | str trim)
+	let log = ($dir | path join requests.log)
+	let portfile = ($dir | path join port)
+	"
+const [portfile, logfile, broker] = Deno.args
+Deno.serve({ hostname: '127.0.0.1', port: 0, onListen: ({ port }) => Deno.writeTextFileSync(portfile, String(port)) }, async (req) => {
+  const u = new URL(req.url)
+  Deno.writeTextFileSync(logfile, `${req.method} ${u.pathname}\\n`, { append: true })
+  if (u.pathname.endsWith('openid-configuration')) return Response.json({ registration_endpoint: `http://127.0.0.1:${u.port}${broker === 'broker' ? '/broker-api/register' : '/reg'}` })
+  return Response.json({ client_id: 'registered-for-real' })
+})
+" | save -f ($dir | path join issuer.ts)
+	let serve = {|mode: string|
+		rm -f $portfile $log
+		let pid = (^sh -c $"deno run --no-config -A '($dir | path join issuer.ts)' '($portfile)' '($log)' ($mode) >/dev/null 2>&1 & echo $!" | str trim | into int)
+		$"($pid)\n" | save --append ($dir | path join pids)
+		for _ in 1..100 { if ($portfile | path exists) { break }; sleep 100ms }
+		assert ($portfile | path exists) "the issuer did not start"
+		{pid: $pid, issuer: $"http://127.0.0.1:(open --raw $portfile | str trim)"}
+	}
+	# every issuer this case started, stopped by its exact pid, whether an assertion fails or not
+	let stop = {|| if ($dir | path join pids | path exists) { for p in (open --raw ($dir | path join pids) | lines | where {|l| $l != "" } | each { into int }) { ^kill $p | complete | ignore } } }
+	let plan = {|runtime: string, issuer: string|
+		let provided = {oidc: {OIDC_GOOGLE_ISSUER: $issuer, OIDC_GOOGLE_CLIENT_ID: "origin"}, providers: ["google"], broker: "", oidcSecrets: []}
+		let r = (with-env {PRONTO_RUNTIME: $runtime} {
+			do { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join runtime.nu); runtime shaped-clients ($provided | to nuon) 'https://app.example.test' | to json --raw" } | complete
+		})
+		$r
+	}
+	let requests = {|| if ($log | path exists) { open --raw $log | lines } else { [] } }
+	try {
+	for mode in ["broker" "plain"] {
+		let s = (do $serve $mode)
+		let r = (do $plan $rt $s.issuer)
+		assert equal $r.exit_code 0 $"($mode): ($r.stdout)\n($r.stderr)"
+		let out = ($r.stdout | from json)
+		assert equal $out.OIDC_GOOGLE_CLIENT_ID "origin" $"($mode): the client is still the placeholder"
+		assert equal ($out | get -o OIDC_GOOGLE_BROKERED) (if $mode == "broker" { "true" } else { null }) $"($mode): the brokered mark"
+		assert equal (do $requests | where {|l| $l starts-with "POST" }) [] $"($mode): a client was registered while planning"
+		assert (do $requests | any {|l| $l =~ "openid-configuration" }) $"($mode): the discovery document was not read"
+	}
+	# a stand-in runtime whose registerClients asks for each request form the guard must refuse, against the same issuer: none of them reaches it
+	let stub = ($dir | path join "1.99.0")
+	mkdir ($stub | path join identity)
+	"
+export function brokeredSettings(vars: Record<string, string>, _broker: string) { return vars }
+export async function registerClients(vars: Record<string, string>, _origin: string, fetcher: typeof fetch) {
+  const url = vars.OIDC_GOOGLE_ISSUER + '/reg'
+  const form = Deno.env.get('FORM')
+  if (form === 'request') await fetcher(new Request(url, { method: 'POST' }))
+  if (form === 'lowercase') await fetcher(url, { method: 'post' })
+  if (form === 'put') await fetcher(url, { method: 'PUT' })
+  if (form === 'delete') await fetcher(new URL(url), { method: 'DELETE' })
+  if (form === 'post') await fetcher(url, { method: 'POST' })
+  return vars
+}
+" | save -f ($stub | path join identity register.ts)
+	let s = (do $serve "plain")
+	for form in ["request" "lowercase" "put" "delete"] {
+		let r = (with-env {FORM: $form} { do $plan $stub $s.issuer })
+		assert ($r.exit_code != 0) $"($form): the request was not refused"
+		assert (($r.stderr | str replace -ra '[\s|]+' ' ') | str contains "planning the OIDC clients refuses") $"($form): ($r.stderr)"
+	}
+	# the one form that is let through, an exact POST of a string, is answered in the process
+	let ok = (with-env {FORM: "post"} { do $plan $stub $s.issuer })
+	assert equal $ok.exit_code 0 $ok.stderr
+	assert equal (do $requests) [] "a refused or answered request reached the issuer"
+	} catch {|e|
+		do $stop
+		rm -rf $dir
+		error make {msg: $e.msg}
+	}
+	do $stop
+	rm -rf $dir
 }

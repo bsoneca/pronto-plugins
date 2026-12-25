@@ -150,7 +150,40 @@ exec "$REAL_CUE" "$@"
 '# | str trim --left | save -f ($d | path join bin cue)
 	# deno signs the service token (service-token.ts) and registers the OIDC clients (register.ts, which answers the settings it was
 	# given, as it does for a provider whose client id is not "origin"); both releases ask it, and it is not run for real here
-	"#!/bin/sh\ncase \"$*\" in *register.ts*) cat ;; *) cat >/dev/null; echo fake.service.token ;; esac\n" | save -f ($d | path join bin deno)
+	# The engine renders its manifests before it registers, over the settings as `register.ts` shapes them by the broker (`deno eval` of upstream's brokeredSettings, run here by shape.nu, a
+	# nu copy of it) and `register.ts` shapes the same by `--broker`, so both releases hold the same settings.
+	r#'
+#!/bin/sh
+d="$(dirname "$0")/.."
+case "$1" in eval) case "$*" in *registerClients*) ;; *) NO_REGISTER_CLIENTS=1; export NO_REGISTER_CLIENTS ;; esac; exec NU_EXE --no-config-file "$d/shape.nu" ;; esac
+case "$*" in
+	*register.ts*)
+		in=$(cat)
+		broker=$(echo "$*" | sed -n 's/.*--broker \([^ ]*\).*/\1/p')
+		in=$(printf '{"settings":%s,"broker":"%s"}' "$in" "$broker" | NU_EXE --no-config-file "$d/shape.nu")
+		printf '%s' "$in" ;;
+	*) cat >/dev/null; echo fake.service.token ;;
+esac
+'# | str replace --all NU_EXE ($nu.current-exe | to nuon) | str trim --left | save -f ($d | path join bin deno)
+	r#'
+const here = (path self .)
+let p = (open --raw /dev/stdin | from json)
+let broker = ($p.broker? | default "")
+mut out = $p.settings
+for prov in ($p.settings.OIDC_PROVIDERS? | default "" | split row "," | each { str trim } | where {|x| $x != "" and $x != "bluesky" }) {
+	let up = ($prov | str upcase)
+	let own = ($p.settings | get -o $"OIDC_($up)_ISSUER" | default "")
+	if $broker == "" or ($own != "" and not (($p.settings | get -o $"OIDC_($up)_CLIENT_ID") == "origin" and ($p.settings | get -o $"OIDC_($up)_AUTHORIZE_PARAMS") == $"provider=($prov)")) { continue }
+	$out = ($out | reject -o $"OIDC_($up)_INTERNAL" $"OIDC_($up)_CLIENT_SECRET" $"OIDC_($up)_CREDENTIAL" | merge {$"OIDC_($up)_ISSUER": $broker, $"OIDC_($up)_CLIENT_ID": "origin", $"OIDC_($up)_SCOPE": "openid profile email", $"OIDC_($up)_AUTHORIZE_PARAMS": $"provider=($prov)"})
+}
+# registerClients (the eval's script says so, or it is register.ts's main): a provider whose issuer is a pronto broker (those listed, one a line, in the file `brokers` beside the fakes) and whose client is still "origin" is marked brokered, from 1.54
+let brokers = (if ($here | path join brokers | path exists) { open --raw ($here | path join brokers) | lines } else { [] })
+for prov in (if ($env.NO_REGISTER_CLIENTS? | is-empty) { $out.OIDC_PROVIDERS? | default "" | split row "," | each { str trim } | where {|x| $x != "" } } else { [] }) {
+	let up = ($prov | str upcase)
+	if ($out | get -o $"OIDC_($up)_CLIENT_ID") == "origin" and ($out | get -o $"OIDC_($up)_ISSUER") in $brokers { $out = ($out | upsert $"OIDC_($up)_BROKERED" "true") }
+}
+$out | to json --raw
+'# | save -f ($d | path join shape.nu)
 	# the registry answers 200 through the tunnel, which the preflight reads with curl
 	# and the door check's probes (a path of the Dapr API) answer the door's own 404; nc finds the port-forward up
 	"#!/bin/sh\ncase \"$*\" in *\"/v1.0\"*) printf 404 ;; *) echo 200 ;; esac\n" | save -f ($d | path join bin curl)
@@ -534,6 +567,16 @@ def without-crud-pool []: list -> list {
 	}
 }
 
+# Every Deployment's readiness and liveness probes without their timing (period, timeout, threshold, and a liveness probe's grace), which the engine tunes (node.cue's Release.probes, PRONTO-4900: a timeout raised, a missing
+# period or threshold filled, tests/scale_database.cue holds the numbers): out of both sides, for every fixture. Their handler and every other field of them still come through as upstream's.
+def without-probe-timing []: list -> list {
+	$in | each {|o|
+		if $o.kind == "Deployment" { $o | update spec.template.spec.containers {|x| $x.spec.template.spec.containers | each {|c|
+			["readinessProbe" "livenessProbe"] | reduce -f $c {|k, acc| if ($acc | get -o $k) == null { $acc } else { $acc | update $k ($acc | get $k | reject -o periodSeconds timeoutSeconds failureThreshold terminationGracePeriodSeconds) } }
+		} } } else { $o }
+	}
+}
+
 # Apply the declared drain to upstream's fixtures, including the runtime's longer pod grace.
 def with-dapr-drain []: list -> list {
 	$in | each {|o|
@@ -550,7 +593,7 @@ def test_objects_change_only_as_declared [fx: record] {
 	for variant in [
 		""
 		# a fixture that states its own database.backup is not given a second one
-		(if ($fx.tuned?.backed? | default false) { "Node: {tenant: {egress: [{ports: [{port: 443}]}]}}\n" } else { "Node: {backups: {bucket: \"b\", path: \"p\"}, tenant: {egress: [{ports: [{port: 443}]}]}}\n" })
+		(if ($fx.tuned?.backed? | default false) { "Node: {tenant: {egress: [{ports: [{port: 443}]}]}}\n" } else { "Node: {backups: {bucket: \"bkt\", path: \"p\"}, tenant: {egress: [{ports: [{port: 443}]}]}}\n" })
 		"Node: {preview: \"rc\"}\n"
 	] {
 		let w = (sandbox $fx)
@@ -571,8 +614,8 @@ def test_objects_change_only_as_declared [fx: record] {
 		# a preview yields to production (declared patch): its PriorityClass and CPU are the engine's
 		let mine = (if ($rehomed | is-empty) { $mine } else { $mine | without-preview-yield })
 		let theirs = (if ($rehomed | is-empty) { $theirs } else { $theirs | without-preview-yield })
-		let mine = ($mine | without-crud-pool | without-resiliency-policy)
-		let theirs = ($theirs | without-crud-pool | without-resiliency-policy | with-dapr-drain)
+		let mine = ($mine | without-crud-pool | without-probe-timing | without-resiliency-policy)
+		let theirs = ($theirs | without-crud-pool | without-probe-timing | without-resiliency-policy | with-dapr-drain)
 		assert-contract $mine $theirs $"($fx.name) variant ($variant | str trim): "
 		if $tuned != false and ($tuned.scaled? | default false) {
 			# the tunings themselves: the numbers the fixture's release.cue names, in production and in the preview

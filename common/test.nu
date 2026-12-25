@@ -79,6 +79,9 @@ def main [] {
 	check "a target under .pronto/bayt is an input of the evaluation" ((do $evals) == $b4 + 2)
 
 	layout-cases
+	let write = (^$nu.current-exe bin/write_test.nu | complete)
+	if $write.exit_code != 0 { print $write.stdout $write.stderr }
+	check "bin/write.nu: its cases pass" ($write.exit_code == 0)
 }
 
 # One fixture app on each layout, the same program in both: what the resolver answers for each.

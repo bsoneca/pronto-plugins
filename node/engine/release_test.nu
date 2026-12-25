@@ -198,7 +198,14 @@ case "$*" in
       *"--path-as-is"*) echo "$*" >> "$d/path_as_is.log"; if [ -f "$d/dotdot_open" ]; then echo '{"id":"caddy","runtimeVersion":"1.16.21"}' > "$out"; printf 200; exit 0; fi ;;
     esac
     case "$*" in
-      *"/crud/"*) if [ -f "$d/crud_guard" ]; then : > "$out"; printf 404; exit 0; fi; echo '{"code":"PGRST125","message":"Invalid path specified in request URL"}' > "$out"; printf 404; exit 0 ;;
+      *"/crud/v1.0/"*|*"/CRUD/v1.0/"*|*"/img/v1.0"*|*"/Img/v1.0"*|*"/blobs/v1.0"*|*"/BLOBS/v1.0"*|*"/electric/v1.0"*)
+        # a guarded path: the doorguard's own 404 and its body; guard_old is a door whose doorguard pin is older (an empty body), guard_postgrest one with no guard
+        if [ -f "$d/guard_postgrest" ]; then echo '{"code":"PGRST125","message":"Invalid path specified in request URL"}' > "$out"; printf 404; exit 0; fi
+        # guard_other_404: a proxied 404 of another body on /img, /blobs and /electric only (the /crud paths keep the guard's answer)
+        case "$*" in *"/crud/"*|*"/CRUD/"*) ;; *) if [ -f "$d/guard_other_404" ]; then echo 'not found' > "$out"; printf 404; exit 0; fi ;; esac
+        if [ -f "$d/guard_old" ]; then : > "$out"; printf 404; exit 0; fi
+        printf doorguard > "$out"; printf 404; exit 0 ;;
+      *"/crud/"*) echo '{"code":"PGRST125","message":"Invalid path specified in request URL"}' > "$out"; printf 404; exit 0 ;;
     esac
     echo "404 page not found" > "$out"; printf 404; exit 0 ;;
 esac
@@ -235,8 +242,43 @@ esac
 printf 200
 '# | str trim --left | save -f ($d | path join bin curl)
 	# deno registers the OIDC clients (register.ts: it answers the settings it was given, as for a provider whose client id is
-	# not "origin") and signs the service token; it is not run for real here, and every call is logged
-	"#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/../deno.log\"\ncase \"$*\" in *register.ts*) cat ;; *) cat >/dev/null; echo fake.service.token ;; esac\n" | save -f ($d | path join bin deno)
+	# not "origin") and signs the service token; it is not run for real here, and every call is logged. Two stand-ins a test opts into by writing the file:
+	# register.nu (the answer: the settings with the ids a registration gave, from a script that reads the settings on stdin), and always shape.nu, which is
+	# upstream's brokeredSettings (`deno eval` of the engine's shaped-clients) written in nu (a file eval_fails makes that eval fail, as a runtime without the export does). What register.ts was given is kept in register_in.log.
+	r#'
+#!/bin/sh
+d="$(dirname "$0")/.."
+echo "$*" >> "$d/deno.log"
+case "$1" in eval) if [ -f "$d/eval_fails" ]; then echo "error: The requested module does not provide an export named 'brokeredSettings'" >&2; exit 1; fi; case "$*" in *registerClients*) ;; *) NO_REGISTER_CLIENTS=1; export NO_REGISTER_CLIENTS ;; esac; exec NU_EXE --no-config-file "$d/shape.nu" ;; esac
+case "$*" in
+	*register.ts*)
+		in=$(cat); printf '%s\n' "$in" | tr -d '\n' >> "$d/register_in.log"; echo >> "$d/register_in.log"
+		# register.ts's main shapes the settings by the broker (brokeredSettings) before it registers
+		broker=$(echo "$*" | sed -n 's/.*--broker \([^ ]*\).*/\1/p')
+		in=$(printf '{"settings":%s,"broker":"%s"}' "$in" "$broker" | NU_EXE --no-config-file "$d/shape.nu")
+		if [ -f "$d/register.nu" ]; then printf '%s' "$in" | NU_EXE --no-config-file "$d/register.nu"; else printf '%s' "$in"; fi ;;
+	*) cat >/dev/null; echo fake.service.token ;;
+esac
+'# | str replace NU_EXE ($nu.current-exe | to nuon) --all | str trim --left | save -f ($d | path join bin deno)
+	r#'
+const here = (path self .)
+let p = (open --raw /dev/stdin | from json)
+let broker = ($p.broker? | default "")
+mut out = $p.settings
+for prov in ($p.settings.OIDC_PROVIDERS? | default "" | split row "," | each { str trim } | where {|x| $x != "" and $x != "bluesky" }) {
+	let up = ($prov | str upcase)
+	let own = ($p.settings | get -o $"OIDC_($up)_ISSUER" | default "")
+	if $broker == "" or ($own != "" and not (($p.settings | get -o $"OIDC_($up)_CLIENT_ID") == "origin" and ($p.settings | get -o $"OIDC_($up)_AUTHORIZE_PARAMS") == $"provider=($prov)")) { continue }
+	$out = ($out | reject -o $"OIDC_($up)_INTERNAL" $"OIDC_($up)_CLIENT_SECRET" $"OIDC_($up)_CREDENTIAL" | merge {$"OIDC_($up)_ISSUER": $broker, $"OIDC_($up)_CLIENT_ID": "origin", $"OIDC_($up)_SCOPE": "openid profile email", $"OIDC_($up)_AUTHORIZE_PARAMS": $"provider=($prov)"})
+}
+# registerClients (the eval's script says so, or it is register.ts's main): a provider whose issuer is a pronto broker (those listed, one a line, in the file `brokers` beside the fakes) and whose client is still "origin" is marked brokered, from 1.54
+let brokers = (if ($here | path join brokers | path exists) { open --raw ($here | path join brokers) | lines } else { [] })
+for prov in (if ($env.NO_REGISTER_CLIENTS? | is-empty) { $out.OIDC_PROVIDERS? | default "" | split row "," | each { str trim } | where {|x| $x != "" } } else { [] }) {
+	let up = ($prov | str upcase)
+	if ($out | get -o $"OIDC_($up)_CLIENT_ID") == "origin" and ($out | get -o $"OIDC_($up)_ISSUER") in $brokers { $out = ($out | upsert $"OIDC_($up)_BROKERED" "true") }
+}
+$out | to json --raw
+'# | save -f ($d | path join shape.nu)
 	# tools the preflight wants on the PATH: they are not run here
 	"#!/bin/sh\nexit 0\n" | save -f ($d | path join bin docker-buildx)
 	for t in [kubectl sops nc ssh docker crane curl docker-buildx deno] { ^chmod +x ($d | path join bin $t) }

@@ -6,21 +6,7 @@ It holds no data or personal caps. Ledger rows and job attempts live in a SQLite
 
 ## Commands
 
-Run the [Evolution example](evolution/acceptance.md) from the repository root:
-
-```sh
-./saytw --script ./factory/evolution/run.nu calibrate
-./saytw --script ./factory/evolution/run.nu replay
-./saytw --script ./factory/evolution/verify.nu
-```
-
-`bin/pronto-factory evolution calibrate` and `replay` call the same Sayt script. Calibration checks the shipping rule in memory. Replay creates a fresh directory per trial and runs a bundled JavaScript rule in a worker. Only a numeric threshold can change the program. The controller scores the answers against its own checks and removes the tree. Exit 0 means calibration passed, 1 means failure and 2 means invalid command or extra positional arguments. Verification checks that both entry points agree.
-
-Read `comparisons` in the replay JSON. `review` invites human review, `keep` retains the baseline and `inconclusive` withholds a recommendation. A lost fix or protected edit blocks review. Only identical nonempty sets of verified fixes can win on time, given a declared minimum difference. The synthetic example reports no invented timings.
-
-Once Sayt, mise and Deno are cached, the example runs offline. It takes no user-supplied code or repository, credentials, board connection or publish option. Testing executable patches still requires isolated Factory actors and the full app gate.
-
-Regenerate the fixture with `./saytw --script tools.nu cue export ./factory/evolution -e example --out json > factory/evolution/example.json`.
+`bin/pronto-factory evolution` forwards to [Pronto Evolution](../evolution/README.md), which also runs independently.
 
 ```
 bin/pronto-factory ledger import [--since <date>]

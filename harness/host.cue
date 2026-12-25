@@ -25,12 +25,14 @@ _scenSchema: _ @embed(file="files/tests/scenarios/schema.cue", type=text)
 _early:      _ @embed(file="files/tests/scenarios/early.ts", type=text)
 _gate:       _ @embed(file="files/tests/scenarios/gate.ts", type=text)
 _flakes:     _ @embed(file="files/tests/scenarios/flakes.ts", type=text)
+_pageErrors: _ @embed(file="files/tests/scenarios/pageerrors.ts", type=text)
 _verdict:    _ @embed(file="files/tests/scenarios/verdict.ts", type=text)
 _load:       _ @embed(file="files/tests/scenarios/load.ts", type=text)
 _gap:        _ @embed(file="files/tests/scenarios/gap.ts", type=text)
 _gpu:        _ @embed(file="files/tests/scenarios/gpu.ts", type=text)
 _session:    _ @embed(file="files/tests/scenarios/session.ts", type=text)
 _blocked:    _ @embed(file="files/tests/scenarios/blocked.ts", type=text)
+_redirect:   _ @embed(file="files/tests/scenarios/redirect.ts", type=text)
 _stack:      _ @embed(file="files/tests/scenarios/stack.ts", type=text)
 _migrations: _ @embed(file="files/tests/scenarios/migrations.ts", type=text)
 _slow:       _ @embed(file="files/tests/slow.ts", type=text)
@@ -65,12 +67,14 @@ _say: _ @embed(file="files/.say.cue", type=text)
 			"tests/scenarios/early.ts": {seed: false, text: _early}
 			"tests/scenarios/gate.ts": {seed: false, text: _gate}
 			"tests/scenarios/flakes.ts": {seed: false, text: _flakes}
+			"tests/scenarios/pageerrors.ts": {seed: false, text: _pageErrors}
 			"tests/scenarios/verdict.ts": {seed: false, text: _verdict}
 			"tests/scenarios/load.ts": {seed: false, text: _load}
 			"tests/scenarios/gap.ts": {seed: false, text: _gap}
 			"tests/scenarios/gpu.ts": {seed: false, text: _gpu}
 			"tests/scenarios/session.ts": {seed: false, text: _session}
 			"tests/scenarios/blocked.ts": {seed: false, text: _blocked}
+			"tests/scenarios/redirect.ts": {seed: false, text: _redirect}
 			"tests/scenarios/stack.ts": {seed: false, text: _stack}
 			"tests/scenarios/migrations.ts": {seed: false, text: _migrations}
 			"tests/slow.ts": {seed: false, text: _slow}

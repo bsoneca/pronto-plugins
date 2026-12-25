@@ -45,6 +45,7 @@ and `bin/pronto-journeys` refuse an app that is not.
 - [probe](probe/README.md): a journey run against the released app every few seconds, and an alert naming the flag write just before it broke.
 - [machine](machine/README.md): one Mac's budget: the `cue` wrapper (memory and cores from the slot pool, only what changed vetted or exported), its watchdog and shared memory, installed by `bin/pronto-machine`.
 - [harness](harness/README.md): the test files every pronto app holds the same (slot.ts, unit.ts and its schema, lint.ts, browser.ts, and the scenarios' runner, schema and selector), written by `bin/pronto-harness`.
+- [evolution](evolution/README.md): compare workflow changes on pinned examples with `bin/pronto-evolution replay`. Runs without Factory or Docker.
 - [factory](factory/README.md): the software factory's tools; first the cost ledger, every Claude request on a Mac with its price, issue and pull request: `bin/pronto-factory ledger import|report`.
 - [graph](graph/README.md): the dependency graph of a repository of pronto apps, read from the references in its code: which apps a change reaches, and a key for each CI part from the git trees of what it reads, written by `bin/pronto-graph`.
 - [release-cron](release-cron/README.md): an app released to production on a schedule, from main, by launchd.
@@ -88,9 +89,9 @@ lets only you grant that, never a plugin, so it is yours to run. Then start a ne
 
 ## pronto-android
 
-Adds a native Android app to a pronto app: no WebView, the program's own
-handlers run under SES in QuickJS, screens drawn by DivKit, the toolchain
-pinned through mise, and sayt verbs that answer `@android`.
+The [zero-code Android portability contract](android/README.md#zero-code-android-portability-contract)
+keeps one set of Mecha views and handlers. DivKit renders the web screens
+natively and QuickJS runs the handlers under SES, without a WebView.
 
 The host adds the three bridges [a native terminal](docs/native-terminal.md)
 names as unbuilt, for an app whose `device` tables hold secrets:
@@ -122,7 +123,7 @@ claude plugin install pronto-studio@bsoneca-pronto-plugins
 ```
 
 The [`pronto-android` skill](skills/pronto-android/SKILL.md) adds or refreshes
-the host in a pronto app and writes its phone screens.
+the host in a pronto app without rewriting its screens.
 
 ### By hand
 
@@ -145,17 +146,16 @@ for the app, with this repo's pinned CUE, and writes them:
 | `.say.json` | `setup`, `build`, `test`, `launch` rules, each answering `@android`; sayt merges it with pronto's `.say.yaml` |
 | `.config/mise/conf.d/android.toml` | Temurin JDK, the SDK's cmdline-tools, Gradle |
 | `android/` | the Gradle project from [`android/template`](android/template), its package `dev.pronto.<name>` |
-| `android/app/src/main/assets/screen.js` | written once, then the app's own |
-| `android/app/src/main/assets/autofill.json` | written once, then the app's own: the fill handler, the tables it reads, and the vault's columns |
+| `android/android.json` | app-owned terminal configuration, seeded with an empty scenario list |
 
 `bin/pronto-android <app-dir> [name] [label]` takes a third argument, the name
 the launcher, the unlock prompt and the autofill picker show.
 
 ### Example
 
-[`examples/hello-android`](examples/hello-android) is a pronto counter that runs
-in the browser and on a phone from one program; its
-[journal](examples/hello-android/journal/index.html) shows both.
+CI builds the default terminal from the web files of [`examples/hello-android`](examples/hello-android).
+The example's checked-in Android project uses legacy vault mode. Refresh preserves
+its `screen.js` and `autofill.json`; new apps do not need a phone screen.
 
 ## pronto-ios
 

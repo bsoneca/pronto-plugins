@@ -5,7 +5,7 @@ required: ["release_test.nu", "release_groups.cue", "release.nu", "fixtures/fake
 // Non-module reads: sandbox copies a whole app; cue export evaluates a
 // package, including tests/tenant.cue's import of tests/externalsecret.
 _game:    ["tenant", "tenant-release", "push", "release"]
-_package: ["cluster-rollout", "cross-machine", "registry-recovery"]
+_package: ["cluster-rollout", "cross-machine", "registry-recovery", "tenant-release"]
 readers: {
 	// Subprocesses import engine code dynamically, beyond Nu's view files, nested modules too.
 	"^(?!tests/|fixtures/).*[.]nu$": [for name, _ in groups {name}]
@@ -32,6 +32,10 @@ groups: {
 		"test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line",
 		"test_a_write_whose_closing_line_was_lost_is_unknown_and_one_whose_echo_was_lost_is_rolled_back",
 		"test_a_copy_whose_stream_was_cut_before_its_commit_is_not_taken_as_made",
+		"test_a_copy_from_a_restored_or_base_backup_source_opens_its_database_and_a_preview_naming_none_takes_it",
+		"test_a_preview_that_names_its_database_keeps_it_beside_a_source_that_names_another",
+		"test_a_preview_already_copied_gets_its_comment_read_in_the_restored_sources_database",
+		"test_the_access_read_opens_the_database_a_restored_cluster_names",
 	]
 	"database-rollout": cases: [
 		"test_a_database_changing_only_its_image_gets_one_apply",
@@ -66,8 +70,31 @@ groups: {
 		"test_electric_is_put_back_when_the_database_never_comes_up",
 		"test_electric_an_earlier_release_left_stopped_is_put_back_before_anything_is_written",
 		"test_electric_stays_stopped_through_a_restart_that_changes_only_a_parameter",
+		"test_electric_stays_stopped_until_the_pods_roll_for_a_stop_delay_that_changes_alone",
+		"test_electric_stays_stopped_until_the_pods_roll_when_a_parameter_reloads_first",
+		"test_electric_is_stopped_for_the_undo_that_removes_smart_shutdown",
+		"test_electric_is_left_alone_when_the_stop_delay_is_unchanged",
+		"test_electric_stays_stopped_for_the_pods_of_a_database_changing_its_parameters_image_and_stop_delay",
+		"test_electric_is_put_back_after_a_new_image_with_a_changed_stop_delay",
+		"test_electric_stays_stopped_on_a_retry_whose_stop_delay_is_applied_but_whose_pod_has_not_rolled",
+		"test_a_release_whose_instance_pods_cannot_be_read_stops_before_anything_is_written",
+		"test_a_two_step_release_without_stop_electric_does_not_wait_for_the_pods_to_roll_for_a_stop_delay",
+		"test_a_retry_with_electric_held_at_zero_keeps_it_there_until_its_own_stop_and_puts_it_back_on_an_early_exit",
+		"test_an_error_before_the_database_step_keeps_its_full_text_for_an_app_without_stop_electric",
+		"test_a_failed_put_back_of_electric_is_in_the_error_and_comes_before_the_rollback",
+		"test_an_exit_before_the_database_step_leaves_electric_alone_when_the_lease_is_not_the_releases",
+		"test_a_terminating_pod_on_the_new_grace_still_has_electric_stopped",
+		"test_electric_stays_stopped_while_a_pod_on_the_new_grace_is_still_terminating",
+		"test_a_missing_quiesce_command_and_a_failed_put_back_both_show_in_the_error",
+		"test_a_failed_put_back_of_another_deployment_does_not_hide_the_one_of_electric",
 	]
 	"cross-machine": cases: [
+		"test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back",
+		"test_every_rollout_wait_of_the_flow_prints_the_evidence_of_its_failure",
+		"test_the_evidence_limits_are_the_documented_ones",
+		"test_the_mask_keeps_what_an_engineer_needs_and_stays_fast",
+		"test_a_stderr_that_cannot_be_written_never_replaces_kubectls_error",
+		"test_the_evidence_folder_is_private_refuses_a_link_and_prunes_only_its_own_old_files",
 		"test_a_failed_read_is_never_taken_for_absent",
 		"test_schema_from_is_refused_where_it_cannot_be_read",
 		"test_no_scratch_file_is_made_outside_the_runners_temp_folder",
@@ -114,6 +141,7 @@ groups: {
 		"test_a_volume_claim_of_another_size_is_refused_before_any_write",
 		"test_a_service_secret_must_be_in_the_sops_file_or_the_namespace",
 		"test_serving_prints_the_recorded_commit",
+		"test_access_reports_what_differs_from_the_files_and_writes_nothing",
 		"test_a_configmap_read_fails_on_its_own_switch",
 		"test_a_namespace_the_release_did_not_label_is_not_its_to_touch",
 		"test_rollback_goes_through_every_deployment",
@@ -174,9 +202,17 @@ groups: {
 		"test_a_tenants_seed_is_a_file_git_tracks",
 		"test_the_dev_door_is_held_again_in_trusted_code",
 		"test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace",
+		"test_a_refused_release_registers_no_client_and_an_accepted_one_registers_after_the_last_refusal",
+		"test_a_registration_that_changes_more_than_a_clients_id_is_refused_before_anything_is_written",
+		"test_a_check_registers_nothing_and_the_rc_registers_at_its_own_origin_after_validation",
+		"test_a_runtime_without_the_export_that_shapes_the_settings_is_refused_before_anything_is_registered",
+		"test_an_app_that_names_the_broker_as_its_issuer_is_validated_with_the_settings_registration_leaves",
+		"test_a_release_stopped_before_its_first_write_registers_no_client",
 	]
 	"tenant-release": cases: [
+		"test_a_tenant_migration_the_server_refuses_stops_the_release_before_a_client_is_registered",
 		"test_a_tenant_two_step_database_needs_the_pod_proxy",
+		"test_a_tenants_failed_rollout_reads_no_node_usage_and_keeps_no_file",
 		"test_a_tenant_may_not_ask_for_door_egress",
 		"test_a_tenant_release_runs_as_its_publisher_alone",
 		"test_a_tenant_builds_only_on_the_tenants_buildkitd",
@@ -261,7 +297,9 @@ groups: {
 		"test_build_include_stages_the_ignored_files_it_names",
 	]
 	"cluster-rollout": cases: [
+		"test_a_cluster_part_that_meets_a_foreign_object_stops_the_release_before_a_client_is_registered",
 		"test_the_cluster_part_is_applied_at_step_4b_and_checked_by_a_check",
+		"test_a_clustered_release_whose_part_makes_its_own_namespace_passes_its_check_and_its_first_release",
 		"test_the_engine_refuses_a_cluster_part_for_a_preview_or_a_tenant",
 	]
 	"quiesce-rollout": cases: [
@@ -297,6 +335,10 @@ groups: {
 		"test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one",
 		"test_a_tenants_database_stage_is_read_only_inside_the_staged_tree",
 		"test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered",
+		"test_the_settings_register_ts_is_given_are_the_effective_ones",
+		"test_the_manifests_applied_are_the_ones_validated_but_for_the_clients_ids",
+		"test_an_app_with_no_client_to_register_renders_the_same_manifests",
+		"test_planning_the_clients_reads_discovery_and_never_registers",
 		"test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings",
 		"test_the_dev_door_makes_the_rcs_caddy_dial_auth_without_the_sidecar",
 	]
@@ -335,6 +377,7 @@ groups: {
 		"test_a_renewal_must_leave_the_next_step_its_time",
 		"test_the_prune_stops_before_deleting_a_tag_when_a_renewal_fails",
 		"test_every_keep_tag_delete_is_guarded_by_a_renewal",
+		"test_a_prune_longer_than_one_hold_keeps_its_lock_and_a_lost_one_stops",
 		"test_the_lock_is_released_against_what_was_read_and_its_failure_is_told",
 		"test_only_a_confirmed_absence_is_created",
 		"test_the_registry_restarts_after_its_collection_when_it_caches_blobs",

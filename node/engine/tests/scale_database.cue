@@ -114,6 +114,32 @@ cases: {
 			plain: {sleep: 15, grace: 30}
 		}
 	}
+	"a liveness grace: the app's beats upstream's own probe's, upstream's beats the default, and none is longer than the pod's, which a meshed pod's drain sets (PRONTO-4900)": {
+		_tune: {
+			_in: {}
+			_rel: {...}
+			out: (schema.#TuneDeployment & {
+				release: _base & _rel
+				in: {
+					metadata: name: "app-crud"
+					spec: template: {
+						metadata: annotations: {"dapr.io/enabled": "true", "dapr.io/app-port": "3000"}
+						spec: containers: [{name: "crud", readinessProbe: {httpGet: {path: "/r", port: 3000}, periodSeconds: 5}, livenessProbe: {httpGet: {path: "/l", port: 3000}, _in}}]
+					}
+				}
+			}).out.spec.template.spec
+		}
+		_live: {
+			default:  (_tune & {_rel: {}}).out.containers[0].livenessProbe.terminationGracePeriodSeconds
+			capped:   (_tune & {_rel: probes: liveness: grace: 90}).out.containers[0].livenessProbe.terminationGracePeriodSeconds
+			app:      (_tune & {_rel: containerProbes: crud: liveness: grace: 20}).out.containers[0].livenessProbe.terminationGracePeriodSeconds
+			upstream: (_tune & {_in: terminationGracePeriodSeconds: 7, _rel: {}}).out.containers[0].livenessProbe.terminationGracePeriodSeconds
+			appOver:  (_tune & {_in: terminationGracePeriodSeconds: 7, _rel: containerProbes: crud: liveness: grace: 12}).out.containers[0].livenessProbe.terminationGracePeriodSeconds
+			pod:      (_tune & {_rel: {}}).out.terminationGracePeriodSeconds
+		}
+		_got:  _live
+		_want: {default: 10, capped: 51, app: 20, upstream: 7, appOver: 12, pod: 51}
+	}
 	"an initdb command that is not bash -c script is left as upstream renders it, whatever its length": {
 		_got: {
 			none:   (_initdbOf & {command: []}).out.command
@@ -488,16 +514,16 @@ cases: {
 		}
 	}
 	"database.backup is the release's backups: one store, one schedule, the archiver on the Cluster": {
-		_t: _tuned & {release: database: backup: {bucket: "b", path: "app/db"}}
+		_t: _tuned & {release: database: backup: {bucket: "bkt", path: "app/db"}}
 		_got: {
 			kinds:  [for o in _t.objects if o.kind == "ObjectStore" || o.kind == "ScheduledBackup" {o.kind}]
 			plugin: _t.cluster.spec.plugins[0].parameters.barmanObjectName
 			dest:   [for o in _t.objects if o.kind == "ObjectStore" {o.spec.configuration.destinationPath}][0]
 		}
-		_want: {kinds: ["ObjectStore", "ScheduledBackup"], plugin: "app-backup", dest: "s3://b/app/db"}
+		_want: {kinds: ["ObjectStore", "ScheduledBackup"], plugin: "app-backup", dest: "s3://bkt/app/db"}
 	}
 	"a preview runs as many database instances as it is told, and no backups": {
-		_c:    (_tunedPreview & {release: database: {instances: 3, backup: {bucket: "b", path: "app/db"}}}).cluster
+		_c:    (_tunedPreview & {release: database: {instances: 3, backup: {bucket: "bkt", path: "app/db"}}}).cluster
 		_got:  {instances: _c.spec.instances, plugins: _c.spec.plugins != _|_}
 		_want: {instances: 3, plugins: false}
 	}
@@ -573,5 +599,133 @@ cases: {
 			cmMeta: _cm.metadata
 			cmData: [for k, v in _cm.data {"\(k)=\(v)"}]
 		}
+	}
+	// PRONTO-4900: the app containers' probes. The release's defaults (readiness 5 s period, 3 s timeout, 3 misses; liveness 10 s, 5 s, 3) raise a timeout and fill what upstream left unset; a patient probe keeps its own longer timeout and its period.
+	"the probes' defaults raise a short timeout, fill a missing period and threshold, keep a patient probe's own numbers, and add no probe": {
+		_m: (_tuned & {release: {}}).objects
+		_c: {for o in _m if o.kind == "Deployment" {(o.metadata.name): o.spec.template.spec.containers[0]}}
+		_got: {
+			caddyLive:     _c["app-caddy"].livenessProbe
+			electricLive:  _c["app-electric"].livenessProbe
+			crudReady:     _c["app-crud"].readinessProbe
+			crudLive:      _c["app-crud"].livenessProbe != _|_
+			tickerProbes:  _c["app-ticker"].readinessProbe != _|_ || _c["app-ticker"].livenessProbe != _|_
+		}
+		_want: {
+			caddyLive:    {httpGet: {path: "/health", port: 8080}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3, terminationGracePeriodSeconds: 10}
+			electricLive: {httpGet: {path: "/v1/health", port: 3000}, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3, terminationGracePeriodSeconds: 10}
+			crudReady:    {httpGet: {path: "/health", port: 3000}, periodSeconds: 30, timeoutSeconds: 30, failureThreshold: 3}
+			crudLive:     false
+			tickerProbes: false
+		}
+	}
+	"an app's own numbers beat upstream's and the release's, for its container alone": {
+		_m: (_tuned & {release: {probes: readiness: timeout: 2, containerProbes: {crud: readiness: {period: 4, timeout: 1, threshold: 6}, caddy: liveness: {timeout: 8, threshold: 5, grace: 4}}}}).objects
+		_c: {for o in _m if o.kind == "Deployment" {(o.metadata.name): o.spec.template.spec.containers[0]}}
+		_got: {
+			crudReady:  _c["app-crud"].readinessProbe
+			caddyLive:  _c["app-caddy"].livenessProbe
+			electric:   _c["app-electric"].livenessProbe
+		}
+		_want: {
+			crudReady: {httpGet: {path: "/health", port: 3000}, periodSeconds: 4, timeoutSeconds: 1, failureThreshold: 6}
+			caddyLive: {httpGet: {path: "/health", port: 8080}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 8, failureThreshold: 5, terminationGracePeriodSeconds: 4}
+			electric:  {httpGet: {path: "/v1/health", port: 3000}, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 3, terminationGracePeriodSeconds: 10}
+		}
+	}
+	"a liveness probe is only the one an app names for a container that has none, with a startup probe of its handler: no other container gains one": {
+		_m: (_tuned & {release: containerProbes: crud: liveness: {httpGet: {path: "/live", port: 3001}, timeout: 4}}).objects
+		_c: {for o in _m if o.kind == "Deployment" {(o.metadata.name): o.spec.template.spec.containers[0]}}
+		_got: {
+			crudLive:    _c["app-crud"].livenessProbe
+			crudStartup: _c["app-crud"].startupProbe
+			crudReady:   _c["app-crud"].readinessProbe.periodSeconds
+			tickerLive:  _c["app-ticker"].livenessProbe != _|_
+		}
+		_want: {
+			crudLive:    {httpGet: {path: "/live", port: 3001}, periodSeconds: 10, timeoutSeconds: 4, failureThreshold: 3, terminationGracePeriodSeconds: 10}
+			crudStartup: {httpGet: {path: "/live", port: 3001}, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 30}
+			crudReady:   30
+			tickerLive:  false
+		}
+	}
+	"a liveness probe's grace is the probe's own terminationGracePeriodSeconds, never longer than the pod's": {
+		_m: (_tuned & {release: probes: liveness: grace: 90}).objects
+		_c: {for o in _m if o.kind == "Deployment" {(o.metadata.name): o.spec.template.spec.containers[0]}}
+		_got: {
+			caddy:    _c["app-caddy"].livenessProbe.terminationGracePeriodSeconds
+			podGrace: [for o in _m if o.kind == "Deployment" && o.metadata.name == "app-caddy" {[if o.spec.template.spec.terminationGracePeriodSeconds != _|_ {o.spec.template.spec.terminationGracePeriodSeconds}, 30][0]}][0]
+		}
+		_want: {caddy: 30, podGrace: 30}
+	}
+	"a readiness probe passes whose numbers are upstream's own, equal as they are (timeout and period both 30), and a release that tunes nothing is clean": {
+		_got:  (_tuned & {release: {}}).violations
+		_want: []
+	}
+	"a readiness timeout at or over its period is refused by the final numbers: an app's timeout alone, a default that raises it, and a period lowered under it": {
+		_got: [
+			(_tuned & {release: containerProbes: crud: readiness: timeout: 31}).violations,
+			(_tuned & {release: probes: readiness: timeout: 40}).violations,
+			(_tuned & {release: containerProbes: crud: readiness: period: 2}).violations,
+			(_tuned & {release: containerProbes: crud: readiness: {period: 5, timeout: 5}}).violations,
+			(_tuned & {release: containerProbes: crud: readiness: {period: 5, timeout: 4}}).violations,
+		]
+		_want: [
+			[=~"^app-crud: container crud's readiness timeout 31 is not below its period 30"],
+			[=~"^app-crud: container crud's readiness timeout 40 is not below its period 30"],
+			[=~"^app-crud: container crud's readiness timeout 30 is not below its period 2"],
+			[=~"^app-crud: container crud's readiness timeout 5 is not below its period 5"],
+			[],
+		]
+	}
+	"an app's httpGet replaces upstream's tcpSocket liveness handler, keeping the other fields, and a tcpSocket for a tcpSocket is refused (PRONTO-4900)": {
+		_tcp: {
+			live: {...}
+			_m: schema.#Manifests & {
+				"release": schema.#Release & _base & {hosts: rc: "rc.example.com"} & {containerProbes: auth: liveness: live}
+				upstream: list.Concat([(_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects, [{
+					apiVersion: "apps/v1", kind: "Deployment", metadata: {name: "app-auth", namespace: "app"}
+					spec: {replicas: 1, template: spec: containers: [{name: "auth", image: "127.0.0.1:5000/app-auth:latest@sha256:\(_d)", livenessProbe: {tcpSocket: port: 9999, initialDelaySeconds: 5}, readinessProbe: {tcpSocket: port: 9999}}]}
+				}]])
+			}
+			violations: _m.violations
+		}
+		_ok:  _tcp & {live: httpGet: {path: "/auth/oidc", port: 9999}, auth: [for o in _ok._m.objects if o.kind == "Deployment" && o.metadata.name == "app-auth" {o.spec.template.spec.containers[0]}][0]}
+		_got: {
+			violations: _ok.violations
+			live:       _ok.auth.livenessProbe.initialDelaySeconds
+			livePath:   _ok.auth.livenessProbe.httpGet.path
+			liveTcp:    _ok.auth.livenessProbe.tcpSocket != _|_
+			liveGrace:  _ok.auth.livenessProbe.terminationGracePeriodSeconds
+			startup:    _ok.auth.startupProbe.httpGet
+			ready:      _ok.auth.readinessProbe.tcpSocket
+			bad:        (_tcp & {live: tcpSocket: port: 9999}).violations
+		}
+		_want: {
+			violations: []
+			live:       5
+			livePath:   "/auth/oidc"
+			liveTcp:    false
+			liveGrace:  10
+			startup:    {path: "/auth/oidc", port: 9999}
+			ready:      {port: 9999}
+			bad:        [=~"^containerProbes.auth.liveness names a handler, but container auth has a liveness probe already: only an httpGet may replace a tcpSocket one"]
+		}
+	}
+	"containerProbes refuses what would do nothing: an unknown container, a tuning of a probe the container lacks, a handler for a container that has a liveness probe, and two handlers": {
+		_got: [
+			(_tuned & {release: containerProbes: nope: readiness: timeout: 2}).violations,
+			(_tuned & {release: containerProbes: electric: readiness: timeout: 2}).violations,
+			(_tuned & {release: containerProbes: crud: liveness: timeout: 3}).violations,
+			(_tuned & {release: containerProbes: caddy: liveness: httpGet: {path: "/x", port: 8080}}).violations,
+			(_tuned & {release: containerProbes: crud: liveness: {httpGet: {path: "/live", port: 3001}, tcpSocket: port: 3001}}).violations,
+		]
+		_want: [
+			[=~"^containerProbes names nope, which is no container of the render's Deployments"],
+			[=~"^containerProbes.electric.readiness tunes a readiness probe that container electric does not have"],
+			[=~"^containerProbes.crud.liveness tunes a liveness probe that container crud does not have: name its handler"],
+			[=~"^containerProbes.caddy.liveness names a handler, but container caddy has a liveness probe already"],
+			[=~"^containerProbes.crud.liveness names httpGet and tcpSocket: one handler"],
+		]
 	}
 }

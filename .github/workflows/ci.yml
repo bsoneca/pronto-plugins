@@ -258,7 +258,7 @@ jobs:
           for f in tests/slot.ts tests/unit.ts tests/unit/select.js tests/unit/schema.cue tests/browser.ts tests/lint.ts; do cmp "$app/$f" "harness/files/$f"; done
           test ! -e "$app/tests/scenarios/select.ts"
           touch "$app/tests/scenarios.ts" && ./bin/pronto-harness "$app"
-          for f in tests/unit/pick.ts tests/scenarios.ts tests/scenarios/schema.cue tests/scenarios/select.ts tests/scenarios/early.ts tests/scenarios/gate.ts tests/scenarios/flakes.ts tests/scenarios/verdict.ts tests/scenarios/load.ts tests/scenarios/gap.ts tests/scenarios/gpu.ts tests/scenarios/session.ts tests/scenarios/blocked.ts tests/scenarios/stack.ts tests/scenarios/migrations.ts tests/slow.ts; do cmp "$app/$f" "harness/files/$f"; done
+          for f in tests/unit/pick.ts tests/scenarios.ts tests/scenarios/schema.cue tests/scenarios/select.ts tests/scenarios/early.ts tests/scenarios/gate.ts tests/scenarios/flakes.ts tests/scenarios/pageerrors.ts tests/scenarios/verdict.ts tests/scenarios/load.ts tests/scenarios/gap.ts tests/scenarios/gpu.ts tests/scenarios/session.ts tests/scenarios/blocked.ts tests/scenarios/stack.ts tests/scenarios/migrations.ts tests/slow.ts; do cmp "$app/$f" "harness/files/$f"; done
           ! ./bin/pronto-harness "$(mktemp -d)"
           for f in tests/unit.ts tests/unit/select.js tests/unit/schema.cue; do cmp "$f" "harness/files/$f"; done
           for f in tests/unit/shadow.js tests/unit/shadow.json; do cmp "$f" "$app/$f"; done
@@ -420,11 +420,13 @@ jobs:
       # The ledger where pgroll cannot run (migrations/README.md), run on the runner's newest Postgres server,
       # which the test starts on a socket of its own. Not pg_config's bindir: libpq-dev can be newer than the
       # server, and name a folder with no server in it.
-      - name: Test the migrations ledger without pgroll
+      - name: Test the migrations ledger without pgroll, and the access report
         run: |
           ctl=$(ls -d /usr/lib/postgresql/*/bin/pg_ctl 2>/dev/null | sort -V | tail -n 1)
           test -n "$ctl" || { echo "no Postgres server under /usr/lib/postgresql" >&2; exit 1; }
           PG_BIN=$(dirname "$ctl") sayt --script tools.nu nu migrations/ledger_test.nu
+          # What the node engine's --access reads of a database (node/engine/access.nu), on the same server.
+          PG_BIN=$(dirname "$ctl") sayt --script tools.nu nu node/engine/access_test.nu
       # The release engine an app holds (gcp/README.md, "The release engine"): its host, and the
       # tests it carried in the pronto fork, run against fakes (no gcloud, no cloud).
       - name: Test the gcp release engine
@@ -626,7 +628,7 @@ jobs:
             case "$s" in
               devflow|machine|registries) runner=(env -u UNIT_SHADOW_DIR -u UNIT_SHADOW_WRITE -u UNIT_SHADOW_SCOPE -u UNIT_BASELINE_DIR UNIT_ALL=1 deno run --no-config -A .github/scripts/check-shadow.js "$s") ;;
             esac
-            "${runner[@]}" deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1
+            "${runner[@]}" deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net --allow-sys tests/unit.ts -- "$s" || exit 1
           done
       # Even a failed test may quarantine a previous hit. Send only this run's verdicts.
       - name: Collect main's unit verdicts
@@ -800,8 +802,8 @@ jobs:
           sayt test@android
           grep -ho 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' android/app/build/test-results/testDebugUnitTest/*.xml
 
-  # The terminal mode's JVM tests (the seal of its sealed storage): a terminal app is written beside
-  # the example's toolchain config, then Gradle runs its unit tests.
+  # Start with only the counter's web program and toolchain. Its checked-in
+  # Android project uses vault mode and must never supply the terminal's UI.
   android-terminal:
     runs-on: ubuntu-24.04
     steps:
@@ -810,23 +812,33 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/install-sayt
       - uses: ./.github/actions/gradle-cache
-      - name: Write the terminal host into a scratch app
+      - name: Generate and refresh the terminal from a web-only app
         run: |
           app=$RUNNER_TEMP/term
           mkdir -p "$app/.config/mise"
           printf 'package term\n' > "$app/program.cue"
           cp -r examples/hello-android/.config/mise/. "$app/.config/mise/"
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" ./bin/pronto-android "$app" term
+          cp -r examples/hello-android/{.mise.toml,mise.lock,shell,messages} "$app/"
+          for pass in generate refresh; do
+            echo "$pass"
+            "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" ./bin/pronto-android "$app"
+            test ! -e "$app/android/app/src/main/assets/screen.js"
+            diff -r examples/hello-android/shell "$app/shell"
+            diff -r examples/hello-android/messages "$app/messages"
+          done
           echo "APP=$app" >> "$GITHUB_ENV"
+      - name: Build the APK and verify the zero-code portability contract
+        working-directory: ${{ env.APP }}
+        run: |
+          sayt --script tools.nu mise trust .mise.toml
+          sayt --script tools.nu mise trust .config/mise/conf.d/android.toml
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install java android-sdk gradle github:denoland/deno github:FiloSottile/mkcert github:bonisoft3/omnishell
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt setup@android
+          sayt build@android
+          bash "$GITHUB_WORKSPACE/android/test/portability.sh"
       - name: Run the terminal's Kotlin unit tests
         working-directory: ${{ env.APP }}
         run: |
-          sayt --script tools.nu mise trust .config/mise/conf.d/android.toml
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install java android-sdk gradle
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt setup@android
-          # The debug manifest names the network config build@android's bundle writes; a unit test needs only that it exists.
-          mkdir -p android/app/build/generated/debug-res/xml
-          printf '<?xml version="1.0" encoding="utf-8"?>\n<network-security-config/>\n' > android/app/build/generated/debug-res/xml/local_stack.xml
           sayt test@android
           grep -ho 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' android/app/build/test-results/testDebugUnitTest/*.xml
 
