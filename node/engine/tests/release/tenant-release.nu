@@ -589,7 +589,7 @@ def test_a_legacy_cluster_with_the_superuser_on_is_taken_off_it_before_the_relea
 	let patches = {|w| calls-by $w publisher.kubeconfig | enumerate | where {|c| $c.item =~ "^patch cluster.postgresql.cnpg.io/game-db " } }
 	let real = {|w| do $patches $w | where {|c| not ($c.item | str contains "--dry-run") } }
 	let applied = {|w| calls-by $w publisher.kubeconfig | enumerate | where {|c| $c.item =~ "^apply " and not ($c.item | str contains "--dry-run") } }
-	# live_clusters is the fake's `name[=superuserSecret][;su][;uid26]`; patched is how many Clusters the engine patched (a dry run and the patch itself)
+	# live_clusters is the fake's `name[=superuserSecret][;su][;uid26]`; patched is how many Clusters the engine patched (two dry runs and the patch itself)
 	let rows = [
 		{why: "a superuserSecret the release does not write", live: "game-db=game-db-postgres", patched: 1}
 		{why: "the legacy Cluster as upstream made it: superuser on and its superuserSecret", live: "game-db=game-db-postgres;su", patched: 1}
@@ -604,7 +604,7 @@ def test_a_legacy_cluster_with_the_superuser_on_is_taken_off_it_before_the_relea
 		let r = (tenant-release $w)
 		assert equal $r.exit_code 0 $"($row.why): ($r.stdout)\n($r.stderr)"
 		let p = (do $patches $w)
-		assert equal ($p | length) ($row.patched * 2) $"($row.why): the Cluster was patched ($p | length) times, a dry run and the patch itself expected"
+		assert equal ($p | length) ($row.patched * 3) $"($row.why): the Cluster was patched ($p | length) times, a dry run before the client is registered, the migration's own dry run and the patch itself expected"
 		if $row.patched > 0 {
 			# the server judges the patch first, then it is made: both the rendered Cluster's spec, with no superuserSecret, in the tenant's namespace
 			assert (($p | first).item | str contains "--dry-run=server") $"($row.why): the first patch is not a server dry run"
@@ -1098,4 +1098,25 @@ def test_a_tenant_whose_role_cannot_hold_the_lease_releases_without_it [] {
 	assert (has $r2.stdout "may not hold the pronto-release Lease") $r2.stdout
 	assert (not ((written-objects $n) | any {|o| $o == $"Lease/pronto-release/($tenant_ns)" })) "no Lease was taken"
 	rm -rf $n.dir
+}
+
+def test_a_tenant_migration_the_server_refuses_stops_the_release_before_a_client_is_registered [] {
+	print "test a tenant whose database migration the server's dry run refuses registers no client and leaves the verified record alone, and the same release without the refusal registers one (PRONTO-1823)..."
+	let live = "game-db=game-db-postgres;su\n"
+	let records = {|w| calls-by $w publisher.kubeconfig | where {|c| $c =~ "^patch configmap pronto-release" } }
+	let w = (tenant-world)
+	$live | save -f ($w.state | path join live_clusters)
+	"" | save -f ($w.state | path join patch_fail)
+	let r = (tenant-release $w)
+	assert ($r.exit_code != 0) "a refused migration did not stop the release"
+	assert (has $r.stderr "off the postgres superuser failed") $r.stderr
+	assert (not ($w.dir | path join register_in.log | path exists)) "a client was registered for a release the server refused"
+	assert equal (do $records $w) [] "the verified record was cleared"
+	rm -rf $w.dir
+	let w = (tenant-world)
+	$live | save -f ($w.state | path join live_clusters)
+	let r = (tenant-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert ($w.dir | path join register_in.log | path exists) "the control release registers its client"
+	rm -rf $w.dir
 }

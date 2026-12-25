@@ -210,6 +210,7 @@ groups: {
 		"test_a_release_stopped_before_its_first_write_registers_no_client",
 	]
 	"tenant-release": cases: [
+		"test_a_tenant_migration_the_server_refuses_stops_the_release_before_a_client_is_registered",
 		"test_a_tenant_two_step_database_needs_the_pod_proxy",
 		"test_a_tenants_failed_rollout_reads_no_node_usage_and_keeps_no_file",
 		"test_a_tenant_may_not_ask_for_door_egress",
@@ -296,6 +297,7 @@ groups: {
 		"test_build_include_stages_the_ignored_files_it_names",
 	]
 	"cluster-rollout": cases: [
+		"test_a_cluster_part_that_meets_a_foreign_object_stops_the_release_before_a_client_is_registered",
 		"test_the_cluster_part_is_applied_at_step_4b_and_checked_by_a_check",
 		"test_the_engine_refuses_a_cluster_part_for_a_preview_or_a_tenant",
 	]
@@ -335,6 +337,7 @@ groups: {
 		"test_the_settings_register_ts_is_given_are_the_effective_ones",
 		"test_the_manifests_applied_are_the_ones_validated_but_for_the_clients_ids",
 		"test_an_app_with_no_client_to_register_renders_the_same_manifests",
+		"test_planning_the_clients_reads_discovery_and_never_registers",
 		"test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings",
 		"test_the_dev_door_makes_the_rcs_caddy_dial_auth_without_the_sidecar",
 	]

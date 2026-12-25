@@ -2371,6 +2371,9 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# The manifests applied are the ones validated but for the clients' ids: the data may differ in those alone (`registered-ids`), and the render over it in the leaves they fill
 		# (`same-but-clients`, which refuses any other difference, such as a hash made from the settings, before anything is applied). With no client to register the data is the
 		# planned data and the manifests are the validated ones. What is applied below is read from the final objects.
+		# The two refusals of the writes below that are known without writing (the part's foreign objects, a tenant's patch the server refuses) are asked first, as their dry passes.
+		if $tenant { tenant migrate-superuser $ns $objects $live_clusters --dry-only | ignore }
+		if $clustered { cluster apply-cluster-part $node.clusterPart $app --check | ignore }
 		let objects = if ($origin | is-empty) { $objects } else {
 			let registered = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
 			let ids = (render registered-ids $planned $registered)

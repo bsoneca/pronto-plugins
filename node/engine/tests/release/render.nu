@@ -737,3 +737,76 @@ def test_an_app_with_no_client_to_register_renders_the_same_manifests [] {
 	assert (not ($w.dir | path join register_in.log | path exists)) "planning registers nothing"
 	rm -rf $w.dir
 }
+
+# The planning script run for real: real deno, a real runtime's register.ts, an issuer on 127.0.0.1 that counts what it is asked. A fake deno would only read the script's text.
+def test_planning_the_clients_reads_discovery_and_never_registers [] {
+	print "test shaped-clients (real deno, runtime 1.31.1's register.ts) reads an issuer's discovery document and marks a broker's provider BROKERED, registers nothing (zero POSTs), and a request that is not a GET or an exact POST of a string or URL is thrown, whatever upstream's code asks for..."
+	assert ((which deno) | is-not-empty) "deno is not on the PATH: this case runs the planning script for real and is not skipped"
+	let rt = (runtime-dir-1-31)
+	let dir = (mktemp -d -t node-plan.XXXXXX | str trim)
+	let log = ($dir | path join requests.log)
+	let portfile = ($dir | path join port)
+	"
+const [portfile, logfile, broker] = Deno.args
+Deno.serve({ hostname: '127.0.0.1', port: 0, onListen: ({ port }) => Deno.writeTextFileSync(portfile, String(port)) }, async (req) => {
+  const u = new URL(req.url)
+  Deno.writeTextFileSync(logfile, `${req.method} ${u.pathname}\\n`, { append: true })
+  if (u.pathname.endsWith('openid-configuration')) return Response.json({ registration_endpoint: `http://127.0.0.1:${u.port}${broker === 'broker' ? '/broker-api/register' : '/reg'}` })
+  return Response.json({ client_id: 'registered-for-real' })
+})
+" | save -f ($dir | path join issuer.ts)
+	let serve = {|mode: string|
+		rm -f $portfile $log
+		let pid = (^sh -c $"deno run --no-config -A '($dir | path join issuer.ts)' '($portfile)' '($log)' ($mode) >/dev/null 2>&1 & echo $!" | str trim | into int)
+		for _ in 1..100 { if ($portfile | path exists) { break }; sleep 100ms }
+		assert ($portfile | path exists) "the issuer did not start"
+		{pid: $pid, issuer: $"http://127.0.0.1:(open --raw $portfile | str trim)"}
+	}
+	let plan = {|runtime: string, issuer: string|
+		let provided = {oidc: {OIDC_GOOGLE_ISSUER: $issuer, OIDC_GOOGLE_CLIENT_ID: "origin"}, providers: ["google"], broker: "", oidcSecrets: []}
+		let r = (with-env {PRONTO_RUNTIME: $runtime} {
+			do { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join runtime.nu); runtime shaped-clients ($provided | to nuon) 'https://app.example.test' | to json --raw" } | complete
+		})
+		$r
+	}
+	let requests = {|| if ($log | path exists) { open --raw $log | lines } else { [] } }
+	for mode in ["broker" "plain"] {
+		let s = (do $serve $mode)
+		let r = (do $plan $rt $s.issuer)
+		^kill $s.pid
+		assert equal $r.exit_code 0 $"($mode): ($r.stdout)\n($r.stderr)"
+		let out = ($r.stdout | from json)
+		assert equal $out.OIDC_GOOGLE_CLIENT_ID "origin" $"($mode): the client is still the placeholder"
+		assert equal ($out | get -o OIDC_GOOGLE_BROKERED) (if $mode == "broker" { "true" } else { null }) $"($mode): the brokered mark"
+		assert equal (do $requests | where {|l| $l starts-with "POST" }) [] $"($mode): a client was registered while planning"
+		assert (do $requests | any {|l| $l =~ "openid-configuration" }) $"($mode): the discovery document was not read"
+	}
+	# a stand-in runtime whose registerClients asks for each request form the guard must refuse, against the same issuer: none of them reaches it
+	let stub = ($dir | path join "1.99.0")
+	mkdir ($stub | path join identity)
+	"
+export function brokeredSettings(vars: Record<string, string>, _broker: string) { return vars }
+export async function registerClients(vars: Record<string, string>, _origin: string, fetcher: typeof fetch) {
+  const url = vars.OIDC_GOOGLE_ISSUER + '/reg'
+  const form = Deno.env.get('FORM')
+  if (form === 'request') await fetcher(new Request(url, { method: 'POST' }))
+  if (form === 'lowercase') await fetcher(url, { method: 'post' })
+  if (form === 'put') await fetcher(url, { method: 'PUT' })
+  if (form === 'delete') await fetcher(new URL(url), { method: 'DELETE' })
+  if (form === 'post') await fetcher(url, { method: 'POST' })
+  return vars
+}
+" | save -f ($stub | path join identity register.ts)
+	let s = (do $serve "plain")
+	for form in ["request" "lowercase" "put" "delete"] {
+		let r = (with-env {FORM: $form} { do $plan $stub $s.issuer })
+		assert ($r.exit_code != 0) $"($form): the request was not refused"
+		assert (($r.stderr | str replace -ra '[\s|]+' ' ') | str contains "planning the OIDC clients refuses") $"($form): ($r.stderr)"
+	}
+	# the one form that is let through, an exact POST of a string, is answered in the process
+	let ok = (with-env {FORM: "post"} { do $plan $stub $s.issuer })
+	assert equal $ok.exit_code 0 $ok.stderr
+	^kill $s.pid
+	assert equal (do $requests) [] "a refused or answered request reached the issuer"
+	rm -rf $dir
+}

@@ -662,8 +662,8 @@ def test_a_runtime_without_the_export_that_shapes_the_settings_is_refused_before
 	rm -rf $w.dir
 }
 
-# The compose project of an app that names the broker as the issuer of its provider itself and leaves the client to register (brawl-chess, studio): from pronto 1.54 upstream's
-# registerClients marks such a provider OIDC_<P>_BROKERED when the issuer is a pronto broker, which brokeredSettings only does for an issuer it fills in itself.
+# The compose project of an app that names the broker as the issuer of its provider itself and leaves the client to register: from pronto 1.31 upstream's registerClients marks such a
+# provider OIDC_<P>_BROKERED when the issuer is a pronto broker, which brokeredSettings only does for an issuer it fills in itself.
 def explicit-issuer [w: record, --broker] {
 	let compose = (open ($w.dir | path join compose.json) | update services.auth.environment {PRONTO_CONFIG: "{\"deployments\":{}}", OIDC_GOOGLE_ISSUER: "https://id.explicit.example", OIDC_GOOGLE_CLIENT_ID: "origin"})
 	$compose | to json | save -f ($w.dir | path join compose.json)

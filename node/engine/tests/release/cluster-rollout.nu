@@ -50,3 +50,21 @@ def test_the_engine_refuses_a_cluster_part_for_a_preview_or_a_tenant [] {
 }
 
 # --- quiesce and hooks.beforeJobs (PRONTO-740 S4c) ---
+
+def test_a_cluster_part_that_meets_a_foreign_object_stops_the_release_before_a_client_is_registered [] {
+	print "test a Node.clusterPart naming an object that exists and is not its own stops the release before any client is registered and before the verified record is cleared (PRONTO-1823)..."
+	let part = (cluster-part-for aprende)
+	let policy = ($part.objects | where kind == "ValidatingAdmissionPolicy" | first)
+	let resource = "validatingadmissionpolicies.admissionregistration.k8s.io"
+	let release = {|w| in-world $w --runtime (runtime-dir-1-28) -c (script $w $"(inputs $w) let node = \($node | upsert waits.primary 1 | upsert waits.standbys 1 | upsert clusterPart (($part | to nuon))\); release-app $app_info $node $meta $compose $facts [] (pushed-json)") }
+	let w = (sandbox-1-28)
+	"let s = (open --raw /dev/stdin | from json); $s | to json --raw" | save -f ($w.dir | path join register.nu)
+	mkdir ($w.state | path join live_object $resource)
+	{kind: "ValidatingAdmissionPolicy", metadata: {name: $policy.metadata.name}} | to json | save -f ($w.state | path join live_object $resource $policy.metadata.name)
+	let r = (do $release $w)
+	assert ($r.exit_code != 0) "the release was not stopped"
+	assert (has $r.stderr "are not this part's") $r.stderr
+	assert (not ($w.dir | path join register_in.log | path exists)) "a client was registered"
+	assert equal (calls $w | where {|c| $c =~ '^patch configmap pronto-release' }) [] "the verified record was cleared"
+	rm -rf $w.dir
+}
