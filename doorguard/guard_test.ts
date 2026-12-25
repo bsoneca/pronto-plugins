@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1";
-import { BEGIN, BIND, BLOCK, BODY, bound, END, GUARD, guarded, has, hasBind, isSite, MARKER, PREFIXES, route } from "./guard.ts";
+import { BEGIN, BIND, BLOCK, BODY, bound, DOTTED, END, GUARD, guarded, has, hasBind, isSite, MARKER, PREFIXES, route } from "./guard.ts";
 
 const caddy = `(app) {
   encode zstd gzip
@@ -367,13 +367,16 @@ Deno.test("a marker with no whole handle after it is refused, not cut through to
 });
 
 // PRONTO-1462: what Caddy makes of the guard, not what the text says: the guard's route comes before every prefix's proxy.
-/** The routes of an adapted config in the order Caddy runs them: the guard's and the first one of each prefix's `handle /<prefix>/*`. */
+/** The routes of an adapted config in the order Caddy runs them: the guard's two (`guard`, `dotted`), the first one of each prefix's
+ * `handle /<prefix>/*`, and the first route of any kind that holds a proxy (`proxy`, PRONTO-1521: the guard must precede it). */
 export function order(adapted: { apps?: { http?: { servers?: Record<string, { routes?: { match?: Record<string, unknown>[] }[] }> } } }) {
   const found: Record<string, number> = {};
   for (const server of Object.values(adapted.apps?.http?.servers ?? {})) {
     (server.routes ?? []).forEach((r, i) => {
+      if (/"handler":"(reverse_proxy|file_server)"/.test(JSON.stringify(r))) found.proxy ??= i;
       for (const m of r.match ?? []) {
         if ((m.path_regexp as { name?: string } | undefined)?.name === "daprapi") found.guard ??= i;
+        if (JSON.stringify(m).includes("orig_uri.path")) found.dotted ??= i;
         for (const p of (m.path as string[] | undefined) ?? []) {
           const prefix = PREFIXES.find((x) => p.toLowerCase() === `/${x}/*`);
           if (prefix) found[prefix] ??= i;
@@ -405,10 +408,12 @@ Deno.test("caddy runs the guard's route before every prefix's proxy, and the che
   } catch { /* not installed */ }
   if (!probe?.success && Deno.env.get("CI")) throw new Error("caddy is not on PATH in CI: the adapt case must run (ci.yml puts the pinned caddy there)");
   if (!probe?.success) return void console.log("caddy is not on PATH: the route-order case is skipped here");
-  const proxies = PREFIXES.map((p) => `  handle /${p}/* {\n    uri strip_prefix /${p}\n    reverse_proxy x:1\n  }`).join("\n");
+  const proxies = [...PREFIXES.map((p) => `  handle /${p}/* {\n    uri strip_prefix /${p}\n    reverse_proxy x:1\n  }`), "  handle /ofrep/* {\n    reverse_proxy x:1\n  }"].join("\n");
   const door = `(app) {\n  handle /favicon.ico {\n    respond 204\n  }\n${proxies}\n}\n\n:{$PORT:8080} {\n  import app\n}\n`;
   const got = order(await adapted(guarded(door)));
   for (const p of PREFIXES) assert(got[p] !== undefined && got.guard !== undefined && got.guard < got[p], `${p}: ${JSON.stringify(got)}`);
+  // PRONTO-1521: both of the guard's routes run before the first route that proxies or serves anything
+  assert(got.proxy !== undefined && got.guard! < got.proxy && got.dotted !== undefined && got.dotted < got.proxy, `the guard precedes every proxy: ${JSON.stringify(got)}`);
   // the control: the same block after the proxies is a guard that never answers, and the check says so
   const after = guarded(door).split("\n");
   const from = after.indexOf(BEGIN), to = after.indexOf(END);
@@ -416,6 +421,7 @@ Deno.test("caddy runs the guard's route before every prefix's proxy, and the che
   after.splice(after.indexOf("}", after.indexOf("  handle /electric/* {")), 0, ...block);
   const late = order(await adapted(after.join("\n")));
   assert(late.guard !== undefined && PREFIXES.some((p) => late.guard! > late[p]), `a guard after the proxies is seen: ${JSON.stringify(late)}`);
+  assert(late.dotted! > late.proxy!, `a dot-segment rule after the proxies is seen: ${JSON.stringify(late)}`);
 });
 
 // PRONTO-1462 review: a cut never reaches a line outside the block's own two ends, and the line it names is the file's as given.
@@ -445,4 +451,185 @@ Deno.test("a half block names its line as the file gave it, bind lines and cut b
   const given = `:8080 {\n  encode gzip\n${BEGIN}\n  handle /x {\n    respond 200\n  }\n`;
   // the file's lines: 1 site, 2 encode, 3 begin: the splice puts a bind after the site, which once shifted the number
   assertThrows(() => guarded(given), Error, "begin at line 3, end at line none");
+});
+
+// PRONTO-1521: the door refuses a dot segment, encoded or not.
+Deno.test("a block from before the dot-segment rule is replaced by the one with it, once", () => {
+  const old = BLOCK.slice(0, BLOCK.indexOf(DOTTED));
+  assert(old.length > 0 && old.length < BLOCK.length && BLOCK.includes("  handle @dotted {"));
+  const before = caddy.replace("  handle /favicon.ico {", [BEGIN, ...old, END, "  handle /favicon.ico {"].join("\n"));
+  assert(!before.includes(DOTTED));
+  const out = guarded(before);
+  assertEquals(out, guarded(caddy));
+  assertEquals(out.split("\n").filter((l) => l === DOTTED).length, 1);
+});
+
+/** The one HTTP request a client sends as written (fetch and curl would clean a dot segment; `--path-as-is` is not in every client). */
+async function sent(port: number, target: string): Promise<{ status: number; body: string }> {
+  const c = await Deno.connect({ hostname: "127.0.0.1", port });
+  try {
+    await c.write(new TextEncoder().encode(`GET ${target} HTTP/1.1\r\nHost: door\r\nConnection: close\r\n\r\n`));
+    const chunks: Uint8Array[] = [];
+    const buf = new Uint8Array(65536);
+    for (let n = await c.read(buf); n !== null; n = await c.read(buf)) chunks.push(buf.slice(0, n));
+    const text = new TextDecoder().decode(new Uint8Array(chunks.flatMap((x) => [...x])));
+    return { status: Number(text.split(" ")[1]), body: text.split("\r\n\r\n").slice(1).join("\r\n\r\n") };
+  } finally {
+    c.close();
+  }
+}
+
+Deno.test("a real Caddy refuses a dot segment on every route before it reaches an upstream, and answers a normal request as before", async () => {
+  const caddyBin = Deno.env.get("CADDY") ?? "caddy";
+  let probe: Deno.CommandOutput | null = null;
+  try {
+    probe = await new Deno.Command(caddyBin, { args: ["version"], stdout: "null", stderr: "null" }).output();
+  } catch { /* not installed */ }
+  if (!probe?.success && Deno.env.get("CI")) throw new Error("caddy is not on PATH in CI: the dot-segment case must run (ci.yml puts the pinned caddy there)");
+  if (!probe?.success) return void console.log("caddy is not on PATH: the dot-segment case is skipped here");
+  // An upstream that records the request line exactly as Caddy sent it.
+  const seen: string[] = [];
+  const up = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const upPort = (up.addr as Deno.NetAddr).port;
+  const serving = (async () => {
+    for await (const c of up) {
+      (async () => {
+        const buf = new Uint8Array(65536);
+        const n = await c.read(buf);
+        if (n) seen.push(new TextDecoder().decode(buf.subarray(0, n)).split("\r\n")[0].replace(/^GET /, "").replace(/ HTTP\/1\.1$/, ""));
+        await c.write(new TextEncoder().encode("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nup"));
+        c.close();
+      })().catch(() => {});
+    }
+  })().catch(() => {});
+  const free = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const port = (free.addr as Deno.NetAddr).port;
+  free.close();
+  const proxy = (prefix = "") => `${prefix}    reverse_proxy 127.0.0.1:${upPort} {\n      header_up dapr-app-id app\n    }`;
+  const door = `{
+  admin off
+}
+
+(app) {
+  handle /ofrep/* {
+${proxy()}
+  }
+  handle /pace/* {
+${proxy()}
+  }
+  handle /img/* {
+    uri strip_prefix /img
+${proxy()}
+  }
+  handle {
+    respond "page" 200
+  }
+}
+
+:{$PORT:8080} {
+  import app
+}
+`;
+  const dir = await Deno.makeTempDir();
+  const home = `${dir}/home`;
+  await Deno.mkdir(home);
+  await Deno.writeTextFile(`${dir}/Caddyfile`, guarded(door));
+  const run = new Deno.Command(caddyBin, {
+    args: ["run", "--config", `${dir}/Caddyfile`, "--adapter", "caddyfile"],
+    env: { PORT: String(port), PRONTO_DOOR_BIND: "127.0.0.1", HOME: home, XDG_DATA_HOME: home, XDG_CONFIG_HOME: home },
+    clearEnv: true,
+    stdout: "null",
+    stderr: "null",
+  }).spawn();
+  try {
+    for (let i = 0; ; i++) {
+      try {
+        (await Deno.connect({ hostname: "127.0.0.1", port })).close();
+        break;
+      } catch {
+        if (i > 100) throw new Error("caddy did not listen in 10 s");
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    }
+    // What a client sends is what the upstream sees, or the door answers its own 404 and the upstream sees nothing.
+    const blocked = [
+      "/ofrep/./y",
+      "/ofrep/x/../y",
+      "/ofrep/..",
+      "/ofrep/%2e/y",
+      "/ofrep/%2e%2e/y",
+      "/ofrep/%2E%2E/y",
+      "/ofrep/.%2e/y",
+      "/ofrep/..%2fy",
+      "/ofrep/x%2f..%2fy",
+      "/img/x/%2e%2e/y",
+      "/OFREP/x/%2e%2e/y",
+      "/pace/..%2fy",
+      "/ofrep/%252e/y",
+      "/ofrep/%252e%252e/y",
+      "/ofrep/%252E%252E/y",
+      "/ofrep/..%252fy",
+      "/ofrep/x%252f..%252fy",
+      "/ofrep/%25252e%25252e/y",
+      "/img/x/%252e%252e/y",
+      "/ofrep/%2525252e/y",
+      "/ofrep/%25252%2565/y",
+      "/ofrep/..%23",
+      "/ofrep/..%3fy",
+      // doubled slashes are merged by cleaning, so the Dapr API guard's own pattern already sees them (no dot segment is needed)
+      "/img//v1.0/metadata",
+      "//img/v1.0/metadata",
+      "//crud//v1.0/invoke/x/method/y",
+    ];
+    for (const target of blocked) {
+      seen.length = 0;
+      const r = await sent(port, target);
+      assertEquals([r.status, r.body, seen], [404, BODY, []], `${target} must be the door's own 404, and reach no upstream`);
+    }
+    // These keep their answer: the path is forwarded exactly as sent.
+    const passed = [
+      "/ofrep/v1/evaluate/flags/billing_grants",
+      "/ofrep/y?return=../..", // a `..` in the query string is not in the path
+      "/ofrep/y?r=%2e%2e%2f",
+      "/ofrep/a..b",
+      "/ofrep/.well-known/x",
+      "/ofrep/.hidden",
+      "/ofrep/y..",
+      "/ofrep/...",
+      "/ofrep/a%2fb",
+      "/ofrep/a%20b?q=%41",
+      "/ofrep/%252ex",
+      "/ofrep/a%252fb",
+      "/ofrep/100%25",
+      "/ofrep/a%5cb",
+      "/ofrep/..%5cy",
+      "/ofrep//y",
+      "//ofrep/y", // cleaned to the route and merged by daprd alike: no different from /ofrep/y
+      "/ofrep/a/b//c",
+      "/OFREP/y",
+      "/pace/y",
+    ];
+    for (const target of passed) {
+      seen.length = 0;
+      const r = await sent(port, target);
+      assertEquals([r.status, r.body, seen], [200, "up", [target]], `${target} must reach its upstream as sent`);
+    }
+    // A literal backslash is no separator to Caddy or Go: it passes (Caddy writes it back as %5C).
+    seen.length = 0;
+    assertEquals([(await sent(port, "/ofrep/a\\b")).status, seen.length], [200, 1]);
+    // The prefix is stripped before the request leaves, as it always was.
+    seen.length = 0;
+    assertEquals((await sent(port, "/img/a%2fb?w=1")).status, 200);
+    assertEquals(seen, ["/a%2fb?w=1"]);
+    // A request that is no route's gets the app's own answer.
+    assertEquals(await sent(port, "/some/page"), { status: 200, body: "page" });
+  } finally {
+    try {
+      run.kill("SIGTERM");
+    } catch { /* gone */ }
+    await run.status;
+    up.close();
+    await serving;
+    await Deno.remove(dir, { recursive: true });
+  }
 });
