@@ -365,6 +365,7 @@ groups: {
 		"test_the_registry_prune_reads_what_the_cluster_names",
 		"test_a_failed_read_stops_the_prune_before_it_deletes_anything",
 		"test_a_live_image_that_cannot_be_checked_stops_the_prune",
+		"test_a_held_cleanup_deletes_and_collects_nothing_and_the_release_goes_on",
 		"test_the_collection_waits_for_releases_in_flight",
 		"test_a_stale_lock_is_taken_over_against_its_resource_version",
 		"test_a_dead_collectors_lock_frees_the_node_after_its_short_hold",

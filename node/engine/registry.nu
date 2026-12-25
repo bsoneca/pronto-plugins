@@ -43,6 +43,10 @@ const tag_need = 100sec
 # lock was lost or not renewed), so a cache that still lists them may serve images that are gone (PRONTO-1868).
 const pending_key = "pronto.dev/restart-pending"
 
+# Whether this node's clean-up may collect and delete (`build.registry.collect`, schema/node.cue). Anything but "on", a record
+# without the field included, holds it: no `registry garbage-collect` and no keep tag delete.
+def held [build: record]: nothing -> bool { ($build.registry | get -o collect | default "held") != "on" }
+
 const accept = "application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json"
 
 # The registry's images the cluster still names, by digest: every image of a pod, a ReplicaSet a rollback
@@ -139,6 +143,10 @@ def protect-live-images [registry: string, build: record, holder: string] {
 	}
 	print $"node: (stamp) the prune protected the live images: ($tagged) of ($used | length) tagged, (seconds-since $tagging) s"
 	renew-after $build $holder $last "the protection of the live images" $tagging --force | ignore
+	if (held $build) {
+		print $"node: (stamp) the node's registry clean-up is held \(build.registry.collect is not \"on\"\): no keep tag is deleted"
+		return
+	}
 	let sweeping = (date now)
 	mut deleted = 0
 	let catalog = (http get --max-time 30sec $"http://($registry)/v2/_catalog?n=1000" | get repositories)
@@ -614,6 +622,16 @@ export def lost-images [registry: string, images: list<record<repo: string, dige
 # The collection itself, under the lock and with no other lease, the lock renewed before the garbage collection, every minute
 # while it runs (one `registry garbage-collect` is the longest step, and its length grows with the registry), and before the restart.
 def collect-locked [build: record, ns: string, target: string, holder: string]: nothing -> string {
+	# The hold comes first: nothing below it runs while the clean-up is held, not the scan for uploads, not the restart an earlier
+	# collection owes (its mark stays on the Deployment). The answer is a reason, so the release records the collection as deferred
+	# (`pending`), which the node's cd job accepts and retries without failing a release.
+	if (held $build) {
+		let du = (^kubectl exec -n $ns $target --request-timeout=20s -- du -sh /var/lib/registry | complete)
+		let size = if $du.exit_code == 0 { $"the registry holds ($du.stdout | split row "\t" | first)" } else { "its size was not read" }
+		let why = $"the clean-up is held \(build.registry.collect is not \"on\"\), so nothing is collected or deleted: ($size)"
+		print $"node: (stamp) the node's registry: ($why); the release goes on"
+		return $why
+	}
 	# `find` itself is checked (no pipe to hide its exit): a scan that fails stops the collection, it does not read as no upload.
 	# A registry that has never been pushed to has no repositories directory: nothing to collect.
 	let repos = "/var/lib/registry/docker/registry/v2/repositories"

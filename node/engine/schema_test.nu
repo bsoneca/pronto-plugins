@@ -31,6 +31,7 @@ def main [] {
 	test_an_unserved_kind_is_refused
 	test_an_operator_nobody_looked_at_is_refused
 	test_an_app_named_otherwise_is_refused
+	test_an_app_cannot_turn_the_registry_cleanup_on
 	test_retiring_what_holds_state_is_refused
 	test_a_stores_compression_and_cleaning_are_the_engines
 	test_a_store_with_no_key_reads_no_secret
@@ -439,6 +440,15 @@ def test_an_operator_nobody_looked_at_is_refused [] {
 def test_an_app_named_otherwise_is_refused [] {
 	print "test an App whose name is not the release's refuses the render..."
 	assert ((refused otherApp) | str contains "the app is named other, the release app")
+}
+
+def test_an_app_cannot_turn_the_registry_cleanup_on [] {
+	print "test a release.cue that sets build.registry.collect to on is refused: the node's registry clean-up is held for every app until the engine changes it..."
+	let e = (refused collectOn)
+	assert ($e | str contains "collect") $e
+	assert ($e | str contains "conflicting values") $e
+	let held = (cue-in export ./node/engine/tests/refused -e clean --out json)
+	assert equal $held.exit_code 0 $held.stderr
 }
 
 def test_a_preview_over_its_quota_is_refused [] {

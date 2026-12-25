@@ -1415,7 +1415,7 @@ def test_a_failed_lease_renewal_is_a_warning_and_the_record_starts_unknown [] {
 def test_a_scan_that_fails_aborts_the_collection_and_a_deferred_one_is_pending [] {
 	print "test a failed upload scan aborts the collection, and a deferred collection is recorded pending, not pruned..."
 	let w = (sandbox)
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	"" | save -f ($w.state | path join find_fail)
 	let r = (in-world $w -c $"($use) registry collect $build ''")
 	assert ($r.exit_code != 0) "a scan that fails stops the collection"

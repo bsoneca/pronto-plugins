@@ -319,6 +319,12 @@ with a site block that lacks the bind. A phone on the LAN testing a host stack o
   overwrite any image in it, other apps' included. Only trusted Dockerfiles (this repository's apps, reviewed by
   ci) are built there; untrusted ones belong to the tenants' buildkitd, which cannot reach the registry. Base
   images pinned by digest keep a compromised upstream out of it.
+- The registry clean-up is held (`build.registry.collect`, schema/node.cue, `"held"`: not settable from an app's release.cue, and a release.cue that asks for `"on"` is refused). The registry is the node's, one for every app, and its clean-up
+  runs `registry garbage-collect --delete-untagged`, which deletes every untagged manifest, so the children of a multi-part image (an index whose children carry no tag of their own) are kept only because the
+  index is tagged. While the clean-up is held a release's prune still writes the keep tags of the live images, then deletes no tag and collects nothing, restarts nothing (a restart an earlier collection owes stays owed) and says so,
+  with the registry's size; the release finishes and records its maintenance `pending`, which the cd job treats as deferred and retries. Turning it on is a change of that one line with every app's engine pin moved together.
+  The held clean-up does not look at uploads, so the uploads of dead pushes are no longer what stops a collection. `restart-alone` is not part of the clean-up: it still restarts the registry when a push finds a lost image
+  (a stale blob cache), and a restart makes the registry purge its uploads older than its own limit (168 h by default), so it removes the dead ones only where the hold is in force.
 - Registry garbage collection runs while the registry serves (it is not put in read-only mode), so it is serialized with
   releases by leases: a release takes a coordination.k8s.io Lease in the registry's namespace before its push, renews it after the push and each long phase, and holds it to its end,
   and the collector takes the Lease `registry-gc-lock` (a stale one is replaced against its resourceVersion, and only its own holder deletes it), then looks for other fresh leases and collects only when there are
