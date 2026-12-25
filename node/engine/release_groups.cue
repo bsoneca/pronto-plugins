@@ -100,6 +100,7 @@ groups: {
 		"test_a_release_that_takes_back_a_change_no_pod_received_waits_for_no_new_pod",
 		"test_a_release_that_takes_back_a_change_one_of_two_pods_received_waits_for_that_pod_only",
 		"test_a_pod_field_the_apply_does_not_take_is_not_waited_for",
+		"test_a_tmpdir_the_cluster_and_the_pod_both_name_is_not_waited_for",
 		"test_the_backup_sidecar_is_expected_exactly_when_the_plugin_adds_it",
 		"test_electric_is_left_alone_when_the_live_cluster_has_a_disabled_plugin_the_render_does_not",
 	]

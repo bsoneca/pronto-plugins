@@ -1019,7 +1019,7 @@ def test_a_failed_put_back_of_another_deployment_does_not_hide_the_one_of_electr
 
 # PRONTO-4951: the plugin, the token volume and the environment of a database's backups, as the render writes them (a keyless Google store reads no Secret), are fields CloudNativePG copies into
 # the pod: a change of any of them makes it delete and recreate the pod. The live Cluster runs the rendered image and parameters; `drop` takes one field out of what it has (or `alter` changes
-# its value: "audience", "env", "store" (the plugin's store, by name), "disabled", "extra-env" and "extra-env-from" (one the render does not have) or "extra-plugin", a disabled plugin of another name
+# its value: "audience", "env", "store" (the plugin's store, by name), "disabled", "extra-env", "tmpdir" and "extra-env-from" (one the render does not have) or "extra-plugin", a disabled plugin of another name
 # the render does not have), `live` = "none" gives it none of them, "equal" all of them with the server's defaults filled in. The fake's pods carry the volume, the environment and the plugin's
 # sidecar, and a uid that changes when they are recreated; it recreates only a pod that differs from the applied Cluster. `pod-without` ("all", or one field) and `pods-match` say what the pods carry
 # when it is not the live Cluster's: the render's fields less those, or the render's; `already-new` names the instances left on the live Cluster's.
@@ -1045,6 +1045,7 @@ def pod-fields-world [--instances: int = 1, --live: string = "equal", --drop: st
 	let live_fields = if "store" in $alter { $live_fields | upsert plugins.0.parameters.barmanObjectName "another-store" } else { $live_fields }
 	let live_fields = if "disabled" in $alter { $live_fields | upsert plugins.0.enabled false } else { $live_fields }
 	let live_fields = if "extra-env" in $alter { $live_fields | upsert env ($live_fields.env | append {name: "EXTRA", value: "1"}) } else { $live_fields }
+	let live_fields = if "tmpdir" in $alter { $live_fields | upsert env ($live_fields.env | append {name: "TMPDIR", value: "/scratch"}) } else { $live_fields }
 	let live_fields = if "extra-env-from" in $alter { $live_fields | upsert envFrom [{configMapRef: {name: "extra"}}] } else { $live_fields }
 	let live_fields = if "extra-plugin" in $alter { $live_fields | upsert plugins ($live_fields.plugins | append {name: "other.example.com", enabled: false}) } else { $live_fields }
 	$live_fields | to json --raw | save -f ($w.state | path join cluster_fields)
@@ -1218,6 +1219,17 @@ def test_a_pod_field_the_apply_does_not_take_is_not_waited_for [] {
 	{envFrom: [{configMapRef: {name: "extra"}}]} | to json --raw | save -f ($w.state | path join cluster_keeps)
 	let r = (electric-release $w --waits 6)
 	assert-electric-around-the-roll $w $r --reads 2
+	rm -rf $w.dir
+}
+
+# CloudNativePG sets TMPDIR in every pod and lets a Cluster name it too. It is left out of both sides of the comparison: left out of the pod's alone, a pod that has the Cluster's would look outdated for good.
+def test_a_tmpdir_the_cluster_and_the_pod_both_name_is_not_waited_for [] {
+	print "test a live Cluster that names TMPDIR in its environment, as its pod does, does not hold the release: no new pod is waited for..."
+	let w = (pod-fields-world --alter ["tmpdir"] --roll-reads 0 --terminating-reads 0)
+	open --raw ($w.state | path join cluster_fields) | from json | select env | to json --raw | save -f ($w.state | path join cluster_keeps)
+	let r = (electric-release $w --waits 6)
+	assert-electric-around-the-roll $w $r --reads 2
+	assert (not ($w.state | path join pod_rolls 1 | path exists)) "the pod is the one the release found"
 	rm -rf $w.dir
 }
 
