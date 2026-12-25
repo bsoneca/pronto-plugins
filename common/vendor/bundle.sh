@@ -9,3 +9,5 @@ deno bundle --platform=deno npm:postgres@3.4.7 -o postgres.js
 sed -i.bak "/^\/\/ \.\.\/.*registry\.npmjs\.org/d" postgres.js && rm postgres.js.bak
 # Another's code, kept as the bundler wrote it: not held to this repository's lint.
 { printf '// deno-lint-ignore-file\n'; cat postgres.js; } > postgres.js.new && mv postgres.js.new postgres.js
+# The checksum the brokers' tests hold the file to (billing/broker/vendor_test.ts): a changed or damaged postgres.js fails there.
+if command -v shasum >/dev/null; then shasum -a 256 postgres.js > postgres.js.sha256; else sha256sum postgres.js > postgres.js.sha256; fi
