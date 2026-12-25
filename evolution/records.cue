@@ -48,3 +48,36 @@ package evolution
 	verdict!:    "verified" | "failed" | "rejected" | "inconclusive"
 	if verdict == "verified" {gateExit: 0, failure: "none"}
 }
+
+// Attempts, tokens and time recorded in the store, reserved before each attempt.
+#Spent: {attempts!: uint, tokens!: uint, elapsedMs!: uint, unknown!: uint}
+
+// One ranking, bound to its digest and to what it was judged against. Development and
+// audit defects are disjoint.
+#Freeze: {
+	experiment!:  #ID
+	ranking!:     #Digest
+	pinned!:      #Digest
+	development!: [#ID, ...#ID]
+	audit!:       [#ID, ...#ID]
+	repetitions!: #Limit & >=2
+	minimumMs!:   #Limit
+	charged!:     #Spent
+}
+
+// Ids, counts and arm order only. No patch, source or transcript fits here.
+#Audit: {
+	experiment!: #ID
+	ranking!:    #Digest
+	gained!:     [...#ID]
+	lost!:       [...#ID]
+	incomplete!: [...#ID]
+	rejected!:   [...#ID]
+	retained!:   [...#ID]
+	unstable!:   [...#ID]
+	verdict!:    "review" | "keep" | "inconclusive"
+	savedMs?:    number
+	noiseMs!:    uint
+	order!:      [...{defect!: #ID, arm!: "baseline" | "candidate", repetition!: #Limit}]
+	usage!:      #Spent
+}

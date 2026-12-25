@@ -102,3 +102,24 @@ Install `openevolve==0.4.1` in a Python 3.12 virtual environment, activate it, t
 ```
 
 OpenEvolve's evaluator sends the bundled rankings through the native sandbox. The controller checks each result against the original lookup. The seed and reverse order preserve all paths. Adding, dropping or duplicating a path fails, and an edit outside the approved programs never reaches the worker. `owners_first` counts synthetic cases where the right source comes first. It does not measure verified repairs. This command never starts a model or accepts new proposals.
+
+## Freeze and audit a ranking on macOS
+
+`audit-check.js` runs from `verify.nu` and exercises [the audit](audit.js) on synthetic defects. There is no command that audits a program you supply. The audit does not call a model. Like `ranking.py`, it takes only rankings from a set the controller approves. Admitting generated rankings later first needs a guard against hard-coded answers and at least 10 repetitions: a ranking that is right with chance p passes n repetitions with chance p^n.
+
+Each development attempt takes a reservation in the controller's private store before it runs, names its defect and marks that defect's family, which no audit may then use. Freezing records the total of those attempts and a pin: the code that decides (`compare.js`, `calibrate.js`, `audit.js`, `experiment.js`, `records.cue`), the Deno and CUE versions, every defect and check, the worker, the sandbox files and the seed. The audit reads the worker and sandbox files once, compares the pin and the development total again, and stages every attempt from those bytes. The audit defects put the owner first for one defect and second for another, so reversing the list loses.
+
+Opening the audit first proves the sandbox with a known-good ranking. It then checks every audit family and, only if all are unused, marks them spent in sorted order before any answer is read. A refusal spends nothing. A loss, an error or a kill leave the families used, so the same defects cannot judge a second ranking. Use one store for a controller: someone who can write it can delete the markers or copy it, and nothing here stops that.
+
+The ranking runs in a fresh sandbox for every candidate attempt, and the baseline's seed runs through the same sandbox, so both arms pay its cost. If the orders differ between repetitions the pair is unstable. A random ranking over two paths is unstable half the time with two repetitions and more often with more. A ranking that errors, times out, is killed or changes the paths has failed. The controller edits the first path and its own gate decides. A gate counts only if it fails the parent and passes the known repair, so a test edit, a missing gate or an always-pass gate cannot count as a fix. A sandbox that cannot start leaves the pair incomplete.
+
+Every attempt is reserved before it runs and settled with its elapsed time, also on an error. Usage must be a non-negative integer. An attempt with no usage is counted and reported as unknown. The report, written to the store after it is checked against the closed record, lists gained, lost, incomplete, rejected and retained defects, the noise, the order of arms and the usage. It never contains a patch.
+
+Check the openings with Spectron after verification:
+
+```sh
+log=$(mktemp)
+./saytw --script ./evolution/verify.nu > "$log"
+/bin/bash evolution/spectron/check.sh --audit "$log"
+rm "$log"
+```
