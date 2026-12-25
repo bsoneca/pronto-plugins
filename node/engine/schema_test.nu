@@ -55,6 +55,8 @@ def main [] {
 	test_a_replay_name_must_be_nnn_snake_sql
 	test_jail_google_and_egress_are_studios_builders_alone
 	test_the_release_rule_is_written_only_when_asked
+	test_the_release_rule_merges_into_a_say_json_with_other_keys
+	test_pronto_node_checks_the_rule_an_app_keeps_in_its_say_yaml
 	test_the_release_rule_runs_before_upstreams_deployment_rule
 	test_a_tenant_release_writes_only_what_its_publisher_may
 	test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_release
@@ -349,6 +351,88 @@ def test_the_release_rule_is_written_only_when_asked [] {
 	assert equal $w.exit_code 0 $w.stderr
 	assert equal (open --raw ($app | path join .say.json)) $held "an app that holds the rule keeps it"
 	rm -rf $app
+}
+
+def test_the_release_rule_merges_into_a_say_json_with_other_keys [] {
+	print "test the release rule merges into an app's .say.json that holds other keys and rules, keeping them and overwriting the keys of a stale deploy-node..."
+	let ruled = (cue-in export -t releaseRule=true ./node/engine/export -e files --out json)
+	assert equal $ruled.exit_code 0 $ruled.stderr
+	let app = (mktemp -d -t node-merge.XXXXXX | str trim | path expand)
+	let before = '{"say":{"release":{"rulemap":{"other":{"platform":"gcp","cmds":[{"do":"mine"}]},"deploy-node":{"platform":"k8s","priority":5,"cmds":[{"do":"stale"}]}}},"verify":{"rulemap":{"mine":{"cmds":[{"do":"keep"}]}}}},"extra":{"a":1}}'
+	$before | save -f ($app | path join .say.json)
+	$ruled.stdout | save -f ($app | path join ruled.json)
+	let w = (do { cd ($engine_dir | path join ../..); ^$nu.current-exe --no-config-file bin/write.nu ($app | path join ruled.json) $app } | complete)
+	assert equal $w.exit_code 0 $w.stderr
+	let after = (open ($app | path join .say.json))
+	assert equal $after.extra {a: 1} "a key of another host survives"
+	assert equal $after.say.verify.rulemap.mine.cmds.0.do "keep" "another verb's rules survive"
+	assert equal $after.say.release.rulemap.other.cmds.0.do "mine" "another release rule survives"
+	assert equal $after.say.release.rulemap."deploy-node".priority (-1) "the engine's rule overwrites a stale one's keys"
+	assert (($after.say.release.rulemap."deploy-node".cmds.0.do) | str contains "node/release.nu") "the engine's command is written"
+	rm -rf $app
+}
+
+def --wrapped run-pronto-node [...args: string]: nothing -> record {
+	do { cd ($engine_dir | path join ../..); ^sh bin/pronto-node ...$args } | complete
+}
+
+def test_pronto_node_checks_the_rule_an_app_keeps_in_its_say_yaml [] {
+	print "test bin/pronto-node compares the deploy-node rule an app keeps in its .say.yaml with the engine's, never rewrites it, fails before writing anything when it is stale, and takes --release-rule anywhere..."
+	let ruled = (cue-in export -t releaseRule=true ./node/engine/export -e files --out json)
+	assert equal $ruled.exit_code 0 $ruled.stderr
+	let rule = (($ruled.stdout | from json | get ".say.json").text | from json | get say.release.rulemap."deploy-node")
+	let root = (mktemp -d -t node-yaml.XXXXXX | str trim | path expand)
+	let say_json = '{"say":{"verify":{"rulemap":{"mine":{"cmds":[{"do":"keep"}]}}}}}'
+	# an app folder with a space in its name, its .say.yaml written as JSON (YAML too: every key is quoted)
+	let make = {|name, yaml|
+		let d = ($root | path join $name)
+		mkdir $d
+		"" | save -f ($d | path join release.cue)
+		$say_json | save -f ($d | path join .say.json)
+		if $yaml != null { $yaml | save -f ($d | path join .say.yaml) }
+		$d
+	}
+	let yaml_of = {|r| ({say: {release: {rulemap: {"deploy-node": $r}}}} | to json) }
+	let equal = (do $make "an equal app" (do $yaml_of $rule))
+	let stale = (do $make "stale" (do $yaml_of ($rule | update priority (-3))))
+	let plain = (do $make "plain" null)
+	let broken = (do $make "broken" "say: [")
+	let untouched = {|d| assert equal (open --raw ($d | path join .say.json)) $say_json $"($d)/.say.json was rewritten" }
+
+	let ok = (run-pronto-node --engine $equal)
+	assert equal $ok.exit_code 0 $ok.stderr
+	do $untouched $equal
+	let ok_flag = (run-pronto-node --engine $equal --release-rule)
+	assert equal $ok_flag.exit_code 0 $ok_flag.stderr
+	do $untouched $equal
+	assert equal (open --raw ($equal | path join .say.yaml)) (do $yaml_of $rule) "the app's .say.yaml is never rewritten"
+
+	rm -rf ($equal | path join node)
+	# a stale rule among good apps: non-zero, the engine's rule printed, nothing written in any folder
+	let bad = (run-pronto-node --engine $equal $stale $plain --release-rule)
+	assert ($bad.exit_code != 0) "a stale rule must fail the run"
+	assert ($bad.stderr | str contains "stale/.say.yaml's deploy-node rule is not the engine's") $bad.stderr
+	assert ($bad.stderr | str contains '"priority":-1') "the engine's rule is printed"
+	assert (not ($bad.stderr | str contains "an equal app/.say.yaml's")) "an app whose rule is the engine's is not named"
+	for d in [$equal $stale $plain] {
+		assert (not ($d | path join node | path exists)) $"($d) was written before the stale rule failed the run"
+		do $untouched $d
+	}
+
+	let unparsable = (run-pronto-node --engine $broken)
+	assert ($unparsable.exit_code != 0) "a .say.yaml that does not parse must fail the run"
+	assert ($unparsable.stderr | str contains "cannot be parsed") $unparsable.stderr
+	assert (not ($broken | path join node | path exists)) "nothing is written for an unparsable .say.yaml"
+
+	# no rule in .say.yaml: .say.json holds it only with the flag, given after the folder
+	let none = (run-pronto-node --engine $plain)
+	assert equal $none.exit_code 0 $none.stderr
+	do $untouched $plain
+	let flagged = (run-pronto-node --engine $plain --release-rule)
+	assert equal $flagged.exit_code 0 $flagged.stderr
+	assert equal (open ($plain | path join .say.json) | get say.release.rulemap."deploy-node") $rule "the flag after the folder merges the rule"
+	assert equal (open ($plain | path join .say.json) | get say.verify.rulemap.mine.cmds.0.do) "keep" "the app's other keys survive"
+	rm -rf $root
 }
 
 def test_the_release_rule_runs_before_upstreams_deployment_rule [] {

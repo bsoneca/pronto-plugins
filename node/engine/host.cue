@@ -14,7 +14,8 @@
 // The rule is written only for an app that asks for it (`bin/pronto-node --engine --release-rule`, the
 // `releaseRule` tag of ./export): it takes over `./saytw release@k8s`, which an app that releases to the node by
 // another path (Bonk Chess's release-cron, until P5-H) must not have changed by a regeneration (PRONTO-1891).
-// Without it `.say.json` is not written at all, so an app that holds the rule keeps it (the merge only adds keys).
+// Without it `.say.json` is not written at all; an app that keeps the rule in its own `.say.yaml` is not
+// rewritten: bin/pronto-node compares that rule with this one and fails when it is stale (PRONTO-1893).
 @extern(embed)
 
 package engine

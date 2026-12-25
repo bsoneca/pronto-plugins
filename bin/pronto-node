@@ -2,7 +2,9 @@
 # Writes the node release engine (node/engine/, node/README.md) into apps whose release.cue holds
 # Node: node.#Release, each file regenerated:
 #   bin/pronto-node --engine [--release-rule] <app-dir>...
-# --release-rule also merges the release@k8s rule into each app's .say.json (an app that has it keeps it without the flag).
+# --release-rule (anywhere after --engine) merges the release@k8s rule into the .say.json of each app that does not hold it in its
+# .say.yaml. An app that holds `deploy-node` in its .say.yaml is not rewritten: its rule is compared with the engine's, and a stale one
+# fails the run with the rule to put there. Any other app's .say.json is not touched without the flag.
 # Or the node host files (node/host/, node/README.md, "The node host") into the folder that holds a node's values:
 #   bin/pronto-node --host <dir>...
 # which writes <dir>/node-host/{docker-gc.sh,dapr-heal.sh,disk-watch.sh,host.nu,kubelet.nu,k3s-apply.nu,registries.nu,schema/host.cue}, each regenerated.
@@ -11,19 +13,50 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 usage="usage: pronto-node --engine [--release-rule] <app-dir>... | --host <dir>..."
 case "${1:-}" in --engine | --host) mode=$1 ;; *) echo "$usage" >&2; exit 2 ;; esac
 shift
-tag=
-if [ "$mode" = --engine ] && [ "${1:-}" = --release-rule ]; then tag="-t releaseRule=true"; shift; fi
+# --release-rule may stand anywhere among the arguments (an app dir is never named like a flag).
+rule=
+for a in "$@"; do
+	shift
+	if [ "$a" = --release-rule ]; then rule=1; else set -- "$@" "$a"; fi
+done
+if [ -n "$rule" ] && [ "$mode" != --engine ]; then echo "$usage" >&2; exit 2; fi
 [ $# -ge 1 ] || { echo "$usage" >&2; exit 2; }
 case "$1" in -*) echo "$usage" >&2; exit 2 ;; esac
 files=$(mktemp)
-trap 'rm -f "$files"' EXIT
+ruled=$(mktemp)
+trap 'rm -f "$files" "$ruled"' EXIT
 if [ "$mode" = --engine ]; then export_pkg=./node/engine/export; else export_pkg=./node/host/export; fi
-# shellcheck disable=SC2086
-(cd "$here" && ./saytw --script tools.nu cue export $tag $export_pkg -e files --out json) > "$files"
+(cd "$here" && ./saytw --script tools.nu cue export $export_pkg -e files --out json) > "$files"
+if [ "$mode" = --engine ]; then
+	(cd "$here" && ./saytw --script tools.nu cue export -t releaseRule=true $export_pkg -e files --out json) > "$ruled"
+fi
+# An app records the opt-in in its own files: a `deploy-node` rule in its hand-kept .say.yaml (pronto's .say.json is generated and
+# would drop a rule written there). That file is never rewritten: its rule is compared with the engine's, and a stale one fails the
+# run before anything is written. An app without it gets the rule in its .say.json only with --release-rule.
+# held <app>: prints the app's .say.yaml deploy-node rule, canonical, or nothing; a .say.yaml that does not parse stops the run.
+held() {
+	[ -f "$1/.say.yaml" ] || return 0
+	parsed=$(cd "$here" && ./saytw --script tools.nu cue export yaml: "$1/.say.yaml" --out json) || { echo "pronto-node: $1/.say.yaml cannot be parsed" >&2; exit 2; }
+	printf '%s\n' "$parsed" | jq -S -c '.say.release.rulemap["deploy-node"]? // empty' || { echo "pronto-node: $1/.say.yaml has an unexpected shape" >&2; exit 2; }
+}
+if [ "$mode" = --engine ]; then
+	want=$(jq -S -c '.[".say.json"].text | fromjson | .say.release.rulemap["deploy-node"]' "$ruled")
+	stale=
+	for dir in "$@"; do
+		app=$(cd "$dir" && pwd)
+		[ -f "$app/release.cue" ] || { echo "pronto-node: $app has no release.cue" >&2; exit 2; }
+		have=$(held "$app")
+		[ -z "$have" ] || [ "$have" = "$want" ] || stale="$stale$app/.say.yaml's deploy-node rule is not the engine's: replace it with $want
+"
+	done
+	[ -z "$stale" ] || { printf 'pronto-node: %s' "$stale" >&2; exit 1; }
+fi
 for dir in "$@"; do
 	app=$(cd "$dir" && pwd)
-	if [ "$mode" = --engine ]; then
-		[ -f "$app/release.cue" ] || { echo "pronto-node: $app has no release.cue" >&2; exit 2; }
+	list=$files
+	if [ "$mode" = --engine ] && [ -n "$rule" ]; then
+		have=$(held "$app")
+		[ -n "$have" ] || list=$ruled
 	fi
-	(cd "$here" && ./saytw --script tools.nu nu bin/write.nu "$files" "$app")
+	(cd "$here" && ./saytw --script tools.nu nu bin/write.nu "$list" "$app")
 done
