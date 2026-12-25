@@ -630,7 +630,8 @@ a[href] { color: #0000EE; text-decoration-line: underline; }
 mark { background-color: #FFFF00; color: #000000; }
 hr { margin-block: .5em; border: 1px solid #9A9A9A; }
 th { text-align: center; }
-button, input[type=submit], input[type=button], input[type=reset] { text-align: center; color: #000000; background-color: #EFEFEF; border: 1px solid #767676; border-radius: 3px; padding: 1px 6px; font: 13.3333px system-ui; }
+button, input[type=submit], input[type=button], input[type=reset] { box-sizing: border-box; text-align: center; color: #000000; background-color: #EFEFEF; border: 1px solid #767676; border-radius: 3px; padding: 1px 6px; font: 13.3333px system-ui; }
+select { box-sizing: border-box; }
 input, textarea, select { color: #000000; background-color: #FFFFFF; border: 1px solid #767676; border-radius: 2px; padding: 1px 2px; font: 13.3333px system-ui; }
 textarea { padding: 2px; }
 img { display: inline; }

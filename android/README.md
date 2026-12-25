@@ -29,10 +29,11 @@ In terminal mode, `build@android` bundles the interpreter (`android/terminal/bun
 
 ### CSS the terminal draws
 
-Beyond the basics, three things the app's stylesheets use are drawn, and the rest of each stays in the unsupported log.
+Beyond the basics, four things the app's stylesheets use are drawn, and the rest of each stays in the unsupported log.
 
 - `@import "x.css";` (or `url(x.css)`) in a sheet's leading run (after comments, `@charset`, `@layer` statements and other imports, as CSS allows) is inlined where it stands by `bundle.ts`, from the file beside the importing sheet or else under `shell/` (omnishell injects a screen's sheet as a style, so on the web its imports are the page's). The rewritten sheet is an asset of the debug, release and rehearsal source sets (`build/generated/terminal-css`), which outrank `main`, whose `../../shell` holds the original. An import of another origin, outside `shell/`, with a media, layer or supports condition, after another rule, repeating a sheet in progress or naming a missing file is still reported.
 - `grid-template-columns` of unequal tracks (`1fr 2fr`, `120px 1fr`, `repeat(2, 1fr) 80px`, `minmax(x, 1fr)`) draws each grid row as a horizontal container of weighted and fixed-width cells (a weight is the cell's width in dp, gaps included). `auto`, `min-content`, `auto-fit` of unequal tracks, a cell spanning fixed and flexible tracks and `display: contents` children are reported.
+- `flex-wrap: wrap`: a child that grows takes a whole line when its `flex-basis` is `100%`, and otherwise its content's width. It does not then grow to fill its line, as it would in a browser.
 - `position: fixed` with an inset on each axis, on a fullscreen page (`<html data-display="fullscreen">`, where the page is the screen), is a layer over the screen: the root becomes an overlap of the page and the layers; `inset: 0` stretches to the whole screen, and an edge pinned (`left: 0; right: 0; bottom: 0`, or `top: 8px; right: 12px`) is aligned there with its insets as margins. On any other page the page scrolls and a layer would scroll with it, so `position: fixed` stays reported; so does one with no inset on an axis, `absolute` and `sticky`.
 
 ### The whole screen

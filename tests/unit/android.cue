@@ -265,6 +265,9 @@ cases: {
 		{get: "items.0"},
 		{value: "$", holds: {accessibility: {type: "radio", is_checked: true}, border: {corner_radius: 10}}},
 		{get: "actions.0.url", matches: "^pronto://tap/e[0-9]+$"},
+		{call: "android.render", args: [#"<input type="radio" checked>"#, "input { padding: 8px }"]},
+		{get: "items.0"},
+		{get: "paddings", matches: "^undefined$", why: "an app's padding for its text fields leaves the mark its room"},
 	]}
 
 	"ids are stable across compiles and name the element": {suite: "android", steps: [
@@ -378,7 +381,7 @@ cases: {
 	"a single-column grid is a vertical container spaced by the row gap; justify-self places a child": {suite: "android", steps: [
 		{call: "android.render", args: [#"<form class="f"><label>Name <input></label><button>Go</button></form>"#, ".f { display: grid; gap: 12px } .f label { display: grid; gap: 4px } .f button { justify-self: start; min-height: 2.75rem }"]},
 		{get: "items.0"},
-		{value: "$", holds: {type: "container", orientation: "vertical", item_spacing: 12, items: [{orientation: "vertical", item_spacing: 4}, {type: "text", text: "Go", alignment_horizontal: "left", width: {type: "wrap_content"}, height: {type: "wrap_content", min_size: {value: 48}}}]}, why: "min-height 2.75rem is the content box: 44 and the button's padding and border"},
+		{value: "$", holds: {type: "container", orientation: "vertical", item_spacing: 12, items: [{orientation: "vertical", item_spacing: 4}, {type: "text", text: "Go", alignment_horizontal: "left", width: {type: "wrap_content"}, height: {type: "wrap_content", min_size: {value: 44}}}]}, why: "min-height 2.75rem is the button's border box, padding and border in it, as a browser's default is"},
 	]}
 
 	"flex rows and columns: direction, gap, justify, align, grow, wrap": {suite: "android", steps: [
@@ -405,6 +408,16 @@ cases: {
 		{use: "page"},
 		{get: "items.3"},
 		{value: "$", holds: {layout_mode: "wrap", item_spacing: 4, line_spacing: 8}},
+		{call: "android.render", args: [#"<div class="w"><b class="chip">Mathematics</b><i class="line">bar</i></div>"#,
+			".w { display: flex; flex-wrap: wrap } .w > * { flex: 1 } .w .chip { max-width: 90px } .w .line { flex-basis: 100% }"]},
+		{get: "items.0.items"},
+		{map: {get: "width"}},
+		{value: "$", expect: [{type: "wrap_content", max_size: {value: 90}, constrained: true}, {type: "match_parent"}], why: "a wrapping row has no width to share: its child has its content's or, by its basis, a whole line"},
+		{call: "android.render", args: [#"<div class="w"><button>Go</button></div>"#, ".w { display: flex; flex-wrap: wrap } button { padding: 8px; min-height: 44px }"]},
+		{get: "items.0.items.0.height", expect: {type: "wrap_content", min_size: {value: 44}}, why: "a wrapping line has no height to stretch to before its children give it one"},
+		{call: "android.render", args: [#"<div class="c"><i></i><i class="end"></i></div>"#, ".c { display: flex; flex-direction: column; align-items: center } i { width: 56px; height: 56px; background: #f00 } .end { align-self: flex-end }"]},
+		{get: "items.0.items"},
+		{map: {get: "alignment_horizontal"}, expect: ["center", "right"], why: "a child of a set width is placed as the column says, as one of its content's width is"},
 	]}
 
 	"an auto margin in a flex row stands for the free space": {suite: "android", steps: [
