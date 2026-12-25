@@ -770,6 +770,45 @@ Deno.test("a cue inside a holder, through a slot.ts from before the -w tickets, 
   }
 });
 
+Deno.test("a gate's nested cue waits for an aged weighted head that fits beside the gate, and passes one the gate's weight blocks (PRONTO-1861)", async () => {
+  const dir = await Deno.makeTempDir();
+  const holder = await hold(dir, 3);
+  try {
+    // A top-level weighted cue ticket, aged (queued at the epoch), small enough that the nested claim also fits the cue budget beside it.
+    const ticket = `${dir}/pool/cue-queue/000000000000001-${holder.pid}-w`;
+    for (const [budget, waits] of [["16", true], ["8", false]] as const) {
+      await Deno.mkdir(`${dir}/pool/cue-queue`, { recursive: true });
+      await Deno.writeTextFile(ticket, "7 mem=1 cores=1 cue waiting");
+      const child = new Deno.Command(`${deno}/deno`, {
+        args: ["run", "-A", "--no-config", "--no-lock", slotPath, "--mem", "1", "--what", "nested", "--", "true"],
+        cwd: dir, env: envOf(dir, { STACK_BUDGET: budget, STACK_JOB: String(holder.pid), CUE_MEM_GB: "8", CUE_CORES: "10" }), clearEnv: true, stdout: "piped", stderr: "piped",
+      }).spawn();
+      const out = child.output();
+      const finished = async (ms: number) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try { return await Promise.race([out.then(() => true), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), ms)))]); } finally { clearTimeout(timer); }
+      };
+      try {
+        if (waits) {
+          // Weight 3 held, the head 7 of 16: it fits, so the gate's nested claim waits for it, and goes when it is gone.
+          assert(!await finished(6_000), "the nested claim passed a head that fits beside the gate");
+          await Deno.remove(ticket);
+        }
+        assert(await finished(30_000), `budget ${budget}: the nested claim did not run`);
+        const r = await out;
+        assertEquals(r.code, 0, text(r.stderr));
+        if (waits) assertMatch(text(r.stderr), /waited over 600 s at the head of the cue line \(CUE_HEAD_WAIT\)/);
+        else assert(!/CUE_HEAD_WAIT/.test(text(r.stderr)), "the head does not fit beside the gate (3 + 7 of 8): nothing to wait for");
+      } finally {
+        try { child.kill("SIGKILL"); } catch { /* done */ }
+        await Deno.remove(ticket).catch(() => {});
+      }
+    }
+  } finally {
+    await holder.release();
+  }
+});
+
 Deno.test("a partial vet does not teach its key's cores", async () => {
   const dir = (await Deno.makeTempDir()) + "/m";
   await Deno.mkdir(dir);

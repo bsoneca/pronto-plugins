@@ -128,8 +128,11 @@
 //   pool's lock only when both admit, so it holds nothing while it waits. A nested one (a holder above
 //   it) weighs none and waits in the cue line behind the nested tickets older than its own only: waiting
 //   behind a top-level ticket that waits for the cores its own holder keeps would wait for ever. A top-level ticket at the head
-//   of the cue line that fits by itself and has waited over CUE_HEAD_WAIT seconds (600) is waited for by the nested claims newer than it, but
-//   not by those under a holder that keeps stack weight when that ticket is a weighted one (PRONTO-775). Without
+//   of the cue line that fits by itself and has waited over CUE_HEAD_WAIT seconds (600) is waited for by the nested claims newer than it
+//   (PRONTO-775), except those under a holder that keeps stack weight when that ticket is a weighted one that would not be admitted
+//   now beside everything held (or that a release or a short memory keeps out): it may wait for that holder, which waits for them
+//   (headBlocked, PRONTO-1861). A weighted ticket that would be admitted now is waited for, so a gate's nested evaluations cannot
+//   pass it for ever, and it goes next (a heavy ticket, weight 4 or more, behind a heavy holder or other tickets is not: its memory need is unknown). Without
 //   --weight a --mem job weighs none, as before. --mem-learn <file> writes its peak (GB) there at the
 //   end, for the wrapper's next run; --cores-learn <file> the cores it kept busy at its busiest (the peak of its
 //   CPU use over 10 s windows, capped at GOMAXPROCS, once it ran 5 s: a run that failed only raises it);
@@ -1009,18 +1012,35 @@ export const agedHead = <T extends { name: string; nested?: boolean; mem: number
   if (!head || head.nested || !(now - Number(head.name.split("-")[0]) > waitMs)) return undefined;
   return memAdmits(memHeld, 0, head.mem, memBudget) && memAdmits(coresHeld, 0, head.cores, coresBudget) ? head : undefined;
 };
-// The ticket a NESTED claim waits for instead of passing it: the aged head, except when that head is a weighted ticket and a holder above
-// the claim keeps stack weight (`weightAbove`, the largest weight among the live holders above it): the head then waits for weight that holder
-// owns, and the holder waits for this claim, so waiting for the head would wait for ever (the deadlock blockedOnHolder keeps out, PRONTO-892).
-export const nestedBarrier = <T extends { weighted: boolean }>(head: T | undefined, nested: boolean, weightAbove: number): T | undefined =>
-  nested && head && !(head.weighted && weightAbove > 0) ? head : undefined;
+// Whether the machine's memory may keep the aged head out (PRONTO-1861). Its own claim makes two checks. The cue line's: the machine's free
+// memory under CUE_MIN_FREE_PCT (`cueMin`), the head of the line let through while no cue memory is held (`memHeld`), read as the claim reads it.
+// A heavy claim's (weight at least memMinWeight): STACK_MIN_FREE_PCT, and the memory its label used last time, which the ticket does not
+// carry and which is kept per checkout, so another claim cannot read it. A heavy head that is not the first of its line (`heavyBehind`: a
+// heavy holder beside it, or tickets ahead) is therefore taken as kept, whatever the free memory: the nested claim passes it, as before.
+export const headMemoryKept = (free: number | null, cueMin: number, memHeld: number, heavyBehind: boolean) =>
+  vetoed(free, cueMin, memHeld === 0) || heavyBehind;
+// Whether the aged weighted head is kept out by anything a holder above a nested claim could own, or by anything else that does not end
+// by itself (PRONTO-1861). It is not blocked only when it would be admitted now, beside every holder as they are: its weight fits the
+// weight held and the weight of the tickets ahead of it on the cores' line (`admits`), and `kept` is false: no release holds the machine
+// and the machine's memory does not keep it out (headMemoryKept). A head blocked by the weight of one holder, or by two gates'
+// together, must not be waited for: each gate waits for its own nested claim, which would wait for the head, which waits for the gates.
+// Holding a nested claim back is safe only when the head goes at once.
+export const headBlocked = (head: { weighted: boolean; weight: number }, used: number, aheadOnCores: number, budget: number, kept: boolean) =>
+  head.weighted && (kept || !admits(used, head.weight, aheadOnCores, budget));
+// The ticket a NESTED claim waits for instead of passing it: the aged head, except when that head is a weighted ticket that is blocked by what
+// a holder above the claim keeps (`blocked`, headBlocked; `weightAbove`, the largest weight among the live holders above it): the head then
+// waits for weight that holder owns, and the holder waits for this claim, so waiting for the head would wait for ever (the deadlock
+// blockedOnHolder keeps out, PRONTO-892). A weighted head that fits beside the holder is waited for as an unweighted one is: a gate's nested
+// cues, which always run under weight, would otherwise pass it for ever (PRONTO-1861).
+export const nestedBarrier = <T extends { weighted: boolean }>(head: T | undefined, nested: boolean, weightAbove: number, blocked: boolean): T | undefined =>
+  nested && head && !(head.weighted && weightAbove > 0 && blocked) ? head : undefined;
 // The cores a run kept busy at its busiest (PRONTO-775): the peak of its CPU use averaged over `windowS` seconds, from samples of
 // (seconds since the run started, CPU seconds used so far). A window shorter than 5 s measures the start, not the run, so a run shorter
-// than that has no peak (0). A run shorter than the window is averaged over its whole length.
+// than that has no peak (0). A run shorter than the window is averaged over its whole length. Samples are in time order: the start of each
+// window only moves forward, so a run is one sweep (PRONTO-1861).
 export const peakCores = (samples: { t: number; cpu: number }[], windowS = 10): number => {
-  let peak = 0;
+  let peak = 0, j = 0;
   for (let i = 0; i < samples.length; i++) {
-    let j = 0;
     while (j < i && samples[i].t - samples[j + 1].t >= windowS) j++;
     const span = samples[i].t - samples[j].t;
     if (span >= 5) peak = Math.max(peak, (samples[i].cpu - samples[j].cpu) / span);
@@ -1752,8 +1772,25 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       const foreignWaits = other.held + other.ahead > 0 && admits(used, weight, ahead0, budget) && !admits(usedAdm, weight, ahead, budget);
       const why = (s: string) => ({ why: taken ? `held: a release (${blocker.what}, pid ${blocker.pid}) ${releasing.length ? "holds the machine" : "waits for it"}${loadNote}: ${where}: ${s}` : `${where}: ${s}`, ahead: older.length, coresAhead: coresOlder.length, used: usedAdm, memHeld, held: taken || foreignWaits });
       // A nested claim does not pass a top-level ticket that has waited over CUE_HEAD_WAIT at the head of the cue line (PRONTO-775).
-      const barrier = nestedBarrier(agedHead(inLine, Date.now(), cueHeadWaitMs, memHeld, coresHeld, cueMem, cueCores), nested,
-        Math.max(0, ...holders.filter((h) => live.includes(h.pid)).map((h) => h.weight)));
+      const aged = agedHead(inLine, Date.now(), cueHeadWaitMs, memHeld, coresHeld, cueMem, cueCores);
+      const weightAbove = Math.max(0, ...holders.filter((h) => live.includes(h.pid)).map((h) => h.weight));
+      // Read only when it decides: a nested claim under a holder that keeps weight, behind an aged weighted head. The head is kept out
+      // whatever the weight held when a release holds the machine here or in another account's pool, or the machine's memory may veto it
+      // (headMemoryKept). A cue-line ticket is always a job's (only --weight/--mem makes one, with job set), so it
+      // meets no free-slot, fixed-port or shared-memory refusal. The tickets ahead of it count as its own claim
+      // counts them (backfillOf, aheadOf).
+      let blocked = false;
+      if (nested && aged?.weighted && weightAbove > 0) {
+        const headOlder = before(coresTickets, aged.name.replace(/-w$/, ""));
+        const headAhead = aged.release ? aheadOf(headOlder, true, false)
+          : backfillOf(headOlder.map((t) => ({ weight: t.weight, release: t.release, queued: Number(t.name.split("-")[0]) })),
+            used, holders.filter((h) => h.release).reduce((n, h) => n + h.weight, 0), budget, Date.now(), stackHeadWaitMs).ahead;
+        const heavyBehind = aged.weight >= memMinWeight() && (headOlder.length > 0 || holders.some((h) => h.weight >= memMinWeight()));
+        const kept = hold || nestedOfRelease || (!aged.release && !!await foreignHold())
+          || headMemoryKept(await freeMemoryPct(), Number(Deno.env.get("CUE_MIN_FREE_PCT") ?? 20), memHeld, heavyBehind);
+        blocked = headBlocked(aged, used, headAhead, budget, kept);
+      }
+      const barrier = nestedBarrier(aged, nested, weightAbove, blocked);
       if (barrier) return why(`behind ${barrier.what}: a top-level claim that has waited over ${Math.round(cueHeadWaitMs / 1000)} s at the head of the cue line (CUE_HEAD_WAIT)`);
       if (line === "cue") {
         const memAhead = cueOlder.reduce((n, o) => n + o.mem, 0), coresAheadCue = cueOlder.reduce((n, o) => n + o.cores, 0);

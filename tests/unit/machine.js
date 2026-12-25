@@ -1127,27 +1127,93 @@ export async function gateNested() {
 export async function headBarrier() {
   const slot = await import("../../harness/files/tests/slot.ts");
   const now = 10_000_000;
-  const top = (queued, o = {}) => ({ name: `${queued}-7-w`, weighted: true, nested: false, mem: 10, cores: 2, ...o });
+  const top = (queued, o = {}) => ({ name: `${queued}-7-w`, weighted: true, weight: 7, nested: false, mem: 10, cores: 2, ...o });
   const old = top(now - 11 * 60_000), fresh = top(now - 9 * 60_000);
   const head = (line, held = [0, 0]) => slot.agedHead(line, now, 600_000, held[0], held[1], 64, 10);
   return {
     aged: head([old])?.name, fresh: head([fresh])?.name ?? null,
     notAtHead: head([{ ...old, name: `${now - 20 * 60_000}-8`, nested: true }, old])?.name ?? null,
     doesNotFit: head([old], [60, 0])?.name ?? null,
-    nestedWaits: slot.nestedBarrier(head([old]), true, 0)?.name,
-    topLevelNever: slot.nestedBarrier(head([old]), false, 0)?.name ?? null,
-    underWeightedHolder: slot.nestedBarrier(head([old]), true, 6)?.name ?? null,
-    unweightedUnderHolder: slot.nestedBarrier(head([top(now - 11 * 60_000, { weighted: false })]), true, 6)?.name,
-    noHead: slot.nestedBarrier(undefined, true, 0) ?? null,
+    nestedWaits: slot.nestedBarrier(head([old]), true, 0, false)?.name,
+    topLevelNever: slot.nestedBarrier(head([old]), false, 0, false)?.name ?? null,
+    // A gate holds 6 of 64 and the head (7) fits beside it: its nested claim waits for the head (it passed it for ever before PRONTO-1861).
+    underWeightedHolder: slot.nestedBarrier(head([old]), true, 6, slot.headBlocked(old, 6, 0, 64, false))?.name ?? null,
+    unweightedUnderHolder: slot.nestedBarrier(head([top(now - 11 * 60_000, { weighted: false })]), true, 6, false)?.name,
+    noHead: slot.nestedBarrier(undefined, true, 0, false) ?? null,
+  };
+}
+// PRONTO-1861: a nested claim passes an aged weighted head only while that head is kept out by what a holder keeps, never when waiting for
+// it could end in a deadlock between gates. Budget 64; the head weighs 7, claims 10 GB and 2 cores of a 64 GB, 10 core cue budget.
+export async function headBarrierHolders() {
+  const slot = await import("../../harness/files/tests/slot.ts");
+  const now = 10_000_000;
+  const old = { name: `${now - 11 * 60_000}-7-w`, weighted: true, weight: 7, nested: false, mem: 10, cores: 2 };
+  const agedAt = (memHeld = 0, coresHeld = 0) => slot.agedHead([old], now, 600_000, memHeld, coresHeld, 64, 10);
+  // What a nested claim under a gate of `above` weight does, the pool holding `used` weight, `ahead` weight of tickets before the head
+  // on the cores' line, `kept` a release or a short memory.
+  const nestedUnder = (above, used, { ahead = 0, kept = false, memHeld = 0, coresHeld = 0 } = {}) => {
+    const h = agedAt(memHeld, coresHeld);
+    return slot.nestedBarrier(h, true, above, h ? slot.headBlocked(h, used, ahead, 64, kept) : false)?.name ?? null;
+  };
+  return {
+    // One gate (6) holds: the head fits beside it, so the nested claim waits and the head goes next.
+    oneGateHeadFits: nestedUnder(6, 6),
+    // One gate (60) holds: the head (7) does not fit beside it (67 > 64), so the nested claim passes, as before.
+    oneGateHeadBlocked: nestedUnder(60, 60),
+    // Two gates (A 30, B 30), the head fits beside A alone (37) and beside B alone, not beside both (67): both nested claims pass, or the
+    // gates, the head and the nested claims would wait for each other. Each gate's view is the same.
+    twoGatesBothPass: [nestedUnder(30, 60), nestedUnder(30, 60)],
+    // The same two gates once A has finished: the head fits (37), so B's nested claim waits for it.
+    twoGatesOneLeft: nestedUnder(30, 30),
+    // A gate (6) and an unrelated run (58) hold 64: blocked, the nested claim passes though the gate alone would leave room.
+    gateAndOtherRun: nestedUnder(6, 64),
+    // Tickets ahead of the head on the cores' line reserve the room: 6 held, 55 ahead, the head does not fit.
+    ticketsAheadBlock: nestedUnder(6, 6, { ahead: 55 }),
+    // A release that holds the machine or a short memory keeps a head out whatever the weight held.
+    keptOut: nestedUnder(6, 6, { kept: true }),
+    // The machine's memory. 30% free; the cue line's limit (CUE_MIN_FREE_PCT) keeps the head out above it (with the stack's limit, which a
+    // light head never meets, read first it was missed). A heavy head behind another heavy holder or tickets is taken as kept: its need is not
+    // in its ticket. The head of an empty pool is let through the cue line's check while no cue memory is held.
+    memory: {
+      cueLimitAbove: slot.headMemoryKept(30, 40, 4, false),
+      cueLimitBelow: slot.headMemoryKept(30, 20, 4, false),
+      heavyBehind: slot.headMemoryKept(60, 20, 4, true),
+      cueHeadOfEmptyPool: slot.headMemoryKept(30, 40, 0, false),
+      unreadable: slot.headMemoryKept(null, 40, 4, false),
+    },
+    // The cue budget: the head must fit it by itself to be aged at all. By memory it does not (60 of 64 GB held, it claims 10): no head, the
+    // nested claim passes; by cores it does not (9 of 10 held, it claims 2): the same. It fits, with weight blocking it: passes.
+    cueMemoryShort: nestedUnder(6, 6, { memHeld: 60 }),
+    cueCoresShort: nestedUnder(6, 6, { coresHeld: 9 }),
+    cueFitsWeightBlocks: nestedUnder(60, 60, { memHeld: 50 }),
+    cueFitsWeightFits: nestedUnder(6, 6, { memHeld: 50 }),
+    // The gate dies while the barrier is up: its weight and its place above the claim go. Blocked while it lived (60 held), the claim then
+    // passed; with the gate gone nothing is above the claim and nothing is held, so the claim waits for the head, which fits and goes.
+    holderDies: { alive: nestedUnder(60, 60), gone: slot.nestedBarrier(agedAt(), true, 0, slot.headBlocked(old, 0, 0, 64, false))?.name ?? null },
+    // The gate dies while the claim waits behind the head (6 held, then 0): still the head's, until the head goes.
+    holderDiesWaiting: { alive: nestedUnder(6, 6), gone: slot.nestedBarrier(agedAt(), true, 0, slot.headBlocked(old, 0, 0, 64, false))?.name ?? null },
   };
 }
 // PRONTO-775: cores learned are the peak of a 10 s moving average, capped at GOMAXPROCS.
 export async function coresPeak() {
   const slot = await import("../../harness/files/tests/slot.ts");
+  // PRONTO-1861: one sweep gives what the window of each sample, found from the start, gives (20k samples, uneven spacing, bursts).
+  const long = Array.from({ length: 20_000 }, (_, i) => ({ t: i * 0.5 + (i % 7) * 0.01, cpu: i * 0.9 + (i % 50 < 10 ? i % 50 * 3 : 0) + Math.floor(i / 1000) * 40 }));
+  const naive = (samples, windowS = 10) => {
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) {
+      let j = 0;
+      while (j < i && samples[i].t - samples[j + 1].t >= windowS) j++;
+      const span = samples[i].t - samples[j].t;
+      if (span >= 5) peak = Math.max(peak, (samples[i].cpu - samples[j].cpu) / span);
+    }
+    return peak;
+  };
   // 20 s: busy at 7 cores for 10 s, then 1 core: the whole-run average is 4, the peak 7
   const series = Array.from({ length: 21 }, (_, t) => ({ t, cpu: t <= 10 ? 7 * t : 70 + (t - 10) }));
   return {
     peak: slot.peakCores(series), average: series.at(-1).cpu / 20,
+    longSameAsFromStart: slot.peakCores(long) === naive(long) && naive(long) > 0,
     short: slot.peakCores([{ t: 0, cpu: 0 }, { t: 3, cpu: 9 }]),
     wholeRun: slot.peakCores([{ t: 0, cpu: 0 }, { t: 6, cpu: 12 }]),
     learned: slot.coresLearned(slot.peakCores(series), 4, 0, 7),
