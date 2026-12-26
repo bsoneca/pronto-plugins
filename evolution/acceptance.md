@@ -41,6 +41,13 @@
 - REC-4: Each arm's archive holds branches from its own arm only, and an entry has no field for audit data.
 - REC-5: This builds the gate and the decision only. OpenEvolve does not yet choose which failures GEPA sees, no comparison has run, and the fixtures are synthetic: a result on them checks the contract and never shows that recursion helps.
 
+## Refuse a revision that does less
+
+- KEPT-1: A revision fails when a planted defect that a kept case caught is caught by neither that case nor a new one, whether the case, its driver or a helper changed. A case that already existed is no replacement, and neither is one that fails on the good program. A defect with no place in the revised program is a question.
+- KEPT-2: Edits to the rules, the gate or an unlisted path, a link, a second spelling of a name, a new name outside plain ASCII, and a document or test file that is gone although the merged change kept it each fail. One that moved unchanged within its role, and holds no prompt tag, is a question.
+- KEPT-3: Every other change is one question, new files and generated output included. One answer covers one exact revision of one case with the same hints, and never overrides a refusal.
+- KEPT-4: A tag that only the reviewer's prompt uses fails in any text file that did not hold it, and in a file name.
+
 ## Score review findings
 
 - FIND-1: Intervals match values worked out by hand from every possible resample. A gain that one change carries keeps today's instruction. The order of changes does not alter the report. An interval that touches zero is no gain, with any number of runs.

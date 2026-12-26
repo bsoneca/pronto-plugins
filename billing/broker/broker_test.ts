@@ -24,7 +24,7 @@ const TRIAL = { months: 3, plans: ["analysis"], remindDays: 7 };
 
 // `replicas` brokers share one store (store.ts), as the node's pods share their database: each
 // request goes to the next, round robin.
-async function setup(o: { searchLagMs?: number; issuer?: string; replicas?: number; store?: Store; mode?: "live" | "sandbox"; switched?: "asked" | "never" | "direct" | "door" } = {}) {
+async function setup(o: { searchLagMs?: number; issuer?: string; replicas?: number; store?: Store; mode?: "live" | "sandbox"; switched?: "asked" | "never" | "direct" | "door"; tunnel?: boolean } = {}) {
   const fake = fakeStripe(ISSUER, { searchLagMs: o.searchLagMs ?? 0 });
   // Every request the broker makes to Stripe, as the stand-in is asked it.
   const sent: { method: string; path: string; params?: Record<string, unknown> }[] = [];
@@ -89,14 +89,15 @@ async function setup(o: { searchLagMs?: number; issuer?: string; replicas?: numb
   // Replicas sign with one key, as the node's pods read BILLING_SIGNING_KEY from one Secret.
   const signingKey = (o.replicas ?? 1) > 1 ? await newSigningKey() : undefined;
   const replicas = await Promise.all(Array.from({ length: o.replicas ?? 1 }, () =>
-    broker({ issuer: ISSUER, secret: "s".repeat(32), stripe: routed, webhookSecret: fake.webhookSecret, fetcher, cacheMs: 0, feePercent: 10, store, signingKey, mode: o.mode, doorAsked: o.switched === "asked" || o.switched === "never" }).then((h) => fixed ? tracked(h) : o.switched ? forAccount(h) : h)));
+    broker({ issuer: ISSUER, secret: "s".repeat(32), stripe: routed, webhookSecret: fake.webhookSecret, fetcher, cacheMs: 0, feePercent: 10, store, signingKey, mode: o.mode, tunnelAddress: o.tunnel, doorAsked: o.switched === "asked" || o.switched === "never" }).then((h) => fixed ? tracked(h) : o.switched ? forAccount(h) : h)));
   let turn = 0;
-  const handler = (req: Request) => replicas[turn++ % replicas.length](req);
+  const handler = (req: Request, info?: Deno.ServeHandlerInfo) => replicas[turn++ % replicas.length](req, info);
   const keys = brokerKeys(ISSUER, fetcher, 0);
   fake.connect(handler);
-  const call = (path: string, init?: RequestInit) => {
+  // `from` is the address of the connection the request arrives on.
+  const call = (path: string, init?: RequestInit, from?: string) => {
     const req = new Request(`${ISSUER}${path}`, init);
-    return fake.handle(req) ?? handler(req);
+    return fake.handle(req) ?? handler(req, from ? { remoteAddr: { transport: "tcp", hostname: from, port: 1 } } as Deno.ServeHandlerInfo : undefined);
   };
   const post = (path: string, body: unknown) => call(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const press = async (url: string, what: string) => {
@@ -777,19 +778,34 @@ Deno.test("a first charge that was paid since is no failed trial: nothing is voi
 });
 
 Deno.test("a junk ticket spends the caller's trial bucket, never the tenant's", async () => {
-  const { call, prove, payouts, ticket } = await setup();
+  const { call, prove, payouts, ticket } = await setup({ tunnel: true });
   await prove(A, TRIAL);
   await payouts(A);
+  let forwarded = "9.9.9.9";
   const from = (client: string, body: unknown) => call("/trial/offer", {
-    method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": client }, body: JSON.stringify(body),
+    method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": `${forwarded}, 10.0.0.7`, "cf-connecting-ip": client }, body: JSON.stringify(body),
   });
   const junk = { tenant: A, account: ANA, ticket: "j".repeat(32) };
   const statuses: number[] = [];
-  for (let i = 0; i < 61; i++) statuses.push((await from("1.1.1.1", junk)).status);
-  assertEquals([statuses.slice(0, 60).every((x) => x === 403), statuses[60]], [true, 429], "one caller's limit");
+  for (let i = 0; i < 181; i++) statuses.push((await from("1.1.1.1", junk)).status);
+  assertEquals([statuses.slice(0, 180).every((x) => x === 403), statuses[180]], [true, 429], "one caller's limit");
   // Far more junk than a tenant's own 120 a minute, from callers that each stay under theirs.
   for (let c = 2; c < 6; c++) for (let i = 0; i < 50; i++) assertEquals((await from(`2.2.2.${c}`, junk)).status, 403);
+  forwarded = "7.7.7.7";
+  assertEquals((await from("1.1.1.1", junk)).status, 429, "the forwarded-for entries do not choose the bucket");
   assertEquals((await from("3.3.3.3", { tenant: A, account: ANA, ticket: ticket(A) })).status, 200, "the tenant's bucket is whole");
+});
+
+Deno.test("checkouts for several tenants from one address count against that address's 60 a minute", async () => {
+  const { call } = await setup({ tunnel: true });
+  const tenants = [A, B, "https://c.example"];
+  const checkout = (tenant: string) => call("/checkout", {
+    method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": "4.4.4.4" }, body: JSON.stringify({ tenant, account: ANA, plan: "analysis" }),
+  }).then(async (r) => { await r.body?.cancel(); return r.status; });
+  const statuses: number[] = [];
+  for (let i = 0; i < 61; i++) statuses.push(await checkout(tenants[i % 3]));
+  assertEquals([statuses.slice(0, 60).includes(429), statuses[60]], [false, 429], "60 a minute for the address, whichever tenant it is for");
+  assertEquals(await checkout(A), 429);
 });
 
 Deno.test("two checkouts at once for one account open one Checkout", async () => {

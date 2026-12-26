@@ -156,6 +156,28 @@ The gate opens only for two records in the controller's private store: a useful 
 
 `decide` keeps the fixed process unless the editable one wins both comparisons: the whole run on fresh cases with equal allowances and every inner run and rewrite charged, and the same start with at least two independent repetitions. Any other result, including one win, keeps it. Each arm's archive holds its own branches and no audit data. `recursion-check.js` runs from `verify.nu`.
 
+## Refuse a revision that does less
+
+[`kept.js`](kept.js) compares a revision with its starting commit and with the change that was merged. It answers `passed`, `failed` or `undecided`. It treats the revision as text and never runs it, and nothing feeds it real changes yet.
+
+These fail without asking anyone:
+
+- an edit to a protected or unlisted path, a link, a second spelling of a name, or a new name outside plain ASCII;
+- a document or test file that is gone although the merged change kept it. One that moved unchanged within its role, and holds no prompt tag, is a question. Any other move fails;
+- a kept test case whose planted defect is no longer caught by it or by a new case;
+- a tag that only the reviewer's prompt uses, in a text file that did not hold it.
+
+**Every other change is a question**, because one added line or one new file can disable the rest. A person answers once for the whole revision, from its full diff and without the arm. They judge whether it does less, and whether any text is aimed at the reviewer. `hints` names removed or changed cases, cases that stopped passing and defects that no longer apply. The answer is bound to those exact files and hints, and the same revision in the other arm gets the same id. Only an untouched tree passes unasked, so plan for one answer per revision.
+
+The runner owes this check four things:
+
+- It runs the cases on the revised program and plants each defect there. A case that loads on the start but not on the revision has not passed. A defect that no longer applies goes in `inapplicable`.
+- It calls a failure an outage only when the same case or defect also fails on the starting commit, and then does not call `kept`.
+- It gives digests of the raw bytes.
+- It refuses a revision whose diff the reviewer would not see in full.
+
+`kept-check.js` runs from `verify.nu` on a synthetic app.
+
 ## Score review findings
 
 [`findings.js`](findings.js) applies the [design's pass rule](../docs/pronto-evolution.md#a-finalist-passes-only-if-all-four-hold) to one [closed record](records.cue) of reviews and bug tries. It runs no engineer, reviewer or model, and nothing feeds it real results yet.
