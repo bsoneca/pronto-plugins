@@ -1,7 +1,7 @@
 // Run a registered gate on its starting tree, then on the same tree with a
 // proposed patch. The patch is hostile code. Each gate step runs under
-// hostile.sb, as the root of a run the harness's macOS owner ends with
-// everything it started, within one deadline. The verdict is the exit status
+// hostile.sb, as the root of a run the harness's macOS owner ends within one
+// deadline, with every process it can attribute to the run. The verdict is the exit status
 // this process observes, never the steps' output, which is capped and deleted
 // with the run. Patched code still sets the exit status of a step that runs
 // it: kept.js's planted defects judge whether a pass means anything.
@@ -32,7 +32,7 @@ export function readable(bytes) {
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return 'binary'; }
   if (/^(?:GIT binary patch|Binary files )/m.test(text)) return 'binary';
   // Control characters and invisible or reordering marks hide text on screen.
-  if (/[\x00-\x08\x0b-\x1f\x7f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(text)) return 'hidden';
+  if (/(?![\t\n])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}\u115f\u1160\u3164\uffa0\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u.test(text)) return 'hidden';
   // git reads a mode with spaces around it, and an index line with or without one.
   for (const line of text.split('\n')) {
     const header = /^(index|(?:new file|deleted file|old|new) mode)\b(.*)$/.exec(line);
@@ -142,9 +142,15 @@ async function gate(control, name, patch, run) {
   if (spawnSync('/bin/cp', ['-cR', `${run.source}/`, `${root}/repo`]).status !== 0) throw new Error('Cannot copy the source');
   git(`${root}/repo`, ['init', '-q', '--template=']);
   git(`${root}/repo`, ['add', '-fA', '.']);
+  const before = git(`${root}/repo`, ['write-tree']).stdout.toString().trim();
   if (patch && git(`${root}/repo`, ['apply', '--whitespace=nowarn', '-'], patch).status !== 0) return { outcome: 'refused', reason: 'apply' };
   git(`${root}/repo`, ['add', '-fA', '.']);
   const tree = git(`${root}/repo`, ['write-tree']).stdout.toString().trim();
+  // A diff need not name a mode, so judge the files it changed, not its text.
+  const raw = git(`${root}/repo`, ['diff-tree', '-r', '--raw', before, tree]).stdout.toString();
+  for (const [, a, b] of raw.matchAll(/^:(\d+) (\d+) /gm)) {
+    if (![a, b].every(mode => ['000000', '100644', '100755'].includes(mode))) return { tree, outcome: 'refused', reason: 'mode' };
+  }
   // No Seatbelt profile closes these, so a patch does not run while the
   // probe finds one open: another process's arguments and environment, a
   // child that disclaims the owner, and launchd's jobs.
@@ -157,6 +163,7 @@ async function gate(control, name, patch, run) {
     const probe = await step({ ...run, sb, root, cmd: [deno, 'run', '--no-config', '-A', `${root}/probe.js`, String(Deno.pid)], log, deadline: Date.now() + 20000 });
     let exposed = ['probe'];
     try { if (probe.outcome === 'passed') exposed = JSON.parse(Deno.readTextFileSync(log).trim().split('\n').at(-1)); } catch { /* fail closed */ }
+    if (!Array.isArray(exposed)) exposed = ['probe'];
     if (exposed.length) return { tree, steps: [], outcome: 'exposed', exposed };
   }
   const steps = [];

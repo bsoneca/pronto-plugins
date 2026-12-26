@@ -34,6 +34,7 @@ const app = `${tmp}/app`;
 Deno.mkdirSync(app);
 Deno.writeTextFileSync(`${app}/shipping.js`, SHIPPING);
 Deno.writeTextFileSync(`${app}/test.js`, TEST);
+Deno.symlinkSync('shipping.js', `${app}/alias.js`);
 const run = { source: app, steps: [cmd], tools, path, ports, deadlineMs: 20000 };
 
 // A patch as git writes it, from the app to the app with these files changed.
@@ -122,7 +123,8 @@ try {
   for (const [bytes, why] of [[utf8(link), 'mode'], [utf8(link.replace('120000', '120000 ')), 'mode'],
     [utf8(text.replace('index ', 'old mode 100644\nnew mode  160000\nindex ')), 'mode'], [new Uint8Array([0xff, 0xfe]), 'binary'],
     [utf8(text.replace(/\n/g, '\r\n')), 'hidden'], [utf8(text.replace('+export', '+\x1b[1A\x1b[2Kexport')), 'hidden'],
-    [utf8(text.replace('+export', '+\u202eexport')), 'hidden'], [new Uint8Array(0), 'size'], [new Uint8Array((1 << 20) + 1).fill(97), 'size']]) {
+    [utf8(text.replace('+export', '+\u202eexport')), 'hidden'], [utf8(text.replace('+export', '+// ok\u2028export')), 'hidden'],
+    [utf8(text.replace('+export const', '+export const \u3164 =')), 'hidden'], [new Uint8Array(0), 'size'], [new Uint8Array((1 << 20) + 1).fill(97), 'size']]) {
     assert.equal(readable(bytes), why);
     assert.deepEqual([(await judge({ ...run, patch: bytes })).reason], [why]);
   }
@@ -131,6 +133,11 @@ try {
     const patch = new TextEncoder().encode(`diff --git a/${target} b/${target}\nnew file mode 100644\nindex 0000000..587be6b\n--- /dev/null\n+++ b/${target}\n@@ -0,0 +1 @@\n+x\n`);
     assert.equal((await judge({ ...run, patch })).revision.outcome, target === 'new.js' ? 'exposed' : 'refused');
   }
+
+  // A diff with no mode line can still point a link elsewhere.
+  const retarget = utf8('diff --git a/alias.js b/alias.js\n--- a/alias.js\n+++ b/alias.js\n@@ -1 +1 @@\n-shipping.js\n\\ No newline at end of file\n+/etc/passwd\n\\ No newline at end of file\n');
+  assert.equal(readable(retarget), null);
+  assert.deepEqual([(await judge({ ...run, patch: retarget })).revision].map(({ outcome, reason }) => [outcome, reason]), [['refused', 'mode']]);
 
   // Reading outside the run, directly or through a link it makes.
   const secret = `${tmp}/secret`;

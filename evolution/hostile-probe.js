@@ -7,7 +7,6 @@ const lib = Deno.dlopen('/usr/lib/libSystem.B.dylib', {
   posix_spawn: { parameters: ['buffer', 'buffer', 'pointer', 'buffer', 'buffer', 'buffer'], result: 'i32' },
   posix_spawnattr_init: { parameters: ['buffer'], result: 'i32' },
   responsibility_spawnattrs_setdisclaim: { parameters: ['buffer', 'i32'], result: 'i32' },
-  responsibility_get_pid_responsible_for_pid: { parameters: ['i32'], result: 'i32' },
   kill: { parameters: ['i32', 'i32'], result: 'i32' },
 });
 const cstr = text => new TextEncoder().encode(`${text}\0`);
@@ -22,12 +21,13 @@ const mib = new Int32Array([1, 49, Number(Deno.args[0])]);
 const size = new BigUint64Array([1n << 16n]);
 if (lib.symbols.sysctl(mib, 3, new Uint8Array(1 << 16), size, null, 0n) === 0 && size[0] > 0n) exposed.push('procargs');
 
-// A child the run's owner cannot see: it is responsible for itself.
+// A child the run's owner cannot see: it is responsible for itself. A spawn
+// with the flag set counts, even when the lookup that would confirm it fails.
 const attr = new BigUint64Array(1), pid = new Int32Array(1);
 const path = cstr('/bin/sleep'), args = [path, cstr('5')];
 if (lib.symbols.posix_spawnattr_init(attr) === 0 && lib.symbols.responsibility_spawnattrs_setdisclaim(attr, 1) === 0 &&
     lib.symbols.posix_spawn(pid, path, null, attr, pointers(args), pointers([])) === 0) {
-  if (lib.symbols.responsibility_get_pid_responsible_for_pid(pid[0]) === pid[0]) exposed.push('disclaim');
+  exposed.push('disclaim');
   lib.symbols.kill(pid[0], 9);
 }
 
