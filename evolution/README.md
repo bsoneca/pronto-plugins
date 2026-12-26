@@ -25,7 +25,7 @@ Regenerate the fixture with `./saytw --script tools.nu cue export ./evolution -e
 
 ## Check an offline experiment
 
-On macOS, `verify.nu` also runs a capped pair against the bundled shipping fixture. The controller checks [closed records](records.cue), a separately supplied plan digest, the pinned inputs and a fresh synthetic dev-flow reading before each attempt. The example simulates subscription coverage. It neither confirms a real account nor calls a model.
+On macOS, `verify.nu` also runs a capped pair against the bundled shipping fixture. The controller checks [closed records](records.cue), a separately supplied plan digest, the pinned inputs and a fresh synthetic usage reading for each of the engineer's, the reviewer's and the optimizer's subscriptions before each attempt. The plan names each role's subscription by the label of its [reading](../devflow/usage.ts) (`pronto-devflow usage <repo> --subscription <label>`), never by the account, and two roles may share one. A missing, stale or expired reading for any of them, or one past the reserve, refuses with nothing reserved. The example simulates subscription coverage. It neither confirms a real account nor calls a model.
 
 The owner checks the fixture and verifier against the plan before staging them. It checks the launcher and sandbox profile and uses them from the checkout. The controller reserves an attempt before reporting admission. Both arms share one deadline. A timeout fails the attempt and retires the plan. An early kill or missing runner leaves the result inconclusive. An empty reservation or inconclusive result on either arm blocks further attempts in that plan only.
 

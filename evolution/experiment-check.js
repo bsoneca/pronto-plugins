@@ -13,12 +13,14 @@ const experiment = {
   id: 'trial', caseId: fixture.id, split: 'development', baseline: digest({}), candidate: digest(example.repair),
   model: 'offline', tools: digest(Deno.version), editable: ['shipping.js'], repetitions: 2, minimumMs: 10,
   isolation: isolationDigest(), attempts: 2, runtimeMs: 3600000, freshnessMs: 30000, reserve: 20,
-  startsMs: now, expiresMs: now + 7200000,
+  subscriptions: { engineer: 'team', reviewer: 'team', optimizer: 'tuning' }, startsMs: now, expiresMs: now + 7200000,
 };
 const plan = { fixture, experiment };
 const store = Deno.makeTempDirSync({ dir: '/private/tmp' });
 const entries = () => Array.from(Deno.readDirSync(store), entry => `${store}/${entry.name}`);
-const capacity = () => ({ coverage: 'subscription', available: true, reading: { at: iso(0), used: 79, resets: iso(60000) } });
+const reading = () => ({ at: iso(0), used: 79, resets: iso(60000) });
+const readings = () => Object.fromEntries(['team', 'tuning', 'building', 'reviewing'].map(name => [name, reading()]));
+const capacity = () => ({ coverage: 'subscription', available: true, readings: readings() });
 const options = {
   store, approval: digest(plan), capacity,
   trace: row => console.log(`experiment: ${JSON.stringify(row)}`),
@@ -42,13 +44,31 @@ try {
   assert.throws(() => validate('Case', { ...fixture, extra: true }), /Invalid Case/);
   assert.throws(() => validate('Experiment', { ...experiment, extra: true }), /Invalid Experiment/);
   assert.throws(() => validate('Plan', { fixture, experiment: { ...experiment, caseId: 'other' } }), /Invalid Plan/);
+  for (const subscriptions of [{ engineer: 'team', reviewer: 'team' }, { ...experiment.subscriptions, auditor: 'team' },
+    { ...experiment.subscriptions, optimizer: 'someone@example.com' }, { ...experiment.subscriptions, reviewer: 'Team' }]) {
+    assert.throws(() => validate('Plan', change({ subscriptions })), /Invalid Plan/);
+  }
   for (const coverage of ['unknown', 'api']) refuse('covered', plan, { capacity: () => ({ ...capacity(), coverage }) });
-  for (const fields of [{ available: false }, { reading: null }]) {
+  for (const fields of [{ available: false }, { readings: null }, { readings: {} }]) {
     refuse('capacity', plan, { capacity: () => ({ ...capacity(), ...fields }) });
   }
-  for (const fields of [() => ({ at: iso(-30000) }), () => ({ at: iso(60000) }), () => ({ resets: iso(0) }),
-    () => ({ used: 80 }), () => ({ used: 100 }), () => ({ used: -1 })]) {
-    refuse('capacity', plan, { capacity: () => ({ ...capacity(), reading: { ...capacity().reading, ...fields() } }) });
+  // Each role's own subscription: a missing, stale, future, expired, over-reserve or malformed
+  // reading of any one of them refuses, the other two being fine. A shared one refuses both roles.
+  const split = change({ id: 'split', subscriptions: { engineer: 'building', reviewer: 'reviewing', optimizer: 'tuning' } });
+  const failures = [() => undefined, () => null, () => ({ ...reading(), at: iso(-30000) }), () => ({ ...reading(), at: iso(60000) }),
+    () => ({ ...reading(), resets: iso(0) }), () => ({ ...reading(), used: 80 }), () => ({ ...reading(), used: 100 }),
+    () => ({ ...reading(), used: -1 }), () => ({ ...reading(), account: 'someone' })];
+  for (const input of [split, plan]) {
+    for (const name of new Set(Object.values(input.experiment.subscriptions))) {
+      for (const failure of failures) {
+        refuse('capacity', input, { capacity: () => {
+          const all = readings();
+          if (failure() === undefined) delete all[name];
+          else all[name] = failure();
+          return { ...capacity(), readings: all };
+        } });
+      }
+    }
   }
   refuse('approved', plan, { approval: null });
   assert.equal(dispatch(plan, { ...options, capacity: () => null }), null);

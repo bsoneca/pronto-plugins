@@ -2140,7 +2140,8 @@ export function callerRuns(rows) {
 }
 
 /** The `usage` verb (devflow/usage.ts) on a temporary cache folder: each step is `{flags, at}` (the verb's flags and its clock) or `{raw}`
- * (a file's text written as it is, to say an invalid one); what each said and its code, and the file's reading after the last (and its error). */
+ * (a file's text written as it is, to say an invalid one); what each said and its code, and the file's reading after the last (and its error),
+ * and the text of the `team` subscription's file. */
 export function usageRuns(steps) {
   const dir = Deno.makeTempDirSync();
   const was = Deno.env.get('XDG_CACHE_HOME');
@@ -2157,7 +2158,8 @@ export function usageRuns(steps) {
       out.push(usageVerb(flow, st.flags ?? {}, new Date(st.at)));
     }
     const kept = readUsage(flow);
-    return { runs: out, reading: kept.reading, error: kept.error ?? null, file: (() => { try { return Deno.readTextFileSync(usageFile(flow)); } catch { return null; } })() };
+    const text = (sub) => { try { return Deno.readTextFileSync(usageFile(flow, sub)); } catch { return null; } };
+    return { runs: out, reading: kept.reading, error: kept.error ?? null, file: text(), team: text('team') };
   } finally {
     if (was === undefined) Deno.env.delete('XDG_CACHE_HOME');
     else Deno.env.set('XDG_CACHE_HOME', was);
