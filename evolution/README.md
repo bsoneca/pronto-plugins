@@ -156,6 +156,25 @@ The gate opens only for two records in the controller's private store: a useful 
 
 `decide` keeps the fixed process unless the editable one wins both comparisons: the whole run on fresh cases with equal allowances and every inner run and rewrite charged, and the same start with at least two independent repetitions. Any other result, including one win, keeps it. Each arm's archive holds its own branches and no audit data. `recursion-check.js` runs from `verify.nu`.
 
+## Build the pinned reviewer's input
+
+[`reviewer.sh`](reviewer.sh) builds the exact input the practices reviewer of an app repository would get for one change, as a full first round, and stops before the model call. It holds the reviewer still as the [design](../docs/pronto-evolution.md) asks: one commit of the app repository gives the prompt, the schema, the app's rules, the model, the reasoning effort, the tool versions and the scripts that build the diff, and a private folder gives upstream's rules. It runs no model and posts nothing.
+
+```sh
+evolution/reviewer.sh pin <repo> <commit> <upstream-dir> > pin.json   # each pinned file by sha256 (records.cue #ReviewerPin)
+evolution/reviewer.sh digest pin.json                                 # the reviewer's digest, a review's `reviewer`
+evolution/reviewer.sh snapshot pin.json <digest> <upstream-dir> <work> <repo> <start>
+evolution/reviewer.sh input pin.json <digest> <upstream-dir> <work> <start> <head> <out>
+```
+
+`snapshot` makes the engineer's starting commit in `<work>`, a private repository that borrows `<repo>`'s objects: the start with the pinned commit's `AGENTS.md`, `docs/flags.md` and the AGENTS.md of each app the start has, and nothing else. `input` adds the pinned review scripts on top of that snapshot and runs the pinned commit's own `review.sh` against it. The script takes the diff from the merge base, so neither the inserted rules nor the scripts reach the diff, and upstream's rules arrive only in the reviewer's input. A stub stands in for the Codex wrapper. It records the payload and the model and Codex version `review.sh` asked for, and stops. `<out>` then holds `input.txt`, `payload` and `call.json`, and stays private.
+
+Every call refuses a pin whose digest is not the one given, and a pin that no longer matches its sources: a file at the pinned commit, an upstream file or the installed gitleaks. The refusal names the part that changed. The secret scan of `review.sh` still runs, so a change with a secret gets no input.
+
+`review.sh` runs with an empty environment and a fresh home, under [`reviewer.sb`](reviewer.sb): no keychain, writes only to `<out>` and the temporary folders macOS `mktemp` makes, and one connection, to [`reviewer-proxy.py`](reviewer-proxy.py). The proxy tunnels only to github.com and api.github.com, which the list of pinned copies asks about pronto-plugins, and refuses every other host, a model's API included. It cannot read the tunnel, so no token in the sandbox is what keeps anything from being posted.
+
+On macOS, `verify.nu` runs [`reviewer-check.sh`](reviewer-check.sh) on a synthetic app repository. It checks the snapshot, the pinned input, a byte-for-byte match with that repository's `review.sh` run directly, a refusal for each pinned part, the secret scan and the sandbox, against a probe that reaches out when run without it. The real `review.sh` was checked by hand on two merged changes of the app repository, with the pin set to each change's own base: both inputs and payloads matched byte for byte.
+
 ## Real bugs and the lookup
 
 [`real-cases.md`](real-cases.md) records an offline check of the lookup against real past bugs. No lookup starting file could be taken from the printed failures of any of the 16 valid cases, so the recommendation is no paid trial. It does not measure the lookup once it has a starting file. The cases stay private.

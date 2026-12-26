@@ -49,6 +49,28 @@ package evolution
 	if verdict == "verified" {gateExit: 0, failure: "none"}
 }
 
+// The practices reviewer held still (reviewer.sh): each file that shapes its input by
+// sha256, from one commit of the app repository and upstream's files. Its digest is a
+// review's reviewer.
+#ReviewerPin: {
+	commit!: #Commit
+	prompt!: #Digest
+	schema!: #Digest
+	builder!: {
+		".github/codex-review/review.sh"!:   #Digest
+		".github/codex-review/outbound.sh"!: #Digest
+		[string]:                            #Digest
+	}
+	rules!: {"AGENTS.md"!: #Digest, [string]: #Digest}
+	upstream!: {commit!: #Commit, files!: {[string]: #Digest}}
+	model!:    string & =~"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+	effort!:   "minimal" | "low" | "medium" | "high" | "xhigh"
+	codex!:    #Version
+	gitleaks!: #Version
+}
+#Commit:  string & =~"^[0-9a-f]{40}$"
+#Version: string & =~"^[0-9]+[.][0-9]+[.][0-9]+$"
+
 // Attempts, tokens and time recorded in the store, reserved before each attempt.
 #Spent: {attempts!: uint, tokens!: uint, elapsedMs!: uint, unknown!: uint}
 
