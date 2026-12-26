@@ -151,7 +151,10 @@ open: cases: [
 
 // How many bytes `__native_random` gives (PRONTO-2338): the page asks for any count, and a host that allocated it would run out of
 // memory, so each gives at most `max` and none for a count below zero (iOS's `min(max(count, 0), 65536)`). Each host holds its code to
-// `cases` (Android's OpenTest.kt through android_cases.json); `bytes` is how many come back.
+// `cases` (Android's OpenTest.kt through android_cases.json, iOS's EngineTests through random.json); `bytes` is how many come back.
+// The page's `crypto.getRandomValues` refuses more than `max` with a QuotaExceededError before it asks (browser.js), so a part-filled
+// array never reaches it. The contract covers counts that are 32-bit whole numbers: on iOS JavaScriptCore wraps a larger number
+// before the bridge sees it.
 random: {
 	max: 65536
 	cases: [...#RandomCase]

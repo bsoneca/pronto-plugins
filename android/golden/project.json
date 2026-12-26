@@ -36,7 +36,7 @@
   "android/sign-release.sh": "7c72db2a2fd7691ef52e980d301ab7b4d58cfa9d0b68cc61ecced70ae053d3fd",
   "android/terminal/audio.js": "229b12cf90924c45a9116a1e1295705632023de71820962988d39372ab046bdc",
   "android/terminal/bound.js": "2c85354d66399311b8e18a59db15a871b03cfe085c26ddf949e863042db37643",
-  "android/terminal/browser.js": "f429b1065d539b42f342728cc08a9f43bcd9b03a58f8736e3db573c33e651fd1",
+  "android/terminal/browser.js": "68d5ea0e5ce2dba2ad0bde563d0590e1f4e1f395068d9eaf20a8abb717c8a1ad",
   "android/terminal/bundle.ts": "beaa2759640d3f2bc2506da5e93265f580fa86645aeed818120aca707dfb99dc",
   "android/terminal/compile.js": "efde0e51d4f89feef9420000e5f60b0b138687ee99ca24216c078243e0ec8eb2",
   "android/terminal/css.js": "9cce4d52f734b7c9a1715895af1b4b96e73335c4c512a66a726ff27dea84bf60",
