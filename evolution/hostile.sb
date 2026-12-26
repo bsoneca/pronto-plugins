@@ -1,0 +1,15 @@
+; A proposed patch is hostile. It reads and writes only its run, reads the
+; pinned tools and the OS, and reaches only the ports the run was given.
+; hostile.js appends the tool and port rules, and nothing else.
+(version 1)
+(deny default)
+(import "system.sb")
+(deny file-write-create (prefix "/cores/"))
+(deny network*)
+(allow process-fork sysctl-read)
+(allow signal (target same-sandbox))
+(allow process-exec (subpath "/bin") (subpath "/usr/bin") (subpath (param "ROOT")))
+(allow file-read* (subpath "/System") (subpath "/usr/lib") (subpath "/usr/bin") (subpath "/bin") (subpath "/private/var/db/timezone") (subpath "/private/var/select") (literal "/dev/urandom") (literal "/dev/random"))
+(allow file-read-metadata (path-ancestors (param "ROOT")))
+(allow file-read* file-write* (subpath (param "ROOT")) (literal "/dev/null"))
+(allow network* (local unix-socket (subpath (param "ROOT"))) (remote unix-socket (subpath (param "ROOT"))))
