@@ -3,6 +3,7 @@ package evolution
 #ID:     string & =~"^[a-z][a-z0-9-]{0,63}$"
 #Digest: string & =~"^[0-9a-f]{64}$"
 #Limit:  int & >0 & <=9007199254740991
+#Subscription: string & =~"^[a-z][a-z0-9-]{0,31}$" // devflow/usage.ts subscriptionName
 #Case: {
 	id!:           #ID
 	app!:          #ID
@@ -28,6 +29,9 @@ package evolution
 	runtimeMs!:   #Limit
 	freshnessMs!: #Limit
 	reserve!:     number & >0 & <100
+	// Each role's subscription, by the label of its usage reading (devflow/usage.ts), never the
+	// account's name. Two roles may share one.
+	subscriptions!: {engineer!: #Subscription, reviewer!: #Subscription, optimizer!: #Subscription}
 	startsMs!:    #Limit
 	expiresMs!:   #Limit & >startsMs
 }

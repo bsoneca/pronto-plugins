@@ -77,11 +77,15 @@ export function dispatch(plan, { approval, capacity, store, trace }) {
   const prior = !retired && count > 0 && Deno.readTextFileSync(join(store, `${prefix}${count - 1}.json`));
   const incomplete = count > 0 && (!prior || JSON.parse(prior).verdict === 'inconclusive');
   const verifier = Deno.readTextFileSync('evolution/calibrate.js');
-  const { coverage, reading, available } = capacity() ?? {};
-  const usage = usageParse(JSON.stringify(reading)).reading;
+  // One reading for each subscription the plan names, keyed by its label; roles may share one.
+  const { coverage, readings, available } = capacity() ?? {};
   const now = Date.now();
   const started = performance.now();
-  const age = usage && now - Date.parse(usage.at);
+  const fits = name => {
+    const usage = readings && Object.hasOwn(readings, name) && usageParse(JSON.stringify(readings[name])).reading;
+    const age = usage && now - Date.parse(usage.at);
+    return !!usage && age >= 0 && age < e.freshnessMs && now < Date.parse(usage.resets) && usage.used < 100 - e.reserve;
+  };
   const deadline = Math.min(e.startsMs + e.runtimeMs, e.expiresMs);
   const payload = {
     approved: approval === hash && plan.fixture.app === 'shipping' && plan.fixture.tree === digest(example) &&
@@ -89,8 +93,7 @@ export function dispatch(plan, { approval, capacity, store, trace }) {
       e.baseline === digest({}) && e.candidate === digest(example.repair) &&
       e.editable.length === 1 && e.editable[0] === 'shipping.js',
     covered: coverage === 'subscription',
-    capacity: available === true && !!usage && age >= 0 && age < e.freshnessMs &&
-      now < Date.parse(usage.resets) && usage.used < 100 - e.reserve,
+    capacity: available === true && Object.values(e.subscriptions).every(fits),
     budget: !retired && !incomplete && count < e.attempts &&
       count < 2 * e.repetitions && now >= e.startsMs && now < deadline,
     isolated: Deno.build.os === 'darwin' && Deno.statSync('/usr/bin/sandbox-exec').isFile &&

@@ -63,6 +63,22 @@ cases: {
 		{call: "queue.usageRuns", args: [[{flags: {used: "50"}, at: _usNow}]]}, {pick: ["runs.0.code"], expect: [2], why: "a percent with no reset time"},
 		{call: "queue.usageRuns", args: [[{raw: "{\"used\":50,\"token\":\"x\"}"}, {flags: {}, at: _usNow}]]}, {pick: ["runs.0.code", "runs.0.lines.0", "reading"], expect: [1, "usage: usage-acme-ACME.json is no usage reading (not {used, resets, at}): it caps nothing", null]},
 	]}
+	"a named subscription keeps a reading of its own beside the board's, caps no lane, and its label can be no account's name (PRONTO-5153)": {suite: "devflow", steps: [
+		{call: "queue.usageRuns", args: [[{flags: {subscription: "team", used: "75", resets: _usWeek1}, at: _usNow}, {flags: {subscription: "team"}, at: "2026-12-07T16:00:00Z"}, {flags: {}, at: _usNow}, {flags: {subscription: "tuning"}, at: _usNow}]]}, {pick: ["runs.0.lines", "runs.1.lines", "runs.2.lines", "runs.3.lines", "reading", "file"], expect: [
+			["usage team: 75% of the week, resets 8 Dec 12:00 BRT, read 7 Dec 12:00 BRT"],
+			["usage team: 75% of the week, resets 8 Dec 12:00 BRT, read 7 Dec 12:00 BRT"],
+			["usage: none recorded: no cap"],
+			["usage tuning: none recorded"],
+			null, null,
+		], why: "the subscription's 75% is kept and read back, and the board's reading stays absent: it caps no lane"},
+		{call: "queue.usageRuns", args: [[{flags: {used: "40", resets: _usWeek1}, at: _usNow}, {flags: {subscription: "team", used: "90", resets: _usWeek1}, at: _usNow}]]}, {pick: ["runs.0.lines", "runs.1.lines", "reading", "team"], expect: [
+			["usage: 40% of the week, resets 8 Dec 12:00 BRT: no cap"],
+			["usage team: 90% of the week, resets 8 Dec 12:00 BRT, read 7 Dec 12:00 BRT"],
+			{used: 40, resets: "2026-12-08T15:00:00.000Z", at: "2026-12-07T15:00:00.000Z"},
+			"{\"used\":90,\"resets\":\"2026-12-08T15:00:00.000Z\",\"at\":\"2026-12-07T15:00:00.000Z\"}",
+		], why: "a subscription's reading leaves the board's as it was, and its own file holds those three fields and no more"},
+		{call: "queue.usageRuns", args: [[{flags: {subscription: "someone@example.com", used: "10", resets: _usWeek1}, at: _usNow}, {flags: {subscription: "true"}, at: _usNow}, {flags: {subscription: "Team"}, at: _usNow}]]}, {pick: ["runs.0.code", "runs.1.code", "runs.2.code", "runs.0.lines.0"], expect: [2, 2, 2, "usage: --subscription <name> is a label of lowercase letters, digits and hyphens, never the account's name"], why: "an email, a bare flag and capitals are refused before anything is written"},
+	]}
 	"a lane below its usage cap pulls up to it and then waits, naming the percent and the reset time; work running is never stopped": {suite: "devflow", steps: [
 		{call: "queue.pulls", args: [{now: _usNow, reading: {used: 75, resets: _usWeek1, at: _usNow}, issues: [
 			{seq: 1, name: "running", state: "Implementing", module: "aprende"},
