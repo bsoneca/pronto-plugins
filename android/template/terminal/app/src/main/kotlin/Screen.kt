@@ -7,6 +7,9 @@ import android.view.View
 import android.widget.ImageView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.NestedScrollView
+import com.bumptech.glide.Glide
+import com.bumptech.glide.request.RequestOptions
+import com.bumptech.glide.signature.ObjectKey
 import com.yandex.div.DivDataTag
 import com.yandex.div.core.Div2Context
 import com.yandex.div.core.DivActionHandler
@@ -110,8 +113,14 @@ class Screen(
 private class Pictures(private val context: Context, private val base: String) : DivImageLoader {
     private val glide = GlideDivImageLoader(context)
 
+    init {
+        // Glide keeps what it decoded across an update, and a packaged picture's address does not say its bytes changed.
+        val installed = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        Glide.with(context).applyDefaultRequestOptions(RequestOptions().signature(ObjectKey(installed)))
+    }
+
     private fun source(url: String): String {
-        val asset = shippedAsset(base, url) ?: return url
+        val asset = Uri.decode(shippedAsset(base, url) ?: return url)
         return if (runCatching { context.assets.open(asset).close() }.isSuccess) "file:///android_asset/$asset" else url
     }
 
