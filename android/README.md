@@ -36,6 +36,10 @@ Beyond the basics, four things the app's stylesheets use are drawn, and the rest
 - `flex-wrap: wrap`: a child that grows takes a whole line when its `flex-basis` is `100%`, and otherwise its content's width. It does not then grow to fill its line, as it would in a browser.
 - `position: fixed` with an inset on each axis, on a fullscreen page (`<html data-display="fullscreen">`, where the page is the screen), is a layer over the screen: the root becomes an overlap of the page and the layers; `inset: 0` stretches to the whole screen, and an edge pinned (`left: 0; right: 0; bottom: 0`, or `top: 8px; right: 12px`) is aligned there with its insets as margins. On any other page the page scrolls and a layer would scroll with it, so `position: fixed` stays reported; so does one with no inset on an axis, `absolute` and `sticky`.
 
+### Pictures
+
+An `<img>` or a CSS `background-image` under `/shell/` is read from the APK, so it needs no network. One the APK lacks, and any other, is fetched from its address.
+
 ### The whole screen
 
 A page requests edge-to-edge display with `<html data-display="fullscreen">`. `MainActivity` hides the system bars and keeps the cutout and keyboard clear. Other pages scroll inside the bars. Both modes resolve viewport units and height media queries against the available space and update on resize. A fullscreen scenario can assert `{fills: {of: selector, within?: 0.1}}` to check that the element spans at least 90% of one screen axis.

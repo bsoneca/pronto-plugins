@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
 import android.view.View
+import android.widget.ImageView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.widget.NestedScrollView
 import com.yandex.div.DivDataTag
@@ -14,6 +15,9 @@ import com.yandex.div.core.DivCustomContainerViewAdapter
 import com.yandex.div.core.DivViewFacade
 import com.yandex.div.core.expression.variables.DivVariableController
 import com.yandex.div.core.font.DivVariableTypefaceProvider
+import com.yandex.div.core.images.DivImageDownloadCallback
+import com.yandex.div.core.images.DivImageLoader
+import com.yandex.div.core.images.LoadReference
 import com.yandex.div.core.state.DivStatePath
 import com.yandex.div.core.view2.Div2View
 import com.yandex.div.data.DivParsingEnvironment
@@ -30,6 +34,8 @@ import org.json.JSONObject
 // window, the terminal and the links, and another renderer (react-native/) replaces this file alone.
 class Screen(
     private val activity: AppCompatActivity,
+    // Where the page's own addresses start (https://host).
+    base: String,
     // An action of the drawn page: pronto://<kind>/<element id>.
     private val onGesture: (Uri) -> Unit,
     // A field's id and the value a person gave it.
@@ -47,7 +53,7 @@ class Screen(
 
     init {
         val fonts = activity.assets.open("terminal-fonts.json").bufferedReader().use { JSONObject(it.readText()) }
-        val configuration = DivConfiguration.Builder(GlideDivImageLoader(activity))
+        val configuration = DivConfiguration.Builder(Pictures(activity, base))
             .additionalTypefaceProviders(fonts.keys().asSequence().associateWith { family ->
                 object : DivVariableTypefaceProvider(activity) {
                     override val typeface: Typeface by lazy { Typeface.Builder(activity.assets, fonts.getString(family)).build() ?: Typeface.DEFAULT }
@@ -97,6 +103,23 @@ class Screen(
         divView.setData(DivData(DivParsingEnvironment(ParsingErrorLogger.LOG), card), DivDataTag("screen"))
         onDrawn()
     }
+}
+
+// A picture the program ships is read from the APK, with no network; any other, or one the APK lacks, from its address.
+// Each method is written out: `by` does not delegate a Java interface's default methods.
+private class Pictures(private val context: Context, private val base: String) : DivImageLoader {
+    private val glide = GlideDivImageLoader(context)
+
+    private fun source(url: String): String {
+        val asset = shippedAsset(base, url) ?: return url
+        return if (runCatching { context.assets.open(asset).close() }.isSuccess) "file:///android_asset/$asset" else url
+    }
+
+    override fun hasSvgSupport() = glide.hasSvgSupport()
+    override fun needLimitBitmapSize() = glide.needLimitBitmapSize()
+    override fun loadImage(url: String, callback: DivImageDownloadCallback): LoadReference = glide.loadImage(source(url), callback)
+    override fun loadImage(url: String, view: ImageView): LoadReference = glide.loadImage(source(url), view)
+    override fun loadAnimatedImage(url: String, callback: DivImageDownloadCallback): LoadReference = glide.loadAnimatedImage(source(url), callback)
 }
 
 class SceneAdapter(private val context: Context) : DivCustomContainerViewAdapter {
