@@ -3,7 +3,7 @@
 # its noise"). It builds the exact input that reviewer would get for one change, as a full first round, and stops before
 # the model call: the pinned commit's own review.sh runs with a stub in place of the Codex wrapper, under reviewer.sb (no
 # keychain, writes only to <out>, its one connection reviewer-proxy.py, which reaches GitHub alone), with an empty environment
-# (no token, no memory). Nothing here can post or call a model.
+# (no token, no memory) and reviewer-gh.sh as its gh (anonymous reads only). Nothing here can post or call a model.
 #
 #   reviewer.sh pin <repo> <commit> <upstream-dir>                                    the pin of <commit>, as JSON (records.cue #ReviewerPin)
 #   reviewer.sh digest <pin.json>                                                     the reviewer's digest: sha256 of the pin's canonical JSON
@@ -93,12 +93,14 @@ pin() {
   git -C "$repo" cat-file blob "$c:.github/security/tools.txt" > "$tmp/tools.txt"
   codex=$(awk '$1 == "codex" {print $2}' "$tmp/tools.txt")
   gitleaks=$(awk '$1 == "gitleaks" {print $2}' "$tmp/tools.txt")
-  jq -S -R -s --arg commit "$c" --arg upc "$upc" --arg model "$model" --arg effort "$effort" --arg codex "$codex" --arg gitleaks "$gitleaks" '
+  # tools.txt pins neither: git makes the diff and python3 cuts it, so the ones installed here are held too.
+  jq -S -R -s --arg commit "$c" --arg upc "$upc" --arg model "$model" --arg effort "$effort" --arg codex "$codex" --arg gitleaks "$gitleaks" \
+    --arg git "$(git --version)" --arg python "$(python3 --version)" '
     def part($l; $s): [$l[] | select(.[0] == $s) | {key: .[1], value: .[2]}] | from_entries;
     [split("\n")[] | select(length > 0) | split("\t")] as $l
     | {commit: $commit, prompt: part($l; "prompt")["-"], schema: part($l; "schema")["-"], builder: part($l; "builder"),
        rules: part($l; "rules"), upstream: {commit: $upc, files: part($l; "upstream")},
-       model: $model, effort: $effort, codex: $codex, gitleaks: $gitleaks}' "$lines"
+       model: $model, effort: $effort, codex: $codex, gitleaks: $gitleaks, git: $git, python: $python}' "$lines"
 }
 
 digest() { jq -S -c . "$1" | sha; }
@@ -168,7 +170,8 @@ case ${1:-} in
       echo "$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/objects" > "$work/.git/objects/info/alternates"
     fi
     check "$p" "$want" "$up" "$work"
-    overlay "$work" "$(commit_of "$work" "$7")" "$(jq -r .commit "$p")" rules ;;
+    start=$(commit_of "$work" "$7")
+    overlay "$work" "$start" "$(jq -r .commit "$p")" rules ;;
   input)
     [ $# -eq 8 ] || usage
     [ "$(uname -s)" = Darwin ] || refuse "the sandbox needs macOS (sandbox-exec)"
@@ -188,6 +191,7 @@ case ${1:-} in
     # The wrapper's place: it records what review.sh would send to Codex and stops.
     printf '#!/bin/sh\nd=$(cd "$(dirname "$0")/.." && pwd -P)\nprintf "%%s\\n" "$@" > "$d/call.args"\ncat > "$d/payload"\nexit 97\n' > "$out/bin/codex-review"
     chmod 755 "$out/bin/codex-review"
+    ln -s "$here/reviewer-gh.sh" "$out/bin/gh"
     : > "$out/ready"
     git -C "$work" cat-file blob "$base:$review_dir/review.sh" > "$out/review.sh"
     # The pinned-copy list asks GitHub about pronto-plugins' main: its only way out is this proxy, to GitHub alone.
@@ -197,20 +201,22 @@ case ${1:-} in
     for _ in $(seq 50); do [ -s "$out/proxy.port" ] && break; sleep 0.1; done
     port=$(cat "$out/proxy.port")
     rc=0
-    (cd "$work" && /usr/bin/env -i PATH="$PATH" HOME="$out/home" TMPDIR="$out/tmp" UPSTREAM_DIR="$up" \
+    (cd "$work" && /usr/bin/env -i PATH="$out/bin:$PATH" HOME="$out/home" TMPDIR="$out/tmp" UPSTREAM_DIR="$up" REVIEWER_GH_FAILED="$out/gh.failed" \
       https_proxy="http://127.0.0.1:$port" HTTPS_PROXY="http://127.0.0.1:$port" \
       CODEX_REVIEW_WRAPPER="$out/bin/codex-review" CODEX_REVIEW_READY="$out/ready" CODEX_REVIEW_SUDO='' \
       /usr/bin/sandbox-exec -D "SCRATCH=$out" -D "PROXY_PORT=$port" -f "$here/reviewer.sb" \
       bash "$out/review.sh" practices "$base" "$head" "$out/review") > "$out/review.log" 2>&1 || rc=$?
-    # Without the pinned-copy list review.sh sends the whole diff, where the real reviewer may leave copies out.
-    if grep -q -e '^review: no pinned-copy list' -e '^review: harness.sh listed a path outside' "$out/review.log"; then
-      refuse "the pinned-copy list could not be made, so this input may differ from the real one ($out/review.log)"
+    # A refusal after the run leaves no payload behind.
+    drop() { rm -f "$out/payload" "$out/call.args"; refuse "$@"; }
+    # Without the pinned-copy list, or with a GitHub answer missing from it, review.sh sends copies the real reviewer may leave out.
+    if [ -s "$out/gh.failed" ] || grep -q -e '^review: no pinned-copy list' -e '^review: harness.sh listed a path outside' -e '^pin: .*could not say' "$out/review.log"; then
+      drop "the pinned-copy list could not be made whole, so this input may differ from the real one ($out/review.log)"
     fi
-    [ "$rc" -eq 97 ] && [ -f "$out/call.args" ] || refuse "the pinned review.sh stopped before the model call (exit $rc): $out/review.log"
+    [ "$rc" -eq 97 ] && [ -f "$out/call.args" ] || drop "the pinned review.sh stopped before the model call (exit $rc): $out/review.log"
     printf -- '--model\n%s\n--codex-version\n%s\n' "$(jq -r .model "$p")" "$(jq -r .codex "$p")" | cmp -s - "$out/call.args" \
-      || refuse "review.sh asked for another model or Codex version than the pin: $out/call.args"
+      || drop "review.sh asked for another model or Codex version than the pin: $out/call.args"
     { git -C "$work" cat-file blob "$base:$review_dir/schema.json" | base64 | tr -d '\n'; echo; cat "$out/review/input.txt"; } | cmp -s - "$out/payload" \
-      || refuse "the payload is not the schema and the input review.sh built"
+      || drop "the payload is not the schema and the input review.sh built"
     cp "$out/review/input.txt" "$out/input.txt"
     jq -n -S --arg reviewer "$want" --arg pinned "$c" --arg snapshot "$snap" --arg base "$base" --arg head "$head" \
       --arg input "$(sha < "$out/input.txt")" --argjson bytes "$(wc -c < "$out/input.txt")" --slurpfile pin "$p" \

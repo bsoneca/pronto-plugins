@@ -38,7 +38,7 @@ gitleaks stdin --no-banner --redact --exit-code 1 < "\$out/input.txt" > "\$out/s
 ver=\$(git show "\$base:.github/security/tools.txt" | awk '\$1 == "codex" {print \$2}')
 # direct mode: codex exec --model "\$model" -c model_reasoning_effort=medium
 { git show "\$base:\$here/schema.json" | base64 | tr -d '\n'; echo; cat "\$out/input.txt"; } \
-  | \${CODEX_REVIEW_SUDO-sudo -n -u pronto-codex} "\$CODEX_REVIEW_WRAPPER" --model "\$model" --codex-version "\$ver" > "\$out/review.json"
+  | \${CODEX_REVIEW_SUDO-} "\$CODEX_REVIEW_WRAPPER" --model "\$model" --codex-version "\$ver" > "\$out/review.json"
 EOF
 }
 
@@ -74,6 +74,10 @@ put apps/later/AGENTS.md 'later rules v2'
 git -C "$app" rm -q docs/flags.md
 put .github/codex-review/practices.md 'prompt v2'
 put .github/codex-review/outbound.sh '# diff builder v2'
+put .github/security/pinned.sh '# pins v2'
+put .gitleaks.toml '[extend]
+useDefault = true
+# v2'
 p=$(commit pinned)
 git -C "$app" checkout -q "$s"
 put apps/demo/main.js 'export const a = 2;'
@@ -111,6 +115,12 @@ grep -qx 'app rules v2' "$in" && grep -qx 'demo rules v2' "$in" && grep -qx 'ups
 ! grep -q -e 'rules v1' -e 'flags v1' -e 'later rules' "$in" || fail "the input holds rules the pin does not give"
 [ "$(grep '^diff --git' "$in")" = 'diff --git a/apps/demo/main.js b/apps/demo/main.js' ] || fail "the diff holds more than the engineer's change"
 jq -e --arg d "$d" '.reviewer == $d and .model == "demo-model" and .effort == "medium" and .codex == "0.1.0"' "$root/out1/call.json" > /dev/null || fail "call.json"
+# The review ran against the pinned machinery, every file of it, and the start's own machinery stays in the engineer's snapshot.
+b=$(jq -r .base "$root/out1/call.json")
+jq -r '.builder | to_entries[] | "\(.key) \(.value)"' "$root/pin.json" | while read -r f want; do
+  [ "$(w cat-file blob "$b:$f" | shasum -a 256 | cut -d' ' -f1)" = "$want" ] || fail "the review's base has another $f than the pin"
+done
+[ "$(w show "$e:.github/security/pinned.sh")" = '# pins' ] || fail "the snapshot carries the pinned machinery"
 "$r" input "$root/pin.json" "$d" "$up" "$work" "$s" "$rev" "$root/out2" > /dev/null
 cmp -s "$in" "$root/out2/input.txt" && cmp -s "$root/out1/payload" "$root/out2/payload" || fail "the input is not reproducible"
 
@@ -139,7 +149,8 @@ for change in ".prompt = \"$z\"|prompt" ".schema = \"$z\"|schema" ".rules[\"AGEN
   ".rules[\"apps/demo/AGENTS.md\"] = \"$z\"|rules.apps/demo/AGENTS.md" ".builder[\".github/codex-review/outbound.sh\"] = \"$z\"|builder..github/codex-review/outbound.sh" \
   ".builder[\".github/codex-review/review.sh\"] = \"$z\"|builder..github/codex-review/review.sh" \
   ".upstream.commit = \"2222222222222222222222222222222222222222\"|upstream.commit" ".upstream.files[\"AGENTS.md\"] = \"$z\"|upstream.files.AGENTS.md" \
-  '.model = "other-model"|model' '.effort = "high"|effort' '.codex = "9.9.9"|codex' '.gitleaks = "9.9.9"|gitleaks'; do
+  '.model = "other-model"|model' '.effort = "high"|effort' '.codex = "9.9.9"|codex' '.gitleaks = "9.9.9"|gitleaks' \
+  '.git = "git version 0"|git' '.python = "Python 0"|python'; do
   jq "${change%|*}" "$root/pin.json" > "$root/changed.json"
   refused 'the pin was changed' "$r" input "$root/changed.json" "$d" "$up" "$work" "$s" "$rev"
   refused "pinned parts changed: ${change#*|}" "$r" input "$root/changed.json" "$("$r" digest "$root/changed.json")" "$up" "$work" "$s" "$rev"
@@ -166,6 +177,18 @@ blob=$(printf 'export const token = "ghp_%s";\n' "$(openssl rand -hex 18)" | w h
 GIT_INDEX_FILE=$idx w update-index --cacheinfo "100644,$blob,apps/demo/main.js"
 leak=$(w commit-tree "$(GIT_INDEX_FILE=$idx w write-tree)" -p "$e" -m leak)
 refused 'stopped before the model call' "$r" input "$root/pin.json" "$d" "$up" "$work" "$s" "$leak"
+
+# The gh review.sh finds answers repository reads alone: anything else is refused, and so is the input built after it.
+for args in 'pr comment 1 -b x' 'api --method POST repos/a/b/issues' 'api -X POST repos/a/b/issues' 'api repos/a/b/issues -f title=x' 'api graphql'; do
+  rm -f "$root/ghf"
+  # shellcheck disable=SC2086
+  if REVIEWER_GH_FAILED=$root/ghf evolution/reviewer-gh.sh $args 2> /dev/null; then fail "gh answered: $args"; fi
+  [ -s "$root/ghf" ] || fail "gh did not record: $args"
+done
+review_sh 'gh api -X POST repos/a/b/issues/1/comments > /dev/null 2>&1 || true' > "$app/.github/codex-review/review.sh"
+pg=$(commit 'gh write')
+"$r" pin "$app" "$pg" "$up" > "$root/ping.json"
+refused 'could not be made whole' "$r" input "$root/ping.json" "$("$r" digest "$root/ping.json")" "$up" "$work" "$s" "$rev"
 
 # Nothing leaves the machine: a review.sh that tries to reach a local listener, read a token and write outside its scratch
 # does all three when run directly, and none under reviewer.sh.

@@ -67,6 +67,9 @@ package evolution
 	effort!:   "minimal" | "low" | "medium" | "high" | "xhigh"
 	codex!:    #Version
 	gitleaks!: #Version
+	// As installed: `git --version` and `python3 --version`.
+	git!:    string & =~"^git version "
+	python!: string & =~"^Python "
 }
 #Commit:  string & =~"^[0-9a-f]{40}$"
 #Version: string & =~"^[0-9]+[.][0-9]+[.][0-9]+$"
