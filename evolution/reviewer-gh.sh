@@ -13,7 +13,7 @@ while [ $# -gt 0 ]; do
   case $1 in
     --hostname) [ "${2:-}" = github.com ] || fail "another host"; shift 2 ;;
     --paginate) paginate=1; shift ;;
-    --jq | -q) filter=${2:-}; shift 2 ;;
+    --jq | -q) [ $# -ge 2 ] || fail "a missing value"; filter=$2; shift 2 ;;
     -H) case ${2:-} in 'Accept: '*) accept=${2#Accept: } ;; *) fail "a header other than Accept" ;; esac; shift 2 ;;
     -*) fail "an option it does not answer" ;;
     *) [ -z "$path" ] || fail "two paths"; path=$1; shift ;;

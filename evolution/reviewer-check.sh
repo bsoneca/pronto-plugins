@@ -142,7 +142,7 @@ refused() {
   rm -rf "$out"
   if "$@" "$out" > /dev/null 2> "$root/refusal"; then fail "accepted: $what"; fi
   grep -qF -- "$what" "$root/refusal" || { cat "$root/refusal" >&2; fail "refused, but not for $what"; }
-  [ ! -e "$out/payload" ] || fail "a payload was made: $what"
+  [ ! -e "$out/payload" ] && [ ! -e "$out/review/input.txt" ] || fail "an input was left behind: $what"
 }
 z=0000000000000000000000000000000000000000000000000000000000000000
 for change in ".prompt = \"$z\"|prompt" ".schema = \"$z\"|schema" ".rules[\"AGENTS.md\"] = \"$z\"|rules.AGENTS.md" \
@@ -179,10 +179,10 @@ leak=$(w commit-tree "$(GIT_INDEX_FILE=$idx w write-tree)" -p "$e" -m leak)
 refused 'stopped before the model call' "$r" input "$root/pin.json" "$d" "$up" "$work" "$s" "$leak"
 
 # The gh review.sh finds answers repository reads alone: anything else is refused, and so is the input built after it.
-for args in 'pr comment 1 -b x' 'api --method POST repos/a/b/issues' 'api -X POST repos/a/b/issues' 'api repos/a/b/issues -f title=x' 'api graphql'; do
+for args in 'pr comment 1 -b x' 'api --method POST repos/a/b/issues' 'api -X POST repos/a/b/issues' 'api repos/a/b/issues -f title=x' 'api graphql' 'api repos/a/b --jq' 'api repos/a/b -H' 'api repos/a/b --hostname'; do
   rm -f "$root/ghf"
   # shellcheck disable=SC2086
-  if REVIEWER_GH_FAILED=$root/ghf evolution/reviewer-gh.sh $args 2> /dev/null; then fail "gh answered: $args"; fi
+  if REVIEWER_GH_FAILED=$root/ghf perl -e 'alarm 10; exec @ARGV' evolution/reviewer-gh.sh $args 2> /dev/null; then fail "gh answered: $args"; fi
   [ -s "$root/ghf" ] || fail "gh did not record: $args"
 done
 review_sh 'gh api -X POST repos/a/b/issues/1/comments > /dev/null 2>&1 || true' > "$app/.github/codex-review/review.sh"

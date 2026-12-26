@@ -206,8 +206,8 @@ case ${1:-} in
       CODEX_REVIEW_WRAPPER="$out/bin/codex-review" CODEX_REVIEW_READY="$out/ready" CODEX_REVIEW_SUDO='' \
       /usr/bin/sandbox-exec -D "SCRATCH=$out" -D "PROXY_PORT=$port" -f "$here/reviewer.sb" \
       bash "$out/review.sh" practices "$base" "$head" "$out/review") > "$out/review.log" 2>&1 || rc=$?
-    # A refusal after the run leaves no payload behind.
-    drop() { rm -f "$out/payload" "$out/call.args"; refuse "$@"; }
+    # A refusal after the run leaves no payload or input behind.
+    drop() { rm -f "$out/payload" "$out/review/input.txt" "$out/call.args"; refuse "$@"; }
     # Without the pinned-copy list, or with a GitHub answer missing from it, review.sh sends copies the real reviewer may leave out.
     if [ -s "$out/gh.failed" ] || grep -q -e '^review: no pinned-copy list' -e '^review: harness.sh listed a path outside' -e '^pin: .*could not say' "$out/review.log"; then
       drop "the pinned-copy list could not be made whole, so this input may differ from the real one ($out/review.log)"
