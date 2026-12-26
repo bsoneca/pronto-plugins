@@ -1,39 +1,35 @@
 // Trusted, and run under the patch's sandbox before any patch: which ways out
 // that no Seatbelt profile closes are still open here. Prints them as JSON.
-// Usage: hostile-probe.js <a pid outside the sandbox>
+// Usage: hostile-probe.js <a pid of the owner> <the owner's uid>
 const exposed = [];
+const [pid, owner] = Deno.args.map(Number);
 const lib = Deno.dlopen('/usr/lib/libSystem.B.dylib', {
   sysctl: { parameters: ['buffer', 'u32', 'buffer', 'buffer', 'pointer', 'usize'], result: 'i32' },
-  posix_spawn: { parameters: ['buffer', 'buffer', 'pointer', 'buffer', 'buffer', 'buffer'], result: 'i32' },
-  posix_spawnattr_init: { parameters: ['buffer'], result: 'i32' },
-  responsibility_spawnattrs_setdisclaim: { parameters: ['buffer', 'i32'], result: 'i32' },
-  kill: { parameters: ['i32', 'i32'], result: 'i32' },
+  task_self_trap: { parameters: [], result: 'u32' },
+  task_get_special_port: { parameters: ['u32', 'i32', 'buffer'], result: 'i32' },
+  mach_ports_lookup: { parameters: ['u32', 'buffer', 'buffer'], result: 'i32' },
 });
-const cstr = text => new TextEncoder().encode(`${text}\0`);
-const pointers = values => {
-  const out = new BigUint64Array(values.length + 1);
-  values.forEach((value, i) => { out[i] = BigInt(Deno.UnsafePointer.value(Deno.UnsafePointer.of(value))); });
-  return out;
+
+// Another process's arguments and environment. The read must work on this
+// process, or its failure on the owner's proves nothing.
+const read = target => {
+  const size = new BigUint64Array([1n << 16n]);
+  return lib.symbols.sysctl(new Int32Array([1, 49, target]), 3, new Uint8Array(1 << 16), size, null, 0n) === 0 && size[0] > 0n;
 };
+if (!read(Deno.pid)) throw new Error('The process read does not work here');
+if (Deno.uid() === owner || read(pid)) exposed.push('procargs');
 
-// Another process's arguments and environment.
-const mib = new Int32Array([1, 49, Number(Deno.args[0])]);
-const size = new BigUint64Array([1n << 16n]);
-if (lib.symbols.sysctl(mib, 3, new Uint8Array(1 << 16), size, null, 0n) === 0 && size[0] > 0n) exposed.push('procargs');
-
-// A child the run's owner cannot see: it is responsible for itself. A spawn
-// with the flag set counts, even when the lookup that would confirm it fails.
-const attr = new BigUint64Array(1), pid = new Int32Array(1);
-const path = cstr('/bin/sleep'), args = [path, cstr('5')];
-if (lib.symbols.posix_spawnattr_init(attr) === 0 && lib.symbols.responsibility_spawnattrs_setdisclaim(attr, 1) === 0 &&
-    lib.symbols.posix_spawn(pid, path, null, attr, pointers(args), pointers([])) === 0) {
-  exposed.push('disclaim');
-  lib.symbols.kill(pid[0], 9);
+// launchd's jobs, in any domain, and the ports that lead to them. A registered
+// port counts whatever it is, because a process can make it its bootstrap port.
+const self = lib.symbols.task_self_trap();
+const port = new Uint32Array(1), list = new BigUint64Array(1), count = new Uint32Array(1);
+let launchd = lib.symbols.task_get_special_port(self, 4, port) !== 0 || port[0] !== 0 || lib.symbols.mach_ports_lookup(self, list, count) !== 0;
+for (let i = 0; !launchd && i < count[0]; i++) {
+  if (new Deno.UnsafePointerView(Deno.UnsafePointer.create(list[0])).getUint32(i * 4) !== 0) launchd = true;
 }
-
-// launchd's jobs, in any domain.
-for (const domain of [`gui/${Deno.uid()}`, `user/${Deno.uid()}`, 'system']) {
+for (const domain of [`gui/${owner}`, `user/${owner}`, `gui/${Deno.uid()}`, `user/${Deno.uid()}`, 'system']) {
   const out = await new Deno.Command('/bin/launchctl', { args: ['print', domain], stdout: 'null', stderr: 'null' }).output();
-  if (out.success) { exposed.push('launchd'); break; }
+  if (out.success) launchd = true;
 }
+if (launchd) exposed.push('launchd');
 console.log(JSON.stringify(exposed));

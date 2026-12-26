@@ -78,7 +78,8 @@ undo() {
   if has Users; then
     # A user that create did not finish may have no id yet, and so no processes.
     uid=$(dscl . -read "/Users/$NAME" UniqueID 2>/dev/null | awk '{ print $2 }')
-    if [[ $uid =~ ^[0-9]+$ ]]; then end_all "$uid" /usr/bin/env || die "processes of $NAME are still running; run remove again"; fi
+    # macOS restarts its own helpers for a user until that user's domain is gone.
+    if [[ $uid =~ ^[0-9]+$ ]]; then launchctl bootout "user/$uid" 2>/dev/null || true; end_all "$uid" /usr/bin/env || die "processes of $NAME are still running; run remove again"; fi
     dscl . -delete "/Users/$NAME" || true
     ! has Users || die "macOS refused to delete the user: give this terminal Full Disk Access, then run remove again"
   fi
@@ -143,7 +144,7 @@ PROCARGS='my $mib = pack("i3", 1, 49, $ARGV[0]); my $buf = "\0" x 65536; my $len
   exit(syscall(202, $mib, 3, $buf, $len, 0, 0) == 0 && unpack("Q", $len) > 0 ? 0 : 1)'
 
 check() {
-  local uid me bad=0 groups private
+  local uid me bad=0 groups private left
   has Users || die "$NAME does not exist; run create first"
   uid=$(id -u "$NAME") me=$(id -u)
   [ "$me" -ne 0 ] && [ "$uid" -ne "$me" ] || die "run check as the owner, without sudo"
@@ -168,24 +169,23 @@ check() {
   boxed() { as /usr/bin/sandbox-exec -p '(version 1)(allow default)' "$@"; }
   if boxed /usr/bin/true; then ok "a sandbox starts as the account"; else die "a sandbox does not start as the account"; fi
   if ! /usr/bin/perl -e "$PROCARGS" $$ || ! /bin/ps -o args= -p $$ >/dev/null; then die "the process reads do not work here"; fi
+  # shellcheck disable=SC2016 # perl's variable, not the shell's
+  boxed /usr/bin/perl -e '$ARGV[0] = $$; '"$PROCARGS" || die "the process read does not work as the account"
   if boxed /usr/bin/perl -e "$PROCARGS" $$ || boxed /bin/ps -o args= -p $$ >/dev/null 2>&1; then
     no "a sandboxed process of the account reads the owner's processes"
   else ok "a sandboxed process of the account cannot read the owner's processes"; fi
-  for private in "user/$me" "gui/$me"; do
-    if ! /bin/launchctl print "$private" >/dev/null 2>&1; then echo "note  not tested: the owner has no launchd domain $private here"
-    elif boxed /bin/launchctl print "$private" >/dev/null 2>&1; then no "the account reads launchd's $private"
-    else ok "the account cannot read launchd's $private"; fi
-  done
-  for private in "user/$uid" "gui/$uid"; do
-    if as /bin/launchctl print "$private" >/dev/null 2>&1; then echo "note  launchd has a domain $private, which the account can read"; fi
+  # sudo leaves the owner's launchd session in place. hostile-launch.js drops it
+  # before a step, and hostile-probe.js checks that before each patch.
+  for private in "user/$me" "gui/$me" "user/$uid" system; do
+    if boxed /bin/launchctl print "$private" >/dev/null 2>&1; then echo "note  launchd's $private is readable until hostile-launch.js drops the connection"; fi
   done
 
   # A process in its own session outlives its command. Ending all the account owns stops it.
   # shellcheck disable=SC2016 # perl's variables, not the shell's
-  as /usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid(); $SIG{TERM} = "IGNORE"; open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null"; sleep 60'
+  left=$(as /usr/bin/perl -MPOSIX -e '$| = 1; my $pid = fork; if ($pid) { print $pid; exit } POSIX::setsid(); $SIG{TERM} = "IGNORE"; open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null"; sleep 60')
   sleep 0.3
-  [ -n "$(pids "$uid")" ] || die "the leftover process did not start"
-  if end_all "$uid" as; then ok "the owner can end everything the account runs"; else no "the owner cannot end a leftover process"; fi
+  ps -p "$left" >/dev/null || die "the leftover process did not start"
+  if end_all "$uid" as && ! ps -p "$left" >/dev/null; then ok "the owner can end everything the account runs"; else no "the owner cannot end a leftover process"; fi
   [ "$bad" -eq 0 ] || die "the account is not fit to run patches"
   echo "OK: the account is separate from its owner"
 }
