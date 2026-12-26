@@ -44,12 +44,12 @@ def flags(store):
             '--allow-run=cue,gtimeout', '--allow-sys', '--allow-env']
 
 
-def controller(command, request, store):
+def controller(command, request, store, script='skill.js'):
     """One request to the Deno controller."""
     deno = shutil.which('deno')
     if deno is None or shutil.which('cue') is None:
         raise Refused('deno and cue must be on PATH')
-    done = subprocess.run([deno, 'run', *flags(store), str(HERE / 'skill.js'), command], cwd=ROOT, text=True,
+    done = subprocess.run([deno, 'run', *flags(store), str(HERE / script), command], cwd=ROOT, text=True,
                           input=json.dumps(request), capture_output=True, timeout=300)
     if done.returncode != 0:
         lines = [line for line in done.stderr.strip().splitlines() if not line.startswith('audit: ')] or ['controller failed']
@@ -94,6 +94,35 @@ class LookupInstruction:
                 for name in components_to_update}
 
 
+class FindingsInstruction:
+    """GEPAAdapter for the instruction judged on review findings. It reads the findings of development cases."""
+
+    propose_new_texts = None
+
+    def __init__(self, store, experiment):
+        self.store, self.experiment = store, experiment
+
+    def evaluate(self, batch, candidate, capture_traces=False):
+        if set(candidate) != {'instruction'} or not isinstance(candidate['instruction'], str):
+            raise Refused('Only the instruction text can change')
+        rows, _ = controller('evaluate', {'store': self.store, 'experiment': self.experiment, 'ids': list(batch),
+                                          'instruction': candidate['instruction']}, self.store, 'findings-lab.js')
+        if [row['id'] for row in rows] != list(batch):
+            raise Refused('The controller answered a different batch')
+        if any(row['score'] is None for row in rows):
+            raise Refused('A case could not be evaluated: unavailable evidence is not a score')
+        # GEPA maximizes, and fewer findings are better.
+        return EvaluationBatch(outputs=rows, scores=[-float(row['score']) for row in rows],
+                               trajectories=rows if capture_traces else None)
+
+    def make_reflective_dataset(self, candidate, eval_batch, components_to_update):
+        return {name: [{'Inputs': {'case': row['id'], 'instruction': candidate['instruction']},
+                        'Generated Outputs': {'outcome': row['outcome']},
+                        'Feedback': '\n'.join(f"{finding['priority']}: {finding['text']}" for finding in row['findings'])}
+                       for row in eval_batch.trajectories]
+                for name in components_to_update}
+
+
 RULES = {
     'always': 'Always consult the lookup before editing.',
     'never': 'Never consult the lookup.',
@@ -123,11 +152,31 @@ def synthetic():
     return propose
 
 
-def tune(adapter, propose, train, valid, budget, reflection=None):
+BUILD = 'Build on a branch and follow AGENTS.md.'
+
+
+def from_findings():
+    """Stands in for a reflection model. It first copies a value from a finding, then names the mistakes it reads."""
+    state = {'calls': 0}
+
+    def propose(candidate, reflective_dataset, components_to_update):
+        state['calls'] += 1
+        text, read = candidate['instruction'], ' '.join(row['Feedback'] for row in reflective_dataset['instruction'])
+        if state['calls'] == 1:
+            text += ' Check loadUnits.'
+        elif 'drops the error' in read:
+            text += ' Never swallow an error.'
+        elif 'passes on a broken build' in read:
+            text += ' Make every test able to fail.'
+        return {name: text for name in components_to_update}
+    return propose
+
+
+def tune(adapter, propose, train, valid, budget, reflection=None, seed=RULES['always']):
     """GEPA's own loop. A reflection model needs a metered provider, and none is confirmed."""
     if reflection is not None:
         raise Refused('No metered provider is confirmed: live proposals and reflections are refused')
-    return gepa.optimize(seed_candidate={'instruction': RULES['always']}, trainset=train, valset=valid, adapter=adapter,
+    return gepa.optimize(seed_candidate={'instruction': seed}, trainset=train, valset=valid, adapter=adapter,
                          custom_candidate_proposer=propose, reflection_minibatch_size=2, max_metric_calls=budget,
                          seed=0, display_progress_bar=False)
 
@@ -241,6 +290,19 @@ def main():
         assert (report['ranking'], report['baseline'], report['lookup']) == (digest(RULES['generated']),
                                                                               digest(RULES['always']), digest(LOOKUP))
         assert report['usage']['attempts'] == 24 + 8
+
+        # The same loop on review findings. The text that copies a value is charged and loses,
+        # and the finalist names both mistakes. An audit case is never served.
+        cases, _ = controller('prepare', {'store': str(store), 'experiment': 'findings'}, str(store), 'findings-lab.js')
+        assert cases == ['alpha', 'beta', 'gamma', 'delta'], cases
+        findings = FindingsInstruction(str(store), 'findings')
+        refuses(lambda: findings.evaluate(['one'], {'instruction': BUILD}), 'Not a development case')
+        copied = findings.evaluate(['alpha'], {'instruction': BUILD + ' Check loadUnits.'})
+        assert copied.outputs[0]['outcome'] == 'refused' and copied.outputs[0]['findings'] == [], copied.outputs
+        result = tune(findings, from_findings(), cases[:2], cases, 24, seed=BUILD)
+        text = result.best_candidate['instruction']
+        assert 'swallow' in text and 'able to fail' in text and 'loadUnits' not in text, text
+        assert 12 < sum(name.startswith('findings.development.') for name in os.listdir(store)) <= 40
 
         # No installed skill is edited. The controller cannot write outside its store.
         assert hashlib.sha256(installed.read_bytes()).hexdigest() == before

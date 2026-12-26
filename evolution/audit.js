@@ -92,7 +92,7 @@ export function schedule(ids, repetitions) {
 // Read once. Every attempt stages from these bytes, and the pin covers the code
 // that decides, the tools and every defect.
 export const readFiles = skill => Object.fromEntries(pinnedNames(skill).map(name => [name, Deno.readFileSync(`${sources.dir}${name}`)]));
-function version(command) {
+export function version(command) {
   const out = new Deno.Command(command, { args: ['version'], stdout: 'piped', stderr: 'null' }).outputSync();
   return new TextDecoder().decode(out.stdout);
 }
@@ -102,24 +102,30 @@ const pin = (record, files) => digest({
 });
 
 const goodUsage = ({ tokens, elapsedMs }) => [tokens, elapsedMs].every(n => Number.isSafeInteger(n) && n >= 0);
-const exists = path => {
+export const exists = path => {
   try { Deno.lstatSync(path); return true; }
   catch (error) { if (error instanceof Deno.errors.NotFound) return false; throw error; }
 };
-const spentFamily = (store, family) => join(store, `${family}.spent`);
-const developedFamily = (store, family) => join(store, `${family}.developed`);
+export const spentFamily = (store, family) => join(store, `${family}.spent`);
+export const developedFamily = (store, family) => join(store, `${family}.developed`);
+// A case that judges finalists by its own tests, in any number of studies, and never tunes one.
+export const bugFamily = (store, family) => join(store, `${family}.bug`);
 const ENTRY = /^([a-z][a-z0-9-]{0,63})\.(development|audit)\.\d+(?:\.([a-z][a-z0-9-]*))?\.attempt$/;
 
 // Every attempt takes a reservation first. A crash leaves it counted, with
 // unknown usage. A development reservation names its defect and marks the
-// defect's family, which no audit may then use.
-export function reserve(store, experiment, phase, defect) {
+// defect's family, which no audit may then use. A case outside DEFECTS brings its family.
+export function reserve(store, experiment, phase, defect, family = Object.hasOwn(DEFECTS, defect ?? '') ? DEFECTS[defect].family : undefined) {
   privateStore(store);
   if (!ID.test(experiment) || !['development', 'audit'].includes(phase) ||
-      (phase === 'development') !== Object.hasOwn(DEFECTS, defect ?? '')) throw new Error('Invalid reservation');
+      [defect, family].some(name => (phase === 'development') !== (typeof name === 'string' && ID.test(name)))) throw new Error('Invalid reservation');
+  if (Object.hasOwn(DEFECTS, defect ?? '') && family !== DEFECTS[defect].family) throw new Error('Invalid reservation');
+  // A findings study takes audit reservations only once its audit is open.
+  if (phase === 'audit' && exists(join(store, `${experiment}.study`)) && !exists(join(store, `${experiment}.opened`))) throw new Error('Audit is not open');
   if (phase === 'development') {
     if (exists(join(store, `${experiment}.frozen`))) throw new Error('Ranking already frozen');
-    try { Deno.writeTextFileSync(developedFamily(store, DEFECTS[defect].family), '', { createNew: true, mode: 0o600 }); }
+    if (exists(bugFamily(store, family))) throw new Error('Not a development case');
+    try { Deno.writeTextFileSync(developedFamily(store, family), '', { createNew: true, mode: 0o600 }); }
     catch (error) { if (!(error instanceof Deno.errors.AlreadyExists)) throw error; }
   }
   const prefix = `${experiment}.${phase}.`;

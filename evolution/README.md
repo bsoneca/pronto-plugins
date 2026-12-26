@@ -173,7 +173,7 @@ rm "$log"
 
 [`recursion.js`](recursion.js) holds the gate and the decision for the design's last stage. It runs no improver, calls no model and reads no subscription. **No comparison has run, OpenEvolve does not yet choose which failures GEPA sees, and nothing here shows that recursion helps.** Its fixtures are synthetic: a result on them checks the contract only.
 
-The gate opens only for two records in the controller's private store: a useful change by the fixed improver, which names a stored audit report that earned review with a gain and no loss, and a cap approved by a maintainer with positive whole limits. It also needs a witness that the change came from a live run. A record's `origin` field is only a claim and cannot supply that witness. Nothing today can write one, because the design's [admission requirements](../docs/pronto-evolution.md#decisions-before-the-first-live-model-call) are not met, so **the gate always refuses**. Every refusal names what was missing, and nothing starts.
+The gate opens only for two records in the controller's private store: a useful change by the fixed improver, which names a stored report that earned review (an audit with a gain and no loss, or a findings verdict with every condition met), and a cap approved by a maintainer with positive whole limits. It also needs a witness that the change came from a live run. A record's `origin` field is only a claim and cannot supply that witness. Nothing today can write one, because the design's [admission requirements](../docs/pronto-evolution.md#decisions-before-the-first-live-model-call) are not met, so **the gate always refuses**. Every refusal names what was missing, and nothing starts.
 
 `decide` keeps the fixed process unless the editable one wins both comparisons: the whole run on fresh cases with equal allowances and every inner run and rewrite charged, and the same start with at least two independent repetitions. Any other result, including one win, keeps it. Each arm's archive holds its own branches and no audit data. `recursion-check.js` runs from `verify.nu`.
 
@@ -208,6 +208,42 @@ The runner owes this check four things:
 The interval resamples whole changes 10,000 times from the record's seed, so the same record always gives the same report. When a change has a P1 in either arm, `suspects` lists all its findings from both arms, P2s included. A maintainer names the defect behind each one and gives the same defect the same name. They give null when the starting commit already had it or it is no defect. The code then checks whether the baseline had a named defect, so the caller shows only the starting commit's findings beside the list. It keeps back the arm and the seed, since the seed reveals the arm behind an id. A new finding, starting review or experiment needs a new ruling.
 
 `findings-check.js` runs from `verify.nu`. Its records are synthetic and show only that the rule is applied as written.
+
+## Tune and audit an instruction on findings
+
+[`findings-audit.js`](findings-audit.js) joins the score to a study with a private store. It holds the controller's side only: the caller runs the engineer, the gate and the reviewer. No real case, engineer or reviewer is wired in, and no model runs.
+
+1. `begin` records the reviewer, the baseline, the development cases, the attempt cap and the expiry.
+2. `pilot` records three baseline runs of every development case, each with its own reservation.
+3. `size` simulates the whole pass rule on the pilot and picks the first size that passes often enough. It also sets the margin for extra failures. If no size is enough, nothing can freeze.
+4. `evaluate` is the optimizer's only door. It returns the findings and score of development cases.
+5. `freeze` binds one finalist to the study, the size, the audit cases and the bugs. It refuses a case family that was used before, and from then on no study may tune on those bugs.
+6. `open` spends the audit families, then returns the order of the runs.
+7. `record` adds each result once. `questions` lists the findings a maintainer still has to name, without the arm.
+8. `judge` waits while evidence or a reservation is missing. A `review` or a `keep` closes the audit.
+
+**A changed reviewer, size or judge refuses the audit.** Before the opening the refusal spends nothing. After it, `judge` closes the audit for good when the study, the size, the deciding code or a stored review changed. `record` refuses a new result from another reviewer, and the audit stays open for the right one.
+
+A recorded result cannot be replaced, so a run recorded as unavailable leaves the audit inconclusive. Retry an outage before recording it. The report counts reserved runs that were never recorded, so retries show. **Nothing here notices a run that the caller neither reserved nor recorded.**
+
+An instruction may not mention the reviewer, a case or a value copied from a finding. A refused one never reaches the engineer and is still charged. The value check looks for tokens that resemble code, whole and by their parts, so a reworded detail or a plain word gets past it. It also refuses common names such as `README.md` once a finding cites them, unless the baseline has them. A person still reads the finalist.
+
+**The size is an estimate from a small pilot.** Redrawing from three runs understates the variation between runs, so the drop in findings is judged on two thirds of the changes. That errs on the safe side and can ask for more changes than needed. The other conditions are judged on all of them. A new P1 that the pilot never saw is not simulated: if one run in a hundred added one, most equally good finalists would fail at 64 changes.
+
+**A clean pilot still allows some extra failures.** Failures too rare for 24 runs to show would otherwise reject good finalists. After a pilot of 24 runs without one, the margin is about 4 extra failed revisions at 48 changes and 5 at 64. Each still scores worse than changing nothing, and the report shows the margin.
+
+It also needs an assumption the pilot does not measure: how often each bug gets fixed. In a simulation of 16 bugs where both arms are equally good, the bug check alone passed 95% of finalists when each try fixes the bug nine times in ten, 89% at eight in ten and 79% at five in ten. More changes cannot buy that back. Measure the fix rate before trusting the size.
+
+When a study ends, its findings and results are deleted. Its digests, counts, spent families and report stay. A damaged study never expires, and every call prints its name. Use one controller for a store: two at once could both record the same result. Bugs may judge several finalists, and the report counts how often they have.
+
+`findings-audit-check.js` runs from `verify.nu` on a [synthetic study](findings-lab.js), and `evolution/gepa.sh check` runs GEPA's own loop on it. Check the openings and verdicts with Spectron:
+
+```sh
+log=$(mktemp)
+./saytw --script ./evolution/verify.nu > "$log"
+/bin/bash evolution/spectron/check.sh --findings "$log"
+rm "$log"
+```
 
 ## Real bugs and the lookup
 

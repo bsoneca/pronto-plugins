@@ -149,3 +149,92 @@ package evolution
 	bugs!: [#Bug, #Bug, ...#Bug]
 	rulings!: [#Digest]: #ID | null
 }
+
+// One case of the findings study. family groups an issue with its follow-ups.
+#Unit: {id!: #ID, app!: #ID, family!: #ID}
+
+// What the maintainer fixes before the pilot. baseline is the digest of the current
+// instruction. The controller draws the seed. It would show the arm behind a ruling, so
+// the maintainer who rules never sees it.
+#Study: {
+	experiment!:  #ID
+	reviewer!:    #Digest
+	seed!:        #Digest
+	baseline!:    #Digest
+	runs!:        #Limit
+	maxAttempts!: #Limit
+	maxLength!:   #Limit
+	expiresMs!:   #Limit
+	development!: [#Unit, #Unit, ...#Unit]
+}
+
+// The baseline three times on every development case. rulings names the defect behind
+// each finding of a change that has a P1, by the digest of its text.
+#Pilot: {
+	experiment!: #ID
+	changes!: [...{id!: #ID, start!: #Pair, runs!: [#Revision, #Revision, #Revision]}]
+	rulings!: [#Digest]: #ID | null
+}
+
+// How many changes the audit needs, from simulating the whole pass rule on the pilot.
+// fixRates is an assumption: the pilot does not run the bugs.
+#Size: {
+	experiment!: #ID
+	pilot!:      #Digest
+	drop!:       number & >0 & <1
+	power!:      number & >0 & <1
+	trials!:     #Limit
+	fixRates!: [number & >=0 & <=1, number & >=0 & <=1, ...number & >=0 & <=1]
+	tried!: [...{changes!: #Limit, failureMargin!: uint, passed!: number & >=0 & <=1}]
+	// null: no size tried was enough, so nothing freezes.
+	chosen!: null | {changes!: #Limit, failureMargin!: uint}
+}
+
+// One finalist, bound to what it will be judged against.
+#Trial: {
+	experiment!: #ID
+	finalist!:   #Digest
+	study!:      #Digest
+	size!:       #Digest
+	pinned!:     #Digest
+	changes!: [#Unit, #Unit, ...#Unit]
+	bugs!: [#Unit, #Unit, ...#Unit]
+	charged!: #Spent
+}
+
+// Digests, counts and names only. No finding, patch or instruction fits here.
+#Verdict: {
+	experiment!: #ID
+	finalist!:   #Digest
+	baseline!:   #Digest
+	reviewer!:   #Digest
+	verdict!:    "review" | "keep"
+	conditions!: {fewerFindings!: bool, noAddedP1!: bool, noExtraFailures!: bool, noLostBugs!: bool}
+	// The required marks matter: a plain value here would fill in a missing condition.
+	if verdict == "review" {
+		conditions!: {fewerFindings!: true, noAddedP1!: true, noExtraFailures!: true, noLostBugs!: true}
+		difference!: {high!: <0, ...}
+		addedP1!: []
+		lostBugs!: []
+	}
+	#Range: {low!: number, high!: number}
+	#Arms: {baseline!: number, candidate!: number}
+	apps!: [#ID]: {changes!: #Limit, #Arms}
+	difference!:    #Range
+	addedP1!: [...string]
+	failed!:        #Arms
+	lostBugs!: [...#ID]
+	fixes!:         #Arms
+	bugDifference!: #Range
+	// How often these bugs have judged a finalist in this store, this one included.
+	bugUses!: #Limit
+	// Runs reserved during the audit and never recorded, such as a retried outage.
+	unrecorded!: uint
+	// Extra failed revisions this audit allowed.
+	failureMargin!: uint
+	// What the size was chosen for, so a weak audit shows.
+	drop!:  number & >0 & <1
+	power!: number & >0 & <1
+	fixRates!: [...number & >=0 & <=1]
+	usage!:   #Spent
+}
