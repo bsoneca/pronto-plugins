@@ -195,4 +195,4 @@ From a bootstrapped pronto app whose four verbs are green:
 deno test --allow-read --allow-env android/test/host_test.ts android/test/bound_test.ts
 ```
 
-**JVM unit cases are data.** The cases of the native code's JVM tests (`Signer`, `Fill.probe`/`targets`, `Ask`, `Seal`, `Unlock`, `OpenPolicy`, `HealthJson`) are in [`cases.cue`](cases.cue), exported to each app as `android/app/src/test/resources/android_cases.json`; `FillTest`, `AskTest`, `SealTest`, `UnlockTest`, `OpenTest` and `HealthTest` (in an app with `health`) are loops over it (`Cases.kt` loads it). Add a case in CUE, never in Kotlin; `test@android` runs them.
+**JVM unit cases are data.** The cases of the native code's JVM tests (`Signer`, `Fill.probe`/`targets`, `Ask`, `Seal`, `Unlock`, `OpenPolicy`, `RandomPolicy`, `HealthJson`) are in [`cases.cue`](cases.cue), exported to each app as `android/app/src/test/resources/android_cases.json`; `FillTest`, `AskTest`, `SealTest`, `UnlockTest`, `OpenTest` and `HealthTest` (in an app with `health`) are loops over it (`Cases.kt` loads it). Add a case in CUE, never in Kotlin; `test@android` runs them.
