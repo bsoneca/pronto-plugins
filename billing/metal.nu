@@ -232,6 +232,12 @@ export def newest-pod [deploy: record, sets: record, pods: record]: nothing -> r
 	{hash: $hash, ip: ($ready | first | get status.podIP), ready: ($ready | length)}
 }
 
+# The broker's plain settings (its Secrets aside): BILLING_TUNNEL_ADDRESS is on, as every request reaches the node's broker through the tunnel.
+export def broker-settings [fee: int, sandbox_tenants: string]: nothing -> list<record<name: string, value: string>> {
+	([{name: "BILLING_FEE_PERCENT", value: ($fee | into string)} {name: "BILLING_TUNNEL_ADDRESS", value: "1"}]
+		++ (if ($sandbox_tenants | is-not-empty) { [{name: "BILLING_SANDBOX_TENANTS", value: $sandbox_tenants}] } else { [] }))
+}
+
 export def main [
 	--ssh: string                  # The node, as the app's envs.Metal names it: user@203.0.113.7
 	--kubeconfig: string           # The cluster's kubeconfig on the node
@@ -253,7 +259,7 @@ export def main [
 	if not ($fee >= 0 and $fee < 100) { error make {msg: "--fee is a percentage under 100"} }
 	let sandbox = ($sandbox_tenants | is-not-empty)
 	let keys = ($live_secrets ++ (if $sandbox { $sandbox_secrets } else { [] }))
-	let settings = ([{name: "BILLING_FEE_PERCENT", value: ($fee | into string)} {name: "BILLING_TUNNEL_ADDRESS", value: "1"}] ++ (if $sandbox { [{name: "BILLING_SANDBOX_TENANTS", value: $sandbox_tenants}] } else { [] }))
+	let settings = (broker-settings $fee $sandbox_tenants)
 	let kubectl = $"env KUBECONFIG=($kubeconfig) kubectl"
 	let remote = {|cmd: string| let r = ($in | ^ssh -o BatchMode=yes $ssh $cmd | complete); checked $r $cmd }
 	let yaml = (manifests --domain $domain --sources (sources) --settings $settings --secrets ($keys | get var) --namespace $namespace --name $service --door-asked=$door_asked --backup $backup --backup-endpoint $backup_endpoint)

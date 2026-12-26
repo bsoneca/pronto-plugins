@@ -89,11 +89,11 @@ async function setup(o: { sandbox?: boolean; off?: boolean; tunnel?: boolean; do
 
 // The client-address limits of the routes anyone can reach: a minute's calls for each address, by the tunnel's
 // cf-connecting-ip with the setting, else by the last X-Forwarded-For entry; the connection's address when there is none.
-for (const [path, per] of [["/checkout", 60], ["/probe", 60], ["/route", RULES.routeLimits.perClient], ["/appstore/transaction", 60]] as const) {
+for (const [path, per, plain] of [["/checkout", 60, 20], ["/probe", 60, 20], ["/route", RULES.routeLimits.perClient, RULES.routeLimits.perClient], ["/appstore/transaction", 60, 20], ["/appstore", 120, 120], ["/trial/checkout", 180, 60]] as const) {
   Deno.test(`${path}: the limit is keyed on the client address, by the tunnel setting`, async () => {
     const on = await setup({ tunnel: true, doorAsked: true });
-    const fill = async (s: typeof on, headers: Record<string, string>, from: string) => {
-      for (let i = 0; i < per; i++) assertEquals((await s.send(path, headers, from)) === 429, false, `call ${i + 1}`);
+    const fill = async (s: typeof on, headers: Record<string, string>, from: string, n: number = per) => {
+      for (let i = 0; i < n; i++) assertEquals((await s.send(path, headers, from)) === 429, false, `call ${i + 1}`);
     };
     // With the setting: cf-connecting-ip is the key; X-Forwarded-For is not read.
     await fill(on, { "cf-connecting-ip": "1.1.1.1", "x-forwarded-for": "10.0.0.7" }, "10.0.0.1");
@@ -106,11 +106,11 @@ for (const [path, per] of [["/checkout", 60], ["/probe", 60], ["/route", RULES.r
     assertEquals((await conn.send(path, { "cf-connecting-ip": "1.1.1.1, 2.2.2.2" }, "8.8.4.4")) === 429, false, "another connection");
     // Without the setting: the last X-Forwarded-For entry is the key; cf-connecting-ip is not read.
     const off = await setup({ doorAsked: true });
-    await fill(off, { "x-forwarded-for": "7.7.7.7, 10.0.0.7", "cf-connecting-ip": "3.3.3.3" }, "10.0.0.1");
+    await fill(off, { "x-forwarded-for": "7.7.7.7, 10.0.0.7", "cf-connecting-ip": "3.3.3.3" }, "10.0.0.1", plain);
     assertEquals(await off.send(path, { "x-forwarded-for": "6.6.6.6, 10.0.0.7", "cf-connecting-ip": "4.4.4.4" }, "10.0.0.2"), 429, "same last entry");
     assertEquals((await off.send(path, { "x-forwarded-for": "7.7.7.7, 10.0.0.9", "cf-connecting-ip": "3.3.3.3" }, "10.0.0.1")) === 429, false, "another last entry");
     const bare = await setup({ doorAsked: true });
-    await fill(bare, {}, "9.9.9.9");
+    await fill(bare, {}, "9.9.9.9", plain);
     assertEquals(await bare.send(path, {}, "9.9.9.9"), 429, "no header: the connection's address");
   });
 }

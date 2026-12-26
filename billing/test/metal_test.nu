@@ -4,7 +4,7 @@ use std/assert
 use ../metal.nu
 
 let secrets = [BROKER_SECRET BILLING_SIGNING_KEY STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET]
-let docs = (metal manifests --domain billing.example.com --sources (metal sources) --settings [{name: "BILLING_FEE_PERCENT", value: "0"}] --secrets $secrets | split row "---\n" | each { from yaml })
+let docs = (metal manifests --domain billing.example.com --sources (metal sources) --settings (metal broker-settings 0 "") --secrets $secrets | split row "---\n" | each { from yaml })
 let kind = {|k| $docs | where kind == $k | first }
 # The airlock is always beside the broker (PRONTO-270): no flag asks for it.
 assert equal ($docs | get kind) [Namespace ConfigMap Deployment Service PodDisruptionBudget Gateway HTTPRoute NetworkPolicy Password ExternalSecret Cluster NetworkPolicy ConfigMap ConfigMap PersistentVolumeClaim Deployment Service NetworkPolicy]
@@ -47,6 +47,8 @@ let only_db = (metal manifests --database-only --domain billing.example.com --so
 assert equal ($only_db | get kind) [Namespace Password ExternalSecret Cluster NetworkPolicy]
 assert equal ($c.env | where name == BROKER_ISSUER | first).value "https://billing.example.com"
 assert equal ($c.env | where name == BILLING_FEE_PERCENT | first).value "0"
+assert equal ($c.env | where name == BILLING_TUNNEL_ADDRESS | first).value "1" "the broker reads the client address from the tunnel"
+assert equal (metal broker-settings 0 "^https://pr-" | where name == BILLING_SANDBOX_TENANTS | get value) ["^https://pr-"]
 for v in ($secrets | where $it != STRIPE_SECRET_KEY) { assert equal ($c.env | where name == $v | first).valueFrom.secretKeyRef {name: "billing-broker", key: $v} }
 assert equal ($c.env | where name =~ "^STRIPE_(SANDBOX_)?SECRET_KEY$" | length) 0 "the broker holds no Stripe key, with no flag asked"
 assert equal ($c.env | where name == STRIPE_DOOR | first).value "http://billing-broker-airlock:9998"

@@ -6,7 +6,7 @@
 // the reader's own session is, and the database is written as the service
 // through that gateway, by functions billing_spec's migration made.
 import { brokerKeys, verifyEntitlement } from "./entitlement.ts";
-import { clientAddress, readCapped, Refused } from "./shared.ts";
+import { clientAddress, readCapped, Refused, tunnelAddressOn } from "./shared.ts";
 import { RULES } from "./rules.ts";
 
 export interface Settings {
@@ -511,7 +511,7 @@ if (import.meta.main) {
     return v;
   };
   const billing = service({
-    origin: env("ORIGIN"), broker: env("BILLING_BROKER"), brokerInternal: Deno.env.get("BILLING_BROKER_INTERNAL"), tunnelAddress: Deno.env.get("BILLING_TUNNEL_ADDRESS") === "1",
+    origin: env("ORIGIN"), broker: env("BILLING_BROKER"), brokerInternal: Deno.env.get("BILLING_BROKER_INTERNAL"), tunnelAddress: tunnelAddressOn(Deno.env.get("BILLING_TUNNEL_ADDRESS")),
     crud: env("CRUD_URL"), serviceJwt: env("SERVICE_JWT"), document: env("BILLING_DOCUMENT"), grants: Deno.env.get("BILLING_GRANTS"),
     flags: Deno.env.get("BILLING_FLAGS") || undefined, trialFlag: Deno.env.get("BILLING_TRIAL_FLAG") || undefined,
     doorMode: doorModeFrom(Deno.env.get), doorFlag: Deno.env.get("BILLING_DOOR_FLAG") || undefined, strictFlag: Deno.env.get("BILLING_STRICT_FLAG") || undefined,

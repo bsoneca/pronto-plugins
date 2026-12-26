@@ -82,6 +82,9 @@ export function clientAddress(req: Request, fallback = "", tunnel = false): stri
   return limitKey(isIP(v) ? v : fallback);
 }
 
+/** Whether BILLING_TUNNEL_ADDRESS is on: only the value "1". Any other value, empty or unset is off. */
+export const tunnelAddressOn = (v: string | undefined): boolean => v === "1";
+
 /** The key of an address: an IPv6 address is its /64, an IPv4-mapped one its IPv4 address; any other value is its own key. */
 export function limitKey(addr: string): string {
   if (isIP(addr) !== 6) return addr;

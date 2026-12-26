@@ -4,7 +4,7 @@
 import { grantsLoop, grantVerdict, NotReady, service } from "./service.ts";
 import { entitlementClaims } from "./broker/core.ts";
 import { RULES } from "./rules.ts";
-import { signEs256 } from "./shared.ts";
+import { signEs256, tunnelAddressOn } from "./shared.ts";
 
 const eq = (a: unknown, b: unknown, m = "") => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); };
 const ANA = [{ account: "00000000-0000-4000-8000-00000000000a", plan: "analysis", through: "2028-10-28T23:59:59Z" }];
@@ -781,6 +781,10 @@ Deno.test("GET /billing/route's limit is keyed on the client address: cf-connect
   for (let i = 0; i < n; i++) eq(await off({ "x-forwarded-for": "9.9.9.9, 10.0.0.7", "cf-connecting-ip": `3.3.3.${i}` }), 200);
   eq(await off({ "x-forwarded-for": "8.8.8.8, 10.0.0.7", "cf-connecting-ip": "3.3.3.99" }), 429, "without the setting the last X-Forwarded-For entry is the key, whatever cf-connecting-ip says");
   eq(await off({ "x-forwarded-for": "8.8.8.8, 11.0.0.7" }), 200, "another last entry is another key");
+});
+
+Deno.test("BILLING_TUNNEL_ADDRESS is on only as 1", () => {
+  eq(["1", "true", "0", "", undefined].map(tunnelAddressOn), [true, false, false, false, false]);
 });
 
 Deno.test("GET /billing/route keys an IPv6 visitor on its /64 and an IPv4-mapped one on its IPv4 address", async () => {

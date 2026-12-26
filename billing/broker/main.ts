@@ -15,7 +15,7 @@
 // tokens; BILLING_SIGNING_KEY is the key entitlements are signed with, kept
 // because a tenant checks a token it receives against the key it was told
 // of. One instance: an entitlement's `ver` is this process's clock.
-import { base64url, clientAddress, esc, type Jwk, json, page, randomToken, signEs256 } from "../shared.ts";
+import { base64url, clientAddress, esc, tunnelAddressOn, type Jwk, json, page, randomToken, signEs256 } from "../shared.ts";
 import {
   accountOf, chargesAt, checkoutSession, type Consent, consentChecked, readCapped, derivedKey, entitlementClaims, entitlementOf,
   firstChargeFailed, lookupKeyOf, manageTokenOf, ownerOf, parsePublished, type Plan, type Published, returnTo, same, type Subscription,
@@ -134,11 +134,12 @@ export async function broker(p: {
   // The anonymous route probe has limiters of its own: it never spends a player's checkout, trial or probe quota.
   const routeClient = (c: string) => store.take(`route client ${mode}`, c, RULES.routeLimits.perClient, RULES.routeLimits.windowMs);
   const routeAll = () => store.take(`route all ${mode}`, "all", RULES.routeLimits.global, RULES.routeLimits.windowMs);
-  // Calls a minute for each client address, over every tenant that calls from it.
-  const perClient = (c: string) => store.take(`client ${mode}`, c, 60, 60_000);
-  // A trial route's own: the calls of all the tenants that reach the broker from one address count together, so
-  // this is three times the checkout's, and it is taken before a ticket is tried, which a junk one must not spend the tenant's bucket on.
-  const trialClient = (c: string) => store.take(`trial client ${mode}`, c, 180, 60_000);
+  // Calls a minute for each client address, over every tenant that calls from it: 60 where the address is the
+  // tunnel's, 20 otherwise.
+  const perClient = (c: string) => store.take(`client ${mode}`, c, p.tunnelAddress ? 60 : 20, 60_000);
+  // A trial route's own, taken before a ticket is tried, which a junk one must not spend the tenant's bucket on: 180 a
+  // minute where the address is the tunnel's, 60 otherwise.
+  const trialClient = (c: string) => store.take(`trial client ${mode}`, c, p.tunnelAddress ? 180 : 60, 60_000);
   // Each entitlement newer than every one before it, from any replica, though two are signed in one
   // millisecond.
   const nextVer = () => store.tick("ver", Date.now());
@@ -925,7 +926,7 @@ if (import.meta.main) {
     throw new Error("BILLING_SIGNING_KEY is required with DATABASE_URL: replicas of one database must sign with one key");
   }
   const settings = {
-    issuer, secret, signingKey: env("BILLING_SIGNING_KEY"), feePercent: Number(env("BILLING_FEE_PERCENT") ?? 0), store: await storeFrom(env), doorAsked: env("STRIPE_DOOR_ASKED") === "1", tunnelAddress: env("BILLING_TUNNEL_ADDRESS") === "1",
+    issuer, secret, signingKey: env("BILLING_SIGNING_KEY"), feePercent: Number(env("BILLING_FEE_PERCENT") ?? 0), store: await storeFrom(env), doorAsked: env("STRIPE_DOOR_ASKED") === "1", tunnelAddress: tunnelAddressOn(env("BILLING_TUNNEL_ADDRESS")),
     appstore: await appstoreConfigFrom(env),
   };
   // A live broker serves a sandbox app only for a tenant it holds in Stripe's sandbox (L1): refused at start, not at the first purchase.
