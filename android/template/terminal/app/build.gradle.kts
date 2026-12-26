@@ -106,7 +106,7 @@ dependencies {
     implementation("com.yandex.div:div:33.6.0")
     implementation("com.yandex.div:div-core:33.6.0")
     implementation("com.yandex.div:glide:33.6.0")
-    implementation("com.github.bumptech.glide:glide:5.0.7")
+    implementation("com.github.bumptech.glide:glide:5.0.7") { exclude(group = "androidx.fragment", module = "fragment") }
 //__HEALTH_DEPENDENCY__
     testImplementation("junit:junit:4.13.2")
     // The real org.json: the platform's is a stub in a JVM test (AskTest reads and writes JSON).

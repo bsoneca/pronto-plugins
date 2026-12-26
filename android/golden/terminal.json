@@ -3,7 +3,7 @@
   ".say.json": "6b6081e0f9d012ad5c08d26c4c8fde6c5a67b7e6e5dda9b6ad590992062f0911 merge",
   "android/.gitignore": "d010c63b31ab924e9fa34a396c0e27e42bcf398bdd727ab64a7639c7add0dc8c",
   "android/android.json": "a7351ba72655cde4c780c8b0fd36fa8e9e538c5ebed914d19ebaf3c87dd55c49 seed",
-  "android/app/build.gradle.kts": "64c8787e1e1ef73b43a94176ee3da353694b73b7881751789f64373b93b7461c",
+  "android/app/build.gradle.kts": "078888a7f2e9c8b5a11f3a7180549e9464409e246b61b1475db94a29a7b7dca3",
   "android/app/src/debug/AndroidManifest.xml": "4ad6a7f647f73b7e9b4f77ca861ef1f2ef799d583e0d46fa7ac256cddf167ed3",
   "android/app/src/debug/kotlin/dev/pronto/emit/Driver.kt": "40ebd20bb90103f1fdcc9cb70c346508224e427c29e5b6d698db8c7cad4f1333",
   "android/app/src/debug/kotlin/dev/pronto/emit/Passkeys.kt": "e16884a871a2ad02f9a106940968237ddfc94e17bfcd1019a51c51e9f7db6abe",
