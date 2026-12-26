@@ -15,7 +15,7 @@
 // tokens; BILLING_SIGNING_KEY is the key entitlements are signed with, kept
 // because a tenant checks a token it receives against the key it was told
 // of. One instance: an entitlement's `ver` is this process's clock.
-import { base64url, esc, type Jwk, json, page, randomToken, signEs256 } from "../shared.ts";
+import { base64url, clientAddress, esc, type Jwk, json, page, randomToken, signEs256 } from "../shared.ts";
 import {
   accountOf, chargesAt, checkoutSession, type Consent, consentChecked, readCapped, derivedKey, entitlementClaims, entitlementOf,
   firstChargeFailed, lookupKeyOf, manageTokenOf, ownerOf, parsePublished, type Plan, type Published, returnTo, same, type Subscription,
@@ -803,6 +803,9 @@ export async function broker(p: {
     });
   }
 
+  // The visitor's address from the tunnel; a connection that did not come through it is its own address.
+  const clientOf = (req: Request, info?: Deno.ServeHandlerInfo) => clientAddress(req, (info?.remoteAddr as Deno.NetAddr | undefined)?.hostname ?? "");
+
   return async function handler(req: Request, info?: Deno.ServeHandlerInfo): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -815,29 +818,23 @@ export async function broker(p: {
       if (req.method === "POST" && path === "/onboard") return await onboard(req);
       if (req.method === "GET" && path === "/onboarded") return await onboarded(url);
       if (req.method === "POST" && path === "/checkout") {
-        // The platform's front appends the caller it saw last; a direct connection is its address.
-        const addr = info?.remoteAddr as Deno.NetAddr | undefined;
-        return await checkout(req, req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || addr?.hostname || "");
+        return await checkout(req, clientOf(req, info));
       }
       if (req.method === "POST" && (path === "/trial/offer" || path === "/trial/checkout")) {
-        const addr = info?.remoteAddr as Deno.NetAddr | undefined;
-        const client = req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || addr?.hostname || "";
+        const client = clientOf(req, info);
         return await (path === "/trial/offer" ? trialOffer(req, client) : trialCheckout(req, client));
       }
       if (req.method === "POST" && path === "/portal") return await portal(req);
       if (req.method === "POST" && path === "/route") {
-        const addr = info?.remoteAddr as Deno.NetAddr | undefined;
-        return await routeOf(req, req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || addr?.hostname || "");
+        return await routeOf(req, clientOf(req, info));
       }
       if (req.method === "POST" && path === "/probe") {
-        const addr = info?.remoteAddr as Deno.NetAddr | undefined;
-        return await probe(req, req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || addr?.hostname || "");
+        return await probe(req, clientOf(req, info));
       }
       if (req.method === "POST" && path === "/resync") return await resync(req);
       if (req.method === "POST" && path === "/stripe") return await webhook(req);
       if (req.method === "POST" && (path === "/appstore" || path === "/appstore/transaction")) {
-        const addr = info?.remoteAddr as Deno.NetAddr | undefined;
-        const client = req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || addr?.hostname || "";
+        const client = clientOf(req, info);
         return await (path === "/appstore" ? appNotification(req, client) : appTransaction(req, client));
       }
       if (req.method === "GET" && path === "/health") return json(200, { ok: true });

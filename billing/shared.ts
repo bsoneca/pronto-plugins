@@ -2,6 +2,8 @@
 // runs from this directory alone, copied into an app: base64url, ES256 tokens
 // and key sets, bounded reads, and the broker's plain pages.
 
+import { isIP } from "node:net";
+
 const enc = new TextEncoder();
 
 export function base64url(bytes: Uint8Array): string {
@@ -69,6 +71,30 @@ export async function readCapped(stream: ReadableStream<Uint8Array> | null, max:
 
 export const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+
+/** The address of the visitor a request came from, for a per-client limit: the `cf-connecting-ip` the node's Cloudflare
+ * tunnel sets, when it is an IP address; else `fallback` (the connection's own address where the caller has one).
+ * `X-Forwarded-For` is not read: its last entry is the proxy in front, the same for every visitor. The address is
+ * the limit's key: an IPv6 address is its /64 (one visitor holds a whole one), an IPv4-mapped one is the IPv4 address. */
+export function clientAddress(req: Request, fallback = ""): string {
+  const v = req.headers.get("cf-connecting-ip")?.trim() ?? "";
+  return limitKey(isIP(v) ? v : fallback);
+}
+
+/** What a limit keys an address on; a value that is no IPv6 address is returned as it is. */
+export function limitKey(addr: string): string {
+  if (isIP(addr) !== 6) return addr;
+  let text = addr.split("%")[0].toLowerCase();
+  const tail = text.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (tail) text = text.slice(0, -tail[0].length) + (Number(tail[1]) * 256 + Number(tail[2])).toString(16) + ":" + (Number(tail[3]) * 256 + Number(tail[4])).toString(16);
+  const [head, rest] = text.split("::");
+  const front = head ? head.split(":") : [];
+  const back = rest === undefined ? [] : rest ? rest.split(":") : [];
+  const groups = rest === undefined ? front : [...front, ...Array(8 - front.length - back.length).fill("0"), ...back];
+  const n = groups.map((g) => parseInt(g, 16));
+  if (n.slice(0, 5).every((g) => g === 0) && n[5] === 0xffff) return `${n[6] >> 8}.${n[6] & 255}.${n[7] >> 8}.${n[7] & 255}`;
+  return `${n.slice(0, 4).map((g) => g.toString(16)).join(":")}::/64`;
+}
 
 export const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 

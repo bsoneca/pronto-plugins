@@ -6,7 +6,7 @@
 // the reader's own session is, and the database is written as the service
 // through that gateway, by functions billing_spec's migration made.
 import { brokerKeys, verifyEntitlement } from "./entitlement.ts";
-import { readCapped, Refused } from "./shared.ts";
+import { clientAddress, readCapped, Refused } from "./shared.ts";
 import { RULES } from "./rules.ts";
 
 export interface Settings {
@@ -432,7 +432,7 @@ export function service(s: Settings) {
       if (req.method === "GET" && path === "/billing/route") {
         if (s.doorMode !== "always" && !s.doorFlag) return json(404, { error: "not found" });
         // The limiter comes first: an anonymous probe is metered before it reaches flagd or the broker.
-        if (!routeTaken(req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "")) return json(429, { error: "too many requests; try again in a minute" });
+        if (!routeTaken(clientAddress(req))) return json(429, { error: "too many requests; try again in a minute" });
         // A diagnostic, no payment path: a lookup that fails is the usual 502, before the broker is asked.
         const door = await doorOn(undefined, false);
         if (door !== true) return json(404, { error: "not found" });

@@ -780,8 +780,10 @@ Deno.test("a junk ticket spends the caller's trial bucket, never the tenant's", 
   const { call, prove, payouts, ticket } = await setup();
   await prove(A, TRIAL);
   await payouts(A);
+  // Every request reaches the broker through one proxy (the last X-Forwarded-For entry); the tunnel's header names the visitor.
+  let forged = "9.9.9.9";
   const from = (client: string, body: unknown) => call("/trial/offer", {
-    method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": client }, body: JSON.stringify(body),
+    method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": `${forged}, 10.0.0.7`, "cf-connecting-ip": client }, body: JSON.stringify(body),
   });
   const junk = { tenant: A, account: ANA, ticket: "j".repeat(32) };
   const statuses: number[] = [];
@@ -789,6 +791,8 @@ Deno.test("a junk ticket spends the caller's trial bucket, never the tenant's", 
   assertEquals([statuses.slice(0, 60).every((x) => x === 403), statuses[60]], [true, 429], "one caller's limit");
   // Far more junk than a tenant's own 120 a minute, from callers that each stay under theirs.
   for (let c = 2; c < 6; c++) for (let i = 0; i < 50; i++) assertEquals((await from(`2.2.2.${c}`, junk)).status, 403);
+  forged = "7.7.7.7";
+  assertEquals((await from("1.1.1.1", junk)).status, 429, "a caller's own forwarded-for entries do not pick another bucket");
   assertEquals((await from("3.3.3.3", { tenant: A, account: ANA, ticket: ticket(A) })).status, 200, "the tenant's bucket is whole");
 });
 

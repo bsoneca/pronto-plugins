@@ -750,7 +750,7 @@ Deno.test("a configured strict flag that cannot be asked fails a trial request i
 Deno.test("GET /billing/route meters an anonymous probe before it reaches flagd or the broker", async () => {
   const t = trialStage();
   const svc = t.make({ doorFlag: "stripe_door" });
-  const get = () => svc(new Request("https://a.example/billing/route", { headers: { "x-forwarded-for": "9.9.9.9" } }));
+  const get = () => svc(new Request("https://a.example/billing/route", { headers: { "cf-connecting-ip": "9.9.9.9" } }));
   const statuses: number[] = [];
   for (let i = 0; i < 31; i++) {
     const r = await get();
@@ -759,6 +759,36 @@ Deno.test("GET /billing/route meters an anonymous probe before it reaches flagd 
   }
   eq([statuses.filter((x) => x === 200).length, statuses.at(-1)], [30, 429], "30 a client a minute, then refused");
   eq([t.doorAsks.length, t.broker.length], [30, 30], "the refused one reached neither flagd nor the broker");
+});
+
+Deno.test("GET /billing/route keeps each visitor's quota apart behind one proxy, and takes no address from a caller's own header", async () => {
+  const t = trialStage();
+  const svc = t.make({ doorFlag: "stripe_door" });
+  // The proxy in front is the last X-Forwarded-For entry for everyone; the tunnel's header names the visitor.
+  const get = async (h: Record<string, string>) => { const r = await svc(new Request("https://a.example/billing/route", { headers: { "x-forwarded-for": "10.0.0.7", ...h } })); await r.body?.cancel(); return r.status; };
+  for (let i = 0; i < RULES.routeLimits.perClient; i++) eq(await get({ "cf-connecting-ip": "1.1.1.1" }), 200);
+  eq(await get({ "cf-connecting-ip": "1.1.1.1" }), 429, "one visitor is at their quota");
+  eq(await get({ "cf-connecting-ip": "2.2.2.2" }), 200, "another visitor behind the same proxy is not");
+  eq(await get({ "cf-connecting-ip": "1.1.1.1", "x-forwarded-for": "5.5.5.5" }), 429, "X-Forwarded-For does not choose the bucket");
+  // No address (or one that is not an address): everyone shares the one unaddressed bucket, still limited.
+  eq(await get({ "cf-connecting-ip": "not an address" }), 200);
+  for (let i = 1; i < RULES.routeLimits.perClient; i++) await get({});
+  eq(await get({ "cf-connecting-ip": "x" }), 429, "the unaddressed bucket is limited too");
+});
+
+Deno.test("GET /billing/route keys an IPv6 visitor on its /64 and an IPv4-mapped one on its IPv4 address", async () => {
+  const t = trialStage();
+  const svc = t.make({ doorFlag: "stripe_door" });
+  const get = async (ip: string) => { const r = await svc(new Request("https://a.example/billing/route", { headers: { "cf-connecting-ip": ip } })); await r.body?.cancel(); return r.status; };
+  const n = RULES.routeLimits.perClient;
+  // Addresses of one /64, written differently, spend one quota; the next /64 has its own.
+  const same = ["2001:db8:1:2::1", "2001:DB8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2:0:0:0:7", "2001:db8:1:2::"];
+  for (let i = 0; i < n; i++) eq(await get(same[i % same.length]), 200);
+  eq(await get("2001:db8:1:2:9::9"), 429, "one /64 is one visitor");
+  eq(await get("2001:db8:1:3::1"), 200, "the neighbouring /64 is another");
+  // ::ffff:a.b.c.d is a.b.c.d, in either spelling.
+  for (let i = 0; i < n; i++) eq(await get(i % 2 ? "::ffff:5.6.7.8" : "5.6.7.8"), 200);
+  eq(await get("::ffff:506:708"), 429, "a mapped address is its IPv4 address");
 });
 
 Deno.test("a failed first strict-flag lookup, with a grants error outstanding, is strict: health stays 503; unset stays legacy", async () => {
@@ -786,7 +816,7 @@ Deno.test("the route meter's window is rules.cue's: a client is let through agai
   let skew = 0;
   Date.now = () => now() + skew;
   try {
-    const get = async () => { const r = await svc(new Request("https://a.example/billing/route", { headers: { "x-forwarded-for": "8.8.8.8" } })); await r.body?.cancel(); return r.status; };
+    const get = async () => { const r = await svc(new Request("https://a.example/billing/route", { headers: { "cf-connecting-ip": "8.8.8.8" } })); await r.body?.cancel(); return r.status; };
     for (let i = 0; i < RULES.routeLimits.perClient; i++) await get();
     eq(await get(), 429, "past the quota");
     skew = RULES.routeLimits.windowMs;
