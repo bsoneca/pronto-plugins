@@ -155,3 +155,7 @@ rm "$log"
 The gate opens only for two records in the controller's private store: a useful change by the fixed improver, which names a stored audit report that earned review with a gain and no loss, and a cap approved by a maintainer with positive whole limits. It also needs a witness that the change came from a live run. A record's `origin` field is only a claim and cannot supply that witness. Nothing today can write one, because the design's [admission requirements](../docs/pronto-evolution.md#decisions-before-the-first-live-model-call) are not met, so **the gate always refuses**. Every refusal names what was missing, and nothing starts.
 
 `decide` keeps the fixed process unless the editable one wins both comparisons: the whole run on fresh cases with equal allowances and every inner run and rewrite charged, and the same start with at least two independent repetitions. Any other result, including one win, keeps it. Each arm's archive holds its own branches and no audit data. `recursion-check.js` runs from `verify.nu`.
+
+## Real bugs and the lookup
+
+[`real-cases.md`](real-cases.md) records an offline check of the lookup against real past bugs. No lookup starting file could be taken from the printed failures of any of the 16 valid cases, so the recommendation is no paid trial. It does not measure the lookup once it has a starting file. The cases stay private.
