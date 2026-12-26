@@ -30,8 +30,9 @@ _run:   "{|a| run-mise exec -- tofu -chdir=tofu ...$a | complete}"
 _creds: "{|| {GOOGLE_OAUTH_ACCESS_TOKEN: (gcloud-token)}}"
 // A folder's own refusal of a plan (PRONTO-696): when the folder holds an executable-by-sh `infra-check`, it runs, under the
 // folder's tools, after each plan is read and before it is kept (verify@infra) and again before it is applied (release@infra); a
-// non-zero exit refuses the plan and its output is the reason. A folder without one is as it was.
-_check: "{|rc| if ('infra-check' | path exists) { let f = (mktemp); $rc | to json | save -f $f; let r = (with-env {INFRA_PLAN_CHANGES: $f} { run-mise exec -- sh infra-check | complete }); rm -f $f; if $r.exit_code != 0 { error make {msg: $'infra-check refused the plan: ($r.stdout) ($r.stderr)'} } } }"
+// non-zero exit refuses the plan and its output is the reason. A folder without one is as it was. The plan's changes reach the hook in the file
+// INFRA_PLAN_CHANGES names; the shell that runs the hook writes it and removes it when the hook returns, fails or is interrupted, and a plan it cannot write whole is refused before the hook runs.
+_check: "{|rc| if ('infra-check' | path exists) { let r = ($rc | to json | run-mise exec -- sh -c r#'f=$(mktemp \"${TMPDIR:-/tmp}/infra-plan.XXXXXX\") || exit 1; trap 'rm -f \"$f\"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM HUP; trap 'exit 131' QUIT; cat > \"$f\" || { echo 'the plan could not be written for infra-check' >&2; exit 1; }; INFRA_PLAN_CHANGES=$f sh infra-check'# | complete); if $r.exit_code != 0 { error make {msg: $'infra-check refused the plan: ($r.stdout) ($r.stderr)'} } } }"
 
 say: {
 	// sayt appends a verb's arguments to a rule of one command (a newline in one would run as a statement, or escape a trailing comment), and passes them
