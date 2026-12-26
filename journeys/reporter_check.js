@@ -1,6 +1,6 @@
 // The journeys reporter's error handling, run as a page runs it: telemetry.js is loaded with a page's
 // globals stubbed, an error is thrown at its listeners and what leaves in the beacon is read back.
-// `deno run --no-config --allow-read --allow-write --allow-env journeys/reporter_check.js` (journeys/reporter_test.nu).
+// `deno run --no-config --allow-read --allow-write --allow-env journeys/reporter_check.js <scrub cases json>` (journeys/reporter_test.nu).
 
 const source = await Deno.readTextFile(new URL("./telemetry.js", import.meta.url));
 const dir = await Deno.makeTempDir();
@@ -174,13 +174,19 @@ for (const [input, kept] of [["page.html?token=s1", "page.html"], ["?token=s2", 
 	check(`a relative query is dropped: ${input}`, e.message === `failed ${kept} end` && !/s[1-6]\b/.test(e.message));
 }
 
-// A phone with a parenthesized area code survives a digit-run rule: each format is gone, short numbers stay.
-for (const phone of ["(212) 555-0123", "+1 (212) 555-0123", "212.555.0123", "212-555-0123", "(11) 91234-5678", "+55 (11) 91234 5678"]) {
-	const e = await thrown(withStack(`call ${phone} now`, ["f (/a.js:1:2)"]), { detail: true });
-	check(`a phone is gone: ${phone}`, e.message === "call <number> now");
+// What a message or a frame reads as once scrubbed is data: `scrubCases` in schema.cue (the file named on the command line,
+// which reporter_test.nu exports), the same list the collector's own cases are made from.
+const scrubCases = JSON.parse(await Deno.readTextFile(Deno.args[0] ?? ""));
+check("the shared scrub cases are there", scrubCases.length > 50);
+for (const c of scrubCases) {
+	if (c.frame !== "") {
+		const e = await thrown(withStack("m", [c.frame]), { detail: true });
+		check(c.name, e.frame === c.outFrame && e.stack === c.outFrame);
+	} else {
+		const e = await thrown(withStack(c.in, ["f (/a.js:1:2)"]), { detail: true });
+		check(c.name, e.message === (c.pageOut ?? c.out));
+	}
 }
-const short = await thrown(withStack("level 12 at 14:32:05 move 7 of 40 on 2030-01-02", ["f (/a.js:1:2)"]), { detail: true });
-check("levels, times and moves are kept", short.message.startsWith("level 12 at 14:32:05 move 7 of 40 on"));
 
 // URL schemes are case-insensitive; a relative url's query is private too; no lookbehind (older Safari fails to parse one).
 const urls = await thrown(withStack("see HTTPS://example.org/?invite=blue-fox and Http://x.example/a?k=v and /path?token=secret#frag", ["f (/a.js:1:2)"]), { detail: true });
@@ -193,7 +199,9 @@ check("a token is cut and keyJson.js is kept without a lookbehind", jwt.message 
 const message = await thrown(withStack("failed for ana@example.com at https://x.example/p?q=1", ["f (/a.js:1:2)"]), { detail: true });
 check("a message loses its address and url", message.message === "failed for <email> at <url>");
 
-const capped = await thrown(withStack("１２３４５６７８９０" + "ok ".repeat(63) + "!TAIL", [
+// Ten characters of one code that only the pass after the cut masks (a tab joins them there, not before); a full-width code
+// is no such case now: the text is normalized first, so it is the ASCII code, which an earlier pass masks.
+const capped = await thrown(withStack("1234\t56789" + "ok ".repeat(63) + "!TAIL", [
 	`f (/${"%31".repeat(7)}/${"ok/".repeat(59)}TAIL.js:1:2)`,
 ]), { detail: true });
 check("a shorter mask cannot reveal the message tail", capped.message === "<number>" + "ok ".repeat(63) + "!");

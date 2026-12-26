@@ -129,20 +129,34 @@ if (!globalThis.__prontoJourneys) {
 	// text must never leave the page).
 	const FEN = /(?:[pnbrqkPNBRQK1-8]+\/){3,}[pnbrqkPNBRQK1-8]+/;
 	const MOVE = /\b(?:[a-h][1-8]){2}[qrbn]?\b|\b[KQRBN][a-h]?[1-8]?x?[a-h][1-8]\b|\b[a-h]x?[a-h]?[1-8]\b|\bO-O(?:-O)?\b/;
-	const hideCodes = (text) => text.replace(/\p{Nd}(?:[.\-/\s]*\p{Nd}){3,}|\d[\d.\-/ ]{6,}\d/gu, "<number>");
+	// The digits of one number: \p{Nd} (what \d means in the collector's regex, not in JavaScript's), joined by any dash
+	// (\p{Pd}, and the minus sign U+2212, which is not one), "." or "/", or any space. NFKC leaves U+2010 to U+2015 and
+	// U+2212 as they are, so each is listed, and these lists are spelled out as the collector's (journeys/schema.cue,
+	// errors_clean) spells them: the same text gives the same result on both sides.
+	const DASH = "\\p{Pd}\\u{2212}";
+	const SPACE = "\\t-\\r \\u{85}\\u{a0}\\u{1680}\\u{2000}-\\u{200a}\\u{2028}\\u{2029}\\u{202f}\\u{205f}\\u{3000}\\u{feff}";
+	const SEP = `.${DASH}/${SPACE}`;
+	// A long run (eight characters or more) is joined by the spaces NFKC turns into " ", as it was by " " alone: a tab or a line
+	// break there is for the rule above, which counts digits.
+	const LONG = `\\p{Nd}[\\p{Nd}.${DASH}/ \\u{a0}\\u{2000}-\\u{200a}\\u{202f}\\u{205f}\\u{3000}]{6,}\\p{Nd}`;
+	const hideCodes = (text) => text.replace(new RegExp(`\\p{Nd}(?:[${SEP}]*\\p{Nd}){3,}|${LONG}`, "gu"), "<number>");
 	// Only the pre-redaction form determines which events and how much text the page admits.
 	const objectCodes = (text, expanded) => expanded ? text.replace(/\d{4,}/g, "<number>") : text;
-	const longNumbers = (text) => text.replace(/\d[\d.\-/ ]{6,}\d/g, "<number>");
+	const longNumbers = (text) => text.replace(new RegExp(LONG, "gu"), "<number>");
+	// A phone with a parenthesized area code ("(212) 555-0123", "+1 (212) 555-0123"): the ")" splits its digits
+	// into runs too short for the long-run rule, so scrub has a rule of its own for it, ahead of that one.
+	const PAREN = new RegExp(`(?:\\+\\p{Nd}{1,3}[${SPACE}.${DASH}]?)?\\(\\p{Nd}{2,4}\\)[${SPACE}.${DASH}]?\\p{Nd}[\\p{Nd}${SPACE}.${DASH}]{4,}\\p{Nd}`, "gu");
+	// Text is normalized (NFKC) before anything reads it, so a full-width digit, "@", "(" or letter, or a no-break space, is the
+	// ASCII one the rules below look for.
+	const fold = (text) => String(text ?? "").normalize("NFKC");
 	const scrub = (text) =>
-		String(text ?? "")
+		fold(text)
 			.replace(/https?:\/\/\S*/gi, "<url>")
 			.replace(/[?#&][^\s?#&=]*=\S*/g, "")
 			.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, "<email>")
 			.replace(/(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*/g, "$1<token>")
 			.replace(/[A-Za-z0-9_+/=-]{24,}/g, "<token>")
-			// A phone with a parenthesized area code ("(212) 555-0123", "+1 (212) 555-0123"): the ")" splits its digits
-			// into runs too short for the rule below, so it has a rule of its own, first.
-			.replace(/(?:\+\d{1,3}[\s.-]?)?\(\d{2,4}\)[\s.-]?\d[\d\s.-]{4,}\d/g, "<number>");
+			.replace(PAREN, "<number>");
 	// A path is scrubbed a segment at a time, each as it reads once decoded (ana%40gmail.com is an address): a
 	// segment that holds something is replaced by its scrubbed form, any other is kept as written, so a long
 	// legitimate path (/shell/hatches/journeys/telemetry.js) is not taken for a token.
@@ -188,7 +202,10 @@ if (!globalThis.__prontoJourneys) {
 		const hash = file.match(/\.[0-9a-fA-F]{6,}(\.m?js)$/);
 		return hash && !masked.endsWith(hash[0]) ? hideCodes(file.slice(0, hash.index)) + hash[1] : masked;
 	};
-	const clean = (text) => (FEN.test(text) || MOVE.test(text) ? "" : longNumbers(scrub(text)));
+	const clean = (text) => {
+		const folded = fold(text);
+		return FEN.test(folded) || MOVE.test(folded) ? "" : longNumbers(scrub(folded));
+	};
 	// A rejection can be a plain object or an error from another window. Never serialize the
 	// whole value: it can contain a request, a saved row or a cycle. Only summarize diagnostic fields.
 	const detailOf = (x) => {

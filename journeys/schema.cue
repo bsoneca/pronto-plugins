@@ -756,8 +756,19 @@ _journeysHours: {
 				fields: match: ["session", "t", "kind", "name", "message"]
 			}
 			errors_clean: {
+				// What separates the digits of one number, spelled out so the page's reporter (journeys/telemetry.js, which
+				// normalizes its text first) and this collector, which cannot, read the same text the same way: every dash
+				// (\p{Pd}, and the minus sign U+2212, which is not one), "." and "/", and every space (the Unicode White_Space
+				// list and the byte order mark; JavaScript's \s and Rust's differ on two of them). Normalizing alone leaves
+				// U+2010 to U+2015 and U+2212 as they are. The digits are \p{Nd}, which is what \d means here.
+				let ws = #"\t-\r \x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}"#
+				let dash = #"\p{Pd}\x{2212}"#
+				let sep = #".\#(dash)/\#(ws)"#
 				// Keep the original long-run scrub before the cut. Count decimal digits, not separators, after it.
-				let codes = #"\p{Nd}(?:[.\-/\s]*\p{Nd}){3,}"#
+				let codes = #"\p{Nd}(?:[\#(sep)]*\p{Nd}){3,}"#
+				// A long run is joined by the spaces NFKC turns into " ", as it was by " " alone; a tab or a line break is for `codes`.
+				let long = #"\p{Nd}[\p{Nd}.\#(dash)/ \x{a0}\x{2000}-\x{200a}\x{202f}\x{205f}\x{3000}]{6,}\p{Nd}"#
+				let phone = #"(\+\p{Nd}{1,3}[\#(ws).\#(dash)]?)?\(\p{Nd}{2,4}\)[\#(ws).\#(dash)]?\p{Nd}[\p{Nd}\#(ws).\#(dash)]{4,}\p{Nd}"#
 				// Only exempt script coordinates short enough to have survived the old scrub.
 				let frameCodes = #"(?m)(?P<location>\.m?js:[0-9]{1,7}:[0-9]{1,7}\)?$)|\#(codes)"#
 				type:   "remap"
@@ -770,8 +781,8 @@ _journeysHours: {
 					message = replace(message, r'(?i)https?://[^\s)]*', "<url>")
 					message = replace(message, r'[?#&][^\s?#&=]*=\S*', "")
 					message = replace(message, r'[A-Za-z0-9_+/=-]{24,}', "<token>")
-					message = replace(message, r'(\+\d{1,3}[\s.\-]?)?\(\d{2,4}\)[\s.\-]?\d[\d\s.\-]{4,}\d', "<number>")
-					message = replace(message, r'\d[\d.\-/ ]{6,}\d', "<number>")
+					message = replace(message, r'\#(phone)', "<number>")
+					message = replace(message, r'\#(long)', "<number>")
 					message = slice(message, 0, 200) ?? ""
 					message = replace(message, r'\#(codes)', "<number>")
 					message = slice(message, 0, 200) ?? ""
@@ -784,7 +795,7 @@ _journeysHours: {
 					frame = replace(frame, r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+', "<email>")
 					frame = replace(frame, r'(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*', "${1}<token>")
 					frame = replace(frame, r'[A-Za-z0-9_+=-]{24,}', "<token>")
-					frame = replace(frame, r'\d[\d.\-/ ]{6,}\d', "<number>")
+					frame = replace(frame, r'\#(long)', "<number>")
 					frame = slice(frame, 0, 200) ?? ""
 					frame = replace_with(frame, r'\#(frameCodes)') -> |m| { string(m.location) ?? "<number>" }
 					frame = slice(frame, 0, 200) ?? ""
@@ -796,7 +807,7 @@ _journeysHours: {
 					stack = replace(stack, r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+', "<email>")
 					stack = replace(stack, r'(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*', "${1}<token>")
 					stack = replace(stack, r'[A-Za-z0-9_+=-]{24,}', "<token>")
-					stack = replace(stack, r'\d[\d.\-/ ]{6,}\d', "<number>")
+					stack = replace(stack, r'\#(long)', "<number>")
 					stack = slice(stack, 0, 600) ?? ""
 					stack = replace_with(stack, r'\#(frameCodes)') -> |m| { string(m.location) ?? "<number>" }
 					stack = slice(stack, 0, 600) ?? ""
@@ -989,6 +1000,65 @@ _journeysHours: {
 		ms:      40
 		...
 	}
+	// What an error message or frame must read as once scrubbed, one list for both scrubbers: the page's
+	// (reporter_check.js, which `reporter_test.nu` hands this list) and the collector's (`collectorTests`
+	// below). The same text gives the same result on both; `pageOut` is the one place it may not (the page
+	// drops a message that names a chess position or a move, the collector has no such rule) and `only` names
+	// a case the page alone can hold (the collector cannot normalize text, so a full-width "@" is the page's).
+	// A message case has `in` and `out`; a frame case has `frame` and `outFrame` (its message is "m"). Numbers here are made up.
+	_dashes: {
+		"U+2010": "\u2010", "U+2011": "\u2011", "U+2012": "\u2012", "U+2013": "\u2013", "U+2014": "\u2014", "U+2015": "\u2015"
+		"U+2212": "\u2212", "U+058A": "\u058a", "U+FE58": "\ufe58", "U+FE63": "\ufe63", "U+FF0D": "\uff0d"
+	}
+	_spaces: {"U+00A0": "\u00a0", "U+2003": "\u2003", "U+2009": "\u2009", "U+202F": "\u202f", "U+3000": "\u3000"}
+	scrubCases: [...{name: string, in: *"m" | string, out: *"m" | string, pageOut?: string, frame: *"" | string, outFrame: *"" | string, only: *"both" | "page"}] & list.Concat([
+		[for f in ["(212) 555-0123", "(212)555-0123", "+1 (212) 555-0123", "212.555.0123", "212-555-0123", "(11) 91234-5678", "+55 (11) 91234 5678"] {
+			name: "a formatted phone is gone: \(f)"
+			in:   "call \(f) now"
+			out:  "call <number> now"
+		}],
+		[for n, d in _dashes {
+			name: "\(n) between a phone's digits does not keep them"
+			in:   "call 212\(d)555\(d)0123 now"
+			out:  "call <number> now"
+		}],
+		[for n, d in _dashes {
+			name: "\(n) after a parenthesized area code does not keep the digits"
+			in:   "call (212) 555\(d)0123 now"
+			out:  "call <number> now"
+		}],
+		[for n, d in _dashes {
+			name: "\(n) inside a path segment does not keep the digits"
+			frame:    "f (/call/212\(d)555\(d)0123/a.js:1:2)"
+			outFrame: "f (/call/<number>/a.js:1:2)"
+		}],
+		[for n, s in _spaces {
+			name: "\(n) between a phone's digits does not keep them"
+			in:   "call 212\(s)555\(s)0123 now"
+			out:  "call <number> now"
+		}],
+		[
+			{name: "full-width digits are a phone too", in: "call ２１２-５５５-０１２３ now", out: "call <number> now"},
+			{name: "Arabic-Indic digits are a phone too", in: "call ٢١٢-٥٥٥-٠١٢٣ now", out: "call <number> now"},
+			{name: "a full-width phone with its own dashes and spaces", in: "call ２１２\u2011５５５\u3000０１２３ now", out: "call <number> now"},
+			{name: "a full-width parenthesized area code", in: "call （２１２）５５５\u2011０１２３ now", out: "call <number> now", only: "page"},
+			{name: "a full-width address is an address", in: "mail ana＠example.com now", out: "mail <email> now", only: "page"},
+			{name: "a full-width url is a url", in: "see ｈｔｔｐｓ：//example.org/p now", out: "see <url> now", only: "page"},
+			{name: "a full-width move is a move", in: "played ｅ２ｅ４ now", out: "", only: "page"},
+		],
+		// Ordinary text reads as it did: ids, versions, levels, times, dates, ranges, a word's own dash.
+		[
+			{name: "a level, a time and a move count are kept; a date is a code", in: "level 12 at 14:32:05 move 7 of 40 on 2030-01-02", out: "level 12 at 14:32:05 move 7 of 40 on <number>"},
+			{name: "a version and a build are kept", in: "v1.2.3 build 45 (rc-2)", out: "v1.2.3 build 45 (rc-2)"},
+			{name: "an id with a short number is kept", in: "item-42 of list-7 failed", out: "item-42 of list-7 failed"},
+			{name: "words with a dash and a long dash are kept", in: "x \u2014 y \u2013 z, well-known \u2212 end", out: "x \u2014 y \u2013 z, well-known \u2212 end"},
+			{name: "a short range is kept", in: "pages 3\u20135 of 9", out: "pages 3\u20135 of 9"},
+			{name: "a chess move", in: "played e2e4 then", out: "played e2e4 then", pageOut: ""},
+			{name: "a chess piece move", in: "then Nf3 and O-O", out: "then Nf3 and O-O", pageOut: ""},
+			{name: "a position", in: "at rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq", out: "at <token> w KQkq", pageOut: ""},
+		],
+	])
+
 	collectorTests: tests: list.Concat([
 		[for k in _mark if k.step == 0 || k.last {
 			let p = strings.SplitN(k.moment, ".", 2)
@@ -1237,6 +1307,17 @@ _journeysHours: {
 			name:    c.name
 			inputs:  [{insert_at: "errors_clean", type: "log", log_fields: {session: "s", t: 1, type: "error"} & c.in}]
 			outputs: [{extract_from: "errors_clean", conditions: [{type: "vrl", source: c.check}]}]
+		}],
+		// The scrubbers' shared cases (`scrubCases`): the same text, the same result as the page's.
+		[for c in scrubCases if c.only != "page" {
+			name: c.name
+			inputs: [{insert_at: "errors_clean", type: "log", log_fields: {session: "s", t: 1, type: "error", name: "Error", message: c.in, frame: c.frame, stack: c.frame}}]
+			let _check = [
+				if c.frame != "" {".stack_trace == \"    at \(c.outFrame)\""},
+				if c.out == "" {".message == \"frontend Error\""},
+				".message == \"frontend Error: \(c.out)\"",
+			][0]
+			outputs: [{extract_from: "errors_clean", conditions: [{type: "vrl", source: _check}]}]
 		}],
 		[{
 			name:            "a run begun past its first moment is no run of a journey that counts no unstarted"
