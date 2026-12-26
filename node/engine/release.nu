@@ -21,7 +21,7 @@
 #   4  the Namespace; a server dry run of the rest, which stops the release on a rejection
 #   4b the app's cluster part (Node.clusterPart; cluster.nu): read, classified, applied, the leftovers retired; live release only   (engine)
 #   5  SOPS secrets, the OIDC secret                                                              (engine)
-#   6  every object but the Deployments and Jobs
+#   6  every object but the Deployments and Jobs; first, a clock that goes back to its CronJob: its Deployment to 0, its CronJob applied running
 #   8  wait for the database's primary on its image
 #   8b quiesce.when asked, before the first write; 8c the named Deployments scaled to 0 (their replicas recorded); 8d hooks.beforeJobs   (engine)
 #   9  the Jobs, by jobOrder
@@ -31,7 +31,7 @@
 #      waited for too, held at 0 while an earlier engine's CronJob still pokes (PRONTO-3841)
 #  13  the Dapr sidecar of every pod
 #  14  retire                                                                                     (engine)
-#  14b the handover of a clock from an earlier engine's CronJob: suspend, scale the pod up, wait, delete    (engine)
+#  14b the handover of a clock from an earlier engine's CronJob: suspend, scale the pod up, wait, delete    (engine); a clock back on its CronJob: its Deployment at 0 deleted
 #  15  the ConfigMap pronto-release                                                               (engine)
 #  16  prune: the node registry's garbage collection, a warning when it fails                     (engine)
 # A failure at or after step 6 puts back the quiesced Deployments' replicas, then the Deployments it changed (rollback.nu). `--check` is steps
@@ -650,6 +650,206 @@ def clock-finish [app: string, namespace: string, clock: string, lease: string] 
 			error make {msg: $"the clock ($clock): ($e.msg); the release no longer holds the namespace \(($verdict)\), so nothing was changed here: read cronjob/($name) \(suspend\) and deployment/($name) \(replicas\) before deleting anything"}
 		}
 		error make {msg: $"the clock ($clock): the pod deployment/($name) runs, but cronjob/($name) could not be deleted \(it stays suspended, so one clock pokes\): ($e.msg); delete it by hand or release again"}
+	}
+}
+
+# The way back of a clock (`clock.deployment` turned off again, PRONTO-1982): the clocks of these whose Deployment `<app>-<clock>-clock` is still there, from a release that had it on.
+# Read before anything is written. A failed read stops the release.
+def clock-deployments [app: string, namespace: string, clocks: list<string>]: nothing -> list<string> {
+	mut found = []
+	for c in $clocks {
+		let name = $"($app)-($c)-clock"
+		let d = (^kubectl get deployment $name -n $namespace --ignore-not-found -o json | complete)
+		if $d.exit_code != 0 { error make {msg: $"the clock ($c): could not read deployment/($name) before the release: ($d.stderr | str trim); nothing was changed here, and the clock may not be running: read deployment/($name) and cronjob/($name)"} }
+		if ($d.stdout | str trim | is-not-empty) { $found = ($found | append $c) }
+	}
+	$found
+}
+
+# The pods of a clock's Deployment are gone (a terminating pod still counts: it may still poke). Pods a Job made carry the same component label and are not the Deployment's: the
+# finished one a CronJob keeps is left out by `!batch.kubernetes.io/job-name`. A failed read is asked again until the deadline.
+def clock-wait-gone [name: string, namespace: string, clock: string] {
+	let deadline = ((date now) + 70sec)
+	mut last = ""
+	loop {
+		let r = (^kubectl get pods -n $namespace -l $"app.kubernetes.io/component=($clock)-clock,!batch.kubernetes.io/job-name" -o json | complete)
+		if $r.exit_code == 0 {
+			if (($r.stdout | from json | get -o items | default []) | length) == 0 { return }
+			$last = $"a pod of deployment/($name) is still there"
+		} else {
+			$last = $"kubectl get pods of ($name): ($r.stderr | str trim)"
+		}
+		if (date now) > $deadline { error make {msg: $"the wait for the pods of deployment/($name) to end failed: ($last) after 70 s"} }
+		sleep 2sec
+	}
+}
+
+const quiesced_annotation = "pronto.dev/quiesced-replicas"
+
+# What the way back of a clock found, read from the cluster: its CronJob (null when there is none: {suspended}) and its Deployment (null when there is none: {desired, available}).
+# A failed read is an error.
+def clock-back-read [name: string, namespace: string]: nothing -> record {
+	let cj = (clock-cronjob $name $namespace)
+	let d = (^kubectl get deployment $name -n $namespace --ignore-not-found -o json | complete)
+	if $d.exit_code != 0 { error make {msg: $"kubectl get deployment ($name): ($d.stderr | str trim)"} }
+	let dep = if ($d.stdout | str trim | is-empty) { null } else { $d.stdout | from json | {desired: ($in | get -o spec.replicas | default 1), available: ($in | get -o status.availableReplicas | default 0)} }
+	{cronjob: $cj, deployment: $dep}
+}
+
+# clock-back-read, asked again when it fails (five reads, 3 s apart, as the Lease's is): {read} or {err}.
+def clock-back-read-retry [name: string, namespace: string]: nothing -> record {
+	mut err = ""
+	for attempt in 1..5 {
+		let r = (try { {read: (clock-back-read $name $namespace)} } catch {|e| {err: $e.msg} })
+		if ($r | get -o read) != null { return $r }
+		$err = $r.err
+		if $attempt < 5 { sleep 3sec }
+	}
+	{err: $err}
+}
+
+# What was read of a Deployment, in words: it asks for N replicas and M are available.
+def clock-asks [dep: any]: nothing -> string {
+	if $dep == null { "no Deployment is left" } else { $"the Deployment asks for ($dep.desired), ($dep.available) available" }
+}
+
+# The pods of a clock's Deployment that are left now, or null when they could not be read.
+def clock-pods-left [name: string, namespace: string, clock: string]: nothing -> any {
+	let r = (^kubectl get pods -n $namespace -l $"app.kubernetes.io/component=($clock)-clock,!batch.kubernetes.io/job-name" -o json | complete)
+	if $r.exit_code != 0 { return null }
+	$r.stdout | from json | get -o items | default [] | length
+}
+
+# The pod of a clock put back to 1 after a step of the way back failed, and what is known of the clock. Only while the Lease is ours (read, and asked again when the read fails), and only
+# when the CronJob is confirmed absent or suspended: a CronJob that runs is the one clock, and the pod is left as it is. {state, why}, `why` what was read:
+# `up` (the Deployment asks for 1 or more and no CronJob runs), `runs` (the CronJob runs and the Deployment asks for 0 or is gone), `both` (the CronJob runs and the Deployment asks for 1
+# or more: both may poke), `nocron` (no CronJob runs and the pod was scaled back to 0 here), `taken` (another release holds the Lease, or it is gone), `leaseunknown` (the Lease could not
+# be read), `unknown` (the objects could not be read, or the Deployment is gone with no CronJob running), `askedunread` (a scale was asked for here and the result could not be read),
+# `failed` (the CronJob is absent or suspended and the Deployment still asks for 0 after three tries). A scale-up that lands and reports a failure is found by reading the Deployment again.
+# A CronJob found running after this function scaled the pod up is the one clock: the Lease is asked again, the pod is scaled back to 0, and the state is chosen from what is read after.
+def clock-pod-back [name: string, namespace: string, lease: string]: nothing -> record<state: string, why: string> {
+	let pod = $"deployment/($name)"
+	let verdict = if $lease == "" { "ours" } else { nslease verdict $namespace $lease }
+	if $verdict == "taken" { return {state: "taken", why: "another release holds the namespace, or its Lease is gone, so this release put nothing back"} }
+	if $verdict != "ours" { return {state: "leaseunknown", why: "the Lease could not be read, so nothing was put back and whether the last write of the way back landed is not known"} }
+	mut now = (clock-back-read-retry $name $namespace)
+	if ($now | get -o err) != null { return {state: "unknown", why: $"could not read the clock: ($now.err)"} }
+	mut read = $now.read
+	if $read.cronjob != null and not $read.cronjob.suspended {
+		let both = $read.deployment != null and $read.deployment.desired > 0
+		return {state: (if $both { "both" } else { "runs" }), why: $"cronjob/($name) runs, (clock-asks $read.deployment)"}
+	}
+	if $read.deployment == null { return {state: "unknown", why: $"deployment/($name) is gone and cronjob/($name) is (if $read.cronjob == null { 'absent' } else { 'suspended' })"} }
+	if $read.deployment.desired > 0 { return {state: "up", why: $"(clock-asks $read.deployment), (clock-no-cron $read.cronjob)"} }
+	mut why = ""
+	for attempt in 1..3 {
+		let up = (^kubectl scale $pod -n $namespace --replicas=1 | complete)
+		if $up.exit_code != 0 { $why = ($up.stderr | str trim) }
+		$now = (clock-back-read-retry $name $namespace)
+		if ($now | get -o err) != null { return {state: "askedunread", why: $"a scale to 1 was asked for and its result was not read: ($now.err)"} }
+		$read = $now.read
+		if $read.cronjob != null and not $read.cronjob.suspended {
+			# the CronJob runs after all (resumed by a hand, an apply that landed late): it is the one clock, so the pod goes back to 0, if the Lease is still ours
+			let asked = $"cronjob/($name) runs after the pod was asked for 1, (clock-asks $read.deployment)"
+			let again = if $lease == "" { "ours" } else { nslease verdict $namespace $lease }
+			if $again != "ours" { return {state: (if $again == "taken" { "taken" } else { "leaseunknown" }), why: $"($asked); the Lease is no longer known to be ours, so the pod was left as it is and both may poke"} }
+			let down = (^kubectl scale $pod -n $namespace --replicas=0 | complete)
+			let after = (clock-back-read-retry $name $namespace)
+			if ($after | get -o err) != null { return {state: "askedunread", why: $"($asked); a scale to 0 was asked for and its result was not read: ($after.err)"} }
+			let cj = $after.read.cronjob
+			let dep = $after.read.deployment
+			let said = $"($asked); then a scale to 0 was asked for(if $down.exit_code != 0 { ' and failed: ' + ($down.stderr | str trim) } else { '' }) and (clock-asks $dep)"
+			if $cj != null and not $cj.suspended {
+				return {state: (if $dep != null and $dep.desired > 0 { "both" } else { "runs" }), why: $said}
+			}
+			if $dep != null and $dep.desired > 0 { return {state: "up", why: $said} }
+			return {state: "nocron", why: $"($said), (clock-no-cron $cj)"}
+		}
+		if $read.deployment != null and $read.deployment.desired > 0 { return {state: "up", why: $"(clock-asks $read.deployment), (clock-no-cron $read.cronjob)"} }
+		sleep 2sec
+	}
+	{state: "failed", why: $"(clock-asks $read.deployment), (clock-no-cron $read.cronjob), after three scale-ups asked for(if $why != '' { '; a scale-up failed: ' + $why } else { '' })"}
+}
+
+# What the CronJob read, in words, when it is not running.
+def clock-no-cron [cj: any]: nothing -> string {
+	if $cj == null { "no CronJob exists" } else { "the CronJob is suspended" }
+}
+
+# What a state of clock-pod-back says, for an error. `old` is true when the pods of the Deployment were not seen gone (the wait failed or was not reached), so a pod may still be stopping.
+def clock-back-said [back: record, name: string, namespace: string, clock: string, old: bool]: nothing -> string {
+	let pod = $"deployment/($name)"
+	let scale = $"kubectl -n ($namespace) scale ($pod) --replicas=1"
+	match $back.state {
+		"up" => $"($back.why)(if $old { '; a pod of it may still be running or stopping' } else { '' }): read ($pod) and its pods; a release again repeats the way back"
+		"runs" => $"($back.why)(if $old { '; whether a pod of it still pokes beside the CronJob is not known' } else { '' }): read both"
+		"both" => $"($back.why): both the CronJob and the pod may poke: read both, and scale the pod to 0 \(kubectl -n ($namespace) scale ($pod) --replicas=0\)"
+		"nocron" => $"($back.why): no CronJob runs and the pod is at 0, so no clock runs unless a pod that was stopping still pokes: ($scale), or a release again applies the CronJob"
+		"failed" => (
+			match (clock-pods-left $name $namespace $clock) {
+				0 => $"($back.why): NO CLOCK RUNS: a release again applies the CronJob, or ($scale)"
+				null => $"($back.why); the pods could not be read, so an old pod may still run: read the pods; a release again applies the CronJob, or ($scale)"
+				_ => $"($back.why); a pod of it is still there and may poke: read the pods; a release again applies the CronJob, or ($scale)"
+			}
+		)
+		"askedunread" => $"($back.why): read cronjob/($name) and ($pod) \(replicas\) before touching either"
+		"taken" => $"($back.why): read cronjob/($name) \(suspend\) and ($pod) \(replicas\)"
+		"leaseunknown" => $"($back.why): read cronjob/($name) \(suspend\) and ($pod) \(replicas\)"
+		_ => $"the state is unknown \(($back.why)\) and nothing was put back: read cronjob/($name) and ($pod) \(replicas\) before touching either"
+	}
+}
+
+# The way back of a clock (`clock.deployment` turned off while its Deployment is still there), the part before the CronJob: the Deployment's quiesce annotation is dropped (so no
+# `--unquiesce` brings the pod back), its pod is taken to 0 and waited for to be gone, and its CronJob is applied, running and never suspended. From that apply on exactly one clock
+# runs, whatever fails later, and the Deployment at 0 is only deleted at 14b (clock-drop). A step that fails before the apply puts the pod back (clock-pod-back) and says what was read.
+def clock-back-start [app: string, namespace: string, clock: string, cronjob: any, lease: string] {
+	let name = $"($app)-($clock)-clock"
+	let pod = $"deployment/($name)"
+	if $cronjob == null { error make {msg: $"the clock ($clock): the render has no CronJob ($name) to take the place of ($pod)"} }
+	let down = try {
+		clock-lease $namespace $lease
+		kubectl-ok patch deployment $name -n $namespace --type merge -p ({metadata: {annotations: {($quiesced_annotation): null}}} | to json --raw)
+		kubectl-ok scale $pod -n $namespace --replicas=0
+		clock-wait-gone $name $namespace $clock
+		{err: null, gone: true}
+	} catch {|e| {err: $e.msg, gone: false} }
+	let applied = if $down.err == null {
+		try { clock-lease $namespace $lease; apply-objects [$cronjob] $namespace; {err: null} } catch {|e| {err: $e.msg} }
+	} else { $down }
+	if $applied.err != null {
+		let back = (clock-pod-back $name $namespace $lease)
+		error make {msg: $"the clock ($clock): could not hand ($pod) back to its CronJob: ($applied.err); (clock-back-said $back $name $namespace $clock (not $down.gone))"}
+	}
+}
+
+# The Deployment of a clock that went back to its CronJob is deleted (14b), after every rollout and check, and only when its CronJob is read (five reads, as the Lease's) and found running: a
+# CronJob that a `retire` entry or a hand took away, or that is suspended, would leave no clock. Then the pod is put back by clock-pod-back and the error says what was read. The Lease is
+# asked before an error that tells someone to act.
+def clock-drop [app: string, namespace: string, clock: string, lease: string] {
+	let name = $"($app)-($clock)-clock"
+	let now = (clock-back-read-retry $name $namespace)
+	if ($now | get -o err) != null {
+		error make {msg: $"the clock ($clock): cronjob/($name) and deployment/($name) could not be read \(($now.err)\), so the Deployment was not deleted: read both; a release again repeats the delete"}
+	}
+	let cj = $now.read.cronjob
+	if $cj == null or $cj.suspended {
+		let back = (clock-pod-back $name $namespace $lease)
+		let said = match $back.state {
+			"runs" => $"cronjob/($name) is running now \(($back.why)\) and the Deployment was left in place; a release again deletes it"
+			_ => $"cronjob/($name) (if $cj == null { 'was absent' } else { 'was suspended' }) when first read, so deployment/($name) was not deleted; (clock-back-said $back $name $namespace $clock false)"
+		}
+		error make {msg: $"the clock ($clock): ($said)"}
+	}
+	let asks = (clock-asks $now.read.deployment)
+	try { clock-lease $namespace $lease; kubectl-ok delete deployment.apps $name -n $namespace --ignore-not-found } catch {|e|
+		let verdict = if $lease == "" { "ours" } else { nslease verdict $namespace $lease }
+		if $verdict == "taken" {
+			error make {msg: $"the clock ($clock): deployment/($name) could not be deleted: ($e.msg); the release no longer holds the namespace, so another release may own it now: read it before deleting anything"}
+		}
+		if $verdict == "unknown" {
+			error make {msg: $"the clock ($clock): deployment/($name) could not be deleted: ($e.msg); the Lease could not be read, so whether the delete landed is not known: read deployment/($name) \(read before: ($asks); cronjob/($name) runs\)"}
+		}
+		error make {msg: $"the clock ($clock): cronjob/($name) runs, but deployment/($name) could not be deleted: ($e.msg) \(read before: ($asks)\); a release again deletes it"}
 	}
 }
 
@@ -1462,7 +1662,6 @@ export def run-hooks [hooks: list, app_dir: string, context: string, namespace: 
 
 # --- quiesce (PRONTO-740 S4c): the writers held at 0 while the schema moves ---
 
-const quiesced_annotation = "pronto.dev/quiesced-replicas"
 
 # What a Deployment's annotation recorded, as written, or null when it carries none.
 def held-value [d: record]: nothing -> any {
@@ -2445,7 +2644,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		let early_names = ($node.quiesce.deployments | append (if $stops_electric and not $electric_restart { [$electric] } else { [] }))
 		if ($early_names | is-not-empty) and (unquiesce $ns --only $early_names | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
 		# The services' clocks (PRONTO-3841), and those an earlier engine's CronJob still pokes for (read here, right after the leftover quiesce is put back and before anything can stop the release).
-		let clocks = ($node.services? | default {} | transpose name svc | where {|r| ($r.svc.clock? | default null) != null } | get name)
+		let clocks = ($node.services? | default {} | transpose name svc | where {|r| ($r.svc.clock? | default null) != null and ($r.svc.clock?.deployment? | default false) } | get name)
 		let legacy_clocks = (clock-cronjobs $app $ns $clocks)
 		# A clock whose pod is available and whose CronJob is suspended (a handover killed after the scale-up) is finished at 14b, never resumed and never held: the two do
 		# not run together at any point of this release. The others are held: pod at 0 (scaled down first), CronJob running, before the quiesce is asked, the dry run or any write, so that a
@@ -2453,6 +2652,11 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		let finishing_clocks = ($legacy_clocks | where {|c| $c.suspended and $c.available > 0 })
 		let held_clocks = ($legacy_clocks | where {|c| not ($c.suspended and $c.available > 0) })
 		clock-hold $app $ns $held_clocks $ns_lease
+		# A clock that has gone back to its CronJob (`clock.deployment` off) while an earlier release's Deployment still pokes (read under the Lease, so no other release moves it between
+		# this read and the apply): at step 6 its pod is taken to 0 and its CronJob applied running (clock-back-start), so the two never poke together and one clock runs from the apply on; the Deployment at 0 is deleted at 14b (clock-drop).
+		let back_names = ($node.services? | default {} | transpose name svc | where {|r| ($r.svc.clock? | default null) != null and not ($r.svc.clock?.deployment? | default false) } | get name)
+		let back_clocks = (clock-deployments $app $ns $back_names)
+		let back_cronjobs = ($back_clocks | each {|c| $"($app)-($c)-clock" })
 		# 8b. quiesce.when is asked before the first write (the Namespace, the invalidated record, the secrets, the objects), so `busy` stops the
 		# release with nothing written; `skip` goes on without scaling. Never under --check, which returned above.
 		let word = if $quiescing { quiesce-ask $node.quiesce.when $app_info.dir $node.context $ns $app } else { "skip" }
@@ -2482,6 +2686,9 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 				$final
 			}
 		}
+		# The suspend is set on the objects that are applied (the ones the registration rendered again included), not on the ones that were checked: `same-but-clients` refuses any difference.
+		# The CronJob of a clock whose Deployment is still there says `suspend: false`, so one an earlier switch-on suspended and died is running. One whose Deployment never existed says nothing, as before: a CronJob paused by hand stays paused.
+		let objects = ($objects | each {|o| if ($o.kind? == "CronJob") and ($o.metadata.name in $back_cronjobs) { $o | upsert spec.suspend false } else { $o } })
 		let parts = (namespace-split $objects)
 		let deployments = (of-kind $objects Deployment)
 		let jobs = (of-kind $objects Job)
@@ -2507,6 +2714,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		seed-configmaps $app_info.dir $node
 		# 6. everything but the Deployments and Jobs, after the Deployments' revisions are recorded
 		try {
+			# a clock that goes back to its CronJob: its Deployment is taken to 0 and its CronJob applied running, first (clock-back-start), so one clock runs from there on whatever fails below
+			for c in $back_clocks { clock-back-start $app $ns $c ($objects | where {|o| $o.kind? == "CronJob" and $o.metadata.name == $"($app)-($c)-clock" } | get -o 0) $ns_lease }
 			print $"node: (stamp) applying manifests for ($app)"
 			let manifests = ($objects | where {|o| $o.kind not-in [Deployment Job Namespace] })
 			# PRONTO-2918: a switchoverDelay the render lowers is patched before any switchover, on its own (delay-step)
@@ -2683,6 +2892,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# 14b. a clock that replaces an earlier engine's CronJob: the handover (clock-handover), a clock at a time
 		for c in $held_clocks { clock-handover $app $ns $c.clock $node.waits.rollout $ns_lease $evidence }
 		for c in $finishing_clocks { clock-finish $app $ns $c.clock $ns_lease }
+		# 14b, the other way: a clock back on its CronJob has its Deployment (at 0 since step 6) deleted
+		for c in $back_clocks { clock-drop $app $ns $c $ns_lease }
 		# 15. record
 		record-release $app_info.dir $node $pushed --tenant=$tenant
 	} catch {|e|

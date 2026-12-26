@@ -13,7 +13,7 @@ import (
 _tuned: {
 	release: {...}
 	_m: schema.#Manifests & {
-		"release": schema.#Release & _base & {hosts: rc: "rc.example.com"} & release
+		"release": schema.#Release & _base & {hosts: rc: "rc.example.com"} & {probes: enabled: true} & release
 		upstream:  (_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects
 	}
 	objects:    _m.objects
@@ -82,6 +82,37 @@ _initdbOf: {
 }
 
 cases: {
+	"with probes off every container keeps upstream's own readiness and liveness probes, and containerProbes is refused (PRONTO-1982)": {
+		_up: (_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects
+		_m: schema.#Manifests & {
+			"release": schema.#Release & _base & {hosts: rc: "rc.example.com"}
+			upstream:  _up
+		}
+		_c:  {for o in _m.objects if o.kind == "Deployment" {(o.metadata.name): o.spec.template.spec.containers[0]}}
+		_u:  {for o in _up if o.kind == "Deployment" {(o.metadata.name): o.spec.template.spec.containers[0]}}
+		_bad: (schema.#Manifests & {
+			"release": schema.#Release & _base & {hosts: rc: "rc.example.com", containerProbes: crud: readiness: timeout: 2}
+			upstream:  _up
+		}).violations
+		_badNumbers: (schema.#Manifests & {
+			"release": schema.#Release & _base & {hosts: rc: "rc.example.com", probes: liveness: timeout: 9}
+			upstream:  _up
+		}).violations
+		_got: {
+			crudReady:  _c["app-crud"].readinessProbe
+			caddyLive:  _c["app-caddy"].livenessProbe
+			electric:   _c["app-electric"].livenessProbe
+			bad:        _bad
+			badNumbers: _badNumbers
+		}
+		_want: {
+			crudReady: _u["app-crud"].readinessProbe
+			caddyLive: _u["app-caddy"].livenessProbe
+			electric:  _u["app-electric"].livenessProbe
+			bad:       [=~"^containerProbes tunes probes the engine leaves as upstream renders them: set probes.enabled: true"]
+			badNumbers: [=~"^probes.readiness and probes.liveness tune probes the engine leaves as upstream renders them: set probes.enabled: true"]
+		}
+	}
 	"invoked apps serve through discovery expiry and daprd shutdown, with time left to exit": {
 		_got: {for svc in ["crud", "auth", "plain"] {
 			let pod = (schema.#TuneDeployment & {
@@ -119,7 +150,7 @@ cases: {
 			_in: {}
 			_rel: {...}
 			out: (schema.#TuneDeployment & {
-				release: _base & _rel
+				release: _base & {probes: enabled: true} & _rel
 				in: {
 					metadata: name: "app-crud"
 					spec: template: {
@@ -682,7 +713,7 @@ cases: {
 		_tcp: {
 			live: {...}
 			_m: schema.#Manifests & {
-				"release": schema.#Release & _base & {hosts: rc: "rc.example.com"} & {containerProbes: auth: liveness: live}
+				"release": schema.#Release & _base & {hosts: rc: "rc.example.com"} & {probes: enabled: true, containerProbes: auth: liveness: live}
 				upstream: list.Concat([(_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects, [{
 					apiVersion: "apps/v1", kind: "Deployment", metadata: {name: "app-auth", namespace: "app"}
 					spec: {replicas: 1, template: spec: containers: [{name: "auth", image: "127.0.0.1:5000/app-auth:latest@sha256:\(_d)", livenessProbe: {tcpSocket: port: 9999, initialDelaySeconds: 5}, readinessProbe: {tcpSocket: port: 9999}}]}

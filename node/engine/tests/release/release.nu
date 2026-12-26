@@ -591,19 +591,9 @@ def test_a_secret_the_api_cannot_read_is_not_called_missing_by_the_services_chec
 
 # --- PRONTO-1823: the clients are registered once nothing refuses the release ---
 
-# A fake of upstream's register.ts that registers: each client id still "origin" becomes `registered-<provider>`, and `extra` (a nu pipe) may change more.
-def registering [w: record, --extra: string = ""] {
-	$"let s = \(open --raw /dev/stdin | from json\); mut o = $s; for k in \($s | columns | where {|c| $c =~ '^OIDC_[A-Z0-9_]*_CLIENT_ID$' and \($s | get $c\) == 'origin' }\) { $o = \($o | upsert $k $\"registered-\(\($k | split row '_' | get 1 | str downcase\)\)\"\) }; $o ($extra) | to json --raw" | save -f ($w.dir | path join register.nu)
-}
-
 # A release on runtime 1.28 and module v1.28.3, whose broker the provider google is signed in through.
 def --wrapped release-on-1-28 [w: record, ...rest: string]: nothing -> record {
 	in-world $w --runtime (runtime-dir-1-28) -c (script $w (with-node $w "upsert waits.primary 1 | upsert waits.standbys 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json) ($rest | str join ' ')"))
-}
-
-def register-lines [w: record]: nothing -> list<string> {
-	let f = ($w.dir | path join register_in.log)
-	if ($f | path exists) { open --raw $f | lines } else { [] }
 }
 
 def test_a_refused_release_registers_no_client_and_an_accepted_one_registers_after_the_last_refusal [] {

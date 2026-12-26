@@ -180,7 +180,7 @@ cases: {
 }
 
 // A preview's namespace and host, and no backups in it.
-_withBackups: _base & {backups: {bucket: "bkt", path: "app/db"}}
+_withBackups: _base & {backups: {bucket: "bkt", path: "app/db", gzip: true}}
 _preview: schema.#Manifests & {
 	release:  schema.#Release & _withBackups & {preview: "rc", hosts: rc: "rc.example.com"}
 	upstream: (_fixture & {ns: "app-rc", host: "rc.example.com", reg: release.environment.registry}).objects
@@ -191,18 +191,24 @@ _prodBackups: schema.#Manifests & {
 	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
 }
 
+// The same store with `gzip` off, which an app has until it turns it on (PRONTO-1982).
+_prodBackupsOff: schema.#Manifests & {
+	release:  schema.#Release & _base & {backups: {bucket: "bkt", path: "app/db"}}
+	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+}
+
 // The same database's backups at Contabo, at Google with a stored key, with the token beside the key, and with the token alone.
 _google: {provider: "projects/1/locations/global/workloadIdentityPools/backup-node/providers/node-k3s", serviceAccount: "backup-app@proj-1.iam.gserviceaccount.com", project: "proj-1"}
 _googleKey: schema.#Manifests & {
-	release:  schema.#Release & _base & {backups: {bucket: "bkt", path: "app/db", google: {}}}
+	release:  schema.#Release & _base & {backups: {bucket: "bkt", path: "app/db", gzip: true, google: {}}}
 	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
 }
 _googleBoth: schema.#Manifests & {
-	release:  schema.#Release & _base & {backups: {bucket: "bkt", path: "app/db", google: {token: _google}}}
+	release:  schema.#Release & _base & {backups: {bucket: "bkt", path: "app/db", gzip: true, google: {token: _google}}}
 	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
 }
 _googleKeyless: schema.#Manifests & {
-	release:  schema.#Release & _base & {backups: {bucket: "bkt", path: "app/db", google: {token: _google, keyless: true}}}
+	release:  schema.#Release & _base & {backups: {bucket: "bkt", path: "app/db", gzip: true, google: {token: _google, keyless: true}}}
 	upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
 }
 _of: {
@@ -269,6 +275,17 @@ cases: {
 		// logLevel is what the API server adds: stated, so the file equals the live object.
 		_gzipEvery: {data: {compression: "gzip"}, wal: {compression: "gzip"}, sidecar: {retentionPolicyIntervalSeconds: 21600, logLevel: "info"}}
 		_want: [true, true, true, true]
+	}
+	"with gzip off the store has no compression and no sidecar block, as the engine wrote it before, and the Cluster is the one gzip on gives (PRONTO-1982)": {
+		_store: (_of & {kind: "ObjectStore", m: _prodBackupsOff}).out
+		_got: {
+			dataCompression: [if _store.spec.configuration.data != _|_ {_store.spec.configuration.data}]
+			walCompression:  [if _store.spec.configuration.wal != _|_ {_store.spec.configuration.wal}]
+			sidecar:         [if _store.spec.instanceSidecarConfiguration != _|_ {_store.spec.instanceSidecarConfiguration}]
+			keys:            [for k, _ in _store.spec {k}]
+			cluster:         true & (((_of & {kind: "Cluster", m: _prodBackupsOff}).out) == ((_of & {kind: "Cluster", m: _prodBackups}).out))
+		}
+		_want: {dataCompression: [], walCompression: [], sidecar: [], keys: ["configuration", "retentionPolicy"], cluster: true}
 	}
 	"a store at Contabo renders as before, apart from gzip and its cleaning interval": {
 		_store: (_of & {kind: "ObjectStore", m: _prodBackups}).out
