@@ -26,6 +26,7 @@ def main [] {
 	require_cue_18
 	print "Running node schema tests...\n"
 	test_cases_hold
+	test_every_engine_module_is_written_into_the_apps
 	test_release_groups
 	test_a_clean_render_passes
 	test_an_unserved_kind_is_refused
@@ -502,6 +503,16 @@ def test_cases_hold [] {
 	print "test every case of tests/ holds..."
 	let r = (cue-in vet -c ./node/engine/tests)
 	assert equal $r.exit_code 0 $r.stderr
+}
+
+def test_every_engine_module_is_written_into_the_apps [] {
+	print "test every non-test .nu file of node/engine is a file bin/pronto-node --engine writes (host.cue #Files): pronto's harness.sh demands a copy of each in every app..."
+	let r = (cue-in export ./node/engine/export -e files --out json)
+	assert equal $r.exit_code 0 $r.stderr
+	let written = ($r.stdout | from json | columns | each {|f| $f | path basename })
+	let modules = (glob $"($engine_dir)/*.nu" | path basename | where {|f| not ($f | str ends-with "_test.nu") })
+	let missing = ($modules | where {|f| $f not-in $written })
+	assert ($missing | is-empty) $"node/engine holds ($missing | str join ', '), which bin/pronto-node --engine does not write into the apps: add it to #Files in host.cue, or keep it outside node/engine"
 }
 
 def test_a_clean_render_passes [] {

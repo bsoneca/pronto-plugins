@@ -1,8 +1,8 @@
 #!/usr/bin/env nu
 # The probe drill (PRONTO-4900): shows on a live cluster that the probes the engine renders do what their numbers say.
 #
-#   nu node/engine/probe_drill.nu stop  --node user@host --kubeconfig <path> -n <namespace> --deployment <name> --container <name>
-#   nu node/engine/probe_drill.nu stall --node user@host --kubeconfig <path> -n <namespace> --deployment <name> --container <name> [--seconds 2]
+#   nu node/probe_drill.nu stop  --node user@host --kubeconfig <path> -n <namespace> --deployment <name> --container <name>
+#   nu node/probe_drill.nu stall --node user@host --kubeconfig <path> -n <namespace> --deployment <name> --container <name> [--seconds 2]
 #
 # `stop` freezes the container's main process with SIGSTOP, from the node (a process cannot stop its own pid 1 from inside its pid namespace), and
 # times from that moment: the pod leaving its Service (the pod's Ready condition false), and the container being restarted by its liveness probe (its
