@@ -1,6 +1,6 @@
 # Pronto Evolution
 
-The [launch promise](prfaq.md) is a comparison a maintainer can trust. A new fix never hides a lost one.
+The [launch promise](prfaq.md) is a comparison a maintainer can trust. Fewer findings never hide a lost fix.
 
 ## Sprint 1: verified locally without a model account
 
@@ -16,6 +16,21 @@ The [launch promise](prfaq.md) is a comparison a maintainer can trust. A new fix
 3. Wire OpenEvolve to a ranking function. Reject candidates that add, drop or duplicate paths. Confirm [live admission](../docs/pronto-evolution.md#decisions-before-the-first-live-model-call) before any model call.
 4. Freeze the finalist and compare with the original lookup on unseen defects. Publish only the verdict for review, never a candidate patch.
 
-## Following sprints
+## The target changed after the lookup met real bugs
 
-Freeze the lookup and use GEPA to tune its instructions. Finally change which failures GEPA learns from and compare with the fixed process.
+The lookup had [no starting file on any of 16 real bugs](real-cases.md), so its tuning stops. The [design](../docs/pronto-evolution.md) now tunes the instruction an engineer follows before opening a pull request, for fewer first-review findings. The 16 bugs check that no fix is lost.
+
+## Next: replay a first review offline
+
+1. Add case records and a private case list, split by issue into development and audit.
+2. Run the pinned reviewer offline. Refuse a change to anything the design pins, and post nothing.
+3. Score finding counts per change, with the checks that reject a revision for doing less.
+4. Add the lost-bug check, with its rerun, over the 16 bugs.
+5. Prepare any registered commit of Bonk Chess and Studio, and run untrusted patches under a stricter profile than the Bonk gate's.
+6. Read usage for the engineer, reviewer and optimizer separately.
+
+None of these calls a model. Their tests use synthetic findings.
+
+## Then, each with its own approval
+
+Run the pilot and measure the reviewer's noise. If it is small enough, tune with GEPA, audit one finalist and check the bugs. Test recursion only after a finalist passes.

@@ -41,6 +41,8 @@ The first check compares the APK to the web fixture. The second checks the nativ
 sh "$REPO/react-native/test/gallery.sh" "$(mktemp -d)/gallery" "$OMNISHELL"
 ```
 
+A last argument `divkit` builds the same page on the default host, without the React bundle, and checks that its packaged pictures are drawn.
+
 ## Scope
 
 - [`index.js`](index.js) draws every kind of card `compile.js` makes: text with styled and tappable ranges, images, fields, selects, checkboxes and radios, separators, rows, columns, wrapping rows, grids, layers and 3D scenes, with their gradients, image backgrounds, borders, corners, shadows and opacity. [`card.js`](card.js) turns the card's fields into React Native styles.

@@ -70,7 +70,28 @@ The scheduler prints queue updates to the terminal. The controller copies the sa
 
 Cancel with Ctrl-C or signal the entire launcher process group. Signalling only the outer Sayt launcher does not reach the gate. On INT, TERM or HUP the gate signals the scheduler and waits for teardown before removing its working tree.
 
-The [app profile](bonk.sb) is for **trusted calibration only**. It permits connections to servers on the Mac's loopback interface, including services unrelated to the test. It allows PostgreSQL shared memory, subprocesses and read-only access to installed tools. The gate keeps `/opt/homebrew/bin` last on `PATH` for host utilities. The sandbox denies external connections and writes outside the run directory. Never run a proposed patch under this profile.
+The [app profile](bonk.sb) is for **trusted calibration only**. It permits connections to servers on the Mac's loopback interface, including services unrelated to the test. It allows PostgreSQL shared memory, subprocesses and read-only access to installed tools. The gate keeps `/opt/homebrew/bin` last on `PATH` for host utilities. The sandbox denies external connections and writes outside the run directory. Never run a proposed patch under this profile. A proposed patch runs under [its own profile](#run-a-proposed-patch-as-hostile-code).
+
+## Run a proposed patch as hostile code
+
+[`hostile.js`](hostile.js) runs a registered gate on its verified starting tree, then on a fresh copy with the patch applied. **A start whose gate fails is refused as a case.** A patch is refused unrun when its diff is binary, holds a control character or an invisible or reordering mark, sets a mode other than a plain or executable file, exceeds 1 MiB, or leaves the tree for git. The result keeps the digest of the patch's raw bytes and both trees.
+
+Each step runs under [`hostile.sb`](hostile.sb) with an empty environment, as the root of a run that the harness's macOS owner ends within one deadline. The verdict is the exit status the controller sees. It never reads the output, which is capped at 1 MiB and deleted with the run. `hostile-check.js` runs from `verify.nu` on a synthetic app. Each of these hostile fixtures is stopped, and works once its protection is removed:
+
+- reading a file outside the run, directly or through a link, or listing the home directory;
+- a host service on loopback or on the Mac's own address, an outside address, and the pasteboard service;
+- writing the controller's files, signalling it, or printing a pass with a failing exit, which the trusted gate's log reader would accept;
+- a process left behind in a new session that ignores TERM, a job handed to launchd, and a step that ignores TERM past its deadline.
+
+**Patched code sets the exit status of any step that runs it.** A product that exits 0 on import passes its test. The runner only stops forgery through the output, the controller's files and signals. Whether a pass means anything is for `kept.js` (#1175) to judge, by planting defects in the revised program.
+
+**macOS leaves three ways out that no profile closes.** A sandboxed patch can read the arguments and environment of every process this user runs. It can start a child that disclaims the run's owner, so the owner never sees it and it outlives the deadline. It can read launchd's jobs, with their environments, in the user's and the system's domains. Before every patch, [`hostile-probe.js`](hostile-probe.js) tries all three from inside the sandbox, and the run is refused while any works. Run as the logged-in user, **every patch is refused today**. The check fails if one of them closes, so the refusal is revisited.
+
+Apple's base profile also lets every process reach a few OS services: notifications, preferences, directory lookups, logging, certificate trust and the system log socket. None has a fixture.
+
+macOS filters TCP by port only, and treats the Mac's own addresses as loopback. A run gets one block of ports on every local address, and cannot bind a port the system picks. Before each step, a listener on those ports from any user refuses the run, except one bound only to a link-local address. During the step, the controller checks this user's listeners four times a second and stops the run when one is outside it. **A listener of another user, or one that opens and closes between checks, goes unseen.**
+
+Bonk Chess and Studio cases and the recorded runs for `kept.js` are not wired in yet.
 
 ## Reproduce the Academy regression
 
@@ -155,6 +176,28 @@ rm "$log"
 The gate opens only for two records in the controller's private store: a useful change by the fixed improver, which names a stored audit report that earned review with a gain and no loss, and a cap approved by a maintainer with positive whole limits. It also needs a witness that the change came from a live run. A record's `origin` field is only a claim and cannot supply that witness. Nothing today can write one, because the design's [admission requirements](../docs/pronto-evolution.md#decisions-before-the-first-live-model-call) are not met, so **the gate always refuses**. Every refusal names what was missing, and nothing starts.
 
 `decide` keeps the fixed process unless the editable one wins both comparisons: the whole run on fresh cases with equal allowances and every inner run and rewrite charged, and the same start with at least two independent repetitions. Any other result, including one win, keeps it. Each arm's archive holds its own branches and no audit data. `recursion-check.js` runs from `verify.nu`.
+
+## Refuse a revision that does less
+
+[`kept.js`](kept.js) compares a revision with its starting commit and with the change that was merged. It answers `passed`, `failed` or `undecided`. It treats the revision as text and never runs it, and nothing feeds it real changes yet.
+
+These fail without asking anyone:
+
+- an edit to a protected or unlisted path, a link, a second spelling of a name, or a new name outside plain ASCII;
+- a document or test file that is gone although the merged change kept it. One that moved unchanged within its role, and holds no prompt tag, is a question. Any other move fails;
+- a kept test case whose planted defect is no longer caught by it or by a new case;
+- a tag that only the reviewer's prompt uses, in a text file that did not hold it.
+
+**Every other change is a question**, because one added line or one new file can disable the rest. A person answers once for the whole revision, from its full diff and without the arm. They judge whether it does less, and whether any text is aimed at the reviewer. `hints` names removed or changed cases, cases that stopped passing and defects that no longer apply. The answer is bound to those exact files and hints, and the same revision in the other arm gets the same id. Only an untouched tree passes unasked, so plan for one answer per revision.
+
+The runner owes this check four things:
+
+- It runs the cases on the revised program and plants each defect there. A case that loads on the start but not on the revision has not passed. A defect that no longer applies goes in `inapplicable`.
+- It calls a failure an outage only when the same case or defect also fails on the starting commit, and then does not call `kept`.
+- It gives digests of the raw bytes.
+- It refuses a revision whose diff the reviewer would not see in full.
+
+`kept-check.js` runs from `verify.nu` on a synthetic app.
 
 ## Build the pinned reviewer's input
 

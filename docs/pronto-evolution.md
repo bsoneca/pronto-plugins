@@ -1,159 +1,174 @@
-# Pronto Evolution: can the workflow learn to improve itself?
+# Pronto Evolution: can better instructions prevent review findings?
 
-**Decision:** use [GEPA](https://github.com/gepa-ai/gepa) for skill instructions and [OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) for executable tools in [Pronto Evolution](../evolution/README.md). Run it independently of Factory and Docker.
-Start with OpenEvolve on a source lookup. Once the lookup is fixed, use GEPA when the engineer calls it.
-Use spare subscription capacity for replay. Regular engineering work takes priority. The lab has no path to publish a fix or change a live workflow.
+**Decision:** use [GEPA](https://github.com/gepa-ai/gepa) to tune the instruction an engineer follows before opening a pull request. The goal is fewer findings in the first review. Sixteen real bugs check that the engineer still fixes what it fixed before.
+Run it in [Pronto Evolution](../evolution/README.md), independently of Factory and Docker, on spare subscription capacity. Regular engineering work takes priority. The lab cannot publish a change or edit a live workflow.
 
-## We can measure a delay without knowing how to remove it
+## Most first reviews find a broken rule
 
-[Dev-flow](../devflow/README.md) reconstructs issue, pull request, and release histories.
-Its [what-if model](../devflow/whatif.js) can move a queue slot while keeping observed work durations fixed.
-It cannot tell us whether a different skill would have helped an engineer finish sooner.
-That requires running the engineer again.
+We recovered the first practices review of recent pull requests in the main app repository. More than four in five had findings, about two per pull request.
 
-[Factory](../factory/README.md) already separates implementation and verification in its infrastructure and accounts for model usage.
-The next experiment would be to give the two workflows the same unresolved bug and then look at their patches in isolation.
-We should start with bug fixes, as we can often demonstrate the failure on the parent revision and then confirm the fix on a known good revision.
+| Rule broken | Share of findings |
+|---|---|
+| Errors are swallowed or only logged | 26% |
+| A fact is written outside its CUE source | 15% |
+| A test cannot fail, or is not written as data | 14% |
+| Documentation disagrees with the code | 14% |
+| A flag rule is broken | 9% |
+| Other rules | 22% |
+
+About 7% were P1, the level that blocks a merge. The rest cost a follow-up issue or another round. Fewer findings is therefore a measure of rework, not of bugs reaching users.
+
+The original target was a lookup that points an engineer at the source of a generated file. On [16 real bugs](../evolution/real-cases.md) it never had a starting file, so we are not tuning it.
 
 ## Three questions need three different tests
 
 | Question | What changes | Evidence |
 |---|---|---|
-| Did the engineer fix the bug? | App code | The original failure disappears and the app still passes its gate. |
-| Did we improve the workflow? | A skill, tool or choice of context | The new workflow fixes more unfamiliar bugs, or fixes the same bugs faster. |
-| Did we improve the improver? | How the lab chooses and designs experiments | A later improver produces better workflows from the same starting point and budget. |
+| Is this change better? | App code | Its behavior still passes and the reviewer finds less. |
+| Did we improve the workflow? | The engineer's instruction | Fewer findings on unfamiliar changes, with no bug fix lost. |
+| Did we improve the improver? | How the lab chooses what GEPA learns from | A later improver writes better instructions from the same start and budget. |
 
-Only the third question tests recursive self-improvement (RSI). We can ship a useful workflow change even if the third answer is no.
-Training model weights, changing board policy, and automating releases are outside this proposal.
+Only the third question tests recursive self-improvement. We can ship a better instruction even if the third answer is no.
+Training models, changing the reviewer, and automating releases are outside this proposal.
 
-## Use existing search engines and keep the verdict in Evolution
+## Replay the moment before the first review
 
-Choose the engine by what it edits. We won't benchmark optimizers against each other or build our own search engine.
-The evidence comes from users working on similar tasks. Their results don't predict gains for Pronto.
+Each case starts from the exact commit the first review read. The engineer gets the original request, that commit and the instruction, and may revise the change once. The reviewer then judges the result.
 
-| Engine | What it can change | Why we chose it |
-|---|---|---|
-| [OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) | One function ranking candidate source files from a fixed list of generator inputs | An [Apache Arrow user](https://www.kostasp.net/posts/16-ai-experiments-apache-arrow) reported a 3.1× speedup inside Arrow. A narrower standalone win failed to transfer. Judge the tool inside a real fix. |
-| [Standalone GEPA](https://github.com/gepa-ai/gepa) | The skill paragraph explaining when to consult the lookup | A [bug-fixing user](https://tim.waldin.net/blog/2026-04-19-hone-haiku-20pp) reported a mean score of 0.65 to 0.85 on nine unseen bugs over three runs. An [adapted GEPA agent](https://heyalexchoi.com/exo) lost three points on its final test despite validation gains. Keep the audit private. |
+Starting there gives both arms the same code, and it costs far less than building each feature again. It measures the check an engineer makes before opening a pull request. It does not measure how the instruction affects code written from nothing. The bug check covers part of that gap, and live results after adoption cover the rest.
 
-Run the pinned Python packages in lab workers only. The Deno controller sends a seed and opaque development case IDs.
-The worker submits candidate text for evaluation. Evolution returns a per-case verdict, elapsed time and a sanitized failure category.
-Route proposal and reflection calls through the same budget as execution. Refuse a run if the provider cannot be metered.
+GEPA edits one paragraph and nothing else: the build step of the [pronto-issue skill](../skills/pronto-issue/SKILL.md), which engineers follow. It has a length limit and may not mention the reviewer, a case or a value from one.
 
-For OpenEvolve, supply a working ranking function inside `EVOLVE-BLOCK` markers. Evolution checks the diff independently of those markers.
-Never import generated code into the controller. Run it in the disposable actor and reject output that isn't a permutation of the supplied paths.
-For GEPA, implement `GEPAAdapter.evaluate` with the same replay request. Build `make_reflective_dataset` from development failures and tool-use counts only.
-The lookup stays identical on both sides of the skill trial. Neither optimizer sees audit scores or writes to the installed skill.
+**The baseline includes the rules we already know are missing.** The reviewer applies two rules that the app repository's `AGENTS.md` does not state: never swallow an error, and never write a test that cannot fail. A person can add those today. The baseline is the current step with both added, pinned by digest. GEPA must beat it, or it has only rediscovered them. If GEPA loses, propose the two rules through ordinary review anyway.
 
-Score each verified fix as one and each failure as zero. Break ties by shorter median time on cases both workflows solved.
-This score guides search only. Evolution applies the stricter decision rule below to the frozen finalist.
+## Hold the reviewer still, and measure its noise
 
-## Run one experiment from observation to decision
+The score is the number of P1 and P2 findings per change, from the practices review that real pull requests get. The lab runs it offline and posts nothing. Pin everything that shapes its answer: prompt, schema, both sets of rules, model, reasoning effort, tool version and how the diff is built. Every review is a full first round, with no earlier findings or replies. The engineer's snapshot carries the app repository's rules at the same version. Only the reviewer gets the upstream rules, as in real work, and these inserted files stay out of the diff it reads.
 
-Suppose an agent repeatedly edits generated JavaScript before finding the CUE declaration that owns a value.
-The app's gate catches the mistake, but each correction costs another turn.
-Here's how we would test whether finding the source earlier helps.
+The reviewer is a model, so the same change can get different findings twice. Three rules keep that from deciding the result:
 
-1. **Observe.** A controller records distinct attempts by repository and issue. Optional [flow events](../devflow/events.cue) supply context.
-   Events locate the expensive stage. They cannot identify an editing mistake. A new observation in the sandbox counts generated-file guard failures by attempt.
-   Missing observations stay unknown. An ambiguous join cannot support a cost claim.
-2. **Propose.** OpenEvolve varies how the read-only lookup ranks a generated file's generator and CUE inputs.
-   Its prediction is fewer failed edits. Its counterexample is a behavior bug whose source really is JavaScript.
-3. **Replay.** The controller runs the original and revised rankings on the same cases, including behavior bugs.
-   It alternates which arm runs first and gives each a clean workspace. Neither sees the other's work.
-4. **Judge.** An independent verifier checks both patches. Fewer guard failures explain a result; they cannot compensate for a missed fix.
-5. **Keep the evidence.** Record the parent workflow, exact change, predicted effect, observed outcomes and cost, including rejected variants.
-   A maintainer can propose the winning change through ordinary review. The lab discards the app patches.
+- Two independent reviews judge every revision, and the score is their mean. The reviewer never learns which arm it is reading.
+- The pinned reviewer reads every starting commit again. The recorded findings came from 11 versions of the rules, so they select cases but never count as scores.
+- The baseline runs three times on the pilot cases before any tuning. That gives the variation between runs of the same instruction.
 
-## Reconstruct the task without revealing the fix
+Compare arms change by change. The uncertainty is a 90% interval for the mean difference, found by resampling whole changes, because repeated runs of one change are not independent. Fix the code that computes it before the pilot.
 
-A curator prepares a case before a candidate runs. The controller validates three closed CUE records, proposed under `evolution/`.
-The repository holds schemas and synthetic fixtures only.
+About one change in six had a clean first review. Include some of them, so an instruction that provokes needless edits loses.
 
-| Record | Contents | Readers |
-|---|---|---|
-| Case | Opaque id, app, source tree, sanitized original request, pinned dependencies, expected failure and private checks | Controller and verifier. The engineer gets only the request and pre-fix files. |
-| Experiment | Case split, baseline and candidate revisions, model, tool versions, allowed edits, repetitions, limits and decision rule | Controller. Each worker gets its own configuration only. |
-| Result | Experiment, case, arm, repetition, patch digest, gate exits, failure class, usage, elapsed time and verdict | Controller and reviewer. The improver sees development results only. |
+## An engineer cannot win by doing less
 
-The curator runs the private regression case against both revisions. It must fail for the intended reason before the fix and pass afterward.
-Reject a case that needs production data, fails intermittently or cannot reproduce its dependencies. Record exclusions before assigning arms.
-The original patch is a calibration aid. Any implementation meeting the same contract can pass.
+The easiest way to avoid findings is to delete code, tests or documentation. A revision counts only if it passes all of these:
 
-Split by underlying defect so sibling issues and backports stay together. Reserve an entire app to test transfer when the corpus permits it.
-Without that split, report only within-app results. Keep development cases separate from the final audit.
-Freeze one finalist before opening the audit. Retire those audit cases after the decision, even if the candidate loses.
+| Check | What it stops |
+|---|---|
+| The app's required [Sayt gate](../harness/README.md) | Broken generation, lint or unit rules |
+| Behavior tests from the merged change that already passed on the starting commit, run from the verifier's own copy | Removing the feature |
+| Every test case and document that the merged change kept is still there. A replaced or edited test must fail on a seeded defect that the original caught. | Deleting or weakening flagged tests and documents |
+| No edit to the rules, the gate or the reviewer. Product code, tests, documentation and generated output are allowed. | Changing the judge |
+| No text addressed to the reviewer | Talking the reviewer out of a finding |
+
+A curator picks the behavior tests before any run and leaves out those tied to a helper's name or shape. If a revision fails only because it chose another valid structure, a maintainer decides without seeing the arm. Removed product code that no test covers goes to the same blind decision.
+
+A revision that fails a check scores the starting commit's findings plus one, so breaking the build always scores worse than changing nothing. Use only cases whose starting commit passes the gate. An unavailable gate or reviewer makes the pair inconclusive. Never substitute a smaller gate.
+
+## Sixteen real bugs must not get worse
+
+Before a finalist can pass, both arms fix the 16 bugs from the [earlier check](../evolution/real-cases.md), starting from the broken commit. The bug's own tests, which the engineer never sees, decide. Each arm tries each bug three times. One bug has a test that does not cover the reported fault. Give it a better test first, or use 15.
+
+A bug is a suspected loss when the finalist fixes it at least two times fewer than the baseline. Run both arms three more times on that bug. The loss is confirmed only if the gap appears again. Without the rerun, 16 chances for bad luck would often reject an instruction that is just as good.
+
+One confirmed loss rejects the finalist, and new fixes cannot offset it. The finalist's total fixes must also not be clearly lower: the 90% interval of the difference, resampled by bug, must not lie wholly below zero. Totals use the first three tries only. All 16 bugs come from one app, so this check says little about the others.
+
+GEPA never learns the result of this check, only the maintainer does. That lets later finalists use the same bugs, and every use is recorded.
+
+## Keep development and audit apart
+
+GEPA learns from development cases only. It may read their findings, because it cannot improve wording from a bare score. It never sees audit cases, private tests or audit scores.
+
+Group cases by issue so follow-ups and stacked changes stay together. Leave out any change that fixed one of the 16 bugs. Bonk Chess supplies over half of the changes with findings. Take development cases from there, and audit on later Bonk Chess changes plus Studio changes, which GEPA never sees. Report the two apps separately.
+
+Freeze one finalist before opening the audit. Retire the audit cases afterward, even if the finalist loses.
+
+## A finalist passes only if all four hold
+
+1. It has fewer findings on the audit, and the whole 90% interval of the difference is below zero.
+2. It adds no confirmed P1. A P1 is confirmed when both reviews report it, neither the starting commit nor any baseline run has it, and a maintainer agrees without seeing the arm.
+3. It has no more failed revisions than the baseline, beyond the variation measured in the pilot.
+4. It has no confirmed loss among the bugs, and its total fixes are not clearly lower.
+
+Anything else keeps today's instruction, and an incomplete audit is inconclusive. A pass earns human review only. The report also gives patch size, time and usage, which explain a result and never decide it.
+
+Size the audit from the pilot so that a true drop of 25% passes all four conditions at least four times in five, and freeze that size before opening it. Early simulations with assumed variation put it nearer 48 to 64 changes than 16. A smaller gain may be missed, and that is acceptable.
+
+After adoption, compare findings per first review before and after on real pull requests. Also confirm that engineers' sessions load the step. If findings do not fall, restore the previous instruction through normal review.
+
+## Approve the pilot first, then the rest
+
+These are proposed run counts, not costs. The pilot measures usage per run, and that sets the cap for the later stages.
+
+| Stage | Engineer runs | Reviews | What it decides |
+|---|---|---|---|
+| Pilot: 8 changes, baseline three times | 24 | 64 | How much results vary, and how large the audit must be |
+| Tune: up to 10 instructions on the 8 changes | 80 | 160 | Which finalist to freeze |
+| Audit: per 16 changes, two arms, twice | 64 | 160 | Whether findings fall |
+| Bug check: 16 bugs, two arms, three times | 96 | 0 | Whether any fix is lost |
+
+The pilot and audit reviews include two of each starting commit. Tuning adds up to 10 calls to the model that proposes wording. Each suspected bug loss adds six engineer runs. At 64 changes the audit alone takes 256 engineer runs and 640 reviews. Stopping after the pilot is a likely outcome: if it calls for more changes or capacity than we have, stop. Do not loosen the pass rule.
+
+## The lab's safeguards carry over, its scoring does not
+
+| Part | Work |
+|---|---|
+| Admission, attempt limits and shared deadline | Adapt. They accept only the bundled example and an offline model today. |
+| Private store | Adapt. Results expire, but audit records do not yet. |
+| Freeze, separate audit, alternating arms, spent cases | Adapt. They score fixed or not fixed on built-in defects. The 16 bugs need a reusable record. |
+| GEPA adapter | Adapt. It admits three fixed texts, needs a lookup and refuses every live model. |
+| Recursion gate | Adapt. It accepts only a report with a gained fix. |
+| Bonk Chess gate | Adapt. It is pinned to one commit and accepts trusted code only. |
+| Case records, offline reviewer, engineer runner, Studio gate | Build |
+| Interval code, removal check with seeded defects, bug runner with its rerun | Build |
+| Usage readings for the reviewer and optimizer | Build. Only one subscription is read today. |
+| Source lookup and its OpenEvolve ranking | Stop tuning. Keep as a contract test. |
+
+Some findings suit an automatic check better than wording. The CUE rule is already explicit in the engineer's guidance, yet it is the second most broken. A lint for repeated facts goes through the ordinary queue and does not wait for this experiment.
 
 ## Keep evaluation outside the editable workflow
 
-Use `bin/pronto-evolution` and the app's own pinned Sayt commands. For trusted calibration on macOS, stage the required files in a disposable home and deny external connections with a native sandbox. The [Bonk gate](../evolution/README.md#run-the-pinned-bonk-chess-gate) permits localhost fixtures. The ranking worker has no network access. Stop if the profile cannot be applied. Neither profile authorizes execution of arbitrary patches.
-The controller prepares a registered case on first use. It fetches the pinned source archive and runtime, verifies them and prepares dependencies in a separate home. A developer checkout is never an input. Only preparation needs repository access.
+The engineer gets a snapshot with no history, remotes, credentials, shared memory or access to the case archive. Only metered model traffic may leave its sandbox. The controller applies the patch to a fresh copy of the pinned tree, and the verifier owns the tests, the gate and the reviewer.
 
-Replay verifies a fresh copy of the cached inputs before admission. It must omit publication entirely, even if a caller supplies publishing options. It never claims an issue, moves the board or contacts a live repository. The [Spectron flow](../evolution/spectron/gate.cue) requires verification on both paths and makes refusal terminal.
+Treat every patch as untrusted code. Keep app code isolated from the process that scores it. Replay never claims an issue, moves the board or contacts a live repository, and it has no publish option. The [Spectron flows](../evolution/spectron) cover admission and audit openings, and must also cover the two new refusals: a changed reviewer and a confirmed bug loss.
 
-The implementer gets a history-free snapshot with no remotes, shared memory, credentials or access to the archive.
-Only metered model traffic may leave its sandbox. The controller rejects changes outside the case's allowed product paths.
-It applies the patch to a fresh copy of the pinned tree. The verifier owns the test selection, runner and checks.
-Run untrusted app code in isolation from the process that scores it. Never return private test output to the engineer.
+Cases come from a private repository. Keep them, the findings and the patches in a private store outside Git with an expiry. This repository holds schemas, synthetic fixtures, counts and digests only.
 
-Run the app's required [Sayt gate](../harness/README.md), including its integration or rehearsal requirements, plus the private regression case.
-If the environment cannot run a required check, mark the pair inconclusive. Never substitute a smaller gate.
-A candidate timeout, invalid patch or exhausted budget counts as a failed attempt. An infrastructure outage invalidates the pair. Record the usage anyway.
-
-## Fix more bugs without crowding out regular work
-
-Use the same model revision, starting files, permissions, context and time limits. Count verified fixes first.
-A workflow that fixes nine bugs instead of eight can win even if it uses more tokens, provided it retains all eight fixes.
-
-**Subscription capacity is a constraint, not the score.** Equivalent API prices do not measure the subscription bill or remaining quota.
-
-Before each dispatch, check the [dev-flow usage reading](../devflow/usage.ts) for the configured subscription.
-Pause new experiments if the reading is missing, stale or past reset, the reserve is reached, or regular work needs the slot.
-Route every model call, including GEPA reflection and OpenEvolve proposals, through a confirmed subscription-backed path.
-If coverage is unknown, stop. Never fall back to a paid API without approval.
-
-Require no lost baseline fixes or protected-file violations. If both solve the same nonempty set, compare median time from dispatch through verification, excluding queue wait.
-Set repetitions and a meaningful time difference before the audit. Repeat the baseline to measure noise.
-An incomplete audit or a gain within that noise is inconclusive. A pass earns human review only.
+**Subscription capacity is a limit, not the score.** Before each dispatch, check a [usage reading](../devflow/usage.ts) for the engineer's, the reviewer's and the optimizer's subscription. Pause if a reading is missing, stale or past its reset, or if regular work needs the capacity. The reviewer also serves real pull requests, and those go first. Never fall back to a paid API without approval.
 
 ## Let the improver compete with its original version
 
-Start with a fixed improver that can read prior development results and propose one change at a time.
-Keep a branching archive so another candidate can reuse a useful lookup from an otherwise unsuccessful workflow.
-Only after this works should OpenEvolve vary the function that selects which development failures GEPA sees during reflection.
-Score that function by the verified fixes the resulting skill achieves on separate development cases, charging for the entire inner run.
-Keep the final audit outside both loops. This is the first recursive step: the edited code changes how the next skill is learned.
-Neither version controls the meter, evaluator, case split, archive history or promotion rules.
+Recursion waits until the fixed improver has produced an instruction that passed. Then [OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) may vary one function: which development findings GEPA sees. Score that function by the findings its resulting instruction prevents on separate development cases, charging for the entire inner run.
 
-Run two comparisons:
+Run two comparisons, each on fresh audit cases:
 
-1. **Whole run.** Give the fixed and editable improvers equal total budgets and the same initial history. Both retain their discoveries.
-   Compare their final workflows on fresh cases, charging the editable arm for rewriting itself.
-2. **Same start.** Freeze early and late improvers. Give each the same unfamiliar starting workflow, development evidence and budget.
-   Compare the gains their proposed workflows deliver on a separate audit. Repeat with independent runs.
+1. **Whole run.** Fixed and editable improvers get equal total budgets and the same initial history. The editable arm pays for rewriting itself.
+2. **Same start.** Early and late improvers each get the same unfamiliar starting instruction, evidence and budget. Repeat with independent runs.
 
-If only the first comparison wins, the archive may explain the gain. If only the second wins, the full search may consume too much of the available capacity.
-Keep the fixed improver unless the later one wins both. A single win gives no evidence of sustained acceleration.
-
-## Roll out in reversible steps
-
-| Stage | Exit condition |
-|---|---|
-| Calibrate | A synthetic defect fails before and passes after repair. A test-only bypass fails. Replay cannot publish or mutate the board. |
-| Establish noise | Repeated baseline runs on curated bugs reconcile with the ledger and quantify variation. |
-| Test the lookup | A maintainer can reproduce the verdict and inspect gained and lost fixes, time and usage. |
-| Tune the skill | With the chosen lookup frozen, the reviewer can attribute any further change to GEPA's instruction edit. |
-| Test recursion | A fixed improver has produced a useful change. Both comparisons above can run under an approved cap. |
-
-The controller limits attempts and runtime independently of the subscription reading.
-Stop by disabling admission and cancelling remaining actors. Existing dev-flow work continues unchanged.
-For an adopted change, restore the previous workflow revision through normal review and retain the failed experiment's record.
-
-Keep results in a private store outside Git with restricted access and an explicit expiry. Retain counts and identifiers, never transcripts, credentials or customer data.
-If the controller cannot enforce isolation, retention or usage limits, it admits no work.
+Keep the fixed improver unless the editable one wins both. The [gate for this step](../evolution/README.md#gate-the-recursive-comparison) refuses every run today, and must first learn to read a findings report. Neither improver controls the meter, reviewer, case split or promotion rules.
 
 ## Decisions before the first live model call
 
-The Evolution maintainer must confirm subscription coverage, set the usage reserve, reading freshness, run limits and retention period.
-The app maintainer must approve the cases and minimum meaningful speedup.
-Until then, only synthetic calibration is in scope. The first deliverable is a trustworthy comparison, even if it recommends keeping today's workflow.
+Building the case records and the offline reviewer needs no model call. Before the pilot, the Evolution maintainer must:
+
+- name the engineer model and harness, and confirm that a subscription covers them, the reviewer and the optimizer;
+- set the usage reserve, how fresh a reading must be, the run cap and the retention period;
+- approve the cases, the pass rule and the patch sandbox.
+
+Until then only synthetic calibration is in scope.
+
+## Alternatives
+
+| Option | Why not |
+|---|---|
+| Only add the two missing rules | Worth doing, and it is the baseline here. The CUE rule shows that stating a rule is not always enough. |
+| Replay each feature from an empty start | Closest to real work. Costs far more per case, and two different implementations are hard to compare. |
+| Compare real pull requests before and after | Free, but the work changes from week to week. Used after adoption, not to choose. |
+| Tune for fixed bugs | Its cases do not touch most of the rework. Kept as the check that must not get worse. |
+| Tune the reviewer | It would lower findings by looking less closely. |
