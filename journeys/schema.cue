@@ -1045,6 +1045,16 @@ _journeysHours: {
 			{name: "a full-width address is an address", in: "mail ana＠example.com now", out: "mail <email> now", only: "page"},
 			{name: "a full-width url is a url", in: "see ｈｔｔｐｓ：//example.org/p now", out: "see <url> now", only: "page"},
 			{name: "a full-width move is a move", in: "played ｅ２ｅ４ now", out: "", only: "page"},
+			// Text main hides stays hidden: some characters fold to a space and a mark (U+00B4, U+00A8), where an address or a
+			// query would end, so the rules run on the text as written too. A move beside such a character is a move.
+			{name: "an address does not end at a character that folds to a space and a mark", in: "see https://x.example/reset\u00b4hunter2 end", out: "see <url> end", only: "page"},
+			{name: "another character that folds to a space and a mark", in: "see https://x.example/a\u00a8hunter2 end", out: "see <url> end", only: "page"},
+			{name: "a query does not end at such a character", in: "GET /login?name=Jos\u00e9\u00b4hunter2 end", out: "GET /login end", only: "page"},
+			{name: "a combining mark after a query key leaves its value hidden", in: "call?token=\u0301s1 end", out: "call end", only: "page"},
+			{name: "an address in a path segment does not end at such a character, nor when percent-encoded", frame: "f (/https:%2F%2Fx.example%2Fa%C2%B4hunter2/a.js:1:2)", outFrame: "f (/<url>/a.js:1:2)", only: "page"},
+			{name: "a move before a character that folds to letters is a move", in: "Nf3\u2122", out: "", only: "page"},
+			{name: "a move before a fraction is a move", in: "play e4\u00bd", out: "", only: "page"},
+			{name: "a move after an ordinal indicator is a move", in: "\u00bae4 played", out: "", only: "page"},
 		],
 		// Ordinary text reads as it did: ids, versions, levels, times, dates, ranges, a word's own dash.
 		[

@@ -5,6 +5,9 @@ def main [] {
 	cd ($env.FILE_PWD | path dirname)
 	let cases = (mktemp --suffix .json)
 	^cue export ./journeys -e _late.scrubCases --out json | save --force $cases
-	^deno run --no-config --allow-read --allow-write --allow-env journeys/reporter_check.js $cases
-	rm $cases
+	let r = (^deno run --no-config --allow-read --allow-write --allow-env journeys/reporter_check.js $cases | complete)
+	rm --force $cases
+	print --no-newline $r.stdout
+	print --no-newline --stderr $r.stderr
+	if $r.exit_code != 0 { error make {msg: $"journeys/reporter_check.js exited ($r.exit_code)"} }
 }

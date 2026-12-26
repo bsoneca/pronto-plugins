@@ -146,17 +146,19 @@ if (!globalThis.__prontoJourneys) {
 	// A phone with a parenthesized area code ("(212) 555-0123", "+1 (212) 555-0123"): the ")" splits its digits
 	// into runs too short for the long-run rule, so scrub has a rule of its own for it, ahead of that one.
 	const PAREN = new RegExp(`(?:\\+\\p{Nd}{1,3}[${SPACE}.${DASH}]?)?\\(\\p{Nd}{2,4}\\)[${SPACE}.${DASH}]?\\p{Nd}[\\p{Nd}${SPACE}.${DASH}]{4,}\\p{Nd}`, "gu");
-	// Text is normalized (NFKC) before anything reads it, so a full-width digit, "@", "(" or letter, or a no-break space, is the
-	// ASCII one the rules below look for.
+	// Text is normalized (NFKC) so a full-width digit, "@", "(" or letter, or a no-break space, is the ASCII one the rules look for.
+	// NFKC also writes some characters as a space plus a mark (U+00B4, U+00A8, ...), and the address and query rules stop at a space:
+	// so the rules run on the text as written first, which hides what they hid before folding existed, and again on the folded text.
 	const fold = (text) => String(text ?? "").normalize("NFKC");
-	const scrub = (text) =>
-		fold(text)
+	const rules = (text) =>
+		text
 			.replace(/https?:\/\/\S*/gi, "<url>")
 			.replace(/[?#&][^\s?#&=]*=\S*/g, "")
 			.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g, "<email>")
 			.replace(/(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*/g, "$1<token>")
 			.replace(/[A-Za-z0-9_+/=-]{24,}/g, "<token>")
 			.replace(PAREN, "<number>");
+	const scrub = (text) => rules(fold(rules(String(text ?? ""))));
 	// A path is scrubbed a segment at a time, each as it reads once decoded (ana%40gmail.com is an address): a
 	// segment that holds something is replaced by its scrubbed form, any other is kept as written, so a long
 	// legitimate path (/shell/hatches/journeys/telemetry.js) is not taken for a token.
@@ -202,9 +204,11 @@ if (!globalThis.__prontoJourneys) {
 		const hash = file.match(/\.[0-9a-fA-F]{6,}(\.m?js)$/);
 		return hash && !masked.endsWith(hash[0]) ? hideCodes(file.slice(0, hash.index)) + hash[1] : masked;
 	};
+	// A message that names a position or a move is dropped whether it does as written or once folded ("Nf3™", "e4½").
 	const clean = (text) => {
-		const folded = fold(text);
-		return FEN.test(folded) || MOVE.test(folded) ? "" : longNumbers(scrub(folded));
+		const raw = String(text ?? "");
+		const folded = fold(raw);
+		return FEN.test(raw) || MOVE.test(raw) || FEN.test(folded) || MOVE.test(folded) ? "" : longNumbers(scrub(raw));
 	};
 	// A rejection can be a plain object or an error from another window. Never serialize the
 	// whole value: it can contain a request, a saved row or a cycle. Only summarize diagnostic fields.
