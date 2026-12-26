@@ -103,6 +103,10 @@ Anything else keeps today's instruction, and an incomplete audit is inconclusive
 
 Size the audit from the pilot so that a true drop of 25% passes all four conditions at least four times in five, and freeze that size before opening it. Early simulations with assumed variation put it nearer 48 to 64 changes than 16. A smaller gain may be missed, and that is acceptable.
 
+A pilot this small also cannot show rare events, such as a new P1 in one run of a hundred, so treat the size as an estimate. For the same reason, a pilot without failures still allows about 4 extra failed revisions at 48 changes and 5 at 64. The maintainer approves that margin with the size.
+
+The size also needs an assumed fix rate for the 16 bugs, which the pilot does not measure. If each try fixes a bug only half the time, chance alone fails about one equally good finalist in five on the bug check, and no number of changes reaches four in five. Run the baseline's bug tries before fixing the size.
+
 After adoption, compare findings per first review before and after on real pull requests. Also confirm that engineers' sessions load the step. If findings do not fall, restore the previous instruction through normal review.
 
 ## Approve the pilot first, then the rest
@@ -123,14 +127,15 @@ The pilot and audit reviews include two of each starting commit. Tuning adds up 
 | Part | Work |
 |---|---|
 | Admission, attempt limits and shared deadline | Adapt. They accept only the bundled example and an offline model today. |
-| Private store | Adapt. Results expire, but audit records do not yet. |
-| Freeze, separate audit, alternating arms, spent cases | Adapt. They score fixed or not fixed on built-in defects. The 16 bugs need a reusable record. |
-| GEPA adapter | Adapt. It admits three fixed texts, needs a lookup and refuses every live model. |
-| Recursion gate | Adapt. It accepts only a report with a gained fix. |
+| Private store | Built for findings studies. Findings and results expire, and digests and spent cases stay. |
+| Freeze, separate audit, alternating arms, spent cases, reuse of the 16 bugs | [Built](../evolution/README.md#tune-and-audit-an-instruction-on-findings) and checked on synthetic cases. No real case is wired in. |
+| GEPA adapter | Built for synthetic findings. It still refuses every live model. |
+| Recursion gate | Reads a findings report. Its comparison of two improvers still scores fixes only. |
 | Bonk Chess gate | Adapt. It is pinned to one commit and accepts trusted code only. |
-| Case records, offline reviewer, engineer runner, Studio gate | Build |
+| Offline reviewer | [Its input is built](../evolution/README.md#build-the-pinned-reviewers-input), pinned and checked against real reviews. No model call is wired in. |
+| Case records, engineer runner, Studio gate | Build |
 | Interval code, removal check with seeded defects, bug runner with its rerun | Build |
-| Usage readings for the reviewer and optimizer | Build. Only one subscription is read today. |
+| Usage readings for the engineer, reviewer and optimizer | Built and checked on synthetic readings. No real reading reaches the controller yet. |
 | Source lookup and its OpenEvolve ranking | Stop tuning. Keep as a contract test. |
 
 Some findings suit an automatic check better than wording. The CUE rule is already explicit in the engineer's guidance, yet it is the second most broken. A lint for repeated facts goes through the ordinary queue and does not wait for this experiment.
@@ -139,7 +144,7 @@ Some findings suit an automatic check better than wording. The CUE rule is alrea
 
 The engineer gets a snapshot with no history, remotes, credentials, shared memory or access to the case archive. Only metered model traffic may leave its sandbox. The controller applies the patch to a fresh copy of the pinned tree, and the verifier owns the tests, the gate and the reviewer.
 
-Treat every patch as untrusted code. Keep app code isolated from the process that scores it. Replay never claims an issue, moves the board or contacts a live repository, and it has no publish option. The [Spectron flows](../evolution/spectron) cover admission and audit openings, and must also cover the two new refusals: a changed reviewer and a confirmed bug loss.
+Treat every patch as untrusted code. Keep app code isolated from the process that scores it. Replay never claims an issue, moves the board or contacts a live repository, and it has no publish option. The [Spectron flows](../evolution/spectron) cover admission, audit openings and the two refusals of a findings audit: a changed reviewer and a confirmed bug loss.
 
 Cases come from a private repository. Keep them, the findings and the patches in a private store outside Git with an expiry. This repository holds schemas, synthetic fixtures, counts and digests only.
 
@@ -154,7 +159,7 @@ Run two comparisons, each on fresh audit cases:
 1. **Whole run.** Fixed and editable improvers get equal total budgets and the same initial history. The editable arm pays for rewriting itself.
 2. **Same start.** Early and late improvers each get the same unfamiliar starting instruction, evidence and budget. Repeat with independent runs.
 
-Keep the fixed improver unless the editable one wins both. The [gate for this step](../evolution/README.md#gate-the-recursive-comparison) refuses every run today, and must first learn to read a findings report. Neither improver controls the meter, reviewer, case split or promotion rules.
+Keep the fixed improver unless the editable one wins both. The [gate for this step](../evolution/README.md#gate-the-recursive-comparison) refuses every run today. Neither improver controls the meter, reviewer, case split or promotion rules.
 
 ## Decisions before the first live model call
 

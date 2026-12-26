@@ -91,6 +91,8 @@ try {
   assert.throws(() => reserve(first.store, first.experiment, 'development', 'shipping'), /already frozen/);
   assert.throws(() => reserve(first.store, 'other', 'development'), /Invalid reservation/);
   assert.throws(() => reserve(first.store, 'other', 'audit', 'shipping'), /Invalid reservation/);
+  assert.throws(() => reserve(first.store, 'other', 'development', 'elsewhere'), /Invalid reservation/);
+  assert.throws(() => reserve(first.store, 'other', 'development', 'shipping', 'elsewhere'), /Invalid reservation/);
   assert.throws(() => setup(program('paths'), { repetitions: 1 }), /Invalid Freeze/);
   assert.throws(() => setup(program('paths'), { development: ['shipping', 'discount'], audit: ['refund', 'shipping'] }), /defect/);
   const odd = fresh();

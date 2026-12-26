@@ -9,7 +9,7 @@ const count = tries => tries.filter(Boolean).length;
 const findings = pair => pair[0].findings.length + pair[1].findings.length;
 
 // The first 32 bits of the seed start a splitmix32 stream, so a report repeats exactly.
-function stream(seed) {
+export function stream(seed) {
   let state = parseInt(seed.slice(0, 8), 16);
   return () => {
     state = (state + 0x9e3779b9) | 0;
@@ -35,7 +35,7 @@ export function interval(differences, seed) {
 }
 
 // Findings over both reviews. A failed revision gets one more per review than the start.
-const score = (start, revision) => revision.outcome === 'failed' ? findings(start) + 2 : findings(revision.reviews);
+export const score = (start, revision) => revision.outcome === 'failed' ? findings(start) + 2 : findings(revision.reviews);
 
 // Every finding, from both arms, of each change where either has a P1. Asking about
 // P2s too keeps a P2 in one arm from giving away the other. The id covers the finding
@@ -44,7 +44,7 @@ const score = (start, revision) => revision.outcome === 'failed' ? findings(star
 export function suspects({ experiment, seed, changes }) {
   return changes.flatMap(change => {
     const found = ARMS.flatMap(arm => change[arm].flatMap(({ reviews = [] }, run) => reviews.flatMap((reading, review) =>
-      reading.findings.map(({ priority, text }, index) => ({ change: change.id, arm, run, review, priority,
+      reading.findings.map(({ priority, text }, index) => ({ change: change.id, arm, run, review, priority, text,
         id: digest([experiment, seed, change.id, change.start, arm, run, review, index, text]) })))));
     return found.some(({ priority }) => priority === 'P1') ? found : [];
   }).sort((a, b) => a.id < b.id ? -1 : 1);
@@ -71,6 +71,11 @@ function lost(bugs) {
 
 export function decide(record) {
   validate('Findings', record);
+  return weigh(record);
+}
+
+// The rule alone, for a record that is already known to be well formed.
+export function weigh(record) {
   // Order of arrival must not move the interval.
   const byId = (a, b) => a.id < b.id ? -1 : 1;
   const changes = record.changes.toSorted(byId), bugs = record.bugs.toSorted(byId);

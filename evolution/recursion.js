@@ -26,13 +26,15 @@ function read(store, experiment, kind, type) {
   } catch { return null; }
 }
 
-// A useful change is a fixed improver's audit report in the store that earned
-// review with at least one gained fix and no loss.
+// A useful change is a fixed improver's report in the store that earned review: an
+// audit of fixes with at least one gain and no loss, or a verdict on review findings,
+// whose record allows a review only when every condition of the pass rule holds.
 function useful(store, experiment) {
   const found = read(store, experiment, 'useful', 'Useful');
-  const report = read(store, experiment, 'report', 'Audit');
+  const report = read(store, experiment, 'report', 'Audit') ?? read(store, experiment, 'report', 'Verdict');
   if (!found || !report || createHash('sha256').update(report.bytes).digest('hex') !== found.record.report) return null;
-  const { verdict, gained, lost, incomplete, rejected } = report.record;
+  const { verdict, conditions, gained, lost, incomplete, rejected } = report.record;
+  if (conditions) return verdict === 'review' ? found.record : null;
   return verdict === 'review' && gained.length > 0 && !lost.length && !incomplete.length && !rejected.length ? found.record : null;
 }
 
