@@ -47,3 +47,12 @@
 - KEPT-2: Edits to the rules, the gate or an unlisted path, a link, a second spelling of a name, a new name outside plain ASCII, and a document or test file that is gone although the merged change kept it each fail. One that moved unchanged within its role, and holds no prompt tag, is a question.
 - KEPT-3: Every other change is one question, new files and generated output included. One answer covers one exact revision of one case with the same hints, and never overrides a refusal.
 - KEPT-4: A tag that only the reviewer's prompt uses fails in any text file that did not hold it, and in a file name.
+
+## Score review findings
+
+- FIND-1: Intervals match values worked out by hand from every possible resample. A gain that one change carries keeps today's instruction. The order of changes does not alter the report. An interval that touches zero is no gain, with any number of runs.
+- FIND-2: A failed revision scores the starting commit's findings plus one. More failures than the margin allows keep today's instruction, whatever the score.
+- FIND-3: A P1 counts only when both reviews of one run call the same defect P1 and no baseline review of that change reports it, even as a P2. In a change with a P1, any finding without a ruling is inconclusive, in either arm, and the report then names no defect. A ruling never carries over to another finding, starting review or experiment.
+- FIND-4: A gap of two fixes in three tries asks for a rerun. Only a second gap is a loss. Many small losses fail on the total, and extra fixes never count against the candidate.
+- FIND-5: A planned case that is absent, a revision without a gate or reviewer and a bug try that could not run are inconclusive.
+- FIND-6: More cases than planned, a changed reviewer, a wrong number of runs, a repeated case, a ruling on an unknown finding and an open record are refused.
