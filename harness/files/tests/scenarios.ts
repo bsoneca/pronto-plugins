@@ -17,12 +17,12 @@
 /// <reference lib="deno.ns" />
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
-import { ofrepFlag, onlySelection, select, sha } from "./scenarios/select.ts";
+import { onlySelection, select, sha } from "./scenarios/select.ts";
 import { devices, request, type APIRequestContext, type BrowserContext, type CDPSession, type Locator, type Page, type Route } from "npm:playwright@1.65.1";
 import { launch as launchBrowser } from "./browser.ts";
 import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
-import { databaseRefusal, openHref, placeOf, psqlEnv, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
+import { databaseRefusal, flagsAllAbsent, ofrepAbsent, ofrepFlag, openHref, placeOf, psqlEnv, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file, readRestarts, readSwap, restartsSince, loadWaits, ownLoadWait, readLoad, stepLimit, type Failure, type Restart } from "./scenarios/flakes.ts";
 import { AttemptErrors, declaredErrors, declaredRequired, flakeRerunAllowed, settlePageErrors, watchPageErrors, type PageErrorEntry } from "./scenarios/pageerrors.ts";
 import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
@@ -132,16 +132,20 @@ const pageErrorEntries: PageErrorEntry[] = [];
 // pageErrorEntries holds the thrown errors of every attempt of every scenario; what an attempt provoked of its declared errors is on its Run (AttemptErrors).
 
 // A flag (flags_spec.cue) as the door answers it, asked once and held: a step marked with one runs
-// only where that flag is on. A flag the door says is off, disabled or not there (ofrepFlag, scenarios/select.ts)
-// is off; a door whose flags do not answer (a 5xx, a body that is no JSON) is a failure, never a reason to skip.
+// only where that flag is on. A flag the door says is off, disabled or not there (ofrepFlag, scenarios/gate.ts)
+// is off, but a run whose every flag was not there fails at its end (flagsAllAbsent: the door has no flags loaded); a door whose flags do not answer (a 5xx, a body that is no JSON) is a failure, never a reason to skip.
 // As the tester when there is one (FLAGS_TESTER): a flip's canary turns a flag on for the tester alone.
 const flags = new Map<string, Promise<boolean>>();
+// The flags this run asked the door for, and those it answered FLAG_NOT_FOUND for (flagsAllAbsent, settled at the end).
+const flagsAsked = new Set<string>(), flagsAbsent = new Set<string>();
 // The door names flagd's account from the verified session alone (a Bearer token, its /auth/door), never from a
 // targetingKey in the body: the tester is asked for with the tester's own token, and not kept, since a page
 // signed out and signed in reads two values.
 async function ofrepAsk(name: string, token?: string): Promise<boolean> {
   const res = await anon.fetch(new URL(`/ofrep/v1/evaluate/flags/${name}`, URL_).href, { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, data: JSON.stringify({ context: {} }), failOnStatusCode: false });
   const body = await res.json().catch(() => null);
+  flagsAsked.add(name);
+  if (ofrepAbsent(res.status(), body)) flagsAbsent.add(name);
   try { return ofrepFlag(res.status(), body); } catch (e) { throw new Error(`the flags did not answer at ${URL_}/ofrep/: ${name} is ${(e as Error).message}`); }
 }
 function flagOn(name: string): Promise<boolean> {
@@ -1357,7 +1361,10 @@ const browserHung = browserClosing.state !== "closed";
 const pageSettled = settlePageErrors(pageErrorEntries, spec.pageErrors?.reportOnly);
 const pageErrorIds = new Set(pageSettled.failedIds);
 const { failedAll, green } = settleRun({ ran, failed, pageErrorIds: pageSettled.failedIds, pageErrors: pageSettled.blocking, browser: browserClosing });
-selection.commit(green, [...failedAll]);
+// A run whose flag server had none of its flags showed nothing behind them: no scenario of it is recorded green.
+const noFlags = flagsAllAbsent([...flagsAsked], [...flagsAbsent]);
+if (noFlags) console.log(`✗ ${noFlags}`);
+selection.commit(noFlags ? [] : green, [...failedAll]);
 // What blocks: every failure but the known gaps', which are said apart.
 const { blocking, knownGaps } = splitFailures(failedAll, gapped, pageErrorIds);
 // The verdict as data (scenarios/verdict.ts), for a caller that must not parse the line below.
@@ -1371,7 +1378,7 @@ console.log(`scenarios: ${ran.length - failedAll.size} passed (${selection.cache
 if (pageSettled.printed) console.log(pageSettled.printed);
 if (flaked.length) console.log(`flakes under load: ${flaked.join(", ")}`);
 if (unmarked.length) throw new AggregateError(unmarked, `flake filing threw (the board refused, a marker not written, or git): ${unmarked.map(String).join("; ")}`);
-if (blocking.length || pageSettled.blocking.length || browserHung || noneShown) Deno.exit(1);
+if (blocking.length || pageSettled.blocking.length || browserHung || noneShown || noFlags) Deno.exit(1);
 if (verdictUnwritten) Deno.exit(3);
 
 // Files a flake once a week per scenario (a marker under ~/.cache/pronto/flakes/<app>); FLAKES_FILE=0 files none.

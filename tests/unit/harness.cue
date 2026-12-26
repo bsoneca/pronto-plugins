@@ -747,6 +747,26 @@ cases: "a production scenario's write or barred step is refused nested in togeth
 		{call: "harness.productionRefused", args: [[{signIn: true}, {together: [{http: {method: "GET", path: "/x", expect: {status: 200}}}, {http: {method: "POST", path: "/ofrep/v1/evaluate/flags/f", anon: true, body: {context: {}}, expect: {status: 200}}}, {any: [{http: {method: "GET", path: "/y", expect: {status: 200}}}, {http: {method: "POST", path: "/ofrep/v1/evaluate/flags/g", anon: true, expect: {status: 200}}}]}]}]], expect: null, why: "nested reads and flag evaluations still pass"},
 	]
 }
+// A flag as the flag server answers it (gate.ts's ofrepFlag): off from a FLAG_NOT_FOUND 404 and from DISABLED, the value from a 2xx, and a door that
+// did not answer (an HTML 404, a 5xx, no body) throws rather than skip. And a run whose every flag was not found fails (flagsAllAbsent, PRONTO-1932).
+cases: "a flag server's answers: not found and disabled are off, a door that did not answer is no answer, and a run with none of its flags fails": {
+	suite: "harness"
+	steps: [
+		{call: "harness.ofrep", args: [404, {errorCode: "FLAG_NOT_FOUND"}], expect: "false", why: "the node lacks the flag"},
+		{call: "harness.ofrep", args: [404, null], matches: "^threw 404 null", why: "an HTML 404 from a broken /ofrep is a door that did not answer"},
+		{call: "harness.ofrep", args: [200, {value: true, reason: "STATIC"}], expect: "true"},
+		{call: "harness.ofrep", args: [200, {value: false, reason: "STATIC"}], expect: "false"},
+		{call: "harness.ofrep", args: [200, {value: true, reason: "DISABLED"}], expect: "false", why: "disabled is off whatever the value"},
+		{call: "harness.ofrep", args: [500, {errorCode: "GENERAL"}], matches: "^threw", why: "a 5xx is no answer"},
+		{call: "harness.ofrep", args: [200, null], matches: "^threw 200 null", why: "a body that is no JSON"},
+		{call: "harness.ofrep", args: [404, {errorCode: "PARSE_ERROR"}], matches: "^threw", why: "only FLAG_NOT_FOUND is off"},
+		{call: "harness.flagsAllAbsent", args: [["a", "b"], ["a", "b"]], matches: "none of the 2 flags this run asked for \\(a, b\\)", why: "a flag server with no flags loaded"},
+		{call: "harness.flagsAllAbsent", args: [["a"], ["a"]], matches: "none of the 1 flag this run", why: "a run that asked for one flag, not found, fails too"},
+		{call: "harness.flagsAllAbsent", args: [["a", "b"], ["b"]], expect: null, why: "one flag absent on a node stays off, as before"},
+		{call: "harness.flagsAllAbsent", args: [["a", "b"], []], expect: null},
+		{call: "harness.flagsAllAbsent", args: [[], []], expect: null, why: "a run that asked for no flag shows nothing wrong"},
+	]
+}
 cases: "a read-only production page's requests: reads pass, a write to /auth or /crud refuses the run, other writes are aborted and ignored": {
 	suite: "harness"
 	steps: [

@@ -269,6 +269,11 @@ export { sentOf };
 export const evaluated = (search, body) => sentOf("POST", true, "/ofrep/v1/evaluate/flags/f", search, body);
 import { sentOf } from "../../harness/files/tests/scenarios/gate.ts";
 
+// What a flag server's answer is to the runner (scenarios/gate.ts's ofrepFlag): the flag's value, or what it says when the door did not answer.
+import { flagsAllAbsent, ofrepFlag } from "../../harness/files/tests/scenarios/gate.ts";
+export { flagsAllAbsent };
+export const ofrep = (status, body) => { try { return String(ofrepFlag(status, body)); } catch (e) { return `threw ${e.message}`; } };
+
 // One step of a scenario held to the scenarios' schema (harness/files/tests/scenarios/schema.cue), with a gesture
 // `play: {play: string, refused?: true}` declared as an app declares its own, and two that narrow a field every step takes
 // (`tap`'s `by` regular, `note`'s `why` optional, `must`'s `by` required with `!`, `wait`'s `timeout`): the schema and the scenario copied to a fresh folder and evaluated by

@@ -48,6 +48,32 @@ export async function stepGate(st: Gated, here: Here, flagOn: (flag: string) => 
   return flipping ? { run: true, flip: true } : { run: true };
 }
 
+// A flag as OFREP answers it (flagd). Off is read from two answers only: a 404 whose JSON body names
+// FLAG_NOT_FOUND (the node lacks the flag), and a 2xx whose reason is DISABLED or whose value is false. A
+// boolean value is the flag's. Everything else (a 5xx, an HTML 404 from a broken /ofrep, a body that is no
+// JSON, any other status) is a door that did not answer, and throws.
+export function ofrepFlag(status: number, body: any): boolean {
+  const json = body !== null && typeof body === "object";
+  if (ofrepAbsent(status, body)) return false;
+  if (json && status >= 200 && status < 300) {
+    if (body.reason === "DISABLED") return false;
+    if (typeof body.value === "boolean") return body.value;
+  }
+  throw new Error(`${status} ${JSON.stringify(body)}`);
+}
+
+// An answer that says the flag server does not have the flag at all (ofrepFlag reads it as off).
+export const ofrepAbsent = (status: number, body: any): boolean =>
+  body !== null && typeof body === "object" && status === 404 && body.errorCode === "FLAG_NOT_FOUND";
+
+// A flag server that has none of the flags a run asked for is a flag server with no flags loaded: every step behind a flag
+// would be skipped and the run would pass having tested nothing. Said when every flag asked for was not found; one flag
+// missing among others found is a node that lacks it, and the run goes on as before. A run that asked for no flag says nothing.
+export function flagsAllAbsent(asked: string[], absent: string[]): string | null {
+  if (!asked.length || !asked.every((f) => absent.includes(f))) return null;
+  return `the flag server has none of the ${asked.length} flag${asked.length > 1 ? "s" : ""} this run asked for (${asked.join(", ")}): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it`;
+}
+
 // What a read-only production page may send (PRONTO-419): `pass` a read, and a flag's anonymous evaluation (schema.cue's
 // #OfrepEvaluation: a POST to the door's own /ofrep/v1/evaluate/flags/<name>); `refuse` a write to the app's own /auth/ or /crud/, aborted
 // and failing the run, since a page that needs one to show its feature is no read; `abort` any other write (a beacon: analytics, errors, a
