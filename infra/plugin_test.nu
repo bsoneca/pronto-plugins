@@ -285,6 +285,39 @@ def main [say?: path] {
 	mkdir ($dirt | path join tofu main.tf.json)
 	let r = (snippet $dirt $export --export "echo '{\"a\": 1}'")
 	check "a target that cannot be replaced fails and leaves no temporary file" ($r.code != 0 and (ls -a ($dirt | path join tofu) | get name | where {|n| $n =~ 'pronto-tmp' } | is-empty)) --said $r.out
+	# The folder's check (PRONTO-1661): the plan's changes reach the hook whole in the file INFRA_PLAN_CHANGES names, and no file stays
+	# whether the hook passes, fails or is interrupted, nor when the file cannot be written (then the hook does not run).
+	let closure = ($say.say.verify.rulemap.infra.cmds | get do | each {|c| $c | parse --regex '--check (?<c>\{.*\}) --spare' } | flatten | first | get c)
+	let changes = [{type: "google_secret_manager_secret_version", change: {after: {secret_data: "s3cret", note: "line one\nline two"}}}]
+	let hooked = {|name: string, hook: string|
+		let d = ($root | path join $"check-($name)")
+		mkdir $d ($d | path join tmp) ($d | path join bin)
+		$hook | save --force ($d | path join infra-check)
+		"#!/bin/sh\nprintf '[{'\nexit 1\n" | save --force ($d | path join bin cat)
+		^chmod +x ($d | path join bin cat)
+		let stub = 'def run-mise [...a] { let i = $in; let c = ($a | skip while {|x| $x != "sh" }); $i | ^($c | first) ...($c | skip 1) }'
+		let code = $"($stub)\nlet c = ($closure)\ndo $c ($changes | to nuon)"
+		$code | save --force ($d | path join run.nu)
+		{d: $d, left: {|| ls -a ($d | path join tmp) | get name | each {|n| $n | path basename } | where {|n| $n not-in ['.' '..'] } | length }}
+	}
+	let run = {|h, extra: record = {}|
+		let vars = ({TMPDIR: ($h.d | path join tmp)} | merge $extra)
+		sh-in $h.d [run.nu] --with $vars
+	}
+	let h = (do $hooked pass "cat \"$INFRA_PLAN_CHANGES\" > got.json; ls -l \"$INFRA_PLAN_CHANGES\" > mode.txt\n")
+	let r = (do $run $h)
+	check "the check's hook reads the whole plan from a file only its owner can read, and no file remains" ($r.code == 0 and ((open ($h.d | path join got.json)) == $changes) and ((open --raw ($h.d | path join mode.txt) | str substring 0..9) == '-rw-------') and (do $h.left) == 0) --said $r.out
+	let h = (do $hooked fail "echo refused-by-hook; exit 1\n")
+	let r = (do $run $h)
+	check "a failing hook refuses the plan with its output, and no file remains" ($r.code != 0 and ($r.out | str contains "infra-check refused the plan") and ($r.out | str contains "refused-by-hook") and (do $h.left) == 0) --said $r.out
+	let h = (do $hooked bad "touch ran\n")
+	let r = (do $run $h {PATH: ($env.PATH | prepend ($h.d | path join bin))})
+	check "a plan that cannot be written is refused, the hook does not run and no file remains" ($r.code != 0 and ($r.out | str contains "could not be written") and not (($h.d | path join ran) | path exists) and (do $h.left) == 0) --said $r.out
+	let h = (do $hooked slow "touch started\nsleep 30\n")
+	# bash starts the script, not sh: dash (CI's sh) refuses `set -m` without a terminal, so the job would get no process group of its own to signal.
+	let script = 'set -m; "$NU" run.nu & p=$!; i=0; while [ ! -e started ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; kill -TERM -$p; wait $p; echo "status $?"; i=0; while [ -n "$(ls tmp)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done'
+	let r = (with-env {TMPDIR: ($h.d | path join tmp), NU: $nu.current-exe} { cd $h.d; ^bash -c $script | complete })
+	check "a SIGTERM to the group during the hook leaves no file" (($r.stdout | str contains "status 143") and (($h.d | path join started) | path exists) and (do $h.left) == 0) --said $"($r.stdout)($r.stderr)"
 	cd $start
 	rm --recursive --force $root
 }
