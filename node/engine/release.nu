@@ -2165,6 +2165,14 @@ export def backups-secret [node: record]: nothing -> record {
 	{on: $on, reads: $reads, skip: (if $reads != null and not $on { [$reads] } else { [] })}
 }
 
+# Whether the namespace holds the Secret. A read that fails (permission denied, the API down) is an error that carries kubectl's own words:
+# only a read that succeeds and finds none answers false, so a release never tells its person to provision a Secret that exists.
+export def secret-live [name: string, namespace: string]: nothing -> bool {
+	let r = (^kubectl get secret $name -n $namespace --ignore-not-found -o name | complete)
+	if $r.exit_code != 0 { error make {msg: $"reading the Secret ($name) in ($namespace): ($r.stderr | str trim)"} }
+	($r.stdout | str trim | is-not-empty)
+}
+
 # Why the backups' Secret cannot be read, or null: a production release reads it from the SOPS file or from the namespace, and a store that signs in
 # with the token alone reads none. `live` says whether the namespace already holds a Secret of that name.
 export def backups-secret-missing [b: record, secrets: list, live: closure, namespace: string]: nothing -> any {
@@ -2222,7 +2230,7 @@ export def preflight [app_info: record, node: record, fwd: record, --check, --ad
 	let reads = $b.reads
 	let skip = $b.skip
 	let secrets = if $secrets_file == null { [] } else { decrypt-secrets $secrets_file $node.namespace --without $skip }
-	let missing = (backups-secret-missing $b $secrets {|name| (^kubectl get secret $name -n $node.namespace | complete).exit_code == 0 } $node.namespace)
+	let missing = (backups-secret-missing $b $secrets {|name| secret-live $name $node.namespace } $node.namespace)
 	if $missing != null { error make {msg: $missing} }
 	check-token-before-keyless $app_info.name $node
 	# the files the services seed, before anything is built or written
@@ -2241,8 +2249,7 @@ export def check-read-secrets [node: record, objects: list, secrets: list, engin
 		| append $engine_made
 	for name in ($node.services? | default {} | values | each {|s| $s.secrets? | default {} | values } | flatten | uniq) {
 		if $name in $made { continue }
-		let live = ((^kubectl get secret $name -n $node.namespace | complete).exit_code == 0)
-		if $live { continue }
+		if (secret-live $name $node.namespace) { continue }
 		if $tenant { error make {msg: $"Node.services read the Secret ($name), which is not in ($node.namespace) nor made by the render: a tenant's release decrypts none, so its provisioner puts it there"} }
 		error make {msg: $"Node.services read the Secret ($name), which is neither in the SOPS file nor in ($node.namespace) nor made by the render"}
 	}

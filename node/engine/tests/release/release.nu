@@ -141,6 +141,12 @@ def test_backups_need_their_secret [] {
 	"" | save -f ($w.state | path join secrets aprende-backup-s3)
 	let ok = (in-world $w -c (script $w $body))
 	assert equal $ok.exit_code 0 $ok.stderr
+	# present but unreadable (the API refuses the read): kubectl's own error, never "missing"
+	"" | save -f ($w.state | path join read_fail_secret)
+	let denied = (in-world $w -c (script $w $body))
+	assert ($denied.exit_code != 0) "an unreadable Secret was reported as read"
+	assert (has $denied.stderr "reading the Secret aprende-backup-s3 in aprende: Error from server (Forbidden)") $denied.stderr
+	assert (not (has $denied.stderr "neither in the SOPS file")) $denied.stderr
 	rm -rf $w.dir
 }
 
@@ -563,6 +569,23 @@ def test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace [] {
 	"" | save -f ($w.state | path join secrets live-secret)
 	let live = (in-world $w -c (script $w $"check-read-secrets {namespace: aprende, services: {n: {secrets: {A: live-secret}}}} [] [] []"))
 	assert equal $live.exit_code 0 "a Secret live in the namespace still passes"
+	rm -rf $w.dir
+}
+
+def test_a_secret_the_api_cannot_read_is_not_called_missing_by_the_services_check [] {
+	print "test a Secret read the API refuses fails check-read-secrets with kubectl's own error, for a tenant too, and says nothing of a SOPS file or a provisioner..."
+	let w = (sandbox)
+	mkdir ($w.state | path join secrets)
+	"" | save -f ($w.state | path join secrets live-secret)
+	"" | save -f ($w.state | path join read_fail_secret)
+	let node = '{namespace: aprende, services: {n: {secrets: {A: live-secret}}}}'
+	for flag in ["" "--tenant"] {
+		let r = (in-world $w -c (script $w $"check-read-secrets ($node) [] [] [] ($flag)"))
+		assert ($r.exit_code != 0) "an unreadable Secret passed"
+		assert (has $r.stderr "reading the Secret live-secret in aprende: Error from server (Forbidden)") $r.stderr
+		assert (not (has $r.stderr "neither in the SOPS file")) $r.stderr
+		assert (not (has $r.stderr "provisioner")) $r.stderr
+	}
 	rm -rf $w.dir
 }
 

@@ -219,6 +219,7 @@ groups: {
 		"test_a_tenants_seed_is_a_file_git_tracks",
 		"test_the_dev_door_is_held_again_in_trusted_code",
 		"test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace",
+		"test_a_secret_the_api_cannot_read_is_not_called_missing_by_the_services_check",
 		"test_a_refused_release_registers_no_client_and_an_accepted_one_registers_after_the_last_refusal",
 		"test_a_registration_that_changes_more_than_a_clients_id_is_refused_before_anything_is_written",
 		"test_a_check_registers_nothing_and_the_rc_registers_at_its_own_origin_after_validation",
