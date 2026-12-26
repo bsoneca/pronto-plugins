@@ -24,7 +24,8 @@
 import { cmd, flagsOf } from "../intents/shell.ts";
 import { readUsage, usageVerb } from "./usage.ts";
 import { type Board, esc } from "./board/board.ts";
-import { claimOf, keyOf, moveTarget, roleOf, usageLine } from "./flow.js";
+import { claimOf, keyOf, roleOf, usageLine } from "./flow.js";
+import { moveTarget } from "./move.js";
 import { contextOf, file as fileIssue, type Gh, idleNow, issueEvents, pull as pullIssue, type ReadCache, restore as restoreIssue, start as startIssue, status, wait as waitIssue } from "./queue.ts";
 import { boardOf, devflowOf } from "./spec.ts";
 import { callerDirOf, repoDirOf } from "./caller.ts";
