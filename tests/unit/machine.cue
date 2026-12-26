@@ -1462,6 +1462,22 @@ cases: "the flake filer's pinned board.ts reads the devflow schema main has": {
 		{get: "current", expect: [true], why: "the pinned commit's devflow/schema.cue is origin/main's: after a pull request changes devflow/schema.cue, move the pin to its merge"},
 	]
 }
+cases: "the flake filer's pin check leaves a full clone and its worktrees complete (PRONTO-5174)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.flakeBoardPinKeepsClone"},
+		{keep: "r"},
+		{get: "current", expect: [true], why: "a pinned commit the clone lacks is still found, in the repository the check made for itself"},
+		{use: "r"},
+		{get: "cloneShallow", expect: "false", why: "a depth-limited fetch in the clone would cut its history for every worktree"},
+		{use: "r"},
+		{get: "worktreeShallow", expect: "false"},
+		{use: "r"},
+		{get: "history", expect: true, why: "the clone has the commits it had"},
+		{use: "r"},
+		{get: "pinnedFetchedIntoClone", expect: false, why: "the check fetched nothing into the clone"},
+	]
+}
 _taskfileHead: "tasks:\n  default:\n    cmds:\n    - |-\n"
 cases: "the slot reads integrate's script from a Taskfile bayt wrote before 0.86": {
 	suite: "machine"
