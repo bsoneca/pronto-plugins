@@ -8,6 +8,7 @@ set -euo pipefail
 unset RELEASE_CRON_PUBLISH RELEASE_CRON_REF RELEASE_CRON_AGAIN PRONTO_REHEARSE_AS GH_TOKEN GITHUB_TOKEN   # nothing ambient: a real publisher, ref, account or token must never reach a case
 here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+"${CUE:-cue}" export "$here/verification.cue" -e verificationCases > "$T/verification.json"
 cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios
 cp "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
 # The script runs as a scratch copy whose latch folder is a path in $T (never /Library/pronto-cd/pause: the result must not depend on whether this machine has it, and nothing in the environment moves the real one).
@@ -37,6 +38,17 @@ EOS
 cat > "$T/bin/serving.sh" <<'EOS'
 #!/bin/sh
 cat "$SERVED" 2>/dev/null || echo 0000000000000000000000000000000000000000
+EOS
+cat > "$T/bin/mark.sh" <<'EOS'
+#!/bin/sh
+echo mark >> "$CALLS"
+[ "$1" = "$HEAD_SHA" ] || exit 2
+case "$WRITE" in
+  record) echo "$1 $1" > "$SERVED" ;;
+  race) echo "other $1" > "$SERVED" ;;
+  fail) exit 1 ;;
+  noop) exit 0 ;;
+esac
 EOS
 # `mise exec -- cue export ...` answers the app's config; any other call is no help.
 cat > "$T/bin/mise" <<'EOS'
@@ -82,4 +94,25 @@ runcase "a check that commits"        '["'"$T"'/bin/check.sh"]' 0 "check" "preRe
 runcase "a check that breaks the index" '["'"$T"'/bin/check.sh"]' 0 "check" "preReleaseRefused" 0 0 1
 runcase "a check that exits 0"        '["'"$T"'/bin/check.sh"]' 0 "check release" ""
 runcase "no preRelease"               ''                         0 "release" ""
+# Reuse the last case's scratch configuration, with a fresh state directory per run.
+base=$CONFIG
+while IFS= read -r row; do
+  n=$((n + 1))
+  export HOME=$T/home$n CALLS=$T/calls$n SERVED=$T/served$n CONFIG=$T/config$n
+  mkdir -p "$HOME"; : > "$CALLS"
+  name=$(jq -r .key <<< "$row")
+  WRITE=$(jq -r .value.write <<< "$row"); export WRITE
+  case $(jq -r .value.initial <<< "$row") in
+    serving) echo "$head" > "$SERVED" ;;
+    verified) echo "$head $head" > "$SERVED" ;;
+  esac
+  jq --argjson row "$row" --arg mark "$T/bin/mark.sh" '.cron.target += {origin:"data:text/plain,", markVerified:[$mark]} | .cron.probes=$row.value.probes' "$base" > "$CONFIG"
+  code=0
+  (cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_NO_BISECT=1 RELEASE_CRON_NOW=1 perl -e 'alarm shift; exec @ARGV' 30 deno run -A release-cron/release-cron.ts demo run > "$T/out$n" 2>&1) || code=$?
+  calls=$(paste -sd ' ' "$CALLS")
+  if [ "$code" != "$(jq -r .value.code <<< "$row")" ] || [ "$calls" != "$(jq -r .value.calls <<< "$row")" ]; then
+    cat "$T/out$n" >&2; fail "$name: exit $code, calls '$calls'"
+  fi
+  pass=$((pass + 1))
+done < <(jq -c 'to_entries[]' "$T/verification.json")
 echo "prerelease_test.sh: $pass passed"

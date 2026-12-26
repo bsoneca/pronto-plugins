@@ -62,7 +62,7 @@ export async function whyIssue(board: Board, project: string, flow: DevFlow, key
   let stuck = "n/a" as string | null;
   let known = true;
   if (holds) {
-    const c = await stuckCause({ key, state, since, urls }, { repos: flow.prs.repos, pr: (url) => Promise.resolve(reads.get(url) ?? { read: false as const }), lastCommit: (k) => lastCommitIn(io.repo, flow.board.project.identifier, k, io.git) }, at, flow.stuckHours);
+    const c = await stuckCause({ key, state, since, urls, review: role === "review" }, { repos: flow.prs.repos, pr: (url) => Promise.resolve(reads.get(url) ?? { read: false as const }), lastCommit: (k) => lastCommitIn(io.repo, flow.board.project.identifier, k, io.git) }, at, flow.stuckHours);
     cause = c.cause;
     known = c.known;
     stuck = c.known ? c.stuck?.why ?? null : "n/a";

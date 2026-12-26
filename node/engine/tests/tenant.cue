@@ -48,6 +48,28 @@ _tenantRefuse: {
 
 _tenantES: externalsecret.#Cases & {ns: _tenantNs}
 
+// What a tenant's release may name as its registry (tenant.nu check-pins refuses every row that is `refused`): the node's own, and each field moved alone. The
+// moved values are written out here, apart from the schema, so the check cannot be compared with itself.
+tenantRegistryPins: [string]: {registry: {host: string, port: int, namespace: string}, refused: bool}
+tenantRegistryPins: {
+	"the node's own":    {registry: {host: schema.#NodeRegistry.host, port: schema.#NodeRegistry.port, namespace: schema.#NodeRegistry.namespace}, refused: false}
+	"another host":      {registry: {host: "evil.example:5000", port: 5000, namespace: "pronto-registry"}, refused: true}
+	"another port":      {registry: {host: "127.0.0.1:5000", port: 5001, namespace: "pronto-registry"}, refused: true}
+	"another namespace": {registry: {host: "127.0.0.1:5000", port: 5000, namespace: "elsewhere"}, refused: true}
+}
+
+// The path an image of a tenant's Deployment or Cluster must begin with (tenant.nu check-objects and approved-cluster-image), for the namespace `ns`: the node's registry and
+// the tenant's own namespace. The others are written out, apart from the schema.
+tenantImagePrefixes: [string]: {prefix: string, ok: bool}
+tenantImagePrefixes: {
+	"the node's registry, the tenant's namespace":     {prefix: "\(schema.#NodeRegistry.host)/ns", ok: true}
+	"another host, the tenant's namespace":            {prefix: "evil.example:5000/ns", ok: false}
+	"another port of the node's host":                 {prefix: "127.0.0.1:5001/ns", ok: false}
+	"a longer port that begins as the node's":         {prefix: "127.0.0.1:50000/ns", ok: false}
+	"the node's registry, another namespace":          {prefix: "\(schema.#NodeRegistry.host)/other", ok: false}
+	"the node's registry, a namespace that continues": {prefix: "\(schema.#NodeRegistry.host)/ns-b", ok: false}
+}
+
 cases: {
 	"a tenant release lives in its namespace, at its host, under its own path of the registry": {
 		_got: {
@@ -57,6 +79,21 @@ cases: {
 			registry: _tenant.release.environment.registry
 		}
 		_want: {ns: _tenantNs, host: _tenantHost, origin: "https://\(_tenantHost)", registry: "127.0.0.1:5000/\(_tenantNs)"}
+	}
+	"the registry's address is written once, in the schema: every default and a tenant's pin are it": {
+		_got: {
+			operator:  (schema.#Release & {name: "app", context: "contabo2", api: ssh: "deploy@node.example", hosts: production: _tenantHost}).build.registry
+			tenant:    _tenant.release.build.registry
+			admission: (schema.#TenantAdmission & {label: "x"}).registry
+			node:      schema.#NodeRegistry
+		}
+		// written out, so a change of the node's registry is a change of this case too
+		_want: {
+			operator:  {host: "127.0.0.1:5000", port: 5000, namespace: "pronto-registry", deployment: "registry", collect: "held"}
+			tenant:    _want.operator
+			admission: "127.0.0.1:5000"
+			node:      {host: "127.0.0.1:5000", port: 5000, podPort: 5000, namespace: "pronto-registry"}
+		}
 	}
 	"a tenant release writes no Namespace and no NetworkPolicy of upstream's": {
 		_got:  [for o in _tenant.objects if o.kind == "Namespace" || o.kind == "NetworkPolicy" {o.kind}]
@@ -144,14 +181,15 @@ cases: {
 		_want: [true]
 	}
 	// PRONTO-2323: pronto 1.19's generated database stage names mecha-database 0.36.2, and the previous runtimes' 0.36.1 stays approved (N and N-1)
-	// pronto 1.21's names 0.37.0 (PG_MAJOR 18), and 0.36.2 stays approved; pronto 1.28's names 0.44.0 (PG_MAJOR 18), and 0.37.0 stays approved
-	"the approved database bases are mecha-database 0.36.1, 0.36.2, 0.37.0 and 0.44.0, each by digest, PostgreSQL 18": {
+	// pronto 1.21's names 0.37.0 (PG_MAJOR 18), and 0.36.2 stays approved; pronto 1.28's names 0.44.0 (PG_MAJOR 18), and 0.37.0 stays approved; pronto 1.62's names 0.78.0 (PG_MAJOR 18)
+	"the approved database bases are mecha-database 0.36.1, 0.36.2, 0.37.0, 0.44.0 and 0.78.0, each by digest, PostgreSQL 18": {
 		_got: [for a in schema.#TenantDatabaseImages {{name: a.name, digest: a.digest, major: a.major}}]
 		_want: [
 			{name: "bonitao/mecha-database:0.36.1", digest: "sha256:5d6f9f38a065c1c001656b4e667f875145a3179c92af0bd07f6f414c75788598", major: "18"},
 			{name: "bonitao/mecha-database:0.36.2", digest: "sha256:85aa9cd6aa1124570b33e2138fd7f505ea0189592bb7de8f9dcb14c1e3101f58", major: "18"},
 			{name: "bonitao/mecha-database:0.37.0", digest: "sha256:40a92d385259c82108de4c56d819b3846eedc6047f135e6d20add650468c42e5", major: "18"},
 			{name: "bonitao/mecha-database:0.44.0", digest: "sha256:7c92f9ae1fbf77fd540c7dfe440e65f23e91df8be49db7fe8006f02dd765b9c6", major: "18"},
+			{name: "bonitao/mecha-database:0.78.0", digest: "sha256:1decf240bd1b85eedda05e075d4bb98a31f9d92aed5c771be92527eebcfc4108", major: "18"},
 		]
 	}
 	"a tenant's build is the tenants' buildkitd by default": {

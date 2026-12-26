@@ -191,6 +191,229 @@ def test_a_failed_rollout_undoes_only_the_changed_deployments [] {
 	rm -rf $w.dir
 }
 
+# The environment of a run that fails a rollout and reads its evidence: a folder of its own to keep the app's logs in (none when `noHome`), the two time bounds when a case sets them.
+def evidence-env [w: record, c: record]: nothing -> record {
+	let bounds = if ($c | get -o bounds | default {} | is-empty) { {} } else { {PRONTO_EVIDENCE_SECONDS: ($c.bounds.seconds | into string), PRONTO_EVIDENCE_CALL_SECONDS: ($c.bounds.call | into string)} }
+	let python = if ($c | get -o python | default "" | is-empty) { {} } else { {PRONTO_EVIDENCE_PYTHON: $c.python} }
+	{PRONTO_EVIDENCE_DIR: (if ($c | get -o noHome | default false) { "off" } else { $w.dir | path join evidence })} | merge $bounds | merge $python | merge (if ($c | get -o maskChildDies | default false) { {PRONTO_EVIDENCE_NU: ($w.dir | path join bin maskdies)} } else { {} }) | merge (if ($c | get -o slowCat | default false) { {PRONTO_EVIDENCE_CAT: ($w.dir | path join bin slowcat)} } else { {} })
+}
+
+# The mode of a file or folder, as octal digits.
+def mode-of [path: string]: nothing -> string {
+	^python3 -I -c 'import os,sys;print(format(os.stat(sys.argv[1]).st_mode & 0o777, "o"))' $path | str trim
+}
+
+def test_a_failed_rollout_prints_what_its_pods_say_before_it_rolls_back [] {
+	print "test a failed rollout wait prints each unready pod's conditions, containers, events and the server's usage before anything is rolled back, bounded, masked, with the app's own text in a private file, and honest about what it could not read or left out (tests/rollout_evidence.cue)..."
+	let r = (test-data rolloutEvidence)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (sandbox)
+		for n in [crud electric auth caddy] { "3" | save -f ($w.state | path join revision $"aprende-($n)") }
+		"aprende-electric" | save -f ($w.state | path join rollout_fail)
+		mkdir ($w.state | path join evidence)
+		$c.spec.scenario | to json | save -f ($w.state | path join evidence aprende-electric.json)
+		$c.spec.scenario.rolloutText | save -f ($w.state | path join rollout_fail_text)
+		if $c.spec.maskChildDies { "#!/bin/sh\nexit 101\n" | save -f ($w.dir | path join bin maskdies); ^chmod +x ($w.dir | path join bin maskdies) }
+		if $c.spec.slowCat { "#!/bin/sh\nsleep 30\n" | save -f ($w.dir | path join bin slowcat); ^chmod +x ($w.dir | path join bin slowcat) }
+		let started = (date now)
+		let run = (with-env (evidence-env $w $c.spec) { in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)") })
+		let took = ((date now) - $started)
+		let failure = (try {
+			let out = $"($run.stdout)\n($run.stderr)"
+			assert ($run.exit_code != 0) $"($c.name): the release failed: ($out)"
+			for t in $c.spec.says { assert (has $out $t) $"($c.name): the output says ($t)\n($out)" }
+			# the text as it is, not as `has` flattens it: `# #[` and `##[` differ only in a space
+			for t in $c.spec.silent { assert (not ($out | str contains $t)) $"($c.name): the output does not say ($t)\n($out)" }
+			let first = ($run.stderr | lines | where {|l| $l | str contains "did not finish its rollout (" } | get -o 0 | default "")
+			for t in $c.spec.firstLineSilent { assert (not ($first | str contains $t)) $"($c.name): the first line does not say ($t)\n($first)" }
+			mut at = -1
+			for t in $c.spec.order {
+				let i = ($run.stderr | str index-of $t)
+				assert ($i > $at) $"($c.name): ($t) comes after the one before it in the output\n($run.stderr)"
+				$at = $i
+			}
+			assert ($took < ($c.spec.maxSeconds * 1sec)) $"($c.name): took ($took), bound ($c.spec.maxSeconds) s"
+			# the evidence comes before the account of the failure, which keeps kubectl's own error, and before the rollback, which still happens
+			assert (($run.stderr | str index-of "did not finish its rollout") < ($run.stderr | str index-of "the release failed")) $"($c.name): the evidence comes first"
+			assert (has $run.stderr "the release failed: kubectl rollout status deployment/aprende-electric: error: deployment \"aprende-electric\" exceeded its progress deadline") $"($c.name): the error is kubectl's own\n($run.stderr)"
+			assert (has $run.stderr "rolled back aprende-crud, aprende-electric") $"($c.name): the rollback was not skipped\n($run.stderr)"
+			assert (not ($w.state | path join lease pronto-release | path exists)) $"($c.name): the release's Lease was not deleted"
+			let log = (calls $w)
+			let failed_at = ($log | enumerate | where {|e| $e.item | str starts-with "rollout status deployment/aprende-electric " } | get index | first)
+			let undone_at = ($log | enumerate | where {|e| $e.item | str starts-with "rollout undo" } | get index | first)
+			let between = ($log | skip ($failed_at + 1) | first ($undone_at - $failed_at - 1))
+			assert ($between | where {|k| ($k | split row " " | first) in [get logs top] } | is-not-empty) $"($c.name): the evidence was read before the rollback"
+			assert equal ($between | where {|k| ($k | split row " " | first) not-in [get logs top] }) [] $"($c.name): only reads between the failed wait and the rollback"
+			assert equal ($between | where {|k| $k =~ "secret" }) [] $"($c.name): no Secret was read"
+			# every log is read as its last lines and its first bytes, never whole
+			for l in ($between | where {|k| $k | str starts-with "logs " }) { assert ($l | str contains "--tail=200 --limit-bytes=262144") $"($c.name): a log is read with its limits: ($l)" }
+			# the app's own text: one file, readable by the release user alone, outside the repository
+			let dir = ($w.dir | path join evidence)
+			let files = if ($dir | path exists) { glob $"($dir)/*" } else { [] }
+			if $c.spec.noFile {
+				assert equal $files [] $"($c.name): no file of the app's text"
+			} else if not ($c.spec.fileSays | is-empty) or not ($c.spec.fileSilent | is-empty) {
+				assert equal ($files | length) 1 $"($c.name): one file of the app's text: ($files)"
+				let f = ($files | first)
+				assert equal (mode-of $f) "600" $"($c.name): the file is the release user's alone"
+				assert equal (mode-of $dir) "700" $"($c.name): so is its folder"
+				assert (has $run.stderr $f) $"($c.name): the output names the file"
+				let text = (open --raw $f)
+				for t in $c.spec.fileSays { assert (has $text $t) $"($c.name): the file says ($t)\n($text)" }
+				for t in $c.spec.fileSilent { assert (not (has $text $t)) $"($c.name): the file does not say ($t)\n($text)" }
+			}
+			null
+		} catch {|e| $e.msg })
+		if $failure != null { $failed = ($failed | append $"($c.name): ($failure | lines | first)") }
+		rm -rf $w.dir
+	}
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
+# The mode of a path, and its files: what a case of the evidence folder looks at afterwards.
+def keep-case [name: string, c: record] {
+	let w = (sandbox)
+	let real = ($w.dir | path join evidence)
+	let dir = match $c.folder {
+		"new" => $real
+		"mode0755" => { mkdir $real; ^chmod 755 $real; $real }
+		"symlink" => { let target = ($w.dir | path join elsewhere); mkdir $target; ^chmod 755 $target; ^ln -s $target $real; $real }
+		"symlinkSlash" => { let target = ($w.dir | path join elsewhere); mkdir $target; ^chmod 755 $target; ^ln -s $target $real; $"($real)/" }
+		"symlinkDot" => { let target = ($w.dir | path join elsewhere); mkdir $target; ^chmod 755 $target; ^ln -s $target $real; $"($real)/." }
+		"others" => "/usr"
+		"relative" => "evidence-relative"
+	}
+	let at = if $c.folder in [symlink symlinkSlash symlinkDot] { $w.dir | path join elsewhere } else if $c.folder == "others" { "/usr" } else { $real }
+	for o in $c.old {
+		let f = ($at | path join $o.name)
+		"old" | save -f $f
+		^touch -t ((date now) - ($o.days * 1day) | format date "%Y%m%d%H%M") $f
+	}
+	if $c.failingCat { "#!/bin/sh\nprintf part\nexit 1\n" | save -f ($w.dir | path join bin cat); ^chmod +x ($w.dir | path join bin cat) }
+	let file = "pronto-evidence-ns-x-20260101T000000-1.log"
+	let r = (in-world $w -c (script $w $"evidence-keep '($dir)' '($file)' 'the text' | to json --raw"))
+	let got = if $r.exit_code == 0 { $r.stdout | from json } else { {ok: null, why: $r.stderr} }
+	let there = ($at | path join $file)
+	let left = (if ($at | path exists) and $c.folder != "others" { ls -a $at | get name | path basename | where {|n| $n not-in [. .. $file] } | sort } else { [] })
+	let facts = {
+		ok: $got.ok
+		says: ($got.why | str contains $c.says)
+		dirMode: (if ($at | path exists) { mode-of $at } else { "" })
+		fileMode: (if ($there | path exists) { mode-of $there } else { "" })
+		newFile: ($there | path exists)
+		files: $left
+	}
+	let want = {ok: $c.ok, says: true, dirMode: $c.dirMode, fileMode: $c.fileMode, newFile: $c.newFile, files: ($c.files | sort)}
+	rm -rf $w.dir
+	$want | merge {name: $name} | ignore
+	if $facts != $want { error make {msg: $"($name): wanted ($want | to nuon), got ($facts | to nuon) \(why: ($got.why))"} }
+}
+
+def test_the_evidence_folder_is_private_refuses_a_link_and_prunes_only_its_own_old_files [] {
+	print "test the evidence folder is made 0700 with 0600 files, a symbolic link or a relative path is refused, a failed write leaves no partial file, only our own evidence files older than 14 days are deleted, and the folder is found as documented (tests/rollout_evidence.cue)..."
+	let r = (test-data evidenceKeep)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let f = (try { keep-case $c.name $c.spec; null } catch {|e| $e.msg })
+		if $f != null { $failed = ($failed | append ($f | lines | first)) }
+	}
+	let d = (test-data evidenceDir)
+	assert equal $d.exit_code 0 $d.stderr
+	let w = (sandbox)
+	for c in ($d.stdout | from json | transpose name spec) {
+		let run = (with-env $c.spec.env { in-world $w -c (script $w "evidence-dir | to json --raw") })
+		let got = if $run.exit_code == 0 { $run.stdout | from json } else { $run.stderr }
+		if $got != $c.spec.want { $failed = ($failed | append $"($c.name): wanted ($c.spec.want | to nuon), got ($got | to nuon)") }
+	}
+	rm -rf $w.dir
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
+def test_the_mask_keeps_what_an_engineer_needs_and_stays_fast [] {
+	print "test an error that names the auth Deployment, a missing Secret or an image stays readable, and masking 256 KiB of each shape that made a rule slow takes milliseconds (tests/rollout_evidence.cue)..."
+	let readable = (test-data maskReadable)
+	assert equal $readable.exit_code 0 $readable.stderr
+	let w = (sandbox)
+	let cases = ($readable.stdout | from json)
+	let r = (with-env {MASK_IN: ($cases | to json --raw)} { in-world $w -c (script $w '$env.MASK_IN | from json | each {|t| mask-message $t } | to json --raw') })
+	assert equal $r.exit_code 0 $r.stderr
+	assert equal ($r.stdout | from json) $cases "what an engineer needs was masked"
+	let timed = (test-data maskTimed)
+	assert equal $timed.exit_code 0 $timed.stderr
+	for c in ($timed.stdout | from json | transpose name spec) {
+		let t = (with-env {MASK_UNIT: $c.spec.unit, MASK_N: ($c.spec.times | into string)} {
+			in-world $w -c (script $w 'let t = (1..($env.MASK_N | into int) | each {$env.MASK_UNIT} | str join); let d = (timeit { mask-credentials $t | ignore }); {bytes: ($t | str length), ms: (($d / 1ms) | math round | into int)} | to json --raw')
+		})
+		assert equal $t.exit_code 0 $t.stderr
+		let got = ($t.stdout | from json)
+		print $"  ($c.name): ($got.bytes) bytes masked in ($got.ms) ms"
+		assert ($got.ms < ($c.spec.seconds * 1000)) $"($c.name): ($got.bytes) bytes took ($got.ms) ms, bound ($c.spec.seconds) s"
+	}
+	rm -rf $w.dir
+}
+
+def test_a_stderr_that_cannot_be_written_never_replaces_kubectls_error [] {
+	print "test the evidence of a failed wait, run with a stderr nobody reads (a broken pipe), still ends with kubectl's own error..."
+	let w = (sandbox)
+	"aprende-electric" | save -f ($w.state | path join rollout_fail)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let body = $"source ($release_nu); try { rollout-wait 'deployment/aprende-electric' aprende 1 {keep: '', tenant: false} } catch {|e| print $e.msg }"
+	let r = (with-env {PATH: $path, FAKE_DIR: $w.state} { do { cd $w.app; ^sh -c '{ "$0" --no-config-file -c "$1" 2>&1 1>&3 3>&- | true; } 3>&1' $nu.current-exe $body } | complete })
+	assert (has $r.stdout "exceeded its progress deadline") $"kubectl's error was replaced: ($r.stdout)"
+	assert (not (has $r.stdout "I/O error")) $r.stdout
+	rm -rf $w.dir
+}
+
+def test_every_rollout_wait_of_the_flow_prints_the_evidence_of_its_failure [] {
+	print "test each of the four waits for a Deployment's rollout (runtime services, components, clocks, a clock's handover) prints the evidence of a Deployment only it waits for, before the failure is reported (tests/rollout_evidence.cue)..."
+	let r = (test-data rolloutWaits)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (sandbox)
+		let dep = $c.spec.dep
+		if $c.spec.world == "ticker" {
+			let p = ($w.dir | path join compose.json)
+			open $p | update services {|s| $s.services | merge {ticker: {environment: {SERVICE_JWT: "x", TICK: "1"}}} } | to json | save -f $p
+		}
+		if $c.spec.world in [clock handover] { with-services $w }
+		if $c.spec.world == "handover" { seed-cronjob $w }
+		let pushed = if $c.spec.world == "ticker" { pushed-json ticker } else if $c.spec.world in [clock handover] { pushed-json flagd notifier rclone-s3 imgproxy } else { pushed-json }
+		$dep | save -f ($w.state | path join rollout_fail)
+		mkdir ($w.state | path join evidence)
+		$c.spec.scenario | to json | save -f ($w.state | path join evidence $"($dep).json")
+		let run = (with-env (evidence-env $w {}) { in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] ($pushed)") })
+		let failure = (try {
+			assert ($run.exit_code != 0) $"($c.name): the release failed"
+			assert (has $run.stderr $"deployment/($dep) in aprende did not finish its rollout") $"($c.name): the evidence of ($dep)\n($run.stderr)"
+			assert (has $run.stderr $"pod ($dep)-aaa [new ReplicaSet]: phase Running") $"($c.name): its pod\n($run.stderr)"
+			assert (has $run.stderr $"the evidence of deployment/($dep) is complete") $"($c.name): complete\n($run.stderr)"
+			assert (has $run.stderr $"exceeded its progress deadline") $"($c.name): kubectl's own error\n($run.stderr)"
+			assert (not (has $run.stderr "app text")) $"($c.name): the app's text is not in the output"
+			let log = (calls $w)
+			let waited = ($log | enumerate | where {|e| $e.item | str starts-with $"rollout status deployment/($dep) " } | get index | first)
+			let read = ($log | enumerate | where {|e| $e.item | str starts-with $"get deployment/($dep) " } | get index | first)
+			assert ($read == $waited + 1) $"($c.name): the evidence is read right after the failed wait"
+			null
+		} catch {|e| $e.msg })
+		if $failure != null { $failed = ($failed | append $"($c.name): ($failure | lines | first)") }
+		rm -rf $w.dir
+	}
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
+def test_the_evidence_limits_are_the_documented_ones [] {
+	print "test the evidence's limits are 60 s in all, 10 s a read, 4 pods, 6 containers, 8 events, 240 characters a line, 200 log lines and 256 KiB of a log..."
+	let w = (sandbox)
+	let r = (in-world $w -c (script $w "evidence-limits | to json --raw"))
+	assert equal $r.exit_code 0 $r.stderr
+	assert equal ($r.stdout | from json) {seconds: 60, call: 10, pods: 4, containers: 6, events: 8, width: 240, logLines: 200, logBytes: 262144}
+	rm -rf $w.dir
+}
+
 def test_a_new_deployment_has_nothing_to_undo [] {
 	print "test a first release that fails has no earlier revision to go back to..."
 	let w = (sandbox)
@@ -456,7 +679,11 @@ def test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar [] {
 		assert ($log | any {|c| $c | str contains $"rollout status deployment/($d) " }) $"($d) was waited for"
 	}
 	assert ($log | any {|c| $c | str contains "app.kubernetes.io/component in (crud,electric,auth,caddy,flagd,notifier,rclone-s3,imgproxy)" }) ($log | str join "\n")
-	assert ($log | any {|c| ($c | str contains "apply --server-side --force-conflicts --field-manager=pronto-release -f - <-") and ($c | str contains "CronJob/aprende-flagd-clock") }) "the clock is applied"
+	# PRONTO-3841: the clock is one Deployment, never a CronJob; with no CronJob of an earlier engine there is nothing to delete or hold, and the release waits for the pod
+	assert ($log | any {|c| ($c | str contains "apply --server-side --force-conflicts --field-manager=pronto-release -f - <-") and ($c | str contains "Deployment/aprende-flagd-clock") }) "the clock is applied as a Deployment"
+	assert (not ($log | any {|c| $c | str contains "CronJob/aprende-flagd-clock" })) "no CronJob is applied for the clock"
+	assert (not ($log | any {|c| $c =~ "^(delete cronjob|scale deployment/aprende-flagd-clock)" })) "no CronJob to replace: nothing deleted, nothing scaled"
+	assert ($log | any {|c| $c | str contains "rollout status deployment/aprende-flagd-clock " }) "the clock's rollout was waited for"
 	# a ConfigMap that is there is never written over
 	rm -f ($w.state | path join calls.jsonl)
 	mkdir ($w.state | path join cm)
@@ -464,6 +691,340 @@ def test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar [] {
 	let again = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json ...$extra)"))
 	assert equal $again.exit_code 0 $"($again.stdout)\n($again.stderr)"
 	assert equal (calls $w | where {|c| $c == "create -f - <- ConfigMap/aprende-flags" } | length) 0 "a ConfigMap that exists is left alone"
+	rm -rf $w.dir
+}
+
+# --- a clock's handover from an earlier engine's CronJob to its Deployment (PRONTO-3841) ---
+
+const clock = "aprende-flagd-clock"
+
+# One release of with-services' aprende, the state of the sandbox as the caller left it.
+def clocked-release [w: record]: nothing -> record {
+	in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json flagd notifier rclone-s3 imgproxy)")
+}
+
+# The earlier engine's CronJob of the clock, as the fake kubectl keeps it: running (suspend false) with `active` reads that still see a poke in flight.
+def seed-cronjob [w: record, --suspend, --active: int = 0] {
+	mkdir ($w.state | path join cronjob)
+	{suspend: $suspend, active_polls: $active} | to json | save -f ($w.state | path join cronjob $clock)
+}
+
+# What runs afterwards: {cronjob: null or {suspend}, pod: its replicas (null before any)}.
+def clock-state [w: record]: nothing -> record {
+	let cj = ($w.state | path join cronjob $clock)
+	let rep = ($w.state | path join replicas $clock)
+	{cronjob: (if ($cj | path exists) { open --raw $cj | from json | select suspend } else { null }), pod: (if ($rep | path exists) { open $rep | into int } else { null })}
+}
+
+# How many clocks run: the CronJob when it is there and not suspended, the pod when it is at 1 or more. A handover leaves exactly one, or says it left none.
+def clocks-running [w: record]: nothing -> int {
+	let s = (clock-state $w)
+	(if $s.cronjob != null and not $s.cronjob.suspend { 1 } else { 0 }) + (if ($s.pod | default 0) > 0 { 1 } else { 0 })
+}
+
+# The index of the first call that matches, in the order the release made them.
+def first-call [log: list<string>, pattern: string]: nothing -> int {
+	let at = ($log | enumerate | where {|e| $e.item =~ $pattern } | get index)
+	if ($at | is-empty) { error make {msg: $"no call matches ($pattern)"} }
+	$at | first
+}
+
+def last-call [log: list<string>, pattern: string]: nothing -> int {
+	let at = ($log | enumerate | where {|e| $e.item =~ $pattern } | get index)
+	if ($at | is-empty) { error make {msg: $"no call matches ($pattern)"} }
+	$at | last
+}
+
+def test_a_clock_changes_hands_only_after_every_check_and_never_runs_twice [] {
+	print "test a clock whose CronJob an earlier engine made is applied at 0 replicas, handed over after every rollout (suspend, let its poke finish, scale up, wait, delete), and never runs beside it (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w --active 5
+	let r = (clocked-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	# the apply carries the Deployment at 0 replicas: it never starts beside the CronJob
+	let applied = (open ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where {|o| $o.kind == Deployment and $o.metadata.name == $clock })
+	assert equal ($applied | last | get spec.replicas) 0 "the clock's Deployment is last applied at 0 replicas while the CronJob runs (a server dry run before it carries the render's 1)"
+	# the order: every other rollout and the sidecar check, then suspend, the poke in flight let finish (two reads that still see it), scale up, the pod's rollout, delete
+	let others = (last-call $log "^rollout status deployment/aprende-(flagd|notifier|rclone-s3|imgproxy|metrics-export) ")
+	let suspended = (first-call $log '^patch cronjob.batch aprende-flagd-clock .*"suspend":true')
+	let reads = ($log | enumerate | where {|e| $e.item =~ "^get cronjob.batch aprende-flagd-clock " and $e.index > $suspended } | length)
+	let up = (first-call $log "^scale deployment/aprende-flagd-clock -n aprende --replicas=1$")
+	let waited = (first-call $log "^rollout status deployment/aprende-flagd-clock ")
+	let gone = (first-call $log "^delete cronjob.batch aprende-flagd-clock ")
+	assert ($others < $suspended and $suspended < $up and $up < $waited and $waited < $gone) "suspend, scale up, wait, delete: in that order, after every other rollout"
+	assert ($reads >= 3) "the release read the CronJob until no poke was running"
+	assert equal (clock-state $w) {cronjob: null, pod: 1} "after the handover the pod runs and the CronJob is gone"
+	# a second release, the handover done: no CronJob to hold, suspend, scale or delete; the Deployment is applied at 1 and waited for
+	rm -f ($w.state | path join calls.jsonl)
+	rm -f ($w.state | path join all_objects.jsonl)
+	let again = (clocked-release $w)
+	assert equal $again.exit_code 0 $"($again.stdout)\n($again.stderr)"
+	let l2 = (calls $w)
+	assert (not ($l2 | any {|c| $c =~ "^(patch cronjob|delete cronjob|scale deployment/aprende-flagd-clock)" })) "a finished handover is left alone"
+	let again_applied = (open ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where {|o| $o.kind == Deployment and $o.metadata.name == $clock })
+	assert equal ($again_applied | last | get spec.replicas) 1 "the clock's Deployment is applied at 1 replica"
+	assert ($l2 | any {|c| $c | str contains "rollout status deployment/aprende-flagd-clock " }) "and its rollout is waited for"
+	assert equal (clock-state $w) {cronjob: null, pod: 1}
+	rm -rf $w.dir
+}
+
+# A step of the handover that fails: the release fails and names the clock that is running.
+def clock-handover-fails [name: string, flags: list<string>, want: record, message: string] {
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w
+	# a flag is a marker file the fake kubectl reads, `name` or `name=content`
+	for f in $flags { let kv = ($f | split row "="); ($kv | get 1? | default "") | save -f ($w.state | path join ($kv | first)) }
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) $"($name): the release must fail"
+	assert (has $"($r.stdout)($r.stderr)" $message) $"($name): ($message): ($r.stdout)\n($r.stderr)"
+	assert equal (clock-state $w) $want $"($name): which clock is left running"
+	rm -rf $w.dir
+}
+
+def test_a_handover_that_fails_leaves_one_clock_running_and_says_which [] {
+	print "test a handover that fails at the suspend, the scale, the pod's rollout or the delete leaves exactly one clock running, and the error says which (PRONTO-3841)..."
+	# suspend: nothing changed; the CronJob runs, the pod is at 0
+	clock-handover-fails suspend [fail_suspend] {cronjob: {suspend: false}, pod: 0} "could not suspend the CronJob"
+	# scale: the CronJob was suspended and is resumed, the pod is at 0
+	clock-handover-fails scale [fail_scale_up] {cronjob: {suspend: false}, pod: 0} "could not scale the pod to 1"
+	# the pod's rollout: the pod goes back to 0 and the CronJob runs again
+	clock-handover-fails rollout [rollout_fail=aprende-flagd-clock] {cronjob: {suspend: false}, pod: 0} "could not wait for the pod"
+	# delete: the pod runs and the CronJob stays suspended: one clock
+	clock-handover-fails delete [fail_delete_cronjob] {cronjob: {suspend: true}, pod: 1} "the pod deployment/aprende-flagd-clock runs, but cronjob/aprende-flagd-clock could not be deleted"
+	# the revert's resume fails after the pod went back to 0: no clock runs, and the error says so
+	clock-handover-fails revert [fail_scale_up fail_resume] {cronjob: {suspend: true}, pod: 0} "NO CLOCK RUNS"
+}
+
+def test_a_second_release_after_an_interrupted_handover_resumes_the_cronjob_then_completes_it [] {
+	print "test a release that finds its clock's CronJob suspended (a handover killed half way) resumes it first, holds the pod at 0, and completes the handover at the end (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w --suspend
+	mkdir ($w.state | path join replicas)
+	"0" | save -f ($w.state | path join replicas $clock)
+	let r = (clocked-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let resumed = (first-call $log '^patch cronjob.batch aprende-flagd-clock .*"suspend":false')
+	# the Deployments' apply (the batch that starts with crud; the server dry run before it carries every kind)
+	let applied = (first-call $log "^apply .* <- Deployment/aprende-crud,.*Deployment/aprende-flagd-clock")
+	let suspended = (first-call $log '^patch cronjob.batch aprende-flagd-clock .*"suspend":true')
+	assert ($resumed < $applied and $applied < $suspended) "resumed before the apply, suspended again by the handover at the end"
+	assert equal (clock-state $w) {cronjob: null, pod: 1} "the interrupted handover is completed"
+	rm -rf $w.dir
+}
+
+# The state a handover killed between the scale to 1 and the delete leaves: the pod runs, the CronJob is suspended.
+def seed-pod-running-cronjob-suspended [w: record] {
+	seed-cronjob $w --suspend
+	mkdir ($w.state | path join replicas) ($w.state | path join revision)
+	"1" | save -f ($w.state | path join replicas $clock)
+	"1" | save -f ($w.state | path join revision $clock)
+}
+
+def test_a_release_that_finds_the_pod_running_and_the_cronjob_suspended_finishes_the_handover_and_never_runs_both [] {
+	print "test a release that finds the clock's pod running and its CronJob suspended never resumes the CronJob nor holds the pod, and deletes the CronJob at the end (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-pod-running-cronjob-suspended $w
+	let r = (clocked-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	assert (not ($log | any {|c| $c =~ '^patch cronjob.batch aprende-flagd-clock .*"suspend":false' })) "the suspended CronJob is never resumed: it never runs beside the pod"
+	assert (not ($log | any {|c| $c =~ "^scale deployment/aprende-flagd-clock .*--replicas=0" })) "the running pod is never scaled down: the clock never stops"
+	let applied = (open ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where {|o| $o.kind == Deployment and $o.metadata.name == $clock })
+	assert equal ($applied | last | get spec.replicas) 1 "the clock's Deployment is applied at 1 replica"
+	let others = (last-call $log "^rollout status deployment/aprende-(flagd|notifier|rclone-s3|imgproxy|metrics-export) ")
+	let gone = (first-call $log "^delete cronjob.batch aprende-flagd-clock ")
+	assert ($others < $gone) "the CronJob is deleted after every rollout and check"
+	assert equal (clock-state $w) {cronjob: null, pod: 1} "exactly one clock runs at the end: the pod"
+	rm -rf $w.dir
+}
+
+def test_a_release_that_finds_the_pod_running_and_the_cronjob_suspended_and_fails_leaves_one_clock_running [] {
+	print "test a release that finds the clock's pod running and its CronJob suspended, and whose Deployments' apply fails, leaves the pod running and the CronJob suspended (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-pod-running-cronjob-suspended $w
+	"" | save -f ($w.state | path join fail_apply_deployments)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release must fail"
+	let log = (calls $w)
+	assert (not ($log | any {|c| $c =~ '^patch cronjob.batch aprende-flagd-clock .*"suspend":false' })) "the CronJob is never resumed, before or after the failed apply"
+	assert (not ($log | any {|c| $c =~ "^scale deployment/aprende-flagd-clock .*--replicas=0" })) "the pod is never scaled down"
+	assert (not ($log | any {|c| $c =~ "^delete cronjob.batch" })) "a failed release deletes no CronJob"
+	assert equal (clock-state $w) {cronjob: {suspend: true}, pod: 1} "exactly one clock runs after the failure: the pod"
+	rm -rf $w.dir
+}
+
+def test_a_suspended_cronjob_with_the_pod_at_0_is_resumed_before_anything_else_is_written [] {
+	print "test a suspended CronJob with no pod running is resumed before the database, the hooks and the Jobs, so a release that fails early leaves a clock (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w --suspend
+	"" | save -f ($w.state | path join job_fail)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release fails at its Jobs"
+	let log = (calls $w)
+	let resumed = (first-call $log '^patch cronjob.batch aprende-flagd-clock .*"suspend":false')
+	assert ($resumed < (first-call $log "^apply -n aprende -f - <- Job/")) "the CronJob is resumed before the first Job is applied"
+	assert equal (clocks-running $w) 1 "exactly one clock runs after the failure: the CronJob"
+	assert equal (clock-state $w).cronjob {suspend: false}
+	rm -rf $w.dir
+}
+
+def test_a_release_the_server_refuses_leaves_a_resumed_clock [] {
+	print "test a release that stops at the server's dry run, before the hold would once have run, still leaves the earlier clock running (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w --suspend
+	"Deployment" | save -f ($w.state | path join reject)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release is refused"
+	let log = (calls $w)
+	assert (not ($log | any {|c| $c =~ "^apply .* <- Deployment/aprende-crud," })) "nothing of the release was applied"
+	assert equal (clock-state $w).cronjob {suspend: false}
+	assert equal (clocks-running $w) 1 "the CronJob, resumed before the dry run, is the clock that runs"
+	rm -rf $w.dir
+}
+
+def test_a_quiesce_that_answers_busy_after_a_killed_handover_leaves_the_cronjob_resumed [] {
+	print "test a release stopped by quiesce.when saying busy, over a handover killed after the suspend, still leaves the CronJob resumed (PRONTO-3841)..."
+	let w = (quiesce-world)
+	with-services $w
+	seed-cronjob $w --suspend
+	mkdir ($w.state | path join revision)
+	let change = 'upsert quiesce {deployments: ["aprende-crud"], when: ["sh" "-c" "echo busy"], seconds: 90}'
+	let r = (in-world $w -c (script $w (with-node $w $change $"release-app $app_info $node $meta $compose $facts [] (pushed-json flagd notifier rclone-s3 imgproxy)")))
+	assert ($r.exit_code != 0) "the release stops on busy"
+	assert (has $r.stderr "quiesce.when says busy") $r.stderr
+	let log = (calls $w)
+	assert (not ($log | any {|c| $c =~ "^apply .* <- Deployment/" })) "nothing of the release was applied"
+	assert equal (clock-state $w).cronjob {suspend: false}
+	assert equal (clocks-running $w) 1 "the CronJob, resumed before quiesce.when was asked, is the clock that runs"
+	rm -rf $w.dir
+}
+
+def test_a_failed_cronjob_read_names_the_clock_and_says_what_it_changed [] {
+	print "test a failed read of the CronJob, before the hold and at the handover, names the clock and says nothing was changed (PRONTO-3841)..."
+	# the first read (before the hold) fails: the clock's name and the advice survive the loop, never \"Eval block failed\"
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w
+	"1" | save -f ($w.state | path join fail_cronjob_read_from)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release must fail"
+	let said = $"($r.stdout)($r.stderr)"
+	assert (has $said "the clock flagd: could not read cronjob/aprende-flagd-clock before the release held it") $said
+	assert (has $said "may not be running") $said
+	assert (not (has $said "Eval block failed")) $said
+	rm -rf $w.dir
+	# the second read (at the handover) fails: no unescaped text, and it says nothing was changed there
+	let v = (sandbox)
+	with-services $v
+	seed-cronjob $v
+	"2" | save -f ($v.state | path join fail_cronjob_read_from)
+	let r2 = (clocked-release $v)
+	assert ($r2.exit_code != 0) "the release must fail"
+	let said2 = $"($r2.stdout)($r2.stderr)"
+	assert (has $said2 "the clock flagd: could not read cronjob/aprende-flagd-clock at the handover") $said2
+	assert (has $said2 "nothing was changed here") $said2
+	assert (not (has $said2 "Command `the`")) $said2
+	assert equal (clocks-running $v) 1 "the CronJob, held at the start, is still the clock that runs"
+	rm -rf $v.dir
+}
+
+def test_a_revert_that_cannot_scale_the_pod_down_leaves_the_cronjob_suspended [] {
+	print "test a failed handover whose pod cannot be scaled down is retried, and the CronJob is resumed only when it worked (PRONTO-3841)..."
+	# the pod is up and its rollout fails, and no scale-down works: the CronJob stays suspended, one clock (the pod), never two
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w
+	"aprende-flagd-clock" | save -f ($w.state | path join rollout_fail)
+	"always" | save -f ($w.state | path join fail_scale_down)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release must fail"
+	assert (has $"($r.stdout)($r.stderr)" "was NOT resumed") $"($r.stdout)\n($r.stderr)"
+	assert (not (calls $w | any {|c| $c =~ '^patch cronjob.batch aprende-flagd-clock .*"suspend":false' })) "the CronJob is never resumed beside a pod that may run"
+	assert equal (clock-state $w) {cronjob: {suspend: true}, pod: 1}
+	assert equal (clocks-running $w) 1 "one clock, not two"
+	rm -rf $w.dir
+	# one scale-down fails, the retry works: the pod is at 0 and the CronJob runs again
+	let v = (sandbox)
+	with-services $v
+	seed-cronjob $v
+	"aprende-flagd-clock" | save -f ($v.state | path join rollout_fail)
+	"1" | save -f ($v.state | path join fail_scale_down)
+	let r2 = (clocked-release $v)
+	assert ($r2.exit_code != 0) "the release must fail"
+	assert (has $"($r2.stdout)($r2.stderr)" "runs again") $"($r2.stdout)\n($r2.stderr)"
+	assert equal (clock-state $v) {cronjob: {suspend: false}, pod: 0}
+	assert equal (clocks-running $v) 1
+	rm -rf $v.dir
+}
+
+def test_a_handover_that_lost_the_namespace_lease_writes_and_reverts_nothing [] {
+	print "test a handover whose release lost the namespace Lease stops at its next renewal, puts nothing back, and deletes nothing (PRONTO-3841)..."
+	# lost right after the pod is scaled up: the next step is refused, and no scale-down or resume follows
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w
+	"" | save -f ($w.state | path join lease_steal_on_scale_up)
+	let r = (clocked-release $w)
+	assert ($r.exit_code != 0) "the release must fail"
+	assert (has $"($r.stdout)($r.stderr)" "no longer holds the namespace") $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let up = (first-call $log "^scale deployment/aprende-flagd-clock -n aprende --replicas=1$")
+	assert (not ($log | enumerate | any {|e| $e.index > $up and $e.item =~ '^(scale deployment/aprende-flagd-clock .*--replicas=0|patch cronjob.batch .*"suspend":false|delete cronjob)' })) "after the Lease is lost nothing is scaled down, resumed or deleted"
+	assert equal (clock-state $w) {cronjob: {suspend: true}, pod: 1}
+	rm -rf $w.dir
+	# lost once the pod's rollout is done: the CronJob is not deleted
+	let v = (sandbox)
+	with-services $v
+	seed-cronjob $v
+	"" | save -f ($v.state | path join lease_steal_on_clock_rollout)
+	let r2 = (clocked-release $v)
+	assert ($r2.exit_code != 0) "the release must fail"
+	assert (not (calls $v | any {|c| $c =~ "^delete cronjob" })) "the CronJob is not deleted by a release that lost the Lease"
+	assert equal (clock-state $v) {cronjob: {suspend: true}, pod: 1}
+	rm -rf $v.dir
+}
+
+def test_a_pod_that_never_started_is_scaled_down_before_the_cronjob_is_resumed [] {
+	print "test a suspended CronJob beside a Deployment that asks for a pod but has none available is scaled down first, then resumed, then handed over (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	seed-cronjob $w --suspend
+	mkdir ($w.state | path join replicas) ($w.state | path join revision) ($w.state | path join available)
+	"1" | save -f ($w.state | path join replicas $clock)
+	"1" | save -f ($w.state | path join revision $clock)
+	"0" | save -f ($w.state | path join available $clock)
+	let r = (clocked-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let down = (first-call $log "^scale deployment/aprende-flagd-clock -n aprende --replicas=0$")
+	let resumed = (first-call $log '^patch cronjob.batch aprende-flagd-clock .*"suspend":false')
+	assert ($down < $resumed and $resumed < (first-call $log "^apply .* <- Deployment/aprende-crud,")) "scaled down, then resumed, both before the Deployments are applied"
+	assert equal (clock-state $w) {cronjob: null, pod: 1}
+	rm -rf $w.dir
+}
+
+def test_a_cronjob_that_a_retire_deleted_needs_no_suspend [] {
+	print "test a clock whose CronJob a retire entry already deleted is handed over by scaling the pod up, with no suspend (PRONTO-3841)..."
+	let w = (sandbox)
+	with-services $w
+	$"\nNode: retire: [{kind: \"CronJob\", name: \"aprende-flagd-clock\"}]\n" | save --append ($w.app | path join release.cue)
+	seed-cronjob $w
+	let r = (clocked-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	assert (not ($log | any {|c| $c =~ "^patch cronjob.batch aprende-flagd-clock" })) "no suspend of a CronJob that is gone"
+	assert ((first-call $log "^delete cronjob.batch aprende-flagd-clock ") < (first-call $log "^scale deployment/aprende-flagd-clock -n aprende --replicas=1$")) "the retire deleted it, then the pod was scaled up"
+	assert equal (clock-state $w) {cronjob: null, pod: 1}
+	assert equal (clocks-running $w) 1
 	rm -rf $w.dir
 }
 
@@ -612,6 +1173,118 @@ def test_serving_prints_the_recorded_commit [] {
 	rm -rf $w.dir
 }
 
+def test_access_reports_what_differs_from_the_files_and_writes_nothing [] {
+	print "test --access compares the live primary, read in a session that cannot write, with the database the files of the commit it serves build: exit 0 the same, 5 with each line on its side, another status when either side cannot be read or the folder is not that commit; it writes nothing and leaves no scratch folder..."
+	let w = (sandbox)
+	let work = ($w.dir | path join work)
+	mkdir $work ($w.app | path join .bayt)
+	let compose = ($w.app | path join .bayt process-compose.yaml)
+	{version: "0.5", processes: {database: {entrypoint: [true]}, migrate: {entrypoint: [true]}, auth: {entrypoint: [true]}}} | to yaml | save $compose
+	let commit = {|| do { cd $w.app; ^git add -A; ^git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -qm x; ^git rev-parse HEAD | str trim } }
+	let served = ($w.state | path join serving_sha)
+	"\nNode: database: logins: {reader: inRoles: [\"app_user\"], keeper: inRoles: [\"reader\"]}\n" | save --append ($w.app | path join release.cue)
+	do $commit | save $served
+	# mise as process-compose would answer: `stated` goes where the added process writes; without `stated` a migration fails, and the database says it stops
+	r#'
+#!/bin/sh
+d="$(dirname "$0")/.."
+f=$(printf '%s\n' "$@" | grep '/access.yaml$')
+[ -n "$f" ] || { echo "mise: unexpected $*" >&2; exit 1; }
+cp "$f" "$d/access.json"
+cp "$(dirname "$f")/access.sql" "$d/access.sql"
+printf '%s\n' "$MISE_ENV" "$BAYT_LOCAL_WORK_DIR" "$DATABASE_PG_PORT" "$(dirname "$f")" "$PWD" "$AUTH_HTTP_PORT" "$SAYT_PLATFORM" > "$d/access.env"
+[ -f "$d/stated" ] || { printf '[migrate\t] a migration failed\n[database\t] LOG:  shutting down\n'; exit 1; }
+cp "$d/stated" "$(dirname "$f")/access.out"
+'# | str trim --left | save ($w.dir | path join bin mise)
+	^chmod +x ($w.dir | path join bin mise)
+	let ask = {|...flags| with-env {RUNNER_TEMP: $work} { in-world $w $release_nu --app $w.app --access ...$flags } }
+	let live = ($w.state | path join db_access)
+	let stated = ($w.dir | path join stated)
+	let only = {|r| $r.stdout | lines | where {|l| $l | str starts-with "  only " } }
+	"row security of public.a: on\ntable public.a: app_user may SELECT\n" | save $stated
+	"row security of public.a: on\ntable public.a: app_user may SELECT" | save $live
+	let same = (do $ask)
+	assert equal $same.exit_code 0 $"($same.stdout)\n($same.stderr)"
+	assert (has $same.stdout "has the policies and grants its files state") $same.stdout
+	# the scratch database: the app's own processes, on the port and in the folder the added process reads
+	let overlay = (open ($w.dir | path join access.json) | get processes)
+	let added = $overlay.access
+	let env_of = (open --raw ($w.dir | path join access.env) | lines)
+	assert equal $added.depends_on {migrate: {condition: process_completed_successfully}, auth: {condition: process_healthy}} "the lines are read once migrate is done and auth has made its schema"
+	assert equal $overlay.auth.readiness_probe.exec.command $"nc -z 127.0.0.1 ($env_of.5)" "auth is waited for on the port it was given"
+	assert ($env_of.5 != $env_of.2) "auth has a port of its own"
+	assert equal $env_of.6 host "auth listens on this machine alone"
+	assert equal (open --raw ($w.dir | path join access.sql) | lines | take 8) [
+		"SELECT 'CREATE ROLE \"reader\"' WHERE to_regrole('\"reader\"') IS NULL \\gexec"
+		"SELECT 'CREATE ROLE \"keeper\"' WHERE to_regrole('\"keeper\"') IS NULL \\gexec"
+		"ALTER ROLE \"reader\" LOGIN INHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;"
+		"ALTER ROLE \"keeper\" LOGIN INHERIT NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB NOREPLICATION;"
+		"SELECT format('REVOKE %I FROM %I', pg_get_userbyid(roleid), 'reader') FROM pg_auth_members WHERE member = to_regrole('\"reader\"') AND pg_get_userbyid(roleid) <> ALL (ARRAY['app_user']::text[]) \\gexec"
+		"SELECT format('REVOKE %I FROM %I', pg_get_userbyid(roleid), 'keeper') FROM pg_auth_members WHERE member = to_regrole('\"keeper\"') AND pg_get_userbyid(roleid) <> ALL (ARRAY['reader']::text[]) \\gexec"
+		"GRANT \"app_user\" TO \"reader\";"
+		"GRANT \"reader\" TO \"keeper\";"
+	] "the logins the release states, as the operator makes them"
+	assert equal $env_of.0 host "mise's environment with PostgreSQL"
+	assert equal $env_of.1 $env_of.3 "the database's work folder is the one removed after"
+	assert ($env_of.1 | str starts-with $"($work)/node-access.") $env_of.1
+	assert equal ($env_of.4 | path expand) ($w.app | path expand)
+	assert equal ($added.entrypoint | get (($added.entrypoint | enumerate | where item == "-p" | first | get index) + 1)) $env_of.2 "the lines are read on the port the database was given"
+	let reads = (db-calls $w)
+	assert equal ($reads | length) 1
+	assert $reads.0.read_only "the live read is a session that cannot write"
+	assert equal $reads.0.ns aprende
+	assert ($reads.0.cmd | str contains "ON_ERROR_STOP=1") "SQL that fails is not an answer"
+	# a grant only live has, and row security the files state and live lost
+	"row security of public.a: off\ntable public.a: app_user may SELECT\ntable public.a: everyone may DELETE" | save -f $live
+	let differ = (do $ask)
+	assert equal $differ.exit_code 5 $"($differ.stdout)\n($differ.stderr)"
+	assert (has $differ.stdout "2 only live, 1 only stated") $differ.stdout
+	assert equal (do $only $differ) ["  only live:   row security of public.a: off" "  only live:   table public.a: everyone may DELETE" "  only stated: row security of public.a: on"]
+	# a line live lost, and nothing more on it
+	"row security of public.a: on" | save -f $live
+	let lost = (do $ask)
+	assert equal $lost.exit_code 5 $"($lost.stdout)\n($lost.stderr)"
+	assert equal (do $only $lost) ["  only stated: table public.a: app_user may SELECT"]
+	# an empty answer is not a database without access
+	"" | save -f $live
+	let empty = (do $ask)
+	assert ($empty.exit_code not-in [0 5]) $"($empty.exit_code) ($empty.stdout)"
+	"" | save ($w.state | path join db_fail)
+	let unread = (do $ask)
+	assert ($unread.exit_code not-in [0 5]) "a failed live read is an error, not a difference"
+	rm ($w.state | path join db_fail) $stated
+	"row security of public.a: on" | save -f $live
+	let unbuilt = (do $ask)
+	assert ($unbuilt.exit_code not-in [0 5]) "a stated database that did not build is an error, not a difference"
+	assert (has $unbuilt.stderr "a migration failed") $unbuilt.stderr
+	assert (not (has $unbuilt.stderr "shutting down")) "the database's stop is not the failure"
+	assert equal (ls $work | where name =~ "node-access") [] "no scratch folder is left"
+	# the files must be those of the commit served
+	"row security of public.a: on" | save $stated
+	"0123456789012345678901234567890123456789" | save -f $served
+	let other = (do $ask)
+	assert ($other.exit_code not-in [0 5])
+	assert (has $other.stderr "check that commit out") $other.stderr
+	{version: "0.5", processes: {database: {entrypoint: [true]}}} | to yaml | save -f $compose
+	let dirty = (do $ask)
+	assert ($dirty.exit_code not-in [0 5])
+	assert (has $dirty.stderr "is not a clean commit") $dirty.stderr
+	# an app without migrations
+	do $commit | save -f $served
+	let bare = (do $ask)
+	assert equal $bare.exit_code 0 $"($bare.stdout)\n($bare.stderr)"
+	assert (has $bare.stderr "the app has no migrate process") $bare.stderr
+	assert equal (open ($w.dir | path join access.json) | get processes.access.depends_on) {database: {condition: process_healthy}}
+	assert equal (writes $w) []
+	for flags in [[--check] [--serving] [--delete --preview rc]] {
+		let x = (do $ask ...$flags)
+		assert (has $x.stderr "go with no other flag, and one at a time") $x.stderr
+	}
+	# the error itself ("x <message>"), not the line of source printed with another's
+	assert (has (do $ask "--tenant" "t" "--host" "t.example.com").stderr "x --serving, --verified, --prune, --unquiesce and --access are the operator's: not with --tenant")
+	rm -rf $w.dir
+}
+
 def test_a_configmap_read_fails_on_its_own_switch [] {
 	print "test read_fail_cluster fails the database's read and not the pronto-release record's, read_fail_configmap the record's..."
 	let w = (sandbox)
@@ -742,7 +1415,7 @@ def test_a_failed_lease_renewal_is_a_warning_and_the_record_starts_unknown [] {
 def test_a_scan_that_fails_aborts_the_collection_and_a_deferred_one_is_pending [] {
 	print "test a failed upload scan aborts the collection, and a deferred collection is recorded pending, not pruned..."
 	let w = (sandbox)
-	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}};"
 	"" | save -f ($w.state | path join find_fail)
 	let r = (in-world $w -c $"($use) registry collect $build ''")
 	assert ($r.exit_code != 0) "a scan that fails stops the collection"
@@ -834,8 +1507,23 @@ def test_a_deferred_prune_exits_four [] {
 	rm -rf $w.dir
 }
 
+def test_a_release_with_the_engines_own_setting_holds_the_registry_clean_up [] {
+	print "test a release's registry maintenance under the engine's own setting (held for every app) collects nothing, records pending with the reason and exits 4 on --prune..."
+	let w = (sandbox --held)
+	seed-record $w {sha: "abc", verified: "abc", pruned: "", prune_error: ""}
+	let r = (with-registry $w 200 {|port| in-world $w $release_nu --app $w.app --prune })
+	assert equal $r.exit_code 4 $"($r.stdout)\n($r.stderr)"
+	assert (has $r.stdout "clean-up is held") $r.stdout
+	assert (has $r.stderr "deferred, not done") $r.stderr
+	let patch = (calls $w | where {|c| ($c | str starts-with "patch configmap pronto-release") and ($c | str contains "pruned") } | last)
+	assert (has $patch '"pruned":"pending"') $patch
+	assert (has $patch "the clean-up is held") $patch
+	assert (not ((calls $w) | any {|c| ($c | str contains "garbage-collect") or ($c | str contains "rollout restart") })) "nothing was collected or restarted"
+	rm -rf $w.dir
+}
+
 def test_the_door_must_not_answer_the_dapr_api [] {
-	print "test a release fails when the door answers the Dapr sidecar's metadata, passes on PostgREST's 404, and fails on a curl failure, a timeout or a 502..."
+	print "test a release fails when the door answers the Dapr sidecar's metadata, passes on the doorguard's 404 (its body, or an older door's empty one) and fails on PostgREST's, on a curl failure, a timeout or a 502..."
 	let w = (sandbox)
 	let ok = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
 	assert equal $ok.exit_code 0 $"($ok.stdout)($ok.stderr)"
@@ -848,7 +1536,7 @@ def test_the_door_must_not_answer_the_dapr_api [] {
 	# the probes dial the node's ingress through a port-forward to the Gateway's Envoy Service, plain HTTP, the public Host
 	assert ($w.dir | path join door_curl.log | path exists) "release-app skipped the door probes"
 	let door_log = ($w.dir | path join door_curl.log | open --raw | lines)
-	assert (($door_log | length) == 14) $"fourteen probes, the three upper-case spellings among them: ($door_log | length)"
+	assert (($door_log | length) == 15) $"fifteen probes, the three upper-case spellings among them: ($door_log | length)"
 	assert ($door_log | all {|l| ($l | str contains "http://127.0.0.1:") and ($l | str contains "-H Host: ")}) ($door_log | str join "\n")
 	assert (not ($door_log | any {|l| $l | str contains "https://" })) "no probe uses https or DNS"
 	assert (calls $w | any {|c| $c | str starts-with "get service -n envoy-gateway-system -l gateway.envoyproxy.io/owning-gateway-name=aprende-gateway,gateway.envoyproxy.io/owning-gateway-namespace=aprende" }) "the Service is found by the Gateway's owning labels"
@@ -871,12 +1559,30 @@ def test_the_door_must_not_answer_the_dapr_api [] {
 	assert (open --raw ($w.state | path join portforward.args) | str contains "port-forward -n envoy-gateway-system service/pronto-gateway") "the forward goes to the GatewayClass's shared Service"
 	assert (calls $w | any {|c| $c | str starts-with "get service -n envoy-gateway-system -l gateway.envoyproxy.io/owning-gatewayclass=eg" }) "found by the GatewayClass label"
 	rm -f ($w.state | path join shared_gateway)
-	# the doorguard answers /crud's Dapr paths with its own empty 404 before PostgREST sees them: that passes too
-	"" | save -f ($w.dir | path join crud_guard)
-	rm -f ($w.state | path join calls.jsonl)
-	let guarded = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
-	assert equal $guarded.exit_code 0 $"the doorguard's own 404 passes the /crud probes: ($guarded.stdout)($guarded.stderr)"
-	rm -f ($w.dir | path join crud_guard)
+	# PRONTO-1462: every guarded probe (/crud's included) wants the doorguard's 404: its `doorguard` body (the default fake) or, from a door
+	# whose doorguard pin is older, an empty one; PostgREST's PGRST125 (no guard answered) fails
+	for old in [false true] {
+		if $old { "" | save -f ($w.dir | path join guard_old) }
+		rm -f ($w.state | path join calls.jsonl)
+		let guarded = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+		assert equal $guarded.exit_code 0 $"the doorguard's own 404 passes the guarded probes \(old body: ($old)\): ($guarded.stdout)($guarded.stderr)"
+		rm -f ($w.dir | path join guard_old)
+	}
+	"" | save -f ($w.dir | path join guard_postgrest)
+	let unguarded = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert ($unguarded.exit_code != 0) "PostgREST's 404 where the guard's belongs fails the release"
+	assert (has $unguarded.stderr "that is not the doorguard's 404") $unguarded.stderr
+	rm -f ($w.dir | path join guard_postgrest)
+	# a body that is not PostgREST's either, on the prefixes /crud does not cover: each probe checks the body, not only /crud's
+	"" | save -f ($w.dir | path join guard_other_404)
+	let other = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert ($other.exit_code != 0) "a 404 with another body on /img, /blobs and /electric fails the release"
+	assert (has $other.stderr "that is not the doorguard's 404") $other.stderr
+	assert (($other.stderr | str contains "/img/") or ($other.stderr | str contains "/blobs/") or ($other.stderr | str contains "/electric/")) $other.stderr
+	rm -f ($w.dir | path join guard_other_404)
+	for prefix in [crud img blobs electric] {
+		assert (($w.dir | path join door_curl.log | open --raw | lines | where {|l| $l | str contains $"/($prefix)/v1.0/metadata" } | length) >= 1) $"the /($prefix) probe is asked"
+	}
 	# a forward that cannot start, or a Gateway with no data-plane Service, fails too
 	for fail in [port_forward_fail no_gateway_service] {
 		"" | save -f ($w.state | path join $fail)
@@ -1081,7 +1787,7 @@ def test_the_prune_outcome_is_recorded_in_the_release_configmap [] {
 
 def test_the_prunes_bookkeeping_never_fails_a_live_release [] {
 	print "test a failure of the prune's bookkeeping (outcome, lock, lease, API) ends a live release with status 3, a failure of its own record still fails it, a hung tunnel is reopened once (tests/prune_bookkeeping.cue)..."
-	let r = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests -e pruneBookkeeping --out json } | complete)
+	let r = (test-data pruneBookkeeping)
 	assert equal $r.exit_code 0 $r.stderr
 	mut failed = []
 	for c in ($r.stdout | from json | transpose name spec) {
@@ -1409,7 +2115,7 @@ def test_schema_from_is_refused_where_it_cannot_be_read [] {
 
 def test_every_module_the_engine_uses_is_one_the_host_writes [] {
 	print "test every module the engine's files use is a file host.cue writes..."
-	let host = (open --raw ($engine_dir | path join host.cue))
+	let host = (open --raw (release-input host.cue))
 	let files = (glob $"($engine_dir)/**/*.nu" | where {|f| not ($f | str ends-with "_test.nu") and not ($f | str contains "/tests/") and not ($f | str contains "/fixtures/") })
 	assert (($files | length) > 5) "found the engine's files"
 	let used = (used-modules $files)

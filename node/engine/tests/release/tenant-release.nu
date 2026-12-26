@@ -16,14 +16,43 @@ def test_a_tenant_two_step_database_needs_the_pod_proxy [] {
 	rm -rf $w.dir
 }
 
+def test_a_tenants_failed_rollout_reads_no_node_usage_and_keeps_no_file [] {
+	print "test a tenant's release whose rollout fails prints the evidence it may read, leaves out the node's usage and the logs, and writes no file even where PRONTO_EVIDENCE_DIR is a real folder (tests/rollout_evidence.cue)..."
+	let r = (test-data tenantEvidence)
+	assert equal $r.exit_code 0 $r.stderr
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (tenant-world)
+		let dep = $c.spec.scenario.dep
+		let folder = ($w.dir | path join evidence)
+		mkdir $folder
+		$dep | save -f ($w.state | path join rollout_fail)
+		mkdir ($w.state | path join evidence)
+		$c.spec.scenario | to json | save -f ($w.state | path join evidence $"($dep).json")
+		let run = (with-env {PRONTO_EVIDENCE_DIR: $folder} { tenant-release $w })
+		assert ($run.exit_code != 0) $"($c.name): the release failed\n($run.stdout)\n($run.stderr)"
+		for t in $c.spec.says { assert (has $run.stderr $t) $"($c.name): the output says ($t)\n($run.stderr)" }
+		for t in $c.spec.silent { assert (not ($run.stderr | str contains $t)) $"($c.name): the output does not say ($t)\n($run.stderr)" }
+		assert equal (glob $"($folder)/*") [] $"($c.name): no file was written"
+		let asked = (calls $w | where {|k| $k =~ "^(top |logs [a-z])" })
+		assert equal $asked [] $"($c.name): no node usage and no log was read"
+		rm -rf $w.dir
+	}
+}
+
 def test_a_tenant_may_not_ask_for_door_egress [] {
 	print "test a tenant's release that sets Node.doorEgress is refused, not ignored..."
 	let w = (tenant-world)
 	"\nNode: doorEgress: true\n" | save --append ($w.app | path join release.cue)
-	let r = (tenant-release $w --check)
-	assert ($r.exit_code != 0) "doorEgress was not refused"
-	assert (has $r.stderr "Node.doorEgress is the operator's") $r.stderr
-	assert equal (writes $w) []
+	# a check, and a release, which is refused before it builds or pushes anything
+	for flags in [[--check] []] {
+		let r = (tenant-release $w ...$flags)
+		assert ($r.exit_code != 0) $"doorEgress was not refused ($flags)"
+		assert (has $r.stderr "Node.doorEgress is the operator's") $r.stderr
+		assert equal (writes $w) []
+		let crane = ($w.dir | path join crane.log)
+		assert equal (if ($crane | path exists) { open --raw $crane | lines | where {|l| $l =~ '^(push|copy) ' } } else { [] }) [] "an image was pushed"
+		assert (not ($w.dir | path join docker.log | path exists) or not (open --raw ($w.dir | path join docker.log) | str contains "buildx bake")) "an image was built"
+	}
 	rm -rf $w.dir
 }
 
@@ -77,6 +106,10 @@ def test_a_tenant_release_runs_as_its_publisher_alone [] {
 	# the push identity asked only of the registry's and the gateway's namespaces
 	let theirs = (calls-by $w push.kubeconfig)
 	assert ($theirs | is-not-empty) "the push identity pushed and checked the door"
+	# the push is forwarded to the registry pod's own port, written out here apart from the schema (#NodeRegistry.podPort)
+	let pushed = ($theirs | where {|c| $c | str starts-with "port-forward -n pronto-registry pod/" })
+	assert ($pushed | is-not-empty) "the push identity forwarded to the registry's pod"
+	assert ($pushed | all {|c| $c =~ ' [0-9]+:5000$' }) $"the push was not forwarded to port 5000 of the registry's pod: ($pushed | str join '; ')"
 	let wrong = ($theirs | where {|c| not ($c | str contains "-n pronto-registry") and not ($c | str contains "-n envoy-gateway-system") and not ($c | str starts-with "auth can-i") and not ($c | str starts-with "create -f -") and not ($c | str starts-with "replace -f -") })
 	assert equal $wrong [] $"the push identity asked outside the registry and the gateway: ($wrong | str join '; ')"
 	rm -rf $w.dir
@@ -375,6 +408,11 @@ def test_a_tenants_own_nodemanifests_cannot_write_what_its_publisher_may_not [] 
 				# before anything was applied or asked of the server
 				assert equal (calls $w | where {|x| ($x | str starts-with "apply") or (($x | str starts-with "create -f") and not ($x | str contains "Lease/")) }) [] "the server was asked"
 				assert equal (writes $w) []
+				# nor was anything built or put in the registry: the checks refuse the render before the build
+				let crane = ($w.dir | path join crane.log)
+				assert equal (if ($crane | path exists) { open --raw $crane | lines | where {|l| $l =~ '^(push|copy) ' } } else { [] }) [] "an image was pushed to the registry"
+				let docker = ($w.dir | path join docker.log)
+				assert (not ($docker | path exists) or not (open --raw $docker | str contains "buildx bake")) "an image was built"
 				null
 			} catch {|e| $"($c.why): ($e.rendered)" })
 			rm -rf $w.dir
@@ -471,6 +509,41 @@ def test_a_tenants_database_base_must_be_one_the_engine_approves [] {
 	assert (has $r.stderr "does more than copy SQL") $r.stderr
 	assert equal (writes $w) []
 	rm -rf $w.dir
+	# --check without --build reads the same stage: what the live release refuses, the check refuses, and it builds and writes nothing
+	let w = (tenant-world)
+	"bonitao/mecha-database:9.9.9@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | save -f ($w.dir | path join base_ref)
+	let r = (tenant-release $w --check)
+	assert ($r.exit_code != 0) "a check passed on an unapproved base the live release refuses"
+	assert (has $r.stderr "which the engine does not approve") $r.stderr
+	assert equal (writes $w) []
+	assert (not ($w.dir | path join docker.log | path exists) or not (open --raw ($w.dir | path join docker.log) | str contains "buildx bake")) "a check built something"
+	rm -rf $w.dir
+	let w = (tenant-world)
+	"RUN apt-get install evil\n" | save --append ($w.app | path join Dockerfile.database)
+	let r = (tenant-release $w --check)
+	assert ($r.exit_code != 0) "a check passed on a stage with a RUN"
+	assert (has $r.stderr "does more than copy SQL") $r.stderr
+	rm -rf $w.dir
+	# a check leaves no staged copy of the tenant's app behind, passing or refused
+	let w = (tenant-world)
+	let scratch = ($w.dir | path join runner-temp)
+	mkdir $scratch
+	let pass = (with-env {RUNNER_TEMP: $scratch} { tenant-release $w --check })
+	assert equal $pass.exit_code 0 $"($pass.stdout)\n($pass.stderr)"
+	"bonitao/mecha-database:9.9.9@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | save -f ($w.dir | path join base_ref)
+	let refused = (with-env {RUNNER_TEMP: $scratch} { tenant-release $w --check })
+	assert ($refused.exit_code != 0) "an unapproved base passed"
+	assert equal (glob $"($scratch)/node-check.*") [] "a check left its staged copy behind"
+	rm -rf $w.dir
+	# a stage on an approved entry that is not the first: the check's Cluster names that entry's digest, not the first entry's
+	let w = (tenant-world)
+	"bonitao/mecha-database:0.78.0@sha256:1decf240bd1b85eedda05e075d4bb98a31f9d92aed5c771be92527eebcfc4108" | save -f ($w.dir | path join base_ref)
+	let ok = (tenant-release $w --check)
+	assert equal $ok.exit_code 0 $"($ok.stdout)\n($ok.stderr)"
+	let images = (cluster-applies $w | get image)
+	assert ($images | is-not-empty) "the check applied no Cluster"
+	for image in $images { assert ($image | str ends-with "game-database-base:18@sha256:1decf240bd1b85eedda05e075d4bb98a31f9d92aed5c771be92527eebcfc4108") $"the check named ($image), not the stage's own approved entry" }
+	rm -rf $w.dir
 	# a copy that does not read back at the approved digest
 	let w = (tenant-world)
 	"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" | save -f ($w.dir | path join crane_digest)
@@ -531,7 +604,7 @@ def test_a_legacy_cluster_with_the_superuser_on_is_taken_off_it_before_the_relea
 	let patches = {|w| calls-by $w publisher.kubeconfig | enumerate | where {|c| $c.item =~ "^patch cluster.postgresql.cnpg.io/game-db " } }
 	let real = {|w| do $patches $w | where {|c| not ($c.item | str contains "--dry-run") } }
 	let applied = {|w| calls-by $w publisher.kubeconfig | enumerate | where {|c| $c.item =~ "^apply " and not ($c.item | str contains "--dry-run") } }
-	# live_clusters is the fake's `name[=superuserSecret][;su][;uid26]`; patched is how many Clusters the engine patched (a dry run and the patch itself)
+	# live_clusters is the fake's `name[=superuserSecret][;su][;uid26]`; patched is how many Clusters the engine patched (two dry runs and the patch itself)
 	let rows = [
 		{why: "a superuserSecret the release does not write", live: "game-db=game-db-postgres", patched: 1}
 		{why: "the legacy Cluster as upstream made it: superuser on and its superuserSecret", live: "game-db=game-db-postgres;su", patched: 1}
@@ -546,7 +619,7 @@ def test_a_legacy_cluster_with_the_superuser_on_is_taken_off_it_before_the_relea
 		let r = (tenant-release $w)
 		assert equal $r.exit_code 0 $"($row.why): ($r.stdout)\n($r.stderr)"
 		let p = (do $patches $w)
-		assert equal ($p | length) ($row.patched * 2) $"($row.why): the Cluster was patched ($p | length) times, a dry run and the patch itself expected"
+		assert equal ($p | length) ($row.patched * 3) $"($row.why): the Cluster was patched ($p | length) times, a dry run before the client is registered, the migration's own dry run and the patch itself expected"
 		if $row.patched > 0 {
 			# the server judges the patch first, then it is made: both the rendered Cluster's spec, with no superuserSecret, in the tenant's namespace
 			assert (($p | first).item | str contains "--dry-run=server") $"($row.why): the first patch is not a server dry run"
@@ -561,9 +634,9 @@ def test_a_legacy_cluster_with_the_superuser_on_is_taken_off_it_before_the_relea
 			assert ((do $applied $w | first).index > (do $real $w | first).index) $"($row.why): something was applied before the Cluster was migrated"
 			assert (has $r.stdout "the database cluster game-db is off the postgres superuser") $r.stdout
 		}
-		# the Clusters are read once, at check time: the patch goes by that read (a second read could name another Cluster)
+		# the Clusters are read twice: once for the checks before the build, and once, after the push, for the release itself, whose checks and patch go by that one read (a third read could name another Cluster)
 		let reads = (calls-by $w publisher.kubeconfig | where {|c| $c =~ "^get clusters.postgresql.cnpg.io" })
-		assert equal ($reads | length) 1 $"($row.why): the namespace's Clusters were read ($reads | length) times"
+		assert equal ($reads | length) 2 $"($row.why): the namespace's Clusters were read ($reads | length) times"
 		rm -rf $w.dir
 	}
 	# PRONTO-2066: a live Cluster owned by the postgres superuser (Studio's legacy tenant Clusters) is refused before the superuser's password is taken away: no patch, nothing written
@@ -1040,4 +1113,72 @@ def test_a_tenant_whose_role_cannot_hold_the_lease_releases_without_it [] {
 	assert (has $r2.stdout "may not hold the pronto-release Lease") $r2.stdout
 	assert (not ((written-objects $n) | any {|o| $o == $"Lease/pronto-release/($tenant_ns)" })) "no Lease was taken"
 	rm -rf $n.dir
+}
+
+def test_a_tenant_migration_the_server_refuses_stops_the_release_before_a_client_is_registered [] {
+	print "test a tenant whose database migration the server's dry run refuses registers no client and leaves the verified record alone, and the same release without the refusal registers one (PRONTO-1823)..."
+	let live = "game-db=game-db-postgres;su\n"
+	let records = {|w| calls-by $w publisher.kubeconfig | where {|c| $c =~ "^patch configmap pronto-release" } }
+	let w = (tenant-world)
+	$live | save -f ($w.state | path join live_clusters)
+	"" | save -f ($w.state | path join patch_fail)
+	let r = (tenant-release $w)
+	assert ($r.exit_code != 0) "a refused migration did not stop the release"
+	assert (has $r.stderr "off the postgres superuser failed") $r.stderr
+	assert (not ($w.dir | path join register_in.log | path exists)) "a client was registered for a release the server refused"
+	assert equal (do $records $w) [] "the verified record was cleared"
+	rm -rf $w.dir
+	let w = (tenant-world)
+	$live | save -f ($w.state | path join live_clusters)
+	let r = (tenant-release $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert ($w.dir | path join register_in.log | path exists) "the control release registers its client"
+	rm -rf $w.dir
+}
+
+def test_a_tenants_registry_is_the_nodes_and_no_other [] {
+	print "test a tenant's Node that names another registry (host, port or namespace, each alone) is refused by check-pins, which reads the node's from the engine's schema and not from the Node (tests/tenant.cue tenantRegistryPins)..."
+	let r = (test-data tenantRegistryPins)
+	assert equal $r.exit_code 0 $r.stderr
+	let rows = ($r.stdout | from json | transpose name spec)
+	assert (($rows | where spec.refused | length) >= 3) "the rows of tenantRegistryPins were not read"
+	assert (($rows | where not spec.refused | length) >= 1) "tenantRegistryPins holds no registry that passes"
+	let w = (tenant-world)
+	for row in $rows {
+		let node = {tenant: {buildkit: "tcp://buildkitd.pronto-buildkit-tenants.svc:1234"}, build: {registry: $row.spec.registry}}
+		let c = (in-world $w -c $"use ($engine_dir | path join tenant.nu); tenant check-pins ($node | to nuon)")
+		if $row.spec.refused {
+			assert ($c.exit_code != 0) $"($row.name): the registry was not refused"
+			assert (has $c.stderr "a tenant's registry is the node's") $"($row.name): ($c.stderr)"
+		} else {
+			assert equal $c.exit_code 0 $"($row.name): refused: ($c.stderr)"
+		}
+	}
+	rm -rf $w.dir
+}
+
+def test_a_tenants_images_are_under_the_nodes_registry_and_no_other [] {
+	print "test a tenant's Deployment and Cluster whose image has the right namespace under another registry host or port are refused, the node's own passes: check-objects and approved-cluster-image read the node's registry from the engine's schema (tests/tenant.cue tenantImagePrefixes)..."
+	let r = (test-data tenantImagePrefixes)
+	assert equal $r.exit_code 0 $r.stderr
+	let rows = ($r.stdout | from json | transpose name spec)
+	assert (($rows | where spec.ok | length) == 1 and ($rows | where not spec.ok | length) >= 4) "the rows of tenantImagePrefixes were not read"
+	let w = (tenant-world)
+	let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	let base = "sha256:5d6f9f38a065c1c001656b4e667f875145a3179c92af0bd07f6f414c75788598"
+	let safe = '{allowPrivilegeEscalation: false}'
+	for row in $rows {
+		let deploy = $"{apiVersion: apps/v1, kind: Deployment, metadata: {name: app-crud, namespace: ns}, spec: {template: {spec: {containers: [{name: crud, image: \"($row.spec.prefix)/app-crud:release@($digest)\", securityContext: ($safe)}]}}}}"
+		let c = (in-world $w -c $"use ($engine_dir | path join tenant.nu); tenant check-objects [($deploy)] {namespace: ns, name: app} [apps/v1/Deployment]")
+		let image = (in-world $w -c $"use ($engine_dir | path join tenant.nu); tenant approved-cluster-image '($row.spec.prefix)/app-database-base:18@($base)' {namespace: ns, name: app}")
+		if $row.spec.ok {
+			assert equal $c.exit_code 0 $"($row.name): check-objects refused: ($c.stderr)"
+			assert equal ($image.stdout | str trim) "true" $"($row.name): approved-cluster-image: ($image.stderr)"
+		} else {
+			assert ($c.exit_code != 0) $"($row.name): check-objects did not refuse the Deployment"
+			assert (has $c.stderr "not an image under") $"($row.name): ($c.stderr)"
+			assert equal ($image.stdout | str trim) "false" $"($row.name): approved-cluster-image approved it: ($image.stderr)"
+		}
+	}
+	rm -rf $w.dir
 }

@@ -4,15 +4,14 @@
 # child ignores TERM and outlives its parent. A wait for the slot, a sleep and no ceiling are not hung. Run as an app's copy is, in a scratch repository, with a fresh mktemp HOME, STACK_POOL and
 # RELEASE_ACTIVE, stub rehearsals, a stub `mise` and RELEASE_CRON_NO_BISECT=1: it never reads or writes the real state directory (~/.cache/pronto/release-cron), and nothing is released.
 # Each fake rehearsal outlasts its case (60 s or more) and a case that must end hung also checks its elapsed time, so a driver that never stops the rehearsal fails it.
-# The graces a stopped child gets before KILL (60 s, and 5 minutes for a rehearsal) are rewritten in the app's copy to 6 s and 2 s, as latchDir is (the signal's is the longer, so a driver that stops waiting for the children early shows).
+# The graces a stopped child gets before KILL (60 s, and 5 minutes for a rehearsal) are 6 s and 2 s here, set by the config the stub `mise` prints (releaseCron.stop; its margin of 2 is below the schema's least, which the config does not go through), as latchDir is rewritten in the app's copy (the signal's is the longer, so a driver that stops waiting for the children early shows).
 set -euo pipefail
 unset TZ RELEASE_CRON_PUBLISH RELEASE_CRON_REF RELEASE_CRON_AGAIN PRONTO_REHEARSE_AS GH_TOKEN GITHUB_TOKEN
 here=$(cd "$(dirname "$0")" && pwd -P)
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
 cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios
 cp "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
-sed -e "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" -e 's|^const STOP_GRACE = 60_000, TEARDOWN_GRACE = 300_000;|const STOP_GRACE = 6_000, TEARDOWN_GRACE = 2_000;|' "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
-grep -q '^const STOP_GRACE = 6_000, TEARDOWN_GRACE = 2_000;' apps/demo/release-cron/release-cron.ts || { echo "FAIL the graces are not rewritten: the constant moved" >&2; exit 1; }
+sed -e "s|^const latchDir = .*;|const latchDir = \"$T/latch/pause\";|" "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
 printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
 printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts
 printf '[env]\nX = "1"\n' > apps/demo/.mise.toml; echo one > apps/demo/tracked.txt
@@ -73,11 +72,12 @@ runcase() {
   export KILLLOG=$T/killlog$n STALE=$T/stale$n REUSE=$T/reuse$n PSFAIL=$T/psfail$n ZONEFILE=$T/zone$n PSHANG=$T/pshang$n PSDOWN=$T/psdown$n PSLATE=$T/pslate$n
   mkdir -p "$HOME" "$STACK_POOL"; : > "$CALLS"
   local state=$HOME/.cache/pronto/release-cron/demo; mkdir -p "$state"
+  local nk='{"kind": "none"}'; [ -z "${NOTIFY:-}" ] || nk=$NOTIFY
   local c="" pv=""; [ -z "$ceiling" ] || c=", \"ceiling\": $ceiling"; [ -z "${PV:-}" ] || pv=", \"preview\": $PV"
   cat > "$CONFIG" <<EOJ
 {"cron": {"steps": {"prepare":"prepare","slot":"slot","rehearse":"rehearse","android":"android","preview":"preview","beside":"rehearse+preview","preRelease":"pre-release","release":"release","confirm":"confirm","error":"error"},
  "scheduler": {"kind": "launchd"}, "target": {"kind": "command", "release": ["$T/bin/release.sh"], "serving": ["$T/bin/serving.sh"], "servingAfterRelease": false, "origin": "https://x.example"$pv},
- "rehearsal": {"command": ["$T/bin/rehearse.sh"], "slot": true, "holder": "x"$c}, "notify": {"kind": "none"}, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "x"}, "probes": {}}}
+ "rehearsal": {"command": ["$T/bin/rehearse.sh"], "slot": true, "holder": "x"$c}, "notify": $nk, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "stop": {"grace": 6, "teardown": 2, "margin": 2, "exitTimeout": 10}, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "x"}, "probes": {}}}
 EOJ
   [ -z "${SIGNAL_AFTER:-}${SIGNAL_ON:-}" ] || ( until [ -s "$PIDFILE" ]; do sleep 0.2; done; d=$(ps -o ppid= -p "$(head -1 "$PIDFILE")" | tr -d ' ')
     if [ -n "${SIGNAL_ON:-}" ]; then w=0; until grep -q "$SIGNAL_ON" "$T/out$n" 2>/dev/null || [ $w -ge 1200 ]; do sleep 0.05; w=$((w + 1)); done; else sleep "$SIGNAL_AFTER"; fi; kill -TERM "$d" ) &
@@ -259,6 +259,54 @@ runcase "a KILL that misses because ps fails is sent again" 0.1 0 hung 60
 fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$ESCAPED"; trap '"'"'echo $(( $(date +%s) + 60 )) > "$PSDOWN"; exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
 runcase "what a KILL could not reach is said" 0.1 0 hung 60
 grep -q "still running after the kill" "$T/out$n" || fail "what is left after the retries is not said"
+# 14c. Notices come after the run's record (PRONTO-1836): a flake is told to the PR that changed its scenario with `gh`, which can take minutes, so a run killed meanwhile must already have left
+# its record (holding `flaked`, which the bisect reads) and `last`. The stub `gh` writes what it finds at each comment: the record, `last`, and the lock. Gold's PR (#7) fails to comment and must not
+# stop online's (#8); online alone reaches the ledger, which gold's must not enter. A scenario with no PR (a merge naming none, pr null) is told to no one.
+mkdir -p apps/demo/tests/scenarios
+echo gold > apps/demo/tests/scenarios/gold.cue; git add -A; git -c user.email=t@t -c user.name=t commit -qm "gold (#7)"
+echo online > apps/demo/tests/scenarios/online.cue; git add -A; git -c user.email=t@t -c user.name=t commit -qm "online (#8)"
+echo orphan > apps/demo/tests/scenarios/orphan.cue; git add -A; git -c user.email=t@t -c user.name=t commit -qm "orphan with no pr"
+git push -q origin main; head=$(git rev-parse HEAD)
+cat > "$T/bin/gh" <<'EOS'
+#!/bin/sh
+s=$HOME/.cache/pronto/release-cron/demo
+case "$*" in
+  *"pr view"*) if [ "${VIEWNULL:-}" = "$3" ]; then echo null; else echo '{"body":"","url":"","title":""}'; fi ;;
+  *"pr comment"*)
+    n=$3
+    echo "comment $n record=$(grep -c '"flaked":\["gold","online","orphan"\]' "$s/runs.jsonl" 2>/dev/null) last=$([ -s "$s/last" ] && echo yes || echo no) lock=$([ -e "$s/lock" ] && echo yes || echo no)" >> "$GHLOG"
+    [ "$n" = 7 ] && exit 1 ;;
+esac
+exit 0
+EOS
+chmod +x "$T/bin/gh"; export GHLOG=$T/ghlog; : > "$GHLOG"
+fake 'echo "rehearse: 12s scenarios, pass 2: failed (flaked, passed on its one retry: gold, online, orphan)"; exit 1'
+NOTIFY='{"kind": "github-comment"}' runcase "a failed run's flakes are told after its record is written" "" 0 failed 60
+grep -q '^comment 7 record=1 last=yes lock=yes$' "$GHLOG" || { cat "$GHLOG" >&2; fail "a notice went out before the run's record and last were written"; }
+grep -q '^comment 8 record=1 last=yes lock=yes$' "$GHLOG" || { cat "$GHLOG" >&2; fail "a notice that failed stopped the next one"; }
+[ "$(wc -l < "$GHLOG")" -eq 2 ] || { cat "$GHLOG" >&2; fail "the scenario with no PR was told, or a notice was repeated"; }
+fl=$HOME/.cache/pronto/release-cron/demo/flaked.jsonl
+grep -q '"scenario":"online"' "$fl" && ! grep -q '"scenario":"gold"' "$fl" || { cat "$fl" >&2; fail "the ledger holds a notice that failed, or lacks the one that went"; }
+# 14d. The ledger takes a notice that reached anyone besides the log: with a claude-session notify, gold's PR comment fails but its note is written, so gold is in the ledger (a rule that needs
+# the comment tells it again on every run). osascript is stubbed: no toast reaches the machine.
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/osascript"; chmod +x "$T/bin/osascript"
+: > "$GHLOG"
+NOTIFY='{"kind": "claude-session", "lead": "lead"}' runcase "a notice that only wrote its note is in the ledger" "" 0 failed 60
+fl=$HOME/.cache/pronto/release-cron/demo/flaked.jsonl
+grep -q '"scenario":"gold"' "$fl" && grep -q '"scenario":"online"' "$fl" || { cat "$fl" >&2; fail "a notice whose comment failed but whose note was written is not in the ledger"; }
+# 14e. A notice that throws (gh gives `null` for PR #7's `pr view`, and the claude-session note reads its body) leaves the next PR told and the run ended normally, recorded, its lock dropped.
+: > "$GHLOG"
+VIEWNULL=7 NOTIFY='{"kind": "claude-session", "lead": "lead"}' runcase "a notice that throws stops no other" "" 0 failed 60
+fl=$HOME/.cache/pronto/release-cron/demo/flaked.jsonl
+grep -q '^comment 8 ' "$GHLOG" && grep -q '"scenario":"online"' "$fl" || { cat "$GHLOG" "$fl" >&2; fail "a notice that threw stopped the next PR's"; }
+grep -q 'flaked scenario gold not told' "$T/out$n" || { cat "$T/out$n" >&2; fail "a notice that threw is not said"; }
+# 14f. A run stopped by a signal after it printed flakes keeps its record (with them) and tells no one.
+: > "$GHLOG"
+fake 'echo "rehearse: 12s scenarios, pass 2: running (flaked, passed on its one retry: gold, online, orphan)"; sleep 60 & echo $! >> "$PIDFILE"; wait'
+SIGNAL_AFTER=4 NOTIFY='{"kind": "github-comment"}' runcase "a run stopped by a signal tells no flake and keeps its record" "" 0 signal 60
+[ ! -s "$GHLOG" ] || { cat "$GHLOG" >&2; fail "a run stopped by a signal told a flake"; }
+grep '^{' "$HOME/.cache/pronto/release-cron/demo/runs.jsonl" | tail -1 | grep -q '"flaked":\["gold","online","orphan"\]' || fail "the stopped run's record lacks its flakes"
+
 # 15. `install` and `uninstall` refuse while a run holds the lock (a stop of theirs gives the run only ExitTimeOut seconds), and touch neither launchd nor the plist.
 cat > "$T/bin/launchctl" <<'EOS'
 #!/bin/sh

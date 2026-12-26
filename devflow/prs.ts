@@ -7,12 +7,15 @@ import type { DevFlow } from "./spec.ts";
 
 type Gh = (args: string[]) => Promise<{ ok: boolean; out: string; err: string }>;
 
-/** A rollup entry as forgottenPrs reads it: a check run as it is, a commit status (`context`, `state`) in a check's words. */
+/** A rollup entry as forgottenPrs reads it: a check run as it is (`startedAt`, `status` and `workflowName` say which run of the check it is and whether it still goes), a commit status (`context`, `state`) in a check's words. */
 // deno-lint-ignore no-explicit-any
 const checkOf = (c: any) => ({
   name: c.name ?? c.context,
   conclusion: c.conclusion ?? (["FAILURE", "ERROR"].includes(c.state) ? "FAILURE" : c.state),
   completedAt: c.completedAt ?? c.startedAt,
+  startedAt: c.startedAt,
+  status: c.status,
+  workflowName: c.workflowName,
 });
 
 /** The open pull requests of `repos` as forgottenPrs reads them. A gh failure throws, naming the call. */

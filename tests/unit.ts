@@ -277,7 +277,7 @@ function persist(path: string, content: string | null, prune = false, keep = 0) 
 
 // A rolling hit alone is a prediction. Only a PR with the successful main
 // attempt's own artifact can reuse it. Both stores must independently match.
-async function predict(base: string[] | null) {
+async function predict(base: string[] | null): Promise<((green: boolean, seen: Seen | null) => void) | "skipped" | undefined> {
   if (!shadowDir || !base || share) return;
   const { claim, observation, replay } = await import("./unit/shadow.js");
   const scope = Deno.env.get("UNIT_SHADOW_SCOPE");
@@ -310,8 +310,8 @@ async function predict(base: string[] | null) {
     !line.slice(7).includes(":") && computed(resolve(app, line.slice(7, line.lastIndexOf(" "))))));
   if (state === "hit" && baseline && !write && !forced && Deno.env.get("GITHUB_EVENT_NAME") === "pull_request" &&
       !opaque && claim(baseline, slot, false, read).state === "hit") {
-    await Deno.stdout.write(new TextEncoder().encode(`${suite}: main prediction=hit actual=skipped result=cached cases=${mine.length}\n`));
-    Deno.exit(0);
+    console.log(`${suite}: main prediction=hit actual=skipped result=cached cases=${mine.length}`);
+    return "skipped";
   }
   console.log(`${suite}: shadow prediction=${state} mode=${write ? "writer" : "reader"}`);
   return (green: boolean, seen: Seen | null) => {
@@ -325,10 +325,16 @@ async function predict(base: string[] | null) {
 // The cases run in a child `deno test` of this file, its output this one's: the record is kept
 // only when that child exits green, so a case failing after its last step (a leaked timer, an
 // uncaught rejection) never leaves a green record. The child says what it saw in `observedTo`.
+//
+// A run that is over before its cases (a hit, a cached suite) ends by itself: `deno test` hands this module's
+// output to its reporter through a pipe, and a Deno.exit right after a write can beat that pipe, so the line
+// is lost and the run seems to have said nothing (PRONTO-4372, Deno 2.5.0, about 1 run in 250 under load).
+// The module registers no test then, and deno ends the run once its output is out.
 const observedTo = Deno.env.get("UNIT_OBSERVED_TO");
-if (!observedTo) {
+const ended = !observedTo && await (async () => {
   const base = fixed();
   const compare = await predict(base).catch(() => { console.warn(`${suite}: shadow unavailable`); });
+  if (compare === "skipped") return true;
   // deno-lint-ignore no-explicit-any
   let last: any = null;
   const record = base ? recordIn(base) : null;
@@ -337,10 +343,8 @@ if (!observedTo) {
   if (base && last && !all) {
     const now = [...base, ...linesNow(last.observed)];
     if (holds(last, now)) {
-      // The exit comes after an await, as the cache's cue calls once made it: this module has top-level awaits,
-      // and deno fails a test run (exit 1, "Cannot evaluate module") whose module exits before its first await resolves.
-      await Deno.stdout.write(new TextEncoder().encode(`${suite}: cached, its ${mine.length} cases were green on these inputs at ${last.at} (--all or UNIT_ALL=1 runs them)\n`));
-      Deno.exit(0);
+      console.log(`${suite}: cached, its ${mine.length} cases were green on these inputs at ${last.at} (--all or UNIT_ALL=1 runs them)`);
+      return true;
     }
     const before = new Set(last.lines ?? []);
     // A line is its kind, then the path or name it is about when it has one, then its value.
@@ -361,11 +365,21 @@ if (!observedTo) {
   const pendings = Array.from({ length: shares }, (_, i) => shares > 1 ? `${pending}.${i}` : pending);
   if (shares > 1) await Promise.all(pendings.map((to) => persist(to, null)));
   const start = Date.now();
-  const children = pendings.map((to, i) => new Deno.Command(Deno.execPath(), {
-    args: ["test", "--no-config", ...locked, ...granted.map((p) => `--allow-${p}`), new URL(import.meta.url).pathname, "--", suite, ...(shares > 1 ? [`${i}/${shares}`] : [])],
-    env: { UNIT_OBSERVED_TO: to, UNIT_CASES_FROM: casesFile },
-    ...(shares > 1 ? { stdout: "piped", stderr: "piped" } : {}),
-  }).spawn());
+  // The cases are heavy work, about a core a share (PRONTO-4453): each child runs as a job of tests/slot.ts's, which takes its weight from the
+  // machine's budget, or none when a holder above it (the gate, `saytw test`) already holds it. A job and not a call of `claim` here, since
+  // `deno test` has no --allow-sys and the claim reads the pool's owner (Deno.uid). A copy with no slot.ts beside it (tools/flags, tools/factory)
+  // runs its children as before.
+  const slotTs = new URL("./slot.ts", import.meta.url).pathname;
+  const slotted = (() => { try { return Deno.statSync(slotTs).isFile; } catch { return false; } })();
+  const weight = slotted ? String((await import("./slot.ts")).weights.unit) : "";
+  const children = pendings.map((to, i) => {
+    const run = ["test", "--no-config", ...locked, ...granted.map((p) => `--allow-${p}`), new URL(import.meta.url).pathname, "--", suite, ...(shares > 1 ? [`${i}/${shares}`] : [])];
+    return new Deno.Command(Deno.execPath(), {
+      args: slotted ? ["run", "-A", "--no-config", ...locked, slotTs, "--weight", weight, "--what", `unit ${suite}${shares > 1 ? ` ${i}/${shares}` : ""}`, "--", Deno.execPath(), ...run] : run,
+      env: { UNIT_OBSERVED_TO: to, UNIT_CASES_FROM: casesFile },
+      ...(shares > 1 ? { stdout: "piped", stderr: "piped" } : {}),
+    }).spawn();
+  });
   const codes: number[] = [];
   for (const child of children) {
     // A child killed by a signal has code 1 or none: success is the verdict.
@@ -395,8 +409,10 @@ if (!observedTo) {
   try { if (compare) compare(code === 0, observed); }
   catch { console.warn(`${suite}: shadow comparison unavailable`); }
   await Promise.all([...pendings, casesFile].map((to) => persist(to, null)));
+  // A run that spawned its children exits with their code, which deno test takes from nothing else. Its lines
+  // were written before the persists above, each a process spawned and awaited, so the reporter has had them.
   Deno.exit(code);
-}
+})();
 
 // --- The child: what the run reads, writes and spawns, seen through Deno from here on. ---
 const temp = resolve(tmpdir());
@@ -515,10 +531,9 @@ function snapshot(): Seen {
   return s;
 }
 
-const { registry: registryOf } = await import("./unit/registry.js");
 type Step = Record<string, unknown>;
 // deno-lint-ignore no-explicit-any
-const registry: Record<string, any> = await registryOf(suite);
+const registry: Record<string, any> = ended ? {} : await (await import("./unit/registry.js")).registry(suite);
 
 // deno-lint-ignore no-explicit-any
 const fnOf = (name: string): (...a: any[]) => any => {
@@ -553,6 +568,270 @@ function resolveArg(v: unknown, now: unknown, kept: Map<string, unknown>): unkno
 const at = (v: unknown, path: string | number): unknown =>
   String(path).split(".").reduce((x: any, k) => (x == null ? x : k === "length" ? x.length : x[k]), v);
 
+// --- A `sessions` step (PRONTO-1981): real Postgres sessions that overlap, which the one connection of PGlite cannot do. ---
+// Its own throwaway cluster (initdb in a temp folder, a unix socket in it), the SQL of `setup` run on it, then the steps in
+// order, each on a named session (a psql process that stays open between steps). The value is data, whatever the steps did:
+// {steps: [{as, state, blockedBy, out, errors}], errors: {sqlstate: [sessions]}, read, halted}. A step is "blocked" only when
+// pg_blocking_pids names another session of the case (a lock wait alone could be autovacuum). `until` says what the step expects:
+// "done" or "blocked", or "settled": every statement sent so far has answered, whatever they waited for (a deadlock's victim is
+// Postgres's to choose). A step that sees the other halts the run and fails the case, unless the case says `halts: true`, when
+// `halted` says which step, wanted and got. What decides the order is only what the monitor session observes (it is asked again
+// after a short pause, so a long statement does not keep a core busy). One deadline (`timeout`) holds setup, steps, monitor and
+// read; the error names the phase and the sessions still waiting, with their last wait. Errors are SQLSTATEs, never message text.
+// No PG* variable of the caller reaches a process started here: each gets only the variables set below.
+type Move = { as: string; sql: string; until: "done" | "blocked" | "settled" };
+type SessionsSpec = { setup?: { files?: string[]; sql?: string }; steps: Move[]; read?: string; timeout?: number; halts?: boolean };
+const textOf = (b: Uint8Array) => new TextDecoder().decode(b);
+const sqlstates = (lines: string[]) => lines.flatMap((l) => /^(?:ERROR|FATAL):\s+([0-9A-Z]{5})$/.exec(l)?.[1] ?? []);
+const PGPORT = "54329";
+// \i, \ir and the like read a file nobody tracks: refused anywhere in the SQL (a string or comment that holds the text is refused too).
+const refuseInclude = (text: string) => { if (/\\(i|ir|include|include_relative)\b/.test(text)) throw new Error("sessions: SQL may not include a file with \\i or \\ir: name it in setup.files, so a change to it is seen"); };
+let pgBinDir: Promise<string> | null = null;
+let mises: string[] = [];
+// The stack's own Postgres binaries, never a PATH one: PGBIN (a bin folder) if set, else the tool the app pins, as `mise which` says
+// (.mise.host.toml with MISE_ENV=host on a Mac, else .mise.toml): mise on the PATH, SAYT_MISE_BIN, or the newest mise sayt cached.
+// The files that pin it and the binary itself are read, so a changed pin is a changed input of the suite.
+function pgBin(): Promise<string> {
+  return pgBinDir ??= (async () => {
+    const found = await (async () => {
+      const named = Deno.env.get("PGBIN");
+      if (named) return named;
+      // The app folder is trusted for this call (mise refuses an untrusted checkout), and mise's own message is kept for the error.
+      const said: string[] = [];
+      const text = async (cmd: string, args: string[], env: Record<string, string> = {}) => {
+        try {
+          const o = await new Deno.Command(cmd, { args, cwd: app, env: { ...env, MISE_TRUSTED_CONFIG_PATHS: app }, stdout: "piped", stderr: "piped" }).output();
+          if (!o.success) said.push(textOf(o.stderr).trim().split("\n").slice(-2).join(" "));
+          return o.success ? textOf(o.stdout).trim() : "";
+        } catch (e) { said.push(String(e)); return ""; }
+      };
+      const home = Deno.env.get("HOME") ?? "";
+      const caches = [Deno.env.get("XDG_CACHE_HOME") ? `${Deno.env.get("XDG_CACHE_HOME")}/sayt` : "", `${home}/Library/Caches/sayt`, `${home}/.cache/sayt`];
+      const cached = caches.flatMap((c) => { try { return [...Deno.readDirSync(c)].filter((e) => /^mise-v[0-9.]+$/.test(e.name)).map((e) => `${c}/${e.name}/mise`); } catch { return []; } });
+      for (const mise of ["mise", Deno.env.get("SAYT_MISE_BIN") ?? "", ...cached.sort().reverse()].filter(Boolean)) {
+        for (const env of [{ MISE_ENV: "host" }, {}] as Record<string, string>[]) {
+          const path = await text(mise, ["which", "initdb"], env);
+          if (path) return dirname(path);
+        }
+      }
+      mises = said;
+      return "";
+    })();
+    if (!found) throw new Error(`sessions: no Postgres binaries (${[...new Set(mises)].filter(Boolean).join(" | ") || "no mise found"}): set PGBIN, or pin github:theseus-rs/postgresql-binaries in the app's .mise.toml (a Mac's .mise.host.toml, run with MISE_ENV=host) and install it with mise; the docker test image leaves the host profile out`);
+    for (const f of [".mise.toml", ".mise.host.toml", "mise.host.lock"]) await Deno.readFile(`${app}${f}`).catch(() => null);
+    await Deno.readFile(`${found}/initdb`).catch(() => null);
+    return found;
+  })();
+}
+const SUPERVISOR = String.raw`trap '' INT TERM HUP PIPE
+d=$(mktemp -d "$T/pgs.XXXXXX") || exit 1
+trap '"$B/pg_ctl" -D "$d/data" -m immediate -w stop >/dev/null 2>&1; rm -rf "$d"' EXIT
+# A unix socket's path holds about 100 bytes.
+[ "$(printf %s "$d" | wc -c)" -le 80 ] || { echo "the temp folder $d is too long for a unix socket: set TMPDIR to a shorter one" >&2; exit 1; }
+"$B/initdb" -D "$d/data" -U postgres --auth=trust --locale-provider=icu --icu-locale=und --locale=C -E UTF8 --no-sync --no-instructions >/dev/null || exit 1
+"$B/pg_ctl" -D "$d/data" -w -t 60 -l "$d/log" -o "$OPTS -c unix_socket_directories='$d'" start >/dev/null || { cat "$d/log" >&2; exit 1; }
+echo "$d"
+read -r _`;
+// One psql process that stays open: a statement is sent with a marker after it on both streams, and answers when each shows it once.
+// A psql that ends, or a marker out of turn, is a failure of the run (`bad`), never an answer.
+class Psql {
+  private child: Deno.ChildProcess;
+  private w: WritableStreamDefaultWriter<Uint8Array>;
+  private seq = 0;
+  private cur: { id: number; out: string[]; err: string[]; got: boolean[]; finish: (r: { out: string[]; err: string[] }) => void } | null = null;
+  private pumps: Promise<void>[];
+  private tail: string[] = [];
+  private closing = false;
+  constructor(bin: string, env: Record<string, string>, private name: string, private nonce: string, private bad: (why: string) => void) {
+    this.child = new Deno.Command(`${bin}/psql`, {
+      args: ["-X", "-q", "-At", "-v", "VERBOSITY=sqlstate"], clearEnv: true, env: { ...env, PGAPPNAME: name },
+      stdin: "piped", stdout: "piped", stderr: "piped",
+    }).spawn();
+    this.w = this.child.stdin.getWriter();
+    this.pumps = [this.pump(this.child.stdout, false), this.pump(this.child.stderr, true)];
+    Promise.all(this.pumps).then(() => this.child.status).then((s) => {
+      if (!this.closing) this.bad(`the psql of session ${this.name} ended (exit ${s.code}) before it answered: ${this.tail.slice(-3).join(" ")}`);
+    });
+  }
+  private async pump(stream: ReadableStream<Uint8Array>, err: boolean) {
+    const dec = new TextDecoder();
+    let buf = "";
+    for await (const chunk of stream) {
+      buf += dec.decode(chunk, { stream: true });
+      for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) { this.line(buf.slice(0, i), err); buf = buf.slice(i + 1); }
+    }
+  }
+  private line(l: string, err: boolean) {
+    if (err) this.tail.push(l);
+    const m = new RegExp(`^@@${this.nonce}:(\\d+)$`).exec(l);
+    const c = this.cur;
+    if (m) {
+      if (!c || +m[1] !== c.id || c.got[err ? 1 : 0]) return this.bad(`session ${this.name} answered out of turn (marker ${m[1]} on ${err ? "stderr" : "stdout"})`);
+      c.got[err ? 1 : 0] = true;
+      if (c.got[0] && c.got[1]) { this.cur = null; c.finish({ out: c.out, err: c.err }); }
+    } else if (c) (err ? c.err : c.out).push(l);
+  }
+  send(sql: string): Promise<{ out: string[]; err: string[] }> {
+    const id = ++this.seq;
+    return new Promise((finish) => {
+      const pm = `@@${this.nonce}:${id}:p`;
+      // After the statement, psql's buffer must hold only the ";" sent to end it: a statement with an open parenthesis (or a BEGIN ATOMIC
+      // with no END) is not ended by it, never runs, and the \\p prints it, so it is a failure of the run, not a "done".
+      const checked = (r: { out: string[]; err: string[] }) => {
+        const at = r.out.lastIndexOf(pm), tail = at < 0 ? [] : r.out.slice(at + 1);
+        if (at < 0 || tail.length !== 1 || tail[0] !== ";") this.bad(`session ${this.name}: the statement was not ended (an open parenthesis or BEGIN ATOMIC without END?) and did not run: ${sql.slice(0, 80)}`);
+        finish({ out: r.out.slice(0, Math.max(at, 0)), err: r.err });
+      };
+      this.cur = { id, out: [], err: [], got: [false, false], finish: checked };
+      // The ";" has a line of its own: a statement that ends in a "--" comment is still ended. Twice, so that one left open shows in \\p.
+      this.w.write(new TextEncoder().encode(`${sql}\n;\n;\n\\echo ${pm}\n\\p\n\\echo @@${this.nonce}:${id}\n\\warn @@${this.nonce}:${id}\n`)).catch(() => {});
+    });
+  }
+  async close() {
+    this.closing = true;
+    try { this.child.kill("SIGKILL"); } catch { /* gone */ }
+    await this.w.close().catch(() => {});
+    await Promise.all(this.pumps);
+    await this.child.status;
+  }
+}
+// The sessions of the case that wait for another session of the case, by name: pg_blocking_pids, not a wait event.
+const BLOCKED = `SELECT a.application_name || ' ' || string_agg(DISTINCT b.application_name, ',') FROM pg_stat_activity a
+  CROSS JOIN LATERAL unnest(pg_blocking_pids(a.pid)) AS p(pid) JOIN pg_stat_activity b ON b.pid = p.pid
+  WHERE a.application_name LIKE 's\\_%' AND b.application_name LIKE 's\\_%' GROUP BY a.application_name`;
+
+async function sessions(spec: SessionsSpec) {
+  const bin = await pgBin();
+  const base = { PATH: Deno.env.get("PATH") ?? "/usr/bin:/bin", LC_ALL: "C" };
+  const procs = new Set<Deno.ChildProcess>();
+  // Every process of this step starts with no variable of the caller's but PATH: a PGSERVICE, PGHOSTADDR or PGPORT of the
+  // caller would send the case's SQL to another database.
+  const run = async (cmd: string, args: string[], env: Record<string, string>, input?: string) => {
+    const p = new Deno.Command(cmd, { args, clearEnv: true, env, stdin: input === undefined ? "null" : "piped", stdout: "piped", stderr: "piped" }).spawn();
+    procs.add(p);
+    if (input !== undefined) { const w = p.stdin.getWriter(); await w.write(new TextEncoder().encode(input)).catch(() => {}); await w.close().catch(() => {}); }
+    const o = await p.output();
+    procs.delete(p);
+    return { ok: o.success, raw: textOf(o.stdout), out: textOf(o.stdout).trim(), err: textOf(o.stderr).trim() };
+  };
+  // initdb refuses to run as root: said plainly, not as its own message after a temp folder was made.
+  if ((await run("id", ["-u"], base)).out === "0") throw new Error("sessions: initdb refuses to run as root; run the suite as another user");
+  // The cluster lives in a supervisor that outlives nothing: it makes the folder, starts Postgres, says where, and waits for its stdin
+  // to close (this process ending in any way, SIGKILL included, closes it too); then it stops the cluster by its own pid file and removes
+  // the folder. The suites run without --allow-write, so the folder is made by it, which Deno does not hold to that.
+  const opts = `-c listen_addresses= -c port=${PGPORT} -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c shared_buffers=8MB -c max_connections=40 -c deadlock_timeout=50ms`;
+  const sup = new Deno.Command("sh", { args: ["-c", SUPERVISOR], clearEnv: true, env: { ...base, B: bin, T: tmpdir(), OPTS: opts }, stdin: "piped", stdout: "piped", stderr: "piped" }).spawn();
+  const supErr = new Response(sup.stderr).text();
+  const supOut = sup.stdout.getReader();
+  let said = "";
+  for (let r = await supOut.read(); !r.done; r = await supOut.read()) { said += textOf(r.value); if (said.includes("\n")) break; }
+  const dir = said.split("\n")[0];
+  const open = new Map<string, Psql>();
+  let mon: Psql | null = null;
+  // A run's end, whichever it is: its processes killed, then the supervisor's stdin closed.
+  const cleanup = async () => {
+    for (const p of procs) { try { p.kill("SIGKILL"); } catch { /* gone */ } }
+    await Promise.all([...open.values(), ...(mon ? [mon] : [])].map((p) => p.close().catch(() => {})));
+    await sup.stdin.close().catch(() => {});
+    for (let r = await supOut.read(); !r.done; r = await supOut.read());
+    await sup.status;
+  };
+  let clock: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (!dir) throw new Error(`sessions: the cluster did not start: ${await supErr}`);
+    const env = { ...base, PGHOST: dir, PGPORT, PGUSER: "postgres", PGDATABASE: "postgres" };
+    const limit = spec.timeout ?? 30000;
+    const lastWait = new Map<string, string>();
+    const unfinished = new Set<string>();
+    let phase = "setup";
+    // The one deadline, and every other way the run fails (a psql that ends): a promise each wait is raced against.
+    let stopWith: (e: Error) => void = () => {};
+    const stop = new Promise<never>((_, reject) => { stopWith = reject; });
+    stop.catch(() => {});
+    const guard = <T>(p: Promise<T>) => Promise.race([p, stop]);
+    clock = setTimeout(() => stopWith(new Error(`sessions: ${phase} did not finish within ${limit} ms${unfinished.size ? ` (sessions still waiting: ${[...unfinished].map((n) => `${n}: ${lastWait.get(n) ?? "never seen waiting for another session"}`).join("; ")})` : ""}`)), limit);
+    const bad = (why: string) => stopWith(new Error(`sessions: ${why}`));
+    // psql's own lines, less only the one newline that ends them: a row that is empty is a row.
+    const sql = async (text: string) => {
+      refuseInclude(text);
+      const r = await guard(run(`${bin}/psql`, ["-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-f", "-"], env, text));
+      if (!r.ok) throw new Error(`sessions: ${phase}: ${r.err}`);
+      return r.raw === "" ? [] : r.raw.replace(/\n$/, "").split("\n");
+    };
+    // Each file of the app's own (read through Deno, so a change to one is a changed input of the suite), then the SQL.
+    for (const f of spec.setup?.files ?? []) await sql(await Deno.readTextFile(`${app}${f}`));
+    if (spec.setup?.sql) await sql(spec.setup.sql);
+    const nonce = crypto.randomUUID().slice(0, 8);
+    const monitor = new Psql(bin, env, "mon", nonce, bad);
+    mon = monitor;
+    const waiting = new Map<string, Promise<void>>();
+    // One question at a time: a poll the target's answer outran is still in flight.
+    let inflight: Promise<unknown> = Promise.resolve();
+    const blockers = async () => {
+      const seen = new Map<string, string[]>();
+      const q = inflight.then(() => monitor.send(BLOCKED));
+      inflight = q;
+      for (const l of (await q).out) {
+        const [who, by] = l.split(" ");
+        seen.set(who.slice(2), by.split(",").map((n) => n.slice(2)));
+        lastWait.set(who.slice(2), `blocked by ${by.split(",").map((n) => n.slice(2)).join(", ")}`);
+      }
+      return seen;
+    };
+    // Until the target answers; the first sighting of `name` blocked ends it unless `through`. The pause between two polls only
+    // paces them: what ends the wait is what the monitor saw.
+    const watch = async (target: Promise<void>, name: string, through: boolean) => {
+      const done = target.then(() => "done" as const);
+      for (;;) {
+        const x = await guard(Promise.race([done, blockers()]));
+        if (x === "done") return { state: "done" as const, by: [] as string[] };
+        if (!through && x.has(name)) return { state: "blocked" as const, by: x.get(name)!.sort() };
+        let t: ReturnType<typeof setTimeout> | undefined;
+        await guard(Promise.race([done, new Promise((r) => { t = setTimeout(r, 5); })]));
+        clearTimeout(t);
+      }
+    };
+    const everything = () => Promise.all([...waiting.values()]).then(() => {});
+    const steps: { as: string; state: string; blockedBy: string[]; out: string[]; errors: string[] }[] = [];
+    let halted: { step: number; as: string; wanted: string; got: string } | null = null;
+    for (const [i, mv] of spec.steps.entries()) {
+      phase = `step ${i + 1} (session ${mv.as})`;
+      refuseInclude(mv.sql);
+      let s = open.get(mv.as);
+      if (!s) open.set(mv.as, s = new Psql(bin, env, `s_${mv.as}`, nonce, bad));
+      // A session's earlier statement answers first: a statement waits for the session, never overtakes it.
+      if (waiting.has(mv.as)) await watch(waiting.get(mv.as)!, mv.as, true);
+      const rec = { as: mv.as, state: "done", blockedBy: [] as string[], out: [] as string[], errors: [] as string[] };
+      steps.push(rec);
+      unfinished.add(mv.as);
+      const p = s.send(mv.sql).then((r) => { rec.out = r.out; rec.errors = sqlstates(r.err); unfinished.delete(mv.as); waiting.delete(mv.as); });
+      waiting.set(mv.as, p);
+      const seen = await watch(mv.until === "settled" ? everything() : p, mv.as, mv.until === "settled");
+      rec.state = seen.state;
+      rec.blockedBy = seen.by;
+      const wanted = mv.until === "blocked" ? "blocked" : "done";
+      if (seen.state !== wanted) { halted = { step: i, as: mv.as, wanted, got: seen.state }; break; }
+    }
+    if (halted && !spec.halts) {
+      throw new Error(`sessions: step ${halted.step + 1} (session ${halted.as}) wanted ${halted.wanted} and got ${halted.got}${steps[halted.step].blockedBy.length ? `, blocked by ${steps[halted.step].blockedBy.join(", ")}` : ""} (a case that expects this says halts: true)`);
+    }
+    if (spec.halts && !halted) throw new Error("sessions: the case says halts: true and no step halted (the locking it expects is gone, or the case changed)");
+    let read: string[] = [];
+    if (!halted) {
+      phase = "the sessions answering before the read";
+      await watch(everything(), "", true);
+      phase = "read";
+      if (spec.read) read = await sql(spec.read);
+    }
+    const errors: Record<string, string[]> = {};
+    for (const r of steps) for (const e of r.errors) (errors[e] ??= []).push(r.as);
+    return { steps, errors, read, halted };
+  } finally {
+    clearTimeout(clock);
+    await cleanup();
+  }
+}
+
 async function act(step: Step, now: unknown, kept: Map<string, unknown>): Promise<unknown> {
   if ("throws" in step) {
     try { await fnOf(step.call as string)(...(resolveArg(step.args ?? [], now, kept) as unknown[])); } catch (e) {
@@ -561,6 +840,7 @@ async function act(step: Step, now: unknown, kept: Map<string, unknown>): Promis
     }
     throw new Error(`${step.call} did not throw`);
   }
+  if ("sessions" in step) return await sessions(step.sessions as SessionsSpec);
   if ("call" in step) return await fnOf(step.call as string)(...(resolveArg(step.args ?? [], now, kept) as unknown[]));
   if ("get" in step) return at(now, step.get as string);
   if ("pick" in step) return (step.pick as (string | number)[]).map((p) => at(now, p));
@@ -577,28 +857,30 @@ async function act(step: Step, now: unknown, kept: Map<string, unknown>): Promis
 }
 
 let green = 0;
-for (const [name, c] of mine) {
-  Deno.test(`${suite} > ${name}`, async () => {
-    let now: unknown = undefined;
-    const kept = new Map<string, unknown>();
-    for (const [i, step] of c.steps.entries()) {
-      now = await act(step, now, kept);
-      const why = `step ${i + 1}${step.why ? ` (${step.why})` : ""}`;
-      const want = resolveArg(step.expect, now, kept);
-      if ("expect" in step && !same(now, want)) throw new Error(`${why}: expected ${JSON.stringify(want)}, got ${JSON.stringify(now)}`);
-      if ("near" in step) {
-        const { value, within } = step.near as { value: number; within: number };
-        if (typeof now !== "number" || !Number.isFinite(now) || Math.abs(now - value) > (within ?? 0.05)) throw new Error(`${why}: expected ${value} ± ${within}, got ${now}`);
+if (!ended) {
+  for (const [name, c] of mine) {
+    Deno.test(`${suite} > ${name}`, async () => {
+      let now: unknown = undefined;
+      const kept = new Map<string, unknown>();
+      for (const [i, step] of c.steps.entries()) {
+        now = await act(step, now, kept);
+        const why = `step ${i + 1}${step.why ? ` (${step.why})` : ""}`;
+        const want = resolveArg(step.expect, now, kept);
+        if ("expect" in step && !same(now, want)) throw new Error(`${why}: expected ${JSON.stringify(want)}, got ${JSON.stringify(now)}`);
+        if ("near" in step) {
+          const { value, within } = step.near as { value: number; within: number };
+          if (typeof now !== "number" || !Number.isFinite(now) || Math.abs(now - value) > (within ?? 0.05)) throw new Error(`${why}: expected ${value} ± ${within}, got ${now}`);
+        }
+        const held = resolveArg(step.holds, now, kept);
+        if ("holds" in step && !same(named(now, held), held)) throw new Error(`${why}: expected ${JSON.stringify(held)} in ${JSON.stringify(now)}`);
+        // A missing value is matched as "undefined": a case may assert absence so (`matches: "^undefined$"`).
+        if ("matches" in step && !new RegExp(step.matches as string).test(String(now))) throw new Error(`${why}: expected /${step.matches}/, got ${JSON.stringify(now)}`);
       }
-      const held = resolveArg(step.holds, now, kept);
-      if ("holds" in step && !same(named(now, held), held)) throw new Error(`${why}: expected ${JSON.stringify(held)} in ${JSON.stringify(now)}`);
-      // A missing value is matched as "undefined": a case may assert absence so (`matches: "^undefined$"`).
-      if ("matches" in step && !new RegExp(step.matches as string).test(String(now))) throw new Error(`${why}: expected /${step.matches}/, got ${JSON.stringify(now)}`);
-    }
-    green++;
+      green++;
+    });
+  }
+  // Last, after every case: what the run saw, for the parent to keep if the run ends green.
+  Deno.test(`${suite} > its inputs kept when every case is green`, async () => {
+    if (green === mine.length) await persist(observedTo!, JSON.stringify(snapshot()));
   });
 }
-// Last, after every case: what the run saw, for the parent to keep if the run ends green.
-Deno.test(`${suite} > its inputs kept when every case is green`, async () => {
-  if (green === mine.length) await persist(observedTo!, JSON.stringify(snapshot()));
-});

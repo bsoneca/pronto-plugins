@@ -7,14 +7,20 @@ package billing
 rules: {
 	// ownerOf the author's payout secret: its hash, base64url.
 	owner: "^[A-Za-z0-9_-]{43}$"
-	// A plan's id, its name (at most nameMax code points, holding a character nameText matches: one
-	// that is not tab, newline, form feed, carriage return or space; spelled out because RE2's \s is
-	// ASCII-only while JS's \s and trim() are Unicode), and how often it charges.
+	// A plan's id, its name (at most nameMax code points, well-formed Unicode, holding a character nameText
+	// matches and none nameControl matches), and how often it charges. The blank is spelled out once,
+	// _nameBlank (tab, newline, form feed, carriage return, space), because RE2's \s is ASCII-only
+	// while JS's \s and trim() are Unicode: nameBlank is what a name is trimmed of at either end, nameText
+	// the character that makes it more than blank. nameControl is the C0 and C1 controls bar those blanks
+	// (NUL, ESC, DEL...): a name may not hold one, whatever the payment provider does with it.
 	plan: {
-		id:       "^[a-z][a-z0-9-]{0,31}$"
-		nameMax:  80
-		nameText: "[^\\t\\n\\f\\r ]"
-		interval: ["month", "year"]
+		id:          "^[a-z][a-z0-9-]{0,31}$"
+		nameMax:     80
+		_nameBlank:  "\\t\\n\\f\\r "
+		nameBlank:   "[\(_nameBlank)]"
+		nameText:    "[^\(_nameBlank)]"
+		nameControl: "[\\x00-\\x08\\x0b\\x0e-\\x1f\\x7f-\\x9f]"
+		interval:    ["month", "year"]
 	}
 	// The currencies a plan may be priced in, as Stripe names them, and a price in minor units.
 	currencies: ["usd", "brl", "eur", "gbp"]
@@ -69,7 +75,7 @@ rules: {
 
 rules: {
 	owner: string
-	plan: {id: string, nameMax: int & >0, nameText: string, interval: [...string]}
+	plan: {id: string, nameMax: int & >0, nameBlank: string, nameText: string, nameControl: string, interval: [...string]}
 	currencies: [...=~"^[a-z]{3}$"]
 	price: {min: int & >0, max: int & >price.min}
 	trial: {monthsMin: int & >=1, monthsMax: int & >=trial.monthsMin, remindDays: int & >=1}

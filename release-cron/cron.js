@@ -1,4 +1,4 @@
-import { causes, outcomes } from "./causes.js"; // releaseCron.causes and .outcomes, emitted from release-cron/schema.cue (host.cue)
+import { causes, outcomes, stopDefaults } from "./causes.js"; // releaseCron.causes, .outcomes and .stop (its defaults), emitted from release-cron/schema.cue (host.cue)
 
 // release-cron's rules, apart from what they act on (release-cron.ts runs git, the rehearsal, the
 // release and curl): whether a run is due, whether a change is the app's, which commit is serving,
@@ -226,6 +226,19 @@ export const probe = (spec, status, body, location = null) => {
   return missing.length ? `${spec.path}: ${status} without ${missing.map((m) => JSON.stringify(m)).join(", ")}` : null;
 };
 
+export async function productionErrors(origin, probes, required) {
+  const wrong = [];
+  if (required && !Object.keys(probes).length) return ["no production probes configured"];
+  for (const [name, p] of Object.entries(probes)) {
+    try {
+      const r = await fetch(`${origin}${p.path}`, { headers: p.agent ? { "User-Agent": p.agent } : {}, redirect: p.location ? "manual" : "follow", signal: AbortSignal.timeout(30_000) });
+      const v = probe(p, r.status, await r.text(), r.headers.get("location"));
+      if (v) wrong.push(`${name} ${v}`);
+    } catch (e) { wrong.push(`${name} ${p.path}: ${e.message}`); }
+  }
+  return wrong;
+}
+
 // The probes the release preview (releaseCron.target.preview) is asked: every one but those that say `preview: false`
 // (a probe of a row only production holds, say). Name and spec, in the probes' order.
 export const previewProbes = (probes) => Object.entries(probes).filter(([, p]) => p.preview !== false);
@@ -302,14 +315,20 @@ export const report = (runs) => {
     ...(last.detail?.flaked?.length ? [`  flaked, passed on retry: ${last.detail.flaked.join(", ")}`] : []), ...cost, ...bisected].join("\n");
 };
 
+// The stop's limits (releaseCron.stop, schema.cue) of a config the driver read, in seconds. A config made by an older schema has no `stop` (the driver of a newer pin
+// can read one: `install` run from a checkout ahead of main's, a trial ref, the hand-over to main's script): it gets the schema's defaults, which causes.js emits from the schema (tests.cue checks the file).
+export const stopOf = (cron) => {
+  const { grace, teardown, margin } = { ...stopDefaults, ...(cron && cron.stop) };
+  return { grace, teardown, exitTimeout: grace + teardown + margin };
+};
+
 // The launchd job (a LaunchAgent's plist): `program` with `args`, every `poll` minutes (launchd
 // never starts it while it runs, and after a sleep runs it once), its output appended to `log`,
 // with PATH and the variables in `env`. `ExitTimeOut`: the seconds launchd waits after its TERM before it KILLs the driver (its default is far shorter than a stop's
-// grace of 60 s and a rehearsal's teardown of 5 minutes, release-cron.ts), so a stop launchd asked for is let finish: the keyless wrapper's stop (60 s), the signal loop (STOP_GRACE
-// and a teardown, 360 s) and the reads and the end of the run round them. A preview's `up` and `down` have no limit of their own, so a run's end can still pass it: `install` and `uninstall`
-// refuse while a run holds the lock (release-cron.ts), so no stop of theirs cuts one. The systemd unit's TimeoutStopSec is the same number.
-export const EXIT_TIMEOUT = 600;
-export const plist = ({ label, program, args, poll, log, env }) => {
+// grace and a rehearsal's teardown), so a stop launchd asked for is let finish. `exitTimeout` is releaseCron.stop.exitTimeout (schema.cue), derived there from the same grace, teardown and margin
+// the driver stops its children by. A preview's `up` and `down` have no limit of their own, so a run's end can still pass it: the record `<state>/lock.preview` then stays and the next run stops on it;
+// `install` and `uninstall` refuse while a run holds the lock (release-cron.ts), so no stop of theirs cuts one. The systemd unit's TimeoutStopSec is the same number.
+export const plist = ({ label, program, args, poll, exitTimeout, log, env }) => {
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const str = (s) => `<string>${esc(s)}</string>`;
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -320,7 +339,7 @@ export const plist = ({ label, program, args, poll, log, env }) => {
 	<key>ProgramArguments</key>
 	<array>${[program, ...args].map(str).join("")}</array>
 	<key>StartInterval</key><integer>${poll * 60}</integer>
-	<key>ExitTimeOut</key><integer>${EXIT_TIMEOUT}</integer>
+	<key>ExitTimeOut</key><integer>${exitTimeout}</integer>
 	<key>EnvironmentVariables</key>
 	<dict>${Object.entries(env).map(([k, v]) => `<key>${esc(k)}</key>${str(v)}`).join("")}</dict>
 	<key>StandardOutPath</key>${str(log)}
@@ -335,7 +354,7 @@ export const plist = ({ label, program, args, poll, log, env }) => {
 // scheduler's: the service runs `program` with `args` once and its output is appended to `log`, with the
 // variables in `env`; the timer starts it `poll` minutes after the last start (OnUnitActiveSec; systemd never
 // starts a service while it runs) and once a minute after boot, so a run follows a restart.
-export const systemdUnits = ({ label, program, args, poll, log, env }) => {
+export const systemdUnits = ({ label, program, args, poll, exitTimeout, log, env }) => {
   // A word of a unit file in double quotes: \ and " escaped, and % and $ doubled (specifiers, variables).
   const q = (s) => `"${String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/\$/g, "$$$$")}"`;
   const service = `[Unit]
@@ -343,7 +362,7 @@ Description=release-cron ${label}
 
 [Service]
 Type=oneshot
-TimeoutStopSec=${EXIT_TIMEOUT}
+TimeoutStopSec=${exitTimeout}
 KillMode=mixed
 ExecStart=${[program, ...args].map(q).join(" ")}
 ${Object.entries(env).map(([k, v]) => `Environment=${q(`${k}=${v}`)}\n`).join("")}StandardOutput=append:${log}
@@ -585,7 +604,7 @@ export const verdict = (commit, sig, ev) => {
   return seen.length ? seen.at(-1)[1] : "unknown";
 };
 
-// The JSON-lines files release-cron keeps (runs.jsonl, bisect/bisects.jsonl, bisect/inconclusive.jsonl, bisect/verdicts.v2.jsonl, flaked.jsonl) and the
+// The JSON-lines files release-cron keeps (runs.jsonl, bisect/bisects.jsonl, bisect/inconclusive.jsonl, bisect/verdicts.v3.jsonl, flaked.jsonl) and the
 // ones it reads of others' (the rehearsals' and releases' records), one record a line (PRONTO-991). A line that cannot be read (an append cut off by a
 // crash, two records run together) is reported and skipped; the lines that can be read are kept, and a damaged line is never read as a record, so it
 // decides nothing. `shape` names what a record of that file must be; `line` is the file's own line number, `text` the line cut to 120 characters.
@@ -597,7 +616,7 @@ const recordShapes = {
   bisects: (r) => isObject(r) && isStr(r.of),
   inconclusive: (r) => isObject(r) && isStr(r.of) && isStr(r.commit),
   flaked: (r) => isObject(r) && isStr(r.scenario),
-  verdict: (r) => isObject(r) && isStr(r.commit) && typeof r.kind === "string" && (r.verdict === "good" || r.verdict === "bad") && (r.names === undefined || (Array.isArray(r.names) && r.names.every((n) => typeof n === "string"))),
+  verdict: (r) => isObject(r) && isStr(r.commit) && typeof r.kind === "string" && (r.verdict === "good" || r.verdict === "bad" || r.verdict === "skip") && (r.names === undefined || (Array.isArray(r.names) && r.names.every((n) => typeof n === "string"))),
 };
 export const jsonlParse = (text, shape = "object") => {
   const ok = recordShapes[shape];
@@ -610,7 +629,7 @@ export const jsonlParse = (text, shape = "object") => {
   });
   return { records, lines, damaged };
 };
-// The bisect's verdict ledger: only "good" and "bad" are verdicts.
+// The bisect's verdict ledger: "good", "bad" and "skip" (the named scenarios cannot run on that tree) are verdicts.
 export const ledgerParse = (text) => { const { records, damaged } = jsonlParse(text, "verdict"); return { verdicts: records, damaged: damaged.map((d) => d.why === "not a record" ? { ...d, why: "not a verdict record" } : d) }; };
 // Whether a damaged line sits after a record (`line`: the record's own line number): what it was may have been a later record, so a decision
 // that rests on the record, and on nothing after it, cannot be made. A runs.jsonl line torn after the last release read may be a newer release.
@@ -641,9 +660,11 @@ export const ledgerAppend = (file, record) => {
 };
 
 // The next step of the search over `commits` (oldest first; the commit before them is good, the
-// last is bad), given each one's verdict (`known`: sha -> good|bad|unknown). Done: the first bad
-// commit after the last good one before it, when they are adjacent; else the commit in the middle
-// of those whose verdict is unknown; `range` when none is left to test.
+// last is bad), given each one's verdict (`known`: sha -> good|bad|skip|unknown). A skip (PRONTO-1732: the
+// named scenarios cannot run on that tree) is never tested and says nothing, as in `git bisect skip`: the search goes on
+// past it, and adjacency counts through it. Done: the first bad commit right after the last good one before it;
+// else the commit in the middle of those whose verdict is unknown; `range` (the skips, then the bad commit) when
+// none is left to test, so a bad commit behind only skips is not named as the culprit.
 export const next = (commits, known) => {
   const v = (i) => known[commits[i].sha] ?? "unknown";
   let bad = commits.findIndex((_, i) => v(i) === "bad");
@@ -657,12 +678,51 @@ export const next = (commits, known) => {
   return { test: commits[open[Math.floor((open.length - 1) / 2)]] };
 };
 
+// What a check on one tree may be, decided before it runs, from the tree's own files (PRONTO-1732): a commit is good only when the
+// named scenarios ran and passed on it, so a tree where they cannot run is skipped, never good. `ids` are the tree's scenario ids
+// (null when its export holds none: a fact of the tree's files), `writesVerdict` whether it has tests/scenarios/verdict.ts, `unsure` why the export could
+// not be judged ("" when it could: a failed `cue`, whether killed, out of memory or time, or short of a module it could not fetch, says nothing sure of the tree). {skip: why}, only for what is
+// a fact of the tree and so is saved; {inconclusive: why} when the run, not the tree, may be at fault; or {only: the named ids the
+// tree has}: a partly absent set runs the present ids alone. What the ids ran decides bad or inconclusive, never good: a tree that has only
+// some of the named scenarios is never a good commit (a culprit needs every one passed on the commit before it), the bisect makes it a skip.
+export const planCheck = ({ ids, writesVerdict, unsure = "" }, sig) => {
+  if (!writesVerdict) return { skip: "its tree writes no scenario verdict (older than tests/scenarios/verdict.ts)" };
+  if (unsure) return { inconclusive: unsure };
+  if (!ids) return { skip: "its scenarios export none" };
+  const only = sig.names.filter((n) => ids.includes(n));
+  return only.length ? { only } : { skip: `its tree has none of ${sig.names.join(", ")}` };
+};
+
+// The verdict of a check that ran: `verdict` is the scenarios' own (undefined: none left), `unread` why it could not be read ("" when
+// it could), `code` the command's exit, `only` the named ids it ran (none: an unnamed check, judged by its exit). A named check is bad
+// when one of `only` failed, good when every one passed and none was skipped, cached or run by another lane; anything else judged
+// nothing and is inconclusive (the run stays open, the rule of three).
+export const judge = ({ verdict, unread, code, only }) => {
+  if (unread) return "inconclusive";
+  if (!only.length) return inconclusiveExit(code) ? "inconclusive" : code === 0 ? "good" : "bad";
+  if (!verdict) return "inconclusive";
+  if (verdict.failedIds.some((id) => only.includes(id))) return "bad";
+  return verdict.failed === 0 && !verdict.skipped && !verdict.cached && !verdict.byOtherLane && verdict.passed >= new Set(only).size ? "good" : "inconclusive";
+};
+
+// The note beside a range whose commits but the last are skips, made only when the last release's commit could not run the scenarios (PRONTO-1732): the last commit, the one the check found bad, added the named
+// scenarios, which fail there, and earlier commits cannot run them. `has`: sha -> name -> whether that tree's export has the id, `before` the same for
+// the last release's tree; a missing entry (an export that could not be read) says nothing, and a note is made only when every earlier commit and the
+// release are known to lack the id. {sha, scenario} for each; none for another range.
+export const addedBy = (range, known, names, has, before) => {
+  const last = range.at(-1);
+  const earlier = range.slice(0, -1);
+  if (!last || known[last.sha] !== "bad" || !earlier.every((c) => known[c.sha] === "skip")) return [];
+  return names.filter((n) => before?.[n] === false && has[last.sha]?.[n] === true && earlier.every((c) => has[c.sha]?.[n] === false)).map((n) => ({ sha: last.sha, scenario: n }));
+};
+
 // Whether a bisect may name a commit, from the failing commit's own check: "bad" reproduced the run's
 // failure, and the search goes on; anything else did not, and the why says so. A release failure the
 // check passes showed only in the cloud (the rc preview). A rehearsal failure the check passes came
 // from the run's conditions, not its tree: once every flagd on the machine was killed from
 // outside mid-rehearsal, and the bisect, assuming the failing commit bad, blamed the last PR merged.
 export const unreproduced = (kind, v) => v === "bad" ? null :
+  v === "skip" ? "the failing commit could not run every named scenario, so its failure cannot be reproduced here: not bisected" :
   `the check ${v === "good" ? "passes" : "did not finish"} here on the failing commit: ${kind === "release" ? "a failure only the cloud shows" : "a failure of the run's conditions (a service stopped from outside, the machine), not of a commit"}, not bisected`;
 
 // Whether a failed run's failure is one a bisect cannot decide, whatever it names: a failure that
@@ -693,10 +753,40 @@ export const undecidable = (sig, text, specs, load, cores, flaked = []) => {
 };
 
 // A Linux bisect's own systemd user unit (`systemd-run --user`): the run's unit is KillMode=mixed and ends with its main process, which would SIGKILL a bisect left in the run's cgroup however it was
-// detached. The unit is named after the job's (`<label>-bisect`, --collect frees the name when it ends), runs from `cwd`, and its output goes nowhere, as the detached bisect's did. A unit starts with none
-// of the caller's environment: each name is given as `--setenv=NAME`, which takes its value from systemd-run's own environment (the caller starts it with `env`), so no value is in the process list.
-export const bisectUnit = (label, argv, env, cwd) => ["--user", "--quiet", "--collect", `--unit=${label}-bisect`, `--working-directory=${cwd}`, "--property=StandardOutput=null", "--property=StandardError=null",
+// detached. The unit is named after the job's (`<label>-bisect`), runs from `cwd`, and its output is appended to `log` (a file of the bisect's own, made empty and private before it starts). A unit starts
+// with none of the caller's environment: each name is given as `--setenv=NAME`, which takes its value from systemd-run's own environment (the caller starts it with `env`), so no value is in the process list.
+// No --collect: a unit that failed stays loaded, so the run can read how (bisectUnitState) and then `reset-failed` it; one that finished well is unloaded by systemd itself.
+export const bisectUnit = (label, argv, env, cwd, log) => ["--user", "--quiet", `--unit=${label}-bisect`, `--working-directory=${cwd}`, `--property=StandardOutput=append:${log}`, `--property=StandardError=append:${log}`,
   ...Object.keys(env).map((k) => `--setenv=${k}`), "--", ...argv];
+
+// A unit's own mounts are not the run's: the runner's service maps some programs (deno, mise) over files that are empty everywhere else, and a bisect's unit does not get them. Where a path is mounted over
+// from another file, this is that file's path as the machine sees it (the mount's source on its filesystem, joined to where that filesystem is mounted), from /proc/self/mountinfo; null when `target`
+// is no mount point or its filesystem's own mount is not listed. A caller checks it is the same file (device and inode) before using it.
+const unescMount = (x) => x.replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
+const mountRows = (mountinfo) => (mountinfo ?? "").split("\n").map((l) => l.split(" ")).filter((f) => f.length > 6).map((f) => ({ dev: f[2], root: unescMount(f[3]), at: unescMount(f[4]) }));
+export const bindSource = (mountinfo, target) => {
+  const rows = mountRows(mountinfo);
+  const m = rows.filter((r) => r.at === target).at(-1);
+  if (!m || m.root === "/") return null;
+  const fs = rows.find((r) => r.dev === m.dev && r.root === "/" && r.at !== target);
+  return fs ? `${fs.at === "/" ? "" : fs.at}${m.root}` : null;
+};
+// Whether `target` is a mount point at all in `mountinfo` (a path that is none is one the run and its unit see alike).
+export const mountedAt = (mountinfo, target) => mountRows(mountinfo).some((r) => r.at === target);
+// Whether `target` lies inside a directory that is mounted from somewhere else (a mount of a part of a filesystem, root not "/"): what the run sees there may be empty or other outside it.
+export const mountedInside = (mountinfo, target) => mountRows(mountinfo).some((r) => r.root !== "/" && r.at !== "/" && target.startsWith(`${r.at}/`));
+
+// How a bisect's unit stands, from `systemctl --user show` (LoadState, ActiveState, Result, ExecMainStatus) or null when it could not be read:
+// `running`, `finished` (ended well, or already unloaded after ending well) or `failed` with `what` it ended on, `unreadable` when the text says nothing.
+export const bisectUnitState = (shown) => {
+  if (shown == null) return { state: "unreadable" };
+  const p = Object.fromEntries(shown.split("\n").map((l) => { const i = l.indexOf("="); return i < 0 ? [] : [l.slice(0, i), l.slice(i + 1)]; }).filter((x) => x.length));
+  if (!p.ActiveState) return { state: "unreadable" };
+  if (p.LoadState === "not-found") return { state: "finished" };
+  if (["active", "activating", "reloading", "deactivating"].includes(p.ActiveState)) return { state: "running" };
+  if (p.ActiveState === "failed" || (p.Result && p.Result !== "success")) return { state: "failed", what: p.Result === "exit-code" && p.ExecMainStatus ? `exit ${p.ExecMainStatus}` : (p.Result || "failed") };
+  return { state: "finished" };
+};
 // A bisect's check in the background: `nice -n 19`, under macOS's background QoS (`taskpolicy -b`: the
 // lowest CPU, disk and network priority) where there is one, so a gate or a release always outranks it.
 // Every process the check starts inherits both. `os` is Deno.build.os: Linux has no taskpolicy.
@@ -735,7 +825,7 @@ export const sessionOf = (body) => (body ?? "").match(/local_[0-9a-f]{8}-[0-9a-f
 
 // The bisect's one line, for the run's detail and `report`.
 export const bisectLine = (b) =>
-  `${b.of}: ${b.culprit ? `culprit ${b.culprit.slice(0, 8)}${b.pr ? ` (PR #${b.pr}${b.branch ? `, ${b.branch}` : ""})` : ""}` : b.range ? `narrowed to ${b.range.map((s) => s.slice(0, 8)).join(" ")}` : b.why ?? "undecided"}; checks run ${b.ran ?? 0}, from records ${b.fromRecords ?? 0}${b.notified ? `; told ${b.notified}` : ""}`;
+  `${b.of}: ${b.culprit ? `culprit ${b.culprit.slice(0, 8)}${b.pr ? ` (PR #${b.pr}${b.branch ? `, ${b.branch}` : ""})` : ""}` : b.range ? `narrowed to ${b.range.map((s) => s.slice(0, 8)).join(" ")}${b.olderThanRelease ? "; the fault may be older than the last release" : ""}${(b.added ?? []).map((a) => `; ${a.sha.slice(0, 8)} added ${a.scenario}, which fails there; earlier commits cannot run it`).join("")}` : b.why ?? "undecided"}; checks run ${b.ran ?? 0}, from records ${b.fromRecords ?? 0}${b.notified ? `; told ${b.notified}` : ""}`;
 
 // --- New-feature scenarios: pronto's gcp release ships when only they fail. ---
 

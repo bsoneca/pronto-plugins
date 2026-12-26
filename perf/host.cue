@@ -30,7 +30,7 @@ _configPath:   "shell/hatches/perf/config.js"
 	// promtool lints the rules; Vector runs the collector on a host and its
 	// unit tests (the perf checks).
 	"github:prometheus/prometheus": "v3.5.0"
-	"aqua:vectordotdev/vector":     #PerfVectorVersion
+	"github:vectordotdev/vector":   #PerfVectorVersion
 }
 
 #Host: H={

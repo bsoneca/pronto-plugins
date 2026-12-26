@@ -1,6 +1,6 @@
 // The keys routes in the door's Caddyfile, and the installer that gives an app the service.
 import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
-import { BEGIN, END, GUARD, GUARD_BEGIN, GUARD_END, GUARDED, ROUTES, ROUTES_BEGIN, ROUTES_END, route, routed, SCOPE, SCOPE_API, SCOPE_BEGIN, SCOPE_END, SCOPED } from "./route.ts";
+import { BEGIN, END, GUARD, GUARD_BEGIN, GUARD_END, GUARDED, ROUTES, ROUTES_BEGIN, ROUTES_END, route, routed, SCOPE, SCOPE_BEGIN, SCOPE_END, SCOPE_IN_ROUTE, SCOPE_ROUTE_BEGIN, SCOPE_ROUTE_END, SCOPED, SCOPED_IN_ROUTE } from "./route.ts";
 import { type Config, type Db, keys, sign, STACK_ISSUER } from "./keys.ts";
 
 const caddy = `(app) {
@@ -29,6 +29,14 @@ const caddy = `(app) {
       reverse_proxy {$PRONTO_UPSTREAM_CRUD:crud:3000}
     }
   }
+  handle /electric/* {
+    route {
+      forward_auth {$PRONTO_UPSTREAM_AUTH:auth:9999} {
+        uri /auth/shape/verify
+      }
+      reverse_proxy {$PRONTO_UPSTREAM_ELECTRIC:electric:3000}
+    }
+  }
   handle /billing/* {
     request_body {
       max_size 16KB
@@ -52,7 +60,7 @@ const without = (lines: string[], pairs: string[][]): string[] => {
   }
   return out;
 };
-const ours = [[ROUTES_BEGIN, ROUTES_END], [SCOPE_BEGIN, SCOPE_END], [GUARD_BEGIN, GUARD_END]];
+const ours = [[ROUTES_BEGIN, ROUTES_END], [SCOPE_BEGIN, SCOPE_END], [SCOPE_ROUTE_BEGIN, SCOPE_ROUTE_END], [GUARD_BEGIN, GUARD_END]];
 
 Deno.test("the block is the first lines of the app's own handle /auth/*, and the app's reverse_proxy to auth answers the rest", () => {
   const out = routed(caddy).split("\n");
@@ -70,16 +78,24 @@ Deno.test("the scope guard is the first directive of each data handle, never a t
   for (const path of SCOPED) {
     const at = out.indexOf(`  handle ${path} {`);
     assert(at >= 0, path);
-    assertEquals(out.slice(at + 1, at + 3 + SCOPE.length), [SCOPE_BEGIN, ...SCOPE, SCOPE_END], "no gate in the contract: every handle takes the plain scope guard");
-    const gated = routed(caddy, true).split("\n");
-    assertEquals(gated.slice(gated.indexOf(`  handle ${path} {`) + 1, gated.indexOf(`  handle ${path} {`) + 3 + SCOPE.length), [SCOPE_BEGIN, ...(path === "/api/v1/*" ? SCOPE_API : SCOPE), SCOPE_END], "with a gate, only /api/v1/* asks for the guest refusal (?api=1)");
+    if (SCOPED_IN_ROUTE.includes(path)) {
+      // Where the handle is one `route`, the guard is the first step inside it, ahead of the gatekeeper's forward_auth.
+      assertEquals(out[at + 1], "    route {");
+      assertEquals(out.slice(at + 2, at + 4 + SCOPE_IN_ROUTE.length), [SCOPE_ROUTE_BEGIN, ...SCOPE_IN_ROUTE, SCOPE_ROUTE_END]);
+      assert(out[at + 4 + SCOPE_IN_ROUTE.length].includes("forward_auth {$PRONTO_UPSTREAM_AUTH"), "the gatekeeper's own step follows");
+    } else {
+      assertEquals(out.slice(at + 1, at + 3 + SCOPE.length), [SCOPE_BEGIN, ...SCOPE, SCOPE_END]);
+    }
   }
   assertEquals(out[out.indexOf("  handle /crud/* {") + 3 + SCOPE.length], "    uri strip_prefix /crud");
-  assert(SCOPE.join("\n").includes("forward_auth {$PRONTO_UPSTREAM_KEYS:keys:8702} {\n      uri /auth/keyscope\n      header_up dapr-app-id keys\n      import bounded-auth\n    }"));
-  assert(SCOPE_API.includes("      uri /auth/keyscope?api=1") && !SCOPE.some((l) => l.includes("api=1")));
+  assert(SCOPE.join("\n").includes("forward_auth @authz {$PRONTO_UPSTREAM_KEYS:keys:8702} {\n      uri /auth/keyscope\n      header_up dapr-app-id keys\n      import bounded-auth\n    }"));
+  // Only a request with an Authorization header is asked, so an anonymous one costs the keys service nothing.
+  assertEquals(SCOPE[0], "    @authz header Authorization *");
+  assert(SCOPE[1].startsWith("    forward_auth @authz "));
+  assert(!SCOPE.some((l) => l.includes("api=1")), "the door asks nothing more of a guest's session: the database's check refuses it");
   // Every forward_auth the block adds is inside a handle (four spaces in), none at the door's top level.
   assert(out.filter((l) => l.includes("forward_auth")).every((l) => l.startsWith("    ")));
-  assertEquals(out.filter((l) => l === SCOPE_BEGIN).length, SCOPED.length);
+  assertEquals(out.filter((l) => l === SCOPE_BEGIN).length + out.filter((l) => l === SCOPE_ROUTE_BEGIN).length, SCOPED.length);
 });
 
 Deno.test("the key refusal is the /auth/* guard again, the first directive of the billing handle, in the same form and nowhere else", () => {
@@ -134,8 +150,9 @@ Deno.test("it is idempotent, and replaces an earlier block, the first version's 
   assertEquals(routed(routed(third)), routed(caddy));
   // A data handle the app has dropped since loses its guard, and the others keep theirs.
   const dropped = routed(caddy).replace("  handle /blob-claim/* {\n", "  handle /gone/* {\n");
-  assertEquals(dropped.split("\n").filter((l) => l === SCOPE_BEGIN).length, SCOPED.length);
-  assertEquals(routed(dropped).split("\n").filter((l) => l === SCOPE_BEGIN).length, SCOPED.length - 1);
+  const guards = (text: string) => text.split("\n").filter((l) => l === SCOPE_BEGIN || l === SCOPE_ROUTE_BEGIN).length;
+  assertEquals(guards(dropped), SCOPED.length);
+  assertEquals(guards(routed(dropped)), SCOPED.length - 1);
   const older = routed(caddy).replace(ROUTES_BEGIN, `${ROUTES_BEGIN}\n    # an older routes block`);
   assertEquals(routed(older), routed(caddy));
 });
@@ -145,6 +162,12 @@ Deno.test("a Caddyfile with pronto-billing's block but not its handle line throw
   assertThrows(() => routed(billed), Error, "pronto-billing's block");
   assertEquals(routed(billed.replace("# pronto-billing:begin", "# other")).includes(GUARD_BEGIN), false);
   assert(routed(caddy.replace(/ {2}handle \/billing\/\* \{[\s\S]*?\n {2}\}\n/, "")).split("\n").every((l) => l !== GUARD_BEGIN));
+});
+
+Deno.test("a /electric/* handle that is not one `route` is refused, and an app without the handle is as before", () => {
+  assertThrows(() => routed(caddy.replace("  handle /electric/* {\n    route {", "  handle /electric/* {\n    reverse_proxy x {")), Error, "has no `route {`");
+  const without_ = caddy.replace(/ {2}handle \/electric\/\* \{[\s\S]*?\n {2}\}\n/, "");
+  assertEquals(routed(without_).split("\n").filter((l) => l === SCOPE_ROUTE_BEGIN).length, 0);
 });
 
 Deno.test("a Caddyfile with none of the data handles throws", () => {
@@ -234,7 +257,9 @@ const door = `(bounded-auth) {
     respond 200
   }
   handle /electric/* {
-    respond 200
+    route {
+      respond 200
+    }
   }
   handle /telemetry {
     respond 200

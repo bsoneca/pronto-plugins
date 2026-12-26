@@ -3,12 +3,12 @@
 // app's flags and where they are live, the live value is asked of production's OFREP, and flow.js pendingFlags says
 // which wait for their flip. The line is what `status` and `pronto-devflow flags` print.
 import { cmd } from "../intents/shell.ts";
-import { driftFlags, newPending, pendingFlags, pendingLine, unavailableLines } from "./flow.js";
+import { driftFlags, newPending, pendingFlags, unavailableLines } from "./flow.js";
+import { pendingLine, withVerdicts } from "./flagcases.js";
 import { cueBin, type DevFlow } from "./spec.ts";
 
 type Run = (c: string, args: string[], cwd?: string, env?: Record<string, string>) => Promise<{ ok: boolean; out: string; err: string }>;
 type Flags = Record<string, { default: unknown; note?: string }>;
-type Entries = Record<string, { flags?: string[]; steps?: { flag?: string }[] }>;
 
 export const cacheDir = () => {
   const base = Deno.env.get("XDG_CACHE_HOME") ?? (Deno.env.get("HOME") ? `${Deno.env.get("HOME")}/.cache` : "");
@@ -66,18 +66,33 @@ async function cloneAt(repo: string, run: Run): Promise<string> {
 
 const miseData = () => Deno.env.get("MISE_DATA_DIR") ?? `${Deno.env.get("XDG_DATA_HOME") ?? `${Deno.env.get("HOME") ?? "."}/.local/share`}/mise`;
 
-/** The environment a cue runs in under an app: the CUE the app pins (`cue-lang/cue` in its .mise.toml, as mise installed it) first
- * on the PATH, ahead of the budget wrapper's search, since an app's language version may be newer than the plugins' pin. Undefined
- * (the caller's own environment) when the app pins none or it is not installed. */
-function cueEnv(dir: string, env = Deno.env.toObject()): Record<string, string> | undefined {
+/** The folder of the clone `dir` is in (the nearest one with a .git), else `dir` itself. */
+function cloneRoot(dir: string): string {
+  for (let d = dir;;) {
+    try {
+      Deno.statSync(`${d}/.git`);
+      return d;
+    } catch { /* not this folder */ }
+    const up = d.replace(/\/[^/]*$/, "") || (d.startsWith("/") ? "/" : ".");
+    if (up === d) return dir;
+    d = up;
+  }
+}
+
+/** The environment a cue runs in under an app: the clone's own folder trusted by mise, so the mise that a shim happens to run
+ * (whichever version last reshimmed) does not refuse the app's .mise.toml as untrusted: the versions share one trust store but
+ * record a path differently, and an older one does not recognise a clone a newer one trusted. The CUE the app pins
+ * (`cue-lang/cue` in its .mise.toml, as mise installed it) goes first on the PATH, ahead of the budget wrapper's search, since an
+ * app's language version may be newer than the plugins' pin. Only the clone is trusted, never a caller's checkout or a wider
+ * folder; the caller's own MISE_TRUSTED_CONFIG_PATHS stays in what this returns (appEnv drops it before calling, for the build). */
+function cueEnv(dir: string, env = Deno.env.toObject()): Record<string, string> {
+  const trusted = [env.MISE_TRUSTED_CONFIG_PATHS, cloneRoot(dir)].filter(Boolean).join(":");
   try {
     const pin = /cue-lang\/cue['"]\s*=\s*['"]([^'"]+)/.exec(Deno.readTextFileSync(`${dir}/.mise.toml`))?.[1];
     const bin = `${miseData()}/installs/github-cue-lang-cue/${pin}`;
-    if (!pin || !Deno.statSync(`${bin}/cue`).isFile) return undefined;
-    return { ...env, PATH: `${bin}:${env.PATH ?? ""}` };
-  } catch {
-    return undefined;
-  }
+    if (pin && Deno.statSync(`${bin}/cue`).isFile) return { ...env, PATH: `${bin}:${env.PATH ?? ""}`, MISE_TRUSTED_CONFIG_PATHS: trusted };
+  } catch { /* no pin, or not installed: the caller's own cue */ }
+  return { ...env, MISE_TRUSTED_CONFIG_PATHS: trusted };
 }
 
 // A modular app's modules already built, by directory: the build is a whole run of nu, and the next export in the same clone
@@ -94,7 +109,7 @@ export function appEnv(dir: string): Record<string, string> {
     if (["MISE_DATA_DIR", "MISE_CACHE_DIR", "MISE_GITHUB_TOKEN"].includes(k)) continue;
     if (/^(SAYT_|MISE_|__MISE)/.test(k)) delete env[k];
   }
-  return cueEnv(dir, env) ?? env;
+  return cueEnv(dir, env);
 }
 
 /** A modular app's `modules/build.nu`, which copies each module's exports (gitignored, and read by every CUE the app
@@ -158,7 +173,7 @@ export async function exportOf<T>(dir: string, pkg: string, expr: string, run: R
 
 /** What production's OFREP answers for a flag with no context: its value, or null where it answers none (a flag that is
  * not `client` is a 404). Anything else throws. */
-async function liveValue(url: string, flag: string): Promise<unknown> {
+export async function liveValue(url: string, flag: string): Promise<unknown> {
   const r = await fetch(`${url}/ofrep/v1/evaluate/flags/${flag}`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"context":{}}', signal: AbortSignal.timeout(15000) });
   const body = await r.text();
   if (r.status === 404) return null;
@@ -173,20 +188,20 @@ async function addedAt(dir: string, app: string, flag: string, run: Run): Promis
   return r.out.trim().split("\n").filter(Boolean).pop() ?? null;
 }
 
-/** Whether a scenario (tests/scenarios, in `flags` or a step's `flag`) or a unit case (tests/unit, in `flags`) names each of `names`: what a flip runs, and what `pronto-flags push` refuses a flag without. */
-async function casesOf(dir: string, names: string[], run: Run): Promise<Record<string, boolean | null>> {
-  let scenarios: Entries, unit: Entries;
+/** What a flip of each of `names` is met with, as `pronto-flags cases --json` says it (flags/live.nu `flip-verdict`, the rule `pronto-flags push` asks
+ * of the flag: `production`, `waived`, `scenario only`, `unit only` or `none`), or null where it could not be read. */
+export async function casesOf(dir: string, names: string[], run: Run): Promise<Record<string, string | null>> {
+  const unknown = Object.fromEntries(names.map((n) => [n, null]));
   try {
-    scenarios = await exportOf<Entries>(dir, "tests/scenarios", "scenarios", run) ?? {};
-    unit = await exportOf<Entries>(dir, "tests/unit", "cases", run) ?? {};
+    await buildModules(dir, run);
+    const r = await run(new URL("../bin/pronto-flags", import.meta.url).pathname, ["cases", dir, "--json"], dir, cueEnv(dir));
+    // The cases cannot be read here (a spec that needs its generate step): unknown, never "none".
+    if (!r.ok) return unknown;
+    const said = Object.fromEntries((JSON.parse(r.out.trim().split("\n").pop() ?? "[]") as { flag: string; flip: string }[]).map((c) => [c.flag, c.flip]));
+    return Object.fromEntries(names.map((n) => [n, said[n] ?? null]));
   } catch {
-    // The cases cannot be read here (a spec that needs its generate step): unknown, never "no".
-    return Object.fromEntries(names.map((n) => [n, null]));
+    return unknown;
   }
-  const named = new Set<string>();
-  for (const e of Object.values(scenarios)) for (const f of [...(e.flags ?? []), ...(e.steps ?? []).map((s) => s.flag ?? "")]) named.add(f);
-  for (const e of Object.values(unit)) for (const f of e.flags ?? []) named.add(f);
-  return Object.fromEntries(names.map((n) => [n, named.has(n)]));
 }
 
 /** The pending flags of every app of the flow's `flagsRepo` at origin/main, held ones left out, and the drift (live true, spec false). A failure of the clone throws, naming it; a failure inside one app (its CUE, its OFREP) leaves
@@ -220,7 +235,7 @@ async function pendingIn(flow: DevFlow, now: Date, run: Run) {
       unavailable.push({ app, reason: (e as Error).message });
     }
   }
-  return { pending: pendingFlags(apps, flow.flagsHeld, now), drift: driftFlags(apps), unavailable };
+  return { pending: withVerdicts(pendingFlags(apps, flow.flagsHeld, now), apps) as { app: string; flag: string; age: string; note: string; cases: string | null }[], drift: driftFlags(apps), unavailable };
 }
 
 /** The flags `--new` has reported, kept between runs: one small JSON file of `app/flag` names, written whole to a temporary file and renamed. */

@@ -12,7 +12,16 @@ say: {
 			priority: -10
 			stop: true
 			let dep = [if verb != "generate" {" --generate"}, ""][0]
-			cmds: [{do: "\(_run) --weight \(weight) --what \(verb) -- ./saytw --script bayt-task.nu \(verb)\(dep)"}]
+			// The stamped target skips when the files on disk are as at its last green run, which says nothing of the index: a
+			// leftover loose then staged leaves the stamp whole. So `test` also runs the generated guard, unstamped (PRONTO-4643).
+			// Two commands, so sayt no longer appends the verb's arguments to the first: it hands them over in SAYT_VERB_ARGS, and
+			// `test` spreads them back (`--all`, a suite name) rather than run a cached suite as if asked for.
+			let args = [if verb == "test" {" ...(split-env-args $env.SAYT_VERB_ARGS)"}, ""][0]
+			let run = [if verb == "test" {"use tools.nu [run-mise split-env-args]; run-mise exec -- deno run -A tests/slot.ts --sayt"}, _run][0]
+			cmds: [
+				{do: "\(run) --weight \(weight) --what \(verb) -- ./saytw --script bayt-task.nu \(verb)\(dep)\(args)"},
+				if verb == "test" {{do: "use tools.nu [run-mise]; run-mise exec -- deno run --allow-read --allow-run tests/lint.ts generated"}},
+			]
 		}
 	}
 	integrate: rulemap: budget: {

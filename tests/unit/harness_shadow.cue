@@ -15,16 +15,97 @@ _releaseEntry: "node/engine/release_test.nu"
 _leafA: "node/engine/tests/release/a.nu"
 _leafB: "node/engine/tests/release/b.nu"
 _cross: "node/engine/tests/release/cross.nu"
-_engineFiles: [_inventory, _releaseEntry, _leafA, _leafB, _cross, "node/engine/other", "mise.lock", ".github/other", "errors/test.nu", "unknown/file"]
-// Only one row names the entrypoint and inventory. Both still affect every group.
-_plan: [{name: "a", paths: [_leafA, _releaseEntry, _inventory]}, {name: "b", paths: [_leafB]}, {name: "cross", paths: [_cross, _leafA, _leafB]}]
+_fixture: "node/engine/fixtures/game/code.cue"
+_commonInputs: [_inventory, _releaseEntry, "node/engine/other"]
+_engineFiles: [for f in _commonInputs {f}, _fixture, _leafA, _leafB, _cross, "mise.lock", ".github/other", "errors/test.nu", "unknown/file"]
+_plan: [for g in [{name: "a", paths: [_leafA]}, {name: "b", paths: [_leafB, _fixture]}, {name: "cross", paths: [_cross, _leafA, _leafB, _fixture]}] {
+	name: g.name, paths: [for f in _commonInputs {f}, for f in g.paths {f}]
+}]
 _groups: ["--group a", "--group b", "--group cross"]
 _warm: {reuse: true, plan: _plan, pr: true}
 _flags: "tests/unit/devflow_flags.cue"
 _plugin: ["devflow/flags.ts", "tests/unit/devflow_flags.js"]
 _shared: ["tests/unit/schema.cue", "tests/unit.ts", "tests/unit/select.js", "tests/unit/registry.js", "tests/unit/devflow_new.cue"]
-_mandatory: [{off: true}, {force: true}, {scenarios: true}, {rehearsal: true}, {runtime: "new"}, {noInputs: true}, {change: ".github/other"}, {change: "unknown/file"}, {change: "node/engine/other"}]
+_mandatory: [{off: true}, {force: true}, {scenarios: true}, {rehearsal: true}, {runtime: "new"}, {noInputs: true}, {change: ".github/other"}, {change: "unknown/file"}, {change: "node/engine/other"}, {change: _inventory}, {change: "mise.lock"}]
+_driverFiles: [
+	"harness/files/tests/scenarios.ts", "docs/selection.md", "tests/unit/harness.js", "tests/unit/impact.cue", "release-cron/typecheck_test.sh",
+	"machine/tests/slot_ports_test.ts", "README.md", "bin/pronto-factory", "tests/unit/machine.cue", "tests/unit/machine.js",
+	"tests/unit/factory.js", "tests/unit/factory_controller.cue", "tests/unit/factory_controller.js",
+	"tests/unit/factory_meter.js", "tests/unit/factory_meter_service.cue",
+	"tests/unit/harness.cue", "tests/unit/harness_rehearsal.cue", "tests/unit/harness_select.cue", "tests/unit/harness_shadow.cue",
+]
+_siblings: ["bin/pronto-other", "tests/unit/machine_new.cue", "tests/unit/factory_new.cue", "tests/unit/harness_new.cue", "common/README.md"]
+_oddPath: "other/line\n::warning::##[error]"
+_independentDiffs: [
+	["README.md", "bin/pronto-factory", "bin/pronto-evolution", "docs/pronto-evolution.md", "factory/README.md", "evolution/run.nu", "tests/unit/evolution_disk.js", "tests/unit/factory.js", "tests/unit/factory_comparison.cue", "tests/unit/factory_evolution.cue"],
+	["docs/queue-and-ci.md", "harness/files/tests/slot.ts", "machine/README.md", "machine/watchdog.sh", "tests/unit/machine.cue", "tests/unit/machine.js"],
+	["harness/README.md", "harness/files/tests/lint.ts", "tests/unit/harness.cue", "tests/unit/harness.js"],
+]
 cases: {
+	for action, probe in {
+		reading: {readFile: "bin/pronto-factory", path: "bin/pronto-factory"}
+		listing: {listDir: "bin", path: "bin"}
+		deleting: {deleteFile: "bin/pronto-factory", path: "bin/pronto-factory"}
+	} {
+		"release read trap fails a green command \(action) \(probe.path) and resets for the next group": {suite: "harness", steps: [
+			{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, "bin/pronto-factory", "bin/shared"], [
+				{reuse: true, plan: _plan, readFile: _leafA, summary: "actual=pass result=publish"},
+				_warm & {summary: "Read trap: active on 4 paths\n- group:a: prediction=hit actual=skipped"},
+				probe & {reuse: true, plan: _plan, summary: "group:a: read independent inputs: \"\(probe.path)\""}, _warm,
+			]], expect: [[_groups, [], 0], [[], ["a", "b", "cross"], 0], [_groups, [], 1], [["--group a"], ["b", "cross"], 0]]},
+		]}
+	}
+	"a failed main hit with a dead trap quarantines only the failing group": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
+			{reuse: true, plan: _plan},
+			{reuse: true, plan: _plan, deadTrap: true, failGroup: "b"},
+			_warm & {summary: "group:b: shadow prediction=quarantined"},
+		]], expect: [[_groups, [], 0], [_groups, [], 7], [["--group b"], ["a", "cross"], 0]]},
+	]}
+	"release read trap unavailable runs everything without publishing or reusing": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
+			{reuse: true, plan: _plan, deadTrap: true, summary: "read trap unavailable"}, _warm,
+			{reuse: true, plan: _plan}, _warm & {deadTrap: true}, _warm,
+		]], expect: [[_groups, [], 0], [_groups, [], 0], [_groups, [], 0], [_groups, [], 0], [[], ["a", "b", "cross"], 0]]},
+	]}
+	"factory, machine and harness diffs reuse every group while shared engine edits run all": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, for paths in _independentDiffs for f in paths {f}], [
+			{reuse: true, plan: _plan}, for paths in _independentDiffs {_warm & {also: paths}},
+			_warm & {also: [_releaseEntry, _inventory], summary: "Release input \"\(_inventory)\": read by all groups\n- Release input \"\(_releaseEntry)\": read by all groups"},
+			_warm & {change: "unknown/file", summary: "full run: no group reads these paths and they are not listed as independent: \"unknown/file\""},
+		]], expect: [[_groups, [], 0], for _ in _independentDiffs {[[], ["a", "b", "cross"], 0]}, [_groups, [], 0], [_groups, [], 0]]},
+	]}
+	"release decisions name shared inputs and quote unlisted paths without admitting future siblings": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, for f in _siblings {f}, _oddPath, for f in _shared {f}], [
+			{reuse: true, plan: _plan, summary: "not a pull request"},
+			for f in _siblings {_warm & {change: f, summary: "not listed as independent: \"\(f)\""}},
+			_warm & {also: [_siblings[0], _siblings[1]], summary: "\"bin/pronto-other\", \"tests/unit/machine_new.cue\""},
+			_warm & {change: _oddPath, summary: #""other/line\n::warning::\u0023\u0023[error]""#},
+			_warm & {also: [for f in _siblings {f}, for f in _shared {f}, _oddPath], summary: "and 1 more"},
+			_warm & {change: _inventory, summary: "Release input \"\(_inventory)\": read by all groups"},
+		]], expect: [for _ in ["seed", for f in _siblings {f}, "both", "quoted", "capped", "shared"] {[_groups, [], 0]}]},
+	]}
+	"only fixture readers rerun and independent edits can advance the base": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, for f in _driverFiles {f}], [
+			{reuse: true, plan: _plan}, _warm & {also: _driverFiles},
+			_warm & {change: _fixture, also: _driverFiles, outcome: "fail", summary: "Release input \"\(_fixture)\": read by b, cross"},
+			_warm & {baseChange: _driverFiles[0]}, _warm,
+		]], expect: [
+			[_groups, [], 0], [[], ["a", "b", "cross"], 0],
+			[["--group b", "--group cross"], ["a"], 7],
+			[[], ["a", "b", "cross"], 0], [[], ["a", "b", "cross"], 0],
+		]},
+	]}
+	"groups need a verified baseline and a failed main hit overrides its last successful pass": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", _engineFiles, [
+			{reuse: true, plan: _plan}, _warm & {unverified: true, summary: "no verified baseline"}, _warm & {empty: true},
+			{reuse: true, plan: _plan, baseChange: "errors/test.nu", failGroup: "b", summary: "prediction=hit actual=fail result=quarantine"},
+			_warm & {baseChange: "errors/test.nu", summary: "group:b: shadow prediction=quarantined"},
+		]], expect: [
+			[_groups, [], 0], [_groups, [], 0], [_groups, [], 0], [_groups, [], 7],
+			[["--group b"], ["a", "cross"], 0],
+		]},
+	]}
 	"only named devflow leaves are independent, even when main moved since publication": {suite: "harness", steps: [
 		{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, _flags, for f in _plugin {f}, for f in _shared {f}], [
 			_warm & {change: _flags, summary: "reason=cold"}, {reuse: true, plan: _plan, noInputs: true},
@@ -73,12 +154,14 @@ cases: {
 			{plan: _plan, omit: _inventory, fallback: "no inventory"},
 			{plan: _plan, external: _leafA, fallback: "path outside the repository"},
 			{plan: [{name: "empty", paths: []}], fallback: "missing group inputs"},
+			{plan: [for g in _plan {name: g.name, paths: [for f in g.paths if f != _fixture {f}]}], fallback: "incomplete engine inputs"},
 			// The engine refuses incomplete case coverage even if stdout looks like a plan.
 			{plan: [_plan[0]], planExit: 1, fallback: "planner exited 1"},
 			{invalid: true, fallback: "invalid JSON"},
 			{plan: [{name: "unsafe", paths: ["../outside"]}], fallback: "path outside the engine inventory", outcome: "fail"},
 		]], expect: [
 			[false, true, true, 0], [true, true, true, 0], [true, true, true, 0],
+			[true, true, true, 0],
 			[true, true, true, 0], [true, true, true, 0], [true, true, true, 7],
 		]},
 	]}
@@ -134,6 +217,9 @@ cases: {
 			["miss", "pass", "readonly", 0, true], ["miss", "pass", "readonly", 0, true],
 			["hit", "pass", "verified", 0, true], ["miss", "fail", "readonly", 1, true],
 		], leaked: false}},
+	]}
+	"a run skipped on a hit ends by itself, so deno reports its line instead of losing it to an exit (PRONTO-4372)": {suite: "harness", steps: [
+		{call: "harness.skipEnds", args: [_sample], expect: [for _ in [1, 2, 3, 4, 5, 6] {[true, true]}]},
 	]}
 	"a Node filesystem read escapes the Deno trace, so a matching PR still catches the failure": {suite: "harness", steps: [
 		{call: "harness.shadowRuns", args: [[

@@ -63,6 +63,9 @@ setups: [Name=string]: #Setup & {name: Name}
 		// Pins its uid (and gid, which is the same number), for what must name it before the account exists: another
 		// account's pool uid in STACK_HOLD_POOLS. Unpinned, `apply` takes the first free one from 510.
 		uid?: int & >=510 & <1000
+		// Linux: the account keeps a systemd user manager with no login (loginctl enable-linger), which what its jobs run in the user's session needs, such as rootless podman's socket
+		// (/run/user/<uid>/podman/podman.sock). Every step that stops the account turns it off (the quiesce), so the apply turns it on again with the account's daemons.
+		linger?: bool
 		if role == "owner" {existing: true}
 		if existing {role: "owner"}
 		if !existing {group: Login}
@@ -112,21 +115,21 @@ setups: [Name=string]: #Setup & {name: Name}
 	// and the runner's `labels`.
 	// No two runners share an account: an account's processes are quiesced for one runner's lock, and a second
 	// runner's jobs of the same account would be among them.
-	// One exception: a runner that says `sharesAccount` is a second instance of an account's runner (two jobs of one app's account at once: PRONTO-2544's aprende beside Studio), under a
-	// runner name, folder, daemon and registration of its own; it must name an account another runner (not itself a sharer) already has. Applying either quiesces the account, so it is done
-	// between releases.
+	// One exception: a runner that says `sharesAccount` is another instance of an account's runner (jobs of one account at once: aprende beside Studio, and on Linux one instance per app a
+	// release job may carry), under a runner name, folder, daemon and registration of its own; it must name an account another runner (not itself a sharer) already has. An account may have
+	// several. Applying any of them quiesces the account, so it is done between releases: the step is held while any runner of the account is busy, and the others are started again after.
 	_hostUsers:     [for _, r in hostRunners if r.user != "" && !r.sharesAccount {r.user}]
 	_sharerOrphans: [for _, r in hostRunners if r.sharesAccount && (r.user == "" || !list.Contains(_hostUsers, r.user)) {r.user}] & []
-	// At most one sharer per account (a third instance would need its own reasoning about the quiesce).
-	_sharers:       [for _, r in hostRunners if r.sharesAccount {r.user}]
-	_sharersOnce:   true & list.UniqueItems(_sharers)
 	_hostUsersOnce: true & list.UniqueItems(_hostUsers)
 	hostRunners: [Name=#DNS]: {
 		// The account the runner runs as, a LaunchDaemon's UserName or a systemd unit's User (host.cue). Empty: the
 		// applier's own, a LaunchAgent in their session, exactly as before.
 		user: *"" | #Login
-		// A second runner of the same account (see _hostUsersOnce): same `user`, another name.
+		// Another runner of the same account (see _hostUsersOnce): same `user`, another name.
 		sharesAccount: *false | bool
+		// A Linux unit's read-only bind mounts (systemd's BindReadOnlyPaths, `source:target`): how a tool the account installs appears on
+		// the root-owned PATH (/usr/bin:/bin) its jobs run with. The target is a file that exists already (root's, empty).
+		bindReadOnly?: [...=~"^/[A-Za-z0-9._/-]+:/[A-Za-z0-9._/-]+$"]
 		// What a runner takes: the workflows (at their ref, on their events) its job-started hook lets
 		// run. A runner of a non-`pr` account must name at least one (it fails closed: such a runner
 		// without a policy cannot be written), and a `repo`, since an organization's runner has no
@@ -174,7 +177,12 @@ setups: [Name=string]: #Setup & {name: Name}
 	if cluster.host != _|_ {
 		hostService: *{macos: "launchd", linux: "systemd"}[cluster.host.os] | "launchd" | "systemd"
 		if cluster.host.os == "linux" {hostService: "systemd"}
-		if cluster.host.os == "macos" {hostService: "launchd"}
+		if cluster.host.os == "macos" {
+			hostService: "launchd"
+			// A launchd plist has no bind mounts.
+			hostRunners: [string]: bindReadOnly?: _|_
+			accounts: [string]: linger?: _|_
+		}
 	}
 
 	// The jobs' default PATH: Homebrew's on a Mac, none on Linux.

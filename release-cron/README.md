@@ -87,7 +87,7 @@ existed, so an app that names none of them runs as it did.
 ## A run
 
 1. **prepare**: main is fetched into the run's own worktree (`~/.cache/pronto/release-cron/<app>/wt`,
-   never a checkout a person or session works in), reset to `refs/release-cron/<app>/main` (the app's own ref of the shared repository, so no two apps' fetches write one ref: PRONTO-962) and cleaned. Main
+   never a checkout a person or session works in), reset to `refs/release-cron/<app>/main` (the app's own ref, so no two apps' fetches write one ref: PRONTO-962, of a bare repository of its own, `~/pronto-release-cron/<app>/repo.git`, made once from the clone the script is in and fetched from origin's address, PRONTO-4379: a checkout registered in a runner's clone read the token that clone's config holds while a job's checkout runs, and went with the runner's folder; one an earlier release-cron registered there is made again in it) and cleaned. Main
    is compared with the commit of the newest run that **released** (`runs.jsonl`), while the
    revision it confirmed still takes 100% of the traffic. When nothing under the app's `watch`
    paths (the app's folder by default) changed since that commit, the run **skips**. A failed
@@ -253,6 +253,12 @@ starts `release-cron.ts <app> bisect` as a process of its own, one at a time (`b
 own checkout (`bisect/wt`, never the run's `wt`); `bisect [--dry] [<run's start>]` does it by hand,
 `--dry` runs nothing, tells nobody and writes nothing, and `--no-notify` runs the checks and records them but tells nobody. `gh` (and the push) use the run's own login. Under launchd that is the machine owner's gh login, and bisect is detached. Under CD (`GITHUB_ACTIONS`) it is the release job's `GH_TOKEN`: a runner started with `SessionCreate` cannot reach the owner's login in the keychain, and the token dies with the job. So there bisect runs in the foreground once the run's lock is let go, and the job lasts until bisect ends.
 
+On Linux the bisect is a systemd user unit (`<label>-bisect`), which does not get the mounts of the runner's service: a service may map its own deno and mise over files that are empty everywhere else, so the unit would
+exit 126 on them. The run puts what is real outside those mounts under `bisect/bin` (a link to the mount's source file when `/proc/self/mountinfo` names it and it is the same file, else a copy renamed into place, at every start;
+each is run with `--version` first), starts the unit with that deno and with `bisect/bin` first on its PATH, and sends the unit's output to `bisect/bisect.log` (private, emptied at each start). For a few seconds after
+the start the run reads the unit's state: one that ended at once is said in the run's output with its exit and the log's name, and told through `notify` (never the log's text); one that finished with exit 0 or is going
+is not; one that cannot be read is said as unknown. None of it fails or delays the run past those seconds. A bisect unit still going from an earlier run is left alone (said, nothing started, its log kept). A tool is resolved to its real path first; with no readable mount table, or inside a directory mounted from elsewhere, it is copied, and each is staged under its own name (mise acts by the name it is called by) before it is renamed into place. Where there is no systemd user manager the bisect is detached as on a Mac.
+
 A bisect started by a cd run reads no GitHub login: the job's token is not handed on (it ends with the job) and the login Keychain is locked with the screen, so git's osxkeychain helper fails with -25308
 (PRONTO-888). Its opening fetch then says so and goes on with the commits the failed run fetched into the same repository (`keychainLocked` in `cron.js`); any other fetch failure still stops it.
 A squash's trailing `(#N)` is read before the merge form: a squash of a branch titled `Merge pull request #12 …` is its own pull request's, not #12's.
@@ -260,12 +266,13 @@ A squash's trailing `(#N)` is read before the merge form: a squash of a branch t
 1. The range is the first-parent merges of `main` between the newest run that released and the
    failed run's commit. The failure's signature is its kind (`release`: release@gcp or its confirm;
    else `rehearsal`) and the scenarios its output marks `✗ <name> (…s) at step`.
-2. Each merge is read from the records first, as good, bad or unknown: pronto's release records
+2. Each merge is read from the records first, as good, bad or unknown: for a failure that names no scenario, pronto's release records
    (`~/.cache/pronto/releases/`: live is good, a failed rc test run bad) for a release failure, the
    rehearsal records (`~/.cache/pronto/rehearsals/`: passed, failed) for a rehearsal failure, a dirty
-   tree none, plus the verdicts earlier bisects ran (`bisect/verdicts.v2.jsonl`, the v2 ledger: a verdict an older rule saved is never
-   read, and a line that cannot be read (an append cut off, two records run together) is skipped and said in the process's output (once per line; the automatic bisect's goes nowhere, its stdout and stderr are null), told through `notify` once per set of damaged lines (`bisect/damage-told.jsonl` keeps the sets told), and recorded as `damaged` in the bisect's record: the verdicts that can be read are kept, and a damaged line is neither good nor bad. A damaged `runs.jsonl` line after the last release the bisect read may have been a newer release, so the bisect names nobody and records nothing (the next readable release clears it); a damaged verdict line after verdicts a culprit rests on does the same, for it may hold the newer verdict of a commit. An append starts a line of its own after a tail with no newline, so one torn write damages one line only; a ledger file that cannot be read at all still stops the bisect unrecorded). `runs.jsonl`, `bisect/bisects.jsonl`, `bisect/inconclusive.jsonl` and `flaked.jsonl` are read and appended the same way, and the records of others' files (the rehearsals', the releases') are read the same way: a damaged line is said once per process, skipped and read as no record, never as a run, a settled bisect or a try; a file that cannot be read at all is said and read as empty (`inconclusive.jsonl`'s still stops the bisect).
-3. For the middle merge the records leave unknown, `#Cron.bisect.command` (`./saytw integrate@local`)
+   tree none; for a failure that names scenarios those records say nothing (they do not say which scenarios ran), so only the verdicts earlier bisects ran count (the same ledger for both: `bisect/verdicts.v3.jsonl`, the v3 ledger: a verdict an older rule saved is never
+   read, and the ledger holds `good`, `bad` and `skip`, and a line that cannot be read (an append cut off, two records run together) is skipped and said in the process's output (once per line; the automatic bisect's goes to `bisect/bisect.log` on Linux, nowhere elsewhere), told through `notify` once per set of damaged lines (`bisect/damage-told.jsonl` keeps the sets told), and recorded as `damaged` in the bisect's record: the verdicts that can be read are kept, and a damaged line is neither good nor bad. A damaged `runs.jsonl` line after the last release the bisect read may have been a newer release, so the bisect names nobody and records nothing (the next readable release clears it); a damaged verdict line after verdicts a culprit rests on does the same, for it may hold the newer verdict of a commit. An append starts a line of its own after a tail with no newline, so one torn write damages one line only; a ledger file that cannot be read at all still stops the bisect unrecorded). `runs.jsonl`, `bisect/bisects.jsonl`, `bisect/inconclusive.jsonl` and `flaked.jsonl` are read and appended the same way, and the records of others' files (the rehearsals', the releases') are read the same way: a damaged line is said once per process, skipped and read as no record, never as a run, a settled bisect or a try; a file that cannot be read at all is said and read as empty (`inconclusive.jsonl`'s still stops the bisect).
+3. For the middle merge the records leave unknown, `./saytw setup` runs first in that commit's tree (the bisect's checkout is kept across checks, and only setup fetches what a moved pin needs, such as the PGlite runtime:
+   a check without it fails on that and would blame an innocent commit; a failed setup is inconclusive, below. Setup runs under the check's own beat and watch, so a run that takes the lock meanwhile is yielded to, and under a 30-minute ceiling that ends its whole process group: one that never ends would hold the bisect's lock for ever), then `#Cron.bisect.command` (`./saytw integrate@local`)
    runs in that commit's tree with `ONLY=<the failed scenarios>`, `SCENARIOS_ALL=1` and `SLOW=1`, as a plain claim on the
    machine's slots (the app's `tests/slot.ts`): it waits for release-active like any job, never holds
    it, never carries `STACK_PRIORITY=release`. Neither a check nor the bisect has a time limit (an old `bisect.minutes` or
@@ -275,13 +282,23 @@ A squash's trailing `(#N)` is read before the merge form: a squash of a branch t
    - The check starts clean: nothing inherited narrows or hands it off (`ONLY`, `ONLY_ABSENT`, a scenario queue, a slot or
      stack, `FLAG*`, `INTEGRATE_LOCAL_DRIVERS`), so it never stamps the tree for a release.
    - A named failure is judged by the scenarios' own verdict (`SCENARIOS_VERDICT`, a private temp dir) alone: bad when a named
-     scenario failed, good only when every named scenario the tree has ran there and passed (none skipped, cached or run by another
-     lane). Named scenarios the tree lacks (`ONLY_ABSENT=pass`) cannot have failed there.
-   - A check that judged nothing (exit 3, 124, 126, 127, a signal or 128 and above, or an unreadable or missing verdict from a
-     tree that writes verdicts) is inconclusive: it is written to `bisect/inconclusive.jsonl` and the run stays open for the next
+     scenario failed, good only when every named scenario ran there and passed (none skipped, cached or run by another
+     lane). What runs is decided before the check, from the tree's own files (`planCheck`): `ONLY` is the named scenarios the tree's
+     export has (a partly absent set runs the present ones alone), and the commit is a **skip** when they cannot run there: no
+     `tests/scenarios/verdict.ts`, no scenario folder or `.cue` file, an export that ends with no scenario in it, or none of the named in the export. A skip is never good and
+     never bad: it is not tested, the search goes on past it and adjacency counts through it (`git bisect skip`), and it is saved
+     in the ledger as `skip`. Only a fact of the tree's own files is saved so: an export that fails is inconclusive (below), however it fails, because
+     `cue` exits 1 for a module it could not fetch or a registry that did not answer as for an error in the commit. A tree that has only some of the named scenarios says bad when one it has fails, and is a skip when those pass: good needs every named scenario to have run and passed. For a failure that names scenarios a rehearsal or release record never makes a commit good (it does not say which scenarios ran): only the bisect's own ledger does, so each commit the search rests on is checked here. The last release's commit, which the first commit of the list rests on, is checked once (or read from the ledger) when the result starts at that commit: if its tree lacks a named scenario the result is a range, the release's commit is listed as not tested, and the report says the fault may also be older than that release; if it fails there too, nobody is named. A range that holds skips names no single commit: the report says
+     which commits were not tested, and when the last release could not run them and the last commit of the range added them it says so as a note beside the range
+     (`X added <id>, which fails there; earlier commits cannot run it`), made from each tree's exported ids (never a text search) and only when every earlier commit of the range and the last release are known to lack the id (a tree whose export cannot be read, or a git failure while reading it, says nothing, so no note; a dry run makes none, it never moves the shared checkout). After a good commit there is no note: an id may have been gone for a while and back. A failing commit the scenarios cannot run on is not
+     bisected, and names nobody.
+   - A check that judged nothing (a failed `./saytw setup`, exit 3, 124, 126, 127, a signal or 128 and above, an unreadable or missing verdict from a
+     tree that writes verdicts, a named check whose scenarios did not all run and pass (one skipped, cached or run by another lane), or a scenario export the run itself broke) is inconclusive: it is written to `bisect/inconclusive.jsonl` and the run stays open for the next
      bisect, twice; the third inconclusive check records the bisect as stopped, no commit named.
+   - A scenario an older commit marks as a known gap (`knownGap`) is said apart in the verdict and counts as neither passed nor failed, so a named check over it never reaches "every named scenario passed": it is inconclusive, and three tries end the bisect.
+   - A stat of `tests/scenarios/verdict.ts` that fails for any reason but the file not being there, a scenario folder that cannot be read, and an export that fails, is cut short or does not parse are inconclusive too, never a skip; the failing commit's own export is the same (three tries, nothing recorded before).
    - A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as `the rehearsal gave no verdict`: it is never
-     bisected.
+     bisected, so the lead is told through `notify` (once for a commit and exit code: the same commit retried says no more; a run only stopped by a signal tells no one).
    - A rehearsal ended past its ceiling (`hung`, step 3) is the same: no verdict of the tree, never bisected.
 4. The culprit is mapped to its pull request (`Merge pull request #N from …`, or a squash's trailing `(#N)`). The pull request gets a
    comment; a notes file goes to the author session when the PR body names one (`local_<uuid>`) and
@@ -323,6 +340,14 @@ it skips when `serving` already names main's head, releases with `release`, and 
 `serving` names the head and the probes answer. `ready` is not read. aprende, on Cloudflare Pages,
 uses it. An app without `target` is `{kind: "cloud-run"}` and runs exactly as before.
 
+Set `target.markVerified` to a command when the deployment keeps a separate verification record.
+`serving` then prints the serving commit followed by the verified commit (absent until verified).
+After all production probes pass, the driver appends the serving commit to `markVerified` in the
+app folder. The command must refuse a changed deployment. The driver reads both commits back.
+Missing probes, a failed probe, or an unconfirmed write fails the run and leaves the deployment
+in place. The next eligible run retries verification without deploying if the watched tree is
+unchanged. Targets without this record keep their existing confirmation loop.
+
 `servingAfterRelease` (default `false`) says that `serving` reads a ref the release command writes only after the
 release finished. Only then is a `release` that exits 255 (ssh's own failure, PRONTO-758) read as possibly landed: the
 run reads `serving` for about 15 min and goes on to confirm if it names the head. Otherwise 255 fails the release, as
@@ -348,7 +373,7 @@ deno run -A release-cron/release-cron.ts brawl-chess pause      # runs skip (log
 deno run -A release-cron/release-cron.ts brawl-chess resume
 deno run -A release-cron/release-cron.ts brawl-chess uninstall  # the launchd job (or systemd timer) removed
 ```
-The launchd job carries `ExitTimeOut` 420 (PRONTO-3268): launchd KILLs a driver that is still running that many seconds after its TERM, so a stop's grace (a minute, and 5 minutes for a rehearsal's teardown) is let run. `install` again writes it into an installed job.
+The stop's limits are written once, in `releaseCron.stop` (schema.cue), in seconds: `grace` (60, what a child the driver stops is given before KILL; on a signal, every child's, the rehearsal's too), `teardown` (300, the rehearsal's grace when the driver itself stops it, for the ceiling, a failed preview or a failed log; on a signal it only extends how long the driver waits) and `margin` (240, at least 120: the keyless wrapper's stop, up to 60 s before the grace clock starts, and the end of the run). The scheduler's wait is derived from them, never set: `exitTimeout` = grace + teardown + margin (600 by default), the launchd job's `ExitTimeOut` (PRONTO-3268) and the systemd unit's `TimeoutStopSec`; the driver stops its children by the same `grace` and `teardown`. A change of `stop` on main reaches the driver at its next run, but an installed job keeps its old wait until `install` runs again. A preview's `up` and `down` have no limit of their own (a stop never cuts a remote deployment short), so a run whose stop comes during one can pass `exitTimeout`: the scheduler KILLs the driver, `<state>/lock.preview` stays, and the next run stops on it, printing the record's path and the `down` to run in its directory (PRONTO-1182: an automatic `down` was considered and refused, since a driver that is gone says nothing of the deployment it started over ssh).
 
 Run these from the app's folder (`apps/brawl-chess`), where mise supplies deno and cue.
 Pausing is a file, `~/.cache/pronto/release-cron/<app>/paused`, so `touch` and `rm` work too.

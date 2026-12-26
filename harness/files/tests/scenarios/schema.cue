@@ -79,6 +79,19 @@ select: {
 	live: [...string] | *[]
 	outside: [...string] | *[]
 }
+
+// What a page error does to a run: by default it fails its scenario. `reportOnly` is for an app that cannot yet: it maps each open issue key (the bug
+// behind it) to the exact message of the page error (the whole message, no pattern). A thrown error with one of those messages is printed with its key
+// and does not fail; any other thrown error fails (a message belongs to one key). A declared error (`expectPageErrors`) that did not come, and a page that did not answer, still fail.
+pageErrors: {
+	reportOnly?: close({[=~"^[A-Z][A-Z0-9]*-[0-9]+$"]: string & !=""})
+	if reportOnly != _|_ {
+		_named: len(reportOnly) & >0
+		// One message, one key: two keys for the same text would say which issue it is by the order of the map.
+		_distinct: list.UniqueItems([for _, m in reportOnly {m}]) & true
+	}
+}
+
 // The stack's database, for a `database` step (POSTGRES_DB, where set, wins).
 database?: string
 // The app's passkey sign-in, for a `signIn` step: what opens it (the first of them shown) and its
@@ -90,7 +103,9 @@ scenarios: [string]~(Id,_): #Scenario & {id: Id}
 // A person: each in a browser of its own, a guest the terminal mints at boot, or an account once its
 // steps sign it up. On the app's `screen`, or the one of its `screens` it names; in the app's
 // `locale`, or its own.
-#Actor: {name: string, device?: string, locale?: string}
+// `expectPageErrors`: the full messages (exact; the literal {run} is the run's id, nothing else is a pattern) of the uncaught errors, unhandled rejections or reportError calls its page throws on purpose, one
+// the scenario provokes (never to quiet an error the app does not mean to throw). Each is no failure; one that does not occur is.
+#Actor: {name: string, device?: string, locale?: string, expectPageErrors?: [...string]}
 
 #Scenario: {
 	id: string
@@ -165,20 +180,24 @@ scenarios: [string]~(Id,_): #Scenario & {id: Id}
 	production?: true
 	if production != _|_ {
 		_one: true & (len(actors) <= 1)
-		_barred: [for s in steps for k, _ in #barred if s[k] != _|_ {k}]
+		// Every rule below but `_signsIn` holds each step at every level: those of `together` and `any` run against production as the
+		// top-level ones do (`_in1`..`_in3`; a fourth level is refused above), so a write nested in one is a write.
+		_all: list.Concat([steps, _in1, _in2, _in3])
+		_barred: [for s in _all for k, _ in #barred if s[k] != _|_ {k}]
 		_barred: []
 		// The one write-shaped call a production scenario may make is a flag's evaluation, read-only by what it is: an anonymous POST
 		// to /ofrep/v1/evaluate/flags/<name> with no body but the evaluation context, which reads a flag's value and changes nothing
 		// (#OfrepEvaluation). Any other non-GET step is a write.
-		_writes: [for s in steps if s.http != _|_ if s.http.method != "GET" if !(s.http.anon != _|_ && (s.http & #OfrepEvaluation) != _|_) {s}]
+		_writes: [for s in _all if s.http != _|_ if s.http.method != "GET" if !(s.http.anon != _|_ && (s.http & #OfrepEvaluation) != _|_) {s}]
 		_writes: []
+		// Only a top-level `signIn` counts as signing in: the runner and a flip read it there alone (readOnly in scenarios.ts, `signs` in live.nu).
 		_signsIn: [for s in steps if s.signIn != _|_ {s}]
 		if len(_signsIn) == 0 {
 			// A page it may open reads only (PRONTO-419): the runner's browser aborts every request that writes and fails the run
 			// on a refused /auth/ or /crud/ call, so what is barred here is every gesture (click, fill, ...), not a look.
-			_page: [for s in steps if s.http == _|_ if len([for k in _readKinds if s[k] != _|_ {k}]) == 0 {s}]
+			_page: [for s in _all if s.http == _|_ if len([for k in _readKinds if s[k] != _|_ {k}]) == 0 {s}]
 			_page: []
-			_signed: [for s in steps if s.http != _|_ if s.http.anon != true {s}]
+			_signed: [for s in _all if s.http != _|_ if s.http.anon != true {s}]
 			_signed: []
 		}
 	}
@@ -300,6 +319,7 @@ _expects: {
 	attached: {attached: #Sel} // in the page, shown or not
 	never: {never: string} // no address the page (this tab, since a `revisit`) has asked for so far holds this
 	asked: {asked: string} // an address the page (this tab, since a `revisit`) has asked for holds this
+	blocked: {blocked: {path: string, matches: string}} // a request a `block` refused (this tab, since a `revisit`) has this in its path and this pattern in its path and query, or in its body (each alone): the page it left is not read, a refused navigation having replaced it with the browser's error page, and a failure names the method, path and query, never the body
 	count: {count: {of: #Sel, is?: int, atLeast?: int}}
 	text: {text: {of: #Sel, is?: string, has?: string, msg?: string}} // msg: a key of the app's `messages`
 	value: {value: {of: #Sel, is: string}}
@@ -324,7 +344,8 @@ _http: {
 		// On the app's door, or a whole URL on another origin (a published game's address), which is asked
 		// as no one in a request context of its own (no session, cookie, header or body), keeps nothing and
 		// follows no redirect: a 3xx is its answer. A path on the door follows redirects onto its own host
-		// or a name under it, on any port, and no further.
+		// or a name under it, on any port, and no further; a write is asked again only after a 301, 302 or 303 (as GET); any
+		// other 3xx, 307 and 308 above all, is the step's answer.
 		path: string
 		// Sent as JSON, or as it is when a string.
 		body?: _

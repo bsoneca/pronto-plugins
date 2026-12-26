@@ -22,25 +22,46 @@ state=${DAPR_HEAL_STATE:-/var/lib/pronto/dapr-heal}
 # shellcheck disable=SC2086 # KUBECTL is words: "k3s kubectl"
 k() { $KUBECTL --request-timeout=30s "$@"; }
 
-# One live sweep at a time, on a lock file beside the state folder (a file inside it would be read as a mark): a sweep that starts while another
-# runs ends at once, clean. Where flock is not installed (a laptop) there is none.
+# A file's time, as seconds since 1970 (GNU stat, else BSD's).
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+
+# One live sweep at a time, on a lock file beside the state folder (a file inside it would be read as a mark). A sweep that starts while another
+# runs ends at once; clean while that one is young, an error once it has held the lock past the cooldown (a sweep that hangs would otherwise hold
+# it for ever and every later run say "nothing to do"; the service's TimeoutStartSec ends the hung one where systemd runs it). The lock file's
+# time is the holder's start: it is opened for append so a sweep that loses the lock does not move it, and the holder touches it once it has the
+# lock. Where flock is not installed (a laptop) there is none.
 if [ "$dry" != 1 ] && command -v flock >/dev/null 2>&1; then
   mkdir -p "$(dirname "$state")"
-  exec 9>"$state.lock"
+  exec 9>>"$state.lock"
   rc=0
   flock -n -E 200 9 || rc=$?
   case $rc in
-    0) ;;
-    200) echo "dapr-heal: another sweep holds $state.lock: nothing to do"; exit 0 ;;
+    0) touch "$state.lock" || { echo "dapr-heal: $state.lock could not be touched: no sweep" >&2; exit 1; } ;;
+    200)
+      if ! held_since=$(mtime "$state.lock"); then echo "dapr-heal: another sweep holds $state.lock and its age could not be read" >&2; exit 1; fi
+      held=$(( $(date +%s) - held_since ))
+      if [ "$held" -ge $((COOLDOWN_MINUTES * 60)) ]; then
+        echo "dapr-heal: another sweep has held $state.lock for $((held / 60)) minutes, past the cooldown of $COOLDOWN_MINUTES: it is hung and no sweep runs" >&2
+        exit 1
+      fi
+      echo "dapr-heal: another sweep holds $state.lock: nothing to do"; exit 0 ;;
     *) echo "dapr-heal: flock on $state.lock failed ($rc): no sweep" >&2; exit 1 ;;
   esac
 fi
 
-# A mark's time, as seconds since 1970 (GNU stat, else BSD's).
-mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
-# What was written is on the disk before a name points at it, and the name is, before the sweep says it rolled: coreutils' sync takes files and
-# a folder; elsewhere a plain sync does.
-flush() { sync "$@" 2>/dev/null || sync; }
+# What was written is on the disk before a name points at it, and the name is, before the sweep says it rolled. Where sync takes files and a folder
+# (coreutils; asked of its help text once, which touches no disk, so an I/O error cannot be read as "takes no files") a failed sync of them fails the
+# write: an I/O error is never covered by a plain sync. Elsewhere a plain sync does.
+case "$(LC_ALL=C sync --help 2>&1)" in *FILE*) sync_files=1 ;; *) sync_files=0 ;; esac
+flush() {
+  if [ "$sync_files" = 1 ]; then sync "$@"; else sync; fi
+}
+
+# A write that was cut short (a kill, a power cut) leaves its temporary mark, a dot name no workload has and the marks' globs skip, so it would stay for
+# ever. The lock is held, so none is a live write's: they go, and one that cannot be removed fails the run.
+if [ "$dry" != 1 ] && [ -d "$state" ]; then
+  rm -f "$state"/.tmp.* || { echo "dapr-heal: the temporary marks in $state could not be removed" >&2; failed=1; }
+fi
 
 stamp='^(20[0-9][0-9])-([0-9][0-9])-([0-9][0-9])[ T]([0-9][0-9]):([0-9][0-9]):([0-9][0-9])(\.[0-9]+)? ?(Z|([+-])([0-9][0-9]):?([0-9][0-9]))$'
 # A creation time (RFC 3339) as seconds since 1970; fails on anything else.
@@ -253,7 +274,12 @@ while IFS='|' read -r ns name phase deleting created owner containers puid opt; 
   # The injector adds the sidecar when the pod is admitted, so a bare pod stays bare; the grace is only for a pod whose
   # creation time cannot be told from one being created this second: it is not judged, but its workload is still not healthy
   # (its mark, below, stays).
-  # A creation time that cannot be read is no age: the sweep fails naming the pod, and prunes nothing.
+  # A creation time that cannot be read is no age, and a uid that is not a uid cannot be matched against a mark's covered pods: the sweep fails
+  # naming the pod, and prunes nothing.
+  if ! [[ $puid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+    echo "dapr-heal: $ns/$name: its uid '$puid' is not a uid: not judged, no mark pruned" >&2
+    failed=1; pod_errors=1; continue
+  fi
   if ! at=$(epoch "$created"); then
     echo "dapr-heal: $ns/$name: its creation time '$created' cannot be read: not judged, no mark pruned" >&2
     failed=1; pod_errors=1; continue

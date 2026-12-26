@@ -1,3 +1,4 @@
-// generated from release-cron/schema.cue (releaseCron.causes) by host.cue — do not edit
+// generated from release-cron/schema.cue (releaseCron.causes, .outcomes and .stop) by host.cue — do not edit
 export const causes = {"noVerdict":"the rehearsal gave no verdict","rehearsalFailed":"the rehearsal failed","rehearsalStopped":"the rehearsal was stopped","previewFailed":"the release preview failed","previewStopped":"the preview was stopped","previewNotStarted":"the preview could not be started","endedBeforeSlot":"ended before its slot","signal":"stopped by a signal","treeMoved":"the run's tree moved","androidFailed":"the android step failed","preReleaseRefused":"the pre-release check refused","hung":"the rehearsal outran its ceiling"};
 export const outcomes = {"released":"released","failed":"failed","skipped":"skipped","dry":"dry","bisect":"bisect","stopped":"stopped"};
+export const stopDefaults = {"grace":60,"teardown":300,"margin":240,"exitTimeout":600};

@@ -300,7 +300,7 @@ hostPeer: strings.Contains(_hatch, "PRONTO_UPSTREAM_JOURNEYS_COLLECTOR: {peer: \
 hostCollects: strings.Contains(_hatch, "do:    \"exec nu -c 'use journeys/journeys.nu; journeys collect'\"") & true
 hostPorts: strings.Contains(_hatch, "metrics: {port: 9598, env: \"JOURNEYS_METRICS_PORT\"}") & true
 appNamed: strings.Contains(_hatch, "journeys: app: \"shop\"") & true
-vectorTool: strings.Contains(_h.files["pronto/journeys.cue"].text, "\"aqua:vectordotdev/vector\":\"0.59.0\"") & true
+vectorTool: strings.Contains(_h.files["pronto/journeys.cue"].text, "\"github:vectordotdev/vector\":\"0.59.0\"") & true
 collectShipped: strings.Contains(_h.files["journeys/journeys.nu"].text, "export def collect []") & true
 // The collector's tests run on the host's Vector: no container on a developer's machine.
 collectorTestsNative: _j.checks["journeys-collector"] & {verb: "lint", cmds: ["vector test observability/journeys.collector.yaml observability/journeys.collector.test.yaml"]}

@@ -6,6 +6,7 @@ beyond the browser, and beside them, on unmodified pronto. Why and how they are 
 [pronto-api](docs/pronto-api.md), a plugin that exports any app as a Google-style REST API, PostgREST over table projections.
 
 How one Mac's queue, budgets and test caches work, and how to adopt them: [the queue and ci](docs/queue-and-ci.md).
+Proposed: [Pronto Evolution](docs/pronto-evolution.md), an offline lab for testing whether agents can improve their own bug-fixing workflow.
 
 ## Plugins
 
@@ -44,6 +45,7 @@ and `bin/pronto-journeys` refuse an app that is not.
 - [probe](probe/README.md): a journey run against the released app every few seconds, and an alert naming the flag write just before it broke.
 - [machine](machine/README.md): one Mac's budget: the `cue` wrapper (memory and cores from the slot pool, only what changed vetted or exported), its watchdog and shared memory, installed by `bin/pronto-machine`.
 - [harness](harness/README.md): the test files every pronto app holds the same (slot.ts, unit.ts and its schema, lint.ts, browser.ts, and the scenarios' runner, schema and selector), written by `bin/pronto-harness`.
+- [evolution](evolution/README.md): compare workflow changes on pinned examples with `bin/pronto-evolution replay`. Runs without Factory or Docker.
 - [factory](factory/README.md): the software factory's tools; first the cost ledger, every Claude request on a Mac with its price, issue and pull request: `bin/pronto-factory ledger import|report`.
 - [graph](graph/README.md): the dependency graph of a repository of pronto apps, read from the references in its code: which apps a change reaches, and a key for each CI part from the git trees of what it reads, written by `bin/pronto-graph`.
 - [release-cron](release-cron/README.md): an app released to production on a schedule, from main, by launchd.
@@ -65,6 +67,13 @@ it did before. An app takes the change by running each installer again (`bin/pro
 `-perf`, `-flags`, `-ads`, `-analytics`) and committing `pronto/*.cue` and `pronto/exports.nu`.
 `nu common/test.nu` counts the evaluations.
 
+The SOPS helpers an operator's tools share live in [`common/secrets/`](common/secrets) (PRONTO-2085):
+`sops.nu` (the pinned sops, the Keychain age identities, `decrypt`), `get.nu`/`get.sh` (one value of a
+SOPS file's Secret on stdout, exit 3 when the Secret or key is absent) and `put.nu`/`put.sh` (one value
+from stdin into one), and `age.nu` (the pinned age-keygen). `common/sops.nu` uses them for
+`--secrets <file>`, so no plugin reads a checkout of the repository that holds the file. `nu
+common/secrets/test.nu` runs them against a throwaway age key.
+
 ## pronto-intents
 
 Say what you want for an app, and it is done: "release my-app", "connect stripe to
@@ -80,9 +89,9 @@ lets only you grant that, never a plugin, so it is yours to run. Then start a ne
 
 ## pronto-android
 
-Adds a native Android app to a pronto app: no WebView, the program's own
-handlers run under SES in QuickJS, screens drawn by DivKit, the toolchain
-pinned through mise, and sayt verbs that answer `@android`.
+The [zero-code Android portability contract](android/README.md#zero-code-android-portability-contract)
+keeps one set of Mecha views and handlers. DivKit renders the web screens
+natively and QuickJS runs the handlers under SES, without a WebView.
 
 The host adds the three bridges [a native terminal](docs/native-terminal.md)
 names as unbuilt, for an app whose `device` tables hold secrets:
@@ -114,7 +123,7 @@ claude plugin install pronto-studio@bsoneca-pronto-plugins
 ```
 
 The [`pronto-android` skill](skills/pronto-android/SKILL.md) adds or refreshes
-the host in a pronto app and writes its phone screens.
+the host in a pronto app without rewriting its screens.
 
 ### By hand
 
@@ -137,17 +146,16 @@ for the app, with this repo's pinned CUE, and writes them:
 | `.say.json` | `setup`, `build`, `test`, `launch` rules, each answering `@android`; sayt merges it with pronto's `.say.yaml` |
 | `.config/mise/conf.d/android.toml` | Temurin JDK, the SDK's cmdline-tools, Gradle |
 | `android/` | the Gradle project from [`android/template`](android/template), its package `dev.pronto.<name>` |
-| `android/app/src/main/assets/screen.js` | written once, then the app's own |
-| `android/app/src/main/assets/autofill.json` | written once, then the app's own: the fill handler, the tables it reads, and the vault's columns |
+| `android/android.json` | app-owned terminal configuration, seeded with an empty scenario list |
 
 `bin/pronto-android <app-dir> [name] [label]` takes a third argument, the name
 the launcher, the unlock prompt and the autofill picker show.
 
 ### Example
 
-[`examples/hello-android`](examples/hello-android) is a pronto counter that runs
-in the browser and on a phone from one program; its
-[journal](examples/hello-android/journal/index.html) shows both.
+CI builds the default terminal from the web files of [`examples/hello-android`](examples/hello-android).
+The example's checked-in Android project uses legacy vault mode. Refresh preserves
+its `screen.js` and `autofill.json`; new apps do not need a phone screen.
 
 ## pronto-ios
 
@@ -579,7 +587,7 @@ In an app with pronto-flags, the grants are the flag `billing_grants` too
 (`_billingFlags`: flagd's address at hand, or `"mesh"` on a node, which asks the
 app's flagd through the pod's dapr sidecar; never the app's own door, which serves pages the flags marked `client` alone), and the service reads that flag every minute: a
 new grant, a moved day or one taken out reaches the database within a minute of
-`pronto-flags push`, with no deploy, and a flagd that can't be reached takes no
+`pronto-flags push` once the flag servers have it (a taken-out grant can come back until they agree: [billing/README.md](billing/README.md)), with no deploy, and a flagd that can't be reached takes no
 grant away. Without pronto-flags, the service takes the set as it starts, so a
 release brings it. A grant past its day is no plan, either way. The flag is never `client`
 (`billing_plugin.cue` says `client: false`, which an app cannot unify with true), so no page can read the grants. A grant's row is the broker's

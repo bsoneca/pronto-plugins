@@ -32,7 +32,7 @@ export def buildx-binary []: nothing -> string {
 	# none on the PATH: the plugin Docker itself installed (a builder image puts it in /usr/local/lib/docker/cli-plugins), found as `docker` finds it
 	let dirs = ($env.PRONTO_DOCKER_PLUGIN_DIRS? | default "/usr/local/lib/docker/cli-plugins:/usr/lib/docker/cli-plugins:/usr/libexec/docker/cli-plugins:/usr/local/libexec/docker/cli-plugins" | split row ":")
 	let installed = ($dirs | each {|d| $d | path join docker-buildx } | where {|p| ($p | path type) == "file" })
-	if ($installed | is-empty) { error make {msg: "missing on the PATH: docker-buildx, and not in Docker's plugin folders: the app's mise pins it (aqua:docker/buildx), see node/README.md"} }
+	if ($installed | is-empty) { error make {msg: "missing on the PATH: docker-buildx, and not in Docker's plugin folders: the app's mise pins it (github:docker/buildx), see node/README.md"} }
 	$installed | first
 }
 
@@ -51,7 +51,7 @@ def failed-step [output: string]: nothing -> string {
 # (Homebrew's 0.38.0, official 0.39.0) refuses more than 500 of them: 431, or a GOAWAY PROTOCOL_ERROR.
 def buildx-hint [output: string]: nothing -> string {
 	if not ($output =~ 'PROTOCOL_ERROR|431 \(Request Header Fields Too Large\)|Request Header Field') { return "" }
-	$"\nthe session between buildx and the buildkitd broke: the Dockerfile's COPY sources travel as header values and a buildx built with Go 1.27 caps them at 500. buildx here: (buildx-binary), see node/README.md \(pin aqua:docker/buildx@0.39.1\)."
+	$"\nthe session between buildx and the buildkitd broke: the Dockerfile's COPY sources travel as header values and a buildx built with Go 1.27 caps them at 500. buildx here: (buildx-binary), see node/README.md \(pin github:docker/buildx 0.39.1\)."
 }
 
 # Each service's OCI archive (`<out>/<svc>.tar`, what a bake with `output=type=oci` wrote) extracted and pushed with crane to
@@ -78,6 +78,74 @@ def built-record [built: list, registry: string, tag: string]: nothing -> record
 		let final = if $b.svc == "database" { render database-tag $registry $b.repo $b.digest } else { $tag }
 		[$b.svc {tag: $final, digest: $b.digest}]
 	} | into record
+}
+
+# No bake of a release reads or writes a remote build cache: pronto 1.54's bayt names Depot's registry in every target's
+# x-bake cache-from and cache-to, which a release machine holds no token for (a 401 fails the bake, PRONTO-740). The
+# builders keep their own layer cache; these empty the lists bake would otherwise take from the compose project.
+const no_remote_cache = ["--set" "*.cache-from=" "--set" "*.cache-to="]
+
+# How long one batch of the node's bake may run. A frontend that starts and never speaks has no timer in the builder, and a release job has none
+# either, so without this a stuck bake holds the release for as long as the job lives.
+const bake_limit = 60min
+
+# Runs `bash -c` of this on a command, as `bounded <seconds> <flag file> <command...>`: the command in a process group of its own (job control), its stdin
+# and both of its outputs as they come, then one last line, `@@bounded <exit code> <1 when the limit stopped it>`. After the limit the group
+# is sent TERM, then KILL; when the command ends, however it ends, the group is sent KILL once more, so nothing it started outlives it.
+# The flag file the limit's timer writes is made by the caller, in the runner's temp folder, before anything starts: a wrapper that finds it not writable starts nothing and answers `@@bounded 70 0` (a caller that cannot make it gets an error instead, naming the folder). The traps are set
+# before the command starts. A TERM, INT or HUP to this shell (a cancelled job) stops the command's group and the timer's the same way.
+# The timer holds none of the wrapper's pipes, and ticks each second: when the wrapper or its parent is gone (the release was killed) it
+# stops the command's group itself, which job control moved out of the parent's group.
+export const bounded_sh = r#'
+limit=$1; flag=$2; shift 2
+[ -w "$flag" ] || { printf '\n@@bounded 70 0\n'; exit 70; }
+exec 2>/dev/null
+pid=; timer=; me=$$; parent=$PPID
+cleanup() { [ -z "$timer" ] || kill -KILL -- "-$timer"; [ -z "$pid" ] || kill -KILL -- "-$pid"; }
+trap '[ -z "$pid" ] || kill -TERM -- "-$pid"; [ -z "$pid" ] || { ( sleep 5; kill -KILL -- "-$pid" ) </dev/null >/dev/null 2>&1 & k=$!; wait "$pid"; kill -KILL "$k"; }; cleanup; rm -f "$flag"; printf "\n@@bounded 143 0\n"; exit 143' TERM INT HUP
+set -m
+"$@" 2>&1 &
+pid=$!
+(
+	i=0
+	while [ "$i" -lt "$limit" ]; do
+		sleep 1; i=$((i + 1))
+		if ! kill -0 "$me" || ! kill -0 "$parent"; then kill -TERM -- "-$pid"; sleep 5; kill -KILL -- "-$pid"; rm -f "$flag"; exit; fi
+	done
+	echo 1 > "$flag"; kill -TERM -- "-$pid"; sleep 5; kill -KILL -- "-$pid"
+) </dev/null >/dev/null 2>&1 &
+timer=$!
+wait "$pid"; rc=$?
+cleanup
+timed=0; [ -s "$flag" ] && timed=1
+rm -f "$flag"
+printf '\n@@bounded %s %s\n' "$rc" "$timed"
+'#
+
+# `command` (its first word the program) run through `bounded_sh` in the current folder, `input` on its stdin, each line of its output printed on stderr
+# as it arrives, behind the release's own clock, and inside a collapsed group of the job's log when it runs in one. Answers
+# {exit_code, timed_out, output}; `exit_code` is whatever the command returned (a signal's 128 + number after the limit stopped it, 70 when the
+# wrapper found its flag file not writable and started nothing): trust `timed_out`, not the number, to know the limit did it.
+export def run-bounded [limit: duration, input: string, command: list<string>]: nothing -> record {
+	let flag = try {
+		mktemp --tmpdir-path (scratch temp-dir) bounded.XXXXXX | str trim
+	} catch {|e| error make {msg: $"the bake's limit needs a scratch file in ((scratch temp-dir)), which cannot be used: ($e.msg)"} }
+	try {
+		let group = ($env.GITHUB_ACTIONS? | is-not-empty)
+		if $group { print -e $"::group::(($command | first 3 | str join ' '))" }
+		let lines = ($input | ^bash -c $bounded_sh bounded ($limit / 1sec | into int | into string) $flag ...$command | lines | each {|l|
+			if not ($l | str starts-with "@@bounded ") { print -e $"(stamp) ($l | str replace -a (char cr) '')" }
+			$l
+		})
+		if $group { print -e "::endgroup::" }
+		let verdict = ($lines | where {|l| $l | str starts-with "@@bounded " } | last 1)
+		if ($verdict | is-empty) { return {exit_code: 1, timed_out: false, output: ($lines | str join (char nl))} }
+		let v = ($verdict | first | split row " ")
+		let out = ($lines | where {|l| not ($l | str starts-with "@@bounded ") })
+		{exit_code: ($v | get 1 | into int), timed_out: (($v | get 2) == "1"), output: (($out | if ($in | last 1 | first | default "") == "" { $in | drop 1 } else { $in }) | str join (char nl))}
+	} finally {
+		rm -f $flag
+	}
 }
 
 # The folder the local builder's docker config lives in: stable, so the builder (its container and its layer cache) outlives a release.
@@ -166,7 +234,7 @@ export def build-local [app_dir: string, node: record, services: list<string>, t
 		let sets = ($services | each {|s| ["--set" $"($s).tags=($host)/($app)-($s):($tag)" "--set" $"($s).output=type=oci,dest=($out)/($s).tar"] } | flatten)
 		with-local-builder $node.environment.platform {|builder|
 			with-env {SOURCE_DATE_EPOCH: "0"} {
-				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" ...$sets -- ...$services } | complete)
+				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" ...$no_remote_cache ...$sets -- ...$services } | complete)
 				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the local builder failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))(buildx-hint ($r.stdout + $r.stderr))"} }
 			}
 		}
@@ -382,13 +450,16 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 				# into `meta`, as one bake would have written it.
 				mut r = {exit_code: 0, stdout: "", stderr: ""}
 				mut merged = {}
+				mut timed_out = false
 				for batch in ($services | chunks $bake_batch | enumerate) {
 					let part = ($work | path join $"meta-($batch.index).json")
-					let rb = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$sets ...$batch.item } | complete)
-					$r = {exit_code: $rb.exit_code, stdout: ($r.stdout + $rb.stdout), stderr: ($r.stderr + $rb.stderr)}
+					let rb = (do { cd $staged; run-bounded $bake_limit (open --raw ($work | path join release.compose.yaml)) [docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$no_remote_cache ...$sets ...$batch.item] })
+					$r = {exit_code: $rb.exit_code, stdout: ($r.stdout + $rb.output + (char nl)), stderr: $r.stderr}
+					if $rb.timed_out { $timed_out = true }
 					if $rb.exit_code != 0 { break }
 					$merged = ($merged | merge (open $part))
 				}
+				if $timed_out { error make {msg: $"docker buildx bake on the node's buildkitd did not finish in ($bake_limit) and was stopped, with everything it had started. No verdict on this batch: nothing from it is confirmed as pushed, and a push may be partly done. The builder may still hold the work; run the release again.\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))"} }
 				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the node's buildkitd failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))(buildx-hint ($r.stdout + $r.stderr))"} }
 				$merged | to json | save -f $meta
 				# what the client sent to the buildkitd, as buildx counted it
@@ -422,6 +493,65 @@ export def rebase-paths [text: string, from: string, to: string]: nothing -> str
 	$text | str replace -a -r ("(?m)" + $escaped + "([/\"'\\s]|$)") ($to + '${1}')
 }
 
+# What a tenant's release reads of its app before anything is built, written under `work`: the app staged (`<work>/app`), its compose project (`<work>/release.compose.yaml`), the
+# Dockerfiles as the engine rewrites them, and the database stage's approved base (its entry of `#TenantDatabaseImages`, or null with no database service). It reads the
+# app and writes only under `work`. The live release and `--check` both call it, so what the check approves is what the release builds. Answers {staged, approved_base}.
+export def stage-tenant-build [dir: string, work: string, ns: string, node: record, services: list<string>]: nothing -> record {
+	let staged = ($work | path join app)
+	let count = (stage-context $dir $work $staged $node.build.include --tenant)
+	verify-door-guard $staged $services
+	print $"node: (stamp) build context: ($count) files"
+	let compose = (render compose-run-tenant $staged --profile "*" config)
+	if $compose.exit_code != 0 { error make {msg: $"docker compose config failed in ($dir): ($compose.stderr | str trim)"} }
+	# The staged copy is what bake may read: a path the project names inside the app's own folder (an absolute build context a flatten wrote)
+	# is the staged copy's, so the grant below covers it and nothing outside the app is added to it.
+	# The release tree first (it renames a served context to its -release service), then only the requested services and what they build from are read, staged and handed to bake (PRONTO-2206): an unrelated service's build options are not this release's.
+	let rebased = (runtime release-tree (rebase-paths $compose.stdout $dir $staged) | tenant build-closure $services)
+	# The tenants' buildkitd is shared: no build key that reaches past the context, and every Dockerfile's cache mounts are the namespace's own (PRONTO-1945), on the staged copy the
+	# build reads and never on the author's files.
+	$rebased | tenant check-build-keys
+	mut staged_files = []
+	for s in (($rebased | from yaml | get -o services | default {}) | transpose name v) {
+		let build = ($s.v | get -o build)
+		if $build == null or not ($build | describe | str starts-with "record") { continue }
+		let file = ($build | get -o context | default "." | path join ($build | get -o dockerfile | default "Dockerfile") | path expand)
+		if $file in $staged_files { continue }
+		if not ($file | str starts-with $"(($staged | path expand))/") or not ($file | path exists) or (($file | path type) != "file") {
+			error make {msg: $"a tenant's service ($s.name) builds from ($file), which is not a regular file inside the staged app"}
+		}
+		open --raw $file | tenant stage-dockerfile $ns | save -f $file
+		$staged_files = ($staged_files | append $file)
+	}
+	$rebased | save -f ($work | path join release.compose.yaml)
+	# The Cluster runs the engine's approved database base, never the tenant's: the database stage must only copy SQL onto a base the engine approves (#TenantDatabaseImages).
+	# Said before anything is built; the engine's own ref is what is copied below.
+	let approved_base = if "database" in $services {
+		let base = ($rebased | render database-base --within $staged)
+		let ok = (tenant approved-database-base $base (tenant database-images))
+		if $ok == null {
+			let what = if $base == null { "does more than copy SQL onto a base pinned by digest (a RUN, an ADD, an ENV, a copy from another stage or into postgres's own folders)" } else { $"sits on ($base.ref), which the engine does not approve" }
+			error make {msg: $"a game's database stage ($what): a tenant's database runs an approved database image \(mecha's, by digest\) and its stage only copies SQL onto it. A new extension is a new mecha release the engine approves first."}
+		}
+		$ok
+	} else { null }
+	{staged: $staged, approved_base: $approved_base}
+}
+
+# The approved database base a tenant's `--check` without `--build` would release: the staging and read-only check the live release makes, in a folder removed after,
+# with nothing built, pushed or written to the node. Null when `services` has no database.
+export def tenant-database-base [app_dir: string, node: record, services: list<string>]: nothing -> any {
+	if "database" not-in $services { return null }
+	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-check.XXXXXX | str trim | path expand)
+	try {
+		let r = (stage-tenant-build ($app_dir | path expand) $work $node.namespace $node $services)
+		rm -rf $work
+		$r.approved_base
+	} catch {|e|
+		rm -rf $work
+		error make $e.raw
+	}
+}
+
 # A tenant's build (`release.nu --tenant`): the images built on the tenants' sandboxed buildkitd (`node.tenant.buildkit`), which writes each
 # as an OCI archive and never pushes; then pushed, as the push identity (`push_kubeconfig`, or the pod's own account), through a
 # port-forward to the registry pod, to `<registry>/<namespace>/<app>-<service>:<tag>`. An untrusted Dockerfile never reaches the operator's
@@ -437,49 +567,15 @@ export def tenant-images [app_dir: string, node: record, services: list<string>,
 	let dir = ($app_dir | path expand)
 	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-build.XXXXXX | str trim | path expand)
 	try {
-		let staged = ($work | path join app)
-		let count = (stage-context $dir $work $staged $node.build.include --tenant)
-		verify-door-guard $staged $services
-		print $"node: (stamp) build context: ($count) files"
-		let compose = (render compose-run-tenant $staged --profile "*" config)
-		if $compose.exit_code != 0 { error make {msg: $"docker compose config failed in ($dir): ($compose.stderr | str trim)"} }
-		# The staged copy is what bake may read: a path the project names inside the app's own folder (an absolute build context a flatten wrote)
-		# is the staged copy's, so the grant below covers it and nothing outside the app is added to it.
-		# The release tree first (it renames a served context to its -release service), then only the requested services and what they build from are read, staged and handed to bake (PRONTO-2206): an unrelated service's build options are not this release's.
-		let rebased = (runtime release-tree (rebase-paths $compose.stdout $dir $staged) | tenant build-closure $services)
-		# The tenants' buildkitd is shared: no build key that reaches past the context, and every Dockerfile's cache mounts are the namespace's own (PRONTO-1945), on the staged copy the
-		# build reads and never on the author's files.
-		$rebased | tenant check-build-keys
-		mut staged_files = []
-		for s in (($rebased | from yaml | get -o services | default {}) | transpose name v) {
-			let build = ($s.v | get -o build)
-			if $build == null or not ($build | describe | str starts-with "record") { continue }
-			let file = ($build | get -o context | default "." | path join ($build | get -o dockerfile | default "Dockerfile") | path expand)
-			if $file in $staged_files { continue }
-			if not ($file | str starts-with $"(($staged | path expand))/") or not ($file | path exists) or (($file | path type) != "file") {
-				error make {msg: $"a tenant's service ($s.name) builds from ($file), which is not a regular file inside the staged app"}
-			}
-			open --raw $file | tenant stage-dockerfile $ns | save -f $file
-			$staged_files = ($staged_files | append $file)
-		}
-		$rebased | save -f ($work | path join release.compose.yaml)
-		# The Cluster runs the engine's approved database base, never the tenant's: the database stage must only copy SQL onto a base the engine approves (#TenantDatabaseImages).
-		# Said before anything is built; the engine's own ref is what is copied below.
-		let approved_base = if "database" in $services {
-			let base = ($rebased | render database-base --within $staged)
-			let ok = (tenant approved-database-base $base (tenant database-images))
-			if $ok == null {
-				let what = if $base == null { "does more than copy SQL onto a base pinned by digest (a RUN, an ADD, an ENV, a copy from another stage or into postgres's own folders)" } else { $"sits on ($base.ref), which the engine does not approve" }
-				error make {msg: $"a game's database stage ($what): a tenant's database runs an approved database image \(mecha's, by digest\) and its stage only copies SQL onto it. A new extension is a new mecha release the engine approves first."}
-			}
-			$ok
-		} else { null }
+		let built = (stage-tenant-build $dir $work $ns $node $services)
+		let staged = $built.staged
+		let approved_base = $built.approved_base
 		let out = ($work | path join oci)
 		mkdir $out
 		let sets = ($services | each {|s| ["--set" $"($s).output=type=oci,dest=($out)/($s).tar" "--set" $"($s).tags="] } | flatten)
 		with-remote-builder $work $node.tenant.buildkit {|builder|
 			with-env {SOURCE_DATE_EPOCH: "0"} {
-				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^env -i ...(render tenant-env) (which docker | first | get path) buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" --set $"*.args.BUILDKIT_CACHE_MOUNT_NS=($ns)" ...$sets -- ...$services } | complete)
+				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^env -i ...(render tenant-env) (which docker | first | get path) buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" --set $"*.args.BUILDKIT_CACHE_MOUNT_NS=($ns)" ...$no_remote_cache ...$sets -- ...$services } | complete)
 				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the tenants' buildkitd failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))"} }
 			}
 		}

@@ -234,6 +234,31 @@ _selectApp: {
 cases: "a check that ships tests/unit/select.js reports no image problem, though select.js names a file the image does not hold": {suite: "harness", steps: [
 	{call: "harness.lintIn", args: ["image", _selectApp], expect: {code: 0, out: "lint image: ok", err: ""}, why: "select.js is the host tier's: what it names is not read in an image"},
 ]}
+// The same for tests/scenarios/select.ts (PRONTO-4449): it reads the stack's process file on the host, which no image holds.
+_scenSelectApp: {
+	"bayt.json":                  json.Marshal({name: "x"})
+	".bayt/bayt.scn.json":        json.Marshal({name: "scn", compose: {command: ["deno", "run", "tests/scenarios.ts"]}})
+	".bayt/Dockerfile.scn":       "FROM scratch AS scn\nCOPY tests tests\n"
+	".bayt/process-compose.yaml": "processes: {}\n"
+	"tests/scenarios.ts":         "import { select } from \"./scenarios/select.ts\";\nexport const f = select;\n"
+	"tests/scenarios/select.ts":  "export const select = () => Deno.readTextFileSync(\".bayt/process-compose.yaml\");\n"
+}
+cases: "a check that ships tests/scenarios/select.ts reports no image problem, though select.ts names the stack's process file, which the image does not hold": {suite: "harness", steps: [
+	{call: "harness.lintIn", args: ["image", _scenSelectApp], expect: {code: 0, out: "lint image: ok", err: ""}, why: "select.ts is the host tier's: what it names is not read in an image"},
+]}
+// A host-tier file's imports are still required (PRONTO-4449 review): tests/scenarios.ts imports select.ts, which imports ../impact.js.
+_scenImportApp: {
+	"bayt.json":                  json.Marshal({name: "x"})
+	".bayt/bayt.scn.json":        json.Marshal({name: "scn", compose: {command: ["deno", "run", "tests/scenarios.ts"]}})
+	".bayt/Dockerfile.scn":       "FROM scratch AS scn\nCOPY tests/scenarios.ts tests/scenarios.ts\nCOPY tests/scenarios tests/scenarios\n"
+	".bayt/process-compose.yaml": "processes: {}\n"
+	"tests/scenarios.ts":         "import { select } from \"./scenarios/select.ts\";\nexport const f = select;\n"
+	"tests/scenarios/select.ts":  "import { x } from \"../impact.js\";\nexport const select = () => x + Deno.readTextFileSync(\".bayt/process-compose.yaml\");\n"
+	"tests/impact.js":            "export const x = 1;\n"
+}
+cases: "a check whose host-tier select.ts imports a file the image lacks still reports it, and not what select.ts names": {suite: "harness", steps: [
+	{call: "harness.lintIn", args: ["image", _scenImportApp], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  scn: tests/impact.js is read by tests/scenarios/select.ts (run from tests/scenarios.ts) but is not in the image"}, why: "the runner would crash at import without impact.js"},
+]}
 cases: "a file only a tree of the whole app or a dir line names is ownerless, so it selects every chunk": {suite: "harness", steps: [
 	{call: "harness.touched", args: [{
 		base: _base
@@ -262,6 +287,22 @@ cases: "a scenario .ts that no record names is an input; a scenario .cue is data
 cases: "outsidePaths lists the changed paths outside the app as the app's records name them": {suite: "harness", steps: [
 	{call: "harness.outsidePaths", args: [["apps/x/a", "studio/y.ts"], "apps/x/"], expect: ["../../studio/y.ts"]},
 	{call: "harness.outsidePaths", args: [["apps/x/a", "studio/y.ts"], ""], expect: []},
+]}
+cases: "the bundle's hash, pronto's facts and an image's Dockerfile select no chunk (PRONTO-4419)": {suite: "harness", steps: [
+	{call: "harness.touched", args: [_args & {files: ["hatch-src/.bundle-sha", ".pronto/facts/artifact.jsonl", ".bayt/Dockerfile.ci"]}]},
+	{holds: {all: false, chunks: []}, why: "no whole run reads them: the bundle's sources are the inputs, the facts a log, and units run on the host"},
+	{call: "harness.touched", args: [_args & {files: [".bayt/Taskfile.yml"]}]},
+	{holds: {all: true, chunks: _all}, why: "the rest of .bayt/ still selects every chunk"},
+	{call: "harness.touched", args: [_args & {files: ["flags/flags.json"]}]},
+	{holds: {all: true, chunks: _all}, why: "an app file nothing owns or names still selects every chunk"},
+]}
+cases: "a Dockerfile a suite's green run read selects that suite's chunk (PRONTO-4419)": {suite: "harness", steps: [
+	{call: "harness.touched", args: [{base: _base, head: _base, files: [".bayt/Dockerfile.served-source"], records: {for k, v in _records if k != "bots" {(k): v}, bots: ["read tests/fixtures/bots.json h", "read .bayt/Dockerfile.served-source h"]}}]},
+	{holds: {all: false, chunks: ["bots"]}, why: "a probe reading a served Dockerfile records the read, and the read rule selects its chunk"},
+]}
+cases: "a chunks.json whose exports alone changed selects the chunks the moved export reaches, not every chunk (PRONTO-4419)": {suite: "harness", steps: [
+	{call: "harness.touched", args: [{base: _base, head: _chunks & {exports: _economyMoved}, files: ["modules/chunks.json"], records: _records}]},
+	{holds: {all: false, chunks: ["economy", "gold", "premium"]}, why: "the export rule judged chunks.json; the ownerless rule must not take it again"},
 ]}
 cases: "a module-shaped file of a name that is no module, which no record names, selects every chunk": {suite: "harness", steps: [
 	{call: "harness.touched", args: [_args & {files: ["hatch-src/src/spec/ghost.js"]}]},
@@ -314,9 +355,10 @@ cases: "the cases' key is the same for the same inputs in another order": {suite
 	{call: "harness.differs", args: ["$k", "$"], expect: false},
 ]}
 
-// A suite that is cached exits 0 (PRONTO-3884: its exit from the module's top level, before any await, failed deno test).
+// A suite that is cached exits 0 (PRONTO-3884: its exit from the module's top level, before any await, failed deno test), and ends by
+// itself, so deno reports the line it printed (PRONTO-4372: an exit right after the write lost it).
 cases: "a suite run twice on one tree is green, then cached, and both runs exit 0": {suite: "harness", steps: [
-	{call: "harness.cachedRunExits", expect: {first: {code: 0, cached: false}, second: {code: 0, cached: true}}},
+	{call: "harness.cachedRunExits", expect: {first: {code: 0, cached: false, told: false}, second: {code: 0, cached: true, told: true}}},
 ]}
 
 // A forced run (--all, UNIT_ALL=1) never reads the shared case cache, so a poisoned one cannot stand in for its cases (PRONTO-3884).

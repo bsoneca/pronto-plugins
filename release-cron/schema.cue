@@ -17,6 +17,18 @@ releaseCron: #Cron
 	// Minutes between the scheduler's wakes (launchd's StartInterval, the systemd timer's OnUnitActiveSec): each
 	// wake starts a run once the gap is over.
 	poll: *10 | (int & >=1)
+	// What a stop is given, in seconds, written once: the grace a child the driver stops gets before KILL (`grace`: on a signal, every child's, the
+	// rehearsal's too), the rehearsal's grace when the driver itself stops it (`teardown`: the ceiling, a failed preview or a failed log; on a signal it only
+	// extends how long the driver waits), and the scheduler's wait before it KILLs the driver after its TERM (`exitTimeout`: launchd's ExitTimeOut, the
+	// systemd unit's TimeoutStopSec), which is derived, never set: grace and teardown run one after the other, and `margin` is the room round them for the
+	// keyless wrapper's stop (60 s, before the grace clock starts) and the end of the run (an allowance of 60 s, not a limit: nothing enforces it), so it is 120 at the least. A preview's `up` and `down` have no limit of their own, so a stop that comes
+	// while one runs can pass `exitTimeout`: the scheduler KILLs the driver, its record (`<state>/lock.preview`) stays, and the next run stops on it.
+	stop: {
+		grace:       *60 | (int & >=1)
+		teardown:    *300 | (int & >=1)
+		margin:      *240 | (int & >=120)
+		exitTimeout: int & grace+teardown+margin
+	}
 	// What wakes the run: `launchd` (a LaunchAgent on a Mac, today's), `systemd` (a user timer and service on
 	// Linux) or `actions` (nothing is installed: the app's workflow runs `release-cron.ts <app> run` itself).
 	scheduler: *#Launchd | #Systemd | #Actions
@@ -180,6 +192,9 @@ releaseCron: #Cron
 	// non-zero exit means nothing is released and gives no verdict on the tree: the run ends `preReleaseRefused` and its bisect never
 	// takes it up. It is its own step, never the release command's exit 3, which the node engine uses after a release that landed.
 	preRelease?: [string, ...string]
+	// After the production probes pass, append the serving commit to this command. It must
+	// refuse a changed deployment. `serving` prints the verified commit as its second word.
+	markVerified?: [string, ...string]
 	origin!:             string & =~"^https://"
 	// A release preview (rc) proven before the release: `up` releases it (the node's release@k8s --preview=rc), `reach`
 	// makes it answer at `origin` for as long as it runs (a port-forward, killed when the check is done), `down`
@@ -209,6 +224,7 @@ releaseCron: #Cron
 		if preview != _|_ if preview.reach != _|_ {(#SshAlive & {cmd: preview.reach}).ok},
 		if preview != _|_ {(#SshAlive & {cmd: preview.down}).ok},
 		if preRelease != _|_ {(#SshAlive & {cmd: preRelease}).ok},
+		if markVerified != _|_ {(#SshAlive & {cmd: markVerified}).ok},
 	]
 }
 

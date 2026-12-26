@@ -54,7 +54,47 @@ cases: "the app's modules build resolves its own mise without inheriting launche
 			MISE_TRUSTED_CONFIG_PATHS: "/plugin"
 			"__MISE_DIFF": "plugin"
 		}]
-		expect: {home: true, PATH: "/tools:/usr/bin", SAYT_MISE_BIN: null, MISE_DATA_DIR: "/data", MISE_CACHE_DIR: "/cache", MISE_GITHUB_TOKEN: "fixture", MISE_TRUSTED_CONFIG_PATHS: null, "__MISE_DIFF": null}
-		why: "the app must use its own mise and trust checks while sharing installed tools and downloads"
+		expect: {home: true, PATH: "/tools:/usr/bin", SAYT_MISE_BIN: null, MISE_DATA_DIR: "/data", MISE_CACHE_DIR: "/cache", MISE_GITHUB_TOKEN: "fixture", MISE_TRUSTED_CONFIG_PATHS: "dir", "__MISE_DIFF": null}
+		why: "the app must use its own mise while sharing installed tools and downloads; the launcher's trust (the plugin's checkout) is dropped, and only the clone itself is trusted"
 	}]
+}
+
+cases: "the clone is trusted by whichever mise a shim runs, and nothing wider": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.trustedPaths", args: [null, true], holds: {build: "clone", cue: "clone", buildPinned: true, cuePinned: true}, why: "an app whose pinned CUE is installed (every app today) gets the pin first on the PATH and the clone trusted: the shims point at whichever mise reshimmed last, and an older one refuses the fresh clone's .mise.toml (PRONTO-4351); the clone's root, not the app's folder"},
+		{call: "flagsexport.trustedPaths", args: ["/caller", true], holds: {build: "clone", cue: "/caller:clone", buildPinned: true, cuePinned: true}, why: "the app's build never inherits the launcher's trust (the caller's checkout); the cue export keeps what the caller trusts and adds the clone"},
+		{call: "flagsexport.trustedPaths", args: [null, false], holds: {build: "clone", cue: "clone", buildPinned: false, cuePinned: false}, why: "an app with no installed pin keeps the caller's own cue and still trusts the clone"},
+		{call: "flagsexport.trustedPaths", args: ["/caller", false], holds: {build: "clone", cue: "/caller:clone", buildPinned: false, cuePinned: false}},
+	]
+}
+
+cases: "the pending flags' cases are what pronto-flags says a flip of each is met with": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.casesRead", args: ["[{\"flag\":\"a\",\"flip\":\"unit only\"},{\"flag\":\"b\",\"flip\":\"production\"},{\"flag\":\"c\",\"flip\":\"waived\"}]", ["a", "b", "c", "gone"]], holds: {calls: ["pronto-flags cases dir --json"]}, why: "the watch asks the one tool that pushes, not a rule of its own"},
+		{get: "value", expect: {a: "unit only", b: "production", c: "waived", gone: null}, why: "a flag that pronto-flags does not list is unknown, never none"},
+	]
+}
+
+cases: "cases pronto-flags cannot read are unknown, not none": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.casesRead", args: ["", ["a"], false], expect: {value: {a: null}, calls: ["pronto-flags cases dir --json"]}, why: "an app that needs its generate step: the line says ?, never a flag with no cases"},
+	]
+}
+
+cases: "the pending-flags line says what push says of each flag's cases": {
+	suite: "devflow"
+	steps: [
+		{call: "flagcases.pendingLine", args: [[{app: "brawl-chess", flag: "ads", age: "3d", cases: "production"}, {app: "studio", flag: "a", age: "1d", cases: "waived"}, {app: "studio", flag: "b", age: "?", cases: "unit only"}, {app: "studio", flag: "c", age: "?", cases: "scenario only"}, {app: "studio", flag: "d", age: "?", cases: "none"}, {app: "aprende", flag: "e", age: "?", cases: null}]], expect: "pending flags: brawl-chess/ads (3d, cases: production) | studio/a (1d, cases: waived) | studio/b (?, cases: unit only (push refuses)) | studio/c (?, cases: no production scenario (push refuses)) | studio/d (?, cases: none (push refuses)) | aprende/e (?, cases: ?)", why: "only a production scenario or the owner's waiver reads as a flag push accepts; unit cases alone read unit only, as push's production check refuses them; unknown cases read ?, never none"},
+		{call: "flagcases.pendingLine", args: [[], true, [{app: "brawl-chess", flag: "seek_notify"}]], expect: "pending flags: none new; drift: brawl-chess/seek_notify live=true spec=false", why: "the none-new and drift parts read as in flow.js pendingLine"},
+	]
+}
+
+cases: "a pending flag takes the verdict of its own app and name": {
+	suite: "devflow"
+	steps: [
+		{call: "flagcases.withVerdicts", args: [[{app: "studio", flag: "a", cases: false}, {app: "studio", flag: "b", cases: true}, {app: "coach", flag: "a", cases: null}, {app: "gone", flag: "x", cases: false}], [{app: "studio", cases: {a: "unit only", b: "production"}}, {app: "coach", cases: {a: "production"}}]], expect: [{app: "studio", flag: "a", cases: "unit only"}, {app: "studio", flag: "b", cases: "production"}, {app: "coach", flag: "a", cases: "production"}, {app: "gone", flag: "x", cases: null}], why: "the same flag name in two apps keeps each app's verdict; one nobody read is unknown"},
+	]
 }

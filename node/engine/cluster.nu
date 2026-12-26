@@ -367,8 +367,18 @@ def delete-options [live: record, check: bool]: nothing -> string {
 	| to json
 }
 
-def apply-kinds [part: record, wanted: list<string>, check: bool, label: string] {
-	let objects = ($wanted | each {|k| $part.objects | where kind == $k } | flatten)
+# A server dry run stores nothing, so a namespaced object of a Namespace the part itself creates (absent on the server) is refused with `namespaces "..." not found`, as the real
+# apply, which creates the Namespace first, is not. A check asks the server about everything else (the Namespace itself, the foreign and label checks) and skips only those objects.
+def absent-part-namespaces [part: record, check: bool]: nothing -> list<string> {
+	if not $check { return [] }
+	$part.objects | where kind == Namespace | get metadata.name | where {|n| (read-one {kind: Namespace, metadata: {name: $n}}) == null }
+}
+
+def apply-kinds [part: record, wanted: list<string>, check: bool, label: string, --skip-in: list<string> = []] {
+	let all = ($wanted | each {|k| $part.objects | where kind == $k } | flatten)
+	let skipped = ($all | where {|o| ($o.metadata.namespace? | default "") in $skip_in })
+	if ($skipped | is-not-empty) { print $"node: (stamp) cluster part: a check does not ask the server about ($skipped | each {|o| name-of $o } | str join ', '): its Namespace is made by the part and is not there yet, which a server dry run does not store" }
+	let objects = ($all | where {|o| ($o.metadata.namespace? | default "") not-in $skip_in })
 	if ($objects | is-empty) { return }
 	print $"node: (stamp) cluster part: ($label) ($objects | each {|o| name-of $o } | str join ', ')"
 	let dry = if $check { ["--dry-run=server"] } else { [] }
@@ -376,10 +386,13 @@ def apply-kinds [part: record, wanted: list<string>, check: bool, label: string]
 }
 
 # The Secret of a token: created when absent, left as it is (the controller wrote its token) when there. An unlabelled one an earlier apply made is labelled.
-def create-only [part: record, secrets: list, states: record, check: bool] {
+def create-only [part: record, secrets: list, states: record, check: bool, --skip-in: list<string> = []] {
 	let dry = if $check { ["--dry-run=server"] } else { [] }
 	for s in $secrets {
 		match ($states | get (name-of $s)) {
+			"absent" if ($s.metadata.namespace? | default "") in $skip_in => {
+				print $"node: (stamp) cluster part: a check does not ask the server about (name-of $s): its Namespace is made by the part and is not there yet"
+			}
 			"absent" => {
 				print $"node: (stamp) cluster part: creating (name-of $s)"
 				as-list [$s] | kubectl-ok create ...$dry -f -
@@ -421,8 +434,9 @@ def apply-part [part: record, states: record, swap: list, check: bool, deadline:
 	let halves = if $staged and not $check { swap-bindings $part $old_bindings $created $deadline $poll } else { {deferred: $deferred, retired: []} }
 	let deferred = $halves.deferred
 	let swapped = if $staged { $halves.retired | append (retire-leftovers $part (if $check { $swap } else { $old_policies }) $check) } else { [] }
-	apply-kinds $part [Namespace ClusterRole ServiceAccount] $check "applying rights"
-	create-only $part ($part.objects | where kind == Secret) $states $check
+	let absent = (absent-part-namespaces $part $check)
+	apply-kinds $part [Namespace ClusterRole ServiceAccount] $check "applying rights" --skip-in $absent
+	create-only $part ($part.objects | where kind == Secret) $states $check --skip-in $absent
 	apply-kinds $part [ClusterRoleBinding] $check "applying rights bindings"
 	# the probes of a first grant: their users had no right to ask before
 	run-probes $deferred $end $poll | ignore

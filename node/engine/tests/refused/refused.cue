@@ -43,11 +43,24 @@ unlookedOperator: (schema.#Manifests & {
 }).objects
 
 // An app whose own name is not the release's.
+// An app asking the node's registry clean-up on for everyone.
+collectOn: (schema.#Release & _base & {build: registry: collect: "on"}).build.registry.collect
+
 otherApp: (schema.#Manifests & {
 	app:      {name: "other", namespace: "app"}
 	release:  schema.#Release & _base
 	upstream: [_ns]
 }).objects
+
+// A store's compression and cleaning interval are the engine's: an app can turn neither off, and a Google store has no S3 endpoint.
+backupsNoGzip:       schema.#Release & _base & {backups: {bucket: "bkt", path: "p", compression: "none"}}
+backupsOwnInterval:  schema.#Release & _base & {backups: {bucket: "bkt", path: "p", retentionPolicyIntervalSeconds: 300}}
+backupsGoogleS3:     schema.#Release & _base & {backups: {bucket: "bkt", path: "p", google: {}, endpoint: "https://usc1.contabostorage.com"}}
+backupsKeylessNoToken: schema.#Release & _base & {backups: {bucket: "bkt", path: "p", google: keyless: true}}
+backupsBucketUrl:      schema.#Release & _base & {backups: {bucket: "s3://bkt", path: "p"}}
+backupsBucketShort:    schema.#Release & _base & {backups: {bucket: "b", path: "p"}}
+backupsEmptySecret:    schema.#Release & _base & {backups: {bucket: "bkt", path: "p", credentials: ""}}
+backupsGoogleNoGzip: schema.#Release & _base & {backups: {bucket: "bkt", path: "p", google: {}, compression: "none"}}
 
 // Retiring what must never be: state, credentials, archives, aliases, cluster-wide kinds, option-like names.
 retireCluster:        schema.#Release & _base & {retire: [{kind: "Cluster", name: "app-db"}]}
@@ -129,11 +142,27 @@ replacesCrud:           schema.#Release & _base & {replaces: ["crud"], services:
 serviceHealthRelative:  schema.#Release & _base & {services: billing: {port: 8688, health: "auth/keyguard"}} // PRONTO-2361
 serviceHealthQuery:     schema.#Release & _base & {services: billing: {port: 8688, health: "/x?a=b"}}
 serviceHealthQuote:     schema.#Release & _base & {services: billing: {port: 8688, health: "/x\"; id; \""}}
+// PRONTO-2058: a service named for a Service CloudNativePG makes for the release's database Cluster (`<cluster>-r`, `-ro`, `-rw`); `serviceNearDb` is the same release with a name that collides with nothing
+_dbCluster: {apiVersion: "postgresql.cnpg.io/v1", kind: "Cluster", metadata: {name: "app-db", namespace: "app"}, spec: {instances: 1}}
+_pushedImage: {tag: "release", digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+serviceNamedDbRw: (schema.#Manifests & {
+	app:      {name: "app", namespace: "app", image: pushed: "app-db-rw": _pushedImage}
+	release:  schema.#Release & _base & {services: "app-db-rw": port: 8688}
+	upstream: [_ns, _dbCluster]
+}).objects
+serviceNearDb: (schema.#Manifests & {
+	app:      {name: "app", namespace: "app", image: pushed: "x-db": _pushedImage}
+	release:  schema.#Release & _base & {services: "x-db": port: 8688}
+	upstream: [_ns, _dbCluster]
+}).objects
 clockPathQuote:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x\"; id; \""}} // PRONTO-2272
 clockPathSubshell:      schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x$(id)"}}
 clockPathBacktick:      schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x`id`"}}
 clockPathSpace:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x y"}}
 clockPathQuery:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x?a=b"}}
+clockScheduleDaily:     schema.#Release & _base & {services: pulse: {port: 8688, clock: schedule: "0 3 * * *"}} // PRONTO-3841: an interval of the hour only
+clockScheduleSeven:     schema.#Release & _base & {services: pulse: {port: 8688, clock: schedule: "*/7 * * * *"}}
+clockScheduleWeekdays:  schema.#Release & _base & {services: pulse: {port: 8688, clock: schedule: "* * * * 1-5"}}
 plainOrigin:            schema.#Release & _base & {origin: "http://localhost:18080"} // a passkey is bound to an https origin
 authHttpIssuer:         schema.#Release & _base & {auth: oidc: OIDC_GOOGLE_ISSUER: "http://id.example.com"} // an issuer is an https origin
 authIssuerPath:         schema.#Release & _base & {auth: oidc: OIDC_GOOGLE_INTERNAL: "https://id.example.com/auth"} // and names no path
@@ -177,7 +206,7 @@ tenantClusterNoBase: (_tm & {extra: [{apiVersion: "postgresql.cnpg.io/v1", kind:
 // A tenant's database login that is a member of a role that reaches the instance pod or the cluster (#TenantRefusedRoles).
 tenantLoginRole: (_tm & {extra: [], rel: {database: logins: reader: inRoles: ["pg_read_server_files"]}}).objects
 tenantPreview: (_tm & {extra: [], rel: {preview: "rc", hosts: rc: "rc.example.com"}}).objects
-tenantBackups: (_tm & {extra: [], rel: {backups: {bucket: "b", path: "p"}}}).objects
+tenantBackups: (_tm & {extra: [], rel: {backups: {bucket: "bkt", path: "p"}}}).objects
 tenantCeilingEgress: (_tm & {extra: [], rel: {tenant: egress: [{ports: [{port: 443}]}]}}).objects
 tenantStudioBuilderJail: (schema.#Manifests & {
 	release:  schema.#Release & _tbase & {name: "studio", services: builder: {port: 8690, jail: true}}

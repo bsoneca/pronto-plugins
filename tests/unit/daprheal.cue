@@ -5,7 +5,7 @@ package unit
 // and every OFREP evaluation answered 500. tests/unit/daprheal.js runs the real script on a stand-in kubectl: a pod that asks for
 // a sidecar and has none rolls its owner, once the injector can add it.
 
-_bare: {ns: *"aprende" | string, name: *"aprende-flagd-6898744c57-m6m77" | string, owner: *"ReplicaSet/aprende-flagd-6898744c57" | string, containers: *["flagd"] | [...string], phase?: string, deleting?: bool, ageSec?: int, init?: [...string]}
+_bare: {ns: *"aprende" | string, name: *"aprende-flagd-6898744c57-m6m77" | string, owner: *"ReplicaSet/aprende-flagd-6898744c57" | string, containers: *["flagd"] | [...string], phase?: string, deleting?: bool, ageSec?: int, init?: [...string], uid?: string}
 _rs: {"aprende/aprende-flagd-6898744c57": "Deployment/aprende-flagd"}
 
 cases: "a pod that asks for a sidecar and runs none rolls its Deployment": {
@@ -233,10 +233,10 @@ cases: "the injector is read only when a pod is old enough to roll, and a failed
 cases: "a forged line of the inventory cannot point a restart outside the swept namespaces nor at a malformed workload": {
 	suite: "daprheal"
 	steps: [
-		{call: "daprheal.run", args: [{pods: [], extraOut: "other-ns|forged|Running||2020-01-01T00:00:00Z|StatefulSet/victim@11111111-2222-3333-4444-555555555555|app,\n"}], holds: {code: 1, rolled: []}, why: "an owner name with a newline in it ends a line and starts another, in a namespace nobody listed"},
+		{call: "daprheal.run", args: [{pods: [], extraOut: "other-ns|forged|Running||2020-01-01T00:00:00Z|StatefulSet/victim@11111111-2222-3333-4444-555555555555|app,|66666666-7777-8888-9999-000000000000\n"}], holds: {code: 1, rolled: []}, why: "an owner name with a newline in it ends a line and starts another, in a namespace nobody listed"},
 		{pick: ["err"], matches: "'other-ns' is not a swept namespace"},
-		{call: "daprheal.run", args: [{pods: [], extraOut: "aprende|forged|Running||2020-01-01T00:00:00Z|StatefulSet/Bad_Name@11111111-2222-3333-4444-555555555555|app,\n"}], holds: {code: 1, rolled: []}, why: "a name Kubernetes would not write"},
-		{call: "daprheal.run", args: [{pods: [], extraOut: "aprende|forged|Running||2020-01-01T00:00:00Z|StatefulSet/ok@not-a-uid|app,\n"}], holds: {code: 1, rolled: []}, why: "a uid that is not 36 characters of hex and dashes"},
+		{call: "daprheal.run", args: [{pods: [], extraOut: "aprende|forged|Running||2020-01-01T00:00:00Z|StatefulSet/Bad_Name@11111111-2222-3333-4444-555555555555|app,|66666666-7777-8888-9999-000000000000\n"}], holds: {code: 1, rolled: []}, why: "a name Kubernetes would not write"},
+		{call: "daprheal.run", args: [{pods: [], extraOut: "aprende|forged|Running||2020-01-01T00:00:00Z|StatefulSet/ok@not-a-uid|app,|66666666-7777-8888-9999-000000000000\n"}], holds: {code: 1, rolled: []}, why: "a uid that is not 36 characters of hex and dashes"},
 		{pick: ["err"], matches: "an owner or uid that is not a workload's name and a uid"},
 	]
 }
@@ -385,6 +385,62 @@ cases: "a ReplicaSet name that is not a name is never an argument, and the Repli
 		{pick: ["err"], matches: "its ReplicaSet name is not a name"},
 		{call: "daprheal.run", args: [{pods: [(_bare & {ownerUid: "11111111-2222-3333-4444-555555555555"})], rs: _rs}], holds: {code: 1, rolled: []}, why: "a stale reference, or one a pod writer supplied: the ReplicaSet now of that name is another's"},
 		{pick: ["err"], matches: "is not the one the pod names"},
+	]
+}
+
+cases: "a sweep that finds the lock held is clean while the holder is young and an error once it has held the lock past the cooldown": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, lockHeld: true, lockAge: 5}], holds: {code: 0, rolled: []}, why: "a sweep that runs long is not an error"},
+		{pick: ["out"], matches: "another sweep holds"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, lockHeld: true, lockAge: 45}], holds: {code: 1, rolled: []}, why: "the cooldown is 30 minutes: a holder this old is hung, and every later run saying 'nothing to do' hid it"},
+		{pick: ["err"], matches: "held .* for 45 minutes, past the cooldown of 30: it is hung"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, lockHeld: true, lockAge: 45, cooldown: 60}], holds: {code: 0, rolled: []}, why: "the cooldown is the node's: 45 minutes is young for a 60 minute one"},
+	]
+}
+
+cases: "the sweep that takes the lock stamps it, so the next one reads the holder's start and not the last sweep's": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, lockAge: 600}], holds: {code: 0, rolled: ["aprende/Deployment/aprende-flagd"], lockMinutes: 0}, why: "ten hours since the last sweep: a contender would have read that and called this one hung"},
+	]
+}
+
+cases: "a temporary mark left by a cut write is removed, and one that cannot be removed fails the run": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [], strayTmp: [".tmp.4242"]}], holds: {code: 0, marked: []}, why: "the marks' globs skip dot files: it would stay for ever"},
+		{call: "daprheal.run", args: [{pods: [(_bare & {ns: "bonk", name: "bonk-crud-0", owner: "StatefulSet/bonk-crud", containers: ["crud"]})], strayTmp: [".tmp.4242", ".tmp.77"], marks: {"aprende.Deployment.aprende-flagd": 45, "bonk.StatefulSet.bonk-crud": 5}}], holds: {code: 0, rolled: [], marked: ["bonk.StatefulSet.bonk-crud"]}, why: "with a bare pod elsewhere too: the stale mark is pruned, the live one stays, the temporaries go"},
+		{call: "daprheal.run", args: [{pods: [], strayTmp: [".tmp.4242"], readonlyState: true}], holds: {code: 1, marked: [".tmp.4242"]}},
+		{pick: ["err"], matches: "temporary marks .* could not be removed"},
+	]
+}
+
+cases: "--dry-run leaves a temporary mark where it is": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [], strayTmp: [".tmp.4242"], args: ["--dry-run"]}], holds: {code: 0, marked: [".tmp.4242"]}, why: "a dry run changes nothing"},
+	]
+}
+
+cases: "a failed sync of a mark's file fails the write, and only a sync that takes no files falls back to a plain one": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, syncFails: true}], holds: {code: 1, rolled: [], marked: []}, why: "an I/O error on the file was covered by a plain sync that worked: the mark was renamed over a name it was not on the disk for"},
+		{pick: ["err"], matches: "Input/output error(.|\n)*cannot be written: not rolled"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, syncFolderFails: true}], holds: {code: 1, rolled: [], marked: ["aprende.Deployment.aprende-flagd"]}, why: "the file is flushed and the folder is not: the rename is not known to be on the disk, so nothing is rolled"},
+		{pick: ["err"], matches: "syncing the folder(.|\n)*cannot be written: not rolled"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, syncPlain: true}], holds: {code: 0, rolled: ["aprende/Deployment/aprende-flagd"], marked: ["aprende.Deployment.aprende-flagd"]}, why: "BSD's sync takes no file: a plain one is all there is"},
+		{pick: ["syncs"], expect: [[""]], why: "every flush was a plain sync, none was given a file"},
+	]
+}
+
+cases: "a pod whose uid is not a uid is not judged, fails the run and prunes nothing": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare, (_bare & {name: "odd", uid: "not-a-uid"})], rs: _rs}], holds: {code: 1, rolled: ["aprende/Deployment/aprende-flagd"]}, why: "the pod that cannot be judged fails the run; a good bare pod beside it is still repaired"},
+		{call: "daprheal.run", args: [{pods: [(_bare & {uid: "not-a-uid"})], rs: _rs, marks: {"aprende.Deployment.aprende-flagd": 5}}], holds: {code: 1, rolled: [], marked: ["aprende.Deployment.aprende-flagd"]}, why: "its mark covers pods by uid: a text that is no uid is compared with nothing"},
+		{pick: ["err"], matches: "its uid 'not-a-uid' is not a uid"},
 	]
 }
 

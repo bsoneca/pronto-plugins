@@ -37,10 +37,12 @@ if [ "$MODE" = ssh255stage ]; then case "$1" in *PW_0*|*"want="*) echo "ssh: con
 if [ "$MODE" = ssh255restart ]; then case "$1" in *"systemctl restart"*) echo "ssh: connection reset" >&2; exit 255;; esac; fi
 if [ "$MODE" = ssh255install ]; then case "$1" in *made=0*) echo "ssh: connection reset" >&2; exit 255;; esac; fi
 if [ "$MODE" = ssh255poll ]; then case "$1" in *is-active*) if grep -q '^restart' "$d/systemctl.log" 2>/dev/null; then echo "ssh: connection reset" >&2; exit 255; fi;; esac; fi
-if [ "$MODE" = touchfail ]; then case "$1" in "sudo bash -c 'touch "*) echo "touch: Read-only file system" >&2; exit 1;; esac; fi
+if [ "$MODE" = touchfail ]; then case "$1" in *"; touch '"*) echo "touch: Read-only file system" >&2; exit 1;; esac; fi
 exec bash -c "$1"`);
   const n = (name, body) => shim(`${dir}/nodebin/${name}`, body);
   n('sudo', 'exec "$@"');
+  // The node's flock (util-linux's) on a descriptor the script opened; macOS has none, so perl locks the same open file.
+  n('flock', String.raw`exec perl -e "use Fcntl qw(:flock); open(my \$f, qq(>&=), \$ARGV[2]) or exit 1; \$SIG{ALRM}=sub{exit 1}; alarm \$ARGV[1]; flock(\$f, LOCK_EX) or exit 1" -- "$@"`);
   n('stat', 'if /usr/bin/stat --version >/dev/null 2>&1; then exec /usr/bin/stat "$@"; fi; [ "$1" = -c ] || exit 1; f=$2; shift 2; case "$f" in %a) exec /usr/bin/stat -f %Lp "$@";; %u) exec /usr/bin/stat -f %u "$@";; esac; exit 1');
   n('sha256sum', '[ "$MODE" != nosha ] || exit 0; exec shasum -a 256 "$@"');
   n('cmp', '[ "$MODE" != cmpfail ] || exit 2; exec /usr/bin/cmp "$@"');
@@ -113,8 +115,8 @@ export const run = async ({ values = LIVE_VALUES, live: liveText = null, liveMod
       staged: exists(`${livePath}.new`), lock: exists(lockPath), oldLock: exists(oldLockPath),
       restarts: sys.split('\n').filter((l) => l.startsWith('restart')).length,
       logins: (read(`${dir}/ssh.count`) ?? '').split('\n').filter((l) => l).length,
-      beats: (read(`${dir}/ssh.cmds`) ?? '').split('\n').filter((l) => l.startsWith("sudo bash -c 'touch ") && l.includes('pronto-host.lock')).length,
-      oldBeats: (read(`${dir}/ssh.cmds`) ?? '').split('\n').filter((l) => l.startsWith("sudo bash -c 'touch ") && l.includes('max-pods.yaml.lock')).length,
+      beats: (read(`${dir}/ssh.cmds`) ?? '').split('\n').filter((l) => l.includes("; touch '") && l.includes('pronto-host.lock')).length,
+      oldBeats: (read(`${dir}/ssh.cmds`) ?? '').split('\n').filter((l) => l.includes("; touch '") && l.includes('max-pods.yaml.lock')).length,
       leaked: secrets.some((s) => (r.out + r.err).includes(s)),
       hashed: /[0-9a-f]{64}/.test(r.out + r.err),
       commandLeak: secrets.some((s) => (read(`${dir}/ssh.cmds`) ?? '').includes(s)),

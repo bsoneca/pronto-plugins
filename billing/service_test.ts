@@ -55,10 +55,11 @@ Deno.test("a flagd that cannot be asked takes no grant away", async () => {
   eq(handed, [ANA], "nothing handed over after the first");
 });
 
-Deno.test("in a release, the flag through the app's own door", async () => {
-  const { handed, base } = stage(() => Response.json({ value: JSON.stringify(ANA) }));
-  await service({ ...base, flags: "origin" }).grant();
-  eq(handed, [ANA], "read at https://a.example/ofrep/");
+Deno.test("BILLING_FLAGS=origin is refused at start, not taken as an address", () => {
+  const { base } = stage(() => Response.json({ value: JSON.stringify(ANA) }));
+  let said = "";
+  try { service({ ...base, flags: "origin" }); } catch (e) { said = (e as Error).message; }
+  eq(said.includes("BILLING_FLAGS=origin is no longer supported") && said.includes("mesh"), true, "a message that names the value and what to use");
 });
 
 // The free trial: what the service answers and asks of the database and the broker, with the
@@ -317,10 +318,6 @@ Deno.test("asked directly, flagd is told the account and the host; through the m
   await (await mesh.ask(mesh.make({ flags: "mesh" }), "/billing/trial/consent", { account: ANA_ID, ticket: "t".repeat(32) })).body?.cancel();
   eq(mesh.flagAsks.map((a) => [a.url, a.headers["dapr-app-id"], a.headers["x-pronto-account"]]),
     [["http://localhost:3500/ofrep/v1/evaluate/flags/free_trial", "flagd", ANA_ID]], "the pod's sidecar, to the app-id flagd");
-  const door = trialStage();
-  await (await door.ask(door.make({ flags: "origin" }), "/billing/trial/consent", { account: ANA_ID, ticket: "t".repeat(32) })).body?.cancel();
-  eq(door.flagAsks.map((a) => [a.url, a.headers["x-pronto-account"], a.headers["x-pronto-host"]]),
-    [["https://a.example/ofrep/v1/evaluate/flags/free_trial", undefined, undefined]], "the door says both itself: the page's headers would be stripped");
 });
 
 Deno.test("always requests the same transport as a true door flag on every broker path, without asking the flag", async () => {
@@ -357,9 +354,6 @@ Deno.test("the door flag is read for the reader and told to the broker; a lookup
   eq(res.status, 200, "on");
   await res.body?.cancel();
   eq(on.doorAsks, [{ auth: null, account: ANA_ID, body: { context: { targetingKey: ANA_ID } } }], "asked of flagd directly, for the reader");
-  const viaDoor = trialStage();
-  await (await viaDoor.ask(viaDoor.make({ doorFlag: "stripe_door", flags: "origin" }), "/billing/trial")).body?.cancel();
-  eq(viaDoor.doorAsks.map((a) => [a.auth, a.account]), [["Bearer reader", null]], "through the door, with the reader's own session");
   eq(on.broker.map((b) => b.body.door), [true], "the broker is told");
   const off = trialStage({ door: () => Response.json({ value: false }) });
   await (await off.ask(off.make({ doorFlag: "stripe_door" }), "/billing/trial")).body?.cancel();
@@ -479,6 +473,41 @@ Deno.test("a neighbour not up yet keeps /billing/health 200 in the window and 50
   eq(await health(), [200, { ok: true }], "waiting inside the window is healthy");
   await quiet(async () => { eq((await s.attempt(70000)), false, "past the window it fails"); });
   eq(await health(), [503, { error: "grants not written" }], "past the window it is not");
+});
+
+Deno.test("a neighbour that stops being ready after a first success turns /billing/health 503 at once, inside the window", async () => {
+  let status = 204, value = "[]";
+  const fetcher = ((input: string | URL | Request) => {
+    const url = String(input);
+    if (url === "http://crud/rpc/billing_grant") return Promise.resolve(new Response(status === 204 ? null : "", { status }));
+    if (url.endsWith("/billing_strict")) return Promise.resolve(Response.json({ value: true }));
+    if (url.endsWith("/billing_grants")) return Promise.resolve(Response.json({ value }));
+    return Promise.resolve(new Response("", { status: 404 }));
+  }) as typeof fetch;
+  const s = service({ origin: "https://a.example", broker: "https://b.example", crud: "http://crud", serviceJwt: "t", document: JSON.stringify({ owner: "o", plans: { analysis: {} } }), flags: "http://flagd:8693", strictFlag: "billing_strict", fetcher });
+  const health = async () => (await s(new Request("https://a.example/billing/health"))).status;
+  eq(await s.attempt(1000), true, "written");
+  eq(await health(), 200, "healthy after the success");
+  value = JSON.stringify(ANA); // a changed set is written again, and crud answers NotReady: the wait is for a start, not for a service that was up
+  status = 503;
+  await quiet(async () => { eq(await s.attempt(2000), false, "not written"); });
+  eq(await health(), 503, "a revoked grant may be honoured: unhealthy");
+  status = 204;
+  eq(await s.attempt(3000), true, "written again");
+  eq(await health(), 200, "a later success is healthy again");
+});
+
+Deno.test("a failure no wait can mend in the startup window stays on /billing/health through a later not-ready, until a success", async () => {
+  let answer = () => Response.json({ code: "22P02" }, { status: 400 });
+  const { s, health } = healthStage(() => answer());
+  await quiet(async () => { eq(await s.attempt(1000), false, "refused"); });
+  eq(await health(), [503, { error: "grants not written" }], "unhealthy");
+  answer = () => new Response("", { status: 503 });
+  await quiet(async () => { eq(await s.attempt(2000), false, "now only not up yet"); });
+  eq(await health(), [503, { error: "grants not written" }], "the wait does not clear what was found wrong");
+  answer = () => new Response(null, { status: 204 });
+  eq(await s.attempt(3000), true, "written");
+  eq(await health(), [200, { ok: true }], "a success clears it");
 });
 
 Deno.test("what a failed grants call is: not up yet, or a failure", async () => {

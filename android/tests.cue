@@ -49,10 +49,14 @@ labelled: strings.Contains((#Host & {app: "myvault", label: "MyVault", mode: "va
 // Android refuses a hyphen in an application id, and an app's name admits one.
 idFromHyphen: (#Host & {app: "pass-vault"}).applicationId & "dev.pronto.pass_vault"
 
-// The terminal mode: nothing seeded, no vault, the bundle before the build.
+// Zero-code Android portability (README.md): the default host owns the
+// renderer. Its only app-owned input beyond the web program is configuration.
 _term: #Host & {app: "emit", base: "https://emit.example"}
 termDefault: _term.mode & "terminal"
 termSeedsOnlyTheScenarios: [for p, f in _term.files if f.seed {p}] & ["android/android.json"]
+termPreservesWebSources: [for p, _ in _term.files if strings.HasPrefix(p, "shell/") || strings.HasPrefix(p, ".pronto/shell/") || strings.HasPrefix(p, "messages/") || p == "program.cue" {p}] & []
+termNoPhoneScreen: [for p, _ in _term.files if strings.HasSuffix(p, "/screen.js") {p}] & []
+termNoWebView: [for p, f in _term.files if strings.HasSuffix(p, ".kt") && strings.Contains(f.text, "android.webkit.WebView") {p}] & []
 termNoVault: [for p, f in _term.files if strings.HasSuffix(p, "Vault.kt") || strings.HasSuffix(p, "FillService.kt") {p}] & []
 termBundlesFirst: strings.Contains(_term.surface.rules.build.android.cmds[0].do, "android/terminal/bundle.ts") & true
 termAtThePin: strings.Contains(_term.surface.rules.build.android.cmds[0].do, "run-mise where github:bonisoft3/omnishell") & true

@@ -112,8 +112,9 @@ export interface Published {
   trial?: Trial;
 }
 
-/** The blank a plan name is trimmed of: what RULES.plan.nameText does not match, at either end. */
-const NAME_EDGES = new RegExp(`^${RULES.plan.nameText.replace("[^", "[")}+|${RULES.plan.nameText.replace("[^", "[")}+$`, "g");
+/** The blank a plan name is trimmed of, at either end: RULES.plan.nameBlank. */
+const NAME_EDGES = new RegExp(`^${RULES.plan.nameBlank}+|${RULES.plan.nameBlank}+$`, "g");
+const NAME_CONTROL = new RegExp(RULES.plan.nameControl);
 
 /** The tenant's published document, or why it is refused. */
 export function parsePublished(doc: unknown): { ok: true; published: Published } | { ok: false; error: string } {
@@ -125,7 +126,7 @@ export function parsePublished(doc: unknown): { ok: true; published: Published }
   for (const [id, raw] of Object.entries(d.plans as Record<string, unknown>)) {
     if (!new RegExp(RULES.plan.id).test(id)) return { ok: false, error: `plan ${id}: a lowercase name` };
     const p = raw as Record<string, unknown>;
-    if (typeof p?.name !== "string" || !new RegExp(RULES.plan.nameText).test(p.name) || [...p.name].length > RULES.plan.nameMax) return { ok: false, error: `plan ${id}: a name` };
+    if (typeof p?.name !== "string" || !p.name.isWellFormed() || NAME_CONTROL.test(p.name) || !new RegExp(RULES.plan.nameText).test(p.name) || [...p.name].length > RULES.plan.nameMax) return { ok: false, error: `plan ${id}: a name` };
     if (!(RULES.plan.interval as readonly unknown[]).includes(p.interval)) return { ok: false, error: `plan ${id}: interval ${RULES.plan.interval.join(" or ")}` };
     const prices: Partial<Record<Currency, number>> = {};
     for (const [c, amount] of Object.entries((p.prices ?? {}) as Record<string, unknown>)) {

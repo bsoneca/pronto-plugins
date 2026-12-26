@@ -105,7 +105,7 @@ import "strings"
 					(E.flag): {
 						accepts: E.scenarios.accepts
 						flags:   [E.flag]
-						actors: eli: name: "Eli"
+						actors: eli: {name: "Eli", expectPageErrors: ["scenario-throw-{run}"]}
 						steps: [
 							{by: "eli", open: "/?probe={run}", flag: E.flag},
 							{by: "eli", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, matches: "\"id\"", sent: "\"release\":\"[0-9a-f]{12}\".*\"request\":\\{\"url\":\"https?://[^\"?#]+\"\\}", when: {throw: "scenario-throw-{run}"}}, why: "the uncaught error is one envelope to the door's own address, carrying its release and the page's path alone", flag: E.flag},
@@ -117,7 +117,7 @@ import "strings"
 						accepts:    E.scenarios.accepts
 						flags:      [E.flag]
 						production: true
-						actors: tess: name: E.scenarios.tester
+						actors: tess: {name: E.scenarios.tester, expectPageErrors: ["production check of \(E.flag) {run}"]}
 						steps: [
 							{by: "tess", open: "/", flag: E.flag},
 							{by: "tess", signIn: true, flag: E.flag},
@@ -133,7 +133,7 @@ import "strings"
 					let redacted = "\"value\":\"scenario-throw-:id\""
 					"error_reports": {
 						accepts: E.scenarios.accepts
-						actors: eli: name: "Eli"
+						actors: eli: {name: "Eli", expectPageErrors: ["scenario-throw-{run}"]}
 						steps: [
 							{by: "eli", open: "/?probe={run}"},
 							{by: "eli", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, matches: "\"id\"", sent: "\(noUUID).*\"release\":\"[0-9a-f]{12}\".*\(redacted).*\"request\":\\{\"url\":\"https?://[^\"?#]+\"\\}", when: {throw: "scenario-throw-{run}"}}, why: "the envelope carries the redacted error, its release and the page's path alone"},
@@ -144,7 +144,7 @@ import "strings"
 					"error_reports_tester": {
 						accepts:    E.scenarios.accepts
 						production: true
-						actors: tess: name: E.scenarios.tester
+						actors: tess: {name: E.scenarios.tester, expectPageErrors: ["production check of \(E._reportName) {run}"]}
 						steps: [
 							{by: "tess", open: "/"},
 							{by: "tess", signIn: true},
@@ -157,7 +157,7 @@ import "strings"
 					(E.detailFlag): {
 						accepts: E.scenarios.accepts
 						flags:   [E.detailFlag]
-						actors: eli: name: "Eli"
+						actors: eli: {name: "Eli", expectPageErrors: ["scenario-detail-{run}"]}
 						steps: [
 							{by: "eli", open: "/?probe={run}", flag: E.detailFlag},
 							{by: "eli", response: {to: E.detailBeacon, method: "POST", status: 200, sent: "^(?!.*probe=).*\"type\":\"error\".*\"browser\":\"(instagram|facebook|wv|other)\"", when: {throw: "scenario-detail-{run}", detail: true}}, why: "the uncaught error leaves as a beacon with its browser tag, which it carries only while the flag is on, and nothing of the page's query", flag: E.detailFlag},
@@ -167,7 +167,7 @@ import "strings"
 						accepts:    E.scenarios.accepts
 						flags:      [E.detailFlag]
 						production: true
-						actors: tess: name: E.scenarios.tester
+						actors: tess: {name: E.scenarios.tester, expectPageErrors: ["production check of \(E.detailFlag) {run}"]}
 						steps: [
 							{by: "tess", open: "/", flag: E.detailFlag},
 							{by: "tess", signIn: true, flag: E.detailFlag},

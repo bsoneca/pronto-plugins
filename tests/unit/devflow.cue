@@ -327,6 +327,22 @@ cases: {
 		]], expect: {a: "2026-11-01T10:00:00Z", b: "2026-11-08T10:00:00Z"}, why: "b was off on 11-05, so its run starts 11-08; c is off; an object variant is no flag"},
 		{call: "devflow.onSince", args: [[]], expect: {}, why: "no history, nothing on"},
 	]}
+	"a removal is filed only for a flag production still has on: held, off, unknown, gone and unread ones are left out with a reason": {suite: "devflow", steps: [
+		{call: "removals.removalsChecked", args: [[{flag: "plain", since: "2026-11-01T10:00:00Z"}], "shop", [], {plain: true}, ["plain"]], expect: {file: [{flag: "plain", since: "2026-11-01T10:00:00Z"}], left: []}, why: "an ordinary flag, on in production, is still filed"},
+		{call: "removals.removalsChecked", args: [[{flag: "waits", since: "2026-11-01T10:00:00Z"}], "shop", [{app: "shop", flag: "waits", why: "the owner has not said"}], {waits: true}, ["waits"]], expect: {file: [], left: [{flag: "waits", why: "held in flagsHeld: the owner has not said"}]}, why: "a held flag is never filed, though production has it on"},
+		{call: "removals.removalsChecked", args: [[{flag: "waits", since: "2026-11-01T10:00:00Z"}], "shop", [{app: "other", flag: "waits", why: "x"}], {waits: true}, ["waits"]], expect: {file: [{flag: "waits", since: "2026-11-01T10:00:00Z"}], left: []}, why: "a hold on the same name in another app is no hold here"},
+		{call: "removals.removalsChecked", args: [[{flag: "turned_off", flip: {name: "Flip turned_off on in shop", state: "done", doneAt: "2026-11-01T10:00:00Z"}}], "shop", [], {turned_off: false}, ["turned_off"]], expect: {file: [], left: [{flag: "turned_off", why: "off in production"}]}, why: "its flip issue is Done, but it was turned off after: a removal would make the off path permanent"},
+		{call: "removals.removalsChecked", args: [[{flag: "answers_text", since: "2026-11-01T10:00:00Z"}], "shop", [], {answers_text: "blue"}, ["answers_text"]], expect: {file: [], left: [{flag: "answers_text", why: "production answers \"blue\", not on"}]}, why: "only true is on"},
+		{call: "removals.removalsChecked", args: [[{flag: "server_side", since: "2026-11-01T10:00:00Z"}, {flag: "server_two", flip: {name: "Flip server_two on in shop", state: "done", doneAt: "2026-11-01T10:00:00Z"}}], "shop", [], {server_side: null, server_two: null}, ["server_side", "server_two"]], expect: {file: [], left: [{flag: "server_side", why: "server flag: check the live store by hand"}, {flag: "server_two", why: "server flag: check the live store by hand"}]}, why: "flags.json can say on while the flag is off live: a flag OFREP does not know is never filed"},
+		{call: "removals.removalsChecked", args: [[{flag: "retired", since: "2026-11-01T10:00:00Z"}], "shop", [], {}, ["other"]], expect: {file: [], left: [{flag: "retired", why: "already removed from the app"}]}, why: "the live store keeps a retired flag, the newest flags.json no longer has it"},
+		{call: "removals.removalsChecked", args: [[{flag: "plain", since: "2026-11-01T10:00:00Z"}], "shop", [], {plain: true}, null], expect: {file: [{flag: "plain", since: "2026-11-01T10:00:00Z"}], left: []}, why: "no flags.json history read: no flag is judged removed"},
+		{call: "removals.removalsChecked", args: [[{flag: "a", since: "2026-11-01T10:00:00Z"}, {flag: "b", flip: {name: "Flip b on in shop", state: "done", doneAt: "2026-11-01T10:00:00Z"}}], "shop", [], null, ["a", "b"]], expect: {file: [], left: [{flag: "a", why: "production's flags could not be read"}, {flag: "b", why: "production's flags could not be read"}]}, why: "production unread: every due flag is said, none filed"},
+	]}
+	"fileRemovals on a fake board and a fake production files only what production confirms": {suite: "devflow", steps: [
+		{call: "removalsrun.run", args: [{}], expect: {filed: ["Remove flag live_one from shop"], said: ["gone_one: removal left out (already removed from the app)", "held_one: removal left out (held in flagsHeld: waits for the owner)", "off_one: removal left out (off in production)", "server_one: removal left out (server flag: check the live store by hand)"]}, why: "a healthy read: one filed, a held, an off, a server and a retired flag left out with their reasons"},
+		{call: "removalsrun.run", args: [{fetch: "fail"}], holds: {filed: []}, why: "a failed read files nothing, and does not throw"},
+		{call: "removalsrun.run", args: [{fetch: "404"}], holds: {filed: []}, why: "OFREP answering 404 for everything files nothing"},
+	]}
 	"flags with no Done flip issue go by the released history; one with a Done flip goes by the flip": {suite: "devflow", steps: [
 		{call: "devflow.removalsDue", args: [[
 			{name: "Flip trial_banner and roman_army on for everyone where Bonk Chess is released", modules: ["brawl-chess"], state: "done", doneAt: "2026-11-03T10:00:00Z"},
@@ -537,6 +553,71 @@ cases: {
 		{call: "devflow.fixReleased", args: [[{merged: false, held: false}]], expect: false},
 		{call: "devflow.fixReleased", args: [[{read: true, merged: true, held: true}, {read: false, merged: false, held: false}]], expect: false, why: "a linked pull request gh could not read may be a fix not yet released"},
 		{call: "devflow.unwaited", args: [["l-bug", "l-wait", "l-on-hold"], "l-wait"], expect: ["l-bug", "l-on-hold"], why: "only the wait label goes; bug and on-hold stay"},
+	]}
+	// Tonight's rollups (bsoneca/pronto#2788, 2026-12-20): every run of a check is in gh's statusCheckRollup, so `ci` is listed twice,
+	// the hold run that failed (22:34:26) and the run that passed (22:37:02), both on head fbf71a02 (committed 22:31:35).
+	"a failed ci hold run older than the run that passed is no red (#2788)": {suite: "devflow", steps: [
+		{call: "devflow.forgottenPrs", args: [[{repo: "bsoneca/pronto", number: 2788, isDraft: false, commits: [{committedDate: "2026-12-20T22:31:35Z"}], comments: [], reviews: [], checks: [
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-20T22:34:19Z", completedAt: "2026-12-20T22:34:26Z"},
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-20T22:36:56Z", completedAt: "2026-12-20T22:37:02Z"},
+			{name: "security", workflowName: "ci", status: "COMPLETED", conclusion: "CANCELLED", startedAt: "2026-12-20T22:33:16Z", completedAt: "2026-12-20T22:33:46Z"},
+			{name: "security", workflowName: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-20T22:34:29Z", completedAt: "2026-12-20T22:34:57Z"},
+		]}], "2026-12-20T22:50:00Z", 1], expect: [], why: "the failed hold run came first; the newer run of ci passed"},
+	]}
+	"a rollup listed newest run first reads the same: the newest run is the one that started last (#2788)": {suite: "devflow", steps: [
+		{call: "devflow.forgottenPrs", args: [[{repo: "bsoneca/pronto", number: 2788, isDraft: false, commits: [{committedDate: "2026-12-20T22:31:35Z"}], comments: [], reviews: [], checks: [
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-20T22:36:56Z", completedAt: "2026-12-20T22:37:02Z"},
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-20T22:34:19Z", completedAt: "2026-12-20T22:34:26Z"},
+		]}], "2026-12-20T22:50:00Z", 1], expect: [], why: "the rollup's order is no run order: the newest run is read by when it started"},
+	]}
+	"a newer ci run still going is not red, and a pull request it drives is not listed (#2791)": {suite: "devflow", steps: [
+		{call: "devflow.forgottenPrs", args: [[{repo: "bsoneca/pronto", number: 2791, isDraft: false, commits: [{committedDate: "2026-12-20T22:31:35Z"}], comments: [], reviews: [], checks: [
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-20T22:34:19Z", completedAt: "2026-12-20T22:34:26Z"},
+			{name: "ci", workflowName: "ci", status: "IN_PROGRESS", conclusion: "", startedAt: "2026-12-20T22:36:56Z", completedAt: "0001-01-01T00:00:00Z"},
+		]}], "2026-12-20T22:50:00Z", 1], expect: [], why: "a newer run of ci is still going: the old failure is not red, and the pull request is driven"},
+	]}
+	"a newer ci run still going shows as pending, not red, on a pull request idle for two hours (#2791)": {suite: "devflow", steps: [
+		{call: "devflow.forgottenPrs", args: [[{repo: "bsoneca/pronto", number: 2791, isDraft: false, commits: [{committedDate: "2026-12-20T21:00:00Z"}], comments: [], reviews: [], checks: [
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-20T22:34:19Z", completedAt: "2026-12-20T22:34:26Z"},
+			{name: "ci", workflowName: "ci", status: "IN_PROGRESS", conclusion: "", startedAt: "2026-12-20T22:36:56Z", completedAt: "0001-01-01T00:00:00Z"},
+		]}], "2026-12-21T01:00:00Z", 1], expect: [{repo: "bsoneca/pronto", number: 2791, age: "2h", why: "idle 2h; pending: ci"}], why: "idle for two hours with the newer run going: it shows as pending, not red"},
+	]}
+	"a ci re-run still queued, with no time at all, stands over the failure it replaces and shows as pending (#2791)": {suite: "devflow", steps: [
+		{call: "devflow.forgottenPrs", args: [[{repo: "bsoneca/pronto", number: 2791, isDraft: false, commits: [{committedDate: "2026-12-20T21:00:00Z"}], comments: [], reviews: [], checks: [
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-20T22:34:19Z", completedAt: "2026-12-20T22:34:26Z"},
+			{name: "ci", workflowName: "ci", status: "QUEUED", conclusion: "", startedAt: "0001-01-01T00:00:00Z", completedAt: "0001-01-01T00:00:00Z"},
+		]}], "2026-12-21T01:00:00Z", 1], expect: [{repo: "bsoneca/pronto", number: 2791, age: "2h", why: "idle 2h; pending: ci"}], why: "gh gives a run that has not started the zero time, which is no time, not the oldest one: the failure it replaces is no red"},
+		{call: "devflow.forgottenPrs", args: [[{repo: "bsoneca/pronto", number: 2791, isDraft: false, commits: [{committedDate: "2026-12-20T22:31:35Z"}], comments: [], reviews: [], checks: [
+			{name: "ci", workflowName: "ci", status: "QUEUED", conclusion: "", startedAt: "0001-01-01T00:00:00Z", completedAt: "0001-01-01T00:00:00Z"},
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-20T22:34:19Z", completedAt: "2026-12-20T22:34:26Z"},
+		]}], "2026-12-20T22:50:00Z", 1], expect: [], why: "the same in the other order of the rollup, and not idle: nothing is listed"},
+	]}
+	"control: a pass older than the failure does not clear it": {suite: "devflow", steps: [
+		{call: "devflow.forgottenPrs", args: [[{repo: "bsoneca/pronto", number: 9, isDraft: false, commits: [{committedDate: "2026-12-20T22:31:35Z"}], comments: [], reviews: [], checks: [
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-20T22:30:00Z", completedAt: "2026-12-20T22:30:30Z"},
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-20T22:34:19Z", completedAt: "2026-12-20T22:34:26Z"},
+		]}], "2026-12-20T22:50:00Z", 1], expect: [{repo: "bsoneca/pronto", number: 9, age: "0h", why: "red: ci 0h, no push since"}], why: "control: a pass that is older than the failure does not clear it"},
+	]}
+	"control: the gate's changed check and ci's changed check are two checks": {suite: "devflow", steps: [
+		{call: "devflow.forgottenPrs", args: [[{repo: "bsoneca/pronto", number: 10, isDraft: false, commits: [{committedDate: "2026-12-20T22:31:35Z"}], comments: [], reviews: [], checks: [
+			{name: "changed", workflowName: "gate", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-20T22:36:00Z", completedAt: "2026-12-20T22:36:30Z"},
+			{name: "changed", workflowName: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-20T22:37:00Z", completedAt: "2026-12-20T22:37:10Z"},
+		]}], "2026-12-20T22:50:00Z", 1], holds: [{repo: "bsoneca/pronto", number: 10}], why: "control: the gate's `changed` is another check than ci's `changed`, so a pass of one does not clear the other"},
+	]}
+	"pronto-devflow prs reads every run of a check from gh and lists no pull request whose newest ci run passed": {suite: "devflow", steps: [
+		{call: "queue.watchPrsRun", args: [{commits: [{committedDate: "2026-12-20T22:31:35Z"}], rollup: [
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-20T22:34:19Z", completedAt: "2026-12-20T22:34:26Z"},
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-20T22:36:56Z", completedAt: "2026-12-20T22:37:02Z"},
+			{name: "gate", workflowName: "gate", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-20T22:37:04Z", completedAt: "2026-12-20T22:37:09Z"},
+		]}, "2026-12-20T22:50:00Z"]}, {pick: ["line"], expect: ["forgotten PRs: none"], why: "#2788 as gh printed it"},
+		{call: "queue.watchPrsRun", args: [{commits: [{committedDate: "2026-12-20T22:31:35Z"}], rollup: [
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-20T22:34:19Z", completedAt: "2026-12-20T22:34:26Z"},
+			{name: "ci", workflowName: "ci", status: "IN_PROGRESS", conclusion: "", startedAt: "2026-12-20T22:36:56Z", completedAt: "0001-01-01T00:00:00Z"},
+		]}, "2026-12-20T22:50:00Z"]}, {pick: ["line"], expect: ["forgotten PRs: none"], why: "#2791 as gh printed it: the failed hold run and the run going, which only startedAt tells apart"},
+		{call: "queue.watchPrsRun", args: [{commits: [{committedDate: "2026-12-20T22:31:35Z"}], rollup: [
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-12-20T22:34:19Z", completedAt: "2026-12-20T22:40:00Z"},
+			{name: "ci", workflowName: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-20T22:36:56Z", completedAt: "2026-12-20T22:37:02Z"},
+		]}, "2026-12-20T22:50:00Z"]}, {pick: ["line"], expect: ["forgotten PRs: none"], why: "the newest run is the one that started last, not the one that finished last: an older run that ends after it is no red (only startedAt says so)"},
 	]}
 	"a pull request nobody drives is forgotten: no activity for an hour, or a failed check with no push since": {suite: "devflow", steps: [
 		{call: "devflow.forgottenPrs", args: [[{repo: "bsoneca/pronto", number: 1, isDraft: false, commits: [{committedDate: "2026-11-22T11:30:00Z"}], comments: [], reviews: [], checks: [{name: "ci", conclusion: "SUCCESS", completedAt: "2026-11-22T11:40:00Z"}]}], "2026-11-22T12:00:00Z", 1], expect: [], why: "a check completed 20 minutes ago"},

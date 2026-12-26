@@ -3,6 +3,7 @@
 // contract (its Kotlin bridges, its bundle's callbacks), and its generated files held to a golden of digests
 // (android/golden/*.json, written when GOLDEN_UPDATE=1).
 import { createHash } from "node:crypto";
+import { installAudio } from "../../android/template/terminal/audio.js";
 
 const root = new URL("../../", import.meta.url).pathname;
 const decode = (b) => new TextDecoder().decode(b);
@@ -18,6 +19,31 @@ export const exportOf = (pkg, expr, tags) => JSON.parse(cue(["export", pkg, ...(
 
 const read = (path) => Deno.readTextFileSync(root + path);
 const sorted = (l) => [...l].sort();
+
+export async function playClips() {
+  const g = { URL: class extends URL {}, location: new URL("https://app.invalid/") };
+  const calls = [];
+  const clip = installAudio(g, (id, ...args) => calls.push({ id, args }));
+  const pack = clip("https://app.invalid/shell/voice.mp3", 400);
+  const url = g.URL.createObjectURL(new g.Blob([pack.slice(30, 240).slice(-75)], { type: "audio/mpeg" }));
+  const audio = new g.Audio(url);
+  let ended = 0;
+  audio.onended = () => ended++;
+  const first = audio.play();
+  g.__onAudio(calls[0].id, "playing");
+  await first;
+  audio.pause();
+  const replay = audio.play();
+  g.__onAudio(calls[0].id, "ended");
+  g.__onAudio(calls[2].id, "playing");
+  await replay;
+  g.__onAudio(calls[2].id, "ended");
+  g.URL.revokeObjectURL(url);
+  const revoked = await audio.play().then(() => false, () => true);
+  audio.src = "https://elsewhere.invalid/shell/voice.mp3";
+  const external = await audio.play().then(() => false, () => true);
+  return { calls: calls.map((c) => c.args), ended, revoked, external };
+}
 
 /** The battery run on the headless engine: the cases that failed. */
 export function battery() {
@@ -68,7 +94,7 @@ export function iosSharedSources() {
 export function androidCallbacks() {
   const contract = Object.keys(exportOf("./native", "callbacks"));
   const optional = Object.values(exportOf("./native", "extensions")).map((e) => e.answers.name);
-  const text = ["browser.js", "display.js", "main.js"].map((f) => read(`android/template/terminal/${f}`)).join("\n");
+  const text = ["browser.js", "audio.js", "display.js", "main.js"].map((f) => read(`android/template/terminal/${f}`)).join("\n");
   const have = [...text.matchAll(/\b(?:g|globalThis)\.(__(?:on[A-Z]\w*|goBack))\s*=/g)].map((m) => m[1]).filter((n) => !optional.includes(n));
   return { missing: sorted(contract.filter((n) => !have.includes(n))), extra: sorted(have.filter((n) => !contract.includes(n))) };
 }

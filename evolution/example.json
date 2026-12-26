@@ -1,0 +1,32 @@
+{
+    "parent": {
+        "minimum": 5001,
+        "test": {
+            "cents": 5000,
+            "free": true
+        }
+    },
+    "checks": [
+        {
+            "cents": 4999,
+            "free": false
+        },
+        {
+            "cents": 5000,
+            "free": true
+        },
+        {
+            "cents": 5001,
+            "free": true
+        }
+    ],
+    "repair": {
+        "minimum": 5000
+    },
+    "bypass": {
+        "test": {
+            "cents": 5000,
+            "free": false
+        }
+    }
+}

@@ -110,19 +110,63 @@ import (
 	policiesLate:     *false | bool
 }
 
-// The backups of a production database: Barman Cloud to an S3 bucket. Names are the ones the
-// fork made for Studio, so adopting the engine keeps the archiver's timeline.
+// The backups of a production database: Barman Cloud to an S3 bucket, or to Google Cloud Storage when `google` is set. Names are the
+// ones the fork made for Studio, so adopting the engine keeps the archiver's timeline.
+//
+// What no app may choose: base backups and WAL are always gzip (there is no field for it), and the store's retention check runs every
+// `#BackupsCleaningSeconds`: without the block that sets it the plugin checks every 5 minutes, which lists the bucket often enough to be
+// the larger part of the bill. The block also makes the API server default the sidecar's `logLevel`, which adds `--log-level=info` to its
+// arguments; CloudNativePG's pod comparison ignores container arguments, so the Cluster is unchanged and no pod is replaced for it. The
+// argument starts at the next replacement of a pod, and the interval is read from the store at each cycle.
+//
+// `google` is a store at Google, in steps that never change the store and the pods in one release (a running primary with the new store
+// and no token volume cannot upload, and its old primary then never rejoins):
+//   google: {}                          a stored key: the Secret `credentials` (default `<app>-backup-gcs`), its key `keys.applicationCredentials`.
+//                                       Against an S3 store only the ObjectStore changes: the Cluster, and so the pods, render exactly as they did.
+//   google: {token: {...}}              the same store, and the Cluster gains a projected token volume, its credential file (a ConfigMap) and
+//                                       GOOGLE_CLOUD_PROJECT, so the pods are replaced while the key still works.
+//   google: {token: {...}, keyless: true}  the store signs in with the token alone and the release reads no Secret. Its Cluster equals the one above's.
+// A Google store keeps 21 days, as the design says; S3's keeps 30.
+#BackupsCleaningSeconds: 21600
 #Backups: {
-	_name:       string
-	endpoint:    *"https://usc1.contabostorage.com" | string
-	bucket:      string & !=""
-	path:        string & !=""
-	retention:   *"30d" | =~"^[0-9]+[dwm]$"
-	schedule:    *"0 0 3 * * *" | string
-	credentials: *"\(_name)-backup-s3" | string
-	keys: {
-		accessKeyId:     *"ACCESS_KEY_ID" | string
-		secretAccessKey: *"ACCESS_SECRET_KEY" | string
+	_name:    string
+	// A bucket's name alone: the scheme and the folder are `path`'s and the store's.
+	bucket:   =~"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$"
+	path:     string & !=""
+	schedule: *"0 0 3 * * *" | string
+	google?: {
+		token?: {
+			// The project, which Google's library reads as GOOGLE_CLOUD_PROJECT.
+			project!: =~"^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
+			// `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`, and the login the token is traded for.
+			provider!:       =~"^projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+$"
+			serviceAccount!: =~"^[a-z0-9-]+@[a-z0-9-]+\\.iam\\.gserviceaccount\\.com$"
+			// What the provider admits as the token's audience: the pool's name, one pool for each server (infra/gcp/backups.cue).
+			audience: string | *strings.Split(provider, "/")[5]
+		}
+		// Set (true), the store signs in with the token alone, which a store with no key needs.
+		keyless?: true
+		if keyless != _|_ {token: _}
+	}
+	if google == _|_ {
+		retention:   *"30d" | =~"^[0-9]+[dwm]$"
+		endpoint:    *"https://usc1.contabostorage.com" | string
+		credentials: *"\(_name)-backup-s3" | (string & !="")
+		keys: {
+			accessKeyId:     *"ACCESS_KEY_ID" | string
+			secretAccessKey: *"ACCESS_SECRET_KEY" | string
+		}
+	}
+	if google != _|_ {
+		retention: *"21d" | =~"^[0-9]+[dwm]$"
+	}
+	if google != _|_ && google.keyless == _|_ {
+		credentials: *"\(_name)-backup-gcs" | (string & !="")
+		keys: applicationCredentials: *"credentials.json" | string
+	}
+	// The Secret the release reads for the store, none when the store signs in with the token alone.
+	if google != _|_ && google.keyless != _|_ {
+		credentials: null
 	}
 }
 
@@ -173,17 +217,30 @@ import (
 // choice of issuer would make the builder its proxy. Today the one sign-in broker Studio's games use (apps/studio games.cue `signIn`).
 #TenantIssuers: ["https://id.bonkchess.com"]
 
+// The node's registry, written once: every reader takes its address from here. `host` is as the node (containerd, buildkitd) names it, which the images' manifests carry;
+// `port` is the node-side port the tunnel forwards to, the one in `host`; `podPort` is the port the registry's pod listens on, which a push by port-forward reaches: its own
+// number, since the registry's manifest (the node's, not in this repository) sets it and nothing here ties it to `port`. `namespace` is where the registry runs. The schema's
+// defaults (#Release's `build.registry`, #TenantAdmission's `registry`) and a tenant's pin read it, and tenant.nu reads it from this schema (`cue export -e '#NodeRegistry'`),
+// never from the Node a release exported, to refuse any other registry.
+#NodeRegistry: {
+	port:      5000
+	host:      "127.0.0.1:\(port)"
+	podPort:   5000
+	namespace: "pronto-registry"
+}
+
 // The database images a tenant's Cluster may run (PRONTO-740, Codex): mecha's database image, by digest, as the validated pronto runtimes' generated database stages name it
 // (`FROM bonitao/mecha-database:<version>@sha256:...` plus COPYs of the app's SQL, which render.nu's database-base reads). A tenant builds its own database image from its
 // own Dockerfile, so running that image in the operator-created instance pod would run tenant code there; the Cluster runs the engine's approved base instead, copied into
 // the tenant's own registry path (`<registry>/<namespace>/<app>-database-base:<major>`), and the full tenant image stays with the schema and migration Jobs. `major` is the
-// base's PG_MAJOR (`crane config` at the time it is added: 18 for mecha-database 0.36.1, 0.36.2, 0.37.0 and 0.44.0). One entry for each mecha database the validated runtimes generate: pronto 1.17 and 1.18
-// name 0.36.1, pronto 1.19 names 0.36.2 and pronto 1.21 names 0.37.0 and pronto 1.28 names 0.44.0, so a pin move that adds a runtime adds its mecha digest here in the same change, and keeps the previous runtime's (N and N-1).
+// base's PG_MAJOR (`crane config` at the time it is added: 18 for mecha-database 0.36.1, 0.36.2, 0.37.0, 0.44.0 and 0.78.0). One entry for each mecha database the validated runtimes generate: pronto 1.17 and 1.18
+// name 0.36.1, pronto 1.19 names 0.36.2 and pronto 1.21 names 0.37.0 and pronto 1.28 names 0.44.0 and pronto 1.62 names 0.78.0 (those of 1.29 to 1.54 are not listed: Studio's toolchain builds a tenant on 1.21.1), so a pin move that adds a runtime adds its mecha digest here in the same change, and keeps the previous runtime's (N and N-1).
 #TenantDatabaseImages: [...{name: string, ref: "\(name)@\(digest)", digest: =~"^sha256:[0-9a-f]{64}$", major: =~"^[0-9]+$"}] & [
 	{name: "bonitao/mecha-database:0.36.1", digest: "sha256:5d6f9f38a065c1c001656b4e667f875145a3179c92af0bd07f6f414c75788598", major: "18"},
 	{name: "bonitao/mecha-database:0.36.2", digest: "sha256:85aa9cd6aa1124570b33e2138fd7f505ea0189592bb7de8f9dcb14c1e3101f58", major: "18"},
 	{name: "bonitao/mecha-database:0.37.0", digest: "sha256:40a92d385259c82108de4c56d819b3846eedc6047f135e6d20add650468c42e5", major: "18"},
 	{name: "bonitao/mecha-database:0.44.0", digest: "sha256:7c92f9ae1fbf77fd540c7dfe440e65f23e91df8be49db7fe8006f02dd765b9c6", major: "18"},
+	{name: "bonitao/mecha-database:0.78.0", digest: "sha256:1decf240bd1b85eedda05e075d4bb98a31f9d92aed5c771be92527eebcfc4108", major: "18"},
 ]
 
 // The fields a tenant's Cluster may carry (PRONTO-740, Codex): what upstream renders and the engine patches, and nothing else, since a Cluster field is how tenant code or an
@@ -375,7 +432,7 @@ import (
 #TenantAdmission: {
 	label:    string & !=""
 	name:     *"tenant" | (string & !="")
-	registry: *"127.0.0.1:5000" | string
+	registry: *#NodeRegistry.host | string
 	controllers: [...string] | *[
 		"system:serviceaccount:kube-system:replicaset-controller",
 		"system:serviceaccount:kube-system:statefulset-controller",
@@ -742,7 +799,7 @@ import (
 	haSlots: bool | *(instances > 1)
 	// CloudNativePG's own PodDisruptionBudgets (on by default; with one instance a budget blocks a drain).
 	enablePDB: bool | *true
-	// Stop Electric before a release restarts the database (a new image, or a parameter that differs). A fast shutdown waits for
+	// Stop Electric before a release restarts the database or rolls its pod (a new image, a parameter that differs, or another stopDelay: naming or removing smartShutdown). A fast shutdown waits for
 	// every walsender, and the logical one Electric holds does not finish while Electric stays connected: the stop lasts as long
 	// as the Pod's grace (CloudNativePG's stopDelay: 1800 s, or 120 s where smartShutdown is named or there are standbys), then ends in an immediate shutdown and
 	// a crash recovery. CloudNativePG has no hook that ends a walsender first; the release has: it scales `<name>-electric` to 0
@@ -750,9 +807,10 @@ import (
 	// once the database is ready. After an in-place restart Electric keeps its slot and resumes from it (after a switchover the
 	// logical slot is on the old primary unless failover-slot sync is on). Not named: the release does not touch Electric.
 	// Not covered: a restart CloudNativePG starts on its own (a node drain, an operator upgrade), and a change that rolls the pods
-	// with no new image and no parameter that differs (resources, stopDelay or smartShutdown, affinity, priorityClassName, a
+	// with no new image, no parameter that differs and no other stopDelay (resources, affinity, priorityClassName, a
 	// removed parameter): Electric stays up for those and the stop can hang as before. Where no image changes, Electric comes back
-	// once every instance runs the new configuration, so an unhealthy cluster fails that release (Electric back, parameters applied).
+	// once every instance runs the new configuration (a new hash where a parameter changed) and its pod has the grace the Cluster's stopDelay asks and is not
+	// terminating (a stopDelay change deletes and recreates the pod, after the reload that gives the old pod its new hash), so an unhealthy cluster fails that release (Electric back, parameters applied).
 	// A release killed part-way leaves Electric at 0 until the next release or --unquiesce, and its slot keeps WAL meanwhile: name
 	// `storage` or `slotWalKeepMB` with this, or max_slot_wal_keep_size is unbounded. A tenant's release refuses it.
 	stopElectric: bool | *false
@@ -824,11 +882,14 @@ import (
 		port!: int & >1024 & <65536 & #FreePort
 		path:  *"/metrics" | =~"^/"
 	}
-	// A CronJob that POSTs to `path` on its port each `schedule` (five fields, UTC) with the service role's token as its
-	// bearer, as Cloud Scheduler pokes mecha's ticker on Cloud Run. A missed minute is the next one's: no retry.
+	// A standing pod that POSTs to `path` on its port at each `schedule` (UTC) with the service role's token as its bearer, as Cloud Scheduler
+	// pokes mecha's ticker on Cloud Run. A missed tick is the next one's: no retry, no catch-up. It is one Deployment `<release>-<service>-clock` of
+	// one pod that sleeps to the next boundary, never two pokes at once, and not a CronJob: a CronJob made a pod for every tick (1,728 a day for
+	// Bonk Chess and Aprende, PRONTO-3841), each with its sandbox, network-policy wait and Job and Event objects in the datastore. The schedule is an
+	// interval the loop can hold: every minute, or every N minutes for an N that divides the hour.
 	clock?: {
-		schedule: *"* * * * *" | string
-		// No quote, $, backtick, space, ? or # (PRONTO-2272): the CronJob also hands it to sh as an argument, never inside the script.
+		schedule: *"* * * * *" | =~"^(\\*|\\*/(1|2|3|4|5|6|10|12|15|20|30)) \\* \\* \\* \\*$"
+		// No quote, $, backtick, space, ? or # (PRONTO-2272): the script also gets it as an argument, never inside it.
 		path:     *"/poke" | =~"^/[A-Za-z0-9._~/-]*$"
 	}
 	// Connects to the app's own database as one of `database.logins`, its URL in the variable `env` (an exporter's
@@ -931,11 +992,17 @@ import (
 	build: {
 		registry: {
 			// as the node (containerd, buildkitd) names it: the images' manifests carry it
-			host: *"127.0.0.1:5000" | string & !=""
+			host: *#NodeRegistry.host | string & !=""
 			// the node-side port the tunnel forwards to
-			port:       *5000 | int & >0 & <65536
-			namespace:  *"pronto-registry" | string
+			port:       *#NodeRegistry.port | int & >0 & <65536
+			namespace:  *#NodeRegistry.namespace | string
 			deployment: *"registry" | string
+			// Whether a release's clean-up of the registry may garbage-collect and delete keep tags. The registry is the node's, one
+			// for every app, so this is the engine's to set, once, for all of them (once every app's engine copy is this version: an older
+			// copy ignores it, and until then the server's hold, not this setting, holds the registry): "held" collects nothing and deletes no tag, says so
+			// in the release output, and lets the release finish. An app's release.cue cannot change it ("on" conflicts with it). Turning
+			// the clean-up on is a change of this line, here, with every app's engine pin moved to it together.
+			collect: "held"
 		}
 		// Files git ignores that the images' Dockerfiles COPY (what the app's `generate` writes and keeps out of
 		// the repository): staged though ignored, each one exact (no glob, no `..`), and a release fails when
@@ -967,7 +1034,7 @@ import (
 	_publisher: [if tenant != _|_ if tenant.namespace != _|_ {true}, false][0]
 	if _publisher {
 		// The node's registry as the publisher's push reaches it: pinned, so a release.cue cannot move where a tenant's images go.
-		build: registry: {host: "127.0.0.1:5000", port: 5000, namespace: "pronto-registry"}
+		build: registry: {host: #NodeRegistry.host, port: #NodeRegistry.port, namespace: #NodeRegistry.namespace}
 	}
 	namespace: [if _publisher {tenant.namespace}, if preview == "" {name}, "\(name)-\(preview)"][0]
 	host: [
@@ -1038,6 +1105,30 @@ import (
 	// takes a minute to start (Caddy, Electric's BEAM: PRONTO-3647), longer than the liveness window upstream's probes allow (about 35 s), so each start was killed before
 	// it listened, and the restart began the slow start again. A container that starts at once passes it on its first ask: nothing is delayed.
 	startupProbe: {period: int & >=1 | *5, timeout: int & >=1 | *5, threshold: int & >=1 | *30}
+	// The readiness and liveness probes of every container of upstream's Deployments that has them (PRONTO-4900): their timeout is at least `timeout` (a probe
+	// that already waits longer, such as a patient one, keeps its own), and a period or threshold upstream left unset is the one here. A pod leaves its Service after about
+	// `max(period, timeout)` x (`threshold` - 1) + `timeout` seconds of misses (`period` more at the latest). A liveness probe also states its `grace`, the probe's own terminationGracePeriodSeconds, which the kubelet
+	// uses as the container's grace when this probe kills it (it does not cap it at the pod's: the engine does, below). The kill runs the container's preStop hook first and takes
+	// its time off the grace, then gives the stop at least 2 s: a container with no preStop gets SIGTERM at once and is killed `grace` seconds later, even if a hung process
+	// ignores SIGTERM; one whose preStop sleeps at least `grace` seconds (the engine's Dapr drain on a meshed service) keeps sleeping until the grace ends, gets SIGTERM only
+	// then, and is killed 2 s later. So a hung container restarts after `max(period, timeout)` x (`threshold` - 1) + `timeout` + `grace` (+ 2 s with such a sleep) seconds at the soonest, and
+	// `period` more than that at the latest. The grace the engine renders is never longer than the pod's own.
+	// A readiness probe whose final timeout is not below its final period is refused, unless upstream itself has it so and nothing here changed it.
+	probes: {
+		readiness: {period: int & >=1 | *5, timeout: int & >=1 | *3, threshold: int & >=1 | *3}
+		liveness:  {period: int & >=1 | *10, timeout: int & >=1 | *5, threshold: int & >=1 | *3, grace: int & >=1 | *10}
+	}
+	// One container's own tunings, by the name of a container of upstream's Deployments: any of `period`, `timeout` and `threshold` of its readiness probe, and of
+	// its liveness probe with `grace`, replace what upstream's probe and `probes` give it. `liveness` may also name the handler of a liveness probe (`httpGet: {path, port}`
+	// or `tcpSocket: {port}`, one of them) for a container that has none: only a handler that answers while the process is up, and reads no database or other service, so that
+	// a stall of one of them restarts none. The engine adds no liveness probe of its own; a container with a readiness probe alone keeps no liveness until its app names one
+	// here. An `httpGet` also replaces upstream's `tcpSocket` liveness handler (auth's): a frozen process still accepts TCP connections, so a `tcpSocket` probe, readiness or
+	// liveness, never detects a hang; the app's own services have a TCP readiness probe only unless they name a `health` path. A name that is no container of the render,
+	// a tuning of a probe the container does not have, and a handler for a container that has a liveness probe already (other than an httpGet over a tcpSocket) are refused: each would do nothing.
+	containerProbes: {[=~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"]: {
+		readiness?: {period?: int & >=1, timeout?: int & >=1, threshold?: int & >=1}
+		liveness?:  {period?: int & >=1, timeout?: int & >=1, threshold?: int & >=1, grace?: int & >=1, httpGet?: {path: string, port: int | string}, tcpSocket?: {port: int | string}}
+	}}
 	// A preview yields to production on the one node they share. Its pods run under a PriorityClass below every other pod's (the engine applies the class before the
 	// preview's objects), so the scheduler and the kubelet's eviction give way to production's; and each of its containers states its CPU: the request and the limit
 	// below replace the app's own (a preview's budget is what the node's other tenants leave, not what production is sized for), and a container with no memory
@@ -1376,6 +1467,17 @@ import (
 					isWALArchiver: true
 					parameters: barmanObjectName: backupName
 				}]
+				// The pod's token and the file that trades it, at /projected, which the plugin's container shares.
+				if release.backups.google != _|_ if release.backups.google.token != _|_ {
+					spec: projectedVolumeTemplate: sources: [
+						{serviceAccountToken: {path: "token", audience: release.backups.google.token.audience, expirationSeconds: 3600}},
+						{configMap: {name: backupName + "-google", items: [{key: "credentials.json", path: "credentials.json"}]}},
+					]
+					spec: env: [
+						{name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/projected/credentials.json"},
+						{name: "GOOGLE_CLOUD_PROJECT", value: release.backups.google.token.project},
+					]
+				}
 			}
 		}
 		if retarget && o.kind == "Deployment" && o.metadata.name == caddyName {
@@ -1518,15 +1620,47 @@ import (
 			metadata:   {name: backupName, namespace: release.namespace}
 			spec: {
 				configuration: {
-					destinationPath: "s3://\(release.backups.bucket)/\(release.backups.path)"
-					endpointURL:     release.backups.endpoint
-					s3Credentials: {
-						accessKeyId:     {name: release.backups.credentials, key: release.backups.keys.accessKeyId}
-						secretAccessKey: {name: release.backups.credentials, key: release.backups.keys.secretAccessKey}
+					if release.backups.google == _|_ {
+						destinationPath: "s3://\(release.backups.bucket)/\(release.backups.path)"
+						endpointURL:     release.backups.endpoint
+						s3Credentials: {
+							accessKeyId:     {name: release.backups.credentials, key: release.backups.keys.accessKeyId}
+							secretAccessKey: {name: release.backups.credentials, key: release.backups.keys.secretAccessKey}
+						}
 					}
+					if release.backups.google != _|_ {
+						destinationPath: "gs://\(release.backups.bucket)/\(release.backups.path)"
+						// Without `googleCredentials` barman-cloud refuses the store ("no credentials defined") and is not told it is Google's. With
+						// `gkeEnvironment` and no key the plugin leaves the environment alone, so the pod's own GOOGLE_APPLICATION_CREDENTIALS is what signs in.
+						if release.backups.google.keyless == _|_ {
+							googleCredentials: applicationCredentials: {name: release.backups.credentials, key: release.backups.keys.applicationCredentials}
+						}
+						if release.backups.google.keyless != _|_ {
+							googleCredentials: gkeEnvironment: true
+						}
+					}
+					// Fixed for every store: no app turns compression off.
+					data: compression: "gzip"
+					wal: compression:  "gzip"
 				}
 				retentionPolicy: release.backups.retention
+				// The API server adds logLevel: info, so it is stated: a store written without it differs from the live one.
+				instanceSidecarConfiguration: {retentionPolicyIntervalSeconds: #BackupsCleaningSeconds, logLevel: "info"}
 			}
+		}],
+		// The workload identity's credential file of a keyless store, which the Cluster's projected volume carries beside the token.
+		[if withBackups if release.backups.google != _|_ if release.backups.google.token != _|_ {
+			apiVersion: "v1"
+			kind:       "ConfigMap"
+			metadata:   {name: backupName + "-google", namespace: release.namespace, labels: {"app.kubernetes.io/name": release.name, "app.kubernetes.io/managed-by": "cue"}}
+			data: "credentials.json": json.Marshal({
+				type:               "external_account"
+				audience:           "//iam.googleapis.com/\(release.backups.google.token.provider)"
+				subject_token_type: "urn:ietf:params:oauth:token-type:jwt"
+				token_url:          "https://sts.googleapis.com/v1/token"
+				credential_source: file: "/projected/token"
+				service_account_impersonation_url: "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/\(release.backups.google.token.serviceAccount):generateAccessToken"
+			})
 		}],
 		[if withBackups {
 			apiVersion: "postgresql.cnpg.io/v1"
@@ -1547,7 +1681,7 @@ import (
 
 	// Then the tunings of the release: replicas, the database's settings, the containers' resources, over everything
 	// above (a Deployment or the Cluster, whoever added it).
-	// The app's own services, the blob plane and the metrics export: Deployments, Services, a clock's CronJob and what they read.
+	// The app's own services, the blob plane and the metrics export: Deployments, Services, a clock's Deployment and what they read.
 	_services: [for o in (#ServiceObjects & {"release": release, "app": app}).out if !(publisher && o.kind == "NetworkPolicy") {o}]
 
 	// The managed roles a tenant's Cluster is rendered with (#TuneClusterOwner), which its initdb waits for. A database login's own role follows later, with its Secret.
@@ -1675,6 +1809,37 @@ import (
 		[if _hasCrud let r = _crudReplicas[0] let surge = div(r+3, 4) let total = r + surge if release.crudPool * total * 4 > _crudMax[0] * 3 {
 			"crudPool \(release.crudPool) x \(total) crud pods (\(r) and \(surge) in a rollout) exceeds three quarters of max_connections (\(_crudMax[0]))"
 		}],
+		// The probes' final numbers (PRONTO-4900): a readiness timeout at or over its period is two probes at once. Refused unless upstream's own probe is so and has not been changed here.
+		[for o in _with if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.readinessProbe != _|_
+			let mine = [if c.name != _|_ if release.containerProbes[c.name] != _|_ if release.containerProbes[c.name].readiness != _|_ {release.containerProbes[c.name].readiness}, {}][0]
+			let final = (#TuneProbe & {in: c.readinessProbe, def: release.probes.readiness, own: mine, podGrace: 0}).out
+			let upT = [if c.readinessProbe.timeoutSeconds != _|_ {c.readinessProbe.timeoutSeconds}, -1][0]
+			let upP = [if c.readinessProbe.periodSeconds != _|_ {c.readinessProbe.periodSeconds}, -1][0]
+			if final.timeoutSeconds >= final.periodSeconds
+			if !(final.timeoutSeconds == upT && final.periodSeconds == upP) {
+			"\(o.metadata.name): container \(c.name)'s readiness timeout \(final.timeoutSeconds) is not below its period \(final.periodSeconds): a slow answer would be two probes at once"
+		}],
+		// containerProbes does something or is refused: a container of the render, a probe it has, one handler.
+		[for n, _ in release.containerProbes if len([for u in _with if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n {uc}]) == 0 {
+			"containerProbes names \(n), which is no container of the render's Deployments"
+		}],
+		[for n, cp in release.containerProbes if cp.readiness != _|_ if len([for u in _with if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n if uc.readinessProbe != _|_ {uc}]) == 0 if len([for u in _with if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n {uc}]) > 0 {
+			"containerProbes.\(n).readiness tunes a readiness probe that container \(n) does not have"
+		}],
+		[for n, cp in release.containerProbes if cp.liveness != _|_ if cp.liveness.httpGet != _|_ && cp.liveness.tcpSocket != _|_ {
+			"containerProbes.\(n).liveness names httpGet and tcpSocket: one handler"
+		}],
+		[for n, cp in release.containerProbes if cp.liveness != _|_ if cp.liveness.httpGet != _|_ || cp.liveness.tcpSocket != _|_
+			let has = [for u in _with if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n if uc.livenessProbe != _|_ {uc}]
+			if len(has) > 0
+			if !(cp.liveness.httpGet != _|_ && len([for uc in has if uc.livenessProbe.tcpSocket != _|_ {uc}]) == len(has)) {
+			"containerProbes.\(n).liveness names a handler, but container \(n) has a liveness probe already: only an httpGet may replace a tcpSocket one"
+		}],
+		[for n, cp in release.containerProbes if cp.liveness != _|_ if cp.liveness.httpGet == _|_ && cp.liveness.tcpSocket == _|_
+			if len([for u in _with if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n {uc}]) > 0
+			if len([for u in _with if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n if uc.livenessProbe != _|_ {uc}]) == 0 {
+			"containerProbes.\(n).liveness tunes a liveness probe that container \(n) does not have: name its handler (httpGet or tcpSocket)"
+		}],
 		[if release.database == _|_ if release.containerResources["postgres"] != _|_ {
 			"containerResources.postgres needs `database` to be set, even as {}"
 		}],
@@ -1693,7 +1858,7 @@ import (
 		[if publisher if !production {"a tenant's release (\(release.namespace)) is never a preview"}],
 		[if publisher if release.backups != _|_ {"a tenant's release writes no backups: database.backup and backups are the operator's"}],
 		[if publisher if len(release.tenant.egress) > 0 {"a tenant's release writes no NetworkPolicy: tenant.egress is its namespace's provisioner's"}],
-		[if publisher for n, s in release.services if s.clock != _|_ {"a tenant's service \(n) sets clock, a CronJob its publisher may not write"}],
+		[if publisher for n, s in release.services if s.clock != _|_ {"a tenant's service \(n) sets clock, which a tenant's release does not get: it was a CronJob its publisher may not write, and as a standing pod it is not allowed to a tenant until the operator decides it"}],
 		[if publisher if release.blobs != _|_ {"a tenant's release runs no blob plane: it signs in to Google as the operator's account"}],
 		[if publisher if release.metricsExport != _|_ {"a tenant's release runs no metrics export: it signs in to Google as the operator's account"}],
 		[if publisher if app.externalSecrets != _|_ if app.externalSecrets.enabled {"a tenant's release reads no ClusterSecretStore: the app's externalSecrets must be off"}],
@@ -1802,6 +1967,13 @@ import (
 		[for o in _services if len([for u in _pre if u.kind == o.kind && u.metadata.name == o.metadata.name {u}]) > 0 {
 			"services, blobs or metricsExport would emit \(o.kind)/\(o.metadata.name), which the render already has"
 		}],
+		// PRONTO-2058: CloudNativePG owns a Service `<cluster>-r`, `-ro`, `-rw` and `-any` for each Cluster, which the render does not hold, so the rule above cannot see them (`-any` is off by default, but the
+		// operator checks the name on every pass and stops reconciling when a Service of that name is not its own: v1.30.1, internal/controller/cluster_create.go). A service's Service is named `<name>` alone, so the names
+		// that collide are those four; a Deployment, `<app>-<name>`, is another kind, and `db` or `x-db` collides with nothing. `db` is safe only while no service but Studio's builder may set `google`, which renders
+		// ServiceAccount `<app>-<name>`, and CloudNativePG makes the ServiceAccount `<app>-db`.
+		[for c in _pre if c.kind == "Cluster" for o in _services if o.kind == "Service" for x in ["r", "ro", "rw", "any"] if o.metadata.name == "\(c.metadata.name)-\(x)" {
+			"services, blobs or metricsExport would emit Service/\(o.metadata.name), which CloudNativePG makes for cluster \(c.metadata.name) (its -\(x) Service): name the service otherwise"
+		}],
 		[for n, s in release.services if s.database != _|_ if release.database == _|_ || release.database.logins[s.database.login] == _|_ {
 			"services.\(n).database names the login \(s.database.login), which database.logins does not declare"
 		}],
@@ -1815,7 +1987,10 @@ import (
 			"services.\(n).env names \(s.database.env), which its database login fills"
 		}],
 		[for n, s in release.services if s.clock != _|_ if len("\(release.name)-\(n)-clock") > 52 {
-			"services.\(n).clock would be the CronJob \(release.name)-\(n)-clock, whose name a Job's pods cannot carry past 52 characters"
+			"services.\(n).clock would be the Deployment \(release.name)-\(n)-clock, whose name stays within 52 characters, the limit the CronJob's pods had"
+		}],
+		[for n, _ in release.scale for sn, sv in release.services if sv.clock != _|_ if n == "\(release.name)-\(sn)-clock" {
+			"scale names \(n), a clock: it is one pod, and two would poke at once (PRONTO-3841)"
 		}],
 		[for n, _ in release.scale if n == "\(release.name)-metrics-export" {
 			"scale names \(n), a single writer: two collectors would write the same series"
@@ -2222,43 +2397,49 @@ import (
 				}]
 			}
 		}],
-		// The clock: each schedule, a pod that POSTs to the service's path with the service role's token.
+		// The clock: one pod that POSTs to the service's path with the service role's token at each tick (PRONTO-3841).
 		[if s.clock != _|_ {
-			apiVersion: "batch/v1"
-			kind:       "CronJob"
+			let sched = s.clock.schedule
+			let seconds = [if sched == "* * * * *" {60}, strconv.Atoi(strings.TrimPrefix(strings.Split(sched, " ")[0], "*/")) * 60][0]
+			apiVersion: "apps/v1"
+			kind:       "Deployment"
 			metadata:   {name: "\(release.name)-\(n)-clock", namespace: ns, labels: appLabels & {"app.kubernetes.io/component": "\(n)-clock"}}
 			spec: {
-				schedule:                   s.clock.schedule
-				timeZone:                   "Etc/UTC"
-				concurrencyPolicy:          "Forbid"
-				startingDeadlineSeconds:    50
-				successfulJobsHistoryLimit: 1
-				failedJobsHistoryLimit:     3
-				jobTemplate: spec: {
-					backoffLimit:            0
-					activeDeadlineSeconds:   60
-					ttlSecondsAfterFinished: 600
-					template: {
-						// It carries the app's name label, which the services' network policy admits on their ports.
-						metadata: labels: appLabels & {"app.kubernetes.io/component": "\(n)-clock"}
-						spec: {
-							restartPolicy:      "Never"
-							enableServiceLinks: false
-							containers: [{
-								name:  "poke"
-								image: #External[1]
-								env:   [{name: "SERVICE_JWT", valueFrom: secretKeyRef: {name: "\(release.name)-service-token", key: "SERVICE_JWT"}}]
-								// A new pod's address reaches the network policies a few seconds after it starts (k3s's
-								// kube-router refuses it until then): it waits, up to 30s, for the service to take a connection,
-								// then pokes once.
-								command: ["sh", "-c", """
-									u=http://\(n).\(ns).svc.cluster.local:\(s.port)
-									for i in $(seq 10); do [ "$(curl -s -o /dev/null -m 1 -w '%{http_code}' "$u/")" != 000 ] && break; sleep 2; done
-									exec curl -fsS -m 50 -X POST -H "Authorization: Bearer $SERVICE_JWT" "$u$1?caller=k8s-cronjob"
-									""", "clock", s.clock.path]
-								resources: limits: {cpu: "100m", memory: "32Mi"}
-							}]
-						}
+				// One pod, and the old one gone before the new starts: no two pokes at once, a release included.
+				replicas: 1
+				strategy: type: "Recreate"
+				selector: matchLabels: (selects & {component: "\(n)-clock"}).out
+				template: {
+					// It carries the app's name label, which the services' network policy admits on their ports. No Dapr annotation: a bare pod that dials the Service.
+					metadata: labels: appLabels & {"app.kubernetes.io/component": "\(n)-clock"}
+					spec: {
+						enableServiceLinks:           false
+						automountServiceAccountToken: false
+						// TERM stops the loop and a poke in flight (the trap below); a quiesce waits for the pod to be gone.
+						terminationGracePeriodSeconds: 5
+						containers: [{
+							name:  "poke"
+							image: #External[1]
+							// A new pod's address reaches the network policies a few seconds after it starts (k3s's kube-router refuses it
+							// until then): it waits once, up to 30s, for the service to take a connection. Then each tick: sleep to the next
+							// multiple of the interval (UTC, so a tick that ran long, or a restart, skips the ticks it missed), read the token
+							// again (the Secret's file is refreshed by the kubelet: a rotated key reaches the loop without a restart), poke once.
+							command: ["sh", "-c", """
+								trap 'kill $p 2>/dev/null; exit 0' TERM INT
+								u=http://\(n).\(ns).svc.cluster.local:\(s.port)
+								for i in $(seq 10); do [ "$(curl -s -o /dev/null -m 1 -w '%{http_code}' "$u/")" != 000 ] && break; sleep 2; done
+								while :; do
+								  sleep $(($2 - $(date +%s) % $2)) &
+								  p=$!; wait $p
+								  curl -fsS -m 50 -o /dev/null -X POST -H "Authorization: Bearer $(cat /var/run/clock/SERVICE_JWT)" "$u$1?caller=k8s-cronjob" &
+								  p=$!; wait $p || echo "clock: the poke of $1 failed"
+								done
+								""", "clock", s.clock.path, "\(seconds)"]
+							// Small requests so it is not a BestEffort pod (the limits are the CronJob's).
+							resources: {requests: {cpu: "5m", memory: "8Mi"}, limits: {cpu: "100m", memory: "32Mi"}}
+							volumeMounts: [{name: "service-token", mountPath: "/var/run/clock", readOnly: true}]
+						}]
+						volumes: [{name: "service-token", secret: secretName: "\(release.name)-service-token"}]
 					}
 				}
 			}
@@ -2847,6 +3028,26 @@ import (
 	}
 }
 
+// One probe as the engine leaves it: upstream's handler and fields kept, the timeout raised to the release's where it is lower, a period or threshold upstream left
+// unset filled from the release's, and the app's own number for a container (`own`) beating all of these (PRONTO-4900). A liveness probe also gets its own
+// terminationGracePeriodSeconds (the app's `grace`, else one upstream's probe sets, else the release's), never longer than the pod's (`podGrace`).
+#TuneProbe: {
+	in:       {...}
+	def:      {period: int, timeout: int, threshold: int, grace?: int}
+	own:      {period?: int, timeout?: int, threshold?: int, grace?: int, ...}
+	liveness: *false | bool
+	podGrace: int
+	out: {
+		for k, v in in if !list.Contains(["periodSeconds", "timeoutSeconds", "failureThreshold", "terminationGracePeriodSeconds"], k) {(k): v}
+		periodSeconds:    [if own.period != _|_ {own.period}, if in.periodSeconds != _|_ {in.periodSeconds}, def.period][0]
+		timeoutSeconds:   [if own.timeout != _|_ {own.timeout}, list.Max([def.timeout, if in.timeoutSeconds != _|_ {in.timeoutSeconds}])][0]
+		failureThreshold: [if own.threshold != _|_ {own.threshold}, if in.failureThreshold != _|_ {in.failureThreshold}, def.threshold][0]
+		if liveness {
+			terminationGracePeriodSeconds: list.Min([podGrace, [if own.grace != _|_ {own.grace}, if in.terminationGracePeriodSeconds != _|_ {in.terminationGracePeriodSeconds}, def.grace][0]])
+		}
+	}
+}
+
 #TuneDeployment: {
 	in:      _
 	release: #Release
@@ -2912,6 +3113,8 @@ import (
 				let block = list.Max([propagation + dnsTTL + addressCache, if ann["dapr.io/block-shutdown-duration"] != _|_ {div(time.ParseDuration(ann["dapr.io/block-shutdown-duration"])+second-1, second)}])
 				let graceful = list.Max([5, if ann["dapr.io/graceful-shutdown-seconds"] != _|_ {strconv.Atoi(ann["dapr.io/graceful-shutdown-seconds"])}])
 				let appSleep = list.Max([block + graceful + 1, for c in appContainers if c.lifecycle.preStop.sleep.seconds != _|_ {c.lifecycle.preStop.sleep.seconds}])
+				// The pod's own grace period (what a normal rollout waits): the one set below, upstream's, or Kubernetes's 30 s.
+				let podWait = [if invoked {list.Max([appSleep + 15, if in.spec.template.spec.terminationGracePeriodSeconds != _|_ {in.spec.template.spec.terminationGracePeriodSeconds}])}, if in.spec.template.spec.terminationGracePeriodSeconds != _|_ {in.spec.template.spec.terminationGracePeriodSeconds}, 30][0]
 				if in.spec.template.metadata != _|_ {
 					metadata: {
 						for k, v in meta if k != "annotations" {(k): v}
@@ -2935,7 +3138,22 @@ import (
 					}
 					if !production {priorityClassName: release.previewYield.priorityClass}
 					containers: [for c in in.spec.template.spec.containers {
-						for k, v in c if k != "resources" && k != "env" && (!invoked || k != "lifecycle") {(k): v}
+						for k, v in c if k != "resources" && k != "env" && k != "readinessProbe" && k != "livenessProbe" && (!invoked || k != "lifecycle") {(k): v}
+						// The app container's readiness and liveness probes (Release.probes, Release.containerProbes), PRONTO-4900.
+						let mine = [if c.name != _|_ if release.containerProbes[c.name] != _|_ {release.containerProbes[c.name]}, {}][0]
+						let ownReady = [if mine.readiness != _|_ {mine.readiness}, {}][0]
+						let ownLive = [if mine.liveness != _|_ {mine.liveness}, {}][0]
+						let addedHandler = {for k, v in ownLive if k == "httpGet" || k == "tcpSocket" {(k): v}}
+						// An app's handler replaces upstream's tcpSocket one (a frozen process still accepts TCP connections, so a tcpSocket liveness never sees a hang): upstream's
+						// other fields stay, its handler goes.
+						let upLiveBase = [if c.livenessProbe != _|_ {{for k, v in c.livenessProbe if !list.Contains(["httpGet", "tcpSocket", "exec", "grpc"], k) {(k): v}}}, {}][0]
+						let liveIn = [if len(addedHandler) > 0 {upLiveBase & addedHandler}, if c.livenessProbe != _|_ {c.livenessProbe}][0]
+						if c.readinessProbe != _|_ {
+							readinessProbe: (#TuneProbe & {in: c.readinessProbe, def: release.probes.readiness, own: ownReady, podGrace: podWait}).out
+						}
+						if liveIn != _|_ {
+							livenessProbe: (#TuneProbe & {in: liveIn, def: release.probes.liveness, own: ownLive, liveness: true, podGrace: podWait}).out
+						}
 						if invoked {
 							lifecycle: {
 								if c.lifecycle != _|_ for k, v in c.lifecycle if k != "preStop" {(k): v}
@@ -2944,9 +3162,9 @@ import (
 							}
 						}
 						// Only a container with a liveness probe: one with a readiness probe alone (the lake writer's "patient" one, vector, a daprd on a TCP port) is not one a probe kills, and stays so.
-						if c.startupProbe == _|_ if c.livenessProbe != _|_ {
+						if c.startupProbe == _|_ if liveIn != _|_ {
 							startupProbe: {
-								for k, v in c.livenessProbe if !list.Contains(["initialDelaySeconds", "periodSeconds", "timeoutSeconds", "failureThreshold", "successThreshold", "terminationGracePeriodSeconds"], k) {(k): v}
+								for k, v in liveIn if !list.Contains(["initialDelaySeconds", "periodSeconds", "timeoutSeconds", "failureThreshold", "successThreshold", "terminationGracePeriodSeconds"], k) {(k): v}
 								periodSeconds:    release.startupProbe.period
 								timeoutSeconds:   release.startupProbe.timeout
 								failureThreshold: release.startupProbe.threshold

@@ -5,7 +5,7 @@
 // a priority of `queue.jump` (P1 or P0) jumps it, and each lane (engineer, SRE, architect) pulls the
 // first of its own. There are no sprints. board.ts parses the
 // arguments, prints and exits; the rules are flow.js's.
-import { type Board, esc, type Issue, type State } from "./board/board.ts";
+import { type Board, esc, type Issue, type NewIssue, type State } from "./board/board.ts";
 import { doneAt, flagOf, flipOf, waitPlan, featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, usageCap, usageLimit, usageLine, waitsRelease } from "./flow.js";
 import type { Reading } from "./usage.ts";
 import type { DevFlow, Role } from "./spec.ts";
@@ -322,9 +322,12 @@ export async function pull(board: Board, ctx: Ctx, lane: string, opts: { now: ()
   return { outcome: "empty", lines };
 }
 
-/** Files an issue: a bug (the `bug` label) at its priority's place (flow.js bugPlace), else in the
+/** Files an issue (a child of `parent`, an issue key, when it has one): a bug (the `bug` label) at its priority's place (flow.js bugPlace), else in the
  * Backlog, in its app's module. It joins no cycle: there are none. */
-export async function file(board: Board, ctx: Ctx, f: { title: string; app: string; bug?: boolean; priority?: string; flag?: string; body?: string }) {
+export async function file(board: Board, ctx: Ctx, f: { title: string; app: string; bug?: boolean; priority?: string; flag?: string; body?: string; parent?: string }) {
+  // A board with no parent link, or an umbrella it lacks, is refused before anything is made (a label, a project item).
+  if (f.parent !== undefined && ctx.flow.board.kind === "github-projects") throw new Error("--parent: this board keeps no parent link between issues");
+  const parent = f.parent !== undefined ? await board.issue(f.parent).catch((e) => { throw new Error(`--parent ${f.parent}: ${(e as Error).message}`); }) : undefined;
   const priority = f.priority ? priorityOf(f.priority, ctx.priorities) : f.bug ? ctx.priorities.P2 : "none";
   const place = f.bug ? bugPlace(f.priority ?? "P2", ctx.priorities) : { role: "backlog" };
   const body = [f.body ? `<p>${esc(f.body).replace(/\n/g, "<br>")}</p>` : "", f.flag ? `<p>Flag: ${esc(f.flag)}</p>` : ""].join("");
@@ -333,7 +336,8 @@ export async function file(board: Board, ctx: Ctx, f: { title: string; app: stri
     const have = (await board.labels(ctx.project)).find((x) => x.name === "bug");
     labels = [have ? have.id : (await board.createLabel(ctx.project, "bug", "#ef4444")).id];
   }
-  const made = await board.createIssue(ctx.project, { name: f.title, description_html: body || "<p></p>", priority, state: ctx.roleId(place.role as Role), labels });
+  // `parent` is Plane's own field and rides outside NewIssue: board/board.ts, plane.ts and github-projects.ts are baked into the factory controller's image, and a change to them re-pins it.
+  const made = await board.createIssue(ctx.project, { name: f.title, description_html: body || "<p></p>", priority, state: ctx.roleId(place.role as Role), labels, ...(parent ? { parent: parent.id } : {}) } as NewIssue & { parent?: string });
   const mod = (await board.modules(ctx.project)).find((m) => m.name === f.app);
   if (mod) await board.addToModule(ctx.project, mod.id, [made.id]);
   return { key: ctx.key(made), state: nameOf(ctx.flow.roles, place.role as Role), module: mod ? f.app : null };
@@ -688,7 +692,7 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
   const stuck = await phase("stuck", async () => await Promise.all(held.map(async (i) => {
     const key = ctx.key(i);
     const urls = (await board.links(project, i.id)).map((l) => l.url);
-    return { key, ...await stuckCause({ key, state: ctx.stateName(i.state), since: i.updated_at ?? "", urls }, { repos: flow.prs.repos, pr: io.pr, lastCommit: io.lastCommit }, now, flow.stuckHours) };
+    return { key, ...await stuckCause({ key, state: ctx.stateName(i.state), since: i.updated_at ?? "", urls, review: ctx.roleAt(i.state) === "review" }, { repos: flow.prs.repos, pr: io.pr, lastCommit: io.lastCommit }, now, flow.stuckHours) };
   })));
   const stuckAll = stuck.ok ? stuck.value : [];
   const unknown = stuckAll.filter((s) => !s.known).map((s) => ({ key: s.key, cause: s.cause }));

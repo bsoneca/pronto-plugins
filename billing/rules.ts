@@ -5,7 +5,9 @@ export const RULES = {
   "plan": {
     "id": "^[a-z][a-z0-9-]{0,31}$",
     "nameMax": 80,
+    "nameBlank": "[\\t\\n\\f\\r ]",
     "nameText": "[^\\t\\n\\f\\r ]",
+    "nameControl": "[\\x00-\\x08\\x0b\\x0e-\\x1f\\x7f-\\x9f]",
     "interval": [
       "month",
       "year"

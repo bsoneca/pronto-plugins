@@ -87,7 +87,12 @@ const exports = {
 # OIDC_PROVIDERS already was): a generated 1.48 app sets neither. #BuildManifests runs RisingWave standalone, its state on an emptyDir; no app runs it.
 # 1.48.1 to 1.52.1 (checked: module v1.52.1, tool 1.52.0; 1.49 to 1.51 were not checked: never pin them): upstream's k8s/ changed in one line the engine
 # takes as it is: the database's initdb replay also runs 800_schedule.sql and 801_schedule_seed.sql when an image carries them.
-export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3", "1.29.0", "1.29.1", "1.30.0", "1.31.0", "1.31.1", "1.31.2", "1.32.0", "1.32.1", "1.34.0", "1.34.1", "1.36.0", "1.36.1", "1.37.0", "1.37.1", "1.38.0", "1.38.1", "1.48.0", "1.48.1", "1.52.0", "1.52.1"]
+# 1.52.1 to 1.54.1 (checked: module v1.54.1, tool 1.54.0; 1.53 was not checked: never pin it): upstream's k8s/ did not change.
+# 1.54.1 to 1.62.1 (checked: module v1.62.1, tool 1.62.0; 1.55 to 1.61 were not checked: never pin them. Module v1.62.0 names tool 1.61.0: never pin it either, pin v1.62.1): upstream's k8s/ did not change, but the images did.
+# (1) mecha 0.78's database stage ends in `RUN install -d -o 999 -g 999 -m 0700 /postgresql-data`, which `database-base` (render.nu) reads as nothing; without that the primary would run the app's full image and roll on every change of its SQL.
+# (2) The images a release builds name a non-root USER, where 1.54's named none (the database 999, auth 1993, crud 1000, caddy, electric and the served files 65534), so a volume an older image wrote as root must be checked before an app moves.
+# (3) A row machine's SQL mints its ids with the new `machine_uuid()`, so an app whose released migration holds a machine with a timer or an invocation needs a migration of its own.
+export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3", "1.29.0", "1.29.1", "1.30.0", "1.31.0", "1.31.1", "1.31.2", "1.32.0", "1.32.1", "1.34.0", "1.34.1", "1.36.0", "1.36.1", "1.37.0", "1.37.1", "1.38.0", "1.38.1", "1.48.0", "1.48.1", "1.52.0", "1.52.1", "1.54.0", "1.54.1", "1.62.0", "1.62.1"]
 
 # The pronto runtime's directory: PRONTO_RUNTIME (the app's release rule sets it from mise), else mise's.
 export def dir []: nothing -> string {
@@ -226,6 +231,36 @@ export def has-release-1-20-fields []: nothing -> bool {
 # upstream's registered-clients (1.28 on): the settings `auth-provider-environment` answered, with the clients registered for its providers at `broker`.
 export def registered-clients [provided: record, origin: string, app_dir: string]: nothing -> record {
 	(call registered-clients 'registered-clients $p.provided $p.origin $p.app_dir | to json' {provided: ($provided | reject -o secretValues), origin: $origin, app_dir: $app_dir}).stdout | from json
+}
+
+# The settings `registered-clients` leaves, but for each client's id, which stays "origin" (1.28 on): upstream's own `registerClients` (identity/register.ts) run over the settings
+# `brokeredSettings` shapes by the deployment's broker, with a fetch that reads the issuers' discovery documents (a GET writes nothing, and decides whether an issuer is
+# a pronto broker, which adds OIDC_<P>_BROKERED, from 1.31) and answers each registration (a POST) in the process with the client "origin", so nothing is registered.
+# The release renders and validates its manifests over these settings before any client exists, and the clients' ids are the only thing registering adds to them.
+# `deno eval` runs with every permission whatever flags it is given (--allow-net and --allow-read do nothing for it), so the fetch below is the only guard: it lets through a GET of a string or URL, answers an
+# exact POST in the process and throws on any other request (a Request object, another method, a lowercase one). Upstream's own code does the shaping, so none of it is copied here; a runtime without those exports fails here, naming it, before anything is registered.
+export def shaped-clients [provided: record, origin: string]: nothing -> record {
+	let broker = ($provided.broker? | default "")
+	if ($broker | is-empty) and ($provided.oidc | values | where {|v| $v == "origin" } | is-empty) { return $provided.oidc }
+	let entry = ((dir) | path join identity register.ts)
+	let code = (r#'import { brokeredSettings, registerClients } from 'ENTRY'
+const p = JSON.parse(await new Response(Deno.stdin.readable).text())
+const vars = p.broker === '' ? p.settings : brokeredSettings(p.settings, p.broker)
+const fetcher = (input: unknown, init?: RequestInit) => {
+  const method = init?.method
+  if (typeof input === 'string' || input instanceof URL) {
+    if (method === undefined || method === 'GET') return fetch(input, init)
+    if (method === 'POST') return Promise.resolve(Response.json({ client_id: 'origin' }))
+  }
+  throw new Error(`planning the OIDC clients refuses a ${typeof input === 'string' || input instanceof URL ? method : 'Request object'} request: nothing may be written`)
+}
+console.log(JSON.stringify(await registerClients(vars, p.origin, fetcher as unknown as typeof fetch, null)))'# | str replace ENTRY $"file://($entry)")
+	let payload = {settings: ($provided.oidc | insert OIDC_PROVIDERS ($provided.providers | str join ",")), broker: $broker, origin: $origin}
+	let r = ($payload | to json | ^deno eval --no-config $code | complete)
+	if $r.exit_code != 0 {
+		error make {msg: $"pronto runtime (version): planning the OIDC clients with identity/register.ts's brokeredSettings and registerClients failed, before anything was registered: ($r.stderr | str trim)"}
+	}
+	$r.stdout | from json | reject -o OIDC_PROVIDERS
 }
 
 # upstream's register-clients: the OIDC settings with the client ids an issuer registered for `origin`, for each provider

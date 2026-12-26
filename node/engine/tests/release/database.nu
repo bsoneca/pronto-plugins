@@ -134,3 +134,72 @@ def test_a_copy_whose_stream_was_cut_before_its_commit_is_not_taken_as_made [] {
 	assert (not ((calls $w) | any {|c| $c | str contains "pronto.dev/schema-from" })) "a copy that was not confirmed is not recorded"
 	rm -rf $w.dir
 }
+
+# The bootstrap blocks a Cluster can be made by, and the database each names (restore.nu's bootstrap-of reads them all).
+def with-bootstraps [w: record, source: any, target: any] {
+	mkdir ($w.state | path join namespaces)
+	mkdir ($w.state | path join bootstrap)
+	"{}" | save -f ($w.state | path join namespaces aprende)
+	if $source != null { $source | to json | save -f ($w.state | path join bootstrap aprende) }
+	if $target != null { $target | to json | save -f ($w.state | path join bootstrap aprende-rc) }
+}
+
+# The database every psql and pg_dump of a copy opened, one entry each.
+def opened [w: record]: nothing -> list<string> {
+	db-calls $w | each {|c| $c.cmd | parse --regex '-d (?<db>\S+)' | get -o 0.db | default "" }
+}
+
+def test_a_copy_from_a_restored_or_base_backup_source_opens_its_database_and_a_preview_naming_none_takes_it [] {
+	print "test a copy reads a source made by recovery, or by pg_basebackup, in the database that block names, and writes a preview that names none into the same one, never into app..."
+	for block in [{recovery: {source: "origin", database: "bonk"}} {pg_basebackup: {source: "origin", database: "bonk"}}] {
+		let w = (sandbox)
+		# The target is an object without CloudNativePG's defaults: a real server fills in `database: app`, and the copy would then go to app.
+		with-bootstraps $w $block {initdb: {owner: "bonk"}}
+		let r = (in-world $w -c (script $w $"(inputs $w --preview rc) copy-schema aprende aprende aprende-rc"))
+		assert equal $r.exit_code 0 $"($block | columns): ($r.stderr)"
+		let dbs = (opened $w)
+		assert ($dbs | is-not-empty) "psql ran"
+		assert equal ($dbs | uniq) ["bonk"] $"($block | columns): ($dbs | uniq)"
+		rm -rf $w.dir
+	}
+}
+
+def test_a_preview_that_names_its_database_keeps_it_beside_a_source_that_names_another [] {
+	print "test an initdb preview naming its own database is written in it while the source is read in its own..."
+	let w = (sandbox)
+	with-bootstraps $w {recovery: {source: "origin", database: "bonk"}} {initdb: {database: "preview"}}
+	let r = (in-world $w -c (script $w $"(inputs $w --preview rc) copy-schema aprende aprende aprende-rc"))
+	assert equal $r.exit_code 0 $r.stderr
+	let writes = (db-calls $w | where {|c| $c.stdin | str starts-with "BEGIN;" })
+	assert equal ($writes | length) 1
+	assert ($writes.0.cmd | str contains "-d preview ") $writes.0.cmd
+	assert (not ($writes.0.cmd | str contains "-d bonk ")) $writes.0.cmd
+	assert (((opened $w) | where {|d| $d == "bonk" } | length) > 0) "the source is read in bonk"
+	rm -rf $w.dir
+}
+
+def test_the_access_read_opens_the_database_a_restored_cluster_names [] {
+	print "test the live access read of a restored Cluster opens the database its recovery block names, not app..."
+	let w = (sandbox)
+	with-bootstraps $w {recovery: {source: "origin", database: "bonk"}} null
+	in-world $w -c (script $w "live-access aprende aprende") | ignore
+	let dbs = (opened $w)
+	assert ($dbs | is-not-empty) "psql ran"
+	assert equal ($dbs | uniq) ["bonk"] $"($dbs | uniq)"
+	rm -rf $w.dir
+}
+
+def test_a_preview_already_copied_gets_its_comment_read_in_the_restored_sources_database [] {
+	print "test a preview already annotated as copied is given the live comment read from the database a restored source's recovery block names, not app..."
+	let w = (sandbox)
+	with-bootstraps $w {recovery: {source: "origin", database: "bonk"}} {initdb: {owner: "bonk"}}
+	mkdir ($w.state | path join schema_from)
+	"aprende" | save -f ($w.state | path join schema_from aprende-rc)
+	let r = (in-world $w -c (script $w $"(inputs $w --preview rc) copy-schema aprende aprende aprende-rc"))
+	assert equal $r.exit_code 0 $r.stderr
+	assert (has $r.stdout "is already in") $r.stdout
+	let dbs = (opened $w)
+	assert ($dbs | is-not-empty) "psql ran"
+	assert equal ($dbs | uniq) ["bonk"] $"($dbs | uniq)"
+	rm -rf $w.dir
+}

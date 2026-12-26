@@ -201,11 +201,12 @@ import (
 				force_destroy:               false
 				lifecycle: prevent_destroy: true
 				versioning: enabled:        b.versioning
-				// Each rule is its own: `deleteAfterDays` ends objects by age, `keepNoncurrentDays` ends only versions that stopped being live (ARCHIVED).
-				if b.deleteAfterDays != _|_ || b.keepNoncurrentDays != _|_ {
+				// Each rule is its own: `deleteAfterDays` ends objects by age, `keepNoncurrentDays` and `keepNewerVersions` end only versions that stopped being live (ARCHIVED).
+				if b.deleteAfterDays != _|_ || b.keepNoncurrentDays != _|_ || b.keepNewerVersions != _|_ {
 					lifecycle_rule: list.Concat([
 						[if b.deleteAfterDays != _|_ {{action: type: "Delete", condition: age: b.deleteAfterDays}}],
 						[if b.keepNoncurrentDays != _|_ {{action: type: "Delete", condition: {with_state: "ARCHIVED", days_since_noncurrent_time: b.keepNoncurrentDays}}}],
+						[if b.keepNewerVersions != _|_ {{action: type: "Delete", condition: {with_state: "ARCHIVED", num_newer_versions: b.keepNewerVersions}}}],
 					])
 				}
 				if b.softDeleteDays != _|_ {

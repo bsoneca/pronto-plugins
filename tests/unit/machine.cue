@@ -1,5 +1,7 @@
 package unit
 
+import "list"
+
 // The cue wrapper and vetted.ts (machine/), against a small CUE module: what a vet and an export keep,
 // and what the wrapper replays (PRONTO-11). Moved from bsoneca/pronto's tools/machine (PRONTO-484).
 cases: "vetted.ts keeps a vet's seconds with its key and reports what a hit saves": {
@@ -54,6 +56,26 @@ cases: "the cue wrapper replays an unchanged export it ran at once, outside the 
 		{get: "changedReplayed", expect: false},
 		{use: "r"},
 		{get: "log", expect: ["export\tmiss", "export\thit", "export\tmiss"], why: "the cache log counts the direct path's exports too: a miss, the hit, the changed input's miss; what skipped the cache logs nothing"},
+	]
+}
+cases: "the engine's fake-cue, the cue wrapper, a mise shim, another fake-cue and plain-cue never run each other for ever, on any PATH or CUE_BUDGET_REAL (PRONTO-4799)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.fakeCueWithWrapper"},
+		{keep: "r"},
+		{get: "names", expect: ["fakeFirst", "wrapperFirst", "noReal", "realOnly", "plainCueKeg", "miseShim", "twoFakes", "slashes", "doubleSlash", "relative", "throughLink", "privateVar", "inheritedFake", "inheritedWrapper", "inheritedOwn", "inheritedBare", "inheritedReal"], why: "the layouts: fake-cue and the wrapper in both orders, no real cue, none of the wrapper, plain-cue with its keg, a shim that starts the wrapper, two fakes, the fake's folder with a trailing or doubled slash, relative, through a link and as /private/var, and a CUE_BUDGET_REAL that is another fake, the wrapper, the fake itself, a bare name or the real cue"},
+		{use: "r"},
+		{get: "killed", expect: [for _ in list.Range(0, 17, 1) {false}], why: "the guard, proved on 40 sleeps before the first layout, cut no run: it kills its own process group past 20 processes or 15 s"},
+		{use: "r"},
+		{get: "nogroup", expect: [for _ in list.Range(0, 17, 1) {false}], why: "every run was a process group of its own, the guard's condition to watch it"},
+		{use: "r"},
+		{get: "left", expect: [for _ in list.Range(0, 17, 1) {0}], why: "no process of a run outlived it"},
+		{use: "r"},
+		{get: "codes", expect: [0, 0, 127, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], why: "the real cue's answer in every layout; at once, 127, when only wrappers are left"},
+		{use: "r"},
+		{get: "outs", expect: [for i, _ in list.Range(0, 17, 1) {[if i == 2 {""}, "answer"][0]}], why: "the real cue ran once, and fake-cue's postgres owner rewrite still applies to what it printed"},
+		{use: "r"},
+		{get: "noRealNamesIt", expect: true, why: "without a real cue it says so"},
 	]
 }
 cases: "slot.ts backfills: a lighter claim passes the head of the line when the room is idle, and the head is protected once it has waited (PRONTO-1900)": {
@@ -364,7 +386,6 @@ cases: "the run owner plans a run's members from a table, reuses of a pid includ
 		{use: "r"},
 		{get: "ownUidRead", expect: 1, why: "a read error on a live pid of this uid fails the plan, closed"},
 		{use: "r"},
-		{use: "r"},
 		{get: "timedOutThenReadable", expect: {errno: 0, reads: 3, pauses: 2}, why: "a read that timed out (errno 60) twice and then answers is read: the pid is a member candidate, not a failure"},
 		{use: "r"},
 		{get: "alwaysTimedOut", expect: {errno: 60, reads: 3, pauses: 2}, why: "a read that times out every time is read three times, then fails closed with its errno"},
@@ -373,7 +394,17 @@ cases: "the run owner plans a run's members from a table, reuses of a pid includ
 		{use: "r"},
 		{get: "notTransient", expect: {errno: 22, reads: 1, pauses: 0}, why: "an error that is not a timeout is not read again"},
 		{use: "r"},
-		{get: "linuxTimedOut", expect: 0, why: "Linux's ETIMEDOUT (110) is read again too"},
+		{get: "linuxTimedOut", expect: {errno: 0, reads: 2}, why: "a /proc read that timed out is mapped to Linux's ETIMEDOUT (110) and read again"},
+		{use: "r"},
+		{get: "linuxErrnos", expect: [3, 1, 4, 11, 110, -1], why: "a /proc read maps gone to ESRCH, not ours to EPERM, interrupted, would-block and timed out to the errnos read again, and anything else to -1 (closed)"},
+		{use: "r"},
+		{get: "goneNotRetried", expect: [1, 1], why: "ESRCH and EPERM are answers about the pid, never retried"},
+		{use: "r"},
+		{get: "budgetStops", expect: {errno: 60, reads: 2, pauses: [10], left: 15}, why: "a table read's retry budget bounds the waiting: a pause that would pass it is not taken and the row fails closed with its errno"},
+		{use: "r"},
+		{get: "errnoZeroed", expect: {stale: 60, errno: 0}, why: "errno is zeroed before a call, so what is read after it is that call's"},
+		{use: "r"},
+		{get: "sleepsNotSpins", expect: {waited: true, idle: true}, why: "waiting between tries sleeps and does not keep a core busy"},
 		{use: "r"},
 		{get: "listError", expect: ["the process list could not be read: proc_listallpids returned -1 (errno 1)"], why: "a list that cannot be read fails with its cause"},
 		{use: "r"},
@@ -566,6 +597,64 @@ cases: "a SIGKILLed supervisor's run is ended by its keeper": {
 		{get: "keeperGone", expect: true, why: "and ends itself, not 12 h later"},
 		{use: "r"},
 		{get: "recordGone", expect: true, why: "removing the run's record and folder"},
+	]
+}
+cases: "a supervisor killed after its keeper started the command and before the root was recorded: the keeper stops all the run owns": {
+	suite: "machine"
+	steps: [
+		{call: "machine.ownBarrier", args: ["before"]},
+		{keep: "r"},
+		{get: "launched", expect: true, why: "the run started and its detached descendant, which ignores TERM, is running"},
+		{use: "r"},
+		{get: "cmdGone", expect: true, why: "the command is stopped"},
+		{use: "r"},
+		{get: "sleepGone", expect: true, why: "and the descendant that hid by setsid and ignores TERM: told KILL"},
+		{use: "r"},
+		{get: "keeperGone", expect: true, why: "and the keeper ends itself"},
+		{use: "r"},
+		{get: "recordGone", expect: true, why: "leaving no record and no keeper folder in the pool"},
+		{use: "r"},
+		{get: "bystanderKept", expect: true, why: "an unrelated process of the same account, started after the keeper, is left alone"},
+		{use: "r"},
+		{get: "reuseKept", expect: true, why: "signal() given a pid with a start time that is not the process's (a reused pid) answers changed and leaves the process alone"},
+	]
+}
+cases: "a supervisor killed after the root was recorded: the keeper stops all the run owns": {
+	suite: "machine"
+	steps: [
+		{call: "machine.ownBarrier", args: ["after"]},
+		{keep: "r"},
+		{get: "launched", expect: true, why: "the run started and its detached descendant, which ignores TERM, is running"},
+		{use: "r"},
+		{get: "cmdGone", expect: true, why: "the command is stopped"},
+		{use: "r"},
+		{get: "sleepGone", expect: true, why: "and the descendant that hid by setsid and ignores TERM: told KILL"},
+		{use: "r"},
+		{get: "keeperGone", expect: true, why: "and the keeper ends itself"},
+		{use: "r"},
+		{get: "recordGone", expect: true, why: "leaving no record and no keeper folder in the pool"},
+		{use: "r"},
+		{get: "bystanderKept", expect: true, why: "an unrelated process of the same account, started after the keeper, is left alone"},
+		{use: "r"},
+		{get: "reuseKept", expect: true, why: "signal() given a pid with a start time that is not the process's (a reused pid) answers changed and leaves the process alone"},
+	]
+}
+cases: "a run that ends normally: the owner stops what its command left": {
+	suite: "machine"
+	steps: [
+		{call: "machine.ownBarrier", args: ["normal"]},
+		{keep: "r"},
+		{get: "exited", expect: true, why: "the owner returns the command's code, 0"},
+		{use: "r"},
+		{get: "launched", expect: true, why: "the run started and its detached descendant, which ignores TERM, is running"},
+		{use: "r"},
+		{get: "cmdGone", expect: true, why: "the command is stopped"},
+		{use: "r"},
+		{get: "sleepGone", expect: true, why: "and the descendant that hid by setsid and ignores TERM: told KILL"},
+		{use: "r"},
+		{get: "keeperGone", expect: true, why: "and the keeper ends itself"},
+		{use: "r"},
+		{get: "recordGone", expect: true, why: "leaving no record and no keeper folder in the pool"},
 	]
 }
 cases: "a child killed by SIGKILL reads as signal 9, as the memory watchdog's retry needs": {
@@ -774,14 +863,18 @@ cases: "a failed gate keeps its logs trimmed and drops the served tree": {
 		{get: "bigEnd", expect: "END"},
 	]
 }
-cases: "the gate's script removes its work folder only on a pass, so a failure leaves the stack's logs": {
+cases: "the gate's script keeps its work folder: the generated cleanup is removed, so a failure leaves the stack's logs and a pass leaves the last suite's pc.log to the watch (PRONTO-1743)": {
 	suite: "machine"
 	steps: [
 		{call: "machine.workKept"},
 		{keep: "r"},
-		{get: "script", matches: "if \\$ok \\{ try \\{ rm -rf \\$work \\} catch \\{ \\} \\}"},
+		{get: "script", expect: "a\n      \n      if (not $ok) { exit 1 }"},
 		{use: "r"},
 		{get: "refused", matches: "has no `rm -rf"},
+		{call: "machine.cleanupThenLast", args: [{keep: false}]},
+		{get: "last", expect: "", why: "the script as generated deletes the work folder on a pass: a service that ended in the last second is lost"},
+		{call: "machine.cleanupThenLast", args: [{keep: true}]},
+		{get: "last", expect: "caddy 0", why: "as the gate runs it, the last read finds the exit the polls did not"},
 	]
 }
 cases: "a kept log that is a hard link to a file outside the run folder is trimmed in the run folder and the original keeps its full size": {
@@ -838,6 +931,36 @@ cases: "past the size cap the oldest dead run folders go first and a live pid's 
 		{get: "fits", expect: []},
 		{use: "r"},
 		{get: "all", expect: ["slot.999991.aaaaaaaaaa", "gate.999992.bbbbbbbbbb", "gate.999993.cccccccccc"]},
+	]
+}
+cases: "a dead run folder keeps the size its first claim measured: a second claim decides the cap on it (PRONTO-4566)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.runsCapOverClaims"},
+		{keep: "r"},
+		{get: "first", expect: [3, 4, 5], why: "six dead folders of 600 bytes (3600) against a cap of 2000: the oldest three go, 1800 stay under it"},
+		{use: "r"},
+		{get: "second", expect: [4, 5, 6], why: "the cached sizes make 2400 bytes, over the cap, though two folders shrank in place: the oldest goes (measured afresh the four would weigh 1202 and none would)"},
+	]
+}
+cases: "a ticket with a pid past 2^31 is a dead claim's: removed, and the claim is granted (PRONTO-4566)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.oversizedTicketPid"},
+		{keep: "r"},
+		{get: "code", expect: 0, why: "the liveness probe answers dead for a pid no process can have; it does not throw"},
+		{use: "r"},
+		{get: "ticket", expect: "removed"},
+	]
+}
+cases: "a FIFO at the size cache's path blocks no claim, and the claim leaves a regular file there (PRONTO-4566)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.fifoAtSizesPath"},
+		{keep: "r"},
+		{get: "code", expect: 0, why: "the cache is read only when lstat says a regular file of this account"},
+		{use: "r"},
+		{get: "kind", expect: "file"},
 	]
 }
 cases: "a run folder's pid is read from its one place in a name in runDir's format": {
@@ -1046,11 +1169,45 @@ cases: "a nested claim waits for a top-level ticket that has waited over CUE_HEA
 		{use: "r"},
 		{get: "topLevelNever", expect: null},
 		{use: "r"},
-		{get: "underWeightedHolder", expect: null, why: "the ticket waits for weight the nested claim's holder keeps (PRONTO-892)"},
+		{get: "underWeightedHolder", expect: "9340000-7-w", why: "the head fits beside the gate (6 held of 64), so nothing it waits for is the gate's: the gate's nested claim waits for it. The old answer, null, let a gate's nested cues, which always run under weight, pass an aged weighted head for ever (PRONTO-1861); PRONTO-892's deadlock needs a head the holder's weight blocks"},
 		{use: "r"},
 		{get: "unweightedUnderHolder", expect: "9340000-7-w"},
 		{use: "r"},
 		{get: "noHead", expect: null},
+	]
+}
+cases: "a nested claim waits for an aged weighted head only while the head would be admitted now, never in a deadlock between gates (PRONTO-1861)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.headBarrierHolders"},
+		{keep: "r"},
+		{get: "oneGateHeadFits", expect: "9340000-7-w", why: "one gate holds 6 of 64 and the head (7) fits beside it: the nested claim waits, and the head goes next"},
+		{use: "r"},
+		{get: "oneGateHeadBlocked", expect: null, why: "60 held, the head does not fit beside the gate (67 of 64): the nested claim passes, as before"},
+		{use: "r"},
+		{get: "twoGatesBothPass", expect: [null, null], why: "two gates of 30: the head fits beside either, not both. Holding both nested claims back would wait for ever, the gates for them, the head for the gates"},
+		{use: "r"},
+		{get: "twoGatesOneLeft", expect: "9340000-7-w", why: "once one gate has finished the head fits and the other gate's nested claim waits for it"},
+		{use: "r"},
+		{get: "gateAndOtherRun", expect: null, why: "an unrelated run keeps the head out with the gate: the head waits for the gate too"},
+		{use: "r"},
+		{get: "ticketsAheadBlock", expect: null, why: "the tickets ahead of the head on the cores' line reserve the room"},
+		{use: "r"},
+		{get: "keptOut", expect: null, why: "a release that holds the machine or a short memory keeps the head out whatever the weight held"},
+		{use: "r"},
+		{get: "memory", expect: {cueLimitAbove: true, cueLimitBelow: false, heavyBehind: true, cueHeadOfEmptyPool: false, unreadable: false}, why: "the cue line's own limit keeps the head out when the free memory is under it, and not when it is above; a heavy head behind a heavy holder or tickets counts as kept, whatever is free; the head of an empty pool passes the cue line's check; an unreadable memory keeps nothing out"},
+		{use: "r"},
+		{get: "cueMemoryShort", expect: null, why: "the head does not fit the cue memory budget (60 of 64 GB held, it claims 10): it is not an aged head, the nested claim passes"},
+		{use: "r"},
+		{get: "cueCoresShort", expect: null, why: "the head does not fit the cue cores (9 of 10 claimed, it claims 2)"},
+		{use: "r"},
+		{get: "cueFitsWeightBlocks", expect: null, why: "the head fits the cue budget by itself (50 of 64 GB held) but not beside the gate's weight"},
+		{use: "r"},
+		{get: "cueFitsWeightFits", expect: "9340000-7-w", why: "the head fits the cue budget and the gate's weight: the nested claim waits"},
+		{use: "r"},
+		{get: "holderDies", expect: {alive: null, gone: "9340000-7-w"}, why: "while the gate lived the head was blocked and the claim passed; once it is gone the head fits and the claim waits for it, which goes"},
+		{use: "r"},
+		{get: "holderDiesWaiting", expect: {alive: "9340000-7-w", gone: "9340000-7-w"}, why: "a claim waiting behind the head keeps waiting when its gate dies"},
 	]
 }
 cases: "the cores a run teaches are the peak of its 10 s moving average, capped at GOMAXPROCS": {
@@ -1059,6 +1216,8 @@ cases: "the cores a run teaches are the peak of its 10 s moving average, capped 
 		{call: "machine.coresPeak"},
 		{keep: "r"},
 		{get: "peak", expect: 7},
+		{use: "r"},
+		{get: "longSameAsFromStart", expect: true, why: "the sweep keeps the window's start, it does not find it again from the first sample for each (PRONTO-1861)"},
 		{use: "r"},
 		{get: "average", expect: 4, why: "a slowed or tailing run teaches its average, which is below what the next can use"},
 		{use: "r"},
@@ -1361,5 +1520,850 @@ cases: "the cue wrapper under a decimal-comma locale claims and learns with poin
 		{get: "secs", matches: "^[0-9]+\\.[0-9]+$", why: "the unclaimed run learned its CPU seconds, with a point"},
 		{use: "r"},
 		{get: "commaFiles", expect: "0", why: "BSD time prints \"0,30 real\" under pt_BR: what is learned from it is written, and read back, with points"},
+	]
+}
+
+// PRONTO-1743: a process the stack needs that ends, with any code, fails the gate at once; what is meant to end does not.
+_neededCompose: """
+	processes:
+	  migrate:
+	    entrypoint:
+	    - nu
+	  "launch:build":
+	    entrypoint:
+	    - nu
+	  database:
+	    depends_on:
+	      migrate:
+	        condition: process_completed_successfully
+	    environment:
+	    - POSTGRES_DB=app
+	  caddy:
+	    depends_on:
+	      database:
+	        condition: process_healthy
+	    command: >-
+	      caddy run
+	  launch:
+	    depends_on:
+	      caddy:
+	        condition: process_healthy
+	      "launch:build":
+	        condition: process_completed_successfully
+	      auth:
+	        condition: process_started
+	      migrate:
+	        condition: process_completed_successfully
+	    entrypoint:
+	    - nu
+	  auth:
+	    entrypoint:
+	    - deno
+	  replay:
+	    depends_on:
+	      launch:
+	        condition: process_healthy
+	  visual:
+	    depends_on:
+	      replay:
+	        condition: process_completed_successfully
+	      launch:
+	        condition: process_healthy
+	"""
+
+cases: "the processes a stack needs are those another process waits on for more than their completion, read from the file's own depends_on": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededProcesses", args: [{compose: _neededCompose}]},
+		{get: "set", expect: "auth caddy database launch", why: "migrate and launch:build are waited on only for their completion (one-shots); replay and visual, the suites, nothing waits on, or only the next suite for its completion; auth is waited on as started; a quoted name is read unquoted"},
+	]
+}
+cases: "a needed process that exits 0 while the stack runs is found, with its code (Studio, 2026-11-23: caddy exited 0 and the scenarios ran on)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy
+			26-12-23 04:16:34.000 INF something else
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "caddy"},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a needed process that exits with a code of its own is found with that code": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=137 process=database
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "database"},
+		{use: "r"},
+		{get: "code", expect: 137},
+	]
+}
+cases: "a needed process killed from outside (exit code -1) while the stack runs is found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=-1 process=caddy
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "caddy"},
+		{use: "r"},
+		{get: "code", expect: -1},
+	]
+}
+cases: "a one-shot that finishes, with 0, and the suite's own exit are not found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:30.000 INF Exited exit_code=0 process=launch:build
+			26-12-23 04:16:40.000 INF Exited exit_code=0 process=replay
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a needed process process-compose restarts is not found, but it is once it exits and no restart follows": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=3 process=caddy
+			26-12-23 04:16:33.361 INF Restarting caddy in 1 second(s)... Restarts: 1
+			26-12-23 04:16:35.000 INF Exited exit_code=3 process=caddy
+			26-12-23 04:16:35.000 INF Restarting caddy in 1 second(s)... Restarts: 2
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a needed process whose last restart is spent is found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.361 INF Exited exit_code=3 process=caddy
+			26-12-23 04:16:33.361 INF Restarting caddy in 1 second(s)... Restarts: 1
+			26-12-23 04:16:35.000 INF Exited exit_code=3 process=caddy
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "caddy"},
+		{use: "r"},
+		{get: "code", expect: 3},
+	]
+}
+cases: "the normal shutdown of a passing suite, which stops the services with -1, is not found": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:40.000 INF Exited exit_code=0 process=replay
+			26-12-23 04:16:40.000 INF Process replay exited with code 0. Shutting down project...
+			26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy
+			26-12-23 04:16:40.001 INF Exited exit_code=-1 process=database
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "a shutdown by a signal is not found either, but a service that ended before it is": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: """
+			26-12-23 04:16:29.000 INF Started command=["x"] process=database
+			26-12-23 04:16:29.100 INF Started command=["x"] process=caddy
+			26-12-23 04:16:29.200 INF Exited exit_code=0 process=migrate
+			26-12-23 04:16:33.000 INF Exited exit_code=0 process=database
+			26-12-23 04:16:40.000 INF Caught terminated - Shutting down the running processes...
+			26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy
+			"""}]},
+		{keep: "r"},
+		{get: "process", expect: "database"},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "the watch over a run folder stops the run with 1 when a needed process ends, names it with its code, and keeps its log where the message points": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{
+			log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy\n"
+			proc: "{\"level\":\"info\",\"process\":\"caddy\",\"message\":\"serving\"}\n{\"level\":\"info\",\"process\":\"auth\",\"message\":\"not caddy's\"}\n{\"level\":\"error\",\"process\":\"caddy\",\"message\":\"address already in use\"}\n"
+		}]},
+		{keep: "r"},
+		{get: "stops", expect: "1", why: "once, though the exit stays in the log for every later poll"},
+		{use: "r"},
+		{get: "last", expect: "caddy 0", why: "the last read gives what the watch said"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it \\(suite-replay\\); its log is <run>/exited-caddy.log"},
+		{use: "r"},
+		{get: "files", expect: "exited-caddy.log"},
+		{use: "r"},
+		{get: "kept", matches: "address already in use"},
+		{use: "r"},
+		{get: "foreign", expect: false, why: "only the process's own lines"},
+	]
+}
+cases: "the watch lets a stack whose processes all run, or end only in a normal shutdown, alone; a process that ends mid-run is caught then": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:40.000 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy\n"}]},
+		{keep: "quiet"},
+		{get: "stops", expect: ""},
+		{use: "quiet"},
+		{get: "files", expect: ""},
+		{call: "machine.neededWatch", args: [{log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n", later: "26-12-23 04:16:33.361 INF Exited exit_code=-1 process=caddy\n"}]},
+		{keep: "mid"},
+		{get: "stops", expect: "1"},
+		{use: "mid"},
+		{get: "said", matches: "caddy was killed \\(exit code -1\\) while the stack needed it"},
+	]
+}
+
+_goodScript: "bayt-host-app suite-replay pc.log"
+_goodCompose: "processes:\n  caddy:\n    command: x\n  replay:\n    depends_on:\n      caddy:\n        condition: process_healthy\n"
+cases: "a gate whose compose file or script the needed-process watch could not read is refused before its stack starts (PRONTO-1743)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.readsNeededRefusals", args: [{script: _goodScript, compose: _goodCompose}]},
+		{get: "refused", expect: "", why: "a script and a compose file in the shape it reads pass"},
+		{call: "machine.readsNeededRefusals", args: [{script: _goodScript, compose: "processes:\n  caddy: {command: x}\n  replay: {depends_on: {caddy: {condition: process_healthy}}}\n"}]},
+		{get: "refused", matches: "no process another process waits on.*regenerate it \\(./saytw generate\\), or slot.ts's gate no longer reads its shape"},
+		{call: "machine.readsNeededRefusals", args: [{script: "bayt-host-app suite-replay proc.log", compose: _goodCompose}]},
+		{get: "refused", matches: "no `pc.log` in the script.*regenerate it"},
+		{call: "machine.readsNeededRefusals", args: [{script: "bayt-host-app run-replay pc.log", compose: _goodCompose}]},
+		{get: "refused", matches: "no `suite-` in the script"},
+		{call: "machine.readsNeededRefusals", args: [{script: "work-app suite-replay pc.log", compose: _goodCompose}]},
+		{get: "refused", matches: "no `bayt-host-` in the script"},
+	]
+}
+cases: "an exit the run's last read finds, between two polls, is reported though the watch never stopped the run": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{poll: 60000, wait: 100, log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy\n"}]},
+		{keep: "r"},
+		{get: "stops", expect: ""},
+		{use: "r"},
+		{get: "last", expect: "caddy 0"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it"},
+	]
+}
+cases: "a restart's line that arrives one poll after the exit does not stop the run": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{poll: 200, laterMs: 300, wait: 800, log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.361 INF Exited exit_code=3 process=caddy\n", later: "26-12-23 04:16:33.361 INF Restarting caddy in 1 second(s)... Restarts: 1\n"}]},
+		{keep: "r"},
+		{get: "stops", expect: "", why: "the exit was seen once, in the first poll; the restart came before the second"},
+		{use: "r"},
+		{get: "last", expect: ""},
+	]
+}
+cases: "with two suites, a suite that passed and shut down is left alone and the one with a needed exit is named": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{
+			log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:40.000 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:40.001 INF Exited exit_code=-1 process=caddy\n"
+			second: "26-12-23 04:17:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:17:33.000 INF Exited exit_code=137 process=caddy\n"
+		}]},
+		{keep: "r"},
+		{get: "stops", expect: "1"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 137 while the stack needed it \\(suite-visual\\)"},
+	]
+}
+cases: "a log that cannot be written does not hide the process: the message names it and says so (PRONTO-1743)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{readonly: true, log: "26-12-23 04:16:33.361 INF Exited exit_code=0 process=caddy\n"}]},
+		{keep: "r"},
+		{get: "stops", expect: "1"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it \\(suite-replay\\); its log could not be written to <run>/exited-caddy.log"},
+	]
+}
+cases: "a restart logged after the shutdown began, for a service that exited as the suite ended, clears that exit": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: "26-12-23 04:16:33.000 INF Exited exit_code=3 process=caddy\n26-12-23 04:16:33.001 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:33.001 INF Restarting caddy in 1 second(s)... Restarts: 1\n26-12-23 04:16:33.002 INF Exited exit_code=-1 process=database\n"}]},
+		{keep: "r"},
+		{get: "process", expect: ""},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "an exit before the shutdown still counts when a restart for another service follows it, and one after never does": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededExits", args: [{compose: _neededCompose, log: "26-12-23 04:16:33.000 INF Exited exit_code=0 process=database\n26-12-23 04:16:33.001 INF Process replay exited with code 0. Shutting down project...\n26-12-23 04:16:33.001 INF Restarting caddy in 1 second(s)... Restarts: 1\n26-12-23 04:16:33.002 INF Exited exit_code=-1 process=caddy\n"}]},
+		{keep: "r"},
+		{get: "process", expect: "database"},
+		{use: "r"},
+		{get: "code", expect: 0},
+	]
+}
+cases: "with two suites, a needed exit in the first one is found though the last one passed": {
+	suite: "machine"
+	steps: [
+		{call: "machine.neededWatch", args: [{
+			log: "26-12-23 04:16:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:16:33.000 INF Exited exit_code=0 process=caddy\n"
+			second: "26-12-23 04:17:29.100 INF Started command=[\"x\"] process=caddy\n26-12-23 04:17:40.000 INF Process visual exited with code 0. Shutting down project...\n26-12-23 04:17:40.001 INF Exited exit_code=-1 process=caddy\n"
+		}]},
+		{keep: "r"},
+		{get: "stops", expect: "1"},
+		{use: "r"},
+		{get: "said", matches: "caddy exited 0 while the stack needed it \\(suite-replay\\)"},
+	]
+}
+
+cases: "bin/pronto-machine status says whether the installed cue budget is what this checkout installs: current 0, stale 1, not installed 3 (PRONTO-4466)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.machineStatus"},
+		{keep: "r"},
+		{get: "current.code", expect: 0, why: "every file the installer copies is the checkout's, the plist is as install.sh writes it and launchd holds the job"},
+		{use: "r"},
+		{get: "current.out", matches: "^cue-budget: current with machine/ at .*\n  cue         same [0-9a-f]{8}\n  slot.ts     same [0-9a-f]{8}\n  vetted.ts   same [0-9a-f]{8}\n  watchdog.sh same [0-9a-f]{8}\n  plist       same\n  launchd     dev.pronto.cue-watchdog loaded\n  plain cue   none outside mise\n$", why: "no cue stands where a process without mise's PATH would find one (PRONTO-3027)"},
+		{use: "r"},
+		{get: "stale.code", expect: 1, why: "a wrapper that is not the checkout's is the pt_BR failure of 21 Dec: a machine that nothing told to install again"},
+		{use: "r"},
+		{get: "stale.out", matches: "^cue-budget: stale against machine/ at .*\n  cue         differs: installed [0-9a-f]{8} \\(written [0-9]{4}-[0-9]{2}-[0-9]{2}\\), checkout [0-9a-f]{8}\n  slot.ts     same [0-9a-f]{8}\n", why: "it names the file, both hashes and when the installed one was written, and says the others are the same"},
+		{use: "r"},
+		{get: "missing.code", expect: 1},
+		{use: "r"},
+		{get: "missing.out", matches: "  slot.ts     missing \\(checkout [0-9a-f]{8}\\)\n", why: "a file the installer copies and the folder lacks"},
+		{use: "r"},
+		{get: "unloaded.code", expect: 1, why: "the files are current but launchd does not hold the watchdog"},
+		{use: "r"},
+		{get: "unloaded.out", matches: "  launchd     dev.pronto.cue-watchdog not loaded\n"},
+		{use: "r"},
+		{get: "oldPlist.code", expect: 1},
+		{use: "r"},
+		{get: "oldPlist.out", matches: "  plist       differs from what install.sh writes"},
+		{use: "r"},
+		{get: "none.code", expect: 3, why: "no wrapper in the folder: nothing is installed, which is not the same as stale"},
+		{use: "r"},
+		{get: "none.out", matches: "^cue-budget: not installed in .*run bin/pronto-machine install from this checkout"},
+		{use: "r"},
+		{get: "behindWrapper.code", expect: 0, why: "PRONTO-3027: under mise the tool's own cue stands behind the wrapper on the PATH; it is what the wrapper runs, so it is no unbudgeted plain cue, and plain-cue could not clear it"},
+		{use: "r"},
+		{get: "behindWrapper.out", matches: "\n  plain cue   none outside mise\n$"},
+		{use: "r"},
+		{get: "noWrapper.out", matches: "\n  plain cue   \\S+/mise/installs/github-cue-lang-cue/0\\.16\\.1/cue is not budgeted", why: "the same cue with no wrapper before it is a plain one"},
+		{use: "r"},
+		{get: "bothStale.out", matches: "run bin/pronto-machine install from an up-to-date checkout\ncue-budget: and a plain cue outside mise is not the budget's wrapper: then run bin/pronto-machine plain-cue", why: "stale files and a plain cue: both commands are named"},
+	]
+}
+cases: "bin/pronto-machine plain-cue makes the plain cue the budget's wrapper, undoes it, and status says when it is not (PRONTO-3027)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.plainCue"},
+		{keep: "r"},
+		{get: "unbudgeted.code", expect: 1, why: "Homebrew's link at the plain cue's place claims nothing from the budget: a process without mise's PATH runs it unmetered"},
+		{use: "r"},
+		{get: "unbudgeted.out", matches: "\\n  plain cue   \\S+/prefix/bin/cue is not budgeted: a process without mise's PATH runs it claiming nothing\\n$"},
+		{use: "r"},
+		{get: "install.code", expect: 0},
+		{use: "r"},
+		{get: "notice", matches: "every account on this Mac that shares .*exit 127 from cue \\(never an unbudgeted run\\) until it runs bin/pronto-machine install", why: "it says so before it changes anything: the script reads the budget in the home of whoever runs cue"},
+		{use: "r"},
+		{get: "afterInstallLog", expect: ["list --versions cue", "unlink cue"], why: "Homebrew's cue is unlinked after the script stands at the name and has passed its check, never uninstalled: the keg stays"},
+		{use: "r"},
+		{get: "same", expect: "same", why: "what stands at the plain cue's place is machine/cue-plain, which status compares"},
+		{use: "r"},
+		{get: "isLink", expect: "file"},
+		{use: "r"},
+		{get: "againLog", expect: ["list --versions cue", "unlink cue", "list --versions cue", "unlink cue"], why: "a second run is idempotent: it writes the script again and clears the record again, so an install that stopped before its unlink is finished by it"},
+		{use: "r"},
+		{get: "run.code", expect: 7, why: "the evaluation's exit code is cue's own"},
+		{use: "r"},
+		{get: "run.out", matches: "^real cue \\(\\S+/prefix/opt/cue/bin/cue\\) export \\./spec -\\nfrom stdin\\n$", why: "the cue that ran is Homebrew's keg's, with the arguments as given and the caller's stdin"},
+		{use: "r"},
+		{get: "run.err", matches: "slot: cue \\.: weight 0 of [0-9]+ \\(cue memory 1 GB, [0-9]+ cores\\)", why: "it claimed cue memory from the pool: it came through the budget's wrapper"},
+		{use: "r"},
+		{get: "statusAfterClean", expect: true},
+		{use: "r"},
+		{get: "statusAfter.out", matches: "\\n  plain cue   \\S+/prefix/bin/cue same [0-9a-f]{8}\\n$"},
+		{use: "r"},
+		{get: "closed.code", expect: 127, why: "without the wrapper it stops and says so, and never runs a cue unbudgeted"},
+		{use: "r"},
+		{get: "closed.err", matches: "the memory budget's wrapper is missing"},
+		{use: "r"},
+		{get: "loopSelf.code", expect: 0, why: "a CUE_BUDGET_REAL that is the script would make the script and the wrapper run each other for ever: it is taken as unset (an endless loop is a 143 after the 30 s limit)"},
+		{use: "r"},
+		{get: "loopSelf.out", matches: "^real cue \\(\\S+/prefix/opt/cue/bin/cue\\) export"},
+		{use: "r"},
+		{get: "loopWrapper.code", expect: 0, why: "and so is a CUE_BUDGET_REAL that is a wrapper"},
+		{use: "r"},
+		{get: "loopInstall.code", expect: 0, why: "plain-cue's own check of the script does not hang under such a CUE_BUDGET_REAL"},
+		{use: "r"},
+		{get: "term.signals", expect: "TERM", why: "a TERM sent to the script reaches cue: the script execs the wrapper, whose handler stops cue (without exec the script alone would die and cue would run on)"},
+		{use: "r"},
+		{get: "noDeno.code", expect: 1, why: "`cue version` never claims, so it passes without deno: the check names deno and slot.ts, and changes nothing"},
+		{use: "r"},
+		{get: "noDeno.err", matches: "needs deno"},
+		{use: "r"},
+		{get: "noDenoLog", expect: []},
+		{use: "r"},
+		{get: "noDenoLink", expect: "../Cellar/cue/0.18.0/bin/cue"},
+		{use: "r"},
+		{get: "standInDeno.code", expect: 1, why: "a script named deno is no runtime: the check passes it over and refuses"},
+		{use: "r"},
+		{get: "standInDeno.err", matches: "found: none"},
+		{use: "r"},
+		{get: "standInDenoLink", expect: "../Cellar/cue/0.18.0/bin/cue"},
+		{use: "r"},
+		{get: "firstFail.code", expect: 1},
+		{use: "r"},
+		{get: "firstFailLink", expect: "../Cellar/cue/0.18.0/bin/cue", why: "a check that fails puts Homebrew's link back as it was"},
+		{use: "r"},
+		{get: "firstFailLog", expect: [], why: "and no brew call was made before it: the unlink comes last"},
+		{use: "r"},
+		{get: "firstFailLeft", expect: "cue", why: "no temporary file is left"},
+		{use: "r"},
+		{get: "secondFail.err", matches: "the earlier script is back"},
+		{use: "r"},
+		{get: "secondFailKept", expect: "script", why: "a second install whose check fails leaves the script that stood there, not an empty name"},
+		{use: "r"},
+		{get: "secondFailLeft", expect: "cue"},
+		{use: "r"},
+		{get: "unlinkFail.code", expect: 1, why: "an unlink that fails after the script is in place"},
+		{use: "r"},
+		{get: "unlinkFail.err", matches: "run it yourself: brew unlink cue"},
+		{use: "r"},
+		{get: "unlinkFailKept", expect: "script", why: "leaves the working script at the name, never none"},
+		{use: "r"},
+		{get: "unlinkFailRun.code", expect: 0},
+		{use: "r"},
+		{get: "midRemove.code", expect: 0, why: "--remove then, with Homebrew's record still saying linked (brew link would say \"Already linked\" and link nothing), clears the record and links"},
+		{use: "r"},
+		{get: "midLink", expect: "../Cellar/cue/0.18.0/bin/cue"},
+		{use: "r"},
+		{get: "removeLinkFail.code", expect: 1, why: "a link that fails on --remove is an exit 1 that names the command, never a silent 0"},
+		{use: "r"},
+		{get: "removeLinkFail.err", matches: "run it yourself: brew link cue"},
+		{use: "r"},
+		{get: "removeLinkFailKept", expect: "script", why: "and the script is put back, so a cue stands at the name"},
+		{use: "r"},
+		{get: "noKeg.code", expect: 0, why: "no keg (brew uninstall cue): mise's shims go last on the PATH and the wrapper asks mise exec once; the script, which stands on that PATH, is no cue it picks"},
+		{use: "r"},
+		{get: "noKeg.out", matches: "^real cue \\(\\S+/Cellar/cue/0\\.18\\.0/bin/cue\\) export \\./spec -\\n$"},
+		{use: "r"},
+		{get: "miseCalls", expect: 1},
+		{use: "r"},
+		{get: "removeLog", expect: ["list --versions cue", "link cue"]},
+		{use: "r"},
+		{get: "afterRemove", expect: "../Cellar/cue/0.18.0/bin/cue", why: "the way back: Homebrew's link is where it was"},
+		{use: "r"},
+		{get: "removeAgain.code", expect: 0},
+		{use: "r"},
+		{get: "stoppedLog", expect: ["list --versions cue", "link cue"]},
+		{use: "r"},
+		{get: "stoppedLink", expect: "../Cellar/cue/0.18.0/bin/cue", why: "no cue at the name and the keg in place (an earlier version's install stopped after its unlink): --remove links it"},
+		{use: "r"},
+		{get: "stoppedNoLink.code", expect: 1},
+		{use: "r"},
+		{get: "stoppedNoLink.err", matches: "run it yourself: brew link cue"},
+		{use: "r"},
+		{get: "foreign.code", expect: 1, why: "a cue that is neither Homebrew's link nor this script is left alone"},
+		{use: "r"},
+		{get: "foreignRemove.code", expect: 3, why: "3: nothing of its own to undo, which `pronto-machine remove` goes on past"},
+		{use: "r"},
+		{get: "foreignKept", expect: "#!/bin/sh\necho mine"},
+		{use: "r"},
+		{get: "fullRemove.code", expect: 0, why: "`pronto-machine remove` undoes the script before it deletes the budget"},
+		{use: "r"},
+		{get: "fullRemoveLink", expect: "../Cellar/cue/0.18.0/bin/cue"},
+		{use: "r"},
+		{get: "fullRemoveBudget", expect: "gone"},
+		{use: "r"},
+		{get: "failedRemove.code", expect: 1, why: "a failed undo stops it before the budget is deleted, which would leave a script that only exits 127"},
+		{use: "r"},
+		{get: "failedRemoveBudget", expect: "kept"},
+		{use: "r"},
+		{get: "failedRemoveScript", expect: "script"},
+			{use: "r"},
+		{get: "loopBare.code", expect: 0, why: "a CUE_BUDGET_REAL that is a bare name is looked up on the PATH, which finds the script first: it is taken as unset"},
+		{use: "r"},
+		{get: "loopBare.out", matches: "^real cue \\(\\S+/prefix/opt/cue/bin/cue\\) export"},
+		{use: "r"},
+		{get: "callerReal.out", matches: "^other cue export \\./spec -", why: "a caller's CUE_BUDGET_REAL that is a real cue is the one that runs: a guard that dropped every value would fail here"},
+		{use: "r"},
+		{get: "readonlyLeft.code", expect: 0, why: "a read-only .cue.new left by an earlier run is removed, not written over (a failed cp inside && is ignored by set -e)"},
+		{use: "r"},
+		{get: "readonlyLeftScript", expect: "script"},
+		{use: "r"},
+		{get: "dirLeft.code", expect: 1, why: "a leftover that cannot be removed stops the install before the name is touched"},
+		{use: "r"},
+		{get: "dirLeftLink", expect: "../Cellar/cue/0.18.0/bin/cue"},
+		{use: "r"},
+		{get: "dirLeftLog", expect: [], why: "and Homebrew was not asked for anything"},
+		{use: "r"},
+		{get: "removeUnlinkFail.code", expect: 1, why: "an unlink that fails while the record still says linked leaves nothing at the name: the script is put back"},
+		{use: "r"},
+		{get: "removeUnlinkFailKept", expect: "script"},
+		{use: "r"},
+		{get: "removeListFail.code", expect: 1, why: "a brew list that fails, with the keg on disk, is no proof that there is no cue to link"},
+		{use: "r"},
+		{get: "removeListFailKept", expect: "script"},
+		{use: "r"},
+		{get: "removeUnlinkFull.code", expect: 1},
+		{use: "r"},
+		{get: "removeUnlinkBudget", expect: "kept", why: "pronto-machine remove stops before it deletes the budget the script needs"},
+		{use: "r"},
+		{get: "neverRan.code", expect: 0},
+		{use: "r"},
+		{get: "neverRanLog", expect: [], why: "plain-cue never ran: a cue someone unlinked on purpose is not linked back by remove"},
+		{use: "r"},
+		{get: "neverRanName", expect: "absent"},
+		{use: "r"},
+		{get: "neverRanBudget", expect: "gone"},
+			{use: "r"},
+		{get: "prefixFail.code", expect: 1, why: "brew --prefix fails (a deleted current folder does it): remove cannot tell whether the script stands, and must not take it for none"},
+		{use: "r"},
+		{get: "prefixFail.err", matches: "brew --prefix failed"},
+		{use: "r"},
+		{get: "prefixFailBudget", expect: "kept"},
+		{use: "r"},
+		{get: "prefixFailScript", expect: "script"},
+	]
+}
+// The watchdog's total rule (PRONTO-4721): every pass runs machine/watchdog.sh on a process table given as data, with a stand-in for kill.
+// Rows are [pid, parent, GB resident, cpu %, name]; the budget is CUE_MEM_GB 40 and the ceiling 96 unless a case says otherwise.
+cases: "the watchdog brings many cues that are each under the ceiling and together over the budget back under it in one pass, the largest no holder admitted first, with low swap": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			table: [[2001, 1, 14, 0, "cue"], [2002, 1, 12, 0, "cue"], [2003, 1, 10, 0, "cue"], [2004, 1, 9, 0, "cue"], [2005, 1, 8, 0, "cue"], [2006, 1, 7, 0, "cue"], [2007, 1, 6, 0, "cue"], [2008, 1, 5, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "killed", expect: [2001, 2002, 2003], why: "71 GB held, 40 allowed: the three largest go (71, 57, 45, 35 GB) and the pass stops there, the smaller five left alone"},
+		{use: "r"},
+		{get: "markers", expect: [2001, 2002, 2003], why: "each kill leaves its marker for the wrapper"},
+		{use: "r"},
+		{get: "log.0", matches: "^[0-9-]+ [0-9:]+ BRT killed pid=2001 rss=14.0GB reason=total class=unadmitted level=100 swap=0GB cwd=\\? cmd=\\?$", why: "the line says why, how big and that no holder admitted it; the folder is not looked up for a total"},
+	]
+}
+cases: "the watchdog never touches cues a cue holder admitted while the total fits, takes the unadmitted ones first even when they are smaller, and sees a holder through its children": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=20 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3100, 1000, 0.1, 0, "sh"], [3001, 1000, 20, 0, "cue"], [3002, 3100, 15, 0, "cue"], [4001, 1, 8, 0, "cue"], [4002, 1, 4, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "killed", expect: [4001], why: "47 GB held, 35 of them admitted: the unadmitted 8 GB one goes (39 GB) and the admitted 20 GB one, the largest, stays"},
+	]
+}
+cases: "the watchdog counts raw cues under a holder of weight only as unadmitted: a gate's loop of cues is killed down to the budget": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1100", pid: 1100, weight: "1100 8"}, {dir: "slot-1", pid: 1101, weight: "1101 8 in=1100"}]
+			table: [[1100, 1, 0.1, 0, "deno"], [1101, 1, 0.1, 0, "deno"], [5001, 1100, 24, 0, "cue"], [5002, 1100, 20, 0, "cue"], [5003, 1101, 16, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "killed", expect: [5001], why: "60 GB of cues under holders that claim weight, not cue memory: none admitted, so the largest goes (36 GB)"},
+	]
+}
+cases: "the watchdog leaves one admitted cue over the budget alone, and with a small unadmitted cue beside it, since the pool admits the oldest claim whatever its size": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=62 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 50, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "50 GB admitted, within the ceiling: left"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=62 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 50, 0, "cue"], [4001, 1, 3, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "the admitted ones alone are over the budget: the unadmitted cue beside it is not killed either, nothing is within reach of the budget"},
+	]
+}
+cases: "the watchdog brings a total over the ceiling made only of admitted cues back under it, the largest first, and the unadmitted before the admitted when both are there": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=62 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 42, 0, "cue"], [3002, 1000, 40, 0, "cue"], [3003, 1000, 38, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [3001], why: "120 GB admitted, 96 allowed: the largest goes (78 GB)"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=62 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 60, 0, "cue"], [4001, 1, 20, 0, "cue"], [4002, 1, 20, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [4001], why: "100 GB held, 96 allowed: an unadmitted cue goes first (80 GB) though the admitted one is larger, and the pass stops there"},
+	]
+}
+cases: "the watchdog keeps its per-process ceiling and counts a cue it killed for it as gone before it adds up the total": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			table: [[2001, 1, 100, 0, "cue"], [2002, 1, 30, 0, "cue"], [2003, 1, 20, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "killed", expect: [2001, 2002], why: "the 100 GB one goes for its size; the other two are 50 GB, so the 30 GB one goes too, which a total that still counted the first would also kill the 20 GB one for"},
+		{use: "r"},
+		{get: "log.0", matches: "reason=over level=100"},
+		{use: "r"},
+		{get: "log.1", matches: "reason=total class=unadmitted"},
+	]
+}
+cases: "the watchdog reads the budget from the machine's file when CUE_MEM_GB is not set, and CUE_MEM_GB wins over the file": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			file: "30\n"
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 15, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [2001], why: "35 GB held, 30 in the file: the 20 GB one goes"},
+		{call: "machine.watchdogPass", args: [{
+			file: "30\n"
+			env: {CUE_MEM_GB: "60"}
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 15, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "35 GB is within the 60 GB the environment gives"},
+	]
+}
+cases: "the watchdog treats what it cannot read as admitted, and an absent pool as empty": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}, pool: "unreadable"
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 20, 0, "cue"], [2003, 1, 20, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "a pool it cannot read says nothing: 60 GB is within the ceiling, left"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1200", pid: 1200, weight: null}]
+			table: [[1200, 1, 0.1, 0, "deno"], [6001, 1200, 30, 0, "cue"], [6002, 1, 20, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [6002], why: "the cue under a holder whose record is unreadable counts as admitted (30 GB, within the budget): only the other one goes"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}, pool: "absent"
+			table: [[2001, 1, 25, 0, "cue"], [2002, 1, 20, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [2001], why: "an absent pool is an empty one: both unadmitted, the larger goes"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			table: []
+		}]},
+		{get: "code", expect: 0, why: "an empty process table kills nothing and is no failure"},
+	]
+}
+cases: "the watchdog, given a process table and no kill stand-in, signals nothing and says it would": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}, stand: false
+			table: [[2001, 1, 100, 0, "cue"], [2002, 1, 30, 0, "cue"], [2003, 1, 20, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "killed", expect: [], why: "no stand-in was called"},
+		{use: "r"},
+		{get: "markers", expect: [], why: "and no marker was left"},
+		{use: "r"},
+		{get: "log.0", matches: "would kill pid=2001 .*reason=over"},
+	]
+}
+cases: "a cue the watchdog killed for the total is put in line again, as after pressure, and one killed for its own size is not": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogRequeue"},
+		{keep: "r"},
+		{get: "total", expect: true},
+		{use: "r"},
+		{get: "pressure", expect: true},
+		{use: "r"},
+		{get: "over", expect: false, why: "a cue past the ceiling is too big for the machine: evaluating it again would only kill it again"},
+		{use: "r"},
+		{get: "none", expect: false},
+		{use: "r"},
+		{get: "first", expect: 80, why: "a claim of 16 GB that peaked at 80 queues again with 80, not the 16 that let it in beside the same neighbour"},
+		{use: "r"},
+		{get: "record", expect: [80, 80, 90], why: "the retry was admitted with 80 and its record never falls below it: a first sample under 80 leaves it, one over 80 raises it"},
+		{use: "r"},
+		{get: "rounded", expect: 80.12, why: "the peak is rounded to two decimals, as the sampler writes it"},
+		{use: "r"},
+		{get: "grown", expect: 16, why: "a peak under the claim leaves the claim: the larger of the two"},
+		{use: "r"},
+		{get: "second", expect: null, why: "a second kill ends the job"},
+		{use: "r"},
+		{get: "overKill", expect: null},
+		{use: "r"},
+		{get: "noMem", expect: null},
+		{use: "r"},
+		{get: "exited", expect: null},
+	]
+}
+cases: "the watchdog holds the incident's forty 7 GB cues to the budget in one pass: the ceiling step and then the budget step both run": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			table: [[3000, 1, 7, 0, "cue"], [3001, 1, 7, 0, "cue"], [3002, 1, 7, 0, "cue"], [3003, 1, 7, 0, "cue"], [3004, 1, 7, 0, "cue"], [3005, 1, 7, 0, "cue"], [3006, 1, 7, 0, "cue"], [3007, 1, 7, 0, "cue"], [3008, 1, 7, 0, "cue"], [3009, 1, 7, 0, "cue"], [3010, 1, 7, 0, "cue"], [3011, 1, 7, 0, "cue"], [3012, 1, 7, 0, "cue"], [3013, 1, 7, 0, "cue"], [3014, 1, 7, 0, "cue"], [3015, 1, 7, 0, "cue"], [3016, 1, 7, 0, "cue"], [3017, 1, 7, 0, "cue"], [3018, 1, 7, 0, "cue"], [3019, 1, 7, 0, "cue"], [3020, 1, 7, 0, "cue"], [3021, 1, 7, 0, "cue"], [3022, 1, 7, 0, "cue"], [3023, 1, 7, 0, "cue"], [3024, 1, 7, 0, "cue"], [3025, 1, 7, 0, "cue"], [3026, 1, 7, 0, "cue"], [3027, 1, 7, 0, "cue"], [3028, 1, 7, 0, "cue"], [3029, 1, 7, 0, "cue"], [3030, 1, 7, 0, "cue"], [3031, 1, 7, 0, "cue"], [3032, 1, 7, 0, "cue"], [3033, 1, 7, 0, "cue"], [3034, 1, 7, 0, "cue"], [3035, 1, 7, 0, "cue"], [3036, 1, 7, 0, "cue"], [3037, 1, 7, 0, "cue"], [3038, 1, 7, 0, "cue"], [3039, 1, 7, 0, "cue"]]
+		}]},
+		{keep: "r"},
+		{get: "count", expect: 35, why: "280 GB held: 27 go for the ceiling (91 GB left), 8 more for the budget (35 GB), and a pass that stopped at the ceiling would leave 91"},
+	]
+}
+cases: "the watchdog leaves cues under the wrapper's direct-run size alone for the budget: they run outside the pool, and killing them frees almost nothing": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=50 cores=3"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 39.5, 0, "cue"], [4001, 1, 0.6, 0, "cue"], [4002, 1, 0.3, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "40.4 GB held, 40 allowed, but the two unadmitted ones are under 1 GB"},
+	]
+}
+cases: "the watchdog reads a ps name in parentheses as a cue and a name like cue-lsp as no cue, and the ceiling still takes a cue under the direct-run size": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			table: [[2001, 1, 100, 0, "(cue)"], [2002, 1, 100, 0, "cue-lsp"], [2003, 1, 3, 0, "/opt/bin/cue"]]
+		}]},
+		{get: "killed", expect: [2001], why: "(cue) is a cue and is killed for its size; the 100 GB cue-lsp is no cue and is left"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_WATCHDOG_MAX_GB: "1"}
+			table: [[2001, 1, 0.6, 0, "cue"], [2002, 1, 0.5, 0, "cue"], [2003, 1, 0.4, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [2001], why: "1.5 GB held, 1 allowed by the ceiling: it takes the 0.6 GB cue, though under the direct-run size"},
+	]
+}
+cases: "the watchdog reads holders by their records: a dead holder admits nothing, a record for another pid is not the holder's, `cue` alone or `mem=` alone admits": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue mem=62"}]
+			table: [[3001, 1000, 30, 0, "cue"], [4001, 1, 25, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [3001], why: "holder 1000 is not in the table: dead, so it admits nothing and the larger cue under it goes"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "999 4 cue mem=62"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 30, 0, "cue"], [4001, 1, 25, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [3001], why: "the record names pid 999, not 1000: slot.ts's weightOf takes it for a plain weight, so nothing is admitted"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 cue"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 30, 0, "cue"], [4001, 1, 25, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [4001], why: "`cue` alone admits: the unadmitted cue goes"},
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			holders: [{dir: "job-1000", pid: 1000, weight: "1000 4 mem=8"}]
+			table: [[1000, 1, 0.1, 0, "deno"], [3001, 1000, 30, 0, "cue"], [4001, 1, 25, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [4001], why: "`mem=` alone admits too"},
+	]
+}
+cases: "the watchdog takes the pressure kill first and counts it gone before the total": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40", CUE_WATCHDOG_LEVEL: "5", CUE_WATCHDOG_SWAP_GB_NOW: "20"}
+			table: [[2001, 1, 30, 0, "cue"], [2002, 1, 25, 0, "cue"], [2003, 1, 20, 0, "cue"], [2004, 1, 4, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [2001, 2002], why: "79 GB held: pressure takes the 30 GB one (49 left), the total the next, the 25 GB one (24 left); a total that still counted the first would also take the 20 GB one"},
+	]
+}
+cases: "the watchdog given an unusable ceiling stops with an error and kills nothing": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_WATCHDOG_MAX_GB: "0"}
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 20, 0, "cue"]]
+		}]},
+		{keep: "ceilingBad"},
+		{get: "killed", expect: []},
+		{use: "ceilingBad"},
+		{get: "code", expect: 1, why: "an unusable ceiling stops the pass with an error, killing nothing"},
+	]
+}
+cases: "the watchdog kills nothing for a budget that rounds to 0 KB, and reads the file when CUE_MEM_GB is no number": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "0.0000001", CUE_WATCHDOG_MAX_GB: "96"}
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 20, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [], why: "a budget of 0 KB is no budget: without the guard, both cues would go"},
+		{call: "machine.watchdogPass", args: [{
+			file: "30\n"
+			env: {CUE_MEM_GB: "abc"}
+			table: [[2001, 1, 20, 0, "cue"], [2002, 1, 15, 0, "cue"]]
+		}]},
+		{get: "killed", expect: [2001], why: "abc is no budget: the file's 30 GB holds, and the 20 GB one goes"},
+	]
+}
+cases: "the watchdog does not let many cues under the direct-run size pass the budget: 96 of 0.99 GB hold 95 GB and end at 40 or fewer left": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			env: {CUE_MEM_GB: "40"}
+			table: [[5000, 1, 0.99, 0, "cue"], [5001, 1, 0.99, 0, "cue"], [5002, 1, 0.99, 0, "cue"], [5003, 1, 0.99, 0, "cue"], [5004, 1, 0.99, 0, "cue"], [5005, 1, 0.99, 0, "cue"], [5006, 1, 0.99, 0, "cue"], [5007, 1, 0.99, 0, "cue"], [5008, 1, 0.99, 0, "cue"], [5009, 1, 0.99, 0, "cue"], [5010, 1, 0.99, 0, "cue"], [5011, 1, 0.99, 0, "cue"], [5012, 1, 0.99, 0, "cue"], [5013, 1, 0.99, 0, "cue"], [5014, 1, 0.99, 0, "cue"], [5015, 1, 0.99, 0, "cue"], [5016, 1, 0.99, 0, "cue"], [5017, 1, 0.99, 0, "cue"], [5018, 1, 0.99, 0, "cue"], [5019, 1, 0.99, 0, "cue"], [5020, 1, 0.99, 0, "cue"], [5021, 1, 0.99, 0, "cue"], [5022, 1, 0.99, 0, "cue"], [5023, 1, 0.99, 0, "cue"], [5024, 1, 0.99, 0, "cue"], [5025, 1, 0.99, 0, "cue"], [5026, 1, 0.99, 0, "cue"], [5027, 1, 0.99, 0, "cue"], [5028, 1, 0.99, 0, "cue"], [5029, 1, 0.99, 0, "cue"], [5030, 1, 0.99, 0, "cue"], [5031, 1, 0.99, 0, "cue"], [5032, 1, 0.99, 0, "cue"], [5033, 1, 0.99, 0, "cue"], [5034, 1, 0.99, 0, "cue"], [5035, 1, 0.99, 0, "cue"], [5036, 1, 0.99, 0, "cue"], [5037, 1, 0.99, 0, "cue"], [5038, 1, 0.99, 0, "cue"], [5039, 1, 0.99, 0, "cue"], [5040, 1, 0.99, 0, "cue"], [5041, 1, 0.99, 0, "cue"], [5042, 1, 0.99, 0, "cue"], [5043, 1, 0.99, 0, "cue"], [5044, 1, 0.99, 0, "cue"], [5045, 1, 0.99, 0, "cue"], [5046, 1, 0.99, 0, "cue"], [5047, 1, 0.99, 0, "cue"], [5048, 1, 0.99, 0, "cue"], [5049, 1, 0.99, 0, "cue"], [5050, 1, 0.99, 0, "cue"], [5051, 1, 0.99, 0, "cue"], [5052, 1, 0.99, 0, "cue"], [5053, 1, 0.99, 0, "cue"], [5054, 1, 0.99, 0, "cue"], [5055, 1, 0.99, 0, "cue"], [5056, 1, 0.99, 0, "cue"], [5057, 1, 0.99, 0, "cue"], [5058, 1, 0.99, 0, "cue"], [5059, 1, 0.99, 0, "cue"], [5060, 1, 0.99, 0, "cue"], [5061, 1, 0.99, 0, "cue"], [5062, 1, 0.99, 0, "cue"], [5063, 1, 0.99, 0, "cue"], [5064, 1, 0.99, 0, "cue"], [5065, 1, 0.99, 0, "cue"], [5066, 1, 0.99, 0, "cue"], [5067, 1, 0.99, 0, "cue"], [5068, 1, 0.99, 0, "cue"], [5069, 1, 0.99, 0, "cue"], [5070, 1, 0.99, 0, "cue"], [5071, 1, 0.99, 0, "cue"], [5072, 1, 0.99, 0, "cue"], [5073, 1, 0.99, 0, "cue"], [5074, 1, 0.99, 0, "cue"], [5075, 1, 0.99, 0, "cue"], [5076, 1, 0.99, 0, "cue"], [5077, 1, 0.99, 0, "cue"], [5078, 1, 0.99, 0, "cue"], [5079, 1, 0.99, 0, "cue"], [5080, 1, 0.99, 0, "cue"], [5081, 1, 0.99, 0, "cue"], [5082, 1, 0.99, 0, "cue"], [5083, 1, 0.99, 0, "cue"], [5084, 1, 0.99, 0, "cue"], [5085, 1, 0.99, 0, "cue"], [5086, 1, 0.99, 0, "cue"], [5087, 1, 0.99, 0, "cue"], [5088, 1, 0.99, 0, "cue"], [5089, 1, 0.99, 0, "cue"], [5090, 1, 0.99, 0, "cue"], [5091, 1, 0.99, 0, "cue"], [5092, 1, 0.99, 0, "cue"], [5093, 1, 0.99, 0, "cue"], [5094, 1, 0.99, 0, "cue"], [5095, 1, 0.99, 0, "cue"]]
+		}]},
+		{get: "count", expect: 56, why: "95 GB held, 40 allowed, and the small ones together are over a tenth of the budget: 56 go, 40 of 0.99 GB (39.6 GB) stay"},
+	]
+}
+cases: "the watchdog names a cue by its name after the path, as `cue` or `(cue)` and nothing else": {
+	suite: "machine"
+	steps: [
+		{call: "machine.watchdogPass", args: [{
+			table: [[2001, 1, 100, 0, "(cue"], [2002, 1, 100, 0, "cue)"], [2003, 1, 100, 0, "/x/(cue)"], [2004, 1, 100, 0, "/opt/bin/cue"]]
+		}]},
+		{get: "killed", expect: [2003, 2004], why: "(cue and cue) are no cue; /x/(cue) is one, counted and killed alike, so the rule can act on it"},
+	]
+}
+cases: "a job the watchdog killed for the total queues again, and its record while it runs still says the peak it was admitted with (PRONTO-4721)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.retryRecord"},
+		{keep: "r"},
+		{get: "code", expect: 0},
+		{use: "r"},
+		{get: "said", expect: true, why: "the first attempt was killed and put in line again"},
+		{use: "r"},
+		{get: "held", expect: true, why: "the first attempt held 150 MB: the retry's record never falls to the 0.04 GB the idle second attempt holds"},
 	]
 }

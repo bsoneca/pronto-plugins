@@ -31,7 +31,11 @@ def main [] {
 	test_an_unserved_kind_is_refused
 	test_an_operator_nobody_looked_at_is_refused
 	test_an_app_named_otherwise_is_refused
+	test_an_app_cannot_turn_the_registry_cleanup_on
 	test_retiring_what_holds_state_is_refused
+	test_a_stores_compression_and_cleaning_are_the_engines
+	test_a_store_with_no_key_reads_no_secret
+	test_keyless_waits_for_the_token_step_to_roll
 	test_a_preview_over_its_quota_is_refused
 	test_a_preview_container_cpu_can_be_raised_alone
 	test_ssh_must_be_user_at_host
@@ -39,6 +43,8 @@ def main [] {
 	test_a_preview_is_never_named_for_a_tag_production_pushes
 	test_a_service_is_only_what_it_says
 	test_a_clock_path_cannot_carry_shell
+	test_a_clock_schedule_is_an_interval_of_the_hour
+	test_a_clocks_loop_posts_once_a_tick_with_the_token_and_the_50_second_limit
 	test_an_origin_must_be_https
 	test_auth_oidc_is_oidc_settings_at_https_issuers
 	test_auth_dev_door_is_the_rcs_alone
@@ -49,6 +55,8 @@ def main [] {
 	test_a_replay_name_must_be_nnn_snake_sql
 	test_jail_google_and_egress_are_studios_builders_alone
 	test_the_release_rule_is_written_only_when_asked
+	test_the_release_rule_merges_into_a_say_json_with_other_keys
+	test_pronto_node_checks_the_rule_an_app_keeps_in_its_say_yaml
 	test_the_release_rule_runs_before_upstreams_deployment_rule
 	test_a_tenant_release_writes_only_what_its_publisher_may
 	test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_release
@@ -98,9 +106,21 @@ def test_release_groups [] {
 		let r = (^$nu.current-exe -n $runner ...$c.args | complete)
 		assert ($r.exit_code != 0 and ($r.stderr | str contains $c.error)) $"($c): ($r.stderr)"
 	}
-	# Nu can load an ignored import, but Git will not include it in the plan.
 	$source | save -f $runner
 	$ownership | save -f $inventory
+	# A module some groups import is still read by all of them, through the release's subprocesses.
+	let nested = $cases.nested
+	mkdir ($dir | path join ($nested.module | path dirname))
+	"export const example = 1" | save ($dir | path join $nested.module)
+	let importer = ($dir | path join $nested.from)
+	let importer_text = (open --raw $importer)
+	$"\nuse ($nested.module)\n" | save -a $importer
+	for g in (^$nu.current-exe -n $runner --plan | from json) {
+		assert ($"node/engine/($nested.module)" in $g.paths) $"($g.name) omits ($nested.module)"
+	}
+	$importer_text | save -f $importer
+	rm -rf ($dir | path join ($nested.module | path dirname))
+	# Nu can load an ignored import, but Git will not include it in the plan.
 	let edge = $cases.untrackedImport
 	$edge.module | save -f ($dir | path join .gitignore)
 	"export const example = 1" | save ($dir | path join $edge.module)
@@ -145,6 +165,48 @@ def test_a_clock_path_cannot_carry_shell [] {
 		let r = (refused $e)
 		assert ($r | str contains "clock.path") $"($e): ($r)"
 	}
+}
+
+def test_a_clock_schedule_is_an_interval_of_the_hour [] {
+	print "test a clock schedule that is not every minute or every N minutes for an N that divides the hour is refused (PRONTO-3841)..."
+	for e in [clockScheduleDaily clockScheduleSeven clockScheduleWeekdays] {
+		let r = (refused $e)
+		assert ($r | str contains "clock.schedule") $"($e): ($r)"
+	}
+}
+
+def test_a_clocks_loop_posts_once_a_tick_with_the_token_and_the_50_second_limit [] {
+	print "test the clock's loop, run as rendered over a fake curl, POSTs once a tick with the token it reads each time and curl's 50 s limit, and ends on TERM (PRONTO-3841)..."
+	let expr = '(_withServices & {release: services: pulse: {port: 9998, clock: schedule: "*/1 * * * *"}}).named["Deployment/app-pulse-clock"].spec.template.spec.containers[0].command[2]'
+	let r = (cue-in export ./node/engine/tests -e $expr --out text)
+	assert ($r.exit_code == 0) $r.stderr
+	let dir = (mktemp -d | str trim)
+	mkdir ($dir | path join bin)
+	"tok-1" | save -f ($dir | path join SERVICE_JWT)
+	# the startup probe (`-w`) answers 200; every other call is logged with the second it ran in
+	'#!/bin/sh
+case "$*" in *-w*) printf 200; exit 0;; esac
+echo "$(date +%s) $*" >> "$CLOCK_LOG"
+exit 0
+' | save -f ($dir | path join bin curl)
+	^chmod +x ($dir | path join bin curl)
+	# the interval is the script's third argument: 2 s here, in place of 60; the token file's path is the temp folder's
+	let script = ($r.stdout | str replace -a "/var/run/clock/" $"($dir)/")
+	let run = ($"sh -c \"$0\" clock /poke 2 & p=$!; sleep 6; echo tok-2 > ($dir)/SERVICE_JWT; sleep 4; kill -TERM $p; wait $p; echo exit=$?")
+	let out = (do { with-env {PATH: ($env.PATH | prepend $"($dir)/bin"), CLOCK_LOG: ($dir | path join log)} { ^sh -c $run $script } } | complete)
+	let log = (open --raw ($dir | path join log) | lines | each {|l| $l | split row " " })
+	assert ($out.stdout | str contains "exit=0") $"the loop ends 0 on TERM: ($out.stdout) ($out.stderr)"
+	assert (($log | length) >= 4) $"about five ticks in ten seconds, got ($log | length)"
+	for l in $log {
+		let line = ($l | str join " ")
+		for needle in ["-X POST" "-m 50" "-fsS" "http://pulse.app.svc.cluster.local:9998/poke?caller=k8s-cronjob"] { assert ($line | str contains $needle) $"($needle): ($line)" }
+	}
+	# one poke in each 2-second interval of the clock, never two in one (a poke logged just after a second rolls over may be 1 s after the last, so the gap proves nothing)
+	let slots = ($log | each {|l| ($l | first | into int) // 2 })
+	assert ($slots | window 2 | all {|p| $p.1 > $p.0 }) $"one poke per interval, no two in one: ($slots)"
+	assert ($log | any {|l| $l | str join " " | str contains "Bearer tok-1" }) "the first ticks carry the first token"
+	assert ($log | any {|l| $l | str join " " | str contains "Bearer tok-2" }) "a token rewritten between ticks is read at the next one"
+	rm -rf $dir
 }
 
 def test_raw_migrations_need_the_initdb_anchor [] {
@@ -291,6 +353,88 @@ def test_the_release_rule_is_written_only_when_asked [] {
 	rm -rf $app
 }
 
+def test_the_release_rule_merges_into_a_say_json_with_other_keys [] {
+	print "test the release rule merges into an app's .say.json that holds other keys and rules, keeping them and overwriting the keys of a stale deploy-node..."
+	let ruled = (cue-in export -t releaseRule=true ./node/engine/export -e files --out json)
+	assert equal $ruled.exit_code 0 $ruled.stderr
+	let app = (mktemp -d -t node-merge.XXXXXX | str trim | path expand)
+	let before = '{"say":{"release":{"rulemap":{"other":{"platform":"gcp","cmds":[{"do":"mine"}]},"deploy-node":{"platform":"k8s","priority":5,"cmds":[{"do":"stale"}]}}},"verify":{"rulemap":{"mine":{"cmds":[{"do":"keep"}]}}}},"extra":{"a":1}}'
+	$before | save -f ($app | path join .say.json)
+	$ruled.stdout | save -f ($app | path join ruled.json)
+	let w = (do { cd ($engine_dir | path join ../..); ^$nu.current-exe --no-config-file bin/write.nu ($app | path join ruled.json) $app } | complete)
+	assert equal $w.exit_code 0 $w.stderr
+	let after = (open ($app | path join .say.json))
+	assert equal $after.extra {a: 1} "a key of another host survives"
+	assert equal $after.say.verify.rulemap.mine.cmds.0.do "keep" "another verb's rules survive"
+	assert equal $after.say.release.rulemap.other.cmds.0.do "mine" "another release rule survives"
+	assert equal $after.say.release.rulemap."deploy-node".priority (-1) "the engine's rule overwrites a stale one's keys"
+	assert (($after.say.release.rulemap."deploy-node".cmds.0.do) | str contains "node/release.nu") "the engine's command is written"
+	rm -rf $app
+}
+
+def --wrapped run-pronto-node [...args: string]: nothing -> record {
+	do { cd ($engine_dir | path join ../..); ^sh bin/pronto-node ...$args } | complete
+}
+
+def test_pronto_node_checks_the_rule_an_app_keeps_in_its_say_yaml [] {
+	print "test bin/pronto-node compares the deploy-node rule an app keeps in its .say.yaml with the engine's, never rewrites it, fails before writing anything when it is stale, and takes --release-rule anywhere..."
+	let ruled = (cue-in export -t releaseRule=true ./node/engine/export -e files --out json)
+	assert equal $ruled.exit_code 0 $ruled.stderr
+	let rule = (($ruled.stdout | from json | get ".say.json").text | from json | get say.release.rulemap."deploy-node")
+	let root = (mktemp -d -t node-yaml.XXXXXX | str trim | path expand)
+	let say_json = '{"say":{"verify":{"rulemap":{"mine":{"cmds":[{"do":"keep"}]}}}}}'
+	# an app folder with a space in its name, its .say.yaml written as JSON (YAML too: every key is quoted)
+	let make = {|name, yaml|
+		let d = ($root | path join $name)
+		mkdir $d
+		"" | save -f ($d | path join release.cue)
+		$say_json | save -f ($d | path join .say.json)
+		if $yaml != null { $yaml | save -f ($d | path join .say.yaml) }
+		$d
+	}
+	let yaml_of = {|r| ({say: {release: {rulemap: {"deploy-node": $r}}}} | to json) }
+	let equal = (do $make "an equal app" (do $yaml_of $rule))
+	let stale = (do $make "stale" (do $yaml_of ($rule | update priority (-3))))
+	let plain = (do $make "plain" null)
+	let broken = (do $make "broken" "say: [")
+	let untouched = {|d| assert equal (open --raw ($d | path join .say.json)) $say_json $"($d)/.say.json was rewritten" }
+
+	let ok = (run-pronto-node --engine $equal)
+	assert equal $ok.exit_code 0 $ok.stderr
+	do $untouched $equal
+	let ok_flag = (run-pronto-node --engine $equal --release-rule)
+	assert equal $ok_flag.exit_code 0 $ok_flag.stderr
+	do $untouched $equal
+	assert equal (open --raw ($equal | path join .say.yaml)) (do $yaml_of $rule) "the app's .say.yaml is never rewritten"
+
+	rm -rf ($equal | path join node)
+	# a stale rule among good apps: non-zero, the engine's rule printed, nothing written in any folder
+	let bad = (run-pronto-node --engine $equal $stale $plain --release-rule)
+	assert ($bad.exit_code != 0) "a stale rule must fail the run"
+	assert ($bad.stderr | str contains "stale/.say.yaml's deploy-node rule is not the engine's") $bad.stderr
+	assert ($bad.stderr | str contains '"priority":-1') "the engine's rule is printed"
+	assert (not ($bad.stderr | str contains "an equal app/.say.yaml's")) "an app whose rule is the engine's is not named"
+	for d in [$equal $stale $plain] {
+		assert (not ($d | path join node | path exists)) $"($d) was written before the stale rule failed the run"
+		do $untouched $d
+	}
+
+	let unparsable = (run-pronto-node --engine $broken)
+	assert ($unparsable.exit_code != 0) "a .say.yaml that does not parse must fail the run"
+	assert ($unparsable.stderr | str contains "cannot be parsed") $unparsable.stderr
+	assert (not ($broken | path join node | path exists)) "nothing is written for an unparsable .say.yaml"
+
+	# no rule in .say.yaml: .say.json holds it only with the flag, given after the folder
+	let none = (run-pronto-node --engine $plain)
+	assert equal $none.exit_code 0 $none.stderr
+	do $untouched $plain
+	let flagged = (run-pronto-node --engine $plain --release-rule)
+	assert equal $flagged.exit_code 0 $flagged.stderr
+	assert equal (open ($plain | path join .say.json) | get say.release.rulemap."deploy-node") $rule "the flag after the folder merges the rule"
+	assert equal (open ($plain | path join .say.json) | get say.verify.rulemap.mine.cmds.0.do) "keep" "the app's other keys survive"
+	rm -rf $root
+}
+
 def test_the_release_rule_runs_before_upstreams_deployment_rule [] {
 	print "test the engine's release rule, resolved as sayt does with upstream 1.28's .say.yaml rules, is the first rule that stops and comes after omnishell-bundle-k8s..."
 	let sayt_dir = if ($env.SAYT_049_DIR? | is-not-empty) { $env.SAYT_049_DIR } else { (^mise where github:bonisoft3/sayt@0.49.7 | str trim) }
@@ -329,7 +473,7 @@ def test_a_tenant_release_writes_only_what_its_publisher_may [] {
 		[tenantBackups "a tenant's release writes no backups"]
 		[tenantCeilingEgress "a tenant's release writes no NetworkPolicy"]
 		[tenantStudioBuilderJail "which only Studio's builder"]
-		[tenantClock "sets clock, a CronJob its publisher may not write"]
+		[tenantClock "sets clock, which a tenant's release does not get"]
 		[tenantBlobs "runs no blob plane"]
 		[tenantRetireNetworkPolicy "which a tenant's publisher may not delete"]
 		[tenantRetireServiceAccount "which a tenant's publisher may not delete"]
@@ -382,6 +526,15 @@ def test_an_app_named_otherwise_is_refused [] {
 	assert ((refused otherApp) | str contains "the app is named other, the release app")
 }
 
+def test_an_app_cannot_turn_the_registry_cleanup_on [] {
+	print "test a release.cue that sets build.registry.collect to on is refused: the node's registry clean-up is held for every app until the engine changes it..."
+	let e = (refused collectOn)
+	assert ($e | str contains "collect") $e
+	assert ($e | str contains "conflicting values") $e
+	let held = (cue-in export ./node/engine/tests/refused -e clean --out json)
+	assert equal $held.exit_code 0 $held.stderr
+}
+
 def test_a_preview_over_its_quota_is_refused [] {
 	print "test a preview whose limits sum over its ResourceQuota is refused, naming both numbers (PRONTO-3725)..."
 	let e = (refused previewOverQuota)
@@ -411,6 +564,81 @@ def test_retiring_what_holds_state_is_refused [] {
 	for e in [retireCluster retirePVC retireAlias retireNamespace retireExternalSecret retireObjectStore retireScheduled retireClusterRole retireFlagName] {
 		assert ((refused $e) | str contains "retire") $e
 	}
+}
+
+def test_a_stores_compression_and_cleaning_are_the_engines [] {
+	print "test an app can turn gzip off or change the cleaning interval in no store, and a Google store takes no S3 endpoint..."
+	for e in [backupsNoGzip backupsOwnInterval backupsGoogleS3 backupsGoogleNoGzip] { assert ((refused $e) | str contains "field not allowed") $e }
+	for e in [backupsBucketUrl backupsBucketShort backupsEmptySecret] { assert ((refused $e) | str contains "backups.") $e }
+	assert ((refused backupsKeylessNoToken) | str contains "token") "a store with no key needs the token"
+}
+
+def test_a_store_with_no_key_reads_no_secret [] {
+	print "test a release reads the backups' Secret in production unless the store signs in with the token alone, and a preview reads none and leaves it out..."
+	use release.nu [backups-secret backups-secret-missing]
+	let secret = {backups: {credentials: "app-backup-gcs"}, preview: ""}
+	assert equal (backups-secret $secret) {on: true, reads: "app-backup-gcs", skip: []}
+	assert equal (backups-secret ($secret | merge {preview: "rc"})) {on: false, reads: "app-backup-gcs", skip: ["app-backup-gcs"]}
+	let keyless = {backups: {credentials: null}, preview: ""}
+	assert equal (backups-secret $keyless) {on: true, reads: null, skip: []}
+	assert equal (backups-secret ($keyless | merge {preview: "rc"})) {on: false, reads: null, skip: []}
+	assert equal (backups-secret {preview: ""}) {on: false, reads: null, skip: []}
+	# The guard: a keyless store asks for no Secret, neither in the SOPS file nor live; a store with a key does.
+	let none = {|n| false }
+	let there = {|n| true }
+	assert equal (backups-secret-missing (backups-secret $keyless) [] $none ns) null
+	assert ((backups-secret-missing (backups-secret $secret) [] $none ns) | str contains "app-backup-gcs")
+	assert equal (backups-secret-missing (backups-secret $secret) [{metadata: {name: "app-backup-gcs"}}] $none ns) null
+	assert equal (backups-secret-missing (backups-secret $secret) [] $there ns) null
+	assert equal (backups-secret-missing (backups-secret ($secret | merge {preview: "rc"})) [] $none ns) null
+}
+
+def test_keyless_waits_for_the_token_step_to_roll [] {
+	print "test a keyless store is refused while the live Cluster archives with no token volume or a pod lacks it, and a new database may start keyless..."
+	use release.nu [keyless-blockers check-token-before-keyless]
+	let node = {preview: "", namespace: "ns", backups: {google: {keyless: true}}}
+	let plugin = [{name: "barman-cloud.cloudnative-pg.io", isWALArchiver: true}]
+	# CloudNativePG's own volume is named `projected`; Kubernetes gives every pod a `kube-api-access-…` token volume as well.
+	let api = {name: "kube-api-access-x7k2p", projected: {sources: [{serviceAccountToken: {path: token, expirationSeconds: 3607}}]}}
+	let google = {name: projected, projected: {sources: [{serviceAccountToken: {path: token, audience: backup-node}}, {configMap: {name: x}}]}}
+	let live = {metadata: {name: app-db}, spec: {plugins: $plugin}}
+	let rolled = ($live | merge {spec: {plugins: $plugin, projectedVolumeTemplate: {sources: []}}})
+	let pod = {|name: string, vols: list, ...rest| {metadata: ({name: $name} | merge (if ($rest | is-empty) { {} } else { {deletionTimestamp: "2026-12-24T20:00:00Z"} })), spec: {volumes: $vols}}}
+	assert equal (keyless-blockers $node null []) [] "a new database has no live Cluster"
+	assert equal (keyless-blockers $node ($live | merge {spec: {}}) []) [] "a Cluster that does not archive yet may start keyless"
+	assert (keyless-blockers $node $live [] | any {|w| $w | str contains "projectedVolumeTemplate" })
+	# every pod has the default volume; only the good one has Google's
+	assert equal (keyless-blockers $node $rolled [(do $pod app-db-1 [$api {name: data} $google])]) [] "all pods rolled"
+	assert equal (keyless-blockers $node $rolled [(do $pod app-db-1 [$api {name: data} $google]) (do $pod app-db-2 [$api $google])]) []
+	let only_default = (keyless-blockers $node $rolled [(do $pod app-db-1 [$api {name: data}])])
+	assert equal ($only_default | length) 1 "a pod with only the default token volume is refused"
+	let mixed = (keyless-blockers $node $rolled [(do $pod app-db-1 [$api $google]) (do $pod app-db-2 [$api {name: data}])])
+	assert equal ($mixed | length) 1
+	assert ($mixed.0 | str contains "app-db-2")
+	let dying = (keyless-blockers $node $rolled [(do $pod app-db-1 [$api $google]) (do $pod app-db-0 [$api] terminating)])
+	assert equal ($dying | length) 1 "a Terminating old pod is refused"
+	assert ($dying.0 | str contains "app-db-0")
+	assert equal (keyless-blockers ($node | merge {backups: {google: {}}}) $live []) [] "the token step and the stored key are not refused"
+	assert equal (keyless-blockers ($node | merge {preview: "rc"}) $live []) [] "a preview writes no backups"
+
+	# The wrapper reads the live Cluster and its pods through kubectl: a fake one answers, and the refusal reaches the caller.
+	let d = (mktemp -d)
+	let cluster = ($rolled | to json -r)
+	let pods = ({items: [(do $pod app-db-1 [$api {name: data}])]} | to json -r)
+	$"#!/bin/sh\ncase \"$*\" in\n*cluster.postgresql*) cat '($d)/cluster' ;;\n*pods*) cat '($d)/pods' ;;\n*) exit 1 ;;\nesac\n" | save -f ($d | path join kubectl)
+	^chmod +x ($d | path join kubectl)
+	$cluster | save -f ($d | path join cluster)
+	$pods | save -f ($d | path join pods)
+	let run = {|n: record| with-env {PATH: ([$d] | append $env.PATH)} { check-token-before-keyless app $n } }
+	# The Cluster is rolled, so the one pod without the volume is the only reason to refuse.
+	let refused = (try { do $run $node; "" } catch {|e| $e.msg })
+	assert ($refused | str contains "app-db-1") $"the guard did not refuse the unrolled pod: ($refused)"
+	do $run ($node | merge {backups: {google: {}}})
+	"" | save -f ($d | path join cluster)
+	do $run $node
+	rm -rf $d
+	# preflight asks the guard (it reads far more than a fake can answer, so the call is read from its source).
+	assert ((open --raw ($engine_dir | path join release.nu)) | str contains "check-token-before-keyless $app_info.name $node") "preflight does not call the keyless guard"
 }
 
 def test_ssh_must_be_user_at_host [] {
@@ -452,4 +680,8 @@ def test_a_service_is_only_what_it_says [] {
 		let r = (cue-in export ./node/engine/tests/refused -e $e --out json)
 		assert ($r.exit_code != 0) $"($e) was not refused"
 	}
+	# PRONTO-2058: a service named for a Service CloudNativePG makes for the database Cluster is refused with the reason; one that collides with nothing is not
+	assert ((refused serviceNamedDbRw) | str contains "which CloudNativePG makes for cluster app-db") "serviceNamedDbRw"
+	let near = (cue-in export ./node/engine/tests/refused -e serviceNearDb --out json)
+	assert equal $near.exit_code 0 $near.stderr
 }

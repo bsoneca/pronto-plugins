@@ -261,10 +261,10 @@ RUN --mount=type=bind,source=.,target=/tmp/preload-repo deno cache --no-config \
 # language v0.18.0 (PRONTO-944's stale generated files). Under `mise x` the app's cue (0.18.0, from its lock) is first on PATH;
 # this repo's tests/unit.ts takes `cue` from PATH when $CUE is unset.
 # Tools in the app's mise config that cannot install here and that generate, lint and test never run: the aqua backend is
-# disabled by the app's own settings (docker, kubectl, sops, crane, vector: integrate/launch/release only), and pronto-csharp
+# disabled by the app's own settings (docker, kubectl, sops, crane, vector: integrate/launch/release only; vector also by its github: name), and pronto-csharp
 # (Unity) has no linux build in the lock. Without this, `./saytw generate`'s `bayt:setup` (a plain `mise install`) fails on a
 # fresh clone. Set for the whole image so the warm step, the offline proof and the actors agree.
-ENV MISE_DISABLE_TOOLS=aqua:docker/buildx,aqua:docker/cli,aqua:docker/compose,aqua:getsops/sops,aqua:google/go-containerregistry,aqua:kubernetes/kubernetes/kubectl,aqua:vectordotdev/vector,github:bsoneca/pronto-csharp
+ENV MISE_DISABLE_TOOLS=aqua:docker/buildx,aqua:docker/cli,aqua:docker/compose,aqua:getsops/sops,aqua:google/go-containerregistry,aqua:kubernetes/kubernetes/kubectl,aqua:vectordotdev/vector,github:vectordotdev/vector,github:bsoneca/pronto-csharp
 
 # The cue budget every cue in the image claims from (PRONTO-3764), under the wrapper's own names (machine/cue,
 # machine/slot.ts): the actor is 9.5 GiB and 2 CPUs (actorMemoryBytes in substrate.cue), so the pool holds 5 of the

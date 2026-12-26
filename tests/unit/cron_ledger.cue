@@ -1,4 +1,4 @@
-// The bisect's verdict ledger (bisect/verdicts.v2.jsonl, PRONTO-991) and release-cron's other JSON-lines files (runs.jsonl, bisects.jsonl, inconclusive.jsonl, flaked.jsonl): a line
+// The bisect's verdict ledger (bisect/verdicts.v3.jsonl, PRONTO-991) and release-cron's other JSON-lines files (runs.jsonl, bisects.jsonl, inconclusive.jsonl, flaked.jsonl): a line
 // that cannot be read is reported and skipped, the readable records are kept, and a damaged line never counts as a verdict or a record; an append after a torn tail starts a line of its own (../../release-cron/cron.js).
 package unit
 
@@ -16,6 +16,7 @@ cases: {
 		{call: "cron.ledgerParse", args: ["\(_ledLa)\n\(_ledLb)\n"], expect: {verdicts: [_ledVa, _ledVb], damaged: []}},
 		{call: "cron.ledgerParse", args: [""], expect: {verdicts: [], damaged: []}, why: "no verdicts yet"},
 		{call: "cron.ledgerParse", args: ["\n\(_ledLa)\n\n"], expect: {verdicts: [_ledVa], damaged: []}, why: "blank lines are no damage"},
+		{call: "cron.ledgerParse", args: [#"{"commit":"\#(_ledB)","kind":"rehearsal","names":["x"],"verdict":"skip","at":"2026-12-06T17:34:10.649Z"}"#+"\n"], expect: {verdicts: [{commit: _ledB, kind: "rehearsal", names: ["x"], verdict: "skip", at: "2026-12-06T17:34:10.649Z"}], damaged: []}, why: "a skip (PRONTO-1732: the named scenarios cannot run on that tree) is a verdict that is neither good nor bad"},
 	]}
 	"a torn last line is reported with its line number and the verdicts before it are kept": {suite: "cron", steps: [
 		{call: "cron.ledgerParse", args: ["\(_ledLa)\n{\"commit\":\"\(_ledB)\",\"kind\":\"rehea"], expect: {verdicts: [_ledVa], damaged: [{line: 2, why: "not JSON", text: "{\"commit\":\"\(_ledB)\",\"kind\":\"rehea"}]}},
@@ -27,7 +28,7 @@ cases: {
 		{call: "cron.ledgerParse", args: ["\(_ledLa)\n{\"commit\":\"\(_ledB)\",\"ki\(_ledLb)\n"], expect: {verdicts: [_ledVa], damaged: [{line: 2, why: "not JSON", text: strings.SliceRunes("{\"commit\":\"\(_ledB)\",\"ki\(_ledLb)", 0, 120)}]}, why: "the whole line is skipped, nothing salvaged from it"},
 	]}
 	"a line that is JSON but no verdict never counts as good or bad": {suite: "cron", steps: [
-		{call: "cron.ledgerParse", args: ["{\"commit\":\"\(_ledA)\",\"kind\":\"rehearsal\",\"verdict\":\"maybe\"}\n"], expect: {verdicts: [], damaged: [{line: 1, why: "not a verdict record", text: "{\"commit\":\"\(_ledA)\",\"kind\":\"rehearsal\",\"verdict\":\"maybe\"}"}]}, why: "only good and bad are verdicts"},
+		{call: "cron.ledgerParse", args: ["{\"commit\":\"\(_ledA)\",\"kind\":\"rehearsal\",\"verdict\":\"maybe\"}\n"], expect: {verdicts: [], damaged: [{line: 1, why: "not a verdict record", text: "{\"commit\":\"\(_ledA)\",\"kind\":\"rehearsal\",\"verdict\":\"maybe\"}"}]}, why: "only good, bad and skip are verdicts"},
 		{call: "cron.ledgerParse", args: ["{\"kind\":\"rehearsal\",\"verdict\":\"good\"}\n"], expect: {verdicts: [], damaged: [{line: 1, why: "not a verdict record", text: "{\"kind\":\"rehearsal\",\"verdict\":\"good\"}"}]}, why: "no commit"},
 		{call: "cron.ledgerParse", args: ["[1]\n42\nnull\n"], expect: {verdicts: [], damaged: [{line: 1, why: "not a verdict record", text: "[1]"}, {line: 2, why: "not a verdict record", text: "42"}, {line: 3, why: "not a verdict record", text: "null"}]}},
 		{call: "cron.ledgerParse", args: ["{\"commit\":\"\(_ledA)\",\"kind\":\"rehearsal\",\"names\":\"x\",\"verdict\":\"good\"}\n"], expect: {verdicts: [], damaged: [{line: 1, why: "not a verdict record", text: "{\"commit\":\"\(_ledA)\",\"kind\":\"rehearsal\",\"names\":\"x\",\"verdict\":\"good\"}"}]}, why: "names is a list"},

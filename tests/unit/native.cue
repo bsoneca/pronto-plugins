@@ -22,6 +22,9 @@ cases: {
 	"Android's bundle defines exactly the callbacks the contract names": {suite: "native", steps: [
 		{call: "native.androidCallbacks", expect: {missing: [], extra: []}, why: "the host calls these by name, on every platform"},
 	]}
+	"a sliced clip replays without accepting a stale completion, a revoked blob or a foreign address": {suite: "native", steps: [
+		{call: "native.playClips", args: [], expect: {calls: [["voice.mp3", 165, 75], ["", 0, 0], ["voice.mp3", 165, 75]], ended: 1, revoked: true, external: true}},
+	]}
 
 	"the host battery passes on the headless engine, every case": {suite: "native", steps: [
 		{call: "native.battery", expect: {failed: []}, why: "every case of the contract runs on the headless engine, and one that fails is a host that breaks it"},
@@ -43,8 +46,8 @@ cases: {
 		{call: "native.exportOf", args: ["./ios", "[platforms, xcodeNamed, developerDir, slotted, misePinCount, testsHoldTheId, testsHoldTheVersions, seeded, noTokenLeft]"], expect: [["setup", "build", "lint", "test", "launch"], true, true, true, 2, true, true, ["ios/ios.json"], []], why: "every rule answers @ios alone, Xcode is named once and found by DEVELOPER_DIR, a build claims the slot, mise pins the tools, only the config is seeded and no placeholder is left"},
 	]}
 
-	"iOS defines no bridge outside the contract, and the ones it lacks are the network's and the passkeys'": {suite: "native", steps: [
-		{call: "native.iosBridges", expect: {missing: ["__native_answer", "__native_fetch", "__native_fetch_abort", "__native_passkey", "__native_passkeys"], extra: []}, why: "a bridge iOS adds is outside the contract another host must meet, and the list of the missing shrinks as the network and the passkeys arrive (PRONTO-1443 is the engine, its globals and the storage's interface)"},
+	"iOS defines no bridge outside the contract and lacks network, passkeys and audio": {suite: "native", steps: [
+		{call: "native.iosBridges", expect: {missing: ["__native_answer", "__native_audio", "__native_fetch", "__native_fetch_abort", "__native_passkey", "__native_passkeys"], extra: []}},
 	]}
 
 	"iOS runs the shared host battery and SES, the one source Android reads": {suite: "native", steps: [

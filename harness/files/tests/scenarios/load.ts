@@ -5,7 +5,7 @@
 import { processes, treeOf } from "../slot.ts";
 import { checkGap, type KnownGap } from "./gap.ts";
 export type Step = Record<string, any> & { by?: string; timeout?: number; why?: string };
-export type ActorDef = { name: string; device?: string; locale?: string } & Record<string, any>;
+export type ActorDef = { name: string; device?: string; locale?: string; expectPageErrors?: string[] } & Record<string, any>;
 export type Scenario = { id: string; slow?: true; shares?: string[]; accepts: string[]; actors: Record<string, ActorDef>; steps: Step[]; flags?: string[]; production?: true; standin?: true; knownGap?: KnownGap };
 export type Screen = { viewport?: { width: number; height: number }; device?: string };
 export type Spec = {
@@ -19,6 +19,7 @@ export type Spec = {
   loaded: { screen?: string; adopted: boolean };
   select: { client: string[]; derived: string[]; inert: string[]; live: string[]; outside: string[] };
   database?: string;
+  pageErrors?: { reportOnly?: Record<string, string> };
   signIn?: { open: string[]; passkey: string };
   scenarios: Record<string, Scenario>;
 };
@@ -69,6 +70,7 @@ export const loadScenarios = async (dir: string, opts: { signal?: AbortSignal; t
   const signal = signals.length ? AbortSignal.any(signals) : undefined;
   const stopped = (settled: Promise<void>) => new ScenariosStopped(`the scenarios export was stopped (${opts.signal?.aborted ? "aborted" : `no answer in ${opts.timeoutMs} ms`}), cue was killed`, settled);
   if (signal?.aborted) throw stopped(Promise.resolve());
+  // cue-reads: tests/scenarios (the scenarios' own CUE: the runner's, never the app's)
   const child = new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["export", ...files, "--out", "json"], stdout: "piped", stderr: "piped" }).spawn();
   const readers = [child.stdout.getReader(), child.stderr.getReader()];
   const finished = Promise.all([child.status, drain(readers[0]), drain(readers[1])]);

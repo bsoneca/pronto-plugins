@@ -1,6 +1,9 @@
 # The flags host's generate step, run by the rule pronto/flags.cue adds,
 # after pronto's writer. Written by pronto-flags; regenerated, do not edit.
 
+# Where pronto wrote the door's Caddyfile, on either layout (pronto-plugins' common/layout, written into the app as pronto/layout.nu).
+use ../pronto/layout.nu
+
 const begin = "  # pronto-flags:begin — the app's feature flags, to flagd's remote evaluation (OFREP)"
 const end = "  # pronto-flags:end"
 
@@ -48,12 +51,24 @@ export def route [] {
 		"        header_up dapr-app-id flagd"
 		"        header_up Host {upstream_hostport}"
 		"        header_up X-Pronto-Host {host}"
+		# Only the flags marked `client` are a page's to read (PRONTO-1518). header_up sets the value, replacing
+		# a page's own. An absent or empty selector (`flagSetId=` empty) returns flagd's default set, which holds
+		# the server-only flags, so the door always sets it. Billing reaches flagd over the dapr mesh with no
+		# selector, so it keeps reading everything.
+		"        header_up Flagd-Selector \"flagSetId=client\""
 		"      }"
 		"    }"
 		"  }"
 		$end
 	]
-	let all = open --raw docker/Caddyfile | lines
+	# Where the keys plugin is installed (its rule, pronto/keys.cue), the session is read from the keys service's
+	# /auth/door, the one a mecha without its own serves. The Dapr header names the keys service too: on k8s the upstream is the door's sidecar, which routes by it, and
+	# without one a client's own would choose the app.
+	let route = if ("pronto/keys.cue" | path exists) {
+		$route
+		| each {|l| $l | str replace '{$PRONTO_UPSTREAM_AUTH:auth:9999}' '{$PRONTO_UPSTREAM_KEYS:keys:8702}' | str replace "header_up dapr-app-id auth" "header_up dapr-app-id keys"}
+	} else { $route }
+	let all = open --raw (layout caddyfile) | lines
 	let from = $all | enumerate | where item == $begin | get index.0?
 	let to = $all | enumerate | where item == $end | get index.0?
 	let lines = if $from == null or $to == null { $all } else { [...($all | first $from) ...($all | skip ($to + 1))] }
@@ -63,11 +78,33 @@ export def route [] {
 	if $at == null { error make {msg: "docker/Caddyfile has no `handle /auth/*` to place the flags route before"} }
 	# Another host's block ends with its end marker, which is no comment of this route's.
 	let start = $at - ($lines | first $at | reverse | take while {|l| ($l | str starts-with "  #") and not ($l | str ends-with ":end")} | length)
-	[...($lines | first $start) ...$route ...($lines | skip $start)] | str join "\n" | $"($in)\n" | save-changed docker/Caddyfile
+	[...($lines | first $start) ...$route ...($lines | skip $start)] | str join "\n" | $"($in)\n" | save-changed (layout caddyfile)
 }
 
 # flagd's flag definitions, from the program's `flagd.document`, into the file
 # the flagd image carries and a launch on the host reads.
 export def write [] {
 	$in | from json | to json --indent 2 | $"($in)\n" | save-changed flags/flags.json
+}
+
+# The flags in the app's database (the program's `flagd.sql`), into flags/flags.sql, which an app with a
+# database lists among its raw migrations, and into flags/<name> too where the app names one (flagsMigration:
+# upstream wants a raw migration's file named as the migration is).
+export def sql [name?: any] {
+	let text = ($in | from json)
+	$text | save-changed flags/flags.sql
+	if $name != null { $text | save-changed ("flags" | path join ($name | into string)) }
+}
+
+# The app's flags in the form upstream pronto's built-in flags validate (the program's `flagd.upstream`, which `exports of
+# flagupstream` prints), into flags.flagd.json beside program.cue. null, where the app did not opt in (`flagsUpstream: true`),
+# writes nothing. A client flag naming accounts stops it: upstream would send those ids to every page. Opting out leaves
+# the file where it is: delete it by hand.
+export def upstream [] {
+	let up = ($in | from json)
+	if $up == null { return }
+	if ($up.refused | is-not-empty) {
+		error make {msg: $"pronto-flags: flagsUpstream cannot carry ($up.refused | str join ', '): a client flag with accounts would send those account ids to every page. Make the flag not client, or drop its accounts."}
+	}
+	$up.document | to json --indent 2 | $"($in)\n" | save-changed flags.flagd.json
 }

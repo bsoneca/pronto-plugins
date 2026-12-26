@@ -309,10 +309,10 @@ def read-configz [node: string, want: record]: nothing -> record {
 	{state: (if $norm.got == $norm.want { "match" } else { "differs" }), said: ($got | to json --raw)}
 }
 
-def beat [node: string, lock: string] { k3s-apply beat "k3s-kubelet" $node $lock }
+def beat [node: string, lock: any] { k3s-apply beat "k3s-kubelet" $node $lock }
 
 # Reads until it is not unreadable, up to $polls times.
-def read-settled [node: string, want: record, polls: int, pause: duration, lock: string]: nothing -> record {
+def read-settled [node: string, want: record, polls: int, pause: duration, lock: any]: nothing -> record {
 	mut r = {state: "unreadable", said: "no answer"}
 	for _ in 1..$polls {
 		beat $node $lock
@@ -433,7 +433,7 @@ export def apply-kubelet [k: record, --check, --node: string = "", --root: strin
 	k3s-apply with-lock "k3s-kubelet" $node $root $"($root)($dir)/config.yaml.d" $pause $"($root)($dir)/config.yaml.d/max-pods.yaml.pending" $"($root)($dir)/registries.yaml.pending" "registries.nu" {|lock| apply-locked $k $config $lock --node $node --root $root --polls $polls --pause $pause }
 }
 
-def apply-locked [k: record, config: string, lock: string, --check, --node: string = "", --root: string = "", --polls: int = 60, --pause: duration = 2sec]: nothing -> record {
+def apply-locked [k: record, config: string, lock: any, --check, --node: string = "", --root: string = "", --polls: int = 60, --pause: duration = 2sec]: nothing -> record {
 	let want = (want-configz $k)
 	let live = $root + $file
 	let prev = $"($live).prev"

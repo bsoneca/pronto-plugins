@@ -21,19 +21,40 @@ def runtime-dir []: nothing -> string {
 	if ($env.PRONTO_RUNTIME? | is-not-empty) { $env.PRONTO_RUNTIME } else { ^mise where $"github:bonisoft3/pronto@($runtime_pin)" | str trim }
 }
 
+# Check dynamic reads where they happen, including calls through shared helpers.
+def release-input [file: string, --members: string] {
+	let path = ($engine_dir | path join $file)
+	let files = if $members == null { [$path] } else { glob $"($path)/($members)" --no-dir }
+	for f in $files {
+		let relative = ($f | path relative-to $engine_dir)
+		assert ($env.RELEASE_EXCLUDED | all {|pattern| $relative !~ $pattern }) $"undeclared release input: ($relative)"
+	}
+	$path
+}
+
+def test-data [expression: string, --external] {
+	# The tests package imports externalsecret too.
+	let cases = (release-input tests/externalsecret --members '*.cue')
+	let package = if $external { $cases } else { release-input tests --members '*.cue' }
+	do { cd $package; ^cue export . -e $expression --out json } | complete
+}
+
 # A scratch world: the fake tools, their state, and the fixture app with the engine's schema written
 # into it as the engine writes it into an app.
-def sandbox [--fixture: string = "aprende"]: nothing -> record {
+# `--held` leaves the engine's own setting, the registry clean-up held for every app: the other tests of a release run the clean-up (their copy of the
+# schema says `on`, the one place that setting can be changed from), since what they hold is the clean-up's own behaviour.
+def sandbox [--fixture: string = "aprende", --held]: nothing -> record {
 	let d = (mktemp -d -t node-test.XXXXXX | str trim)
 	for p in [bin state state/revision $fixture] { mkdir ($d | path join $p) }
-	^cp -R ($engine_dir | path join fixtures $"($fixture)/.") ($d | path join $fixture)
+	^cp -R (release-input $"fixtures/($fixture)/." --members '**/*') ($d | path join $fixture)
 	# the build's context is the app as git sees it
 	do { cd ($d | path join $fixture); ^git init -q . } | ignore
 	let mod = ($d | path join $fixture cue.mod module.cue)
 	open $mod | str replace -r 'pronto@v1": v: "[^"]+"' $'pronto@v1": v: "v($pin)"' | save -f $mod
 	mkdir ($d | path join $fixture node schema)
 	cp ($engine_dir | path join schema node.cue) ($d | path join $fixture node schema node.cue)
-	cp ($engine_dir | path join fixtures fake-kubectl) ($d | path join bin kubectl)
+	if not $held { let f = ($d | path join $fixture node schema node.cue); open --raw $f | str replace 'collect: "held"' 'collect: "on"' | save -f $f }
+	cp (release-input fixtures/fake-kubectl) ($d | path join bin kubectl)
 	r#'
 #!/bin/sh
 d="$(dirname "$0")/.."
@@ -180,7 +201,14 @@ case "$*" in
       *"--path-as-is"*) echo "$*" >> "$d/path_as_is.log"; if [ -f "$d/dotdot_open" ]; then echo '{"id":"caddy","runtimeVersion":"1.16.21"}' > "$out"; printf 200; exit 0; fi ;;
     esac
     case "$*" in
-      *"/crud/"*) if [ -f "$d/crud_guard" ]; then : > "$out"; printf 404; exit 0; fi; echo '{"code":"PGRST125","message":"Invalid path specified in request URL"}' > "$out"; printf 404; exit 0 ;;
+      *"/crud/v1.0/"*|*"/CRUD/v1.0/"*|*"/img/v1.0"*|*"/Img/v1.0"*|*"/blobs/v1.0"*|*"/BLOBS/v1.0"*|*"/electric/v1.0"*)
+        # a guarded path: the doorguard's own 404 and its body; guard_old is a door whose doorguard pin is older (an empty body), guard_postgrest one with no guard
+        if [ -f "$d/guard_postgrest" ]; then echo '{"code":"PGRST125","message":"Invalid path specified in request URL"}' > "$out"; printf 404; exit 0; fi
+        # guard_other_404: a proxied 404 of another body on /img, /blobs and /electric only (the /crud paths keep the guard's answer)
+        case "$*" in *"/crud/"*|*"/CRUD/"*) ;; *) if [ -f "$d/guard_other_404" ]; then echo 'not found' > "$out"; printf 404; exit 0; fi ;; esac
+        if [ -f "$d/guard_old" ]; then : > "$out"; printf 404; exit 0; fi
+        printf doorguard > "$out"; printf 404; exit 0 ;;
+      *"/crud/"*) echo '{"code":"PGRST125","message":"Invalid path specified in request URL"}' > "$out"; printf 404; exit 0 ;;
     esac
     echo "404 page not found" > "$out"; printf 404; exit 0 ;;
 esac
@@ -217,8 +245,43 @@ esac
 printf 200
 '# | str trim --left | save -f ($d | path join bin curl)
 	# deno registers the OIDC clients (register.ts: it answers the settings it was given, as for a provider whose client id is
-	# not "origin") and signs the service token; it is not run for real here, and every call is logged
-	"#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/../deno.log\"\ncase \"$*\" in *register.ts*) cat ;; *) cat >/dev/null; echo fake.service.token ;; esac\n" | save -f ($d | path join bin deno)
+	# not "origin") and signs the service token; it is not run for real here, and every call is logged. Two stand-ins a test opts into by writing the file:
+	# register.nu (the answer: the settings with the ids a registration gave, from a script that reads the settings on stdin), and always shape.nu, which is
+	# upstream's brokeredSettings (`deno eval` of the engine's shaped-clients) written in nu (a file eval_fails makes that eval fail, as a runtime without the export does). What register.ts was given is kept in register_in.log.
+	r#'
+#!/bin/sh
+d="$(dirname "$0")/.."
+echo "$*" >> "$d/deno.log"
+case "$1" in eval) if [ -f "$d/eval_fails" ]; then echo "error: The requested module does not provide an export named 'brokeredSettings'" >&2; exit 1; fi; case "$*" in *registerClients*) ;; *) NO_REGISTER_CLIENTS=1; export NO_REGISTER_CLIENTS ;; esac; exec NU_EXE --no-config-file "$d/shape.nu" ;; esac
+case "$*" in
+	*register.ts*)
+		in=$(cat); printf '%s\n' "$in" | tr -d '\n' >> "$d/register_in.log"; echo >> "$d/register_in.log"
+		# register.ts's main shapes the settings by the broker (brokeredSettings) before it registers
+		broker=$(echo "$*" | sed -n 's/.*--broker \([^ ]*\).*/\1/p')
+		in=$(printf '{"settings":%s,"broker":"%s"}' "$in" "$broker" | NU_EXE --no-config-file "$d/shape.nu")
+		if [ -f "$d/register.nu" ]; then printf '%s' "$in" | NU_EXE --no-config-file "$d/register.nu"; else printf '%s' "$in"; fi ;;
+	*) cat >/dev/null; echo fake.service.token ;;
+esac
+'# | str replace NU_EXE ($nu.current-exe | to nuon) --all | str trim --left | save -f ($d | path join bin deno)
+	r#'
+const here = (path self .)
+let p = (open --raw /dev/stdin | from json)
+let broker = ($p.broker? | default "")
+mut out = $p.settings
+for prov in ($p.settings.OIDC_PROVIDERS? | default "" | split row "," | each { str trim } | where {|x| $x != "" and $x != "bluesky" }) {
+	let up = ($prov | str upcase)
+	let own = ($p.settings | get -o $"OIDC_($up)_ISSUER" | default "")
+	if $broker == "" or ($own != "" and not (($p.settings | get -o $"OIDC_($up)_CLIENT_ID") == "origin" and ($p.settings | get -o $"OIDC_($up)_AUTHORIZE_PARAMS") == $"provider=($prov)")) { continue }
+	$out = ($out | reject -o $"OIDC_($up)_INTERNAL" $"OIDC_($up)_CLIENT_SECRET" $"OIDC_($up)_CREDENTIAL" | merge {$"OIDC_($up)_ISSUER": $broker, $"OIDC_($up)_CLIENT_ID": "origin", $"OIDC_($up)_SCOPE": "openid profile email", $"OIDC_($up)_AUTHORIZE_PARAMS": $"provider=($prov)"})
+}
+# registerClients (the eval's script says so, or it is register.ts's main): a provider whose issuer is a pronto broker (those listed, one a line, in the file `brokers` beside the fakes) and whose client is still "origin" is marked brokered, from 1.54
+let brokers = (if ($here | path join brokers | path exists) { open --raw ($here | path join brokers) | lines } else { [] })
+for prov in (if ($env.NO_REGISTER_CLIENTS? | is-empty) { $out.OIDC_PROVIDERS? | default "" | split row "," | each { str trim } | where {|x| $x != "" } } else { [] }) {
+	let up = ($prov | str upcase)
+	if ($out | get -o $"OIDC_($up)_CLIENT_ID") == "origin" and ($out | get -o $"OIDC_($up)_ISSUER") in $brokers { $out = ($out | upsert $"OIDC_($up)_BROKERED" "true") }
+}
+$out | to json --raw
+'# | save -f ($d | path join shape.nu)
 	# tools the preflight wants on the PATH: they are not run here
 	"#!/bin/sh\nexit 0\n" | save -f ($d | path join bin docker-buildx)
 	for t in [kubectl sops nc ssh docker crane curl docker-buildx deno] { ^chmod +x ($d | path join bin $t) }
@@ -302,6 +365,14 @@ def main [
 		{name: $g.name, modules: $modules}
 	})
 	if $plan {
+		# Only release-input checks a read of data the inventory guards. A read
+		# that skips it lets the group reuse a stale pass when that data changes.
+		let sources = (glob $"($engine_dir)/{release_test.nu,tests/release/*.nu,tests/helpers/*.nu}" --no-dir | sort)
+		# The brackets keep these patterns from matching their own lines.
+		let direct = ($sources | each {|f|
+			open --raw $f | lines | enumerate | where {|l| ($l.item =~ 'node/engine/tes[t]s|path[ ]join (fixtures|host[.]cue|tests)') and not ($l.item | str contains release-input) and not ($l.item =~ 'path[ ]join tests release ') } | each {|l| $"($f | path relative-to $engine_dir):($l.index + 1)" }
+		} | flatten)
+		assert ($direct | is-empty) $"release data read outside release-input: ($direct)"
 		# Unknown paths and shared data (including SQL) always invalidate all.
 		let paths = (do { cd $engine_dir; ^git ls-files -z --cached --others --exclude-standard -- . }
 			| split row (char nul) | compact --empty | sort)
@@ -310,12 +381,16 @@ def main [
 			assert ($f in $paths) $"missing engine input: ($f)"
 		}
 		let rules = ($inventory.readers | transpose pattern readers)
-		let data = ($paths | where {|p| $p not-in $imports } | each {|p|
+		for name in ($rules.readers | flatten | uniq) {
+			assert ($name in $groups.name) $"unknown release reader: ($name)"
+		}
+		# A dynamic read can add readers even to a statically imported file.
+		let data = ($paths | each {|p|
 			let readers = ($rules | where {|r| $p =~ $r.pattern } | get readers | flatten)
-			{file: $p, readers: $readers}
+			if ($readers | is-not-empty) or $p not-in $imports { {file: $p, readers: $readers} }
 		})
 		return ($checked | each {|g|
-			let reads = ($data | where {|d| ($d.readers | is-empty) or $g.name in $d.readers } | get file)
+			let reads = ($data | where {|d| ($d.readers | is-empty) or $g.name in $d.readers } | get file | append $inventory.required)
 			let files = ($reads | append $g.modules | uniq | sort | each {|f| $"node/engine/($f)" })
 			{name: $g.name, paths: $files}
 		} | to json --raw)
@@ -326,7 +401,8 @@ def main [
 		let calls = ($g.spec.cases | each {|t| $"($t); print 'PASS ($t)'" } | str join (char nl))
 		let start = (date now)
 		let file = ($engine_dir | path join tests release $"($g.name).nu")
-		^$nu.current-exe -n -c $"source ($file | to nuon); ($calls)"
+		let excluded = ($inventory.readers | transpose pattern readers | where {|r| $g.name not-in $r.readers } | get pattern)
+		^$nu.current-exe -n -c $"source ($file | to nuon); $env.RELEASE_EXCLUDED = ($excluded | to nuon); ($calls)"
 		print $"Group ($g.name): ($g.spec.cases | length) passed in ((date now) - $start)"
 	}
 	if $group == null { print "All node release tests passed." }
@@ -480,6 +556,6 @@ def tenant-world [--upstream]: nothing -> record {
 	let w = (sandbox --fixture game)
 	for f in [publisher.kubeconfig push.kubeconfig] { "" | save -f ($w.dir | path join $f) }
 	# the render as PRONTO-2066 leaves it (fixtures/fake-cue), unless `--upstream`: upstream 1.18's, which a tenant's release refuses
-	if not $upstream { cp ($engine_dir | path join fixtures fake-cue) ($w.dir | path join bin cue) }
+	if not $upstream { cp (release-input fixtures/fake-cue) ($w.dir | path join bin cue) }
 	$w | insert publisher ($w.dir | path join publisher.kubeconfig) | insert pusher ($w.dir | path join push.kubeconfig)
 }

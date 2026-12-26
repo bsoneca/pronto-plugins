@@ -1,0 +1,253 @@
+{
+    "ir": {
+        "sha256": "b10aa94e1fcd23fbddbd5d4d648878275edb99ca9ee059a783ab74b8f8f4600e"
+    },
+    "name": "native_gate",
+    "rules": "v1",
+    "coverage": {
+        "gate": "complete"
+    },
+    "machines": {
+        "gate": {
+            "config": {
+                "id": "gate",
+                "initial": "empty",
+                "startIn": [
+                    "empty"
+                ],
+                "states": {
+                    "preparing": {
+                        "on": {
+                            "prepared": [
+                                {
+                                    "target": "staged",
+                                    "actions": []
+                                }
+                            ],
+                            "fail": [
+                                {
+                                    "target": "refused",
+                                    "actions": []
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "ignore": [
+                                "verify",
+                                "miss",
+                                "hit",
+                                "sandbox",
+                                "pass"
+                            ]
+                        }
+                    },
+                    "staged": {
+                        "on": {
+                            "verify": [
+                                {
+                                    "target": "verified",
+                                    "guard": "matches",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "refused",
+                                    "actions": []
+                                }
+                            ],
+                            "fail": [
+                                {
+                                    "target": "refused",
+                                    "actions": []
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "ignore": [
+                                "miss",
+                                "hit",
+                                "prepared",
+                                "sandbox",
+                                "pass"
+                            ]
+                        }
+                    },
+                    "verified": {
+                        "on": {
+                            "sandbox": [
+                                {
+                                    "target": "running",
+                                    "actions": []
+                                }
+                            ],
+                            "fail": [
+                                {
+                                    "target": "refused",
+                                    "actions": []
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "ignore": [
+                                "verify",
+                                "miss",
+                                "hit",
+                                "prepared",
+                                "pass"
+                            ]
+                        }
+                    },
+                    "running": {
+                        "on": {
+                            "pass": [
+                                {
+                                    "target": "passed",
+                                    "actions": []
+                                }
+                            ],
+                            "fail": [
+                                {
+                                    "target": "refused",
+                                    "actions": []
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "ignore": [
+                                "verify",
+                                "miss",
+                                "hit",
+                                "prepared",
+                                "sandbox"
+                            ]
+                        }
+                    },
+                    "empty": {
+                        "on": {
+                            "miss": [
+                                {
+                                    "target": "preparing",
+                                    "actions": []
+                                }
+                            ],
+                            "hit": [
+                                {
+                                    "target": "staged",
+                                    "actions": []
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "ignore": [
+                                "verify",
+                                "prepared",
+                                "sandbox",
+                                "pass",
+                                "fail"
+                            ]
+                        }
+                    },
+                    "passed": {
+                        "type": "final"
+                    },
+                    "refused": {
+                        "type": "final"
+                    }
+                }
+            },
+            "setup": {
+                "types": {
+                    "key": "id",
+                    "context": {
+                        "id": "int"
+                    },
+                    "spawnedBy": "outside",
+                    "input": [],
+                    "events": {
+                        "verify": {
+                            "tier": "outside",
+                            "payload": {
+                                "source": "bool",
+                                "runtime": "bool"
+                            }
+                        },
+                        "miss": {
+                            "tier": "outside",
+                            "payload": {}
+                        },
+                        "hit": {
+                            "tier": "outside",
+                            "payload": {}
+                        },
+                        "prepared": {
+                            "tier": "outside",
+                            "payload": {}
+                        },
+                        "sandbox": {
+                            "tier": "outside",
+                            "payload": {}
+                        },
+                        "pass": {
+                            "tier": "outside",
+                            "payload": {}
+                        },
+                        "fail": {
+                            "tier": "outside",
+                            "payload": {}
+                        }
+                    }
+                },
+                "reads": {},
+                "guards": {
+                    "matches": {
+                        "reads": [],
+                        "spec": {
+                            "all": [
+                                {
+                                    "event": "source"
+                                },
+                                {
+                                    "event": "runtime"
+                                }
+                            ]
+                        },
+                        "note": "Both pins must match."
+                    }
+                },
+                "actions": {}
+            }
+        }
+    },
+    "properties": {
+        "refusal_final": {
+            "note": "A refused invocation cannot run or pass.",
+            "stays": {
+                "machine": "gate",
+                "states": [
+                    "refused"
+                ]
+            }
+        },
+        "verified_before_run": {
+            "every": {
+                "machine": "gate",
+                "state": "running"
+            },
+            "note": "Each invocation must verify its own inputs.",
+            "tracesTo": {
+                "machine": "gate",
+                "event": "verify",
+                "guard": "matches",
+                "same": "id"
+            }
+        }
+    },
+    "bounds": {
+        "instances": 1,
+        "contacts": [],
+        "clock": [
+            0
+        ],
+        "clockMs": 3600000,
+        "values": {}
+    }
+}

@@ -3,6 +3,7 @@
 // vetted.ts (../../machine/vetted.ts) run on a small CUE module (fixtures/cuemod; its fake-cue stands in
 // for the cue binary, which the key only reads the size and time of), its store a fresh folder made and removed
 // by the shell (the runner may not write). Each call of `vetted` is one run of the script.
+import process from "node:process";
 const fixture = new URL("./fixtures/cuemod", import.meta.url).pathname;
 const vetted = new URL("../../machine/vetted.ts", import.meta.url).pathname;
 const sh = async (script) => new TextDecoder().decode((await new Deno.Command("sh", { args: ["-c", script], stdout: "piped" }).output()).stdout).trim();
@@ -42,6 +43,67 @@ export async function exportRoundTrip() {
     const files = [...Deno.readDirSync(store)].map((e) => e.name.replace(/^[0-9a-f]{64}/, "entry")).sort();
     return { keyExit: key.code, hitExit: hit.code, saved: saved.out, files };
   } finally { await sh(`rm -rf '${store}'`); }
+}
+// PRONTO-4799: the engine's fake-cue, the wrapper (../../machine/cue), a mise shim that starts it, another fake-cue, and plain-cue
+// (machine/cue-plain) with its keg, in the orders a PATH can hold them, all real scripts, with the wrapper's CUE_BUDGET_REAL unset or
+// naming what it must not run, and a stand-in for the real cue last. Each run is a job of its own process group (bash: dash has no job
+// control without a terminal) that a guard watches every 0.2 s and kills, and only it, past 20 processes or 15 s, so a regression leaves a
+// report and never a chain of shells on the machine. The guard is proved first on 40 sleeps and the layouts do not run if it fails.
+// CUE_BUDGET=off: nothing is claimed in the budget's pool, and no cue is evaluated (the stand-in only prints).
+const answer = "real cue export . -e nodeManifests --out json\ngame-db-app";
+const guard = `set -m
+"$@" > "$OUT" 2> "$ERR" < /dev/null &
+pid=$!; max=0; n=0; killed=0; nogroup=0
+while kill -0 "$pid" 2>/dev/null; do
+  g=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+  if [ -n "$g" ] && [ "$g" != "$pid" ]; then nogroup=1; kill -KILL "$pid" 2>/dev/null; break; fi
+  c=$(ps -ax -o pgid= | awk -v g="$pid" '$1 == g' | wc -l | tr -d ' '); [ "$c" -gt "$max" ] && max=$c
+  n=$((n + 1))
+  if [ "$c" -gt 20 ] || [ "$n" -gt 75 ]; then killed=1; kill -TERM -- "-$pid" 2>/dev/null; sleep 0.3; kill -KILL -- "-$pid" 2>/dev/null; break; fi
+  sleep 0.2
+done
+wait "$pid" 2>/dev/null; code=$?
+left=$(ps -ax -o pgid= | awk -v g="$pid" '$1 == g' | wc -l | tr -d ' ')
+echo "$code $max $killed $nogroup $left"`;
+async function guarded(tmp, path, argv, more = {}) {
+  const env = { OUT: `${tmp}/out`, ERR: `${tmp}/err`, PATH: `${path}:/usr/bin:/bin`, HOME: `${tmp}/home`, CUE_BUDGET: "off", ...more };
+  const o = await new Deno.Command("bash", { args: ["-c", guard, "guard", ...argv], cwd: tmp, env, clearEnv: true, stdout: "piped", stderr: "null" }).output();
+  const [code, procs, killed, nogroup, left] = new TextDecoder().decode(o.stdout).trim().split(" ").map(Number);
+  return { code, procs, killed: killed === 1, nogroup: nogroup === 1, left, out: await sh(`cat '${tmp}/out'`), err: await sh(`cat '${tmp}/err'`) };
+}
+export async function fakeCueWithWrapper() {
+  const tmp = await sh("mktemp -d");
+  const budget = new URL("../../machine/", import.meta.url).pathname;
+  const engine = new URL("../../node/engine/fixtures/", import.meta.url).pathname;
+  try {
+    const proof = await guarded(tmp, "/usr/bin:/bin", ["sh", "-c", "i=0; while [ $i -lt 40 ]; do sleep 30 & i=$((i+1)); done; wait"]);
+    if (!proof.killed || proof.nogroup || proof.left !== 0) throw new Error(`the guard does not work: ${JSON.stringify(proof)}`);
+    await sh(`mkdir -p '${tmp}/fake' '${tmp}/fake2' '${tmp}/wrapper' '${tmp}/real' '${tmp}/home' '${tmp}/shims/mise/shims' '${tmp}/keg/bin' '${tmp}/keg/opt/cue/bin' && ln -s '${tmp}/fake' '${tmp}/link'
+cp '${engine}fake-cue' '${tmp}/fake/cue' && cp '${engine}fake-cue' '${tmp}/fake2/cue' && cp '${budget}cue' '${tmp}/wrapper/cue' && cp '${budget}cue-plain' '${tmp}/keg/bin/cue'
+printf '#!/bin/sh\nexec "$WRAPPER" "$@"\n' > '${tmp}/shims/mise/shims/cue'
+printf '#!/bin/sh\necho "real cue $*"; case " $* " in *" nodeManifests "*) echo game-db-postgres ;; esac\n' > '${tmp}/real/cue' && cp '${tmp}/real/cue' '${tmp}/keg/opt/cue/bin/cue'
+chmod +x '${tmp}/shims/mise/shims/cue' '${tmp}/real/cue' '${tmp}/keg/opt/cue/bin/cue'`);
+    const f = `${tmp}/fake`, w = `${tmp}/wrapper`, r = `${tmp}/real`;
+    const args = ["cue", "export", ".", "-e", "nodeManifests", "--out", "json"];
+    const more = { WRAPPER: `${w}/cue`, CUE_BUDGET_DIR: w };
+    const layouts = {
+      fakeFirst: [`${f}:${w}:${r}`], wrapperFirst: [`${w}:${f}:${r}`], noReal: [`${f}:${w}`], realOnly: [`${f}:${r}`],
+      plainCueKeg: [`${f}:${tmp}/keg/bin`], miseShim: [`${f}:${tmp}/shims/mise/shims:${r}`], twoFakes: [`${f}:${tmp}/fake2:${w}:${r}`],
+      slashes: [`${f}/:${tmp}//wrapper//:${r}`], doubleSlash: [`${tmp}//fake//:${w}:${r}`], relative: [`fake:wrapper:real`],
+      throughLink: [`${tmp}/link:${w}:${r}`], privateVar: [`${f.replace(/^\/var\//, "/private/var/")}:${w}:${r}`],
+      inheritedFake: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${tmp}/fake2/cue` }], inheritedWrapper: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${w}/cue` }],
+      inheritedOwn: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${f}/cue` }], inheritedBare: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: "cue" }],
+      inheritedReal: [`${f}:${w}:${r}`, { CUE_BUDGET_REAL: `${r}/cue` }],
+    };
+    const got = {};
+    for (const [name, [path, env]] of Object.entries(layouts)) got[name] = await guarded(tmp, path, args, { ...more, ...env });
+    const names = Object.keys(got), all = Object.values(got);
+    return {
+      names, killed: all.map((x) => x.killed), nogroup: all.map((x) => x.nogroup), left: all.map((x) => x.left),
+      codes: all.map((x) => x.code), outs: all.map((x) => (x.out === answer ? "answer" : x.out)),
+      noRealNamesIt: got.noReal.err.includes("no cue on PATH"), procs: Math.max(...all.map((x) => x.procs)),
+    };
+  } finally { await sh(`rm -rf '${tmp}'`); }
 }
 // The wrapper (../../machine/cue) on a copy of the small module, its real cue a stand-in that prints how many
 // times it was run (so a replay prints the first run's bytes, an evaluation new ones), every cache in a fresh HOME.
@@ -235,9 +297,23 @@ echo "${Deno.pid} 3 prio=release" > job-8/weight; chmod 664 job-8/weight`);
 // owner on real ones. A table is the machine's processes as one read of them gave; a pid in a case is only ever one a
 // marker file or an exact owner pid named, and every case stops all it started on every path.
 const slotUrl = new URL("../../harness/files/tests/slot.ts", import.meta.url).pathname;
+// errno is zeroed before a call: one an earlier call left (60) is not read as this call's (getuid never sets it). In a process of its
+// own: the libc calls need --allow-ffi, which a unit run does not give.
+async function errnoZeroed() {
+  const code = `const { callErrno } = await import(${JSON.stringify(slotUrl)});
+const mac = Deno.build.os === "darwin";
+const { loc, getuid } = Deno.dlopen(mac ? "libSystem.B.dylib" : "libc.so.6", { loc: { name: mac ? "__error" : "__errno_location", parameters: [], result: "pointer" }, getuid: { parameters: [], result: "u32" } }).symbols;
+const cell = new Int32Array(Deno.UnsafePointerView.getArrayBuffer(loc(), 4));
+cell[0] = 60;
+const stale = cell[0], { errno } = callErrno(loc, () => getuid());
+console.log(JSON.stringify({ stale, errno }));`;
+  const o = await new Deno.Command(Deno.execPath(), { args: ["eval", "--no-config", "--no-lock", code], stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(25_000) }).output();
+  if (!o.success) throw new Error(`errnoZeroed: ${new TextDecoder().decode(o.stderr)}`);
+  return JSON.parse(new TextDecoder().decode(o.stdout));
+}
 export async function ownPure() {
   const slot = await import("../../harness/files/tests/slot.ts");
-  const { planReap, reapDead, nestedIn, stopMembers, recordOf, readAgain, TRANSIENT_ERRNO } = slot;
+  const { planReap, reapDead, nestedIn, stopMembers, recordOf, readAgain, TRANSIENT_ERRNO, linuxErrno, sleepSync } = slot;
   // A read that answers from `script` in turn (the last answer repeats); the pauses are counted, not waited.
   const scripted = (script) => { let n = 0; return { read: () => ({ pid: 9, ...script[Math.min(n++, script.length - 1)] }), reads: () => n }; };
   const again = (script) => { const s = scripted(script); const pauses = []; const r = readAgain(s.read, TRANSIENT_ERRNO.darwin, 3, (ms) => pauses.push(ms)); return { errno: r.errno ?? 0, reads: s.reads(), pauses: pauses.length }; };
@@ -295,7 +371,14 @@ export async function ownPure() {
     alwaysTimedOut: again([{ errno: 60 }]),
     readableFirst: again([{ uid: 501, start: 1 }]),
     notTransient: again([{ errno: 22 }]),
-    linuxTimedOut: (() => { const s = scripted([{ errno: 110 }, { uid: 501 }]); return readAgain(s.read, TRANSIENT_ERRNO.linux, 3, () => {}).errno ?? 0; })(),
+    // A /proc read that failed, as the table maps it, then read again: EINTR, EAGAIN and ETIMEDOUT are tried again; gone and not-ours are not.
+    linuxTimedOut: (() => { const s = scripted([{ errno: linuxErrno(new Deno.errors.TimedOut("x")) }, { uid: 501 }]); const r = readAgain(s.read, TRANSIENT_ERRNO.linux, 3, () => {}); return { errno: r.errno ?? 0, reads: s.reads() }; })(),
+    linuxErrnos: [new Deno.errors.NotFound("x"), new Deno.errors.PermissionDenied("x"), new Deno.errors.Interrupted("x"), new Deno.errors.WouldBlock("x"), new Deno.errors.TimedOut("x"), new Error("x")].map(linuxErrno),
+    goneNotRetried: [3, 1].map((errno) => again([{ errno }, { uid: 501 }]).reads),
+    budgetStops: (() => { const budget = { left: 25 }; const s = scripted([{ errno: 60 }]); const pauses = []; const r = readAgain(s.read, TRANSIENT_ERRNO.darwin, 5, (ms) => pauses.push(ms), budget); return { errno: r.errno ?? 0, reads: s.reads(), pauses, left: budget.left }; })(),
+    errnoZeroed: await errnoZeroed(),
+    // The wait sleeps: 60 ms of it costs the process well under 60 ms of cpu (a spin costs all of it).
+    sleepsNotSpins: (() => { const c0 = process.cpuUsage(), t0 = performance.now(); sleepSync(60); const c = process.cpuUsage(c0); return { waited: performance.now() - t0 >= 55, idle: (c.user + c.system) / 1000 < 25 }; })(),
     ownUidRead: failedOnly([{ pid: 104, errno: 13, uid: 501 }]),
     listError: planReap(table([], { listError: "proc_listallpids returned -1 (errno 1)" }), rec, 2000).failed,
     age: planReap(table([root, row(101, { responsible: 100, start: 1_000_000 })]), { ...rec, rootstart: 1000 }, 3000)[ "members" ][0].age,
@@ -449,6 +532,67 @@ async function ownFailure(kill) {
 }
 export const ownKeeperKilled = () => ownFailure("keeper");
 export const ownSupervisorKilled = () => ownFailure("supervisor");
+// The supervisor killed at a startup barrier (PRONTO-5008): the fixture holds it where the case says, with a descendant of the command
+// detached by setsid that ignores TERM already running, and the case kills it there, by its exact pid. The keeper must stop the command,
+// that descendant and its own folder, with or without the run's final record. A bystander (an unrelated process of the same account, started
+// after the keeper and ignoring TERM too) must be left alone; and `signal()` (the call every stop goes through) must leave a process whose pid a stop
+// meant for another holder of it (a start time that differs). The keeper's own path is not tried with a wrong start time.
+// `normal` is the run without a death: the owner itself ends the descendant. macOS only, as ownFailure.
+export async function ownBarrier(mode = "before") {
+  const out = { launched: false, exited: true, cmdGone: false, sleepGone: false, keeperGone: false, recordGone: false, bystanderKept: false, reuseKept: false };
+  if (linuxOff) { const plain = await ownPlain(); return Object.fromEntries(Object.keys(out).map((k) => [k, plain.ok])); }
+  const tmp = await sh("mktemp -d");
+  const pids = [];
+  try {
+    const fixture = new URL("./fixtures/own_barrier.ts", import.meta.url).pathname;
+    const run = (args, env) => new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", fixture, ...args], env: { STACK_POOL: `${tmp}/pool`, ...env }, stdout: "piped", stderr: "piped" }).spawn();
+    // The supervisor's own pipes are not read: what it started holds them open, and waiting for their end would wait for that.
+    const supervise = (args, env) => new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", fixture, ...args], env: { STACK_POOL: `${tmp}/pool`, ...env }, stdin: "null", stdout: "null", stderr: "null" }).spawn();
+    const m = `${tmp}/sleeper`;
+    const sup = supervise([tmp, mode], { M: m, IGN: "1", SCRIPT: rootScript(mode === "normal") });
+    pids.push(sup.pid);
+    let keeper = 0, cmd = 0, sleeper = 0, bystander = 0;
+    if (mode === "normal") {
+      const st = await sup.status;
+      out.exited = st.code === 0 && JSON.parse(Deno.readTextFileSync(`${tmp}/result`)).code === 0;
+      sleeper = readPid(m);
+      [keeper, cmd] = rootPids(`${tmp}/barrier`);
+      pids.push(keeper, cmd, sleeper);
+      out.launched = sleeper > 0 && keeper > 0 && cmd > 0;
+      out.cmdGone = await until(() => gone(cmd), 30000);
+      out.keeperGone = await until(() => gone(keeper), 30000);
+    } else {
+      // The barrier is reached, and the descendant is running: both are waited for, never slept on.
+      out.launched = await until(() => rootPids(`${tmp}/barrier`).length === 2 && readPid(m) > 0, 30000);
+      [keeper, cmd] = rootPids(`${tmp}/barrier`);
+      sleeper = readPid(m);
+      pids.push(keeper, cmd, sleeper);
+      // The bystander starts after the keeper, as the run's own would.
+      await new Deno.Command("perl", { args: ["-MPOSIX", "-e", 'fork and exit; POSIX::setsid(); $SIG{TERM}="IGNORE"; open F, ">$ENV{M}.tmp"; print F $$; close F; rename "$ENV{M}.tmp", $ENV{M}; exec "/bin/sleep", "300"'], env: { M: `${tmp}/bystander` }, stdout: "null", stderr: "null" }).output();
+      await until(() => readPid(`${tmp}/bystander`) > 0, 5000);
+      bystander = readPid(`${tmp}/bystander`);
+      pids.push(bystander);
+      Deno.kill(sup.pid, "SIGKILL");
+      await sup.status;
+      out.cmdGone = await until(() => gone(cmd), 30000);
+      out.keeperGone = await until(() => gone(keeper), 30000);
+    }
+    out.sleepGone = sleeper > 0 && await until(() => gone(sleeper), 30000);
+    out.recordGone = await until(async () => (await sh(`ls '${tmp}/pool/runs' 2>/dev/null | wc -l`)) === "0", 10000);
+    if (mode === "normal") {
+      out.bystanderKept = true; out.reuseKept = true;
+    } else {
+      out.bystanderKept = !(await gone(bystander));
+      const re = await run([tmp, "reuse", String(bystander)], {}).output();
+      out.reuseKept = /"answer":"changed"/.test(decode(re.stdout)) && !(await gone(bystander));
+    }
+  } finally {
+    // Every path: what the case started and is still running is stopped, by its exact pid (a sleeper only while it is a sleep).
+    for (const pid of pids) if (pid > 0 && !(await gone(pid))) { const c = await sh(`ps -o command= -p ${pid}`); if (/sleep|deno|sh -c|slot|own_barrier/.test(c)) { try { Deno.kill(pid, "SIGKILL"); } catch { /* gone */ } } }
+    await sh(`rm -rf '${tmp}'`);
+  }
+  return out;
+}
 // A child killed by SIGKILL reads as signal 9 (the memory watchdog's pressure retry tests for it), through a nested claim too.
 export async function ownSignals() {
   const slot = await import("../../harness/files/tests/slot.ts");
@@ -690,6 +834,50 @@ export async function runFoldersReaped() {
     return Object.fromEntries(Object.entries(names).map(([k, n]) => [k, left.includes(n) ? "kept" : "reaped"]));
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
+// The size cap over claims (PRONTO-4566): a dead run folder's size is kept after its first measure, and the next claim reads it, so a
+// dead folder whose nested file changes keeps its old size. Six dead folders of 600 bytes, a minute apart, a cap of 2000 bytes: the first
+// claim takes the three oldest. Then two of the left shrink in place (the folder's mtime unchanged) and a seventh folder is made: read
+// from the cache the four weigh 2400 and the oldest goes; measured afresh they would weigh 1202 and none would.
+export async function runsCapOverClaims() {
+  const tmp = await sh("mktemp -d");
+  try {
+    const dead = 999990, name = (i) => `slot.${dead + i}.0123456789abcdef`, now = Date.now();
+    await sh(`mkdir -p '${tmp}/runs' '${tmp}/pool'`);
+    const make = async (i) => {
+      await Deno.mkdir(`${tmp}/runs/${name(i)}`);
+      await Deno.writeFile(`${tmp}/runs/${name(i)}/log`, new Uint8Array(600));
+      await Deno.utime(`${tmp}/runs/${name(i)}`, new Date(now - 600_000 + i * 60_000), new Date(now - 600_000 + i * 60_000));
+    };
+    const claim = () => new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", "cap", "--", "true"], env: { STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs`, STACK_RUNS_CAP_GB: String(2000 / 1024 ** 3) }, stdout: "null", stderr: "null", signal: AbortSignal.timeout(60_000) }).output().catch(() => undefined);
+    const left = async () => (await sh(`ls '${tmp}/runs'`)).split("\n").filter((n) => n.startsWith("slot.")).map((n) => Number(n.split(".")[1]) - dead);
+    for (let i = 0; i < 6; i++) await make(i);
+    await claim();
+    const first = await left();
+    for (const i of [4, 5]) await Deno.writeFile(`${tmp}/runs/${name(i)}/log`, new Uint8Array(1));
+    await make(6);
+    await claim();
+    return { first, second: await left() };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// A ticket whose name carries a pid no process can have (past 2^31) is a dead one's: the claim removes it and is granted, never throws (PRONTO-4566).
+export async function oversizedTicketPid() {
+  const tmp = await sh("mktemp -d");
+  try {
+    await sh(`mkdir -p '${tmp}/runs' '${tmp}/pool/queue' && : > '${tmp}/pool/queue/001000000000000-99999999999'`);
+    const r = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", "big", "--", "true"], env: { STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs` }, stdout: "null", stderr: "null", signal: AbortSignal.timeout(60_000) }).output().catch(() => undefined);
+    return { code: r?.code, ticket: (await sh(`ls '${tmp}/pool/queue'`)).includes("99999999999") ? "kept" : "removed" };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// A FIFO at the size cache's path must not block a claim, and a claim leaves a regular file there (PRONTO-4566).
+export async function fifoAtSizesPath() {
+  const tmp = await sh("mktemp -d");
+  try {
+    const uid = (await sh("id -u")).trim();
+    await sh(`mkdir -p '${tmp}/runs/slot.999990.0123456789abcdef' '${tmp}/pool' && mkfifo '${tmp}/runs/.sizes-${uid}.json'`);
+    const r = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", "fifo", "--", "true"], env: { STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs` }, stdout: "null", stderr: "null", signal: AbortSignal.timeout(30_000) }).output().catch(() => undefined);
+    return { code: r?.code, kind: (await sh(`test -f '${tmp}/runs/.sizes-${uid}.json' && echo file || echo other`)).trim() };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
 // A failed gate's kept folder, in the gate's layout (bayt-host-*/served, suite-*/proc.log): the served tree gone, a log of 5 MB cut to its last 2 MB, a small log whole.
 export async function failedGateKept() {
   const { keepFailed } = await import("../../harness/files/tests/slot.ts");
@@ -701,7 +889,7 @@ export async function failedGateKept() {
     return { served: (await sh(`ls '${w}'`)).includes("served") && (await sh(`ls '${w}/suite-visual'`)).includes("pg-12-3") ? "kept" : "gone", small: (await Deno.readTextFile(`${w}/suite-visual/pc.log`)).trim(), bigBytes: big.length, bigEnd: new TextDecoder().decode(big.subarray(big.length - 3)) };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
-// The generated integrate script's final cleanup, made to run only when the suites passed.
+// The generated integrate script's final cleanup, removed: the gate deletes the run folder itself on a pass.
 export async function workKept() {
   const { keepingWork } = await import("../../harness/files/tests/slot.ts");
   let refused = "";
@@ -939,27 +1127,93 @@ export async function gateNested() {
 export async function headBarrier() {
   const slot = await import("../../harness/files/tests/slot.ts");
   const now = 10_000_000;
-  const top = (queued, o = {}) => ({ name: `${queued}-7-w`, weighted: true, nested: false, mem: 10, cores: 2, ...o });
+  const top = (queued, o = {}) => ({ name: `${queued}-7-w`, weighted: true, weight: 7, nested: false, mem: 10, cores: 2, ...o });
   const old = top(now - 11 * 60_000), fresh = top(now - 9 * 60_000);
   const head = (line, held = [0, 0]) => slot.agedHead(line, now, 600_000, held[0], held[1], 64, 10);
   return {
     aged: head([old])?.name, fresh: head([fresh])?.name ?? null,
     notAtHead: head([{ ...old, name: `${now - 20 * 60_000}-8`, nested: true }, old])?.name ?? null,
     doesNotFit: head([old], [60, 0])?.name ?? null,
-    nestedWaits: slot.nestedBarrier(head([old]), true, 0)?.name,
-    topLevelNever: slot.nestedBarrier(head([old]), false, 0)?.name ?? null,
-    underWeightedHolder: slot.nestedBarrier(head([old]), true, 6)?.name ?? null,
-    unweightedUnderHolder: slot.nestedBarrier(head([top(now - 11 * 60_000, { weighted: false })]), true, 6)?.name,
-    noHead: slot.nestedBarrier(undefined, true, 0) ?? null,
+    nestedWaits: slot.nestedBarrier(head([old]), true, 0, false)?.name,
+    topLevelNever: slot.nestedBarrier(head([old]), false, 0, false)?.name ?? null,
+    // A gate holds 6 of 64 and the head (7) fits beside it: its nested claim waits for the head (it passed it for ever before PRONTO-1861).
+    underWeightedHolder: slot.nestedBarrier(head([old]), true, 6, slot.headBlocked(old, 6, 0, 64, false))?.name ?? null,
+    unweightedUnderHolder: slot.nestedBarrier(head([top(now - 11 * 60_000, { weighted: false })]), true, 6, false)?.name,
+    noHead: slot.nestedBarrier(undefined, true, 0, false) ?? null,
+  };
+}
+// PRONTO-1861: a nested claim passes an aged weighted head only while that head is kept out by what a holder keeps, never when waiting for
+// it could end in a deadlock between gates. Budget 64; the head weighs 7, claims 10 GB and 2 cores of a 64 GB, 10 core cue budget.
+export async function headBarrierHolders() {
+  const slot = await import("../../harness/files/tests/slot.ts");
+  const now = 10_000_000;
+  const old = { name: `${now - 11 * 60_000}-7-w`, weighted: true, weight: 7, nested: false, mem: 10, cores: 2 };
+  const agedAt = (memHeld = 0, coresHeld = 0) => slot.agedHead([old], now, 600_000, memHeld, coresHeld, 64, 10);
+  // What a nested claim under a gate of `above` weight does, the pool holding `used` weight, `ahead` weight of tickets before the head
+  // on the cores' line, `kept` a release or a short memory.
+  const nestedUnder = (above, used, { ahead = 0, kept = false, memHeld = 0, coresHeld = 0 } = {}) => {
+    const h = agedAt(memHeld, coresHeld);
+    return slot.nestedBarrier(h, true, above, h ? slot.headBlocked(h, used, ahead, 64, kept) : false)?.name ?? null;
+  };
+  return {
+    // One gate (6) holds: the head fits beside it, so the nested claim waits and the head goes next.
+    oneGateHeadFits: nestedUnder(6, 6),
+    // One gate (60) holds: the head (7) does not fit beside it (67 > 64), so the nested claim passes, as before.
+    oneGateHeadBlocked: nestedUnder(60, 60),
+    // Two gates (A 30, B 30), the head fits beside A alone (37) and beside B alone, not beside both (67): both nested claims pass, or the
+    // gates, the head and the nested claims would wait for each other. Each gate's view is the same.
+    twoGatesBothPass: [nestedUnder(30, 60), nestedUnder(30, 60)],
+    // The same two gates once A has finished: the head fits (37), so B's nested claim waits for it.
+    twoGatesOneLeft: nestedUnder(30, 30),
+    // A gate (6) and an unrelated run (58) hold 64: blocked, the nested claim passes though the gate alone would leave room.
+    gateAndOtherRun: nestedUnder(6, 64),
+    // Tickets ahead of the head on the cores' line reserve the room: 6 held, 55 ahead, the head does not fit.
+    ticketsAheadBlock: nestedUnder(6, 6, { ahead: 55 }),
+    // A release that holds the machine or a short memory keeps a head out whatever the weight held.
+    keptOut: nestedUnder(6, 6, { kept: true }),
+    // The machine's memory. 30% free; the cue line's limit (CUE_MIN_FREE_PCT) keeps the head out above it (with the stack's limit, which a
+    // light head never meets, read first it was missed). A heavy head behind another heavy holder or tickets is taken as kept: its need is not
+    // in its ticket. The head of an empty pool is let through the cue line's check while no cue memory is held.
+    memory: {
+      cueLimitAbove: slot.headMemoryKept(30, 40, 4, false),
+      cueLimitBelow: slot.headMemoryKept(30, 20, 4, false),
+      heavyBehind: slot.headMemoryKept(60, 20, 4, true),
+      cueHeadOfEmptyPool: slot.headMemoryKept(30, 40, 0, false),
+      unreadable: slot.headMemoryKept(null, 40, 4, false),
+    },
+    // The cue budget: the head must fit it by itself to be aged at all. By memory it does not (60 of 64 GB held, it claims 10): no head, the
+    // nested claim passes; by cores it does not (9 of 10 held, it claims 2): the same. It fits, with weight blocking it: passes.
+    cueMemoryShort: nestedUnder(6, 6, { memHeld: 60 }),
+    cueCoresShort: nestedUnder(6, 6, { coresHeld: 9 }),
+    cueFitsWeightBlocks: nestedUnder(60, 60, { memHeld: 50 }),
+    cueFitsWeightFits: nestedUnder(6, 6, { memHeld: 50 }),
+    // The gate dies while the barrier is up: its weight and its place above the claim go. Blocked while it lived (60 held), the claim then
+    // passed; with the gate gone nothing is above the claim and nothing is held, so the claim waits for the head, which fits and goes.
+    holderDies: { alive: nestedUnder(60, 60), gone: slot.nestedBarrier(agedAt(), true, 0, slot.headBlocked(old, 0, 0, 64, false))?.name ?? null },
+    // The gate dies while the claim waits behind the head (6 held, then 0): still the head's, until the head goes.
+    holderDiesWaiting: { alive: nestedUnder(6, 6), gone: slot.nestedBarrier(agedAt(), true, 0, slot.headBlocked(old, 0, 0, 64, false))?.name ?? null },
   };
 }
 // PRONTO-775: cores learned are the peak of a 10 s moving average, capped at GOMAXPROCS.
 export async function coresPeak() {
   const slot = await import("../../harness/files/tests/slot.ts");
+  // PRONTO-1861: one sweep gives what the window of each sample, found from the start, gives (20k samples, uneven spacing, bursts).
+  const long = Array.from({ length: 20_000 }, (_, i) => ({ t: i * 0.5 + (i % 7) * 0.01, cpu: i * 0.9 + (i % 50 < 10 ? i % 50 * 3 : 0) + Math.floor(i / 1000) * 40 }));
+  const naive = (samples, windowS = 10) => {
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) {
+      let j = 0;
+      while (j < i && samples[i].t - samples[j + 1].t >= windowS) j++;
+      const span = samples[i].t - samples[j].t;
+      if (span >= 5) peak = Math.max(peak, (samples[i].cpu - samples[j].cpu) / span);
+    }
+    return peak;
+  };
   // 20 s: busy at 7 cores for 10 s, then 1 core: the whole-run average is 4, the peak 7
   const series = Array.from({ length: 21 }, (_, t) => ({ t, cpu: t <= 10 ? 7 * t : 70 + (t - 10) }));
   return {
     peak: slot.peakCores(series), average: series.at(-1).cpu / 20,
+    longSameAsFromStart: slot.peakCores(long) === naive(long) && naive(long) > 0,
     short: slot.peakCores([{ t: 0, cpu: 0 }, { t: 3, cpu: 9 }]),
     wholeRun: slot.peakCores([{ t: 0, cpu: 0 }, { t: 6, cpu: 12 }]),
     learned: slot.coresLearned(slot.peakCores(series), 4, 0, 7),
@@ -1412,5 +1666,386 @@ Deno.exit(o.code);
       commaFiles: await sh(`grep -rl ',' '${tmp}/home2/.cache/pronto/cue-mem' 2>/dev/null | wc -l | tr -d ' '`),
       secs: await sh(`cat '${tmp}'/home2/.cache/pronto/cue-mem/*.secs 2>/dev/null`),
     };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// PRONTO-1743: a process the stack needs that ends fails the gate's run. `needed` and `neededExit` are pure (slot.ts), read here
+// from a compose text and a suite's process-compose log as the host integrate writes them.
+export async function neededProcesses({ compose }) {
+  const { needed } = await import("../../harness/files/tests/slot.ts");
+  return { set: [...needed(compose)].sort().join(" ") };
+}
+export async function neededExits({ compose, log }) {
+  const { needed, neededExit } = await import("../../harness/files/tests/slot.ts");
+  return neededExit(log, needed(compose)) ?? { process: "", code: 0 };
+}
+// The watch over a run folder with one suite (bayt-host-app/suite-replay: pc.log and proc.log), polled every 20 ms for 400 ms:
+// the codes it asked the run to stop with, what it said, and the log it kept. `later` is added to pc.log 100 ms in, as a process ends mid-run.
+export async function neededWatch({ log, later = "", proc = "", second = "", poll = 20, laterMs = 100, wait = 400, readonly = false }) {
+  const { watchNeeded } = await import("../../harness/files/tests/slot.ts");
+  const tmp = await sh("mktemp -d");
+  const said = [], realError = console.error;
+  console.error = (m) => said.push(String(m));
+  try {
+    const dir = `${tmp}/bayt-host-app-1-2/suite-replay`;
+    await sh(`mkdir -p '${dir}'`);
+    await Deno.writeTextFile(`${dir}/pc.log`, log);
+    await Deno.writeTextFile(`${dir}/proc.log`, proc);
+    if (second) { await sh(`mkdir -p '${tmp}/bayt-host-app-1-2/suite-visual'`); await Deno.writeTextFile(`${tmp}/bayt-host-app-1-2/suite-visual/pc.log`, second); }
+    if (readonly) await sh(`mkdir '${tmp}/exited-caddy.log'`);
+    const stops = [];
+    const w = watchNeeded(tmp, new Set(["caddy", "database"]), (c) => stops.push(c), poll);
+    if (later) setTimeout(() => Deno.writeTextFile(`${dir}/pc.log`, log + later), laterMs);
+    await new Promise((r) => setTimeout(r, wait));
+    const last = await w.last();
+    const files = (await sh(`ls '${tmp}'`)).split("\n").filter((f) => f.startsWith("exited-")).join(" ");
+    const kept = files && !readonly ? await Deno.readTextFile(`${tmp}/${files}`) : "";
+    return { stops: stops.join(","), said: said.join("\n").replaceAll(tmp, "<run>"), files, kept: kept.replaceAll(tmp, "<run>"), last: last ? `${last.process} ${last.code}` : "", foreign: kept.includes("not caddy") };
+  } finally { console.error = realError; await sh(`rm -rf '${tmp}'`); }
+}
+// The watch refuses a gate it could not read: a compose file with no process waited on, a script without the run folder's names.
+export async function readsNeededRefusals({ script, compose }) {
+  const { needed, readsNeeded } = await import("../../harness/files/tests/slot.ts");
+  try { readsNeeded(script, needed(compose)); return { refused: "" }; } catch (e) { return { refused: e.message }; }
+}
+// The generated script's cleanup (stood in for by a shell function that deletes the work folder where the real one's `try { rm -rf $work }` does)
+// run as it is and as keepingWork leaves it, then the watch's last read of what is left: the final suite's pc.log shows a service that ended in
+// its last second only if the cleanup is gone.
+export async function cleanupThenLast({ keep }) {
+  const { keepingWork, watchNeeded } = await import("../../harness/files/tests/slot.ts");
+  const tmp = await sh("mktemp -d");
+  const realError = console.error; console.error = () => {};
+  try {
+    const work = `${tmp}/bayt-host-app-1-2`;
+    const script = [
+      'try() { rm -rf "$work"; }',
+      'mkdir -p "$work/suite-replay"',
+      'printf "%s\\n" "26-12-23 04:16:39.900 INF Exited exit_code=0 process=caddy" "26-12-23 04:16:40.000 INF Exited exit_code=0 process=replay" "26-12-23 04:16:40.000 INF Process replay exited with code 0. Shutting down project..." > "$work/suite-replay/pc.log"',
+      "try { rm -rf $work } catch { }",
+    ].join("\n");
+    const run = keep ? keepingWork(script) : script;
+    await Deno.writeTextFile(`${tmp}/run.sh`, run);
+    await new Deno.Command("sh", { args: [`${tmp}/run.sh`], env: { work }, stdout: "null", stderr: "null" }).output();
+    const w = watchNeeded(tmp, new Set(["caddy"]), () => {}, 60_000);
+    const last = await w.last();
+    return { last: last ? `${last.process} ${last.code}` : "" };
+  } finally { console.error = realError; await sh(`rm -rf '${tmp}'`); }
+}
+
+// PRONTO-4466: `bin/pronto-machine status` against a budget folder of a home of its own: a copy of this checkout's machine/
+// files (current), one whose cue wrapper has an older line (stale), one without slot.ts, one with launchd not holding the job
+// or an older plist, and a folder with nothing in it. launchctl is a stand-in that says whether the job is loaded.
+export async function machineStatus() {
+  const tmp = await sh("mktemp -d");
+  const machine = new URL("../../machine/", import.meta.url).pathname;
+  try {
+    await sh(`mkdir -p '${tmp}/bin' '${tmp}/home/Library/LaunchAgents' && printf '#!/bin/sh\n[ -z "$FAKE_UNLOADED" ]\n' > '${tmp}/bin/launchctl' && chmod +x '${tmp}/bin/launchctl'
+for d in current stale missing; do mkdir '${tmp}/'$d; for f in cue slot.ts vetted.ts watchdog.sh; do cp -L '${machine}'$f '${tmp}/'$d/$f; done; done
+echo '# an older wrapper' >> '${tmp}/stale/cue'; rm '${tmp}/missing/slot.ts'; mkdir '${tmp}/none'
+sed -e "s|__DIR__|${tmp}/home/.local/share/pronto/cue-budget|g" -e "s|__HOME__|${tmp}/home|g" '${machine}dev.pronto.cue-watchdog.plist' > '${tmp}/home/Library/LaunchAgents/dev.pronto.cue-watchdog.plist'`);
+    const run = async (dir, env = {}) => {
+      const o = await new Deno.Command("/bin/sh", {
+        args: [`${machine}status.sh`], clearEnv: true,
+        env: { PATH: `${tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: `${tmp}/home`, CUE_BUDGET_DIR: `${tmp}/${dir}`, CUE_PLAIN_DIRS: "", ...env }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(60_000),
+      }).output();
+      return { code: o.code, out: decode(o.stdout), err: decode(o.stderr) };
+    };
+    const plist = `${tmp}/home/Library/LaunchAgents/dev.pronto.cue-watchdog.plist`;
+    const current = await run("current");
+    const stale = await run("stale");
+    const missing = await run("missing");
+    const unloaded = await run("current", { FAKE_UNLOADED: "1" });
+    // Under mise the tool's own cue stands on the PATH behind the wrapper: it is what the wrapper runs, not a plain cue (PRONTO-3027).
+    await sh(`mkdir -p '${tmp}/mise/installs/github-cue-lang-cue/0.16.1' && printf '#!/bin/sh\\n' > '${tmp}/mise/installs/github-cue-lang-cue/0.16.1/cue' && chmod +x '${tmp}/mise/installs/github-cue-lang-cue/0.16.1/cue'`);
+    const mise = `${tmp}/mise/installs/github-cue-lang-cue/0.16.1`;
+    const rest = `${tmp}/bin:/usr/bin:/bin:/usr/sbin:/sbin`;
+    const behindWrapper = await run("current", { PATH: `${tmp}/current:${mise}:${rest}` });
+    const noWrapper = await run("current", { PATH: `${mise}:${rest}` });
+    const bothStale = await run("stale", { PATH: `${mise}:${rest}` });
+    await Deno.writeTextFile(plist, (await Deno.readTextFile(plist)).replace("<integer>10</integer>", "<integer>30</integer>"));
+    const oldPlist = await run("current");
+    return { current, stale, missing, unloaded, oldPlist, none: await run("none"), behindWrapper, noWrapper, bothStale };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// PRONTO-3027: `bin/pronto-machine plain-cue` against a prefix, a budget folder and a home of its own, Homebrew's
+// cue a stand-in (its link, its keg, a brew that unlinks and links as brew does and refuses to link over a file that is
+// no link). It takes the plain cue over, the script calls the wrapper with that keg's cue (stdin, arguments and the
+// exit code pass through, the claim is made), it fails closed without the wrapper, it finds no loop when the keg is
+// gone and mise has to give the cue, `status` says when the plain cue is unbudgeted, and `--remove` puts Homebrew's back.
+export async function plainCue() {
+  const tmp = await sh("mktemp -d");
+  const machine = new URL("../../machine/", import.meta.url).pathname;
+  const prefix = `${tmp}/prefix`;
+  const home2 = `${tmp}/home2`;
+  try {
+    await sh(`mkdir -p '${prefix}/bin' '${prefix}/Cellar/cue/0.18.0/bin' '${tmp}/budget' '${tmp}/home' '${tmp}/tools' '${tmp}/nodeno' '${tmp}/mise/shims' '${tmp}/work' '${home2}/.local/share/pronto'
+for f in cue slot.ts vetted.ts watchdog.sh; do cp -L '${machine}'$f '${tmp}/budget/'$f; done
+ln -s '${Deno.execPath()}' '${tmp}/tools/deno'
+mkdir -p '${prefix}/opt' && ln -s ../Cellar/cue/0.18.0 '${prefix}/opt/cue'
+ln -s ../Cellar/cue/0.18.0/bin/cue '${prefix}/bin/cue' && touch '${prefix}/.linked'
+printf '#!/bin/sh\\nexit 0\\n' > '${tmp}/tools/launchctl'
+printf '#!/bin/sh\\necho "$*" >> "$FAKE_BREW_LOG"\\nP=$FAKE_PREFIX\\ncase "$1" in\\n  --prefix) [ -n "$FAKE_PREFIX_FAIL" ] && exit 1; echo "$P" ;;\\n  list) [ -n "$FAKE_LIST_FAIL" ] && exit 1; echo "cue 0.18.0" ;;\\n  unlink) [ -n "$FAKE_UNLINK_FAIL" ] && exit 1; rm -f "$P/.linked"; [ -L "$P/bin/cue" ] && rm "$P/bin/cue"; exit 0 ;;\\n  link) [ -n "$FAKE_LINK_FAIL" ] && exit 1; [ -e "$P/.linked" ] && { echo "Already linked" >&2; exit 0; }; [ -e "$P/bin/cue" ] && { echo "Could not symlink bin/cue" >&2; exit 1; }; ln -s ../Cellar/cue/0.18.0/bin/cue "$P/bin/cue" && touch "$P/.linked" ;;\\nesac\\n' > '${tmp}/tools/brew'
+chmod +x '${tmp}/tools/brew' '${tmp}/tools/launchctl'
+ln -s '${tmp}/tools/brew' '${tmp}/nodeno/brew'`);
+    // The keg's cue: prints what it was asked and its stdin, exits FAKE_EXIT, or holds (FAKE_HOLD) until a TERM, which it notes.
+    await Deno.writeTextFile(`${prefix}/Cellar/cue/0.18.0/bin/cue`, `#!/bin/sh
+if [ -n "$FAKE_HOLD" ]; then
+  sleep 20 & s=$!
+  trap 'echo TERM >> "$FAKE_HOLD.signals"; kill $s; exit 143' TERM
+  echo started > "$FAKE_HOLD.started"
+  wait
+fi
+echo "real cue ($0) $*"
+[ "$3" = - ] && cat
+exit "\${FAKE_EXIT:-0}"
+`);
+    await sh(`chmod +x '${prefix}/Cellar/cue/0.18.0/bin/cue'`);
+    // mise exec, as the wrapper starts it again: the budget's folder, then Homebrew's keg, first on the PATH; and mise's shims dir has a cue shim.
+    await Deno.writeTextFile(`${tmp}/tools/mise`, `#!/bin/sh\necho x >> '${tmp}/mise-calls'\n[ "$1" = exec ] && shift\n[ "$1" = -- ] && shift\nPATH='${tmp}/budget:${prefix}/Cellar/cue/0.18.0/bin:${tmp}/tools:/usr/bin:/bin:/usr/sbin:/sbin' exec "$@"\n`);
+    await Deno.writeTextFile(`${tmp}/mise/shims/cue`, "#!/bin/sh\necho shim; exit 9\n");
+    await sh(`chmod +x '${tmp}/tools/mise' '${tmp}/mise/shims/cue'`);
+    const env = (more = {}) => ({
+      PATH: `${tmp}/tools:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: `${tmp}/home`, STACK_POOL: `${tmp}/pool`, CUE_MIN_FREE_PCT: "0", CUE_UNKNOWN_GB: "1",
+      CUE_BUDGET_DIR: `${tmp}/budget`, CUE_SHIM_DIR: `${prefix}/bin`, MISE_DATA_DIR: `${tmp}/mise`, FAKE_BREW_LOG: `${tmp}/brew.log`, FAKE_PREFIX: prefix, CUE_PLAIN_DIRS: "", ...more,
+    });
+    const run = async (cmd, args, more = {}, stdin = "") => {
+      const c = new Deno.Command(cmd, { args, cwd: `${tmp}/work`, clearEnv: true, env: env(more), stdin: "piped", stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(30_000) }).spawn();
+      const w = c.stdin.getWriter(); await w.write(new TextEncoder().encode(stdin)); await w.close();
+      const o = await c.output();
+      return { code: o.code, out: decode(o.stdout), err: decode(o.stderr) };
+    };
+    const installer = (more = {}, ...a) => run("/bin/sh", [`${machine}plain-cue.sh`, ...a], more);
+    const plainPath = `${prefix}/bin:${tmp}/tools:/usr/bin:/bin:/usr/sbin:/sbin`;
+    const plain = (more, stdin) => run(`${prefix}/bin/cue`, ["export", "./spec", "-"], { PATH: plainPath, ...more }, stdin);
+    const status = () => run("/bin/sh", [`${machine}status.sh`], { PATH: plainPath });
+    const brewLog = async () => (await Deno.readTextFile(`${tmp}/brew.log`).catch(() => "")).trim().split("\n").filter(Boolean);
+    const clearLog = () => Deno.writeTextFile(`${tmp}/brew.log`, "");
+    // Homebrew's state as at the start: its link, its record, no script.
+    const reset = async () => { await sh(`rm -f '${prefix}/bin/cue' '${prefix}/bin/.cue.prev'; ln -s ../Cellar/cue/0.18.0/bin/cue '${prefix}/bin/cue'; touch '${prefix}/.linked'`); await clearLog(); };
+    const isScript = () => sh(`cmp '${machine}cue-plain' '${prefix}/bin/cue' >/dev/null 2>&1 && echo script || echo no`);
+    const out = {};
+    out.unbudgeted = await status();
+    out.install = await installer();
+    out.afterInstallLog = await brewLog();
+    out.same = (await sh(`cmp '${machine}cue-plain' '${prefix}/bin/cue' && echo same`));
+    out.isLink = await sh(`[ -L '${prefix}/bin/cue' ] && echo link || echo file`);
+    out.notice = out.install.err;
+    out.again = await installer();
+    out.againLog = await brewLog();
+    out.run = await plain({ FAKE_EXIT: "7" }, "from stdin\n");
+    out.statusAfter = await status();
+    out.statusAfterClean = !/not budgeted/.test(out.statusAfter.out);
+    out.closed = await plain({ CUE_BUDGET_DIR: `${tmp}/nobudget` });
+    // A CUE_BUDGET_REAL that is the script, or a wrapper, is no real cue: the two would run each other for ever (the 30 s limit ends a loop in a 143).
+    out.loopSelf = await plain({ CUE_BUDGET_REAL: `${prefix}/bin/cue` });
+    out.loopWrapper = await plain({ CUE_BUDGET_REAL: `${tmp}/budget/cue` });
+    out.loopInstall = await installer({ CUE_BUDGET_REAL: `${prefix}/bin/cue` });
+    out.loopBare = await plain({ CUE_BUDGET_REAL: "cue" });
+    // A caller's CUE_BUDGET_REAL that is a real cue is the one that runs (a guard that dropped every value would pass the cases above).
+    await sh(`mkdir '${tmp}/other' && printf '#!/bin/sh\\necho "other cue $*"\\n' > '${tmp}/other/cue' && chmod +x '${tmp}/other/cue'`);
+    out.callerReal = await plain({ CUE_BUDGET_REAL: `${tmp}/other/cue` });
+    // A TERM to the script reaches cue: the script is the wrapper's process (exec), which stops its cue.
+    await Deno.remove(`${tmp}/hold.started`).catch(() => {});
+    const held = new Deno.Command(`${prefix}/bin/cue`, { args: ["export", "./hold"], cwd: `${tmp}/work`, clearEnv: true, env: env({ PATH: plainPath, CUE_UNKNOWN_GB: "0", FAKE_HOLD: `${tmp}/hold` }), stdin: "null", stdout: "piped", stderr: "piped" }).spawn();
+    for (let i = 0; i < 150; i++) { if (await Deno.stat(`${tmp}/hold.started`).then(() => true, () => false)) break; await new Promise((r) => setTimeout(r, 100)); }
+    held.kill("SIGTERM");
+    const heldOut = await held.output();
+    out.term = { code: heldOut.code, signals: (await Deno.readTextFile(`${tmp}/hold.signals`).catch(() => "")).trim() };
+    // Without deno or slot.ts the wrapper would run everything unbudgeted, and `cue version` would not show it: nothing is changed.
+    await reset();
+    out.noDeno = await installer({ PATH: `${tmp}/nodeno:/usr/bin:/bin:/usr/sbin:/sbin` });
+    out.noDenoLog = await brewLog();
+    out.noDenoLink = await sh(`readlink '${prefix}/bin/cue'`);
+    // A script named deno is no runtime: the check passes it over, as the wrapper does, and finds none.
+    await sh(`mkdir -p '${tmp}/standin' && ln -sf '${tmp}/tools/brew' '${tmp}/standin/brew' && printf '#!/bin/sh\\necho stand-in\\n' > '${tmp}/standin/deno' && chmod +x '${tmp}/standin/deno'`);
+    out.standInDeno = await installer({ PATH: `${tmp}/standin:/usr/bin:/bin:/usr/sbin:/sbin` });
+    out.standInDenoLink = await sh(`readlink '${prefix}/bin/cue'`);
+    // The check fails (a budget whose cue fails): before anything of Homebrew's is touched, so no brew call, and the link stays.
+    await sh(`mkdir '${tmp}/badbudget' && printf '#!/bin/sh\\nexit 1\\n' > '${tmp}/badbudget/cue' && cp '${tmp}/budget/slot.ts' '${tmp}/badbudget/' && chmod +x '${tmp}/badbudget/cue'`);
+    out.firstFail = await installer({ CUE_BUDGET_DIR: `${tmp}/badbudget` });
+    out.firstFailLink = await sh(`readlink '${prefix}/bin/cue'`);
+    out.firstFailLog = await brewLog();
+    out.firstFailLeft = await sh(`ls -A '${prefix}/bin' | tr '\\n' ' '`);
+    // A second install whose check fails leaves the earlier script, never an empty name.
+    await installer();
+    out.secondFail = await installer({ CUE_BUDGET_DIR: `${tmp}/badbudget` });
+    out.secondFailKept = await isScript();
+    out.secondFailLeft = await sh(`ls -A '${prefix}/bin' | tr '\\n' ' '`);
+    // The unlink fails after the script is in place: the name is the working script, and the message says the command.
+    await reset();
+    out.unlinkFail = await installer({ FAKE_UNLINK_FAIL: "1" });
+    out.unlinkFailKept = await isScript();
+    out.unlinkFailRun = await plain({});
+    // ... and --remove then, with Homebrew's record still saying linked, clears it and links.
+    out.midRemove = await installer({}, "--remove");
+    out.midLink = await sh(`readlink '${prefix}/bin/cue'`);
+    // A link that fails on --remove is an exit 1 that names the command, never a silent 0.
+    await reset();
+    await installer();
+    out.removeLinkFail = await installer({ FAKE_LINK_FAIL: "1" }, "--remove");
+    out.removeLinkFailKept = await isScript();
+    // A leftover .cue.new that cannot be written over: removed, and the install goes on; one that cannot be removed stops it before the name is touched.
+    await reset();
+    await sh(`printf x > '${prefix}/bin/.cue.new'; chmod 444 '${prefix}/bin/.cue.new'`);
+    out.readonlyLeft = await installer();
+    out.readonlyLeftScript = await isScript();
+    await reset();
+    await sh(`mkdir -p '${prefix}/bin/.cue.new/sub'`);
+    out.dirLeft = await installer();
+    out.dirLeftLink = await sh(`readlink '${prefix}/bin/cue'`);
+    out.dirLeftLog = await brewLog();
+    await sh(`rm -rf '${prefix}/bin/.cue.new'`);
+    // --remove with an unlink that fails, or a list that fails, while the keg is on disk: the script is put back, never a name with no cue.
+    await reset();
+    await installer({ FAKE_UNLINK_FAIL: "1" });
+    out.removeUnlinkFail = await installer({ FAKE_UNLINK_FAIL: "1" }, "--remove");
+    out.removeUnlinkFailKept = await isScript();
+    await reset();
+    await installer();
+    out.removeListFail = await installer({ FAKE_LIST_FAIL: "1" }, "--remove");
+    out.removeListFailKept = await isScript();
+    // The keg is gone (brew uninstall cue keeps this script): mise's shims go last on the PATH, mise exec gives the cue, once, no loop.
+    await reset();
+    await installer();
+    await sh(`rm '${prefix}/opt/cue' 2>/dev/null; rm -rf '${prefix}/opt'`);
+    out.noKeg = await plain({});
+    out.miseCalls = (await Deno.readTextFile(`${tmp}/mise-calls`).catch(() => "")).trim().split("\n").filter(Boolean).length;
+    await sh(`mkdir -p '${prefix}/opt' && ln -s ../Cellar/cue/0.18.0 '${prefix}/opt/cue'`);
+    await clearLog();
+    out.remove = await installer({}, "--remove");
+    out.removeLog = await brewLog();
+    out.afterRemove = await sh(`readlink '${prefix}/bin/cue'`);
+    out.removeAgain = await installer({}, "--remove");
+    // An install that stopped after the unlink (an earlier version's order): nothing at the name, the keg in place.
+    await sh(`rm -f '${prefix}/bin/cue' '${prefix}/.linked'`);
+    await clearLog();
+    out.stopped = await installer({}, "--remove");
+    out.stoppedLog = await brewLog();
+    out.stoppedLink = await sh(`readlink '${prefix}/bin/cue'`);
+    await sh(`rm -f '${prefix}/bin/cue' '${prefix}/.linked'`);
+    out.stoppedNoLink = await installer({ FAKE_LINK_FAIL: "1" }, "--remove");
+    // A cue that is neither Homebrew's link nor this script is left alone, by both.
+    await sh(`rm -f '${prefix}/bin/cue'; printf '#!/bin/sh\\necho mine\\n' > '${prefix}/bin/cue'; chmod +x '${prefix}/bin/cue'`);
+    out.foreign = await installer();
+    out.foreignRemove = await installer({}, "--remove");
+    out.foreignKept = await sh(`cat '${prefix}/bin/cue'`);
+    // `pronto-machine remove` (install.sh --remove) puts Homebrew's cue back before it deletes the budget, and stops before when it cannot.
+    const home2budget = `${home2}/.local/share/pronto/cue-budget`;
+    const removeEnv = { HOME: home2, CUE_BUDGET_DIR: home2budget, MISE_GLOBAL_CONFIG_FILE: `${home2}/mise.toml` };
+    const stage = async () => { await reset(); await sh(`rm -rf '${home2budget}'; mkdir -p '${home2budget}'; cp -L '${tmp}/budget/'* '${home2budget}/'`); await installer(removeEnv); };
+    await stage();
+    out.fullRemove = await run("/bin/sh", [`${machine}install.sh`, "--remove"], removeEnv);
+    out.fullRemoveLink = await sh(`readlink '${prefix}/bin/cue'`);
+    out.fullRemoveBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
+    await stage();
+    out.failedRemove = await run("/bin/sh", [`${machine}install.sh`, "--remove"], { ...removeEnv, FAKE_LINK_FAIL: "1" });
+    out.failedRemoveBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
+    out.failedRemoveScript = await isScript();
+    // The same under `pronto-machine remove`: with the record still saying linked and the unlink failing, the budget stays.
+    await reset();
+    await sh(`rm -rf '${home2budget}'; mkdir -p '${home2budget}'; cp -L '${tmp}/budget/'* '${home2budget}/'`);
+    await installer({ ...removeEnv, FAKE_UNLINK_FAIL: "1" });
+    out.removeUnlinkFull = await run("/bin/sh", [`${machine}install.sh`, "--remove"], { ...removeEnv, FAKE_UNLINK_FAIL: "1" });
+    out.removeUnlinkBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
+    // brew --prefix fails (a deleted current folder does it) while the script stands: remove cannot tell, so the budget and the script stay.
+    await reset();
+    await sh(`rm -rf '${home2budget}'; mkdir -p '${home2budget}'; cp -L '${tmp}/budget/'* '${home2budget}/'`);
+    await installer(removeEnv);
+    out.prefixFail = await run("/bin/sh", [`${machine}install.sh`, "--remove"], { ...removeEnv, CUE_SHIM_DIR: "", FAKE_PREFIX_FAIL: "1" });
+    out.prefixFailBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
+    out.prefixFailScript = await isScript();
+    // plain-cue never ran and someone unlinked Homebrew's cue on purpose: remove does not link it back.
+    await reset();
+    await sh(`rm -f '${prefix}/bin/cue' '${prefix}/.linked'; rm -rf '${home2budget}'; mkdir -p '${home2budget}'; cp -L '${tmp}/budget/'* '${home2budget}/'`);
+    out.neverRan = await run("/bin/sh", [`${machine}install.sh`, "--remove"], removeEnv);
+    out.neverRanLog = await brewLog();
+    out.neverRanName = await sh(`[ -e '${prefix}/bin/cue' ] || [ -L '${prefix}/bin/cue' ] && echo stands || echo absent`);
+    out.neverRanBudget = await sh(`[ -e '${home2budget}' ] && echo kept || echo gone`);
+    return out;
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// One pass of watchdog.sh (../../machine/watchdog.sh) on a process table given as data (CUE_WATCHDOG_PS_FILE), its pool
+// a folder of holders, its kill a stand-in that only writes the pid it was called with: no real process is looked at or
+// signalled. `table` rows are [pid, ppid, GB resident, cpu %, name]; `holders` are {dir, pid, weight} (weight null: no
+// record; the text is the record as slot.ts writes it); `pool` is "absent" or "unreadable" for a pool that is not there
+// or cannot be read; `file` is the machine's cue-mem-gb file; `stand` false leaves the stand-in out. It answers the pids
+// killed in order, the log's lines and the markers left.
+export async function watchdogPass({ table, holders = [], pool = "", file = "", env = {}, stand = true }) {
+  const tmp = await sh("mktemp -d");
+  const script = new URL("../../machine/watchdog.sh", import.meta.url).pathname;
+  try {
+    await sh(`mkdir -p '${tmp}/home/.config/pronto'`);
+    await Deno.writeTextFile(`${tmp}/table`, table.map(([p, pp, gb, cpu, comm]) => `${p} ${pp} ${Math.round(gb * 1048576)} ${cpu} ${comm}`).join("\n") + "\n");
+    await Deno.writeTextFile(`${tmp}/stand`, `#!/bin/sh\necho "$1" >> '${tmp}/kills'\n`);
+    await sh(`chmod +x '${tmp}/stand'`);
+    if (file) await Deno.writeTextFile(`${tmp}/home/.config/pronto/cue-mem-gb`, file);
+    if (pool !== "absent") {
+      await sh(`mkdir -p '${tmp}/pool'`);
+      for (const h of holders) {
+        await sh(`mkdir -p '${tmp}/pool/${h.dir}'`);
+        await Deno.writeTextFile(`${tmp}/pool/${h.dir}/pid`, String(h.pid));
+        if (h.weight !== null && h.weight !== undefined) await Deno.writeTextFile(`${tmp}/pool/${h.dir}/weight`, h.weight);
+      }
+      if (pool === "unreadable") await sh(`chmod 000 '${tmp}/pool'`);
+    }
+    const run = async () => (await new Deno.Command("bash", {
+      args: [script], clearEnv: true, stdout: "null", stderr: "null",
+      env: { HOME: `${tmp}/home`, CUE_WATCHDOG_PS_FILE: `${tmp}/table`, ...(stand ? { CUE_WATCHDOG_KILL: `${tmp}/stand` } : {}),
+        CUE_WATCHDOG_LEVEL: "100", CUE_WATCHDOG_SWAP_GB_NOW: "0", CUE_WATCHDOG_MAX_GB: "96", CUE_WATCHDOG_LOG: `${tmp}/log`, CUE_WATCHDOG_DIR: `${tmp}/state`,
+        CUE_WATCHDOG_POOLS: `${tmp}/pool`, ...env },
+    }).output()).code;
+    const code = await run();
+    const read = (f) => Deno.readTextFile(`${tmp}/${f}`).then((t) => t.split("\n").filter(Boolean), () => []);
+    return {
+      code, killed: (await read("kills")).map(Number), count: (await read("kills")).length, log: await read("log"),
+      markers: (await sh(`ls '${tmp}/state/killed' 2>/dev/null | sort -n`)).split("\n").filter(Boolean).map(Number),
+    };
+  } finally { await sh(`chmod -R u+rwx '${tmp}' 2>/dev/null; rm -rf '${tmp}'`); }
+}
+// Which watchdog markers put a killed claim in line again (slot.ts): pressure and total, never a cue's own size.
+export async function watchdogRequeue() {
+  const { requeues } = await import("../../harness/files/tests/slot.ts");
+  const { retryClaim, recordMem } = await import("../../harness/files/tests/slot.ts");
+  return {
+    total: requeues("total"), pressure: requeues("pressure"), over: requeues("over"), none: requeues(""),
+    // A 16 GB claim that peaked at 80 queues again with 80; its second kill, a kill for its own size and a job without a memory claim end the job.
+    first: retryClaim(1, 16, "SIGKILL", "total", 80), grown: retryClaim(1, 16, "SIGKILL", "pressure", 4), second: retryClaim(2, 80, "SIGKILL", "total", 80),
+    // What the second attempt's record says while the job holds 5, 17 and 90 GB (it was admitted with 80): never less than 80.
+    record: [5, 17, 90].map((gb) => recordMem(retryClaim(1, 16, "SIGKILL", "total", 80), gb)),
+    // The peak is rounded to two decimals before it is a claim.
+    rounded: retryClaim(1, 16, "SIGKILL", "total", 80.12345),
+    overKill: retryClaim(1, 16, "SIGKILL", "over", 80), noMem: retryClaim(1, 0, "SIGKILL", "total", 80), exited: retryClaim(1, 16, null, "total", 80),
+  };
+}
+// A job the watchdog killed for the total, queued again (PRONTO-4721): the retry's record, read while its command runs, still says
+// what it was admitted with (the first attempt's peak), not what the command holds now. The first attempt holds 150 MB, writes the
+// marker the watchdog leaves for its own pid and kills itself; the second (told apart by a flag file) idles and copies its own record.
+export async function retryRecord() {
+  const tmp = await sh("mktemp -d");
+  try {
+    await sh(`mkdir -p '${tmp}/pool' '${tmp}/home' '${tmp}/wd/killed'`);
+    const script = `
+      const t = ${JSON.stringify(tmp)}, d = Deno.env.get("STACK_POOL") + "/job-" + Deno.env.get("STACK_JOB");
+      const second = (() => { try { Deno.statSync(t + "/flag"); return true; } catch { return false; } })();
+      if (!second) {
+        Deno.writeTextFileSync(t + "/flag", "1");
+        const a = new Uint8Array(150 * 1024 * 1024); for (let i = 0; i < a.length; i += 4096) a[i] = 1;
+        await new Promise((r) => setTimeout(r, 2500));
+        // The buffer is read after the wait, so it is live (and resident) until the kill: unread, it can be collected and Linux gives its pages back.
+        if (a[4096] !== 1) throw new Error("buffer lost");
+        Deno.writeTextFileSync(t + "/wd/killed/" + Deno.pid, "total 0.1\\n");
+        Deno.kill(Deno.pid, "SIGKILL");
+        await new Promise((r) => setTimeout(r, 10000));
+      } else {
+        await new Promise((r) => setTimeout(r, 3000));
+        Deno.copyFileSync(d + "/weight", t + "/record");
+      }`;
+    const o = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--mem", "0.01", "--what", "retry record", "--", Deno.execPath(), "eval", "--no-config", "--no-lock", script],
+      env: { STACK_POOL: `${tmp}/pool`, HOME: `${tmp}/home`, CUE_WATCHDOG_DIR: `${tmp}/wd`, CUE_MIN_FREE_PCT: "0" }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(90_000),
+    }).output().catch(() => undefined);
+    const record = await sh(`cat '${tmp}/record' 2>/dev/null`);
+    const mem = / mem=([0-9.]+)/.exec(record)?.[1];
+    // The number, not only whether it is enough: a record with no mem= and one with a small mem= must not look alike.
+    return { code: o?.code ?? -1, said: /in line again/.test(decode(o?.stderr ?? new Uint8Array())), held: Number(mem) >= 0.1 ? true : `mem=${mem ?? "none"} record=${record.slice(0, 120)}` };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }

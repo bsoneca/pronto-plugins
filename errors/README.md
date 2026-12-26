@@ -94,7 +94,7 @@ run as `error_reports` and `error_reports_tester` without flag requirements.
 
 `detailFlag` (spec field, default none, never `flag`) names a second pronto-flags flag, asked the same way, which lets
 pronto-journeys' reporter send an error's message, top script frames, a browser tag and the screen in its beacon
-(`globalThis.__prontoErrorDetail`); off, pending or unnamed, an error leaves as its name alone. Name it in
+(`globalThis.__prontoErrorDetail`); off, pending, unnamed or unreadable, an error leaves as its name alone. The page shows the answer as `<html data-error-detail="on|off|failed">`: `failed` is a lookup that could not be read (a network failure, an HTTP error, invalid JSON), logged to the console apart from GlitchTip, and kept off for the page's life. Name it in
 flags_spec.cue as `default: false, local: true`; the plugin writes its scenario and its production check, which look
 for the browser tag in the beacon `detailBeacon` names (default `/telemetry`, the journeys endpoint).
 
