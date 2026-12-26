@@ -760,13 +760,46 @@ cases: "a flag server's answers: not found and disabled are off, a door that did
 		{call: "harness.ofrep", args: [500, {errorCode: "GENERAL"}], matches: "^threw", why: "a 5xx is no answer"},
 		{call: "harness.ofrep", args: [200, null], matches: "^threw 200 null", why: "a body that is no JSON"},
 		{call: "harness.ofrep", args: [404, {errorCode: "PARSE_ERROR"}], matches: "^threw", why: "only FLAG_NOT_FOUND is off"},
-		{call: "harness.allAbsent", args: [["a", "b"], ["a", "b"], "local"], holds: {fail: true, say: "the flag server has none of the 2 flags this run asked for (a, b): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it"}, why: "a flag server with no flags loaded, at hand: the run fails"},
-		{call: "harness.allAbsent", args: [["a"], ["a"], "local"], holds: {fail: true, say: "the flag server has none of the 1 flag this run asked for (a): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it"}, why: "a run that asked for one flag, not found, fails too"},
-		{call: "harness.allAbsent", args: [["a", "b"], ["a", "b"], "deployed"], holds: {fail: false, say: "the flag server has none of the 2 flags this run asked for (a, b): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it"}, why: "a deployed address says it and keeps the verdict"},
-		{call: "harness.allAbsent", args: [["a", "b"], ["a", "b"], "production"], holds: {fail: false, say: "the flag server has none of the 2 flags this run asked for (a, b): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it"}, why: "a release does not push a new flag: its production run is never failed for it"},
+		{call: "harness.ofrep", args: [404, {error: "no route"}], matches: "^threw 404", why: "a 404 that does not name FLAG_NOT_FOUND"},
+		{call: "harness.ofrep", args: [503, {key: "premium", errorCode: "FLAG_NOT_FOUND"}], matches: "^threw 503", why: "a 5xx is never an off, whatever its body says"},
+		{call: "harness.ofrep", args: [503, {key: "premium", reason: "DISABLED"}], matches: "^threw 503", why: "nor is a DISABLED answered with a 5xx"},
+		{call: "harness.ofrep", args: [502, null], matches: "^threw 502"},
+		{call: "harness.ofrep", args: [200, {key: "premium", errorCode: "FLAG_NOT_FOUND"}], matches: "^threw 200", why: "FLAG_NOT_FOUND is a 404's answer"},
+		{call: "harness.ofrep", args: [200, {key: "premium", value: "yes"}], matches: "^threw 200.*yes", why: "a value that is no boolean"},
+		{call: "harness.ofrep", args: [401, {error: "no"}], matches: "^threw 401"},
+		{call: "harness.ofrep", args: [200, {key: "premium", reason: "DISABLED"}], expect: "false", why: "flagd answers a disabled flag with no value: the flag's off"},
+		{call: "harness.allAbsent", args: [["a", "b"], ["a", "b"], "local"], holds: {fail: true, say: "the flag server has none of the 2 flags this run asked for (a, b): it answers FLAG_NOT_FOUND for each, so the steps behind them were skipped and what they test was not shown. Load the app's flags into it"}, why: "a flag server with no flags loaded, at hand: the run fails"},
+		{call: "harness.allAbsent", args: [["a"], ["a"], "local"], holds: {fail: true, say: "the flag server has none of the 1 flag this run asked for (a): it answers FLAG_NOT_FOUND for each, so the steps behind them were skipped and what they test was not shown. Load the app's flags into it"}, why: "a run that asked for one flag, not found, fails too"},
+		{call: "harness.allAbsent", args: [["a", "b"], ["a", "b"], "deployed"], holds: {fail: false, say: "the flag server has none of the 2 flags this run asked for (a, b): it answers FLAG_NOT_FOUND for each, so the steps behind them were skipped and what they test was not shown. Load the app's flags into it"}, why: "a deployed address says it and keeps the verdict"},
+		{call: "harness.allAbsent", args: [["a", "b"], ["a", "b"], "production"], holds: {fail: false, say: "the flag server has none of the 2 flags this run asked for (a, b): it answers FLAG_NOT_FOUND for each, so the steps behind them were skipped and what they test was not shown. Load the app's flags into it"}, why: "a release does not push a new flag: its production run is never failed for it"},
 		{call: "harness.allAbsent", args: [["a", "b"], ["b"], "local"], expect: null, why: "one flag absent on a node stays off, as before"},
 		{call: "harness.allAbsent", args: [["a", "b"], [], "local"], expect: null},
 		{call: "harness.allAbsent", args: [[], [], "local"], expect: null, why: "a run that asked for no flag shows nothing wrong"},
+	]
+}
+// The runner's own use of flagsAllAbsent, on a scratch app (tests/unit/harness.js declaredRunOutput, a gate run in a git app with its own HOME, whose server answers /ofrep/):
+// the exit, the verdict file, the by-hand records of what ran green, and the line it says. `f` is a flag the loaded server has, `s` one only a server has (the door's client
+// selector never serves it, so it is FLAG_NOT_FOUND there too).
+_flagdEnv: {INTEGRATE_LOCAL_DRIVERS: "all", HOME: "$DIR/home", SCENARIOS_VERDICT: "$DIR/verdict.json"}
+cases: "a run at hand whose flag server has none of its flags fails, writes no verdict and records nothing green": {
+	suite: "harness"
+	steps: [
+		{call: "harness.declaredRunOutput", args: [["gated"], _flagdEnv, "", "empty"], holds: {exit: 1, verdict: null, records: []}, why: "the step behind `f` was skipped for an absent flag: exit 1, no verdict (release-cron's judge reads none as inconclusive), no green record"},
+		{keep: "r"},
+		{get: "flagsLine", matches: "^✗ the flag server has none of the 1 flag this run asked for \\(f\\)"},
+	]
+}
+cases: "a run whose flag server has its flags runs, passes and records as before": {
+	suite: "harness"
+	steps: [
+		{call: "harness.declaredRunOutput", args: [["gated"], _flagdEnv, "", "loaded"], holds: {exit: 0, verdict: {passed: 1, failed: 0}, records: ["gated."], flagsLine: ""}},
+	]
+}
+cases: "a flag only a server has, asked through unless, is never found and skips nothing: the run is healthy": {
+	suite: "harness"
+	steps: [
+		{call: "harness.declaredRunOutput", args: [["unlessOnly"], _flagdEnv, "", "loaded"], holds: {exit: 0, verdict: {passed: 1, failed: 0}, records: ["unlessOnly."], flagsLine: ""}, why: "the loaded server answers FLAG_NOT_FOUND for `s`, and the step ran: nothing was skipped"},
+		{call: "harness.declaredRunOutput", args: [["unlessOnly"], _flagdEnv, "", "empty"], holds: {exit: 0, flagsLine: ""}, why: "an empty server asked only through unless passes: its steps did run"},
 	]
 }
 cases: "a read-only production page's requests: reads pass, a write to /auth or /crud refuses the run, other writes are aborted and ignored": {

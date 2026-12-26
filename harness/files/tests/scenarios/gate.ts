@@ -66,15 +66,17 @@ export function ofrepFlag(status: number, body: any): boolean {
 export const ofrepAbsent = (status: number, body: any): boolean =>
   body !== null && typeof body === "object" && status === 404 && body.errorCode === "FLAG_NOT_FOUND";
 
-// A flag server that has none of the flags a run asked for is a flag server with no flags loaded: every step behind a flag
-// would be skipped and the run would pass having tested nothing. Said when every flag asked for was not found; one flag
-// missing among others found is a node that lacks it, and the run goes on as before. A run that asked for no flag says nothing.
+// A flag server that has none of the flags a run asked for is a flag server with no flags loaded: the steps behind those flags
+// are skipped and the run can pass having tested nothing. Said when every flag asked for was not found; one flag missing among
+// others found is a node that lacks it, and the run goes on as before. A run that asked for no flag says nothing. The caller
+// asks it only of a run that skipped a step for an absent flag: a flag only a server has (client: false) is never found by the
+// door, and a run that asks only for it through `unless` skipped nothing.
 // Only a stack at hand fails on it: a plain flag push writes a new flag to production and a release does not, so a release's
 // own production run can find every flag it names not yet pushed, and a release is never held for a feature. Where the run is
 // deployed or on production, the same sentence is a warning (`fail: false`) and the run's verdict and green records stand.
 export function flagsAllAbsent(asked: string[], absent: string[], place: Place): { say: string; fail: boolean } | null {
   if (!asked.length || !asked.every((f) => absent.includes(f))) return null;
-  const say = `the flag server has none of the ${asked.length} flag${asked.length > 1 ? "s" : ""} this run asked for (${asked.join(", ")}): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it`;
+  const say = `the flag server has none of the ${asked.length} flag${asked.length > 1 ? "s" : ""} this run asked for (${asked.join(", ")}): it answers FLAG_NOT_FOUND for each, so the steps behind them were skipped and what they test was not shown. Load the app's flags into it`;
   return place === "local" ? { say, fail: true } : { say, fail: false };
 }
 

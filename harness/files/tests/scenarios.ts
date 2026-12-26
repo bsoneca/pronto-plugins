@@ -138,6 +138,10 @@ const pageErrorEntries: PageErrorEntry[] = [];
 const flags = new Map<string, Promise<boolean>>();
 // The flags this run asked the door for, and those it answered FLAG_NOT_FOUND for (flagsAllAbsent, settled at the end).
 const flagsAsked = new Set<string>(), flagsAbsent = new Set<string>();
+// Whether a step was skipped for a flag the door did not have (`flag` or `with`, never `unless`, whose steps run where a flag is off). A flag only a
+// server has (client: false: the door's selector never serves it) answers FLAG_NOT_FOUND on a loaded server, and a run that asks for nothing else
+// skipped nothing for it: only a skipped step shows a flag server with no flags.
+let flagsHid = false;
 // The door names flagd's account from the verified session alone (a Bearer token, its /auth/door), never from a
 // targetingKey in the body: the tester is asked for with the tester's own token, and not kept, since a page
 // signed out and signed in reads two values.
@@ -474,7 +478,7 @@ export class Run {
     const g = await stepGate(st as Gated, { place: placeOf(new URL(URL_).hostname, onProduction),
       kept: (k) => this.vars.get(k), flip: TESTER ? Deno.env.get("FLAG") : undefined, blobsReadOnly: Deno.env.get("SCENARIO_BLOBS") === "read" }, flagOn);
     if (g.onHere) this.onHere.add(g.onHere);
-    if (g.off) this.skipped.add(g.off);
+    if (g.off) { this.skipped.add(g.off); if (flagsAbsent.has(g.off)) flagsHid = true; }
     if (g.also) this.skipped.add(g.also);
     if (!g.run) { this.skippedSteps.add(st); return; }
     if (g.flip && st.flag !== undefined) {
@@ -1362,7 +1366,7 @@ const pageSettled = settlePageErrors(pageErrorEntries, spec.pageErrors?.reportOn
 const pageErrorIds = new Set(pageSettled.failedIds);
 const { failedAll, green } = settleRun({ ran, failed, pageErrorIds: pageSettled.failedIds, pageErrors: pageSettled.blocking, browser: browserClosing });
 // A run at hand whose flag server had none of its flags showed nothing behind them: no scenario of it is recorded green.
-const noFlags = flagsAllAbsent([...flagsAsked], [...flagsAbsent], placeOf(new URL(URL_).hostname, onProduction));
+const noFlags = !flagsHid ? null : flagsAllAbsent([...flagsAsked], [...flagsAbsent], placeOf(new URL(URL_).hostname, onProduction));
 if (noFlags) console.log(`${noFlags.fail ? "✗" : "⚠"} ${noFlags.say}`);
 selection.commit(noFlags?.fail ? [] : green, [...failedAll]);
 // What blocks: every failure but the known gaps', which are said apart.
@@ -1372,7 +1376,8 @@ const { blocking, knownGaps } = splitFailures(failedAll, gapped, pageErrorIds);
 // A verdict that cannot be written (a full disk) is said; a run that otherwise passed then exits 3, "no verdict",
 // never 1, so a bisect (rehearse.ts) cannot blame a healthy commit for it (PRONTO-683).
 let verdictUnwritten = false;
-if (verdictFile) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: selection.cached.length, byOtherLane: shared ? selection.run.length - ran.length - noGpu.length : 0, skipped: skipped.length + noGpu.length, failed: blocking.length, failedIds: blocking.sort(), knownGaps }); }
+// A run that fails for its flag server has no verdict: its old one was removed at the start, and a caller that reads one (release-cron) then judges nothing.
+if (verdictFile && !noFlags?.fail) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: selection.cached.length, byOtherLane: shared ? selection.run.length - ran.length - noGpu.length : 0, skipped: skipped.length + noGpu.length, failed: blocking.length, failedIds: blocking.sort(), knownGaps }); }
 catch (e) { verdictUnwritten = true; console.error(`scenarios: the verdict could not be written to ${verdictFile}: ${e}`); }
 console.log(`scenarios: ${ran.length - failedAll.size} passed (${selection.cached.length} cached${shared ? `, ${selection.run.length - ran.length - noGpu.length} run by another lane` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}${noGpu.length ? `, ${noGpu.length} not run here (need a GPU: ${noGpu.join(", ")})` : ""}), ${blocking.length} failed${knownGaps.length ? `, ${knownGaps.length} known gap${knownGaps.length > 1 ? "s" : ""} (${knownGaps.join(", ")})` : ""}, in ${Math.round((Date.now() - t0) / 1000)}s`);
 if (pageSettled.printed) console.log(pageSettled.printed);
