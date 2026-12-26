@@ -189,6 +189,12 @@ review_sh 'gh api -X POST repos/a/b/issues/1/comments > /dev/null 2>&1 || true' 
 pg=$(commit 'gh write')
 "$r" pin "$app" "$pg" "$up" > "$root/ping.json"
 refused 'could not be made whole' "$r" input "$root/ping.json" "$("$r" digest "$root/ping.json")" "$up" "$work" "$s" "$rev"
+# harness.sh vouches for a pin move from pronto-plugins' newest merged pull requests only, so its refusal of an old move can come with time alone.
+review_sh 'echo "harness: .github/harness.pin (abc) is not a forward move on pronto-plugins main (off main, or older): its copies are reviewed in full" >&2' \
+  > "$app/.github/codex-review/review.sh"
+pm=$(commit 'unconfirmed pin move')
+"$r" pin "$app" "$pm" "$up" > "$root/pinm.json"
+refused 'a pin move could not be confirmed' "$r" input "$root/pinm.json" "$("$r" digest "$root/pinm.json")" "$up" "$work" "$s" "$rev"
 
 # Nothing leaves the machine: a review.sh that tries to reach a local listener, read a token and write outside its scratch
 # does all three when run directly, and none under reviewer.sh.
