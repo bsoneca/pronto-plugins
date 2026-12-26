@@ -14,6 +14,9 @@ package externalsecret
 	// the words of the CRD's own refusal, for a case the served ExternalSecret CRD's schema refuses before any policy runs (an unknown field, a required value): the API-server half of
 	// admission_test.nu expects that and not the policy's
 	crd?: string
+	// a case only the engine's check refuses (tenant.nu holds the exact Secret name of the release, which a policy cannot know): the admission policies admit it, in both halves of
+	// admission_test.nu, and the engine's check is what refuses a release that goes through it
+	engineOnly?: true
 }
 
 // A tenant's Password generator (PRONTO-2147, #TenantExternalSecret.passwordKeys), held the same ways as an ExternalSecret.
@@ -111,7 +114,7 @@ package externalsecret
 	}
 	refused: "writes the database Secret with a template source and a key of its own": {
 		name: "app-db-postgres"
-		object: spec: target: template: {templateFrom: [{secret: name: "other"}], data: {username: "postgres", password: "{{ .P }}", extra: "x"}}
+		object: spec: target: template: {templateFrom: [{secret: {name: "other", items: [{key: "password"}]}}], data: {username: "postgres", password: "{{ .P }}", extra: "x"}}
 		says: [
 			"ExternalSecret/app-db-postgres sets spec.target.template.templateFrom on a database Secret (#TenantExternalSecret)",
 			"ExternalSecret/app-db-postgres sets spec.target.template.data.extra on a database Secret, which holds only username and password (#TenantExternalSecret)",
@@ -120,6 +123,7 @@ package externalsecret
 	refused: "writes another release's database Secret": {
 		name: "other-db-postgres"
 		object: spec: target: creationPolicy: "Owner"
+		engineOnly: true
 		says: ["ExternalSecret/other-db-postgres writes a database Secret that is not app-db-postgres: a tenant's database is the release's own (#TenantExternalSecret)"]
 	}
 
