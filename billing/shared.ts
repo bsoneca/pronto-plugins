@@ -72,16 +72,17 @@ export async function readCapped(stream: ReadableStream<Uint8Array> | null, max:
 export const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
-/** The address of the visitor a request came from, for a per-client limit: the `cf-connecting-ip` the node's Cloudflare
- * tunnel sets, when it is an IP address; else `fallback` (the connection's own address where the caller has one).
- * `X-Forwarded-For` is not read: its last entry is the proxy in front, the same for every visitor. The address is
- * the limit's key: an IPv6 address is its /64 (one visitor holds a whole one), an IPv4-mapped one is the IPv4 address. */
-export function clientAddress(req: Request, fallback = ""): string {
+/** The client address a per-client limit is keyed on. With `tunnel` set, the node's Cloudflare tunnel supplies it as
+ * `cf-connecting-ip`: that header's value when it is a single IP address, else `fallback` (the connection's own address
+ * where the caller has one). Without it, the last `X-Forwarded-For` entry, else `fallback`. A tunnel address is the
+ * limit's key as `limitKey` gives it. */
+export function clientAddress(req: Request, fallback = "", tunnel = false): string {
+  if (!tunnel) return req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || fallback;
   const v = req.headers.get("cf-connecting-ip")?.trim() ?? "";
   return limitKey(isIP(v) ? v : fallback);
 }
 
-/** What a limit keys an address on; a value that is no IPv6 address is returned as it is. */
+/** The key of an address: an IPv6 address is its /64, an IPv4-mapped one its IPv4 address; any other value is its own key. */
 export function limitKey(addr: string): string {
   if (isIP(addr) !== 6) return addr;
   let text = addr.split("%")[0].toLowerCase();

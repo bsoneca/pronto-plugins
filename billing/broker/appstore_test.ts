@@ -8,6 +8,7 @@ import { bodyLimitOf, endpointRefusal, stripe as stripeClient, withCappedBody } 
 import { broker, twoModes } from "./main.ts";
 import { type AppStoreConfig, appstore, appstoreConfigFrom, checkSandboxApps, heldOf, importApiKey, merged, verifySigned } from "./appstore.ts";
 import { MemoryStore } from "./store.ts";
+import { RULES } from "../rules.ts";
 import { apiKeyPem, type Chain, makeChain, notification, transaction } from "./appstore_fixture.ts";
 
 function assertEquals(a: unknown, b: unknown, m = "") {
@@ -28,7 +29,7 @@ const key = await apiKeyPem();
 
 interface Held { status: number; tx: Record<string, unknown>; renewal?: Record<string, unknown>; renewalSigner?: Chain }
 
-async function setup(o: { sandbox?: boolean; off?: boolean } = {}) {
+async function setup(o: { sandbox?: boolean; off?: boolean; tunnel?: boolean; doorAsked?: boolean } = {}) {
   const config: AppStoreConfig = {
     apps: [{ bundleId: BUNDLE, tenant: A, products: { [PREMIUM]: "analysis" }, sandbox: o.sandbox === true }, { bundleId: OTHER_BUNDLE, tenant: B, products: { [PREMIUM]: "analysis" }, sandbox: false }],
     roots: [chain.rootPem], issuerId: "11111111-2222-3333-4444-555555555555", keyId: "TESTKEY123", key: await importApiKey(key),
@@ -70,15 +71,48 @@ async function setup(o: { sandbox?: boolean; off?: boolean } = {}) {
     return new Response("", { status: 404 });
   }) as typeof fetch;
   const store = new MemoryStore();
-  const handler = await broker({ issuer: ISSUER, secret: "s".repeat(32), stripe: door, webhookSecret: fake.webhookSecret, fetcher, cacheMs: 0, store, ...(o.off ? {} : { appstore: config }) });
+  const handler = await broker({ issuer: ISSUER, secret: "s".repeat(32), stripe: door, webhookSecret: fake.webhookSecret, fetcher, cacheMs: 0, store, tunnelAddress: o.tunnel, doorAsked: o.doorAsked, ...(o.off ? {} : { appstore: config }) });
   const keys = brokerKeys(ISSUER, fetcher, 0);
   const post = (path: string, body: unknown) => handler(new Request(`${ISSUER}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+  // A POST on a connection from `from`, with the headers given.
+  const send = (path: string, headers: Record<string, string>, from: string) => handler(
+    new Request(`${ISSUER}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ tenant: A, account: ANA }) }),
+    { remoteAddr: { transport: "tcp", hostname: from, port: 1 } } as Deno.ServeHandlerInfo,
+  ).then(async (r) => { await r.body?.cancel(); return r.status; });
   const claim = async (tx: Record<string, unknown>, over: Record<string, unknown> = {}, signer: Chain = chain) =>
     post("/appstore/transaction", { tenant: A, account: ANA, transaction: await signer.sign(tx), ...over });
   const note = async (n: Record<string, unknown>, signer: Chain = chain) => post("/appstore", { signedPayload: await signer.sign(n) });
   // Apple holds a subscription: the transaction as its server answers it, and its status.
   const hold = (id: string, status: number, tx: Record<string, unknown>, extra: Partial<Held> = {}) => apple.held.set(id, [{ status, tx, ...extra }]);
-  return { config, apple, tenants, post, claim, note, hold, handler, fake, keys, store, fetcher };
+  return { config, apple, tenants, post, send, claim, note, hold, handler, fake, keys, store, fetcher };
+}
+
+// The client-address limits of the routes anyone can reach: a minute's calls for each address, by the tunnel's
+// cf-connecting-ip with the setting, else by the last X-Forwarded-For entry; the connection's address when there is none.
+for (const [path, per] of [["/checkout", 60], ["/probe", 60], ["/route", RULES.routeLimits.perClient], ["/appstore/transaction", 60]] as const) {
+  Deno.test(`${path}: the limit is keyed on the client address, by the tunnel setting`, async () => {
+    const on = await setup({ tunnel: true, doorAsked: true });
+    const fill = async (s: typeof on, headers: Record<string, string>, from: string) => {
+      for (let i = 0; i < per; i++) assertEquals((await s.send(path, headers, from)) === 429, false, `call ${i + 1}`);
+    };
+    // With the setting: cf-connecting-ip is the key; X-Forwarded-For is not read.
+    await fill(on, { "cf-connecting-ip": "1.1.1.1", "x-forwarded-for": "10.0.0.7" }, "10.0.0.1");
+    assertEquals(await on.send(path, { "cf-connecting-ip": "1.1.1.1", "x-forwarded-for": "10.0.0.8" }, "10.0.0.2"), 429, "same address, other forwarded-for and connection");
+    assertEquals((await on.send(path, { "cf-connecting-ip": "2.2.2.2", "x-forwarded-for": "10.0.0.7" }, "10.0.0.1")) === 429, false, "another address");
+    // Two addresses in one header are no address: the connection's is the key. Without a header, the connection's is the key.
+    const conn = await setup({ tunnel: true, doorAsked: true });
+    await fill(conn, {}, "8.8.8.8");
+    assertEquals(await conn.send(path, { "cf-connecting-ip": "1.1.1.1, 2.2.2.2" }, "8.8.8.8"), 429, "the connection's address is spent");
+    assertEquals((await conn.send(path, { "cf-connecting-ip": "1.1.1.1, 2.2.2.2" }, "8.8.4.4")) === 429, false, "another connection");
+    // Without the setting: the last X-Forwarded-For entry is the key; cf-connecting-ip is not read.
+    const off = await setup({ doorAsked: true });
+    await fill(off, { "x-forwarded-for": "7.7.7.7, 10.0.0.7", "cf-connecting-ip": "3.3.3.3" }, "10.0.0.1");
+    assertEquals(await off.send(path, { "x-forwarded-for": "6.6.6.6, 10.0.0.7", "cf-connecting-ip": "4.4.4.4" }, "10.0.0.2"), 429, "same last entry");
+    assertEquals((await off.send(path, { "x-forwarded-for": "7.7.7.7, 10.0.0.9", "cf-connecting-ip": "3.3.3.3" }, "10.0.0.1")) === 429, false, "another last entry");
+    const bare = await setup({ doorAsked: true });
+    await fill(bare, {}, "9.9.9.9");
+    assertEquals(await bare.send(path, {}, "9.9.9.9"), 429, "no header: the connection's address");
+  });
 }
 
 const live = (id: string, over: Partial<Parameters<typeof transaction>[0]> = {}) => transaction({ transactionId: id, appAccountToken: ANA, ...over });

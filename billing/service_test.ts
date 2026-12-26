@@ -749,7 +749,7 @@ Deno.test("a configured strict flag that cannot be asked fails a trial request i
 
 Deno.test("GET /billing/route meters an anonymous probe before it reaches flagd or the broker", async () => {
   const t = trialStage();
-  const svc = t.make({ doorFlag: "stripe_door" });
+  const svc = t.make({ doorFlag: "stripe_door", tunnelAddress: true });
   const get = () => svc(new Request("https://a.example/billing/route", { headers: { "cf-connecting-ip": "9.9.9.9" } }));
   const statuses: number[] = [];
   for (let i = 0; i < 31; i++) {
@@ -761,24 +761,31 @@ Deno.test("GET /billing/route meters an anonymous probe before it reaches flagd 
   eq([t.doorAsks.length, t.broker.length], [30, 30], "the refused one reached neither flagd nor the broker");
 });
 
-Deno.test("GET /billing/route keeps each visitor's quota apart behind one proxy, and takes no address from a caller's own header", async () => {
-  const t = trialStage();
-  const svc = t.make({ doorFlag: "stripe_door" });
-  // The proxy in front is the last X-Forwarded-For entry for everyone; the tunnel's header names the visitor.
-  const get = async (h: Record<string, string>) => { const r = await svc(new Request("https://a.example/billing/route", { headers: { "x-forwarded-for": "10.0.0.7", ...h } })); await r.body?.cancel(); return r.status; };
-  for (let i = 0; i < RULES.routeLimits.perClient; i++) eq(await get({ "cf-connecting-ip": "1.1.1.1" }), 200);
-  eq(await get({ "cf-connecting-ip": "1.1.1.1" }), 429, "one visitor is at their quota");
-  eq(await get({ "cf-connecting-ip": "2.2.2.2" }), 200, "another visitor behind the same proxy is not");
-  eq(await get({ "cf-connecting-ip": "1.1.1.1", "x-forwarded-for": "5.5.5.5" }), 429, "X-Forwarded-For does not choose the bucket");
-  // No address (or one that is not an address): everyone shares the one unaddressed bucket, still limited.
-  eq(await get({ "cf-connecting-ip": "not an address" }), 200);
-  for (let i = 1; i < RULES.routeLimits.perClient; i++) await get({});
-  eq(await get({ "cf-connecting-ip": "x" }), 429, "the unaddressed bucket is limited too");
+Deno.test("GET /billing/route's limit is keyed on the client address: cf-connecting-ip with the tunnel setting, the last X-Forwarded-For entry without", async () => {
+  const run = (tunnelAddress: boolean | undefined) => {
+    const t = trialStage();
+    const svc = t.make({ doorFlag: "stripe_door", tunnelAddress });
+    const get = async (h: Record<string, string>) => { const r = await svc(new Request("https://a.example/billing/route", { headers: h })); await r.body?.cancel(); return r.status; };
+    return get;
+  };
+  const n = RULES.routeLimits.perClient;
+  const on = await run(true);
+  for (let i = 0; i < n; i++) eq(await on({ "x-forwarded-for": "10.0.0.7", "cf-connecting-ip": "1.1.1.1" }), 200);
+  eq(await on({ "x-forwarded-for": "10.0.0.7", "cf-connecting-ip": "1.1.1.1" }), 429, "one address is at its quota");
+  eq(await on({ "x-forwarded-for": "10.0.0.7", "cf-connecting-ip": "2.2.2.2" }), 200, "another address is not");
+  eq(await on({ "x-forwarded-for": "5.5.5.5", "cf-connecting-ip": "1.1.1.1" }), 429, "X-Forwarded-For does not choose the key");
+  eq(await on({ "cf-connecting-ip": "1.1.1.1, 2.2.2.2" }), 200, "two addresses in one header are no address: the empty key");
+  for (let i = 1; i < n; i++) await on({ "cf-connecting-ip": "not an address" });
+  eq(await on({}), 429, "the empty key is limited too");
+  const off = await run(undefined);
+  for (let i = 0; i < n; i++) eq(await off({ "x-forwarded-for": "9.9.9.9, 10.0.0.7", "cf-connecting-ip": `3.3.3.${i}` }), 200);
+  eq(await off({ "x-forwarded-for": "8.8.8.8, 10.0.0.7", "cf-connecting-ip": "3.3.3.99" }), 429, "without the setting the last X-Forwarded-For entry is the key, whatever cf-connecting-ip says");
+  eq(await off({ "x-forwarded-for": "8.8.8.8, 11.0.0.7" }), 200, "another last entry is another key");
 });
 
 Deno.test("GET /billing/route keys an IPv6 visitor on its /64 and an IPv4-mapped one on its IPv4 address", async () => {
   const t = trialStage();
-  const svc = t.make({ doorFlag: "stripe_door" });
+  const svc = t.make({ doorFlag: "stripe_door", tunnelAddress: true });
   const get = async (ip: string) => { const r = await svc(new Request("https://a.example/billing/route", { headers: { "cf-connecting-ip": ip } })); await r.body?.cancel(); return r.status; };
   const n = RULES.routeLimits.perClient;
   // Addresses of one /64, written differently, spend one quota; the next /64 has its own.
@@ -811,7 +818,7 @@ Deno.test("a failed first strict-flag lookup, with a grants error outstanding, i
 
 Deno.test("the route meter's window is rules.cue's: a client is let through again once it has passed", async () => {
   const t = trialStage();
-  const svc = t.make({ doorFlag: "stripe_door" });
+  const svc = t.make({ doorFlag: "stripe_door", tunnelAddress: true });
   const now = Date.now;
   let skew = 0;
   Date.now = () => now() + skew;

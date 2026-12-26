@@ -114,6 +114,8 @@ export async function broker(p: {
   doorAsked?: boolean;
   /** The App Store as a second source of entitlements (appstore.ts): off, and its routes 404, unless given. */
   appstore?: AppStoreConfig;
+  /** Whether the client address is the `cf-connecting-ip` of the node's tunnel (BILLING_TUNNEL_ADDRESS, set by metal.nu). */
+  tunnelAddress?: boolean;
 }) {
   const issuer = p.issuer.replace(/\/$/, "");
   // A broker on a developer's machine serves tenants there too.
@@ -132,10 +134,11 @@ export async function broker(p: {
   // The anonymous route probe has limiters of its own: it never spends a player's checkout, trial or probe quota.
   const routeClient = (c: string) => store.take(`route client ${mode}`, c, RULES.routeLimits.perClient, RULES.routeLimits.windowMs);
   const routeAll = () => store.take(`route all ${mode}`, "all", RULES.routeLimits.global, RULES.routeLimits.windowMs);
-  const perClient = (c: string) => store.take(`client ${mode}`, c, 20, 60_000);
-  // A trial route's own: a tenant's calls all leave from one address, so this is generous, and it is
-  // taken before a ticket is tried, which a junk one must not spend the tenant's bucket on.
-  const trialClient = (c: string) => store.take(`trial client ${mode}`, c, 60, 60_000);
+  // Calls a minute for each client address, over every tenant that calls from it.
+  const perClient = (c: string) => store.take(`client ${mode}`, c, 60, 60_000);
+  // A trial route's own: the calls of all the tenants that reach the broker from one address count together, so
+  // this is three times the checkout's, and it is taken before a ticket is tried, which a junk one must not spend the tenant's bucket on.
+  const trialClient = (c: string) => store.take(`trial client ${mode}`, c, 180, 60_000);
   // Each entitlement newer than every one before it, from any replica, though two are signed in one
   // millisecond.
   const nextVer = () => store.tick("ver", Date.now());
@@ -803,8 +806,7 @@ export async function broker(p: {
     });
   }
 
-  // The visitor's address from the tunnel; a connection that did not come through it is its own address.
-  const clientOf = (req: Request, info?: Deno.ServeHandlerInfo) => clientAddress(req, (info?.remoteAddr as Deno.NetAddr | undefined)?.hostname ?? "");
+  const clientOf = (req: Request, info?: Deno.ServeHandlerInfo) => clientAddress(req, (info?.remoteAddr as Deno.NetAddr | undefined)?.hostname ?? "", p.tunnelAddress);
 
   return async function handler(req: Request, info?: Deno.ServeHandlerInfo): Promise<Response> {
     const url = new URL(req.url);
@@ -923,7 +925,7 @@ if (import.meta.main) {
     throw new Error("BILLING_SIGNING_KEY is required with DATABASE_URL: replicas of one database must sign with one key");
   }
   const settings = {
-    issuer, secret, signingKey: env("BILLING_SIGNING_KEY"), feePercent: Number(env("BILLING_FEE_PERCENT") ?? 0), store: await storeFrom(env), doorAsked: env("STRIPE_DOOR_ASKED") === "1",
+    issuer, secret, signingKey: env("BILLING_SIGNING_KEY"), feePercent: Number(env("BILLING_FEE_PERCENT") ?? 0), store: await storeFrom(env), doorAsked: env("STRIPE_DOOR_ASKED") === "1", tunnelAddress: env("BILLING_TUNNEL_ADDRESS") === "1",
     appstore: await appstoreConfigFrom(env),
   };
   // A live broker serves a sandbox app only for a tenant it holds in Stripe's sandbox (L1): refused at start, not at the first purchase.

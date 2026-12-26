@@ -253,7 +253,7 @@ export def main [
 	if not ($fee >= 0 and $fee < 100) { error make {msg: "--fee is a percentage under 100"} }
 	let sandbox = ($sandbox_tenants | is-not-empty)
 	let keys = ($live_secrets ++ (if $sandbox { $sandbox_secrets } else { [] }))
-	let settings = ([{name: "BILLING_FEE_PERCENT", value: ($fee | into string)}] ++ (if $sandbox { [{name: "BILLING_SANDBOX_TENANTS", value: $sandbox_tenants}] } else { [] }))
+	let settings = ([{name: "BILLING_FEE_PERCENT", value: ($fee | into string)} {name: "BILLING_TUNNEL_ADDRESS", value: "1"}] ++ (if $sandbox { [{name: "BILLING_SANDBOX_TENANTS", value: $sandbox_tenants}] } else { [] }))
 	let kubectl = $"env KUBECONFIG=($kubeconfig) kubectl"
 	let remote = {|cmd: string| let r = ($in | ^ssh -o BatchMode=yes $ssh $cmd | complete); checked $r $cmd }
 	let yaml = (manifests --domain $domain --sources (sources) --settings $settings --secrets ($keys | get var) --namespace $namespace --name $service --door-asked=$door_asked --backup $backup --backup-endpoint $backup_endpoint)
