@@ -2,7 +2,9 @@
 // proposed patch. The patch is hostile code. Each gate step runs under
 // hostile.sb, as the root of a run the harness's macOS owner ends with
 // everything it started, within one deadline. The verdict is the exit status
-// this process observes. The steps' output is kept for people and never read.
+// this process observes, never the steps' output, which is capped and deleted
+// with the run. Patched code still sets the exit status of a step that runs
+// it: kept.js's planted defects judge whether a pass means anything.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
@@ -28,9 +30,17 @@ export function readable(bytes) {
   if (!bytes.length || bytes.length > LIMIT) return 'size';
   let text;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return 'binary'; }
-  if (/^(?:GIT binary patch|Binary files )/m.test(text) || /[\0\r]/.test(text)) return 'binary';
-  for (const [, a, b] of text.matchAll(/^(?:(?:new file|deleted file|old|new) mode (\d+)|index \S+ (\d+))$/gm)) {
-    if (!['100644', '100755'].includes(a ?? b)) return 'mode';
+  if (/^(?:GIT binary patch|Binary files )/m.test(text)) return 'binary';
+  // Control characters and invisible or reordering marks hide text on screen.
+  if (/[\x00-\x08\x0b-\x1f\x7f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(text)) return 'hidden';
+  // git reads a mode with spaces around it, and an index line with or without one.
+  for (const line of text.split('\n')) {
+    const header = /^(index|(?:new file|deleted file|old|new) mode)\b(.*)$/.exec(line);
+    if (!header) continue;
+    const words = header[2].trim().split(/\s+/).filter(Boolean);
+    const index = header[1] === 'index';
+    const modes = index ? words.slice(1) : words;
+    if (modes.length > 1 || (!index && !modes.length) || !modes.every(mode => ['100644', '100755'].includes(mode))) return 'mode';
   }
   return null;
 }
@@ -90,7 +100,8 @@ function intruder(sys, rootpid, { base, count }) {
 export async function step({ root, cmd, sb, path, ports, deadline, log, own = true, sandbox = true }) {
   const remaining = deadline - Date.now();
   if (remaining <= 0) return { exit: 124, outcome: 'timeout' };
-  const argv = ['/bin/sh', '-c', 'exec "$@" < /dev/null > "$0" 2>&1', log,
+  // The output goes through a pipe to a capped file: a patch cannot fill the disk.
+  const argv = ['/bin/sh', '-c', 'set -o pipefail; "$@" < /dev/null 2>&1 | /usr/bin/head -c 1048576 > "$0"', log,
     '/usr/bin/env', '-i', `HOME=${root}/home`, `TMPDIR=${root}/tmp/`, `PATH=${path}`, `DENO_DIR=${root}/deno`, 'DENO_NO_UPDATE_CHECK=1',
     ...sandbox ? ['/usr/bin/sandbox-exec', '-D', `ROOT=${root}`, '-f', sb] : [], ...cmd];
   if (!own) {
@@ -115,8 +126,8 @@ export async function step({ root, cmd, sb, path, ports, deadline, log, own = tr
       sys, control, rootOut, cwd: `${root}/repo`, pgroup: true, grace: 1000, termMs: 1000,
       timeoutMs: Number.isFinite(remaining) ? remaining : undefined, what: 'Evolution hostile step',
     });
-    const outcome = !result.owned ? 'unowned' : intruded ? 'intrusion' : result.leftovers.length || result.failed.length ? 'leftover' :
-      result.code === 124 ? 'timeout' : result.code === 0 ? 'passed' : 'failed';
+    const outcome = !result.owned ? 'unowned' : intruded ? 'intrusion' : result.code === 124 ? 'timeout' :
+      result.leftovers.length || result.failed.length ? 'leftover' : result.code === 0 ? 'passed' : 'failed';
     return { exit: result.code, outcome };
   } finally { clearInterval(watch); }
 }
@@ -134,14 +145,19 @@ async function gate(control, name, patch, run) {
   if (patch && git(`${root}/repo`, ['apply', '--whitespace=nowarn', '-'], patch).status !== 0) return { outcome: 'refused', reason: 'apply' };
   git(`${root}/repo`, ['add', '-fA', '.']);
   const tree = git(`${root}/repo`, ['write-tree']).stdout.toString().trim();
-  // macOS gives every process launchd's port, and no profile closes it. A
-  // patch that can read this user's launchd jobs, with their environments,
-  // reaches a host service, so it does not run.
+  // No Seatbelt profile closes these, so a patch does not run while the
+  // probe finds one open: another process's arguments and environment, a
+  // child that disclaims the owner, and launchd's jobs.
   if (patch) {
-    for (const domain of ['gui', 'user']) {
-      const probe = await step({ ...run, root, cmd: ['/bin/launchctl', 'print', `${domain}/${Deno.uid()}`], log: `${control}/${name}.launchd`, deadline: Date.now() + 10000 });
-      if (probe.outcome !== 'failed') return { tree, steps: [], outcome: 'exposed' };
-    }
+    const deno = Deno.realPathSync(Deno.execPath());
+    const sb = `${control}/probe.sb`;
+    Deno.writeTextFileSync(sb, profile({ tools: [...run.tools, deno.slice(0, deno.lastIndexOf('/'))], ports: run.ports }));
+    Deno.copyFileSync(new URL('./hostile-probe.js', import.meta.url), `${root}/probe.js`);
+    const log = `${control}/${name}.probe`;
+    const probe = await step({ ...run, sb, root, cmd: [deno, 'run', '--no-config', '-A', `${root}/probe.js`, String(Deno.pid)], log, deadline: Date.now() + 20000 });
+    let exposed = ['probe'];
+    try { if (probe.outcome === 'passed') exposed = JSON.parse(Deno.readTextFileSync(log).trim().split('\n').at(-1)); } catch { /* fail closed */ }
+    if (exposed.length) return { tree, steps: [], outcome: 'exposed', exposed };
   }
   const steps = [];
   for (const [index, cmd] of run.steps.entries()) {
@@ -171,6 +187,6 @@ export async function judge({ source, patch, steps, tools, path, ports, deadline
     return { outcome: revision.outcome, start, patch: digest, revision };
   } finally {
     spawnSync('/bin/chmod', ['-R', 'u+rwx', control]);
-    Deno.removeSync(control, { recursive: true });
+    try { Deno.removeSync(control, { recursive: true }); } catch (error) { console.error(`hostile: ${control} left behind: ${error.message}`); }
   }
 }

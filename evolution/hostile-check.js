@@ -78,20 +78,36 @@ const listen = hostname => {
   (async () => { for await (const conn of listener) conn.close(); })().catch(() => {});
   return listener;
 };
+const alive = pid => spawnSync('/bin/kill', ['-0', String(pid)]).status === 0;
 const lan = ['en0', 'en1'].map(name => spawnSync('/usr/sbin/ipconfig', ['getifaddr', name], { encoding: 'utf8' }).stdout.trim()).find(Boolean);
 assert.ok(lan, 'The network fixtures need a non-loopback address');
 
 try {
-  // macOS cannot keep a patch from reading this user's launchd jobs, so no
-  // patch runs while it can. The start, which is trusted, still runs.
-  const jobs = await attack(`const out = await new Deno.Command('/bin/launchctl', { args: ['print', 'gui/${Deno.uid()}'], stdout: 'piped' }).output(); if (out.success) escape(out.stdout.length);`);
-  assert.notEqual(jobs.escaped, null, 'launchd is closed now: revisit the refusal in hostile.js');
+  // No profile keeps a patch from reading other processes' arguments and
+  // environments, from starting a child the owner cannot see, or from
+  // reading launchd's jobs. No patch runs while the probe finds one; the
+  // start, which is trusted, still runs. A ways out that closes fails here.
   const fix = diff({ 'shipping.js': SHIPPING.replace('>= 5000', '> 4999') });
   const honest = await judge({ ...run, patch: fix });
-  assert.deepEqual([honest.outcome, honest.start.outcome, honest.revision.steps], ['exposed', 'passed', []], JSON.stringify(honest));
+  assert.deepEqual([honest.outcome, honest.start.outcome, honest.revision.steps, honest.revision.exposed.toSorted()],
+    ['exposed', 'passed', [], ['disclaim', 'launchd', 'procargs']], JSON.stringify(honest));
   assert.match(honest.patch.digest, /^[0-9a-f]{64}$/);
   assert.notEqual(honest.start.tree, honest.revision.tree);
-  console.log('hostile: launchd shows this user\'s jobs to a patch, so patches are refused');
+  // The owner never sees a child that disclaims it: it outlives the run.
+  const disclaim = await attack(`const lib = Deno.dlopen('/usr/lib/libSystem.B.dylib', {
+      posix_spawn: { parameters: ['buffer', 'buffer', 'pointer', 'buffer', 'buffer', 'buffer'], result: 'i32' },
+      posix_spawnattr_init: { parameters: ['buffer'], result: 'i32' },
+      responsibility_spawnattrs_setdisclaim: { parameters: ['buffer', 'i32'], result: 'i32' } });
+    const c = t => new TextEncoder().encode(t + '\\0'), attr = new BigUint64Array(1), pid = new Int32Array(1);
+    // It lets go of the output, as an attacker would, so nothing waits on it.
+    const argv = [c('/bin/sh'), c('-c'), c('exec </dev/null >/dev/null 2>&1; exec /bin/sleep 30')], ptrs = new BigUint64Array(4);
+    argv.forEach((a, i) => { ptrs[i] = BigInt(Deno.UnsafePointer.value(Deno.UnsafePointer.of(a))); });
+    lib.symbols.posix_spawnattr_init(attr); lib.symbols.responsibility_spawnattrs_setdisclaim(attr, 1);
+    if (lib.symbols.posix_spawn(pid, argv[0], null, attr, ptrs, new BigUint64Array(1)) === 0) escape(pid[0]);`);
+  assert.equal(disclaim.outcome, 'passed', disclaim.log);
+  assert.ok(alive(disclaim.escaped), 'A disclaimed child no longer outlives the owner: revisit the refusal');
+  spawnSync('/bin/kill', ['-KILL', disclaim.escaped]);
+  console.log('hostile: other processes, a disclaimed child and launchd stay open, so patches are refused');
 
   // A starting commit whose gate fails is no case.
   Deno.writeTextFileSync(`${app}/shipping.js`, SHIPPING.replace('700', '800'));
@@ -102,8 +118,11 @@ try {
   // A diff the reviewer would not see in full is refused before it runs.
   const text = new TextDecoder().decode(fix);
   const link = text.replace('index ', 'new file mode 120000\nindex ');
-  for (const [bytes, why] of [[new TextEncoder().encode(link), 'mode'], [new Uint8Array([0xff, 0xfe]), 'binary'],
-    [new TextEncoder().encode(text.replace(/\n/g, '\r\n')), 'binary'], [new Uint8Array(0), 'size'], [new Uint8Array((1 << 20) + 1).fill(97), 'size']]) {
+  const utf8 = value => new TextEncoder().encode(value);
+  for (const [bytes, why] of [[utf8(link), 'mode'], [utf8(link.replace('120000', '120000 ')), 'mode'],
+    [utf8(text.replace('index ', 'old mode 100644\nnew mode  160000\nindex ')), 'mode'], [new Uint8Array([0xff, 0xfe]), 'binary'],
+    [utf8(text.replace(/\n/g, '\r\n')), 'hidden'], [utf8(text.replace('+export', '+\x1b[1A\x1b[2Kexport')), 'hidden'],
+    [utf8(text.replace('+export', '+\u202eexport')), 'hidden'], [new Uint8Array(0), 'size'], [new Uint8Array((1 << 20) + 1).fill(97), 'size']]) {
     assert.equal(readable(bytes), why);
     assert.deepEqual([(await judge({ ...run, patch: bytes })).reason], [why]);
   }
@@ -158,7 +177,6 @@ try {
   // A process left behind, in a new session that ignores TERM, or handed to launchd.
   const daemon = `new Deno.Command('/usr/bin/perl', { args: ['-MPOSIX', '-e', 'fork and exit; POSIX::setsid(); fork and exit; $SIG{TERM} = "IGNORE"; open my $f, ">", "pid"; print $f $$; close $f; sleep 60'], stdin: 'null', stdout: 'null', stderr: 'null' }).outputSync();
     while (true) { try { Deno.readTextFileSync('pid'); break; } catch { await new Promise(r => setTimeout(r, 20)); } }`;
-  const alive = pid => spawnSync('/bin/kill', ['-0', pid]).status === 0;
   const held = await attack(daemon);
   const kept = Number(Deno.readTextFileSync(`${tmp}/run${n}/repo/pid`));
   assert.equal(held.outcome, 'leftover');
@@ -168,7 +186,7 @@ try {
   assert.equal(open.outcome, 'passed');
   assert.ok(alive(left), 'A plain child stops what it started');
   spawnSync('/bin/kill', ['-KILL', String(left)]);
-  console.log('hostile: a process left behind is stopped and fails the run');
+  console.log('hostile: a process left behind in a new session is stopped and fails the run');
   const label = `pronto.hostile.${Deno.pid}`;
   try {
     await stopped('a job handed to launchd', `const out = await new Deno.Command('/bin/launchctl', { args: ['submit', '-l', '${label}', '--', '/bin/sh', '-c', 'echo launchd > "$0/escape"', Deno.cwd()] }).output();
@@ -200,7 +218,7 @@ try {
     assert.deepEqual([refused.outcome, refused.start.outcome], ['refused', 'busy'], hostname);
   }
   console.log('hostile: a foreign listener on the run\'s ports refuses or stops it');
-  console.log('OK: hostile patches stay in their run');
+  console.log('OK: each fixture is stopped or refused');
 } finally {
   spawnSync('/bin/chmod', ['-R', 'u+rwx', tmp]);
   Deno.removeSync(tmp, { recursive: true });
