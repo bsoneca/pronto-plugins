@@ -2,6 +2,8 @@
 // runs from this directory alone, copied into an app: base64url, ES256 tokens
 // and key sets, bounded reads, and the broker's plain pages.
 
+import { isIP } from "node:net";
+
 const enc = new TextEncoder();
 
 export function base64url(bytes: Uint8Array): string {
@@ -69,6 +71,34 @@ export async function readCapped(stream: ReadableStream<Uint8Array> | null, max:
 
 export const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+
+/** The client address a per-client limit is keyed on. With `tunnel` set, the node's Cloudflare tunnel supplies it as
+ * `cf-connecting-ip`: that header's value when it is a single IP address, else `fallback` (the connection's own address
+ * where the caller has one). Without it, the last `X-Forwarded-For` entry, else `fallback`. A tunnel address is the
+ * limit's key as `limitKey` gives it. */
+export function clientAddress(req: Request, fallback = "", tunnel = false): string {
+  if (!tunnel) return req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || fallback;
+  const v = req.headers.get("cf-connecting-ip")?.trim() ?? "";
+  return limitKey(isIP(v) ? v : fallback);
+}
+
+/** Whether BILLING_TUNNEL_ADDRESS is on: only the value "1". Any other value, empty or unset is off. */
+export const tunnelAddressOn = (v: string | undefined): boolean => v === "1";
+
+/** The key of an address: an IPv6 address is its /64, an IPv4-mapped one its IPv4 address; any other value is its own key. */
+export function limitKey(addr: string): string {
+  if (isIP(addr) !== 6) return addr;
+  let text = addr.split("%")[0].toLowerCase();
+  const tail = text.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (tail) text = text.slice(0, -tail[0].length) + (Number(tail[1]) * 256 + Number(tail[2])).toString(16) + ":" + (Number(tail[3]) * 256 + Number(tail[4])).toString(16);
+  const [head, rest] = text.split("::");
+  const front = head ? head.split(":") : [];
+  const back = rest === undefined ? [] : rest ? rest.split(":") : [];
+  const groups = rest === undefined ? front : [...front, ...Array(8 - front.length - back.length).fill("0"), ...back];
+  const n = groups.map((g) => parseInt(g, 16));
+  if (n.slice(0, 5).every((g) => g === 0) && n[5] === 0xffff) return `${n[6] >> 8}.${n[6] & 255}.${n[7] >> 8}.${n[7] & 255}`;
+  return `${n.slice(0, 4).map((g) => g.toString(16)).join(":")}::/64`;
+}
 
 export const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
