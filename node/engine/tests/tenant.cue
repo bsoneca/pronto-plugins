@@ -85,12 +85,14 @@ cases: {
 			operator:  (schema.#Release & {name: "app", context: "contabo2", api: ssh: "deploy@node.example", hosts: production: _tenantHost}).build.registry
 			tenant:    _tenant.release.build.registry
 			admission: (schema.#TenantAdmission & {label: "x"}).registry
+			node:      schema.#NodeRegistry
 		}
 		// written out, so a change of the node's registry is a change of this case too
 		_want: {
 			operator:  {host: "127.0.0.1:5000", port: 5000, namespace: "pronto-registry", deployment: "registry", collect: "held"}
 			tenant:    _want.operator
 			admission: "127.0.0.1:5000"
+			node:      {host: "127.0.0.1:5000", port: 5000, podPort: 5000, namespace: "pronto-registry"}
 		}
 	}
 	"a tenant release writes no Namespace and no NetworkPolicy of upstream's": {

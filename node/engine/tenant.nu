@@ -32,7 +32,7 @@ export def tenant-issuers []: nothing -> list<string> {
 	$r.stdout | from json
 }
 
-# The node's registry ({host, port, namespace}), read from the engine's own schema (`#NodeRegistry`, the one place it is written), never from a Node a release exported.
+# The node's registry ({host, port, podPort, namespace}), read from the engine's own schema (`#NodeRegistry`, the one place it is written), never from a Node a release exported.
 export def node-registry []: nothing -> record { schema-export '#NodeRegistry' }
 
 # The database images a tenant's Cluster may run (`#TenantDatabaseImages`).

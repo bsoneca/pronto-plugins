@@ -106,6 +106,10 @@ def test_a_tenant_release_runs_as_its_publisher_alone [] {
 	# the push identity asked only of the registry's and the gateway's namespaces
 	let theirs = (calls-by $w push.kubeconfig)
 	assert ($theirs | is-not-empty) "the push identity pushed and checked the door"
+	# the push is forwarded to the registry pod's own port, written out here apart from the schema (#NodeRegistry.podPort)
+	let pushed = ($theirs | where {|c| $c | str starts-with "port-forward -n pronto-registry pod/" })
+	assert ($pushed | is-not-empty) "the push identity forwarded to the registry's pod"
+	assert ($pushed | all {|c| $c =~ ' [0-9]+:5000$' }) $"the push was not forwarded to port 5000 of the registry's pod: ($pushed | str join '; ')"
 	let wrong = ($theirs | where {|c| not ($c | str contains "-n pronto-registry") and not ($c | str contains "-n envoy-gateway-system") and not ($c | str starts-with "auth can-i") and not ($c | str starts-with "create -f -") and not ($c | str starts-with "replace -f -") })
 	assert equal $wrong [] $"the push identity asked outside the registry and the gateway: ($wrong | str join '; ')"
 	rm -rf $w.dir
