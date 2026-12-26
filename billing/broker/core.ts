@@ -207,21 +207,38 @@ export interface Subscription {
   /** Seconds. A trial's subscription has them; others may leave them out. */
   created?: number;
   cancel_at_period_end?: boolean;
+  /** Seconds: a date Stripe has set for the subscription to end, whenever it was set. */
+  cancel_at?: number | null;
+  /** Set while Stripe collects no payments for the subscription (it stays `active`). */
+  pause_collection?: object | null;
+  /** The id of a subscription schedule: it may end the subscription on its own terms, which the broker does not read. */
+  schedule?: string | null;
   latest_invoice?: string | null;
   trial_end?: number | null;
   current_period_start?: number;
 }
 
+/** Whether a subscription will not renew at the end of its period, by every way Stripe says so: set to end with the
+ * period (`cancel_at_period_end`), an end date not past the period's end (`cancel_at`: Stripe's other way to cancel
+ * later), collection paused, or a schedule the broker does not read (it may end the subscription). A trial that will
+ * charge renews; a cancelled one does not. */
+export const setToEnd = (s: Subscription): boolean =>
+  s.cancel_at_period_end === true || (s.cancel_at != null && s.cancel_at <= s.current_period_end) || (s.pause_collection != null) || (s.schedule != null);
+
 /** Whether an account holds a plan, and until when, from all of its
  * subscriptions: active while any one is active or trialing. A subscription
- * past due, unpaid, cancelled, paused or never paid holds nothing. */
-export function entitlementOf(subs: readonly Subscription[], tenant: string, account: string, plan: string): { active: boolean; through: number } {
-  let through = 0;
+ * past due, unpaid, cancelled, paused or never paid holds nothing. `renews` is
+ * whether the plan will renew when `through` comes: true only when the subscription
+ * that gives the longest `through` (any of them, on a tie) is active or trialing and not set to end. */
+export function entitlementOf(subs: readonly Subscription[], tenant: string, account: string, plan: string): { active: boolean; through: number; renews: boolean } {
+  let through = 0, renews = false;
   for (const s of subs) {
     if (s.metadata.tenant !== tenant || s.metadata.account !== account || s.metadata.plan !== plan) continue;
-    if (s.status === "active" || s.status === "trialing") through = Math.max(through, s.current_period_end);
+    if (s.status !== "active" && s.status !== "trialing") continue;
+    if (s.current_period_end > through) { through = s.current_period_end; renews = !setToEnd(s); }
+    else if (s.current_period_end === through && !setToEnd(s)) renews = true;
   }
-  return { active: through > 0, through };
+  return { active: through > 0, through, renews };
 }
 
 /** Whether an account of a tenant has spent its trial: it holds, or held, a subscription to
@@ -261,13 +278,13 @@ export const firstChargeFailed = (s: Subscription): boolean =>
 /** The entitlement a tenant receives about one of its accounts: its audience
  * the tenant alone, and newer than every one before it by `ver`. */
 export function entitlementClaims(p: {
-  issuer: string; tenant: string; account: string; plan: string; active: boolean; through: number; manage: string; ver: number; now?: number;
+  issuer: string; tenant: string; account: string; plan: string; active: boolean; through: number; renews?: boolean; manage: string; ver: number; now?: number;
   trial?: TrialClaim;
 }): Record<string, unknown> {
   const now = p.now ?? Math.floor(Date.now() / 1000);
   return {
     iss: p.issuer, aud: p.tenant, sub: p.account, plan: p.plan,
-    status: p.active ? "active" : "lapsed", through: p.through, manage: p.manage, ver: p.ver,
+    status: p.active ? "active" : "lapsed", through: p.through, renews: p.active && p.renews === true, manage: p.manage, ver: p.ver,
     ...(p.trial ? { trial: p.trial } : {}),
     iat: now, exp: now + 300,
   };

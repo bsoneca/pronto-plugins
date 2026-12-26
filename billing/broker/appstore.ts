@@ -449,11 +449,12 @@ export function heldOf(txs: readonly (Transaction & { status: number; graceUntil
   return { active: through > 0, through };
 }
 
-/** Stripe's held entitlement and the App Store's, as one: held if either holds, to the later end. */
-export function merged(a: { active: boolean; through: number }, b: { active: boolean; through: number } | null): { active: boolean; through: number } {
-  if (!b) return a;
-  const through = Math.max(a.active ? a.through : 0, b.active ? b.through : 0);
-  return { active: through > 0, through };
+/** Stripe's held entitlement and the App Store's, as one: held if either holds, to the later end. It renews only when Stripe's
+ * is the one that gives that end and says so: the App Store's data here does not say a plan renews (a held App Store plan never renews). */
+export function merged(a: { active: boolean; through: number; renews?: boolean }, b: { active: boolean; through: number } | null): { active: boolean; through: number; renews: boolean } {
+  const stripe = a.active ? a.through : 0, apple = b?.active ? b.through : 0;
+  const through = Math.max(stripe, apple);
+  return { active: through > 0, through, renews: through > 0 && stripe === through && a.renews === true };
 }
 
 // How long what Apple said stays after the subscription's end: a notification arrives, or the account asks again, well
