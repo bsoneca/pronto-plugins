@@ -1589,14 +1589,17 @@ export function flakeBoardPin() {
   const cwd = new URL("../../", import.meta.url).pathname;
   const text = Deno.readTextFileSync(new URL("../../harness/files/tests/scenarios/schema.cue", import.meta.url));
   const shas = [...text.matchAll(/pronto-plugins\/([0-9a-f]{40})\/devflow\/board\.ts/g)].map((m) => m[1]);
+  // An inherited GIT_DIR (a git hook sets one) overrides the directory a command runs in.
+  const env = Object.fromEntries(Object.entries(Deno.env.toObject()).filter(([k]) => !["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"].includes(k)));
   const gitIn = (dir, ...args) => {
-    const o = new Deno.Command("git", { args, cwd: dir, stdout: "piped", stderr: "piped" }).outputSync();
+    const o = new Deno.Command("git", { args, cwd: dir, env, clearEnv: true, stdout: "piped", stderr: "piped" }).outputSync();
     return o.success ? new TextDecoder().decode(o.stdout).trim() : `error: ${new TextDecoder().decode(o.stderr).trim()}`;
   };
   const tmp = Deno.makeTempDirSync();
   try {
     gitIn(tmp, "init", "-q");
     const url = gitIn(cwd, "remote", "get-url", "origin");
+    if (url.startsWith("error")) throw new Error(`flakeBoardPin: no origin address to fetch from (${url})`);
     gitIn(tmp, "fetch", "-q", "--no-tags", "--depth=1", url, "main");
     const main = gitIn(tmp, "rev-parse", "FETCH_HEAD:devflow/schema.cue");
     const blob = (sha) => {
@@ -1605,7 +1608,7 @@ export function flakeBoardPin() {
       gitIn(tmp, "fetch", "-q", "--no-tags", "--depth=1", url, sha);
       return gitIn(tmp, "rev-parse", `${sha}:devflow/schema.cue`);
     };
-    return { pins: shas.length, current: shas.map((s) => blob(s) === main) };
+    return { pins: shas.length, current: shas.map((s) => !main.startsWith("error") && blob(s) === main) };
   } finally { Deno.removeSync(tmp, { recursive: true }); }
 }
 // PRONTO-5174: flakeBoardPin, as a copy of this file inside a worktree of a full throwaway clone (the code finds its checkout
@@ -1613,33 +1616,34 @@ export function flakeBoardPin() {
 // worktree stay complete: not shallow, with the history they had.
 export async function flakeBoardPinKeepsClone() {
   const tmp = await sh("mktemp -d");
+  const shg = (script) => sh(`unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY; ${script}`);
   try {
-    const git = (dir, ...a) => sh(`git -C '${dir}' -c user.email=t@example.invalid -c user.name=t -c commit.gpgsign=false ${a.join(" ")}`);
+    const git = (dir, ...a) => shg(`git -C '${dir}' -c user.email=t@example.invalid -c user.name=t -c commit.gpgsign=false ${a.join(" ")}`);
     const origin = `${tmp}/origin`, clone = `${tmp}/clone`, wt = `${tmp}/wt`;
-    await sh(`mkdir -p '${origin}/devflow' && git -C '${origin}' init -q -b main && git -C '${origin}' config uploadpack.allowAnySHA1InWant true`);
+    await shg(`mkdir -p '${origin}/devflow' && git -C '${origin}' init -q -b main && git -C '${origin}' config uploadpack.allowAnySHA1InWant true`);
     await Deno.writeTextFile(`${origin}/devflow/schema.cue`, "schema: 1\n");
     await git(origin, "add", "-A"); await git(origin, "commit", "-q", "-m", "one");
-    await sh(`git clone -q 'file://${origin}' '${clone}'`);
+    await shg(`git clone -q 'file://${origin}' '${clone}'`);
     await Deno.writeTextFile(`${origin}/note`, "x\n");
     await git(origin, "add", "-A"); await git(origin, "commit", "-q", "-m", "pinned");
-    const pinned = await sh(`git -C '${origin}' rev-parse HEAD`);
+    const pinned = await shg(`git -C '${origin}' rev-parse HEAD`);
     await Deno.writeTextFile(`${origin}/note`, "y\n");
     await git(origin, "commit", "-qam", "two");
     await git(clone, "worktree", "add", "-q", `'${wt}'`, "-b", "w");
     await sh(`mkdir -p '${wt}/harness/files/tests/scenarios'`);
     await Deno.writeTextFile(`${wt}/harness/files/tests/scenarios/schema.cue`, `https://x/pronto-plugins/${pinned}/devflow/board.ts\n`);
-    const before = await sh(`git -C '${clone}' rev-list --count --all`);
+    const before = await shg(`git -C '${clone}' rev-list --count --all`);
     await sh(`mkdir -p '${wt}/tests/unit'`);
     await Deno.copyFile(new URL(import.meta.url), `${wt}/tests/unit/machine.js`);
     const r = (await import(`${wt}/tests/unit/machine.js`)).flakeBoardPin();
     return {
       current: r.current,
-      cloneShallow: await sh(`git -C '${clone}' rev-parse --is-shallow-repository`),
-      worktreeShallow: await sh(`git -C '${wt}' rev-parse --is-shallow-repository`),
-      history: (await sh(`git -C '${clone}' rev-list --count --all`)) === before,
-      pinnedFetchedIntoClone: (await sh(`git -C '${clone}' cat-file -t ${pinned} 2>&1 || true`)).startsWith("commit"),
+      cloneShallow: await shg(`git -C '${clone}' rev-parse --is-shallow-repository`),
+      worktreeShallow: await shg(`git -C '${wt}' rev-parse --is-shallow-repository`),
+      history: (await shg(`git -C '${clone}' rev-list --count --all`)) === before,
+      pinnedFetchedIntoClone: (await shg(`git -C '${clone}' cat-file -t ${pinned} 2>&1 || true`)).startsWith("commit"),
     };
-  } finally { await sh(`git -C '${tmp}/clone' worktree prune 2>/dev/null; rm -rf '${tmp}'`); }
+  } finally { await shg(`git -C '${tmp}/clone' worktree prune 2>/dev/null; rm -rf '${tmp}'`); }
 }
 // The script integrate@local runs on a slot, read from a generated .bayt/Taskfile.integrate.yaml (slot.ts `integrating`):
 // its lines, or the refusal's message.
