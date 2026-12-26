@@ -12,6 +12,8 @@ export interface Entitlement {
   through: number;
   /** What the account presents to manage its subscriptions. */
   manage: string;
+  /** Whether the broker said the plan renews (an active plan not set to end); a notice with no word says no. */
+  renews: boolean;
   /** Newer than every entitlement before it for this account and plan. */
   ver: number;
   /** Where the account's free trial stands, for an account that has had one: one of rules.cue's trialStates. */
@@ -44,7 +46,7 @@ export async function verifyEntitlement(token: string, p: { issuer: string; tena
   if (typeof c.sub !== "string" || typeof c.plan !== "string" || typeof c.manage !== "string") throw new Refused("entitlement claims");
   if (c.status !== "active" && c.status !== "lapsed") throw new Refused("entitlement status");
   if (typeof c.through !== "number" || typeof c.ver !== "number") throw new Refused("entitlement claims");
-  const out: Entitlement = { account: c.sub, plan: c.plan, active: c.status === "active", through: c.through, manage: c.manage, ver: c.ver };
+  const out: Entitlement = { account: c.sub, plan: c.plan, active: c.status === "active", through: c.through, renews: c.renews === true, manage: c.manage, ver: c.ver };
   if (c.trial !== undefined) {
     const t = c.trial as Record<string, unknown> | null;
     if (typeof t !== "object" || t === null || typeof t.state !== "string" || !(RULES.trialStates as readonly string[]).includes(t.state) || !Number.isInteger(t.amount) ||
