@@ -40,3 +40,10 @@
 - REC-3: The decision keeps the fixed process unless the editable one wins the whole run and the same start, the latter with at least two independent repetitions, all won. A tie, a lost fix a gain cannot offset, missing or incomplete evidence, unequal allowances, uncharged inner work or rewrite, unknown usage and overlap between development and audit defects keep it. The fixed process also stays unless the repetitions have distinct string seeds, no defect learned on in one comparison is audited in the other, and each comparison declares its measured noise, which a saving must exceed. Only the work a run declares is checked today: the budgets are not yet taken from the store's reservations.
 - REC-4: Each arm's archive holds branches from its own arm only, and an entry has no field for audit data.
 - REC-5: This builds the gate and the decision only. OpenEvolve does not yet choose which failures GEPA sees, no comparison has run, and the fixtures are synthetic: a result on them checks the contract and never shows that recursion helps.
+
+## Refuse a revision that does less
+
+- KEPT-1: A revision fails when a planted defect that a kept case caught is caught by neither that case nor a new one, whether the case, its driver or a helper changed. A case that already existed is no replacement, and neither is one that fails on the good program. A defect with no place in the revised program is a question.
+- KEPT-2: Edits to the rules, the gate or an unlisted path, a link, a second spelling of a name, a new name outside plain ASCII, and a document or test file that is gone although the merged change kept it each fail. One that moved unchanged within its role, and holds no prompt tag, is a question.
+- KEPT-3: Every other change is one question, new files and generated output included. One answer covers one exact revision of one case with the same hints, and never overrides a refusal.
+- KEPT-4: A tag that only the reviewer's prompt uses fails in any text file that did not hold it, and in a file name.
