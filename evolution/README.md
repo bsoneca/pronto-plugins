@@ -199,6 +199,16 @@ The runner owes this check four things:
 
 `kept-check.js` runs from `verify.nu` on a synthetic app.
 
+## Score review findings
+
+[`findings.js`](findings.js) applies the [design's pass rule](../docs/pronto-evolution.md#a-finalist-passes-only-if-all-four-hold) to one [closed record](records.cue) of reviews and bug tries. It runs no engineer, reviewer or model, and nothing feeds it real results yet.
+
+`decide` returns `review` when all four conditions hold, `keep` when one fails and `inconclusive` when evidence is missing. A `review` or `keep` report shows each condition. An inconclusive one lists only what is missing: planned cases that never arrived, changes without a gate or reviewer, bug tries that could not run, findings without a ruling and suspected bug losses without a rerun.
+
+The interval resamples whole changes 10,000 times from the record's seed, so the same record always gives the same report. When a change has a P1 in either arm, `suspects` lists all its findings from both arms, P2s included. A maintainer names the defect behind each one and gives the same defect the same name. They give null when the starting commit already had it or it is no defect. The code then checks whether the baseline had a named defect, so the caller shows only the starting commit's findings beside the list. It keeps back the arm and the seed, since the seed reveals the arm behind an id. A new finding, starting review or experiment needs a new ruling.
+
+`findings-check.js` runs from `verify.nu`. Its records are synthetic and show only that the rule is applied as written.
+
 ## Build the pinned reviewer's input
 
 [`reviewer.sh`](reviewer.sh) builds the exact input the practices reviewer of an app repository would get for one change, as a full first round, and stops before the model call. It holds the reviewer still as the [design](../docs/pronto-evolution.md) asks: one commit of the app repository gives the prompt, the schema, the app's rules, the model, the reasoning effort, the tool versions and the scripts that build the diff, and a private folder gives upstream's rules. It runs no model and posts nothing.
