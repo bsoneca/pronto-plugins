@@ -217,6 +217,18 @@ import (
 // choice of issuer would make the builder its proxy. Today the one sign-in broker Studio's games use (apps/studio games.cue `signIn`).
 #TenantIssuers: ["https://id.bonkchess.com"]
 
+// The node's registry, written once: every reader takes its address from here. `host` is as the node (containerd, buildkitd) names it, which the images' manifests carry;
+// `port` is the node-side port the tunnel forwards to, the one in `host`; `podPort` is the port the registry's pod listens on, which a push by port-forward reaches: its own
+// number, since the registry's manifest (the node's, not in this repository) sets it and nothing here ties it to `port`. `namespace` is where the registry runs. The schema's
+// defaults (#Release's `build.registry`, #TenantAdmission's `registry`) and a tenant's pin read it, and tenant.nu reads it from this schema (`cue export -e '#NodeRegistry'`),
+// never from the Node a release exported, to refuse any other registry.
+#NodeRegistry: {
+	port:      5000
+	host:      "127.0.0.1:\(port)"
+	podPort:   5000
+	namespace: "pronto-registry"
+}
+
 // The database images a tenant's Cluster may run (PRONTO-740, Codex): mecha's database image, by digest, as the validated pronto runtimes' generated database stages name it
 // (`FROM bonitao/mecha-database:<version>@sha256:...` plus COPYs of the app's SQL, which render.nu's database-base reads). A tenant builds its own database image from its
 // own Dockerfile, so running that image in the operator-created instance pod would run tenant code there; the Cluster runs the engine's approved base instead, copied into
@@ -420,7 +432,7 @@ import (
 #TenantAdmission: {
 	label:    string & !=""
 	name:     *"tenant" | (string & !="")
-	registry: *"127.0.0.1:5000" | string
+	registry: *#NodeRegistry.host | string
 	controllers: [...string] | *[
 		"system:serviceaccount:kube-system:replicaset-controller",
 		"system:serviceaccount:kube-system:statefulset-controller",
@@ -980,10 +992,10 @@ import (
 	build: {
 		registry: {
 			// as the node (containerd, buildkitd) names it: the images' manifests carry it
-			host: *"127.0.0.1:5000" | string & !=""
+			host: *#NodeRegistry.host | string & !=""
 			// the node-side port the tunnel forwards to
-			port:       *5000 | int & >0 & <65536
-			namespace:  *"pronto-registry" | string
+			port:       *#NodeRegistry.port | int & >0 & <65536
+			namespace:  *#NodeRegistry.namespace | string
 			deployment: *"registry" | string
 			// Whether a release's clean-up of the registry may garbage-collect and delete keep tags. The registry is the node's, one
 			// for every app, so this is the engine's to set, once, for all of them (once every app's engine copy is this version: an older
@@ -1022,7 +1034,7 @@ import (
 	_publisher: [if tenant != _|_ if tenant.namespace != _|_ {true}, false][0]
 	if _publisher {
 		// The node's registry as the publisher's push reaches it: pinned, so a release.cue cannot move where a tenant's images go.
-		build: registry: {host: "127.0.0.1:5000", port: 5000, namespace: "pronto-registry"}
+		build: registry: {host: #NodeRegistry.host, port: #NodeRegistry.port, namespace: #NodeRegistry.namespace}
 	}
 	namespace: [if _publisher {tenant.namespace}, if preview == "" {name}, "\(name)-\(preview)"][0]
 	host: [

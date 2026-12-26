@@ -106,6 +106,10 @@ def test_a_tenant_release_runs_as_its_publisher_alone [] {
 	# the push identity asked only of the registry's and the gateway's namespaces
 	let theirs = (calls-by $w push.kubeconfig)
 	assert ($theirs | is-not-empty) "the push identity pushed and checked the door"
+	# the push is forwarded to the registry pod's own port, written out here apart from the schema (#NodeRegistry.podPort)
+	let pushed = ($theirs | where {|c| $c | str starts-with "port-forward -n pronto-registry pod/" })
+	assert ($pushed | is-not-empty) "the push identity forwarded to the registry's pod"
+	assert ($pushed | all {|c| $c =~ ' [0-9]+:5000$' }) $"the push was not forwarded to port 5000 of the registry's pod: ($pushed | str join '; ')"
 	let wrong = ($theirs | where {|c| not ($c | str contains "-n pronto-registry") and not ($c | str contains "-n envoy-gateway-system") and not ($c | str starts-with "auth can-i") and not ($c | str starts-with "create -f -") and not ($c | str starts-with "replace -f -") })
 	assert equal $wrong [] $"the push identity asked outside the registry and the gateway: ($wrong | str join '; ')"
 	rm -rf $w.dir
@@ -1129,5 +1133,52 @@ def test_a_tenant_migration_the_server_refuses_stops_the_release_before_a_client
 	let r = (tenant-release $w)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	assert ($w.dir | path join register_in.log | path exists) "the control release registers its client"
+	rm -rf $w.dir
+}
+
+def test_a_tenants_registry_is_the_nodes_and_no_other [] {
+	print "test a tenant's Node that names another registry (host, port or namespace, each alone) is refused by check-pins, which reads the node's from the engine's schema and not from the Node (tests/tenant.cue tenantRegistryPins)..."
+	let r = (test-data tenantRegistryPins)
+	assert equal $r.exit_code 0 $r.stderr
+	let rows = ($r.stdout | from json | transpose name spec)
+	assert (($rows | where spec.refused | length) >= 3) "the rows of tenantRegistryPins were not read"
+	assert (($rows | where not spec.refused | length) >= 1) "tenantRegistryPins holds no registry that passes"
+	let w = (tenant-world)
+	for row in $rows {
+		let node = {tenant: {buildkit: "tcp://buildkitd.pronto-buildkit-tenants.svc:1234"}, build: {registry: $row.spec.registry}}
+		let c = (in-world $w -c $"use ($engine_dir | path join tenant.nu); tenant check-pins ($node | to nuon)")
+		if $row.spec.refused {
+			assert ($c.exit_code != 0) $"($row.name): the registry was not refused"
+			assert (has $c.stderr "a tenant's registry is the node's") $"($row.name): ($c.stderr)"
+		} else {
+			assert equal $c.exit_code 0 $"($row.name): refused: ($c.stderr)"
+		}
+	}
+	rm -rf $w.dir
+}
+
+def test_a_tenants_images_are_under_the_nodes_registry_and_no_other [] {
+	print "test a tenant's Deployment and Cluster whose image has the right namespace under another registry host or port are refused, the node's own passes: check-objects and approved-cluster-image read the node's registry from the engine's schema (tests/tenant.cue tenantImagePrefixes)..."
+	let r = (test-data tenantImagePrefixes)
+	assert equal $r.exit_code 0 $r.stderr
+	let rows = ($r.stdout | from json | transpose name spec)
+	assert (($rows | where spec.ok | length) == 1 and ($rows | where not spec.ok | length) >= 4) "the rows of tenantImagePrefixes were not read"
+	let w = (tenant-world)
+	let digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	let base = "sha256:5d6f9f38a065c1c001656b4e667f875145a3179c92af0bd07f6f414c75788598"
+	let safe = '{allowPrivilegeEscalation: false}'
+	for row in $rows {
+		let deploy = $"{apiVersion: apps/v1, kind: Deployment, metadata: {name: app-crud, namespace: ns}, spec: {template: {spec: {containers: [{name: crud, image: \"($row.spec.prefix)/app-crud:release@($digest)\", securityContext: ($safe)}]}}}}"
+		let c = (in-world $w -c $"use ($engine_dir | path join tenant.nu); tenant check-objects [($deploy)] {namespace: ns, name: app} [apps/v1/Deployment]")
+		let image = (in-world $w -c $"use ($engine_dir | path join tenant.nu); tenant approved-cluster-image '($row.spec.prefix)/app-database-base:18@($base)' {namespace: ns, name: app}")
+		if $row.spec.ok {
+			assert equal $c.exit_code 0 $"($row.name): check-objects refused: ($c.stderr)"
+			assert equal ($image.stdout | str trim) "true" $"($row.name): approved-cluster-image: ($image.stderr)"
+		} else {
+			assert ($c.exit_code != 0) $"($row.name): check-objects did not refuse the Deployment"
+			assert (has $c.stderr "not an image under") $"($row.name): ($c.stderr)"
+			assert equal ($image.stdout | str trim) "false" $"($row.name): approved-cluster-image approved it: ($image.stderr)"
+		}
+	}
 	rm -rf $w.dir
 }

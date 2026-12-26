@@ -32,6 +32,9 @@ export def tenant-issuers []: nothing -> list<string> {
 	$r.stdout | from json
 }
 
+# The node's registry ({host, port, podPort, namespace}), read from the engine's own schema (`#NodeRegistry`, the one place it is written), never from a Node a release exported.
+export def node-registry []: nothing -> record { schema-export '#NodeRegistry' }
+
 # The database images a tenant's Cluster may run (`#TenantDatabaseImages`).
 export def database-images []: nothing -> list { schema-export '#TenantDatabaseImages' }
 
@@ -536,8 +539,9 @@ export def check-pins [node: record] {
 		error make {msg: $"a tenant's build is the tenants' buildkitd \(tcp://buildkitd.pronto-buildkit-tenants.svc:1234\), not ($buildkit)"}
 	}
 	let r = $node.build.registry
-	if $r.host != "127.0.0.1:5000" or $r.port != 5000 or $r.namespace != "pronto-registry" {
-		error make {msg: $"a tenant's registry is the node's \(127.0.0.1:5000, pronto-registry), not ($r.host) \(($r.namespace)\)"}
+	let own = (node-registry)
+	if $r.host != $own.host or $r.port != $own.port or $r.namespace != $own.namespace {
+		error make {msg: $"a tenant's registry is the node's \(($own.host), ($own.namespace)), not ($r.host) \(($r.namespace)\)"}
 	}
 }
 
@@ -618,7 +622,7 @@ def parameter-problems [parameters: record]: nothing -> list<string> {
 # service account (`<cluster>-db`, or the name the operator gave it then) no workload of this release may run as.
 export def approved-cluster-image [image: any, node: record]: nothing -> bool {
 	if $image == null or ($image | describe) != "string" { return false }
-	let prefix = $"127.0.0.1:5000/($node.namespace)/"
+	let prefix = $"((node-registry).host)/($node.namespace)/"
 	(schema-export '#TenantDatabaseImages' | any {|a| $image == $"($prefix)($node.name)-database-base:($a.major)@($a.digest)" })
 }
 
@@ -703,7 +707,7 @@ export def cluster-names [items: list]: nothing -> list<string> {
 
 export def check-objects [objects: list, node: record, kinds: list<string>, live: list<string> = [], live_secrets: list<string> = [], lifted: list<string> = []] {
 	let ns = $node.namespace
-	let prefix = $"127.0.0.1:5000/($ns)/"
+	let prefix = $"((node-registry).host)/($ns)/"
 	let refused_metadata = (schema-export '#TenantRefusedMetadata')
 	let reserved = (schema-export '#TenantReserved')
 	let forbidden_accounts = (schema-export '#TenantForbiddenAccounts')
@@ -1102,15 +1106,16 @@ def wait-forward [pid: int, port: int, log: string, --seconds: int = 30] {
 # `body` run with a port-forward, as the push identity, to the node's registry pod: `{|port| ... }`, the local port. The forward goes on
 # every exit path.
 export def with-registry-forward [push_kubeconfig: string, body: closure]: nothing -> any {
+	let registry = (node-registry)
 	with-push $push_kubeconfig {
-		let pods = (^kubectl get pods -n pronto-registry -l app=registry -o json | complete)
+		let pods = (^kubectl get pods -n $registry.namespace -l app=registry -o json | complete)
 		if $pods.exit_code != 0 { error make {msg: $"reading the node's registry pod failed: ($pods.stderr | str trim)"} }
 		let running = ($pods.stdout | from json | get items | where {|p| ($p.status?.phase? | default "Running") == "Running" })
 		if ($running | is-empty) { error make {msg: "the node's registry has no pod to push to"} }
 		let pod = {stdout: ($running | first | get metadata.name), stderr: "", exit_code: 0}
 		let local = (tunnel free-ports 1 | first)
 		let log = (mktemp --tmpdir-path (scratch temp-dir) registry-forward.XXXXXX | str trim)
-		let started = (^sh -c $"kubectl port-forward -n pronto-registry 'pod/($pod.stdout | str trim)' '($local):5000' >'($log)' 2>&1 & echo $!" | complete)
+		let started = (^sh -c $"kubectl port-forward -n ($registry.namespace) 'pod/($pod.stdout | str trim)' '($local):($registry.podPort)' >'($log)' 2>&1 & echo $!" | complete)
 		if $started.exit_code != 0 { rm -f $log; error make {msg: $"kubectl port-forward did not start: ($started.stderr | str trim)"} }
 		let pid = ($started.stdout | str trim | into int)
 		let out = (try {
