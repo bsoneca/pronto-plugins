@@ -269,6 +269,11 @@ export { sentOf };
 export const evaluated = (search, body) => sentOf("POST", true, "/ofrep/v1/evaluate/flags/f", search, body);
 import { sentOf } from "../../harness/files/tests/scenarios/gate.ts";
 
+// What a flag server's answer is to the runner (scenarios/gate.ts's ofrepFlag): the flag's value, or what it says when the door did not answer.
+import { flagsAllAbsent, ofrepFlag } from "../../harness/files/tests/scenarios/gate.ts";
+export const allAbsent = (asked, absent, place) => flagsAllAbsent(asked, absent, place);
+export const ofrep = (status, body) => { try { return String(ofrepFlag(status, body)); } catch (e) { return `threw ${e.message}`; } };
+
 // One step of a scenario held to the scenarios' schema (harness/files/tests/scenarios/schema.cue), with a gesture
 // `play: {play: string, refused?: true}` declared as an app declares its own, and two that narrow a field every step takes
 // (`tap`'s `by` regular, `note`'s `why` optional, `must`'s `by` required with `!`, `wait`'s `timeout`): the schema and the scenario copied to a fresh folder and evaluated by
@@ -1140,8 +1145,17 @@ export const flakeRerun = (entries, reportOnly) => flakeRerunAllowed(entries, re
 // that each declare the page error "boom" (expectPageErrors). `failsFirst` fails its second step, before it could throw it; `neverThrows` passes and never throws it;
 // `throws` opens /throw, whose script throws it, and passes. What the run says of them is read from its output. One run serves every case.
 const declaredRuns = new Map();
-export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", "skips", "throwStep", "skippedThrow"], env = {}, appCue = "") {
-  const key = ids.join() + JSON.stringify(env) + appCue;
+// The file names under a folder, at any depth, less the hash a by-hand record's name ends in; none for a folder that is not there.
+async function recordsUnder(d) {
+  const names = [];
+  try { for await (const e of Deno.readDir(d)) names.push(...(e.isDirectory ? await recordsUnder(`${d}/${e.name}`) : [e.name.replace(/\.[0-9a-f]{12}$/, ".")])); } catch { /* none */ }
+  return names.sort();
+}
+// `flagd`, when given, makes the server answer /ofrep/ as a flag server does (PRONTO-1932): "empty" has no flag at all (FLAG_NOT_FOUND for each),
+// "loaded" has `f` on and not `s`, a server-only flag the door's client selector never serves. The run is then a gate run of a git scratch app with its
+// own HOME, so what it records green and the verdict it writes (SCENARIOS_VERDICT) are read back: `verdict` its text or null, `records` its by-hand records.
+export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", "skips", "throwStep", "skippedThrow"], env = {}, appCue = "", flagd = null) {
+  const key = ids.join() + JSON.stringify(env) + appCue + (flagd ?? "");
   if (declaredRuns.has(key)) return declaredRuns.get(key);
   const run = (async () => {
     const dir = await Deno.makeTempDir();
@@ -1155,8 +1169,13 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
       "/detailfailed": '<script>document.documentElement.dataset.errorDetail = "failed"</script>',
       "/throw2": '<script>setTimeout(() => { throw new Error("bang") }, 20)</script>',
     };
-    const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => new Response(
-      `<!doctype html><html data-errors><title>x</title><p id=a>x${pages[new URL(r.url).pathname] ?? ""}`, { headers: { "content-type": "text/html" } }));
+    const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => {
+      const asked = new URL(r.url).pathname.match(/^\/ofrep\/v1\/evaluate\/flags\/(.+)$/)?.[1];
+      if (flagd && asked) return asked === "f" && flagd === "loaded" ? Response.json({ key: asked, value: true, reason: "STATIC" }) : Response.json({ key: asked, errorCode: "FLAG_NOT_FOUND" }, { status: 404 });
+      return page(r);
+    });
+    function page(r) { return new Response(
+      `<!doctype html><html data-errors><title>x</title><p id=a>x${pages[new URL(r.url).pathname] ?? ""}`, { headers: { "content-type": "text/html" } }); }
     try {
       await Deno.mkdir(`${dir}/app/tests`, { recursive: true });
       const src = new URL("../../harness/files/tests/", import.meta.url).pathname;
@@ -1188,14 +1207,27 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         unlistedThrow: `{accepts: ["accept-r"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/throw2"}, {by: "ana", see: "#a", timeout: 5}]}`,
         // A page busy for 7 s, or looping for ever, when the last step ends.
         busyEnd: `{accepts: ["accept-g"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/busy"}, {by: "ana", pause: 0.5}]}`,
+        // Behind the flag `f`; and for the app as it is with the server-only flag `s` off (`unless`: a flag the client selector never serves answers FLAG_NOT_FOUND).
+        gated: `{accepts: ["accept-t"], flags: ["f"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5, flag: "f"}]}`,
+        unlessOnly: `{accepts: ["accept-u"], flags: ["s"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5, unless: "s"}]}`,
         loopEnd: `{accepts: ["accept-h"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/loop"}, {by: "ana", pause: 0.5}]}`,
       };
       await Deno.writeTextFile(`${dir}/app/tests/scenarios/app.cue`, `package scenarios\n#Gestures: {}\nflakes: file: ["true"]\n${appCue}${ids.map((id) => `scenarios: ${id}: ${defs[id]}\n`).join("")}`);
       // Its own environment, so the caller's ONLY, APP_URL, SCENARIOS_VERDICT and the like cannot steer it; a hang fails the case within the timeout, never the suite.
+      if (flagd) {
+        const git = async (...a) => { const o = await new Deno.Command("git", { args: ["-c", "user.email=t@t", "-c", "user.name=t", ...a], cwd: `${dir}/app`, stdout: "null", stderr: "null" }).output(); if (!o.success) throw new Error(`git ${a[0]} failed`); };
+        await git("init", "-q"); await git("add", "-A"); await git("commit", "-qm", "x");
+        await Deno.mkdir(`${dir}/home`);
+        env = Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v.replace("$DIR", dir)]));
+        // A HOME of its own would hide the machine's deno cache and playwright's browsers: both are pointed at where they are.
+        const real = Deno.env.get("HOME") ?? "";
+        const info = await new Deno.Command(Deno.execPath(), { args: ["info", "--json"], stdout: "piped", stderr: "null" }).output();
+        env = { DENO_DIR: JSON.parse(new TextDecoder().decode(info.stdout)).denoDir, PLAYWRIGHT_BROWSERS_PATH: Deno.env.get("PLAYWRIGHT_BROWSERS_PATH") ?? [`${real}/Library/Caches/ms-playwright`, `${real}/.cache/ms-playwright`].find((d) => { try { return Deno.statSync(d).isDirectory; } catch { return false; } }) ?? "0", ...env };
+      }
       const clean = { PATH: Deno.env.get("PATH") ?? "", HOME: Deno.env.get("HOME") ?? "", CUE: Deno.env.get("CUE") ?? "cue", FLAKES_FILE: "0", ...(Deno.env.get("TMPDIR") ? { TMPDIR: Deno.env.get("TMPDIR") } : {}), ...(Deno.env.get("CI") ? { CHANNEL: "chrome" } : {}), ...env };
       const signal = AbortSignal.timeout(170_000);
       let r;
-      try { r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, clearEnv: true, env: clean, stdout: "piped", stderr: "piped", signal }).output(); }
+      try { r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", ...(flagd ? ["--preload", new URL("./nolookup.js", import.meta.url).pathname] : []), "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, clearEnv: true, env: clean, stdout: "piped", stderr: "piped", signal }).output(); }
       catch { r = { code: -1, stdout: new Uint8Array(), stderr: new Uint8Array() }; }
       // On abort Deno returns the killed child's status (143), it does not throw.
       const timedOut = signal.aborted;
@@ -1211,6 +1243,9 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         reported: out.includes("page errors (report only, not failing):\n") ? out.split("page errors (report only, not failing):\n")[1].split("\npage errors:")[0].trim().split("\n").filter((l) => /^[A-Za-z]+\//.test(l)) : [],
         errors: out.includes("page errors:") ? out.split("page errors:")[1].trim().split("\n").filter((l) => /^[A-Za-z]+\//.test(l)) : [],
         out: out.slice(-4000),
+        flagsLine: out.split("\n").find((l) => l.includes("the flag server has none of")) ?? "",
+        verdict: flagd ? await Deno.readTextFile(`${dir}/verdict.json`).then((t) => JSON.parse(t), () => null) : null,
+        records: flagd ? await recordsUnder(`${dir}/home/.cache/pronto/scenarios`) : [],
       };
     } finally { await server.shutdown(); await Deno.remove(dir, { recursive: true }).catch(() => {}); }
   })();

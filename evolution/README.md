@@ -25,7 +25,7 @@ Regenerate the fixture with `./saytw --script tools.nu cue export ./evolution -e
 
 ## Check an offline experiment
 
-On macOS, `verify.nu` also runs a capped pair against the bundled shipping fixture. The controller checks [closed records](records.cue), a separately supplied plan digest, the pinned inputs and a fresh synthetic dev-flow reading before each attempt. The example simulates subscription coverage. It neither confirms a real account nor calls a model.
+On macOS, `verify.nu` also runs a capped pair against the bundled shipping fixture. The controller checks [closed records](records.cue), a separately supplied plan digest, the pinned inputs and a fresh synthetic usage reading for each of the engineer's, the reviewer's and the optimizer's subscriptions before each attempt. The plan names each role's subscription by the label of its [reading](../devflow/usage.ts) (`pronto-devflow usage <repo> --subscription <label>`), never by the account, and two roles may share one. A missing, stale or expired reading for any of them, or one past the reserve, refuses with nothing reserved. The example simulates subscription coverage. It neither confirms a real account nor calls a model.
 
 The owner checks the fixture and verifier against the plan before staging them. It checks the launcher and sandbox profile and uses them from the checkout. The controller reserves an attempt before reporting admission. Both arms share one deadline. A timeout fails the attempt and retires the plan. An early kill or missing runner leaves the result inconclusive. An empty reservation or inconclusive result on either arm blocks further attempts in that plan only.
 
@@ -244,6 +244,25 @@ log=$(mktemp)
 /bin/bash evolution/spectron/check.sh --findings "$log"
 rm "$log"
 ```
+
+## Build the pinned reviewer's input
+
+[`reviewer.sh`](reviewer.sh) builds the exact input the practices reviewer of an app repository would get for one change, as a full first round, and stops before the model call. It holds the reviewer still as the [design](../docs/pronto-evolution.md) asks: one commit of the app repository gives the prompt, the schema, the app's rules, the model, the reasoning effort, the tool versions and the scripts that build the diff, and a private folder gives upstream's rules. It runs no model and posts nothing.
+
+```sh
+evolution/reviewer.sh pin <repo> <commit> <upstream-dir> > pin.json   # each pinned file by sha256 (records.cue #ReviewerPin)
+evolution/reviewer.sh digest pin.json                                 # the reviewer's digest, a review's `reviewer`
+evolution/reviewer.sh snapshot pin.json <digest> <upstream-dir> <work> <repo> <start>
+evolution/reviewer.sh input pin.json <digest> <upstream-dir> <work> <start> <head> <out>
+```
+
+`snapshot` makes the engineer's starting commit in `<work>`, a private repository that borrows `<repo>`'s objects: the start with the pinned commit's `AGENTS.md`, `docs/flags.md` and the AGENTS.md of each app the start has, and nothing else. `input` adds the pinned review scripts on top of that snapshot and runs the pinned commit's own `review.sh` against it. The script takes the diff from the merge base, so neither the inserted rules nor the scripts reach the diff, and upstream's rules arrive only in the reviewer's input. A stub stands in for the Codex wrapper. It records the payload and the model and Codex version `review.sh` asked for, and stops. `<out>` then holds `input.txt`, `payload` and `call.json`, and stays private.
+
+Every call refuses a pin whose digest is not the one given, and a pin that no longer matches its sources: a file at the pinned commit, an upstream file, or the installed gitleaks, git or python3 (git makes the diff and python3 cuts it). The refusal names the part that changed. The secret scan of `review.sh` still runs, so a change with a secret gets no input.
+
+`review.sh` runs with an empty environment and a fresh home, under [`reviewer.sb`](reviewer.sb): no keychain, writes only to `<out>` and the temporary folders macOS `mktemp` makes, and one connection, to [`reviewer-proxy.py`](reviewer-proxy.py). The proxy tunnels only to github.com and api.github.com and refuses every other host, a model's API included. The list of pinned copies needs both: it fetches pronto-plugins' main and asks `gh api` whether each pin is a merged pull request. The runner's `gh` is logged in. Here [`reviewer-gh.sh`](reviewer-gh.sh) stands in for it and answers the same public reads anonymously. It refuses any other use of `gh`. A read it cannot answer, such as one past GitHub's anonymous limit of 60 an hour, refuses the input, which would otherwise keep copies the real reviewer leaves out. The proxy cannot read the tunnel, so what keeps anything from being posted is that no token reaches the sandbox.
+
+On macOS, `verify.nu` runs [`reviewer-check.sh`](reviewer-check.sh) on a synthetic app repository. It checks the snapshot, the pinned input and machinery, a byte-for-byte match with that repository's `review.sh` run directly, a refusal for each pinned part, the `gh` stand-in, the secret scan and the sandbox, against a probe that reaches out when run without it. The real `review.sh` was checked by hand on three merged changes of the app repository. Each was run directly as the runners run it, and with the pin set to the change's own base. All three inputs matched byte for byte, including one change where both left the same pinned copies out. Two changes were under the size cap, and their payloads matched too. With a newer pin, which inserts a rule file, the diff stayed byte for byte the same.
 
 ## Real bugs and the lookup
 

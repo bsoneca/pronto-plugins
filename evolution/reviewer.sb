@@ -1,0 +1,13 @@
+(version 1)
+; The pinned review.sh builds its input with no way to post: its only connection is to reviewer-proxy.py, which
+; tunnels to GitHub alone, it cannot reach the keychain (Xcode's git asks it for credentials), and it writes only
+; its scratch directory.
+(allow default)
+(deny network*)
+(allow network-outbound (remote ip (string-append "localhost:" (param "PROXY_PORT"))))
+(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc"))
+(deny file-write*)
+(allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (regex #"^/dev/fd/"))
+; macOS mktemp ignores TMPDIR and makes tmp.* folders in the user's temporary folder, where the xcrun shims
+; (/usr/bin/git, /usr/bin/strings) also keep their lookup cache.
+(allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/(xcrun_db|tmp\.)"))

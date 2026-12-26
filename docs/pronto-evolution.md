@@ -132,9 +132,10 @@ The pilot and audit reviews include two of each starting commit. Tuning adds up 
 | GEPA adapter | Built for synthetic findings. It still refuses every live model. |
 | Recursion gate | Reads a findings report. Its comparison of two improvers still scores fixes only. |
 | Bonk Chess gate | Adapt. It is pinned to one commit and accepts trusted code only. |
-| Case records, offline reviewer, engineer runner, Studio gate | Build |
+| Offline reviewer | [Its input is built](../evolution/README.md#build-the-pinned-reviewers-input), pinned and checked against real reviews. No model call is wired in. |
+| Case records, engineer runner, Studio gate | Build |
 | Interval code, removal check with seeded defects, bug runner with its rerun | Build |
-| Usage readings for the reviewer and optimizer | Build. Only one subscription is read today. |
+| Usage readings for the engineer, reviewer and optimizer | Built and checked on synthetic readings. No real reading reaches the controller yet. |
 | Source lookup and its OpenEvolve ranking | Stop tuning. Keep as a contract test. |
 
 Some findings suit an automatic check better than wording. The CUE rule is already explicit in the engineer's guidance, yet it is the second most broken. A lint for repeated facts goes through the ordinary queue and does not wait for this experiment.
