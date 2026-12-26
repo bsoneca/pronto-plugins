@@ -40,3 +40,12 @@
 - REC-3: The decision keeps the fixed process unless the editable one wins the whole run and the same start, the latter with at least two independent repetitions, all won. A tie, a lost fix a gain cannot offset, missing or incomplete evidence, unequal allowances, uncharged inner work or rewrite, unknown usage and overlap between development and audit defects keep it. The fixed process also stays unless the repetitions have distinct string seeds, no defect learned on in one comparison is audited in the other, and each comparison declares its measured noise, which a saving must exceed. Only the work a run declares is checked today: the budgets are not yet taken from the store's reservations.
 - REC-4: Each arm's archive holds branches from its own arm only, and an entry has no field for audit data.
 - REC-5: This builds the gate and the decision only. OpenEvolve does not yet choose which failures GEPA sees, no comparison has run, and the fixtures are synthetic: a result on them checks the contract and never shows that recursion helps.
+
+## Score review findings
+
+- FIND-1: Intervals match values worked out by hand from every possible resample. A gain that one change carries keeps today's instruction. The order of changes does not alter the report. An interval that touches zero is no gain, with any number of runs.
+- FIND-2: A failed revision scores the starting commit's findings plus one. More failures than the margin allows keep today's instruction, whatever the score.
+- FIND-3: A P1 counts only when both reviews of one run call the same defect P1 and no baseline review of that change reports it, even as a P2. In a change with a P1, any finding without a ruling is inconclusive, in either arm, and the report then names no defect. A ruling never carries over to another finding, starting review or experiment.
+- FIND-4: A gap of two fixes in three tries asks for a rerun. Only a second gap is a loss. Many small losses fail on the total, and extra fixes never count against the candidate.
+- FIND-5: A planned case that is absent, a revision without a gate or reviewer and a bug try that could not run are inconclusive.
+- FIND-6: More cases than planned, a changed reviewer, a wrong number of runs, a repeated case, a ruling on an unknown finding and an open record are refused.
