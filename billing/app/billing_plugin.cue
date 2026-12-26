@@ -26,6 +26,12 @@ import (
 		// In minor units, the first the default: {usd: 499, brl: 1990}.
 		prices: [or(_billingRules.currencies)]: int & >=_billingRules.price.min & <=_billingRules.price.max
 	}
+	// Hours a plan that renews stays held past its end while the renewal's notice has not arrived: stored with each
+	// notice (holds_until) and read where the plan is, behind graceFlag when the app names one (a flag that cannot
+	// be read is off). 0, the default, is no grace and changes nothing; a plan set to end, cancelled, past due or
+	// granted never has any.
+	graceHours: int & >=0 & <=72 | *0
+	graceFlag:  =~"^([a-z][a-z0-9_]*)?$" | *""
 	// Plans the author gives accounts free, each through the end of a day, in UTC:
 	// {"<account>": {analysis: "2027-01-31"}}. One past is no plan; one taken out
 	// of here is no row either, once the service reads the set again: with
@@ -137,6 +143,11 @@ code: state: entities: {
 			// The broker's ordering: a push older than the row is dropped.
 			{ordinal: 5, name: "ver", type: "int64", cel: "this >= 0"},
 			{ordinal: 6, name: "owner_id", type: "uuid", default: "auth_uid()"},
+			// Whether the broker's last notice said the plan renews (and it was active), and until when the plan is held
+			// if the renewal's notice is late: through, or through plus the app's graceHours for a plan that renews. Not
+			// the date to show: through is. A row with none (an older one, a gift) holds until through.
+			{ordinal: 7, name: "renews", type: "bool", default: "false"},
+			{ordinal: 8, name: "holds_until", type: "timestamp", required: false},
 		]
 	}
 }
@@ -365,6 +376,103 @@ code: state: migrations: "\(_billingTrialTicketMigration)": operations: [{sql: u
 	$f$;
 	REVOKE ALL ON FUNCTION public.billing_trial_take(uuid, text) FROM PUBLIC;
 	GRANT EXECUTE ON FUNCTION public.billing_trial_take(uuid, text) TO service;
+
+	NOTIFY pgrst, 'reload schema';
+	"""}]
+
+// The grace (graceHours, graceFlag): what a notice that says the plan renews holds the plan to if the renewal's notice is
+// late. billing_entitle stores it with the notice (renews, holds_until: through plus the hours, only for an active plan
+// that renews), billing.holds says whether a row holds its plan now, and every gate reads that and no copy of the rule:
+// through while the grace is off or its flag cannot be read, holds_until while it is on. through is never moved, so the
+// date a reader shows is the true end. A newer notice replaces the row whole, so a cancellation or a failed payment that
+// arrives inside the grace ends the plan then. A row with no holds_until (an older one) holds until through, and a grant
+// clears both. The function billing_entitle replaces gains `renews` with a default, so a notice without the claim writes
+// none and a service that leaves it out still reaches this function; its older notices' guard, billing.highwater
+// (which an app that ordered its pushes this way already has), is made here if it is not. All idempotent, so it holds on
+// a database that applied the earlier migrations long ago and on a fresh one that applies them in a row.
+// Named by the app (billing_spec.cue), after its latest.
+_billingGraceMigration: string
+_billingGraceOn: [if _billing.graceFlag == "" {"RETURN true;"}, "RETURN coalesce(pronto_flags.flag_on('\(_billing.graceFlag)', account), false);"][0]
+code: state: migrations: "\(_billingGraceMigration)": operations: [{sql: up: """
+	CREATE TABLE IF NOT EXISTS billing.highwater (id text PRIMARY KEY, ver bigint NOT NULL);
+
+	-- Whether the grace is on for an account: its flag, if the app names one, and off whenever the flag cannot be read.
+	CREATE OR REPLACE FUNCTION billing.grace_on(account uuid) RETURNS boolean
+	LANGUAGE plpgsql STABLE AS $f$
+	BEGIN
+	  \(_billingGraceOn)
+	EXCEPTION WHEN OTHERS THEN
+	  RETURN false;
+	END $f$;
+	REVOKE ALL ON FUNCTION billing.grace_on(uuid) FROM PUBLIC;
+
+	-- Whether a Subscription row holds its plan now: active, and paid through now or, with the grace on, held until the
+	-- end of the grace. The flag is asked only inside the grace's window.
+	CREATE OR REPLACE FUNCTION billing.holds(s public.subscription) RETURNS boolean
+	LANGUAGE sql STABLE AS $f$
+	  SELECT CASE WHEN NOT s.active THEN false
+	              WHEN s.through > now() THEN true
+	              WHEN s.holds_until IS NULL OR s.holds_until <= now() THEN false
+	              ELSE billing.grace_on(s.owner_id) END
+	$f$;
+	REVOKE ALL ON FUNCTION billing.holds(public.subscription) FROM PUBLIC;
+	-- No role is granted it: the functions that ask it (billing_trial_status, billing_on_trial, an app's own gates) run as
+	-- their owner, as the rest of schema billing is read.
+
+	DROP FUNCTION IF EXISTS public.billing_entitle(uuid, text, boolean, timestamptz, text, bigint);
+	CREATE OR REPLACE FUNCTION public.billing_entitle(account uuid, plan text, active boolean, through timestamptz, manage text, ver bigint, renews boolean DEFAULT false)
+	RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
+	BEGIN
+	  -- A push at or below the highest the broker pushed for this plan is a delayed one, and changes nothing.
+	  -- The constraints by name: a column by its name would be the parameter of that name.
+	  INSERT INTO billing.highwater AS h (id, ver) VALUES (plan || '/' || account, ver)
+	    ON CONFLICT ON CONSTRAINT highwater_pkey DO UPDATE SET ver = EXCLUDED.ver
+	    WHERE h.ver < EXCLUDED.ver;
+	  IF NOT FOUND THEN
+	    RETURN;
+	  END IF;
+	  INSERT INTO billing.manage AS m (account, token, ver) VALUES (account, manage, ver)
+	    ON CONFLICT ON CONSTRAINT manage_pkey DO UPDATE SET token = EXCLUDED.token, ver = EXCLUDED.ver
+	    WHERE m.ver < EXCLUDED.ver;
+	  INSERT INTO public.subscription AS s (id, plan, active, through, ver, owner_id, renews, holds_until)
+	    VALUES (plan || '/' || account, plan, active, through, ver, account, active AND coalesce(renews, false),
+	      CASE WHEN active AND coalesce(renews, false) THEN through + interval '\(_billing.graceHours) hours' ELSE through END)
+	    ON CONFLICT ON CONSTRAINT subscription_pkey DO UPDATE SET active = EXCLUDED.active, through = EXCLUDED.through, ver = EXCLUDED.ver,
+	      renews = EXCLUDED.renews, holds_until = EXCLUDED.holds_until
+	    WHERE s.ver < EXCLUDED.ver;
+	END $f$;
+	REVOKE ALL ON FUNCTION public.billing_entitle(uuid, text, boolean, timestamptz, text, bigint, boolean) FROM PUBLIC;
+	GRANT EXECUTE ON FUNCTION public.billing_entitle(uuid, text, boolean, timestamptz, text, bigint, boolean) TO service;
+
+	-- A grant is a plan with no renewal to wait for: it clears the claim, and it is held to its own end. It takes a broker row only as
+	-- it always did, when the plan is lapsed by its end, and not one held by its grace (billing.holds) unless it ends after the grace:
+	-- a plan in its grace is lost to no gift that ends sooner, an expired one included. With the grace off, billing.holds is false
+	-- for a lapsed row, so a gift takes it as before. A newer notice of the broker replaces the gift's row.
+	CREATE OR REPLACE FUNCTION public.billing_grant(grants json) RETURNS void
+	LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
+	BEGIN
+	  DELETE FROM public.subscription s WHERE s.ver = 0 AND NOT EXISTS (
+	    SELECT 1 FROM json_to_recordset(grants) AS g(account uuid, plan text, through timestamptz) WHERE s.id = g.plan || '/' || g.account);
+	  INSERT INTO public.subscription AS s (id, plan, active, through, ver, owner_id, renews, holds_until)
+	    SELECT g.plan || '/' || g.account, g.plan, true, g.through, 0, g.account, false, g.through
+	    FROM json_to_recordset(grants) AS g(account uuid, plan text, through timestamptz)
+	    ON CONFLICT ON CONSTRAINT subscription_pkey DO UPDATE SET active = true, through = EXCLUDED.through, ver = 0,
+	      renews = false, holds_until = EXCLUDED.through
+	    WHERE s.ver = 0 OR (NOT (s.active AND s.through > now()) AND (NOT billing.holds(s) OR EXCLUDED.through > s.holds_until));
+	END $f$;
+
+	CREATE OR REPLACE FUNCTION public.billing_trial_status(account uuid) RETURNS json
+	LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
+	  SELECT json_build_object('state', t.state, 'plan', t.plan, 'amount', t.amount, 'currency', t.currency, 'charges_at', t.charges_at,
+	    'holds', EXISTS (SELECT 1 FROM public.subscription s WHERE s.owner_id = billing_trial_status.account AND billing.holds(s)))
+	  FROM (SELECT 1) one LEFT JOIN billing.trial t ON t.account = billing_trial_status.account AND t.state IS NOT NULL
+	$f$;
+
+	CREATE OR REPLACE FUNCTION public.billing_on_trial(account uuid) RETURNS boolean
+	LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
+	  SELECT EXISTS (SELECT 1 FROM billing.trial t WHERE t.account = billing_on_trial.account AND t.state IN ('running', 'cancelled'))
+	    AND EXISTS (SELECT 1 FROM public.subscription s WHERE s.owner_id = billing_on_trial.account AND billing.holds(s))
+	$f$;
 
 	NOTIFY pgrst, 'reload schema';
 	"""}]

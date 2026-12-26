@@ -63,16 +63,41 @@ Deno.test("a plan's new price is a new Stripe price; the same price, the same on
 
 Deno.test("an account holds a plan while any of its subscriptions to it is paid", () => {
   const md = { tenant: A, account: "x", plan: "analysis" };
-  const s = (status: string, end: number, m = md) => ({ id: status, status, current_period_end: end, metadata: m });
-  assertEquals(entitlementOf([s("active", 100)], A, "x", "analysis"), { active: true, through: 100 });
-  assertEquals(entitlementOf([s("trialing", 100), s("active", 200)], A, "x", "analysis"), { active: true, through: 200 });
+  const s = (status: string, end: number, m = md, more: Partial<Subscription> = {}): Subscription => ({ id: status, status, current_period_end: end, metadata: m, ...more });
+  assertEquals(entitlementOf([s("active", 100)], A, "x", "analysis"), { active: true, through: 100, renews: true });
+  assertEquals(entitlementOf([s("trialing", 100), s("active", 200)], A, "x", "analysis"), { active: true, through: 200, renews: true });
   for (const lapsed of ["past_due", "unpaid", "canceled", "paused", "incomplete", "incomplete_expired"]) {
-    assertEquals(entitlementOf([s(lapsed, 100)], A, "x", "analysis"), { active: false, through: 0 }, lapsed);
+    assertEquals(entitlementOf([s(lapsed, 100)], A, "x", "analysis"), { active: false, through: 0, renews: false }, lapsed);
   }
   // A cancelled subscription beside a paid one leaves the plan held.
-  assertEquals(entitlementOf([s("canceled", 300), s("active", 200)], A, "x", "analysis"), { active: true, through: 200 });
+  assertEquals(entitlementOf([s("canceled", 300), s("active", 200)], A, "x", "analysis"), { active: true, through: 200, renews: true });
   // Another tenant's, account's or plan's subscription holds nothing here.
-  assertEquals(entitlementOf([s("active", 100, { ...md, tenant: B }), s("active", 100, { ...md, account: "y" }), s("active", 100, { ...md, plan: "p" })], A, "x", "analysis"), { active: false, through: 0 });
+  assertEquals(entitlementOf([s("active", 100, { ...md, tenant: B }), s("active", 100, { ...md, account: "y" }), s("active", 100, { ...md, plan: "p" })], A, "x", "analysis"), { active: false, through: 0, renews: false });
+});
+
+Deno.test("a plan renews only when the subscription that gives the longest end is not set to end", () => {
+  const md = { tenant: A, account: "x", plan: "analysis" };
+  const s = (id: string, status: string, end: number, more: Partial<Subscription> = {}): Subscription => ({ id, status, current_period_end: end, metadata: md, ...more });
+  const renews = (...subs: Subscription[]) => entitlementOf(subs, A, "x", "analysis").renews;
+  assertEquals(renews(s("a", "active", 100)), true);
+  assertEquals(renews(s("a", "active", 100, { cancel_at_period_end: false, cancel_at: null, pause_collection: null, schedule: null })), true);
+  // Every way Stripe says "set to end".
+  assertEquals(renews(s("a", "active", 100, { cancel_at_period_end: true })), false);
+  assertEquals(renews(s("a", "active", 100, { cancel_at: 100 })), false);
+  assertEquals(renews(s("a", "active", 100, { cancel_at: 90 })), false);
+  assertEquals(renews(s("a", "active", 100, { cancel_at: 101 })), true, "an end date past this period still renews into the next");
+  assertEquals(renews(s("a", "active", 100, { pause_collection: { behavior: "void" } })), false);
+  assertEquals(renews(s("a", "active", 100, { schedule: "sub_sched_1" })), false);
+  // A trial that will charge renews; a cancelled one does not.
+  assertEquals(renews(s("a", "trialing", 100)), true);
+  assertEquals(renews(s("a", "trialing", 100, { cancel_at_period_end: true })), false);
+  // The longest end decides: a later one set to end beats an earlier one that renews, and the reverse.
+  assertEquals(renews(s("a", "active", 100), s("b", "active", 200, { cancel_at_period_end: true })), false);
+  assertEquals(renews(s("a", "active", 100, { cancel_at_period_end: true }), s("b", "active", 200)), true);
+  // On a tie any renewing one counts; a lapsed one with a later end counts for nothing.
+  assertEquals(renews(s("a", "active", 100, { cancel_at_period_end: true }), s("b", "active", 100)), true);
+  assertEquals(renews(s("a", "active", 100), s("b", "past_due", 500)), true);
+  assertEquals(renews(s("a", "past_due", 100), s("b", "canceled", 200)), false);
 });
 
 Deno.test("Stripe's webhook signature: its secret, its body, its time", async () => {
@@ -219,6 +244,14 @@ Deno.test("only the first charge of a trial is a failed trial", () => {
   assertEquals(firstChargeFailed(sub({ status: "active", current_period_start: 1_800_000_000 })), false);
   assertEquals(firstChargeFailed(sub({ status: "past_due", current_period_start: 1_800_000_000, metadata: { trial: "" } })), false, "not a trial");
   assertEquals(firstChargeFailed(sub({ status: "past_due", trial_end: null, current_period_start: 1_800_000_000 })), false);
+});
+
+Deno.test("an entitlement says whether the plan renews, and never for a lapsed one", () => {
+  const base = { issuer: "https://b.example", tenant: A, account: "ana", plan: "plus", active: true, through: 5, manage: "m", ver: 1, now: 100 };
+  assertEquals(entitlementClaims({ ...base, renews: true }).renews, true);
+  assertEquals(entitlementClaims({ ...base, renews: false }).renews, false);
+  assertEquals(entitlementClaims(base).renews, false, "no word is not a renewal");
+  assertEquals(entitlementClaims({ ...base, active: false, through: 0, renews: true }).renews, false);
 });
 
 Deno.test("an entitlement carries a trial only for an account that has had one", () => {

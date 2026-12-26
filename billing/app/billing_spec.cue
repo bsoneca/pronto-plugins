@@ -32,6 +32,9 @@ _billingTrialMigration: "billing_03"
 // The trial's tickets (billing_plugin.cue), after it: an applied migration is never edited, so what
 // the trial's migration got wrong is replaced by this one, which holds on a live database and a fresh one.
 _billingTrialTicketMigration: "billing_04"
+// The grace's (billing_plugin.cue: graceHours, graceFlag), after the tickets': what it stores with each notice and the one rule
+// that reads it. With no graceHours of the app's own it holds nothing back and changes no gate.
+_billingGraceMigration: "billing_05"
 // The flag the trial is behind, off or on per account by pronto-flags (needs _billingFlags);
 // empty, the trial is on wherever `billing.trial` is set:
 // _billingTrialFlag: "free_trial"

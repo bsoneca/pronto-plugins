@@ -203,6 +203,8 @@ export function service(s: Settings) {
     }
     const res = await asService("billing_entitle", {
       account: e.account, plan: e.plan, active: e.active, through: new Date(e.through * 1000).toISOString(), manage: e.manage, ver: e.ver,
+      // Only said when true: a database that has not yet taken the migration that adds it still has the function without it.
+      ...(e.renews ? { renews: true } : {}),
     });
     if (!res.ok) throw new Error(`billing_entitle answered ${res.status}: ${brief(await res.text())}`);
     await res.body?.cancel();

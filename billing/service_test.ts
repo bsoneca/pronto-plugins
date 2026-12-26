@@ -284,6 +284,15 @@ Deno.test("an entitlement with a trial writes the trial's state; one without wri
   eq([without.status, without.calls.map((c) => c.fn)], [204, ["billing_entitle"]], "an entitlement without a trial claim still passes");
 });
 
+Deno.test("the renews claim reaches the database only when true; a notice without it, as an older broker signs it, is taken and says none", async () => {
+  const yes = await pushed({ renews: true });
+  eq([yes.status, yes.calls[0].args.renews], [204, true]);
+  for (const claims of [{ renews: false }, { renews: "true" }, { renews: 1 }, { renews: undefined }]) {
+    const r = await pushed(claims);
+    eq([r.status, "renews" in r.calls[0].args], [204, false], JSON.stringify(claims));
+  }
+});
+
 Deno.test("a malformed trial claim is refused", async () => {
   for (const trial of [null, "running", { state: "paused", amount: 1, currency: "brl", charges_at: 1 }, { state: "running", amount: "1", currency: "brl", charges_at: 1 },
     { state: "running", amount: 1, currency: 5, charges_at: 1 }, { state: "running", amount: 1, currency: "brl" }, { state: "running", amount: 1.5, currency: "brl", charges_at: 1 }]) {

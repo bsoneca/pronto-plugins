@@ -345,10 +345,16 @@ Deno.test("what the App Store holds is not lapsed by Stripe's side of the same a
   const claims = JSON.parse(atob((await res.json()).token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
   assertEquals([claims.status, claims.through, claims.plan], ["active", first.through, "analysis"]);
   // Both hold, to the later end; one holding, that one; neither, nothing.
-  assertEquals(merged({ active: true, through: 10 }, { active: true, through: 20 }), { active: true, through: 20 });
-  assertEquals(merged({ active: false, through: 0 }, { active: true, through: 20 }), { active: true, through: 20 });
-  assertEquals(merged({ active: true, through: 10 }, { active: false, through: 0 }), { active: true, through: 10 });
-  assertEquals(merged({ active: false, through: 0 }, null), { active: false, through: 0 });
+  assertEquals(merged({ active: true, through: 10 }, { active: true, through: 20 }), { active: true, through: 20, renews: false });
+  assertEquals(merged({ active: false, through: 0 }, { active: true, through: 20 }), { active: true, through: 20, renews: false });
+  assertEquals(merged({ active: true, through: 10 }, { active: false, through: 0 }), { active: true, through: 10, renews: false });
+  assertEquals(merged({ active: false, through: 0 }, null), { active: false, through: 0, renews: false });
+  // Stripe's word that the plan renews counts only where Stripe's end is the held one; the App Store's never says it.
+  assertEquals(merged({ active: true, through: 10, renews: true }, null), { active: true, through: 10, renews: true });
+  assertEquals(merged({ active: true, through: 10, renews: true }, { active: true, through: 20 }), { active: true, through: 20, renews: false });
+  assertEquals(merged({ active: true, through: 20, renews: true }, { active: true, through: 10 }), { active: true, through: 20, renews: true });
+  assertEquals(merged({ active: true, through: 20, renews: true }, { active: true, through: 20 }), { active: true, through: 20, renews: true });
+  assertEquals(merged({ active: false, through: 0, renews: true }, null), { active: false, through: 0, renews: false });
 });
 
 Deno.test("the App Store is inert until configured: its paths are no endpoints", async () => {
