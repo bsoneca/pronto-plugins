@@ -227,6 +227,8 @@ groups: {
 		"test_a_release_stopped_before_its_first_write_registers_no_client",
 	]
 	"tenant-release": cases: [
+		"test_a_tenants_registry_is_the_nodes_and_no_other",
+		"test_a_tenants_images_are_under_the_nodes_registry_and_no_other",
 		"test_a_tenant_migration_the_server_refuses_stops_the_release_before_a_client_is_registered",
 		"test_a_tenant_two_step_database_needs_the_pod_proxy",
 		"test_a_tenants_failed_rollout_reads_no_node_usage_and_keeps_no_file",
@@ -372,8 +374,6 @@ groups: {
 		"test_a_tenants_secret_and_seed_names_are_resource_names_never_options",
 		"test_a_tenants_own_vendored_engine_does_not_copy_the_schema_onto_itself",
 		"test_a_tenants_env_link_is_refused_and_never_opened",
-		"test_a_tenants_registry_is_the_nodes_and_no_other",
-		"test_a_tenants_images_are_under_the_nodes_registry_and_no_other",
 	]
 	"lease": cases: [
 		"test_the_lease_duration_outlasts_the_longest_wait",
