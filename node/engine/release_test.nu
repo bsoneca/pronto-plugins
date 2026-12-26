@@ -502,6 +502,16 @@ def sandbox-1-28 [--config: record = {}, --auth-env: record = {}]: nothing -> re
 	$w
 }
 
+# A fake of upstream's register.ts that registers: each client id still "origin" becomes `registered-<provider>`, and `extra` (a nu pipe) may change more.
+def registering [w: record, --extra: string = ""] {
+	$"let s = \(open --raw /dev/stdin | from json\); mut o = $s; for k in \($s | columns | where {|c| $c =~ '^OIDC_[A-Z0-9_]*_CLIENT_ID$' and \($s | get $c\) == 'origin' }\) { $o = \($o | upsert $k $\"registered-\(\($k | split row '_' | get 1 | str downcase\)\)\"\) }; $o ($extra) | to json --raw" | save -f ($w.dir | path join register.nu)
+}
+
+def register-lines [w: record]: nothing -> list<string> {
+	let f = ($w.dir | path join register_in.log)
+	if ($f | path exists) { open --raw $f | lines } else { [] }
+}
+
 def with-node [w: record, change: string, then: string]: nothing -> string {
 	$"(inputs $w) let node = \($node | ($change)\); ($then)"
 }

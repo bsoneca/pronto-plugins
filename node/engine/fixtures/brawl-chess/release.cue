@@ -67,7 +67,7 @@ Node: node.#Release & {
 		"perf-collector":     {port: 8687, metrics: port: 9599}
 		"journeys-collector": {port: 8686, metrics: port: 9598}
 		// mecha's ticker: one writer, poked each minute by a CronJob.
-		ticker:   {port: 9998, singleWriter: true, clock: {}}
+		ticker:   {port: 9998, singleWriter: true, clock: {deployment: true}}
 		standin:  {port: 8699, env: STANDIN_FLAGS: "origin"}
 		notifier: {port: 8698, secrets: VAPID_PRIVATE_KEY: "notify-vapid-private-key"}
 		exporter: {port: 9399, metrics: port: 9399, database: {login: "analytics_reader", env: "SQLEXPORTER_TARGET_DSN"}}

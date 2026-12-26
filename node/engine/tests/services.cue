@@ -18,7 +18,7 @@ _withServices: {
 	upstreamExtra: *[] | [...]
 	_m: schema.#Manifests & {
 		app:       {name: "app", namespace: "app", image: pushed: _pushedImages} & appExtra
-		"release": schema.#Release & _base & {hosts: rc: "rc.example.com"} & release
+		"release": schema.#Release & _base & {hosts: rc: "rc.example.com"} & {probes: enabled: true} & release
 		upstream:  list.Concat([(_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects, upstreamExtra])
 	}
 	objects:    _m.objects
@@ -32,7 +32,7 @@ _studioServices: {
 	appExtra: {...}
 	_m: schema.#Manifests & {
 		app:       {name: "studio", namespace: "studio", image: pushed: _pushedImages} & appExtra
-		"release": schema.#Release & {name: "studio", context: "contabo2", api: ssh: "deploy@node.example", hosts: {production: "app.example.com", rc: "rc.example.com"}} & release
+		"release": schema.#Release & {name: "studio", context: "contabo2", api: ssh: "deploy@node.example", hosts: {production: "app.example.com", rc: "rc.example.com"}} & {probes: enabled: true} & release
 		upstream:  (_fixture & {app: "studio", ns: "studio", host: "app.example.com", reg: "127.0.0.1:5000"}).objects
 	}
 	objects:    _m.objects
@@ -68,11 +68,52 @@ _upstreamRuntime: [
 	for n in ["ticker", "rclone-s3", "imgproxy"] {apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "app-\(n)", namespace: "app"}},
 ]
 _upstreamNoVolume: [for o in _upstreamRuntime if o.kind == "Deployment" || o.kind == "Service" {o}]
-_replacingServices: {ticker: {port: 9998, clock: {schedule: "* * * * *", path: "/poke"}}}
+_replacingServices: {ticker: {port: 9998, clock: {deployment: true, schedule: "* * * * *", path: "/poke"}}}
 
 _flagd: {port: 8693, env: FLAGD_SOURCES: "x", files: "/etc/flags-live": "app-flags", seed: "app-flags": "flags/flags.json"}
 
 cases: {
+	"a retire entry that names an object the release renders is refused, and one that names what it does not render is not (PRONTO-1982)": {
+		_bad: (_withServices & {release: {services: pulse: {port: 9998, clock: {}}, retire: [{kind: "CronJob", name: "app-pulse-clock"}]}}).violations
+		_ok:  (_withServices & {release: {services: pulse: {port: 9998, clock: {deployment: true}}, retire: [{kind: "CronJob", name: "app-pulse-clock"}]}}).violations
+		_got: {bad: _bad, ok: _ok}
+		_want: {bad: [=~"^retire names CronJob/app-pulse-clock, which this release renders"], ok: []}
+	}
+	"a clock with deployment off is the CronJob the engine rendered before PRONTO-3841, and no Deployment (PRONTO-1982)": {
+		_m:  _withServices & {release: services: pulse: {port: 9998, clock: {schedule: "*/5 * * * *", path: "/purga"}}}
+		_cj: _m.named["CronJob/app-pulse-clock"]
+		_pod: _cj.spec.jobTemplate.spec.template.spec
+		_got: {
+			deployments: [for o in _m.objects if o.kind == "Deployment" && o.metadata.name == "app-pulse-clock" {o.kind}]
+			schedule:    _cj.spec.schedule
+			zone:        _cj.spec.timeZone
+			policy:      _cj.spec.concurrencyPolicy
+			deadline:    _cj.spec.startingDeadlineSeconds
+			history:     [_cj.spec.successfulJobsHistoryLimit, _cj.spec.failedJobsHistoryLimit]
+			job:         {backoff: _cj.spec.jobTemplate.spec.backoffLimit, active: _cj.spec.jobTemplate.spec.activeDeadlineSeconds, ttl: _cj.spec.jobTemplate.spec.ttlSecondsAfterFinished}
+			restart:     _pod.restartPolicy
+			links:       _pod.enableServiceLinks
+			args:        _pod.containers[0].command[3:]
+			env:         _pod.containers[0].env
+			limits:      _pod.containers[0].resources
+			component:   _cj.metadata.labels["app.kubernetes.io/component"]
+		}
+		_want: {
+			deployments: []
+			schedule:    "*/5 * * * *"
+			zone:        "Etc/UTC"
+			policy:      "Forbid"
+			deadline:    50
+			history:     [1, 3]
+			job:         {backoff: 0, active: 60, ttl: 600}
+			restart:     "Never"
+			links:       false
+			args:        ["clock", "/purga"]
+			env:         [{name: "SERVICE_JWT", valueFrom: secretKeyRef: {name: "app-service-token", key: "SERVICE_JWT"}}]
+			limits:      {limits: {cpu: "100m", memory: "32Mi"}}
+			component:   "pulse-clock"
+		}
+	}
 	"a service is a Deployment and a Service in the mesh, its image the one pushed, its environment the release's and its own": {
 		_s:  (_withServices & {release: services: billing: {port: 8688, env: BILLING_BROKER: "https://b.example"}}).named
 		_d1: _s["Deployment/app-billing"]
@@ -288,7 +329,7 @@ cases: {
 		}
 	}
 	"a clock is one Deployment that pokes the service with the service role's token (PRONTO-3841)": {
-		_d:   (_withServices & {release: services: pulse: {port: 9998, clock: {}}}).named["Deployment/app-pulse-clock"]
+		_d:   (_withServices & {release: services: pulse: {port: 9998, clock: {deployment: true}}}).named["Deployment/app-pulse-clock"]
 		_c:   _d.spec.template.spec.containers[0]
 		_got: {
 			replicas:   _d.spec.replicas
@@ -303,7 +344,7 @@ cases: {
 			dapr:       [if _d.spec.template.metadata.annotations != _|_ for k, _ in _d.spec.template.metadata.annotations if k =~ "^dapr.io/" {k}]
 			requests:   _c.resources.requests
 			grace:      _d.spec.template.spec.terminationGracePeriodSeconds
-			noCronJob:  [for o in (_withServices & {release: services: pulse: {port: 9998, clock: {}}}).objects if o.kind == "CronJob" {o.metadata.name}]
+			noCronJob:  [for o in (_withServices & {release: services: pulse: {port: 9998, clock: {deployment: true}}}).objects if o.kind == "CronJob" {o.metadata.name}]
 		}
 		_want: {
 			replicas: 1
@@ -323,7 +364,7 @@ cases: {
 		}
 	}
 	"a clock's path reaches the script as an argument, never inside it (PRONTO-2272)": {
-		_c: (_withServices & {release: services: pulse: {port: 9998, clock: path: "/a/b-c_d.e~f"}}).named["Deployment/app-pulse-clock"]
+		_c: (_withServices & {release: services: pulse: {port: 9998, clock: {deployment: true, path: "/a/b-c_d.e~f"}}}).named["Deployment/app-pulse-clock"]
 		_got: {
 			cmd:  _c.spec.template.spec.containers[0].command[2]
 			args: _c.spec.template.spec.containers[0].command[3:]
@@ -335,7 +376,7 @@ cases: {
 	}
 	"a clock's schedule is its interval in seconds, on a boundary of the hour (PRONTO-3841)": {
 		_i: {for sched in ["* * * * *", "*/1 * * * *", "*/5 * * * *", "*/12 * * * *", "*/30 * * * *"] {
-			(sched): (_withServices & {release: services: pulse: {port: 9998, clock: schedule: sched}}).named["Deployment/app-pulse-clock"].spec.template.spec.containers[0].command[5]
+			(sched): (_withServices & {release: services: pulse: {port: 9998, clock: {deployment: true, schedule: sched}}}).named["Deployment/app-pulse-clock"].spec.template.spec.containers[0].command[5]
 		}}
 		_got: _i
 		_want: {"* * * * *": "60", "*/1 * * * *": "60", "*/5 * * * *": "300", "*/12 * * * *": "720", "*/30 * * * *": "1800"}
@@ -363,7 +404,7 @@ cases: {
 		}
 	}
 	"a clock is one pod: scale cannot name it (PRONTO-3841)": {
-		_got:  [for v in (_withServices & {release: {services: pulse: {port: 9998, clock: {}}, scale: "app-pulse-clock": replicas: 3}}).violations if v =~ "a clock" {v}]
+		_got:  [for v in (_withServices & {release: {services: pulse: {port: 9998, clock: {deployment: true}}, scale: "app-pulse-clock": replicas: 3}}).violations if v =~ "a clock" {v}]
 		_want: ["scale names app-pulse-clock, a clock: it is one pod, and two would poke at once (PRONTO-3841)"]
 	}
 	"a single writer keeps the Recreate strategy and the release's default replicas leave it at one": {
@@ -633,7 +674,7 @@ cases: {
 		_want: ["metricsExport needs a service with `metrics` to scrape"]
 	}
 	"a release with every service, the blob plane and the metrics export is refused for nothing: the engine's own external images are pinned": {
-		_got:  (_withServices & {release: {services: {collector: {port: 8687, metrics: port: 9599}, pulse: {port: 9998, clock: {}}}, blobs: _blobs, metricsExport: _export}}).violations
+		_got:  (_withServices & {release: {services: {collector: {port: 8687, metrics: port: 9599}, pulse: {port: 9998, clock: {deployment: true}}}, blobs: _blobs, metricsExport: _export}}).violations
 		_want: []
 	}
 	// PRONTO-1884: the door's egress admits the Dapr sidecar and not a service's own port, and upstream names a door's sidecar address
