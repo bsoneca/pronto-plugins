@@ -3,7 +3,7 @@
 // renamed. flow.js `usageCap` turns it into the cap `pull` and `start` obey, `usageLine` into the line `status` and `now` print.
 // A named subscription (PRONTO-5153) has a reading of its own beside it, of the same shape, that caps no lane: Pronto Evolution
 // reads one for each role it dispatches (evolution/experiment.js). Its name is a label the maintainer picks, never the account's.
-import { usageLine, usageParse, usageTime } from "./flow.js";
+import { usageLine, usageParse } from "./flow.js";
 import type { DevFlow } from "./spec.ts";
 
 export interface Reading { used: number; resets: string; at: string }
@@ -44,10 +44,16 @@ export function writeUsage(flow: DevFlow, reading: Reading, subscription?: strin
   Deno.renameSync(tmp, file);
 }
 
+/** `10 Dec 19:00 BRT`, as flow.js's usage lines say a time. Kept here because flow.js is baked into the factory controller's image. */
+function usageTime(iso: string) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hourCycle: "h23", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+  return `${p.day} ${p.month} ${p.hour}:${p.minute} BRT`;
+}
+
 /** A subscription's line: its percent, reset and read times, and no cap (it caps no lane). null with no reading or one past its reset. */
 function subscriptionLine(name: string, reading: Reading | null, now: Date) {
   if (!reading || !(now.getTime() < Date.parse(reading.resets))) return null;
-  return `usage ${name}: ${+reading.used.toFixed(1)}% of the week, resets ${usageTime(Date.parse(reading.resets))}, read ${usageTime(Date.parse(reading.at))}`;
+  return `usage ${name}: ${+reading.used.toFixed(1)}% of the week, resets ${usageTime(reading.resets)}, read ${usageTime(reading.at)}`;
 }
 
 /** `usage <repo> [--subscription <name>] [--used <percent> --resets <time>]`: records a reading (`at` now) or prints the one kept,

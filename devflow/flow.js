@@ -151,7 +151,7 @@ export function mayStart(busy, slots, priority, lane, urgent = "urgent", split =
 const WEEK_MS = 7 * 24 * 3600 * 1000;
 
 /** `10 Dec 19:00 BRT`: a time as the usage lines say it. */
-export function usageTime(ms) {
+function usageTime(ms) {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hourCycle: "h23", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
   return `${p.day} ${p.month} ${p.hour}:${p.minute} BRT`;
 }
