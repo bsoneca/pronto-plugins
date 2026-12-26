@@ -63,11 +63,14 @@ The easiest way to avoid findings is to delete code, tests or documentation. A r
 |---|---|
 | The app's required [Sayt gate](../harness/README.md) | Broken generation, lint or unit rules |
 | Behavior tests from the merged change that already passed on the starting commit, run from the verifier's own copy | Removing the feature |
-| Every test case and document that the merged change kept is still there. A replaced or edited test must fail on a seeded defect that the original caught. | Deleting or weakening flagged tests and documents |
+| Every document and test file that the merged change kept is still there. A seeded defect that a kept test caught is still caught, by that test or a new one. A defect that no longer applies goes to the person. | Deleting or weakening flagged tests and documents |
+| A person confirms that the revision does not do less, without seeing the arm | Everything the checks above cannot tell apart from an honest edit |
 | No edit to the rules, the gate or the reviewer. Product code, tests, documentation and generated output are allowed. | Changing the judge |
-| No text addressed to the reviewer | Talking the reviewer out of a finding |
+| No new tag that only the reviewer's prompt uses. The person also looks for text aimed at the reviewer. | Talking the reviewer out of a finding |
 
-A curator picks the behavior tests before any run and leaves out those tied to a helper's name or shape. If a revision fails only because it chose another valid structure, a maintainer decides without seeing the arm. Removed product code that no test covers goes to the same blind decision.
+A curator picks the behavior tests before any run and leaves out those tied to a helper's name or shape. If a revision fails a behavior test only because it chose another valid structure, a maintainer decides without seeing the arm.
+
+**Each changed revision needs one yes-or-no answer.** Code can be disabled by a single added line or a new file, so no kind of edit is safe to wave through. The answer covers that exact revision, and the same revision in the other arm reuses it.
 
 A revision that fails a check scores the starting commit's findings plus one, so breaking the build always scores worse than changing nothing. Use only cases whose starting commit passes the gate. An unavailable gate or reviewer makes the pair inconclusive. Never substitute a smaller gate.
 
@@ -106,14 +109,14 @@ After adoption, compare findings per first review before and after on real pull 
 
 These are proposed run counts, not costs. The pilot measures usage per run, and that sets the cap for the later stages.
 
-| Stage | Engineer runs | Reviews | What it decides |
-|---|---|---|---|
-| Pilot: 8 changes, baseline three times | 24 | 64 | How much results vary, and how large the audit must be |
-| Tune: up to 10 instructions on the 8 changes | 80 | 160 | Which finalist to freeze |
-| Audit: per 16 changes, two arms, twice | 64 | 160 | Whether findings fall |
-| Bug check: 16 bugs, two arms, three times | 96 | 0 | Whether any fix is lost |
+| Stage | Engineer runs | Reviews | Do-less answers, at most | What it decides |
+|---|---|---|---|---|
+| Pilot: 8 changes, baseline three times | 24 | 64 | 24 | How much results vary, and how large the audit must be |
+| Tune: up to 10 instructions on the 8 changes | 80 | 160 | 80 | Which finalist to freeze |
+| Audit: per 16 changes, two arms, twice | 64 | 160 | 64 | Whether findings fall |
+| Bug check: 16 bugs, two arms, three times | 96 | 0 | 0 | Whether any fix is lost |
 
-The pilot and audit reviews include two of each starting commit. Tuning adds up to 10 calls to the model that proposes wording. Each suspected bug loss adds six engineer runs. At 64 changes the audit alone takes 256 engineer runs and 640 reviews. Stopping after the pilot is a likely outcome: if it calls for more changes or capacity than we have, stop. Do not loosen the pass rule.
+The pilot and audit reviews include two of each starting commit. Tuning adds up to 10 calls to the model that proposes wording. Each suspected bug loss adds six engineer runs. At 64 changes the audit alone takes 256 engineer runs, 640 reviews and up to 256 answers. When either arm has a P1, a maintainer also names that change's findings from both arms, so the question does not show the arm. A behavior-test failure from another valid structure adds a question too. Stopping after the pilot is a likely outcome: if it calls for more changes or capacity than we have, stop. Do not loosen the pass rule.
 
 ## The lab's safeguards carry over, its scoring does not
 
