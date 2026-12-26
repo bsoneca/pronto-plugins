@@ -85,6 +85,18 @@ object LaunchPolicy {
             MessageDigest.isEqual(digest(secret).toByteArray(), verifier.toByteArray())
 }
 
+// A file the program ships answers at the address it has on the web: the shell's under /shell/, its
+// catalogues under /messages/ or /shell/messages/. The asset an address names, or null for any other address.
+fun shippedAsset(base: String, url: String): String? {
+    if (!url.startsWith("$base/")) return null
+    val path = URL(url).path.removePrefix("/")
+    return when {
+        path.startsWith("shell/") -> path.removePrefix("shell/")
+        path.startsWith("messages/") -> path
+        else -> null
+    }
+}
+
 // omnishell's engine contract (start, a UI tree flow, dispatch) with the bridges
 // a terminal owes the interpreter: fetch, timers, storage, Intl, the clock's zone.
 // One thread runs JS. Every bridge answers by a later evaluate on that thread,
@@ -134,19 +146,8 @@ class TerminalEngine(
 
     private fun asset(name: String) = context.assets.open(name).bufferedReader().use { it.readText() }
 
-    // A file the program ships answers at the address it has on the web: the
-    // shell's under /shell/, its catalogues under /messages/ or /shell/messages/.
-    private fun packaged(url: String): String? {
-        if (!url.startsWith("$base/")) return null
-        val path = URL(url).path.removePrefix("/")
-        val name = when {
-            path.startsWith("shell/messages/") -> path.removePrefix("shell/")
-            path.startsWith("shell/") -> path.removePrefix("shell/")
-            path.startsWith("messages/") -> path
-            else -> return null
-        }
-        return runCatching { asset(name) }.getOrNull()
-    }
+    private fun packaged(url: String): String? =
+        shippedAsset(base, url)?.let { name -> runCatching { asset(name) }.getOrNull() }
 
     private fun hatches(dir: String): List<String> = (context.assets.list(dir) ?: emptyArray()).flatMap { n ->
         val path = "$dir/$n"

@@ -129,6 +129,13 @@ shell('settings', 'put', 'secure', 'immersive_mode_confirmations', 'confirmed') 
 shell('am', 'start', '-S', '-W', '-n', 'dev.pronto.gallery/.MainActivity')
 heard('ready')
 views = shell('dumpsys', 'activity', 'top')
+if sys.argv[2] == 'divkit':
+    assert 'Div2View' in views
+    shown('Photo')
+    time.sleep(1)
+    # The app's address does not exist, so a picture drawn came from the APK.
+    painted('pictures', [('Photo', 0.5, 0.5, (255, 200, 0)), ('Tiles', 0.5, 0.5, (255, 200, 0))])
+    sys.exit()
 assert 'ReactTextView' in views and 'ReactEditText' in views and 'ReactImageView' in views and 'SceneView' in views
 assert 'WebView{' not in views and 'Div2View' not in views
 shot('page')
