@@ -42,6 +42,8 @@ def main [--kind: string = ""] {
 	test_the_parameters_are_the_engines_bounds
 	test_the_roles_and_services_of_a_cluster
 	test_who_is_not_judged_and_what_the_bindings_do
+	test_the_cases_evaluate_offline
+	test_the_offline_evaluation_catches_mistakes
 	if $kind == "new" { with-own-cluster {|context| test_the_api_server $context } } else if $kind != "" { test_the_api_server $kind }
 	print "\nAll tenant admission tests passed."
 }
@@ -581,6 +583,17 @@ def cases [ns: string]: nothing -> list {
 		["a Cluster with shared_buffers at the bound in its own unit" (do $cluster {postgresql: {parameters: {shared_buffers: "524288"}}}) ""]
 		["a Cluster with a managed role that is a plain login" (do $cluster {managed: {roles: [{name: r, login: true}]}}) ""]
 		["a Cluster with a LoadBalancer Service of its own" (do $cluster {managed: {services: {additional: [{selectorType: rw, serviceTemplate: {metadata: {name: lb}, spec: {type: LoadBalancer}}}]}}}) clusters]
+		["a Cluster that bootstraps by recovery, not initdb" (do $cluster {bootstrap: {recovery: {source: other}}}) clusters]
+		["a pod with a runtimeClassName" (do $pod {runtimeClassName: gvisor}) pods]
+		["a pod with a Dapr sidecar annotation" (do $podmeta {annotations: {"dapr.io/sidecar-image": "ghcr.io/x/daprd:1"}}) pods]
+		["a pod with a hostPath volume" (do $pod {volumes: [{name: h, hostPath: {path: "/"}}]}) pods]
+		["a pod with a configMap volume and an emptyDir" (do $pod {volumes: [{name: e, emptyDir: {}} {name: m, configMap: {name: x}}]}) ""]
+		["a deployment that reads a superuser Secret by env" (do $deploy {containers: [{name: c, image: $own, securityContext: $safe, env: [{name: PW, valueFrom: {secretKeyRef: {name: app-db-superuser, key: password}}}]}]}) templates]
+		["a StatefulSet with a volumeClaimTemplate" {apiVersion: apps/v1, kind: StatefulSet, metadata: {name: ss, namespace: $ns}, spec: {serviceName: ss, selector: {matchLabels: {a: ss}}, template: {metadata: {labels: {a: ss}}, spec: {containers: [{name: c, image: $own, securityContext: $safe}]}}, volumeClaimTemplates: [{metadata: {name: data}, spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}}]}} statefulsets]
+		["a StatefulSet with no volumeClaimTemplate" {apiVersion: apps/v1, kind: StatefulSet, metadata: {name: ss, namespace: $ns}, spec: {serviceName: ss, selector: {matchLabels: {a: ss}}, template: {metadata: {labels: {a: ss}}, spec: {containers: [{name: c, image: $own, securityContext: $safe}]}}}} ""]
+		["a Secret named as a database's superuser Secret" {apiVersion: v1, kind: Secret, metadata: {name: app-db-superuser, namespace: $ns}} secrets]
+		["an Opaque Secret with an annotation of its own" {apiVersion: v1, kind: Secret, metadata: {name: t, namespace: $ns, annotations: {a: b}}} ""]
+		["an ExternalSecret that takes a superuser Secret as a template source" {apiVersion: "external-secrets.io/v1beta1", kind: ExternalSecret, metadata: {name: es, namespace: $ns}, spec: {target: {name: es, creationPolicy: Owner, template: {templateFrom: [{secret: {name: app-db-superuser}}]}}}} externalsecrets]
 	]
 	$rows | append (externalsecret-cases $ns)
 }
@@ -593,7 +606,9 @@ def externalsecret-cases [ns: string]: nothing -> list {
 	let allowed = ($c.allowed | transpose name case | each {|t| {what: $"an ExternalSecret that ($t.name)", obj: $t.case.object, says: ""} })
 	# the CRD's own schema refuses some before any policy runs (`crd`: its words), which is then the answer
 	let refused = ($c.refused | transpose name case | each {|t| {what: $"an ExternalSecret that ($t.name)", obj: $t.case.object, says: (if ($t.case.crd? | default "") != "" { $"crd:($t.case.crd)" } else { "externalsecrets" })} })
-	$allowed | append $refused
+	let gen_allowed = ($c.generators.allowed | transpose name case | each {|t| {what: $"a Password generator that ($t.name)", obj: $t.case.object, says: ""} })
+	let gen_refused = ($c.generators.refused | transpose name case | each {|t| {what: $"a Password generator that ($t.name)", obj: $t.case.object, says: "passwords"} })
+	$allowed | append $refused | append $gen_allowed | append $gen_refused
 }
 
 # The ExternalSecret CRDs of the operator version the node runs (#Served: 0.10.5), installed when the cluster has none, as CloudNativePG's are by hand.
@@ -716,6 +731,171 @@ def legacy-cluster-leaves-the-superuser [context: string, ns: string]: nothing -
 
 def verdict [r: record]: nothing -> string {
 	if $r.exit_code == 0 { "" } else if ($r.stderr =~ "ValidatingAdmissionPolicy '([a-z-]+)'") { $r.stderr | parse --regex "ValidatingAdmissionPolicy '(?<p>[a-z-]+)'" | get p | first | str replace $"($policy_prefix)-engine-" "" } else { $"other: ($r.stderr | str trim)" }
+}
+
+# PRONTO-2126: the cases, evaluated offline. `kyverno apply` of the Kyverno CLI runs a ValidatingAdmissionPolicy through the Kubernetes API server's own code
+# (k8s.io/apiserver's validating-admission plugin: the same CEL environment and cost limits, the same matching of kinds and namespace labels), so a CEL that the
+# server would refuse to compile, fail to evaluate or judge the other way is judged here the same way, with no cluster. cel-go alone would leave us to rebuild that
+# environment (the Kubernetes CEL library, `variables`, `request`, `object`) and its matching, and a rebuild is what could differ from the server's.
+# What the CLI does not do offline: every request is a CREATE with no oldObject (the frozen ExternalSecret and the legacy Cluster stay the --kind run's), and the
+# CRDs' own schema refuses before any policy runs (the `crd:` cases stay the --kind run's too).
+# The CLI is held to a version and to the digest of each platform's release archive, as the CRD bundles are: a moved tag or a changed file is not run.
+const kyverno_version = "1.20.0"
+const kyverno_sha256 = {
+	darwin_arm64: "9f7e537bdf39ff4f1819d978aec791a4dafa1cfd382f75f53baf422702452149"
+	darwin_x86_64: "2e31ed3df7fda3252a74c897eb6b7b581e634e0759796b43ce0d2472d7376275"
+	linux_arm64: "7d002205369f8ebb8a5570efb6a1bfc4fa02e67ca74d6d8cf2f27783e0e54759"
+	linux_x86_64: "06b8f3ca7b5626473be8fb4d343ad54ab84e317142766f72420e7d44b80942e2"
+}
+
+# Cases the --kind table expects refused that the policies cannot refuse: the policy does not know the release's app (`<app>-db-postgres`), the engine's own check (tenant.nu) does. Held here to
+# what the policy does (it admits), so that a rule that comes to refuse them turns this red until the entry goes.
+const offline_known = ["an ExternalSecret that writes another release's database Secret"]
+
+# A file of the web held to its digest: kept in a cache, checked against the digest every time, fetched again when it is missing or differs, and refused when what is fetched differs too.
+def pinned-file [url: string, name: string, sha256: string]: nothing -> string {
+	let cache = ($env.XDG_CACHE_HOME? | default ($env.HOME | path join ".cache") | path join "pronto-offline-admission")
+	mkdir $cache
+	let file = ($cache | path join $name)
+	if (not ($file | path exists)) or ((open --raw $file | hash sha256) != $sha256) {
+		let part = $"($file).($nu.pid)"
+		let got = (^curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o $part $url | complete)
+		if $got.exit_code != 0 { rm -f $part; error make {msg: $"($url) could not be fetched: ($got.stderr | str trim)"} }
+		let sum = (open --raw $part | hash sha256)
+		if $sum != $sha256 { rm -f $part; error make {msg: $"($url) is ($sum), not ($sha256)"} }
+		mv -f $part $file
+	}
+	$file
+}
+
+# The Kyverno CLI of the pinned release, its binary taken out of the checked archive into a directory of this run's own, with the CRDs of the kinds the policies judge that the
+# cluster does not serve by itself (CloudNativePG's and the External Secrets Operator's, of the versions the node runs, the same bundles the --kind run installs): {bin, dir, crds: the one file}.
+def kyverno-cli []: nothing -> record {
+	let os = (^uname -s | str trim | str lowercase)
+	let arch = (match (^uname -m | str trim) { "arm64" | "aarch64" => "arm64", "x86_64" | "amd64" => "x86_64", $m => $m })
+	let want = ($kyverno_sha256 | get -o $"($os)_($arch)")
+	if $want == null { error make {msg: $"no Kyverno CLI is pinned for ($os)_($arch)"} }
+	let name = $"kyverno-cli_v($kyverno_version)_($os)_($arch).tar.gz"
+	let archive = (pinned-file $"https://github.com/kyverno/kyverno/releases/download/v($kyverno_version)/($name)" $name $want)
+	let eso = (pinned-file https://raw.githubusercontent.com/external-secrets/external-secrets/v0.10.5/deploy/crds/bundle.yaml eso-0.10.5-crds.yaml $eso_crds_sha256)
+	let cnpg = (pinned-file https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.30.1/cnpg-1.30.1.yaml cnpg-1.30.1.yaml $cnpg_bundle_sha256)
+	let dir = (mktemp -d)
+	let x = (^tar -xzf $archive -C $dir kyverno | complete)
+	if $x.exit_code != 0 { rm -rf $dir; error make {msg: $"the Kyverno CLI could not be unpacked: ($x.stderr | str trim)"} }
+	# one file of both operators' CRDs (the CLI reads one CRD file only, the last it is given), CloudNativePG's bundle cut to its CRDs (the rest of it is the operator)
+	let crds = (open --raw $cnpg | split row "\n---\n" | where {|d| $d =~ '(?m)^kind: CustomResourceDefinition$' } | prepend (open --raw $eso) | str join "\n---\n")
+	$crds | save -f ($dir | path join crds.yaml)
+	{bin: ($dir | path join kyverno), dir: $dir, crds: ($dir | path join crds.yaml)}
+}
+
+# The policies cut into rules: one policy for each validation (same variables and match conditions), named <policy>--v<n>, so that a verdict is the rule's own, whatever comes before it.
+def offline-rules [objects: list]: nothing -> list {
+	$objects | where kind == "ValidatingAdmissionPolicy" | each {|p|
+		$p.spec.validations | enumerate | each {|v| $p | update metadata.name $"($p.metadata.name)--v($v.index)" | update spec.validations [$v.item] }
+	} | flatten
+}
+
+# Whether a policy's resource rules take an object's kind (the resource of a kind is its lower-case name and an s, for every kind the cases hold).
+def policy-takes [policy: record, obj: record]: nothing -> bool {
+	let group = (if ($obj.apiVersion | str contains "/") { $obj.apiVersion | split row "/" | first } else { "" })
+	let resource = $"($obj.kind | str lowercase)s"
+	$policy.spec.matchConstraints.resourceRules | any {|r| $group in $r.apiGroups and $resource in $r.resources }
+}
+
+# Each case given to `kyverno apply` with every rule alone: what each rule it applies to says of it (Pass, Fail, Skip or Error, with its message). The tenant namespace carries
+# the tenant label, the plain one does not, and the request is a CREATE by an administrator.
+def offline-run [kyverno: record, rules: list, cases: list]: nothing -> list {
+	let work = (mktemp -d)
+	let pol = ($work | path join pol)
+	mkdir $pol
+	for r in $rules { $r | to json | save -f ($pol | path join $"($r.metadata.name).yaml") }
+	{apiVersion: "cli.kyverno.io/v1alpha1", kind: Values, namespaceSelector: [{name: $tenant_ns, labels: {($label): "true"}} {name: $plain_ns, labels: {}}]} | to json | save -f ($work | path join values.yaml)
+	{apiVersion: "cli.kyverno.io/v1alpha1", kind: UserInfo, userInfo: {username: "kubernetes-admin", groups: ["system:masters" "system:authenticated"]}} | to json | save -f ($work | path join user.yaml)
+	let bin = $kyverno.bin
+	let crds = $kyverno.crds
+	let out = ($cases | enumerate | par-each {|c|
+		let res = ($work | path join $"case-($c.index).yaml")
+		$c.item.obj | to json | save -f $res
+		let r = (^$bin apply $pol --crd-paths $crds --resource $res -f ($work | path join values.yaml) -u ($work | path join user.yaml) --table --remove-color | complete)
+		if (not ($r.stdout | str contains "Applying")) or ($r.stderr | str contains "Error:") { return {index: $c.index, rows: [], failed: $"kyverno apply on '($c.item.what)': ($r.stderr | str trim) ($r.stdout | str trim)"} }
+		let rows = ($r.stdout | lines | where {|l| $l | str starts-with "│" } | each {|l| $l | split row "│" | str trim } | where {|f| ($f | get 1) =~ '^\d+$' } | each {|f| {policy: ($f | get 2), result: ($f | get 5), message: ($f | skip 7 | drop 1 | str join "│")} })
+		{index: $c.index, rows: $rows, failed: ""}
+	} | sort-by index)
+	rm -rf $work
+	let broken = ($out | where failed != "")
+	if ($broken | is-not-empty) { error make {msg: ($broken | first).failed} }
+	$out
+}
+
+# What is wrong when the cases are evaluated against these policy objects: a case judged other than as the --kind run expects (refused by the policy it names, or admitted; in the plain
+# namespace, never refused), a rule that fails to evaluate, a rule no case is refused by or admitted by. `only`: just that policy and the cases of its kinds (a mutation's proof need no more).
+def offline-check [kyverno: record, objects: list, only: string = ""]: nothing -> list<string> {
+	let policies = ($objects | where kind == "ValidatingAdmissionPolicy")
+	let policies = if $only == "" { $policies } else { $policies | where {|p| $p.metadata.name == $"($policy_prefix)-engine-($only)" } }
+	let rules = (offline-rules $policies)
+	let judged = (cases $tenant_ns | where {|c| not ($c.says | str starts-with "crd:") } | each {|c| $c | insert judged true })
+	let plain = (cases $plain_ns | where {|c| $c.says != "" and not ($c.says | str starts-with "crd:") } | each {|c| $c | insert judged false })
+	# a case for each bound of a Postgres parameter, read off the rules (their message names the parameter): the engine's Cluster with that parameter written as no value of its kind
+	let rendered = (cases $tenant_ns | where what == "a Cluster as the engine renders it" | first | get obj)
+	let bounded = ($policies | where {|p| $p.metadata.name | str ends-with "-clusters" } | each {|p| $p.spec.validations.message | parse --regex 'holds the Postgres parameter (?<name>\w+) to its bound' | get name } | flatten)
+	let judged = ($judged | append ($bounded | each {|n| {what: $"a Cluster with the parameter ($n) written as no value of its kind", obj: ($rendered | update spec.postgresql.parameters {|c| $c.spec.postgresql.parameters | upsert $n "many" }), says: clusters, judged: true} }))
+	let all = ($judged | append $plain | where {|c| ($policies | any {|p| policy-takes $p $c.obj }) })
+	let ran = (offline-run $kyverno $rules $all)
+	mut problems = []
+	for c in ($all | enumerate) {
+		let rows = ($ran | where index == $c.index | first).rows
+		let errors = ($rows | where result == Error)
+		if ($errors | is-not-empty) { $problems = ($problems | append $"($c.item.what): ($errors | get policy | str join ' ') did not evaluate: ($errors | get message | first)") }
+		let failed = ($rows | where result == Fail | get policy | each {|p| $p | str replace -r '--v\d+$' '' | str replace $"($policy_prefix)-engine-" '' } | uniq | sort)
+		let wanted = (if $c.item.judged and $c.item.says != "" and $c.item.what not-in $offline_known { [$c.item.says] } else { [] })
+		if $only != "" and $wanted != [] and $wanted != [$only] { continue }
+		if $failed != $wanted { $problems = ($problems | append $"($c.item.what)(if $c.item.judged { '' } else { ' \(plain namespace\)' }): wanted '($wanted | str join ',')', got '($failed | str join ',')'") }
+	}
+	let judged_rows = ($all | enumerate | where {|c| $c.item.judged } | each {|c| ($ran | where index == $c.index | first).rows } | flatten)
+	for r in $rules {
+		let mine = ($judged_rows | where policy == $r.metadata.name)
+		if ($mine | where result == Fail | is-empty) { $problems = ($problems | append $"no case is refused by ($r.metadata.name): ($r.spec.validations.0.message | str substring 0..90)") }
+		if ($mine | where result == Pass | is-empty) { $problems = ($problems | append $"no case is admitted by ($r.metadata.name): ($r.spec.validations.0.message | str substring 0..90)") }
+	}
+	$problems
+}
+
+def test_the_cases_evaluate_offline [] {
+	print "test every case of the API server's run, evaluated offline by the Kyverno CLI against each rule alone: refused by the policy it names or admitted, and each rule both refuses a case and admits one..."
+	let objects = (schema $"\(#TenantAdmission & {label: \"($label)\", name: \"($policy_prefix)\"}).objects")
+	let k = (kyverno-cli)
+	let problems = (try { offline-check $k $objects } catch {|e| rm -rf $k.dir; error make {msg: $e.msg} })
+	rm -rf $k.dir
+	assert equal $problems [] ($problems | str join "\n")
+}
+
+# A mistake in a rule turns the offline run red: an extra parenthesis, a wrong field name, an inverted condition, each on rules of several policies.
+def test_the_offline_evaluation_catches_mistakes [] {
+	print "test an extra parenthesis, a wrong field name and an inverted condition in a rule each turn the offline run red..."
+	let objects = (schema $"\(#TenantAdmission & {label: \"($label)\", name: \"($policy_prefix)\"}).objects")
+	let k = (kyverno-cli)
+	let mutate = {|policy: string, says: string, change: closure|
+		$objects | each {|o|
+			if $o.kind == "ValidatingAdmissionPolicy" and $o.metadata.name == $"($policy_prefix)-engine-($policy)" {
+				$o | update spec.validations {|p| $p.spec.validations | each {|v| if ($v.message | str contains $says) { $v | update expression (do $change $v.expression) } else { $v } } }
+			} else { $o }
+		}
+	}
+	let mistakes = [
+		{what: "an extra parenthesis in the Service rule", policy: services, says: "is a ClusterIP", change: {|e| $e | str replace ")" "))" }}
+		{what: "an extra parenthesis in the Secret rule", policy: secrets, says: "service account token", change: {|e| $e | str replace ")" "))" }}
+		{what: "a wrong field name in the Service rule", policy: services, says: "is a ClusterIP", change: {|e| $e | str replace --all "object.spec.type" "object.spec.typo" }}
+		{what: "a wrong field name in the Secret rule", policy: secrets, says: "service account token", change: {|e| $e | str replace --all "object.type" "object.kind" }}
+		{what: "an inverted condition in the Service rule", policy: services, says: "externalIPs", change: {|e| $"!\(($e))" }}
+		{what: "an inverted condition in the Password rule", policy: passwords, says: "no symbols", change: {|e| $"!\(($e))" }}
+	]
+	mut missed = []
+	for m in $mistakes {
+		let got = (try { offline-check $k (do $mutate $m.policy $m.says $m.change) $m.policy } catch {|e| ["it did not run: " ($e.msg | str substring 0..160)] })
+		if ($got | is-empty) { $missed = ($missed | append $m.what) }
+	}
+	rm -rf $k.dir
+	assert equal $missed [] $"the offline run stayed green for: ($missed | str join '; ')"
 }
 
 # PRONTO-2624: a generator-backed ExternalSecret that exists is refused a change of its labels, annotations or spec; its status, a delete and the controller's own writes pass.

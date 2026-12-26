@@ -558,6 +558,7 @@ A Cluster policy reads what the API server stores, so it allows the fields the C
 rendered object before them. A request that changes nothing of a Cluster's `spec` is not judged again. Until `actions` has Deny, count the violations with the
 apiserver's `apiserver_validating_admission_policy_check_total{enforcement_action="warn"}`: the node's k3s may write no audit log.
 `node/engine/admission_test.nu` holds a test for each rule; with `--kind <context>` (a kind cluster with CloudNativePG's CRDs) it also asks the API server.
+Without a cluster it also evaluates the CEL (PRONTO-2126): each rule alone, against each case of the API-server run (and a bound case for every Postgres parameter), by `kyverno apply` of the Kyverno CLI v1.20.0, which runs a ValidatingAdmissionPolicy through the API server's own validating-admission code (the same CEL environment, the same matching of kinds and namespace labels). A case must be refused by the policy it names or admitted, and each rule must refuse one case and admit another, so an extra parenthesis, a wrong field name or an inverted condition turns it red. The CLI and the CloudNativePG and External Secrets CRDs are fetched by version and sha256 into `~/.cache/pronto-offline-admission` (`XDG_CACHE_HOME`); ci runs it from `schema_test.nu`. Offline every request is a CREATE with no old object and the CRD schema refuses nothing, so the frozen ExternalSecret, the legacy Cluster and the `crd:` cases stay with `--kind`.
 
 ### An app's cluster part (PRONTO-734)
 
