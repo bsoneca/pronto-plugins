@@ -1227,7 +1227,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
       const clean = { PATH: Deno.env.get("PATH") ?? "", HOME: Deno.env.get("HOME") ?? "", CUE: Deno.env.get("CUE") ?? "cue", FLAKES_FILE: "0", ...(Deno.env.get("TMPDIR") ? { TMPDIR: Deno.env.get("TMPDIR") } : {}), ...(Deno.env.get("CI") ? { CHANNEL: "chrome" } : {}), ...env };
       const signal = AbortSignal.timeout(170_000);
       let r;
-      try { r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, clearEnv: true, env: clean, stdout: "piped", stderr: "piped", signal }).output(); }
+      try { r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", ...(flagd ? ["--preload", new URL("./nolookup.js", import.meta.url).pathname] : []), "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, clearEnv: true, env: clean, stdout: "piped", stderr: "piped", signal }).output(); }
       catch { r = { code: -1, stdout: new Uint8Array(), stderr: new Uint8Array() }; }
       // On abort Deno returns the killed child's status (143), it does not throw.
       const timedOut = signal.aborted;
