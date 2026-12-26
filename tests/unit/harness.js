@@ -271,7 +271,7 @@ import { sentOf } from "../../harness/files/tests/scenarios/gate.ts";
 
 // What a flag server's answer is to the runner (scenarios/gate.ts's ofrepFlag): the flag's value, or what it says when the door did not answer.
 import { flagsAllAbsent, ofrepFlag } from "../../harness/files/tests/scenarios/gate.ts";
-export { flagsAllAbsent };
+export const allAbsent = (asked, absent, place) => flagsAllAbsent(asked, absent, place);
 export const ofrep = (status, body) => { try { return String(ofrepFlag(status, body)); } catch (e) { return `threw ${e.message}`; } };
 
 // One step of a scenario held to the scenarios' schema (harness/files/tests/scenarios/schema.cue), with a gesture

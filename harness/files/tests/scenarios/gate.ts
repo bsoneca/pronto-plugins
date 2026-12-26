@@ -49,8 +49,8 @@ export async function stepGate(st: Gated, here: Here, flagOn: (flag: string) => 
 }
 
 // A flag as OFREP answers it (flagd). Off is read from two answers only: a 404 whose JSON body names
-// FLAG_NOT_FOUND (the node lacks the flag), and a 2xx whose reason is DISABLED or whose value is false. A
-// boolean value is the flag's. Everything else (a 5xx, an HTML 404 from a broken /ofrep, a body that is no
+// FLAG_NOT_FOUND (the node lacks the flag), and a 2xx whose reason is DISABLED or whose value is false. DISABLED
+// wins over the value: a disabled flag with value true is off. Otherwise a boolean value is the flag's. Everything else (a 5xx, an HTML 404 from a broken /ofrep, a body that is no
 // JSON, any other status) is a door that did not answer, and throws.
 export function ofrepFlag(status: number, body: any): boolean {
   const json = body !== null && typeof body === "object";
@@ -69,9 +69,13 @@ export const ofrepAbsent = (status: number, body: any): boolean =>
 // A flag server that has none of the flags a run asked for is a flag server with no flags loaded: every step behind a flag
 // would be skipped and the run would pass having tested nothing. Said when every flag asked for was not found; one flag
 // missing among others found is a node that lacks it, and the run goes on as before. A run that asked for no flag says nothing.
-export function flagsAllAbsent(asked: string[], absent: string[]): string | null {
+// Only a stack at hand fails on it: a plain flag push writes a new flag to production and a release does not, so a release's
+// own production run can find every flag it names not yet pushed, and a release is never held for a feature. Where the run is
+// deployed or on production, the same sentence is a warning (`fail: false`) and the run's verdict and green records stand.
+export function flagsAllAbsent(asked: string[], absent: string[], place: Place): { say: string; fail: boolean } | null {
   if (!asked.length || !asked.every((f) => absent.includes(f))) return null;
-  return `the flag server has none of the ${asked.length} flag${asked.length > 1 ? "s" : ""} this run asked for (${asked.join(", ")}): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it`;
+  const say = `the flag server has none of the ${asked.length} flag${asked.length > 1 ? "s" : ""} this run asked for (${asked.join(", ")}): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it`;
+  return place === "local" ? { say, fail: true } : { say, fail: false };
 }
 
 // What a read-only production page may send (PRONTO-419): `pass` a read, and a flag's anonymous evaluation (schema.cue's

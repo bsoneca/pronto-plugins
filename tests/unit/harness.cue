@@ -760,11 +760,13 @@ cases: "a flag server's answers: not found and disabled are off, a door that did
 		{call: "harness.ofrep", args: [500, {errorCode: "GENERAL"}], matches: "^threw", why: "a 5xx is no answer"},
 		{call: "harness.ofrep", args: [200, null], matches: "^threw 200 null", why: "a body that is no JSON"},
 		{call: "harness.ofrep", args: [404, {errorCode: "PARSE_ERROR"}], matches: "^threw", why: "only FLAG_NOT_FOUND is off"},
-		{call: "harness.flagsAllAbsent", args: [["a", "b"], ["a", "b"]], matches: "none of the 2 flags this run asked for \\(a, b\\)", why: "a flag server with no flags loaded"},
-		{call: "harness.flagsAllAbsent", args: [["a"], ["a"]], matches: "none of the 1 flag this run", why: "a run that asked for one flag, not found, fails too"},
-		{call: "harness.flagsAllAbsent", args: [["a", "b"], ["b"]], expect: null, why: "one flag absent on a node stays off, as before"},
-		{call: "harness.flagsAllAbsent", args: [["a", "b"], []], expect: null},
-		{call: "harness.flagsAllAbsent", args: [[], []], expect: null, why: "a run that asked for no flag shows nothing wrong"},
+		{call: "harness.allAbsent", args: [["a", "b"], ["a", "b"], "local"], holds: {fail: true, say: "the flag server has none of the 2 flags this run asked for (a, b): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it"}, why: "a flag server with no flags loaded, at hand: the run fails"},
+		{call: "harness.allAbsent", args: [["a"], ["a"], "local"], holds: {fail: true, say: "the flag server has none of the 1 flag this run asked for (a): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it"}, why: "a run that asked for one flag, not found, fails too"},
+		{call: "harness.allAbsent", args: [["a", "b"], ["a", "b"], "deployed"], holds: {fail: false, say: "the flag server has none of the 2 flags this run asked for (a, b): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it"}, why: "a deployed address says it and keeps the verdict"},
+		{call: "harness.allAbsent", args: [["a", "b"], ["a", "b"], "production"], holds: {fail: false, say: "the flag server has none of the 2 flags this run asked for (a, b): it answers FLAG_NOT_FOUND for each, so every step behind a flag was skipped and nothing was shown. Load the app's flags into it"}, why: "a release does not push a new flag: its production run is never failed for it"},
+		{call: "harness.allAbsent", args: [["a", "b"], ["b"], "local"], expect: null, why: "one flag absent on a node stays off, as before"},
+		{call: "harness.allAbsent", args: [["a", "b"], [], "local"], expect: null},
+		{call: "harness.allAbsent", args: [[], [], "local"], expect: null, why: "a run that asked for no flag shows nothing wrong"},
 	]
 }
 cases: "a read-only production page's requests: reads pass, a write to /auth or /crud refuses the run, other writes are aborted and ignored": {

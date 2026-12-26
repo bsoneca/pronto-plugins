@@ -133,7 +133,7 @@ const pageErrorEntries: PageErrorEntry[] = [];
 
 // A flag (flags_spec.cue) as the door answers it, asked once and held: a step marked with one runs
 // only where that flag is on. A flag the door says is off, disabled or not there (ofrepFlag, scenarios/gate.ts)
-// is off, but a run whose every flag was not there fails at its end (flagsAllAbsent: the door has no flags loaded); a door whose flags do not answer (a 5xx, a body that is no JSON) is a failure, never a reason to skip.
+// is off, but a run at hand whose every flag was not there fails at its end, and elsewhere warns (flagsAllAbsent: the door has no flags loaded); a door whose flags do not answer (a 5xx, a body that is no JSON) is a failure, never a reason to skip.
 // As the tester when there is one (FLAGS_TESTER): a flip's canary turns a flag on for the tester alone.
 const flags = new Map<string, Promise<boolean>>();
 // The flags this run asked the door for, and those it answered FLAG_NOT_FOUND for (flagsAllAbsent, settled at the end).
@@ -1361,10 +1361,10 @@ const browserHung = browserClosing.state !== "closed";
 const pageSettled = settlePageErrors(pageErrorEntries, spec.pageErrors?.reportOnly);
 const pageErrorIds = new Set(pageSettled.failedIds);
 const { failedAll, green } = settleRun({ ran, failed, pageErrorIds: pageSettled.failedIds, pageErrors: pageSettled.blocking, browser: browserClosing });
-// A run whose flag server had none of its flags showed nothing behind them: no scenario of it is recorded green.
-const noFlags = flagsAllAbsent([...flagsAsked], [...flagsAbsent]);
-if (noFlags) console.log(`✗ ${noFlags}`);
-selection.commit(noFlags ? [] : green, [...failedAll]);
+// A run at hand whose flag server had none of its flags showed nothing behind them: no scenario of it is recorded green.
+const noFlags = flagsAllAbsent([...flagsAsked], [...flagsAbsent], placeOf(new URL(URL_).hostname, onProduction));
+if (noFlags) console.log(`${noFlags.fail ? "✗" : "⚠"} ${noFlags.say}`);
+selection.commit(noFlags?.fail ? [] : green, [...failedAll]);
 // What blocks: every failure but the known gaps', which are said apart.
 const { blocking, knownGaps } = splitFailures(failedAll, gapped, pageErrorIds);
 // The verdict as data (scenarios/verdict.ts), for a caller that must not parse the line below.
@@ -1378,7 +1378,7 @@ console.log(`scenarios: ${ran.length - failedAll.size} passed (${selection.cache
 if (pageSettled.printed) console.log(pageSettled.printed);
 if (flaked.length) console.log(`flakes under load: ${flaked.join(", ")}`);
 if (unmarked.length) throw new AggregateError(unmarked, `flake filing threw (the board refused, a marker not written, or git): ${unmarked.map(String).join("; ")}`);
-if (blocking.length || pageSettled.blocking.length || browserHung || noneShown || noFlags) Deno.exit(1);
+if (blocking.length || pageSettled.blocking.length || browserHung || noneShown || noFlags?.fail) Deno.exit(1);
 if (verdictUnwritten) Deno.exit(3);
 
 // Files a flake once a week per scenario (a marker under ~/.cache/pronto/flakes/<app>); FLAKES_FILE=0 files none.
