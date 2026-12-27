@@ -1,26 +1,34 @@
-# The environment variables GlitchTip's pinned version reads and the ones it retired, written to
-# errors/test/glitchtip_env.json for metal_test.nu to hold errors/metal.nu to. Run it again, with the
-# new version, whenever metal.nu's image tag changes:
-#   ./saytw --script tools.nu nu errors/test/glitchtip_env.nu 7.0.0
-# It reads glitchtip/settings.py (every name its `env` and `os.environ` read) and glitchtip/startup.py
-# (RETIRED_ENV_VARS) at that tag of GlitchTip's backend. A name read anywhere else (another module, the
-# Rust ingest, bin/start.sh) is not found: add it by hand and say where it is read.
-def main [version: string] {
-	let raw = {|file: string| http get $"https://gitlab.com/glitchtip/glitchtip-backend/-/raw/v($version)/glitchtip/($file)" }
-	let settings = (do $raw settings.py)
-	let startup = (do $raw startup.py)
+# The environment variables the GlitchTip that errors/metal.nu pins reads, and the ones it retired,
+# written to errors/test/glitchtip_env.json for metal_test.nu to hold metal.nu to. The image, digest
+# included, is read from metal.nu, and the source is read at its version's tag. Run it again whenever
+# metal.nu's image changes:
+#   ./saytw --script tools.nu nu errors/test/glitchtip_env.nu
+# The list is what a regex finds in glitchtip/settings.py (names given to `env`, `os.getenv` and
+# `os.environ`) and glitchtip/startup.py (RETIRED_ENV_VARS). It is not exactly what GlitchTip reads: a
+# name read through a helper or in a loop, a `<NAME>_FILE` form, or a name read in another module, the
+# Rust ingest or bin/start.sh is not found. One that GlitchTip does read goes into `extra` below, with
+# where it is read, so that a rerun keeps it.
+const extra = [
+]
+
+# The list of names in `settings` and `startup`; it fails on an answer that is not those files.
+def build [image: string, settings: string, startup: string] {
 	let n = '([A-Z][A-Z0-9_]*)'
-	{
-		version: $version
-		known: ([
-			# env("X"), env.int("X"), and a call wrapped onto the next line
-			...($settings | parse --regex ('\benv(?:\.\w+)?\(\s*"' ++ $n ++ '"'))
-			# the defaults handed to environ.Env(X=(type, default))
-			...($settings | parse --regex ('(?m)^    ' ++ $n ++ '=\('))
-			# os.getenv("X"), os.environ.get("X"), os.environ["X"], "X" in os.environ
-			...($settings | parse --regex ('os\.(?:getenv|environ\.get|environ)[(\[]\s*"' ++ $n ++ '"'))
-			...($settings | parse --regex ('"' ++ $n ++ '" in os\.environ'))
-		] | get capture0 | uniq | sort)
-		retired: ($startup | parse --regex ('(?m)^    "' ++ $n ++ '": \(') | get capture0 | sort)
-	} | to json --indent 1 | $in ++ "\n" | save --force ($env.FILE_PWD | path join glitchtip_env.json)
+	let known = ([
+		...($settings | parse --regex ('\benv(?:\.\w+)?\(\s*"' ++ $n ++ '"'))
+		...($settings | parse --regex ('os\.(?:getenv|environ\.get|environ)[(\[]\s*"' ++ $n ++ '"'))
+		...($settings | parse --regex ('"' ++ $n ++ '" in os\.environ'))
+	] | get capture0 | append $extra | uniq | sort)
+	let retired = ($startup | parse --regex ('(?m)^    "' ++ $n ++ '": \(') | get capture0 | sort)
+	if ($known | length) <= 100 or ($retired | is-empty) {
+		error make {msg: $"not GlitchTip's settings.py and startup.py: ($known | length) names it reads, ($retired | length) retired; nothing written"}
+	}
+	{image: $image, known: $known, retired: $retired}
+}
+
+def main [] {
+	let image = (open --raw ($env.FILE_PWD | path join ../metal.nu) | parse --regex '(?m)^const glitchtip_image = "(?<image>[^"]+)"' | get image.0)
+	let version = ($image | parse --regex 'glitchtip/glitchtip:(?<version>[0-9][^@]*)@sha256:' | get version.0)
+	let raw = {|file: string| http get $"https://gitlab.com/glitchtip/glitchtip-backend/-/raw/v($version)/glitchtip/($file)" }
+	build $image (do $raw settings.py) (do $raw startup.py) | to json --indent 1 | $in ++ "\n" | save --force ($env.FILE_PWD | path join glitchtip_env.json)
 }
