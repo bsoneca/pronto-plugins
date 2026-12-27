@@ -135,7 +135,7 @@ The pilot and audit reviews include two of each starting commit. Tuning adds up 
 | Offline reviewer | [Its input is built](../evolution/README.md#build-the-pinned-reviewers-input), pinned, and matched the real `review.sh` on three merged changes. No model call is wired in. |
 | Case records, engineer runner, Studio gate | Build |
 | Removal check with seeded defects | [Built](../evolution/README.md#refuse-a-revision-that-does-less) and checked on synthetic apps. No real app is wired in. |
-| Bug runner with its rerun | Build |
+| Bug runner with its rerun | [Built](../evolution/README.md#try-a-bug-fix) and checked on a synthetic app. The 16 bugs are not all checked in the sandbox yet. |
 | Usage readings for the engineer, reviewer and optimizer | Built and checked on synthetic readings. No real reading reaches the controller yet. |
 | Source lookup and its OpenEvolve ranking | Stop tuning. Keep as a contract test. |
 

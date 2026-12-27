@@ -62,8 +62,8 @@ function added(record) {
 }
 
 // A gap of two fixes in three tries asks for a rerun, and only a second gap is a loss.
+export const gap = arms => count(arms.baseline) - count(arms.candidate) >= 2;
 function lost(bugs) {
-  const gap = arms => count(arms.baseline) - count(arms.candidate) >= 2;
   const suspected = bugs.filter(gap);
   return { rerun: suspected.filter(bug => !bug.rerun).map(({ id }) => id),
     confirmed: suspected.filter(bug => bug.rerun && gap(bug.rerun)).map(({ id }) => id) };

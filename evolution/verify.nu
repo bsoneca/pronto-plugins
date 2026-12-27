@@ -9,6 +9,7 @@ def main [] {
         ^./saytw --script tools.nu mise exec deno@2.5.0 github:cue-lang/cue@0.16.1 -- deno run --no-config --cached-only -A evolution/recursion-check.js
         ^./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --cached-only -A evolution/kept-check.js
         ^./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --cached-only -A evolution/kept-runs-check.js
+        ^./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --cached-only -A evolution/bugs-check.js
         ^./saytw --script tools.nu mise exec deno@2.5.0 github:cue-lang/cue@0.16.1 -- deno run --no-config --cached-only -A evolution/findings-check.js
         ^./saytw --script tools.nu mise exec deno@2.5.0 github:cue-lang/cue@0.16.1 -- deno run --no-config --cached-only -A evolution/findings-audit-check.js
         ^./saytw --script tools.nu mise exec github:cue-lang/cue@0.16.1 -- /bin/bash evolution/reviewer-check.sh

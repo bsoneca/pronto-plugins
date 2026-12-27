@@ -271,6 +271,18 @@ log=$(mktemp)
 rm "$log"
 ```
 
+### Try a bug fix
+
+[`bugs.js`](bugs.js) turns proposed patches into the tries that the audit records. It lays the bug's private tests over the patched tree, runs them through the [hostile runner](#run-a-proposed-patch-as-hostile-code), and returns `true`, `false` or `null` for each patch.
+
+- **No bug is tried unless its tests fail on the broken commit and pass with the known fix**, in the same session.
+- **The same tests also run with a wrong expectation, and must fail.** A program that ends every test early with a pass fixes nothing. A patch that recognizes the wrong expectation still gets through.
+- A failure counts only when it repeats while the known fix still passes. Otherwise the try is `null`, and the audit waits.
+- No change, an unreadable patch and one that does not apply are failures. An engineer that gave no answer is `null`.
+- When the finalist fixes a bug at least two times fewer, both arms get three new patches, once.
+
+`bugs-check.js` runs from `verify.nu` on a synthetic app. The real bugs, their tests and the known fixes stay private, and no engineer is wired in to propose patches.
+
 ## Build the pinned reviewer's input
 
 [`reviewer.sh`](reviewer.sh) builds the exact input the practices reviewer of an app repository would get for one change, as a full first round, and stops before the model call. It holds the reviewer still as the [design](../docs/pronto-evolution.md) asks: one commit of the app repository gives the prompt, the schema, the app's rules, the model, the reasoning effort, the tool versions and the scripts that build the diff, and a private folder gives upstream's rules. It runs no model and posts nothing.
