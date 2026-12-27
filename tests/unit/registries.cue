@@ -246,7 +246,7 @@ cases: "a k3s that does not take the file gets the previous one back, and is res
 	suite: "registries"
 	steps: [
 		{call: "registries.run", args: [{live: _old, liveMode: 420, values: _example & {mirrors: "broken.example": endpoint: ["http://broken.example"]}}], holds: {code: 1, live: _old, prev: null, pending: null, staged: false, lock: false, restarts: 2, leaked: false}, why: "the check failed after the first restart: the old file is back, k3s restarted and answers, the marker and the backup are gone"},
-		{pick: ["err"], matches: "put the previous file back and restarted k3s"},
+		{pick: ["err"], matches: "put the previous file back and restarted k3s(\\n|$)"},
 	]
 }
 
@@ -254,6 +254,7 @@ cases: "with no previous file the rollback removes the new one": {
 	suite: "registries"
 	steps: [
 		{call: "registries.run", args: [{live: null, values: _example & {mirrors: "broken.example": endpoint: ["http://broken.example"]}}], holds: {code: 1, live: null, prev: null, pending: null, restarts: 2, lock: false}},
+		{pick: ["err"], matches: "the new file was removed \\(there was no previous file\\) and k3s was restarted(\\n|$)"},
 	]
 }
 
@@ -261,7 +262,15 @@ cases: "a rollback whose restart is never answered keeps the marker and the back
 	suite: "registries"
 	steps: [
 		{call: "registries.run", args: [{live: _old, mode: "rollbackdead", values: _example & {mirrors: "broken.example": endpoint: ["http://broken.example"]}}], holds: {code: 1, live: _old, prev: _old, pending: "rollback-had", restarts: 2, lock: false}, why: "k3s is down after the rollback: nothing is settled, the next run finishes it"},
-		{pick: ["err"], matches: "the previous file is back but k3s did not restart or the container runtime does not answer"},
+		{pick: ["err"], matches: "the previous file is back but k3s did not restart or the container runtime does not answer; [^\\n ]*registries.yaml.pending and [^\\n ]*registries.yaml.prev are kept: apply again once k3s is up; if [^\\n ]*max-pods.yaml.pending exists too, run kubelet.nu first(\\n|$)"},
+	]
+}
+
+cases: "a rollback with no previous file whose restart is never answered says the new file is removed, and names no backup": {
+	suite: "registries"
+	steps: [
+		{call: "registries.run", args: [{live: null, mode: "rollbackdead", values: _example & {mirrors: "broken.example": endpoint: ["http://broken.example"]}}], holds: {code: 1, live: null, prev: null, pending: "rollback-none", restarts: 2, lock: false}, why: "k3s is down after the rollback and there was no previous file: the marker is kept, there is no backup"},
+		{pick: ["err"], matches: "(^|\\n)[^\\n]*the new file is removed \\(there was no previous file\\) but k3s did not restart or the container runtime does not answer; [^\\n ]*registries.yaml.pending is kept: apply again once k3s is up; if [^\\n ]*max-pods.yaml.pending exists too, run kubelet.nu first(\\n|$)"},
 	]
 }
 
@@ -456,7 +465,7 @@ cases: "a rollback whose restart is cut short but starts k3s is polled and settl
 	suite: "registries"
 	steps: [
 		{call: "registries.run", args: [{live: _old, mode: "slowrollback", values: _example & {mirrors: "broken.example": endpoint: ["http://broken.example"]}}], holds: {code: 1, live: _old, pending: null, prev: null, restarts: 2, lock: false}, why: "the rollback's restart exits 124 and k3s then answers on the old file: without the poll it would keep the marker and say k3s did not restart"},
-		{pick: ["err"], matches: "put the previous file back and restarted k3s"},
+		{pick: ["err"], matches: "put the previous file back and restarted k3s(\\n|$)"},
 	]
 }
 
@@ -482,12 +491,30 @@ cases: "both scripts' markers existing is no deadlock: each finishes its own fil
 	]
 }
 
+cases: "a rollback that does not finish, or whose login drops, or whose clean-up drops, says only what is known": {
+	suite: "registries"
+	steps: [
+		{call: "registries.run", args: [{live: _exampleFile, pending: "rollback-none", mode: "syncfail"}], holds: {code: 1, live: _exampleFile, pending: "rollback-none", prev: null, restarts: 0, lock: false}, why: "the marker's own sync fails: the rollback stops before it changes the file, and does not say what is on disk"},
+		{pick: ["err"], matches: "the rollback did not finish: [^\\n]*; [^\\n ]*registries.yaml.pending is kept(\\n|$)"},
+		{call: "registries.run", args: [{live: _exampleFile, pending: "rollback-none", mode: "ssh255rollback"}], holds: {code: 1, live: _exampleFile, pending: "rollback-none", restarts: 0, lock: true}, why: "the login of the rollback command drops: it is an ssh failure, so the run stops with no further login"},
+		{pick: ["err"], matches: "ssh failed during the rollback, stopping: ssh: connection(?:\\s|\\|)+reset"},
+		{call: "registries.run", args: [{live: _exampleFile, pending: "rollback-none", mode: "ssh255settle"}], holds: {code: 1, live: null, pending: "rollback-none", prev: null, restarts: 1, lock: true}, why: "the login that settles after the rollback drops: no backup is named, there was none"},
+		{pick: ["err"], matches: "stopping(?:\\s|\\|)+\\(removing(?:(?!and)[\\s\\S])*?yaml\\.pending(?:\\s|\\|)+after(?:\\s|\\|)+the(?:\\s|\\|)+rollback\\)"},
+		{call: "registries.run", args: [{live: _exampleFile, prev: _old, pending: "rollback-had", mode: "ssh255settle"}], holds: {code: 1, live: _old, pending: "rollback-had", prev: _old, restarts: 1, lock: true}, why: "with a previous file the text is as it was"},
+		{pick: ["err"], matches: "stopping(?:\\s|\\|)+\\(removing[\\s\\S]*?yaml\\.pending(?:\\s|\\|)+and(?:\\s|\\|)+[\\s\\S]*?yaml\\.prev(?:\\s|\\|)+after(?:\\s|\\|)+the(?:\\s|\\|)+rollback\\)"},
+	]
+}
+
 cases: "a rollback whose restart command failed settles only when k3s is a new process": {
 	suite: "registries"
 	steps: [
 		{call: "registries.run", args: [{live: _exampleFile, prev: _old, pending: "rollback-had", mode: "restartfail"}], holds: {code: 1, live: _old, pending: "rollback-had", prev: _old, restarts: 1, lock: false}, why: "k3s answers, but it is the process that ran the rejected file: the marker and the backup stay"},
-		{pick: ["err"], matches: "whether(?:\\s|\\|)+it(?:\\s|\\|)+loaded(?:\\s|\\|)+the(?:\\s|\\|)+previous(?:\\s|\\|)+file(?:\\s|\\|)+is(?:\\s|\\|)+not(?:\\s|\\|)+known"},
-		{call: "registries.run", args: [{live: _exampleFile, prev: _old, pending: "rollback-had", mode: "slowrollback"}], holds: {code: 1, live: _old, pending: null, prev: null, restarts: 1}, why: "the rollback's restart cut short by timeout 180 began: the same invocation read twice would not say so, a new one does"},
+		{pick: ["err"], matches: "whether(?:\\s|\\|)+it(?:\\s|\\|)+loaded(?:\\s|\\|)+the(?:\\s|\\|)+previous(?:\\s|\\|)+file(?:\\s|\\|)+is(?:\\s|\\|)+not(?:\\s|\\|)+known:(?:\\s|\\|)+\\S*registries\\.yaml\\.pending(?:\\s|\\|)+and(?:\\s|\\|)+\\S*registries\\.yaml\\.prev(?:\\s|\\|)+are(?:\\s|\\|)+kept:(?:\\s|\\|)+apply(?:\\s|\\|)+again(\\n|$)"},
+		{call: "registries.run", args: [{live: _exampleFile, prev: _old, pending: "rollback-had", mode: "slow"}], holds: {code: 1, live: _old, pending: null, prev: null, restarts: 1}, why: "the rollback's restart cut short by timeout 180 began: the same invocation read twice would not say so, a new one does"},
+		{call: "registries.run", args: [{live: _exampleFile, pending: "rollback-none", mode: "restartfail"}], holds: {code: 1, live: null, pending: "rollback-none", prev: null, restarts: 1, lock: false}, why: "no previous file: k3s answers but may still run the new file; the marker stays and no backup is named"},
+		{pick: ["err"], matches: "(^|\\n)[^\\n]*whether k3s still uses the new file is not known: [^\\n ]*registries.yaml.pending is kept: apply again(\\n|$)"},
+		{call: "registries.run", args: [{live: _exampleFile, pending: "rollback-none", mode: "slow"}], holds: {code: 1, live: null, pending: null, prev: null, restarts: 1}, why: "no previous file, the rollback's restart cut short by timeout 180 began: settled"},
+		{pick: ["err"], matches: "the new file was removed \\(there was no previous file\\) and k3s was restarted(\\n|$)"},
 	]
 }
 
