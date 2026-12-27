@@ -247,59 +247,79 @@ export async function step({ uid, place: { own: launcher }, root, cmd, sb, path,
 
 const git = (repo, args, input) => spawnSync('git', ['-C', repo, ...args], { input, env: { ...GIT, PATH: '/usr/bin:/bin' }, encoding: 'buffer' });
 
-// A fresh copy of the verified tree, the patch applied outside the sandbox,
-// then every step in order until one does not pass.
-async function gate(control, name, patch, run) {
-  const root = `${control}/${name}`;
+// A fresh copy of the verified tree in `root`, with the patch applied outside
+// the sandbox. `plant` then edits it, before the only commit, so no step can
+// find that edit with git.
+export function revise(source, root, patch, plant) {
   Deno.mkdirSync(root, { mode: 0o700 });
-  if (spawnSync('/bin/cp', ['-cR', `${run.source}/`, `${root}/repo`]).status !== 0) throw new Error('Cannot copy the source');
-  git(`${root}/repo`, ['init', '-q', '--template=']);
-  git(`${root}/repo`, ['add', '-fA', '.']);
-  const before = git(`${root}/repo`, ['write-tree']).stdout.toString().trim();
-  if (patch && git(`${root}/repo`, ['apply', '--whitespace=nowarn', '-'], patch).status !== 0) return { outcome: 'refused', reason: 'apply' };
-  git(`${root}/repo`, ['add', '-fA', '.']);
-  const tree = git(`${root}/repo`, ['write-tree']).stdout.toString().trim();
+  const repo = `${root}/repo`;
+  if (spawnSync('/bin/cp', ['-cR', `${source}/`, repo]).status !== 0) throw new Error('Cannot copy the source');
+  git(repo, ['init', '-q', '--template=']);
+  git(repo, ['add', '-fA', '.']);
+  const before = git(repo, ['write-tree']).stdout.toString().trim();
+  if (patch && git(repo, ['apply', '--whitespace=nowarn', '-'], patch).status !== 0) return { reason: 'apply' };
+  git(repo, ['add', '-fA', '.']);
+  const tree = git(repo, ['write-tree']).stdout.toString().trim();
   // A diff need not name a mode, so judge the files it changed, not its text.
-  const raw = git(`${root}/repo`, ['diff-tree', '-r', '--raw', before, tree]).stdout.toString();
+  const raw = git(repo, ['diff-tree', '-r', '--raw', before, tree]).stdout.toString();
   for (const [, a, b] of raw.matchAll(/^:(\d+) (\d+) /gm)) {
-    if (![a, b].every(mode => ['000000', '100644', '100755'].includes(mode))) return { tree, outcome: 'refused', reason: 'mode' };
+    if (![a, b].every(mode => ['000000', '100644', '100755'].includes(mode))) return { tree, reason: 'mode' };
+  }
+  if (plant) {
+    plant(repo);
+    // The old repository still holds the text that was there before.
+    Deno.removeSync(`${repo}/.git`, { recursive: true });
+    git(repo, ['init', '-q', '--template=']);
+    git(repo, ['add', '-fA', '.']);
   }
   // An app's gate compares its generated files with the commit it started from.
-  if (git(`${root}/repo`, ['-c', 'user.name=Evolution', '-c', 'user.email=evolution@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Start']).status !== 0) throw new Error('Cannot commit the tree');
-  // The account gets a copy. This process never reads a tree a step has written.
+  if (git(repo, ['-c', 'user.name=Evolution', '-c', 'user.email=evolution@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Start']).status !== 0) throw new Error('Cannot commit the tree');
+  return { tree };
+}
+
+// The account gets a copy. This process never reads a tree a step has written.
+export function hand(run, root, name) {
   const copy = `${run.place.dir}/${name}`;
   place(root, copy);
   must('/bin/mkdir', '-m', '700', `${copy}/home`, `${copy}/tmp`);
   run.setup?.(copy);
-  // No Seatbelt profile closes these, so a patch does not run while the probe
-  // finds one open: the owner's arguments and environment, and launchd's jobs.
-  if (patch) {
-    const { own } = run.place;
-    const sb = profile({ tools: [...run.place.tools, own], ports: run.ports });
-    const log = `${control}/${name}.probe`;
-    const probe = await step({ ...run, sb, root: copy, cmd: [`${own}/deno`, 'run', '--no-config', '--no-lock', '-A', `${own}/hostile-probe.js`, String(Deno.pid), String(Deno.uid())], log, deadline: Date.now() + 20000 });
-    let exposed = ['probe'];
-    try { if (probe.outcome === 'passed') exposed = JSON.parse(Deno.readTextFileSync(log).trim().split('\n').at(-1)); } catch { /* fail closed */ }
-    if (!Array.isArray(exposed)) exposed = ['probe'];
-    if (exposed.length) return { tree, steps: [], outcome: 'exposed', exposed };
-  }
+  return copy;
+}
+
+// No Seatbelt profile closes these, so a patch does not run while the probe
+// finds one open: the owner's arguments and environment, and launchd's jobs.
+export async function probe(run, root, log) {
+  const { own } = run.place;
+  const sb = profile({ tools: [...run.place.tools, own], ports: run.ports });
+  const result = await step({ ...run, sb, root, cmd: [`${own}/deno`, 'run', '--no-config', '--no-lock', '-A', `${own}/hostile-probe.js`, String(Deno.pid), String(Deno.uid())], log, deadline: Date.now() + 20000 });
+  let exposed = ['probe'];
+  try { if (result.outcome === 'passed') exposed = JSON.parse(Deno.readTextFileSync(log).trim().split('\n').at(-1)); } catch { /* fail closed */ }
+  return Array.isArray(exposed) ? exposed : ['probe'];
+}
+
+// One step, unless something else listens on the run's ports.
+export const guarded = async options => await free(options.ports) ? await step(options) : { exit: 125, outcome: 'busy' };
+
+// Every step in order until one does not pass.
+async function gate(control, name, patch, run) {
+  const { tree, reason } = revise(run.source, `${control}/${name}`, patch);
+  if (reason) return { ...tree && { tree }, outcome: 'refused', reason };
+  const root = hand(run, `${control}/${name}`, name);
+  const exposed = patch ? await probe(run, root, `${control}/${name}.probe`) : [];
+  if (exposed.length) return { tree, steps: [], outcome: 'exposed', exposed };
   const steps = [];
   for (const [index, cmd] of run.steps.entries()) {
-    if (!await free(run.ports)) return { tree, steps, outcome: 'busy' };
-    const log = `${control}/${name}.${index}.log`;
-    const result = await step({ ...run, root: copy, cmd: typeof cmd === 'function' ? cmd(copy) : cmd, log });
+    const result = await guarded({ ...run, root, cmd: typeof cmd === 'function' ? cmd(root) : cmd, log: `${control}/${name}.${index}.log` });
+    if (result.outcome === 'busy') return { tree, steps, outcome: 'busy' };
     steps.push(result);
     if (result.outcome !== 'passed') break;
   }
   return { tree, steps, outcome: steps.at(-1)?.outcome ?? 'passed' };
 }
 
-// `source` is a directory the controller verified against the registered tree.
-// Each arm has its own deadline. A start that fails its own gate is no case.
-// Without the account nothing runs, not even the start.
-// A registered case also has `setup`, which fills an arm's folder with what its
-// gate needs, and `rules` for its profile. Its steps may depend on that folder.
-export async function judge({ source, patch, steps, tools, path, ports, deadlineMs, setup, rules }) {
+// Calls `body` with a private folder of the controller's and a run of the
+// account's, and removes both. Without the account nothing runs.
+export async function session({ tools, path, ports, rules }, body) {
   const uid = account();
   if (uid === null) return { outcome: 'refused', reason: 'account' };
   await hold();
@@ -310,17 +330,25 @@ export async function judge({ source, patch, steps, tools, path, ports, deadline
   let placed;
   try {
     placed = prepare({ tools, path });
-    const run = { source, steps, setup, uid, place: placed, path: placed.path, ports, sb: profile({ tools: placed.tools, ports, rules }) };
-    const start = await gate(control, 'start', null, { ...run, deadline: Date.now() + deadlineMs });
-    if (start.outcome !== 'passed') return { outcome: 'refused', reason: 'start', start };
-    const why = readable(patch);
-    const digest = { digest: sha(patch), bytes: patch.length };
-    if (why) return { outcome: 'refused', reason: why, start, patch: digest };
-    const revision = await gate(control, 'revision', patch, { ...run, deadline: Date.now() + deadlineMs });
-    return { outcome: revision.outcome, start, patch: digest, revision };
+    return await body(control, { uid, place: placed, path: placed.path, ports, sb: profile({ tools: placed.tools, ports, rules }) });
   } finally {
     if (placed) discard(placed.dir);
     spawnSync('/bin/chmod', ['-R', 'u+rwx', control]);
     try { Deno.removeSync(control, { recursive: true }); } catch (error) { console.error(`hostile: ${control} left behind: ${error.message}`); }
   }
 }
+
+// `source` is a directory the controller verified against the registered tree.
+// Each arm has its own deadline. A start that fails its own gate is no case.
+// A registered case also has `setup`, which fills an arm's folder with what its
+// gate needs, and `rules` for its profile. Its steps may depend on that folder.
+export const judge = ({ source, patch, steps, deadlineMs, setup, ...options }) => session(options, async (control, base) => {
+  const run = { ...base, source, steps, setup };
+  const start = await gate(control, 'start', null, { ...run, deadline: Date.now() + deadlineMs });
+  if (start.outcome !== 'passed') return { outcome: 'refused', reason: 'start', start };
+  const why = readable(patch);
+  const digest = { digest: sha(patch), bytes: patch.length };
+  if (why) return { outcome: 'refused', reason: why, start, patch: digest };
+  const revision = await gate(control, 'revision', patch, { ...run, deadline: Date.now() + deadlineMs });
+  return { outcome: revision.outcome, start, patch: digest, revision };
+});

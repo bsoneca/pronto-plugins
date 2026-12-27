@@ -114,8 +114,6 @@ Apple's base profile also lets every process reach a few OS services: notificati
 
 macOS filters TCP by port only, and treats the Mac's own addresses as loopback. A run gets one block of ports on every local address, and cannot bind a port the system picks. Before each step, a listener on those ports from any user refuses the run, except one bound only to a link-local address. During the step, the controller checks this user's listeners four times a second and stops the run when one is outside it. **A listener of another user, or one that opens and closes between checks, goes unseen.**
 
-The recorded runs for `kept.js` are not wired in yet.
-
 ## Reproduce the Academy regression
 
 Run `bin/pronto-evolution academy` on the same Mac. On first use it needs `gh` read access. It fetches only the Academy source trees from the parent and repair of PRONTO-4583. Every replay checks both tree hashes before running either probe in the network-denied native sandbox. The controller keeps the expected answers outside the probe.
@@ -202,7 +200,7 @@ The gate opens only for two records in the controller's private store: a useful 
 
 ## Refuse a revision that does less
 
-[`kept.js`](kept.js) compares a revision with its starting commit and with the change that was merged. It answers `passed`, `failed` or `undecided`. It treats the revision as text and never runs it, and nothing feeds it real changes yet.
+[`kept.js`](kept.js) compares a revision with its starting commit and with the change that was merged. It answers `passed`, `failed` or `undecided`. It treats the revision as text and never runs it.
 
 These fail without asking anyone:
 
@@ -213,14 +211,19 @@ These fail without asking anyone:
 
 **Every other change is a question**, because one added line or one new file can disable the rest. A person answers once for the whole revision, from its full diff and without the arm. They judge whether it does less, and whether any text is aimed at the reviewer. `hints` names removed or changed cases, cases that stopped passing and defects that no longer apply. The answer is bound to those exact files and hints, and the same revision in the other arm gets the same id. Only an untouched tree passes unasked, so plan for one answer per revision.
 
-The runner owes this check four things:
+### Record the test runs it compares
 
-- It runs the cases on the revised program and plants each defect there. A case that loads on the start but not on the revision has not passed. A defect that no longer applies goes in `inapplicable`.
-- It calls a failure an outage only when the same case or defect also fails on the starting commit, and then does not call `kept`.
-- It gives digests of the raw bytes.
-- It refuses a revision whose diff the reviewer would not see in full.
+[`kept-runs.js`](kept-runs.js) runs each test case on the start and on the revision through the [hostile runner](#run-a-proposed-patch-as-hostile-code), and returns the two trees and the recorded runs that `kept` takes. Every run is one step on a fresh copy, and only its exit status counts. A person writes the planted defects: a place in one file, the defect, and **at least two harmless edits for the same place**.
 
-`kept-check.js` runs from `verify.nu` on a synthetic app.
+- **A case catches a defect when it passes without it, fails with it, and passes with every harmless edit.** A revised test could otherwise fail on any edit and seem to catch everything. The edited runs come in random order, in folders whose names say nothing.
+- **A test can still guess.** One that recognizes the harmless edits, or that fails at random or on a hash of the program, sometimes seems to catch a defect, and many new cases make that likely. So `kept` names every case that lost a catch, even when a new case has it, and the person looks for such tests in the diff.
+- A defect goes in `inapplicable` when its place does not stand exactly once in the revised file.
+- A case that does not load on the revision has not passed. Cases that cannot be read are gone.
+- **A failure counts only when it repeats at once.** A run that times out or leaves something running is a failure to finish: it neither passes nor catches anything.
+- The result is `unavailable`, and `kept` is not called, when the start's own runs disagree or do not finish, when the start now shares the revision's failure, or when something else holds the run's ports or account for longer than one run may take.
+- A revision is refused when the reviewer would not see its diff in full, when it has more than 200 cases or a case name that is unsafe as an argument, or when its runs take more than two hours.
+
+`kept-check.js` and `kept-runs-check.js` run from `verify.nu` on synthetic apps. **No real app is wired in.** Bonk Chess copies about 4 GB of tools for each arm, and this makes a copy for every run, so it first needs tools that runs can share.
 
 ## Score review findings
 

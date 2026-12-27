@@ -79,6 +79,8 @@ failed(judge(cue, { after: cases({ threshold: null, edge: [[5001, 0]] }) }), 'te
 asks(judge(cue, { after: cases({ threshold: [[5000, 0]], below: [[4999, 700]] }) }), 'case threshold');
 const twin = [[4999, 700], [5000, 0]];
 failed(judge(cue, { before: cases({ twin }), after: cases({ threshold: null, twin }) }), 'test', 'threshold');
+// Nor is a case that lost its catch while only a new one has it.
+asks(judge(cue, { after: cases({ edge: [...twin] }), play: (program, steps) => steps === CASES.get('threshold') || strict(program, steps) }), 'case threshold');
 // A weaker driver, or a weaker helper outside the tests, shows in what is caught.
 failed(judge(tree({ 'app/tests/driver.js': 'export const play = () => true;' }), { play: () => true }), 'test', 'threshold');
 failed(judge(start, { play: () => true }), 'test', 'negative');

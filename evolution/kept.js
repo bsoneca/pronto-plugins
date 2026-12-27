@@ -24,7 +24,8 @@ const plain = text => (text ?? '').normalize('NFKC').replace(/\p{Cf}/gu, '');
 
 // `start` and `revision` are {cases: Map name -> data, passes: Set, catches: Map name -> Set of defects}.
 // Catches count only from a case that passes on the good program. A defect caught
-// before must be caught by the same case, or by one the revision added. `inapplicable`
+// before must be caught by the same case, or by one the revision added, which a
+// person judges, because a new case can seem to catch it by luck. `inapplicable`
 // holds the defects that have no place in the revised program, which a person judges.
 function tests({ start, merged, revision }) {
   const refused = [], hints = [...revision.inapplicable].sort().map(name => ({ kind: 'defect', name }));
@@ -32,9 +33,10 @@ function tests({ start, merged, revision }) {
   const added = new Set([...revision.cases.keys()].filter(name => !start.cases.has(name)).flatMap(name => [...catches(name)]));
   for (const name of start.cases.keys()) {
     const present = revision.cases.has(name);
-    if (merged.has(name) && [...start.catches.get(name) ?? []].some(defect => !revision.inapplicable.has(defect) && !catches(name).has(defect) && !added.has(defect))) {
+    const lost = [...start.catches.get(name) ?? []].filter(defect => !revision.inapplicable.has(defect) && !catches(name).has(defect));
+    if (merged.has(name) && lost.some(defect => !added.has(defect))) {
       refused.push({ rule: 'test', name });
-    } else if (!present || digest(start.cases.get(name)) !== digest(revision.cases.get(name)) ||
+    } else if (!present || lost.length || digest(start.cases.get(name)) !== digest(revision.cases.get(name)) ||
         (start.passes.has(name) && !revision.passes.has(name))) hints.push({ kind: 'case', name });
   }
   return { refused, hints };
