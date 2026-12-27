@@ -183,7 +183,7 @@ These are decided:
 | Run cap | 2 engineer runs a day |
 | Retention of patches, logs and findings | 30 days |
 
-None of these approves a run.
+These limits are for the pilot only. The later stages take longer than 30 days at two runs a day, so set their cap and retention from the pilot. None of these approves a run.
 
 Until then only synthetic calibration is in scope.
 

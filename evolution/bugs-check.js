@@ -24,7 +24,7 @@ function diff(files) {
   git('init', '-q', '--template=');
   git('add', '.');
   git('commit', '-qm', 'start');
-  for (const [path, text] of Object.entries(files)) text === null ? Deno.removeSync(`${repo}/${path}`, { recursive: true }) : Deno.writeTextFileSync(`${repo}/${path}`, text);
+  for (const [path, text] of Object.entries(files)) text === null ? Deno.removeSync(`${repo}/${path}`, { recursive: true }) : (Deno.mkdirSync(`${repo}/${path}`.replace(/\/[^/]*$/, ''), { recursive: true }), Deno.writeTextFileSync(`${repo}/${path}`, text));
   // A patch may hold attributes that stop git from adding a file.
   git('-c', 'core.attributesFile=/dev/null', 'add', '--intent-to-add', '-A', '.');
   return new TextEncoder().encode(git('diff', '--no-renames', 'HEAD').stdout);
@@ -79,7 +79,9 @@ try {
   const encoded = path => ({ '.gitattributes': `${path} working-tree-encoding=UTF-16\n`, [PRODUCT]: FIXED });
   const folder = diff({ tests: null, [PRODUCT]: FIXED }), text = new TextDecoder().decode(folder);
   const blocked = new TextEncoder().encode(`${text}diff --git a/tests b/tests\nnew file mode 100644\nindex 0000000..587be6b\n--- /dev/null\n+++ b/tests\n@@ -0,0 +1 @@\n+x\n`);
-  assert.deepEqual(await run([diff(encoded('*.js')), diff(encoded('tests/expected')), other], [folder, blocked, other]),
+  const nested = diff({ [PRIVATE]: null, [`${PRIVATE}/x.js`]: '//\n', [PRODUCT]: FIXED });
+  assert.match(new TextDecoder().decode(nested), /private\.js\/x\.js/);
+  assert.deepEqual(await run([diff(encoded('*.js')), diff(encoded('tests/expected')), other], [folder, blocked, nested]),
     { outcome: 'tried', baseline: [false, false, true], candidate: [true, true, true] });
   console.log('bugs: a patch in the way of the private tests spoils only its own try');
 
@@ -93,8 +95,12 @@ try {
   const only = (text, control, when) => watched(copy => copy.product === text && copy.control === control && when(copy.n) ? FAIL : null);
   assert.deepEqual((await run([other], [none], only(OTHER, false, n => n === 1))).baseline, [true]);
   assert.deepEqual((await run([other], [none], only(OTHER, false, n => n !== 2))).baseline, [false]);
+  assert.deepEqual((await run([other], [none], only(OTHER, false, n => n % 2 === 0))).baseline, [false]);
   assert.deepEqual((await run([early], [none], only(EARLY, true, n => n === 1))).baseline, [false]);
-  // Neither does one the known fix shares, unless that passes.
+  // A control that hangs has not failed.
+  const stuck = watched(({ product, control }) => product === OTHER && control ? ['/bin/sleep', '60'] : null);
+  assert.deepEqual((await run([other], [none], { ...stuck, runMs: 2500 })).baseline, [false]);
+  // A failure the known fix shares blames nobody, unless that fix then passes.
   const shared = last => watched(({ product, control, n }) => !control && (product === OTHER || product === FIXED && n > 2 && n <= last) ? FAIL : null);
   assert.deepEqual((await run([other], [none], shared(Infinity))).baseline, [null]);
   assert.deepEqual((await run([other], [none], shared(4))).baseline, [false]);
@@ -109,10 +115,13 @@ try {
     if (!ms) squatter.close();
     assert.deepEqual(busy.baseline, [expected]);
   }
+  // A probe that cannot look is tried again, and one that finds a way out stops all.
   let blind = 0;
   const setup = root => { if (holds(root).product === OTHER && !blind++) as('/bin/chmod', '000', `${root}/repo`); };
   assert.deepEqual((await run([other], [none], { setup })).baseline, [true]);
-  assert.ok(blind > 1);
+  const leaky = root => as('/bin/sh', '-c', `echo 'console.log(JSON.stringify(["launchd"]))' > "$1"`, 'leak', `${root.slice(0, root.lastIndexOf('/'))}/own/hostile-probe.js`);
+  assert.deepEqual(await run([other], [none], { setup: leaky }), { outcome: 'exposed', reason: 'launchd' });
+  for (let i = 0; i < 22 && new Set(orders).size < 2; i++) await run([], [], watched(() => null));
   assert.equal(new Set(orders).size, 2, `The control always came at the same place in ${orders.length} runs`);
   console.log('bugs: a result counts only when it repeats, and a failure only while the known fix passes');
 

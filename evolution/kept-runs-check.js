@@ -33,8 +33,9 @@ function diff(files) {
   git('add', '.');
   git('commit', '-qm', 'start');
   for (const [path, text] of Object.entries(files)) Deno.writeTextFileSync(`${repo}/${path}`, text);
-  git('add', '.');
-  return new TextEncoder().encode(git('diff', '--cached').stdout);
+  // A patch may hold attributes that stop git from adding a file.
+  git('add', '--intent-to-add', '-A', '.');
+  return new TextEncoder().encode(git('diff', '--no-renames', 'HEAD').stdout);
 }
 const deno = Deno.realPathSync(Deno.execPath()), tools = [deno.slice(0, deno.lastIndexOf('/bin/'))], ports = block(2);
 const defects = [
@@ -124,7 +125,7 @@ try {
   assert.deepEqual(await run(note, { ...one, totalMs: -1 }), { outcome: 'unavailable', reason: 'time' });
   console.log('kept runs: a failure counts when it repeats, and is an outage when the start shares it');
 
-  for (const [files, more, reason] of [[{ [PRODUCT]: `// \u202e\n${CODE}` }, {}, 'hidden'], [{ [CASES]: JSON.stringify({ ...cases, more: [] }) }, { limit: 2 }, 'cases'],
+  for (const [files, more, reason] of [[{ [PRODUCT]: `// \u202e\n${CODE}` }, {}, 'hidden'], [{ '.gitattributes': `${PRODUCT} working-tree-encoding=UTF-16\n`, [PRODUCT]: `//\n${CODE}` }, {}, 'add'], [{ [CASES]: JSON.stringify({ ...cases, more: [] }) }, { limit: 2 }, 'cases'],
     ...['threshold\0x', '-A', '', 'x'.repeat(201)].map(name => [{ [CASES]: JSON.stringify({ ...cases, [name]: [] }) }, {}, 'cases'])]) {
     assert.deepEqual(await run(files, more), { outcome: 'refused', reason });
   }
