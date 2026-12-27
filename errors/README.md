@@ -63,7 +63,7 @@ as a tester (`scenarios.tester` names the actor); a flip lists it and does not r
 
 A page reports to its own origin, never to GlitchTip's domain: the app's door routes
 `/e/api/<project>/envelope/` to GlitchTip's ingest, so `connect-src` stays `'self'`. The reporter
-(`shell/hatches/errors/errors.js`, a host-DOM hatch on every screen) is ours, about 150 lines and
+(`shell/hatches/errors/errors.js`, a host-DOM hatch on every screen) is ours, with
 no SDK, so it needs no script from another host and runs under the page's Trusted Types.
 
 It reports:
@@ -76,10 +76,44 @@ It reports:
 Each is one Sentry envelope, a `POST` with `fetch` (`keepalive`, no credentials) to
 `/e/api/<project>/envelope/?sentry_key=<key>&sentry_version=7`. An event carries `platform:
 "javascript"`, `level: "error"`, `environment: "production"`, the `release`, the exception, and
-`request.url`: the page's origin and path, never its query or its hash (nor, in a frame, a script
-address's). The release is a digest of the page's own entry map (`#pronto-assets`, which names every
-file the page loads by content address), so it changes with each release and with nothing else; a
+`request.url`: the page's origin alone, never its path: a path can hold an id or an invite code, and a code can look like a word.
+Wherever an address stands (a message, a frame, a failed load) the rule is the same:
+
+- A path on the page's own host (whatever its scheme, user, port or case) is sent only when safe: exactly a file of the release's list
+  (`#pronto-assets`), or letters, digits and `._~/@+-` with no `..`, ending `.js` or `.mjs` or under a path of the framework's own data
+  (`SAFE_PREFIXES` in errors.js: `/electric/`, the sync plane's shapes, from omnishell's data-sync.js; `/auth/`, the auth service, from
+  omnishell's shell.js and identity/host.cue; `/ofrep/`, the flag lookups; and the reporter's own prefix). Any other is `:path`.
+- In a message, any `/` with a non-space after it and no letter or digit before it starts an address (`and/or`, `1 / 2` and `</div>`
+  stay; `</join/x>` does not). It ends only at a space, a quote or `<` `>`, since a data request holds raw commas and brackets; an
+  apostrophe (which `encodeURIComponent` leaves in a name) ends it only when closing punctuation and then a space, a quote, `<` `>` or the
+  end of the text follow, else it is part of the address; the punctuation at its very end is kept. It is judged whole: its query and hash go, and a path on our host holding `,` `;` `|` or a bracket
+  is not safe, so a list of our addresses is one `:path`. `\/` is read as `/`; our host with no scheme, even with a port, is read as an
+  address. Then a bare `?key=…` is cut to its end, a `%2F` token is `:path`, and the page's own decoded path, query and hash (`:path`,
+  `:query`, `:hash`, with the rest of their address; not where a letter or digit follows, so `#1` leaves `#130`) are masked. A UUID is
+  `:id`; `data:` keeps its scheme. A message is masked, then cut to 1,000 characters.
+- Another host's address keeps its path in a message (up to the first `,` `;` or `|`) and in a script or link; an image of another host
+  is its origin alone; `data:` and `blob:` are their scheme alone. A frame's file is never resolved against the page (a relative name
+  stays as written; an `eval at …` file is `<eval>`); a failed script, link or image is named by the address its element writes (none for
+  a `srcset` alone). A debug ID is skipped for a frame that is only an origin, a scheme or `<eval>`.
+
+What can still reach the operator: `join/x` with no slash before it, `join?x`, backslash paths, a host with a trailing dot, double encoding
+(`%252F`), the hash of a page already left, a path right after an escaped newline (a literal `\n`), `user@our-host/path` with no scheme, and a failure of the very first screen, which is not recorded because the reporter loads as part of a screen; text after a space or after an apostrophe that closes an address; any path under a safe prefix or ending `.js`;
+another host's path in a message. A failed prefetch (a `<link>`) still leaves its own `LoadError` until
+PRONTO-5224, so a screen can have two records. A message or a frame that now reads differently, and an error with no frames (grouped by
+its message alone), may open a new issue once after this version. The release is a digest of the page's own entry map
+(`#pronto-assets`, which names every file the page loads by content address), so it changes with each release and with nothing else; a
 page served without one says `unknown`.
+
+A screen that fails to open, or passes the shell's 15-second limit, is reported too (the Navigation API's `navigateerror`, or, in a
+browser with none, the page's rejection or error event): one event of type `ScreenError`, whose message is `<screen>: <kind>`. The
+screen is one of the page's own (`#pronto-assets`' `screens`), else `unknown`; the kind is `timeout`, `missing` (404 or 410), `server`
+(5xx), `unanswered` or `other`. With no Navigation API only a failure the reporter can tell from its words is a `ScreenError`: the
+15-second limit, and a file of the release that nothing answered, or answered `NNN fetching` (a 403 is the kind `other`). Any other
+failure to open there (a screen's own program error) cannot be told from any other error, and is reported as that error, with its masked
+message. The 15-second limit names the screen the shell holds as `current` when it fires (shell.js `timedOut()`): the new one once it is staged,
+but the one on show while the shell still waits to leave it (its writes, the destination's catalogue), and the address's own only when
+neither is held, so a `timeout` can name the screen being left. A record holds no message of the
+error, no stack and no path. A navigation a later click cancelled is no failure and leaves none.
 
 It sends no user, no cookie, no breadcrumb and nothing a reader typed. The door drops the `Cookie`,
 `Authorization` and `Referer` headers and every header that carries the sender's address
@@ -152,7 +186,7 @@ door `GET /e/api/events`, so a scenario can read what a page reported. Turn the 
 ## Tests
 
 - [`tests.cue`](tests.cue): the spec's output, the reporter's guarantees and the host's files, checked with `cue vet`.
-- [`test.nu`](test.nu): the door's route, the generate step, the stand-in (run with deno) and the reporter's stack parsing.
+- [`test.nu`](test.nu): the door's route, the generate step, the stand-in (run with deno), the reporter's stack parsing and its records of a screen that fails to open (a fake Navigation API, with and without).
 
 ```sh
 ./saytw --script tools.nu cue vet -c ./errors

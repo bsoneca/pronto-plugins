@@ -63,6 +63,9 @@ reporterEnds:  strings.Contains(_reporter, "\treturn nothing;\n}") & true
 reporterErrors:  strings.Contains(_reporter, "addEventListener(\"error\", onError, true);") & true
 reporterRejects: strings.Contains(_reporter, "addEventListener(\"unhandledrejection\", onRejection);") & true
 reporterLoads:   strings.Contains(_reporter, "new Set([\"script\", \"link\", \"img\"])") & true
+// A screen that fails to open ends its navigation in navigateerror (a cancelled one in an AbortError, no failure); with no Navigation API the page's rejection sees it.
+reporterNavigate: strings.Contains(_reporter, "globalThis.navigation?.addEventListener(\"navigateerror\", onNavigateError);") & true
+reporterAborts:   strings.Contains(_reporter, "if (e.error?.name !== \"AbortError\") reportOpen(e.error);") & true
 // To the page's own origin, as a Sentry envelope, keeping alive, with no cookie.
 reporterOrigin:    strings.Contains(_reporter, "fetch(`${config.prefix}/api/${config.project}/envelope/?sentry_key=${config.key}&sentry_version=7`") & true
 reporterKeepalive: strings.Contains(_reporter, "keepalive: true,\n\t\tcredentials: \"omit\",") & true
@@ -71,8 +74,8 @@ reporterFlag:   strings.Contains(_reporter, "fetch(`/ofrep/v1/evaluate/flags/${f
 reporterOnTrue: strings.Contains(_reporter, "(await res.json())?.value === true") & true
 reporterHolds:  strings.Contains(_reporter, "if (state === \"pending\") held.push(e);") & true
 reporterDrops:  strings.Contains(_reporter, "held = [];") & true
-// What it sends: the page's path without query or hash, its id-like segments replaced, the release, no user.
-reporterPath:     strings.Contains(_reporter, "request: { url: location.origin + route(location.pathname) },") & true
+// What it sends: the page's origin alone (a path keeps what is not an id, and an invite code can be a word), the release, no user.
+reporterPath:     strings.Contains(_reporter, "request: { url: location.origin },") & true
 reporterRelease:  strings.Contains(_reporter, "getElementById(\"pronto-assets\")") & true
 reporterNoUser:   strings.Contains(_reporter, "user:") & false
 reporterNoCookie: strings.Contains(_reporter, "document.cookie") & false
