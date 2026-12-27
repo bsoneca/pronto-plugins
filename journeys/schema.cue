@@ -777,6 +777,7 @@ _journeysHours: {
 					name = slice(string(.name) ?? "Error", 0, 60) ?? "Error"
 					if !match(name, r'^[A-Za-z0-9_.$]+$') { name = "Error" }
 					message = string(.message) ?? ""
+					if strlen(message) > 2000 { message = "<too long>" }
 					message = replace(message, r'[^\s@]+@[^\s@]+', "<email>")
 					message = replace(message, r'(?i)https?://[^\s)]*', "<url>")
 					message = replace(message, r'[?#&][^\s?#&=]*=\S*', "")
@@ -1055,6 +1056,14 @@ _journeysHours: {
 			{name: "a move before a character that folds to letters is a move", in: "Nf3\u2122", out: "", only: "page"},
 			{name: "a move before a fraction is a move", in: "play e4\u00bd", out: "", only: "page"},
 			{name: "a move after an ordinal indicator is a move", in: "\u00bae4 played", out: "", only: "page"},
+		],
+		// A message longer than 2000 characters is never scanned: it is a fixed marker, so no cut can leave part of a credential.
+		[
+			{name: "a message past 2000 characters is a marker", in: strings.Repeat("x ", 1001), out: "<too long>"},
+			{name: "a message of 2001 characters is a marker", in: strings.Repeat("x ", 1000) + "x", out: "<too long>"},
+			{name: "an emoji is one character: a long query of them is cut, not a marker", in: "call?k=" + strings.Repeat("\U0001F600", 1500), out: "call"},
+			{name: "a long run of a credential is a marker, not its token", in: "key " + strings.Repeat("k", 2100), out: "<too long>"},
+			{name: "a message of exactly 2000 characters is still read and cut", in: strings.Repeat("x ", 1000), out: strings.Repeat("x ", 100)},
 		],
 		// Ordinary text reads as it did: ids, versions, levels, times, dates, ranges, a word's own dash.
 		[

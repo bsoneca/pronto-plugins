@@ -229,6 +229,44 @@ documentListeners.visibilitychange();
 const admitted = beacons.filter((e) => e.type === "error");
 check("dedupe and the page cap use the original message and frame", admitted.length === 10 && admitted.every((e) => e.message === "err <number>" && e.frame === "f (/<number>/a.js:1:2)"));
 
+// A page past its limit builds no event: a message that would be long to read costs nothing once ten are in.
+await load();
+beacons.length = 0;
+for (let n = 0; n < 10; n++) listeners.error({ error: new Error(`err ${n}`) });
+let reads = 0;
+const counted = new Error("eleventh");
+Object.defineProperty(counted, "message", { get() { reads++; return "eleventh"; } });
+listeners.error({ error: counted });
+check("an error past the page limit is not read", reads === 0);
+// The message past the scan limit is the marker, whatever the credential in it.
+check("a long message is sent as the marker, whatever credential it holds", (await thrown(withStack("key " + "k".repeat(2100) + " ana@example.com", ["f (/a.js:1:2)"]), { detail: true })).message === "<too long>");
+
+// The limit counts characters, as the collector does (an emoji is one, not two UTF-16 units); a null error's browser fallback and
+// a message that is an object are bounded too, and the object is turned into text once.
+const fallbackOnly = async (message) => {
+	await load();
+	globalThis.__prontoErrorDetail = true;
+	beacons.length = 0;
+	listeners.error({ error: null, message });
+	documentListeners.visibilitychange();
+	return beacons.find((e) => e.type === "error");
+};
+check("a null error's long browser fallback is the marker", (await fallbackOnly("key " + "k".repeat(2100))).message === "<too long>");
+check("a null error's short browser fallback is kept", (await fallbackOnly("Script error.")).message === "Script error.");
+// An Error's constructor already turns its message into text, so the object is put on afterwards.
+const withObjectMessage = (message) => {
+	const error = withStack("m", ["f (/a.js:1:2)"]);
+	Object.defineProperty(error, "message", { value: message });
+	return error;
+};
+const longText = await thrown(withObjectMessage({ toString: () => "k".repeat(2100) }), { detail: true });
+check("a message object whose text is long is the marker", longText.message === "<too long>");
+let turned = 0;
+const twice = await thrown(withObjectMessage({ toString: () => (turned++ === 0 ? "short" : "key " + "k".repeat(2100)) }), { detail: true });
+check("a message object is turned into text once, and what is read is that text", twice.message === "short");
+const longObject = await thrown({ message: "key " + "k".repeat(2100) + " ana@example.com" }, { ...expanded, rejection: true });
+check("a rejected object with a long message is the marker too", longObject.kind === "rejection" && longObject.message === "<too long>");
+
 // The tag.
 userAgent = "Mozilla/5.0 (iPhone) Instagram 457.0.0.34.70 (iPhone14,5)";
 check("an Instagram user agent is tagged instagram and the agent itself is not sent", (await thrown(withStack("x", ["f (/a.js:1:2)"]), { detail: true })).browser === "instagram" && !JSON.stringify(beacons).includes("iPhone"));

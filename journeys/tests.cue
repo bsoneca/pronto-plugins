@@ -330,7 +330,6 @@ errorsOnlyErrors: _j.collector.transforms.errors_in.condition & ".type == \"erro
 reporterSendsError: strings.Contains(_h.files["shell/hatches/journeys/telemetry.js"].text, "const event = { type: \"error\", kind, name: nameOf(thrown), message, frame: frames[0] ?? \"\", stack: frames.join(\"\\n\").slice(0, STACK_TEXT), browser: browserOf(), screen: current };") & true
 reporterScrubsPath: strings.Contains(_h.files["shell/hatches/journeys/telemetry.js"].text, "hideCodes(scrubPath(path, maskFile))") & true
 reporterSendsNameAlone: strings.Contains(_h.files["shell/hatches/journeys/telemetry.js"].text, "if (!detailOn()) {") & strings.Contains(_h.files["shell/hatches/journeys/telemetry.js"].text, "globalThis.__prontoErrorDetail === true") & true
-reporterCapsErrors: strings.Contains(_h.files["shell/hatches/journeys/telemetry.js"].text, "if (reported.has(key) || reported.size >= ERRORS_PER_PAGE) return;") & true
 
 // A journey may count no unstarted runs: each moment says which, and the run
 // it reduces to is dropped when it began past the first moment.
