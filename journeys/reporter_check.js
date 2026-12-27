@@ -229,6 +229,18 @@ documentListeners.visibilitychange();
 const admitted = beacons.filter((e) => e.type === "error");
 check("dedupe and the page cap use the original message and frame", admitted.length === 10 && admitted.every((e) => e.message === "err <number>" && e.frame === "f (/<number>/a.js:1:2)"));
 
+// A page past its limit builds no event: a message that would be long to read costs nothing once ten are in.
+await load();
+beacons.length = 0;
+for (let n = 0; n < 10; n++) listeners.error({ error: new Error(`err ${n}`) });
+let reads = 0;
+const counted = new Error("eleventh");
+Object.defineProperty(counted, "message", { get() { reads++; return "eleventh"; } });
+listeners.error({ error: counted });
+check("an error past the page limit is not read", reads === 0);
+// The message past the scan limit is the marker, whatever the credential in it.
+check("a long message is never read for the credential in it", (await thrown(withStack("key " + "k".repeat(2100) + " ana@example.com", ["f (/a.js:1:2)"]), { detail: true })).message === "<too long>");
+
 // The tag.
 userAgent = "Mozilla/5.0 (iPhone) Instagram 457.0.0.34.70 (iPhone14,5)";
 check("an Instagram user agent is tagged instagram and the agent itself is not sent", (await thrown(withStack("x", ["f (/a.js:1:2)"]), { detail: true })).browser === "instagram" && !JSON.stringify(beacons).includes("iPhone"));

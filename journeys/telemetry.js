@@ -27,6 +27,10 @@ const LATE_MS = 5000;
 const BATCH = 20;
 // An error's text and frame are cut to this; a page reports this many errors in all.
 const ERROR_TEXT = 200;
+// A message longer than this is never scanned: it is sent as the fixed marker, so a long text costs nothing to read
+// and a cut can never leave part of a credential. The collector (journeys/schema.cue) reads the same limit.
+const MESSAGE_SCAN = 2000;
+const TOO_LONG = "<too long>";
 // The frames of an error's stack that leave the page, and their total length.
 const STACK_FRAMES = 5;
 const STACK_TEXT = 600;
@@ -288,10 +292,13 @@ if (!globalThis.__prontoJourneys) {
 			emit({ type: "error", kind, name: nameOf(thrown) });
 			return;
 		}
+		// A page past its limit builds nothing.
+		if (reported.size >= ERRORS_PER_PAGE) return;
 		const error = thrown instanceof Error;
 		const expanded = globalThis.__prontoObjectErrorDetail === true && !error && thrown !== null && typeof thrown === "object";
 		const detail = expanded ? detailOf(thrown) : error ? thrown : { message: typeof thrown === "string" ? thrown : "" };
-		const text = clean(detail.message) || (expanded ? "" : clean(fallback));
+		const bounded = (value) => String(value ?? "").length > MESSAGE_SCAN ? TOO_LONG : clean(value);
+		const text = bounded(detail.message) || (expanded ? "" : bounded(fallback));
 		const original = objectCodes(text, expanded);
 		const capped = original.slice(0, ERROR_TEXT);
 		// A cut inside a code must not turn its first few digits back into a short number.
@@ -299,7 +306,7 @@ if (!globalThis.__prontoJourneys) {
 		const { frames, first } = framesOf(detail, expanded);
 		const event = { type: "error", kind, name: nameOf(thrown), message, frame: frames[0] ?? "", stack: frames.join("\n").slice(0, STACK_TEXT), browser: browserOf(), screen: current };
 		const key = `${event.name} ${capped} ${first}`;
-		if (reported.has(key) || reported.size >= ERRORS_PER_PAGE) return;
+		if (reported.has(key)) return;
 		reported.add(key);
 		emit(event);
 	};
