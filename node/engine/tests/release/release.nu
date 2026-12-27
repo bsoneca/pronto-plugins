@@ -471,7 +471,7 @@ def test_a_preview_refuses_the_file_production_names [] {
 	for f in [secrets.blue.enc.yaml secrets.rc.enc.yaml] { "" | save -f ($w.app | path join $f) }
 	let b = (in-world $w -c (script $w ((inputs $w --preview blue) + " preflight $app_info $node $fwd --check")))
 	assert ($b.exit_code != 0) "a preview named for production's file was not refused"
-	assert (has $b.stderr "would read secrets.blue.enc.yaml, the file production reads") $b.stderr
+	assert (has $b.stderr "the preview blue would read secrets.blue.enc.yaml, the file production reads") $b.stderr
 	assert equal (sops-calls $w) []
 	# another preview with its own file still decrypts it, and only it
 	let r = (in-world $w -c (script $w ((inputs $w --preview rc) + " preflight $app_info $node $fwd --check | length")))
@@ -481,20 +481,22 @@ def test_a_preview_refuses_the_file_production_names [] {
 	open --raw $cue | str replace 'secrets: "secrets.blue.enc.yaml"' 'secrets: "./secrets.blue.enc.yaml"' | save -f $cue
 	let d = (in-world $w -c (script $w ((inputs $w --preview blue) + " preflight $app_info $node $fwd --check")))
 	assert ($d.exit_code != 0) "./secrets.blue.enc.yaml was not taken for the preview's file"
-	assert (has $d.stderr "the file production reads") $d.stderr
+	assert (has $d.stderr "the preview blue would read secrets.blue.enc.yaml, the file production reads") $d.stderr
 	# production names sub/secrets.blue.enc.yaml: another file than the preview's own, so the preview is allowed
 	mkdir ($w.app | path join sub)
 	"" | save -f ($w.app | path join sub secrets.blue.enc.yaml)
 	open --raw $cue | str replace 'secrets: "./secrets.blue.enc.yaml"' 'secrets: "sub/secrets.blue.enc.yaml"' | save -f $cue
 	let s = (in-world $w -c (script $w ((inputs $w --preview blue) + " preflight $app_info $node $fwd --check | length")))
 	assert equal $s.exit_code 0 $s.stderr
+	# sops got the preview's own file, not the one production names under sub/
+	assert equal (sops-calls $w | last | split row " " | last | path expand) ($w.app | path join secrets.blue.enc.yaml | path expand)
 	open --raw $cue | str replace 'secrets: "sub/secrets.blue.enc.yaml"' 'secrets: "secrets.blue.enc.yaml"' | save -f $cue
 	# production names nothing and reads its default file, which is a link to the preview's own file
 	open --raw $cue | str replace 'if _preview == "" {secrets: "secrets.blue.enc.yaml"}, ' '' | save -f $cue
 	^ln -s ($w.app | path join secrets.blue.enc.yaml) ($w.app | path join secrets.metal.enc.yaml)
 	let k = (in-world $w -c (script $w ((inputs $w --preview blue) + " preflight $app_info $node $fwd --check")))
 	assert ($k.exit_code != 0) "a link from production's default file to the preview's file was not refused"
-	assert (has $k.stderr "the file production reads") $k.stderr
+	assert (has $k.stderr "the preview blue would read secrets.blue.enc.yaml, the file production reads") $k.stderr
 	rm -f ($w.app | path join secrets.metal.enc.yaml)
 	open --raw $cue | str replace 'hooks: afterJobs' 'if _preview == "" {secrets: "secrets.blue.enc.yaml"}, hooks: afterJobs' | save -f $cue
 	# production still decrypts the file it names
