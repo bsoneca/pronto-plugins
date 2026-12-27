@@ -452,5 +452,11 @@ groups: {
 		"test_a_batch_of_one_target_whose_jobs_were_lost_is_baked_again",
 		"test_a_last_line_that_is_another_error_holding_the_words_is_not_tried_again",
 		"test_each_batch_has_its_own_count_of_tries",
+		"test_an_app_keeps_one_upload_id_that_no_other_app_or_preview_shares",
+		"test_a_damaged_unwritable_or_missing_upload_id_means_a_full_upload_and_never_a_failed_release",
+		"test_releases_of_one_app_that_start_together_end_with_one_upload_id",
+		"test_a_tenants_builder_keeps_no_upload_id_and_reads_no_buildx_config_from_the_environment",
+		"test_staged_files_get_a_time_made_from_their_content",
+		"test_a_tenants_staged_files_keep_their_own_times_and_a_failure_to_set_times_does_not_fail_the_release",
 	]
 }

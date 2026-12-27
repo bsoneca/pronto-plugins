@@ -125,7 +125,7 @@ case "$*" in
       printf 'services:\n  database:\n    build:\n      context: %s\n      dockerfile: Dockerfile.database\n      target: database\n      additional_contexts:\n        base: docker-image://%s\n' "$PWD" "$ref"
     else echo "services: {}"; fi ;;
   "buildx version") echo "github.com/docker/buildx v0 fake" ;;
-  "buildx create "*) if [ -f "$d/create_exists" ]; then touch "$d/builder_made"; echo "ERROR: existing instance for pronto-node-build but no append mode" >&2; exit 1; fi; echo "$DOCKER_CONFIG" > "$d/docker_config"; touch "$d/builder_made" ;;
+  "buildx create "*) if [ -f "$d/create_exists" ]; then touch "$d/builder_made"; echo "ERROR: existing instance for pronto-node-build but no append mode" >&2; exit 1; fi; echo "$DOCKER_CONFIG" > "$d/docker_config"; echo "$BUILDX_CONFIG" > "$d/buildx_config"; ls -A "$BUILDX_CONFIG" > "$d/buildx_config_files" 2>/dev/null; [ ! -f "$BUILDX_CONFIG/.buildNodeID" ] || cp "$BUILDX_CONFIG/.buildNodeID" "$d/buildx_node_id"; touch "$d/builder_made" ;;
   "buildx inspect "*) if [ -f "$d/builder_absent" ] && [ ! -f "$d/builder_made" ]; then echo "ERROR: no builder" >&2; exit 1; fi; if [ -f "$d/platform_arm" ]; then echo "Platforms:        linux/arm64"; else echo "Platforms:        linux/amd64, linux/amd64/v2, linux/386"; fi ;;
   "buildx rm "*) ;;
   "buildx bake "*)

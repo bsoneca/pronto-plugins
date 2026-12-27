@@ -258,3 +258,175 @@ def test_each_batch_has_its_own_count_of_tries [] {
 	assert equal (bakes $o.w) 5
 	rm -rf $o.w.dir
 }
+
+# with-builder (or with-remote-builder) in a nu of its own over the sandbox's fake docker, which records the BUILDX_CONFIG it was asked to create a builder in, what that folder
+# held and the node ID in it. `home` is the engine's folder (PRONTO_NODE_BUILD_HOME); `extra` the environment on top of the sandbox's. Answers {id, config, files, stderr}.
+def builder-run [w: record, home: string, call: string, extra: record = {}]: nothing -> record {
+	for f in [buildx_config buildx_config_files buildx_node_id] { rm -f ($w.dir | path join $f) }
+	let work = (mktemp -d | str trim | path expand)
+	let body = $"use ($engine_dir | path join push.nu); ($call | str replace -a '$work' $work)"
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let r = (with-env ({PATH: $path, PRONTO_NODE_BUILD_HOME: $home} | merge $extra) { ^$nu.current-exe --no-config-file -c $body | complete })
+	assert equal $r.exit_code 0 $r.stderr
+	let seen = {|f| let p = ($w.dir | path join $f); if ($p | path exists) { open --raw $p | str trim } else { null } }
+	let out = {id: (do $seen buildx_node_id), config: (do $seen buildx_config), files: (do $seen buildx_config_files), work: $work, stderr: $r.stderr}
+	rm -rf $work
+	$out
+}
+
+def node-call [app: string, preview: string = ""]: nothing -> string {
+	$"push with-builder '$work' {buildkit: '/tmp/none.sock'} {|b| 1 } --upload-key \(push upload-key {name: '($app)', preview: '($preview)'}\)"
+}
+
+def test_an_app_keeps_one_upload_id_that_no_other_app_or_preview_shares [] {
+	print "test a release of an app is given the same buildx node ID each time, apart from every other app's and every preview's, and nothing else of the config..."
+	let w = (sandbox)
+	let home = ($w.dir | path join id-home)
+	let ambient = ($w.dir | path join ambient)
+	mkdir $ambient
+	"aaaaaaaaaaaaaaaa" | save -f ($ambient | path join .buildNodeID)
+	let run = {|app preview| builder-run $w $home (node-call $app $preview) {BUILDX_CONFIG: $ambient} }
+	let a1 = (do $run mines "")
+	let a2 = (do $run mines "")
+	let b = (do $run chess "")
+	let p1 = (do $run mines rc1)
+	let p2 = (do $run mines rc2)
+	assert ($a1.id =~ '^[0-9a-f]{16}$') $"a node ID: ($a1.id)"
+	assert equal $a2.id $a1.id "the same app, the next release"
+	assert ($b.id != $a1.id) "another app"
+	assert ($p1.id != $a1.id) "a preview is not its app's production"
+	assert ($p2.id != $p1.id) "a preview is not another preview"
+	assert ($a1.id != "aaaaaaaaaaaaaaaa") "the environment's BUILDX_CONFIG is not read"
+	assert ($a1.config != $ambient) "buildx's config folder is the release's own, whatever BUILDX_CONFIG says"
+	assert ($a1.config != $a2.config) "a folder for each release"
+	assert equal $a1.files ".buildNodeID" "the ID is all the folder holds"
+	assert equal (open --raw ($ambient | path join .buildNodeID)) "aaaaaaaaaaaaaaaa"
+	rm -rf $w.dir
+}
+
+def test_a_damaged_unwritable_or_missing_upload_id_means_a_full_upload_and_never_a_failed_release [] {
+	print "test a damaged ID is made again, and one that cannot be read or made leaves the config with no ID (buildx makes its own) while the release goes on..."
+	let w = (sandbox)
+	let home = ($w.dir | path join id-home)
+	let first = (builder-run $w $home (node-call mines))
+	let file = (ls ($home | path join upload-ids) | get name | first)
+	for damage in ["" "not an id" "0123456789abcdef0123" (char nl)] {
+		$damage | save -f $file
+		let r = (builder-run $w $home (node-call mines))
+		assert ($r.id =~ '^[0-9a-f]{16}$') $"a damaged ID \(($damage | to json --raw)\) is replaced: ($r.id)"
+		assert equal (open --raw $file | str trim) $r.id "and kept"
+	}
+	let again = (builder-run $w $home (node-call mines))
+	assert equal $again.id (open --raw $file | str trim)
+	# the engine's folder is a file: nothing can be kept in it
+	let blocked = ($w.dir | path join blocked)
+	"x" | save -f $blocked
+	let r = (builder-run $w $blocked (node-call mines))
+	assert equal $r.id null "no ID is given"
+	assert equal $r.files "" "and nothing is in the config folder"
+	assert (has $r.stderr "sends its build context in full") $r.stderr
+	# the ID's place is a folder
+	let dir_home = ($w.dir | path join dir-home)
+	let place = (do { builder-run $w $dir_home (node-call mines) | ignore; ls ($dir_home | path join upload-ids) | get name | first })
+	rm -f $place
+	mkdir ($place | path join inside)
+	let r2 = (builder-run $w $dir_home (node-call mines))
+	assert equal $r2.id null "a folder where the ID should be is no ID"
+	assert (has $r2.stderr "sends its build context in full") $r2.stderr
+	rm -rf $w.dir
+}
+
+def test_releases_of_one_app_that_start_together_end_with_one_upload_id [] {
+	print "test several first releases of one app at the same moment all end up with the one ID that stayed..."
+	let w = (sandbox)
+	let home = ($w.dir | path join id-home)
+	let ids = (1..6 | par-each {|_| (builder-run $w $home (node-call mines)).id } )
+	let kept = (open --raw (ls ($home | path join upload-ids) | get name | first) | str trim)
+	assert equal ($ids | uniq) [$kept] $"the ID they used: ($ids | to json --raw), kept: ($kept)"
+	rm -rf $w.dir
+}
+
+def test_a_tenants_builder_keeps_no_upload_id_and_reads_no_buildx_config_from_the_environment [] {
+	print "test a tenant's builder is made in a config folder of its own with no node ID, whatever BUILDX_CONFIG says..."
+	let w = (sandbox)
+	let ambient = ($w.dir | path join ambient)
+	mkdir $ambient
+	"aaaaaaaaaaaaaaaa" | save -f ($ambient | path join .buildNodeID)
+	let call = "push with-remote-builder '$work' 'tcp://10.0.0.1:1234' {|b| 1 }"
+	let r1 = (builder-run $w ($w.dir | path join id-home) $call {BUILDX_CONFIG: $ambient})
+	let r2 = (builder-run $w ($w.dir | path join id-home) $call {BUILDX_CONFIG: $ambient})
+	assert equal $r1.id null "buildx is left to make a new ID"
+	assert equal $r1.files "" "in a folder that holds nothing"
+	assert ($r1.config != $ambient) "never the environment's"
+	assert ($r1.config != $r2.config) "never the one a tenant before it had"
+	assert (not ($w.dir | path join id-home | path exists)) "nothing is kept for a tenant"
+	rm -rf $w.dir
+}
+
+# `stage-context` of the app `dir` (a git repository) into `dest`, in a nu of its own. Answers {out, err} (what it printed to stdout and stderr).
+def stage-run [dir: string, dest: string, --tenant]: nothing -> record {
+	let work = (mktemp -d | str trim | path expand)
+	let r = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join push.nu); print \(push stage-context '($dir)' '($work)' '($dest)' [] (if $tenant { '--tenant' } else { '' })\)" | complete)
+	rm -rf $work
+	assert equal $r.exit_code 0 $r.stderr
+	{out: ($r.stdout | str trim), err: $r.stderr}
+}
+
+def mtimes [dir: string]: nothing -> record {
+	let fmt = if $nu.os-info.name == "macos" { ["-f" "%m"] } else { ["-c" "%Y"] }
+	glob ($dir | path join "**" "*") --no-dir | each {|p| [($p | path relative-to $dir) (^stat ...$fmt $p | str trim | into int)] } | into record
+}
+
+def test_staged_files_get_a_time_made_from_their_content [] {
+	print "test a staged file's time is a function of its content (not of the checkout's), a changed file of the same size gets another, and a link gets its own..."
+	let root = (mktemp -d | str trim | path expand)
+	let app = ($root | path join src)
+	mkdir ($app | path join sub)
+	^git -C $app init -q .
+	"one\n" | save -f ($app | path join a.txt)
+	"same\n" | save -f ($app | path join "sub" "same [1].txt")
+	"same\n" | save -f ($app | path join "copy.txt")
+	^ln -s a.txt ($app | path join link)
+	let first = ($root | path join one)
+	stage-run $app $first
+	# a new checkout: every file's own time is another one; and a changed file of the same size, with its time put back
+	^touch -t 200101010101 ($app | path join a.txt) ($app | path join "sub" "same [1].txt") ($app | path join copy.txt)
+	"two\n" | save -f ($app | path join a.txt)
+	^touch -t 200101010101 ($app | path join a.txt)
+	let second = ($root | path join two)
+	stage-run $app $second
+	let t1 = (mtimes $first)
+	let t2 = (mtimes $second)
+	assert equal ($t1 | get "sub/same [1].txt") ($t2 | get "sub/same [1].txt") "unchanged content, the same time"
+	assert equal ($t1 | get "copy.txt") ($t1 | get "sub/same [1].txt") "the same content in two files, the same time"
+	assert (($t1 | get "a.txt") != ($t2 | get "a.txt")) "changed content of the same size (and the same source time) has another time"
+	assert equal ($t1 | get link) ($t2 | get link) "a link's time follows its target's text"
+	assert (($t1 | get link) != ($t1 | get "a.txt")) "a link has a time of its own, not its target's"
+	assert (($t1 | values | all {|t| $t >= 978307200 and $t < 1893456000 })) $"inside the window: ($t1 | to json --raw)"
+	assert equal (open --raw ($second | path join a.txt)) "two\n" "the content is the app's"
+	# the content-time function itself: the first 32 bits of the blob id, folded into the window
+	let ct = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join push.nu); print \(push content-time 45b983be36b73c0788dc9cbcb76cbb80fc7bb057\)" | complete)
+	assert equal ($ct.stdout | str trim) "1232944190"
+	rm -rf $root
+}
+
+def test_a_tenants_staged_files_keep_their_own_times_and_a_failure_to_set_times_does_not_fail_the_release [] {
+	print "test a tenant's staged files keep their own times, and a staging whose times cannot be set says so and goes on with the files' own..."
+	let root = (mktemp -d | str trim | path expand)
+	let app = ($root | path join src)
+	mkdir $app
+	^git -C $app init -q .
+	"x\n" | save -f ($app | path join a.txt)
+	^touch -t 200201010101 ($app | path join a.txt)
+	let own = (mtimes $app | get "a.txt")
+	stage-run $app ($root | path join tenant) --tenant
+	assert equal (mtimes ($root | path join tenant) | get "a.txt") $own "a tenant's file keeps its time"
+	# a file name with a line break cannot go to git hash-object one name a line: no time is set, the release goes on
+	"y\n" | save -f ($app | path join "b\nc.txt")
+	let r = (stage-run $app ($root | path join odd))
+	assert (has $r.err "keep their own times") $r.err
+	assert (has $r.err "sent in full") $r.err
+	assert equal (mtimes ($root | path join odd) | get "a.txt") $own "the files keep theirs"
+	assert equal $r.out "2" "both files are staged"
+	rm -rf $root
+}

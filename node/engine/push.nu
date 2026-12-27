@@ -8,6 +8,9 @@
 # issued), staged in a scratch folder: buildx sends a local context from the client, and the whole folder
 # would carry node_modules and keys into the upload. Images are not reused by source key: an unchanged
 # service is a cache hit in the buildkitd, and a reproducible build pushes the digest it pushed before.
+# The upload itself is incremental (PRONTO-5258): the buildkitd keeps the last context an app uploaded and takes only what differs
+# in size or modification time, under a key made of the staged folder's name (`app` for every app) and an identity (`upload-id`)
+# this engine keeps for each app and preview, and the staged files' times are made from their content (`stage-context`).
 #
 # `build.builder: "local"` (schema/node.cue) builds on the Mac instead: `build-local` bakes each service as an OCI archive on a
 # persistent buildx docker-container builder, before any tunnel is open, and `push-built` pushes the archives with crane through
@@ -273,15 +276,66 @@ export def push-built [built: record, node: record, fwd: record, services: list<
 	if $built.base == null { $result } else { $result | insert "database-base" (render database-base-copy $built.base $app $registry) }
 }
 
+# What buildkit keeps of an upload is found by a key made of the source's name, a hint and the session's shared key (buildkit's source/local
+# `snapshot`), and buildx makes that shared key from the context folder's base name (`app`, whatever the app) and a node ID: the contents of
+# `.buildNodeID` in its config folder, which it makes at random when the file is missing. A config folder of the release's own therefore
+# starts every release from nothing. This engine keeps one ID for each app (and one for each of its previews, so that production and a
+# preview never share an upload), in the engine's own folder, and hands a release only that file: the credentials, the builder and the rest
+# of the config stay the release's. Answers the ID, or "" when it can be neither read nor made (the release then uploads in full).
+const upload_id_form = '^[0-9a-f]{16}$'
+
+# The key an app's upload ID is kept under: the app, and its preview when it is one. A JSON list, so that no app and preview pair spells another's.
+export def upload-key [node: record]: nothing -> string {
+	[$node.name ($node.preview? | default "")] | to json --raw
+}
+
+def upload-id-file [key: string]: nothing -> string {
+	let name = ($key | str replace -a -r '[^A-Za-z0-9.-]+' '_' | str substring 0..<40)
+	(local-home) | path join upload-ids $"($name)-($key | hash sha256 | str substring 0..<16)"
+}
+
+export def upload-id [key: string]: nothing -> string {
+	let file = (upload-id-file $key)
+	let tmp = $"($file).(random chars --length 8)"
+	let id = (try {
+		let kind = ($file | path type | default "")
+		let have = if $kind == "file" { open --raw $file | str trim } else { "" }
+		if ($have =~ $upload_id_form) { $have } else {
+			mkdir ($file | path dirname)
+			(random uuid | str replace -a "-" "" | str substring 0..<16) | save -f $tmp
+			# A release of the same app at the same moment makes one too: the first to arrive stays (no-clobber), and both read what stayed.
+			# A file that was there but is damaged (or a link, or a folder) is replaced.
+			if $kind == "" { ^mv -n $tmp $file } else { ^mv -f $tmp $file }
+			let kept = (if ($file | path type | default "") == "file" { open --raw $file | str trim } else { "" })
+			if ($kept =~ $upload_id_form) { $kept } else { "" }
+		}
+	} catch { "" })
+	do { ^rm -f $tmp } | complete | ignore
+	$id
+}
+
 # `body` run with a remote builder at the node's buildkitd, given its name: `{|builder| ... }`. The builder
 # and the docker config it lives in belong to this call (`work` holds the config), and go with it.
-export def with-builder [work: string, fwd: record, body: closure]: nothing -> any {
+# With `upload_key` (`upload-key`), buildx's node ID is the one this engine keeps for it, so a release uploads what differs from the app's last.
+export def with-builder [work: string, fwd: record, body: closure, --upload-key: string = ""]: nothing -> any {
 	let plugin = (buildx-binary)
 	let config = ($work | path join docker)
 	mkdir ($config | path join cli-plugins)
 	^ln -sf $plugin ($config | path join cli-plugins docker-buildx)
 	let builder = $"node-(random chars --length 6 | str lowercase)"
-	with-env {DOCKER_CONFIG: $config} {
+	# buildx's config folder is set here, never left to a BUILDX_CONFIG in the environment: it holds the ID, and nothing else of the user's
+	let buildx_home = ($work | path join buildx)
+	mkdir $buildx_home
+	if $upload_key != "" {
+		let id = (upload-id $upload_key)
+		if $id == "" {
+			print -e $"node: (stamp) the app's upload identity cannot be read or made under (local-home): this release sends its build context in full"
+		} else {
+			$id | save -f ($buildx_home | path join .buildNodeID)
+			^chmod 600 ($buildx_home | path join .buildNodeID)
+		}
+	}
+	with-env {DOCKER_CONFIG: $config, BUILDX_CONFIG: $buildx_home} {
 		let v = (^docker buildx version | complete)
 		if $v.exit_code != 0 { error make {msg: $"docker buildx does not run with ($plugin): ($v.stderr | str trim)"} }
 		print -e $"node: (stamp) buildx ($v.stdout | str trim) at ($plugin)"
@@ -297,13 +351,17 @@ export def with-builder [work: string, fwd: record, body: closure]: nothing -> a
 
 # `with-builder` at a buildkitd's own address (a tenant's build goes to the tenants' sandboxed buildkitd, which no tunnel reaches:
 # the builder pod dials its Service), given `{|builder| ... }`; the builder and its docker config belong to this call.
+# A tenant's build keeps no upload identity: buildx makes a new one in a config folder of this call's own (set here, so no BUILDX_CONFIG in the
+# environment reaches it), and the tenants' buildkitd shares nothing between one build and the next, or between tenants.
 export def with-remote-builder [work: string, address: string, body: closure]: nothing -> any {
 	let plugin = (buildx-binary)
 	let config = ($work | path join docker)
 	mkdir ($config | path join cli-plugins)
 	^ln -sf $plugin ($config | path join cli-plugins docker-buildx)
 	let builder = $"node-(random chars --length 6 | str lowercase)"
-	with-env {DOCKER_CONFIG: $config} {
+	let buildx_home = ($work | path join buildx)
+	mkdir $buildx_home
+	with-env {DOCKER_CONFIG: $config, BUILDX_CONFIG: $buildx_home} {
 		let v = (^docker buildx version | complete)
 		if $v.exit_code != 0 { error make {msg: $"docker buildx does not run with ($plugin): ($v.stderr | str trim)"} }
 		print -e $"node: (stamp) buildx ($v.stdout | str trim) at ($plugin)"
@@ -335,6 +393,18 @@ export def looks-secret [path: string]: nothing -> bool {
 # The app as git sees it, copied under `dest`: every tracked and untracked-but-not-ignored file, none of
 # `.certs/`, none that is listed but gone, no untracked file that looks like a secret (said, not silent), and
 # the ignored files the app's `build.include` names (generated files its Dockerfiles COPY), which must exist.
+#
+# Each file's modification time is then made from its content (`set-content-times`; not in a tenant's build, whose Dockerfiles are the
+# tenant's own and keep the files' times). The buildkitd takes a file already uploaded as unchanged when its size and its time are the
+# same, and never reads its content in that comparison; a checkout, a clone or a generate gives unchanged files new times, which would
+# send them all again, and a changed file of the same size and the same time would be missed. With the time a function of the content,
+# the same content always has the same time, and changed content has another one, except for a clash of two times in about 900 million
+# (practically never, and only for a file of the same size). A link gets its own time, never its target's; folders' times are not compared.
+# THE LIMIT: these times are not the files' own. Nothing a browser is served shows them when a Dockerfile makes the served files (the
+# generated ones `install` them, without -p, so they carry the time of the build), but an app whose Dockerfile COPYs context files
+# straight into a folder its door serves would show these times as Last-Modified and in the ETag, and a time that looks old lets a browser
+# keep the file without asking again. That app has to make its served files as the generated Dockerfiles do. If the times cannot be set the
+# release goes on with the files' own times, which is a full upload, and says so.
 # Whether `file` (relative to the app) really is under the app's folder: no absolute path, no `..`, and no symlink, in any component, that
 # leads out (its real path is under the real root).
 export def under-root [root: string, file: string]: nothing -> bool {
@@ -363,7 +433,49 @@ export def stage-context [app_dir: string, work: string, dest: string, include: 
 	mkdir $dest
 	# macOS's bsdtar reads -T's list after every -C: one -C only.
 	with-env {COPYFILE_DISABLE: "1"} { ^tar -cf - --null -C $app_dir -T ($work | path join files) | ^tar -xf - -C $dest }
+	if not $tenant {
+		let t0 = (date now)
+		try {
+			let set = (set-content-times $dest $files)
+			print $"node: (stamp) file times set from content: ($set) files in ((date now) - $t0)"
+		} catch {|e|
+			print -e $"node: (stamp) the staged files keep their own times, so the build context is sent in full: ($e.msg)"
+		}
+	}
 	$files | length
+}
+
+# Times are whole seconds from 2001-01-01 up to 2030-01-01 UTC: never 0 or 1 (a file server answers no ETag for those), never in the future.
+const time_floor = 978307200
+const time_span = 915148800
+
+# The time, in seconds since the epoch, of a content's git blob id (hex): its first 32 bits folded into the window above.
+export def content-time [blob: string]: nothing -> int {
+	$time_floor + (($"0x($blob | str substring 0..<8)" | into int) mod $time_span)
+}
+
+# `files` (relative to `staged`) given the time their content makes. A regular file's content is hashed by one `git hash-object` for all of
+# them (no repository needed, no filters); a link's own time comes from its target's text, and the file it points to is never touched.
+# The times are set by nu itself, with no process for a file. Answers how many it set; an error leaves some of the times as they were.
+export def set-content-times [staged: string, files: list<string>]: nothing -> int {
+	let kinds = ($files | each {|f| {f: $f, kind: ($staged | path join $f | path type)} })
+	let regular = ($kinds | where kind == "file" | get f)
+	let links = ($kinds | where kind == "symlink" | get f)
+	if ($regular | any {|f| $f =~ '[\r\n]' }) { error make {msg: "a file name holds a line break"} }
+	let ids = if ($regular | is-empty) { [] } else {
+		let r = (do { cd $staged; $regular | str join (char nl) | ^git hash-object --no-filters --stdin-paths } | complete)
+		if $r.exit_code != 0 { error make {msg: $"git hash-object failed: ($r.stderr | str trim)"} }
+		$r.stdout | lines
+	}
+	if ($ids | length) != ($regular | length) { error make {msg: $"git hash-object answered ($ids | length) ids for ($regular | length) files"} }
+	for e in ($regular | zip $ids) {
+		touch -m -c --timestamp ((content-time $e.1) * 1_000_000_000 | into datetime) ($staged | path join $e.0)
+	}
+	for l in $links {
+		let path = ($staged | path join $l)
+		touch -m -c -s --timestamp ((content-time (^readlink $path | str trim | hash sha256)) * 1_000_000_000 | into datetime) $path
+	}
+	($regular | length) + ($links | length)
 }
 
 # The door's Caddyfile must carry the Dapr guard doorguard splices in (PRONTO-1307): no public prefix may reach a Dapr API
@@ -493,7 +605,7 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 		runtime release-tree $compose.stdout | save -f ($work | path join release.compose.yaml)
 		let meta = ($work | path join meta.json)
 		let sets = ($services | each {|s| ["--set" $"($s).tags=($host)/($app)-($s):($tag)"] } | flatten)
-		with-builder $work $fwd {|builder|
+		with-builder $work $fwd --upload-key (upload-key $node) {|builder|
 			# Bake, then ask the registry for each pushed manifest, config and layer: a registry whose blob descriptor cache outlived a
 			# garbage collection takes a reproducible build's push as already there and writes only links (PRONTO-1868), and the pods'
 			# pull then fails minutes into the rollout. The first miss restarts the registry (an empty cache; `lease` is this release's own,
