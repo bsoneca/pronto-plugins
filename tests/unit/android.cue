@@ -284,6 +284,25 @@ cases: {
 		{call: "android.linkTaps", args: [], expect: ["/next", true, "document", "span", false, "document"]},
 	]}
 
+	"a selector compiled once answers as linkedom does, also after the page changed": {suite: "android", steps: [
+		{call: "android.selectors", args: [
+			#"<div id="a" class="on"><p>1</p><p class="x" lang="pt">2</p><section><p>3</p></section></div><div id="b"><p>4</p><i></i></div>"#,
+			[".on p", "#b > p", "p + p", "p:nth-child(2)", "div:has(> section)", ":is(.x, i):not(.on *)", "[lang|=pt]", "P", ":scope", "i:empty"],
+			{"#a": "", "#b": "on"},
+		]},
+		{pick: ["same", "before", "after"], expect: [true, [3, 1, 1, 1, 1, 1, 1, 4, 11, 1], [1, 1, 1, 1, 1, 1, 1, 4, 11, 1]], why: "an answer kept from before the change would be wrong after it"},
+	]}
+
+	"a list in order is passed over once, any other is sorted as the engine sorts it": {suite: "android", steps: [
+		{call: "android.sorted", args: [[[1, "a"], [2, "b"], [2, "c"], [5, "d"], [9, "e"]]], expect: {rows: [[1, "a"], [2, "b"], [2, "c"], [5, "d"], [9, "e"]], itself: true, asked: 4}},
+		{call: "android.sorted", args: [[[1, "a"], [2, "b"], [9, "c"], [2, "d"]]]},
+		{pick: ["rows", "itself"], expect: [[[1, "a"], [2, "b"], [2, "d"], [9, "c"]], true], why: "only the last row is out of place, and equal rows keep their order"},
+		{call: "android.sorted", args: [[[1, "a"], null, [0, "b"]]]},
+		{get: "rows", expect: [[0, "b"], [1, "a"], null], why: "an undefined goes last, and the comparator never sees it"},
+		{call: "android.sorted", args: [[[1, "a"], [2, "b"]], true], throws: "read only|read-only", why: "a frozen list is refused as in a browser, in order or not"},
+		{call: "android.sorted", args: [[]], expect: {rows: [], itself: true, asked: 0}},
+	]}
+
 	"equal grid tracks share the row even on a short last line": {suite: "android", steps: [
 		{call: "android.render", args: [#"<div class="g"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div></div>"#, ".g { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px }"]},
 		{get: "items.0"},

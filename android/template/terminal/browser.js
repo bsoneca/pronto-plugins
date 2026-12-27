@@ -9,9 +9,12 @@ import { TextEncoder as TE, TextDecoder as TD } from "npm:fastestsmallesttextenc
 
 import { atobOf, btoaOf, optionsToJson, credentialOf, errorOf } from "./passkeys.js";
 import { windowEvents } from "./events.js";
+import { keepSelectors } from "./selectors.js";
 import { installAudio } from "./audio.js";
+import { sortOnce } from "./sort.js";
 
 const g = globalThis;
+Object.defineProperty(Array.prototype, "sort", { value: { sort(compare) { return sortOnce.call(this, compare); } }.sort });
 g.URL ??= URLImpl;
 g.URLSearchParams ??= URLSearchParamsImpl;
 g.TextEncoder ??= TE;
@@ -61,6 +64,7 @@ const base = __native_base();
 const { window, document, Event, CustomEvent, MutationObserver, HTMLElement, Element, Node, DocumentFragment, HTMLFormElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLStyleElement } = parseHTML(
   `<!doctype html><html lang="en" dir="ltr"><head><base href="${base}/shell/"><title></title></head><body><main id="app"></main></body></html>`,
 );
+keepSelectors(Element);
 const { on, off, fireWindow, dispatchGesture } = windowEvents(g);
 g.__fireWindow = fireWindow;
 export { dispatchGesture };

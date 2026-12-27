@@ -6,6 +6,8 @@ import { bound, checkView, elementOf as viewElement } from "../../android/templa
 import { compile, elementOf, idOf } from "../../android/template/terminal/compile.js";
 import { inlineImports, length, parseColor } from "../../android/template/terminal/css.js";
 import { windowEvents } from "../../android/template/terminal/events.js";
+import { keepSelectors } from "../../android/template/terminal/selectors.js";
+import { sortOnce } from "../../android/template/terminal/sort.js";
 import { atobOf, b64u, btoaOf, credentialOf, errorOf, optionsToJson, unb64u } from "../../native/passkeys.js";
 
 const pageOf = (body, base, full) =>
@@ -33,6 +35,38 @@ export function linkTaps() {
   on("click", (e) => e.stopPropagation(), true);
   tap();
   return seen;
+}
+
+/** What each selector matches and is closest to, element by element: linkedom's own answers, and those of selectors kept
+ * across a change to the page, before and after that change. `same` is whether the two agree. */
+export function selectors(body, list, change) {
+  const { document, Element } = pageOf(body);
+  const { matches, closest } = Element.prototype;
+  const els = [...document.querySelectorAll("*")];
+  const ask = () => list.map((s) => els.map((el) => [el.matches(s), els.indexOf(el.closest(s))]));
+  const read = () => {
+    const kept = [Element.prototype.matches, Element.prototype.closest];
+    Object.assign(Element.prototype, { matches, closest });
+    const plain = ask();
+    [Element.prototype.matches, Element.prototype.closest] = kept;
+    return { plain, got: ask() };
+  };
+  keepSelectors(Element);
+  const before = read();
+  for (const [selector, cls] of Object.entries(change)) document.querySelector(selector).className = cls;
+  const after = read();
+  const text = JSON.stringify;
+  const count = (r) => r.plain.map((row) => row.filter(([m]) => m).length);
+  return { same: text(before.plain) === text(before.got) && text(after.plain) === text(after.got), before: count(before), after: count(after) };
+}
+
+/** A list of [key, tag] rows sorted by key, null standing for an undefined entry, and how many times the comparator ran. */
+export function sorted(rows, frozen) {
+  let asked = 0;
+  const list = rows.map((r) => r ?? undefined);
+  if (frozen) Object.freeze(list);
+  const out = sortOnce.call(list, (a, b) => { asked++; return a[0] - b[0]; });
+  return { rows: list.map((r) => r ?? null), itself: out === list, asked };
 }
 
 /** A page compiled: the card, its root view, the body's view and its `items`, the variables by name and what is unsupported. */
