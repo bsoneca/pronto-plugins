@@ -654,6 +654,7 @@ def cases [ns: string]: nothing -> list {
 		["an ExternalSecret that writes the database Secret as upstream does" (do $es app-db-postgres {target: {name: app-db-postgres, creationPolicy: Owner, template: {data: {username: postgres, password: "{{ .P }}"}}}}) "" ""]
 		["an ExternalSecret that draws from a generator of another kind" (do $es es {dataFrom: [{sourceRef: {generatorRef: {apiVersion: "generators.external-secrets.io/v1alpha1", kind: ClusterGenerator, name: g}}}]}) externalsecrets "draw from a generator alone"]
 		["an ExternalSecret that draws from a generator of another apiVersion" (do $es es {dataFrom: [{sourceRef: {generatorRef: {apiVersion: "generators.external-secrets.io/v1alpha2", kind: Password, name: g}}}]}) externalsecrets "draw from a generator alone"]
+		["an ExternalSecret that draws from a generator and by extract in one entry" (do $es es {dataFrom: [{sourceRef: {generatorRef: {apiVersion: "generators.external-secrets.io/v1alpha1", kind: Password, name: g}}, extract: {key: k}}]}) externalsecrets "draw from a generator alone"]
 		["an ExternalSecret that draws by extract" (do $es es {dataFrom: [{extract: {key: k}}]}) externalsecrets "draw from a generator alone"]
 		["an ExternalSecret that draws from a store by its sourceRef" (do $es es {dataFrom: [{sourceRef: {storeRef: {name: s, kind: SecretStore}}}]}) externalsecrets "draw from a generator alone"]
 		["a Password generator of 23 characters" (do $gen {length: 23}) passwords "at least 24 and at most 128"]
@@ -664,7 +665,7 @@ def cases [ns: string]: nothing -> list {
 	$rows | insert rule "" | append $precise | append (externalsecret-cases $ns) | append (bound-cases $ns) | each {|c| $c | insert offlineOnly ($c.what in $offline_only) }
 }
 
-# One case at each edge of each bound of #TenantParameters, in each unit a value is written in, from the table's own numbers (the rules are made from the same table, but they are not read
+# One case at each edge of each bound of #TenantParameters, the upper edge in each unit a value is written in, the lower in the table's own unit, from the table's own numbers (the rules are made from the same table, but they are not read
 # here): a value over the bound is refused by the rule of its parameter, a value at it is admitted. `ok`: whether the value is within.
 def bound-values [r: record]: nothing -> list {
 	let w = {|v: any, ok: bool| {v: $"($v)", ok: $ok} }
@@ -946,7 +947,7 @@ def crd-defaults [schema: record, value: any]: nothing -> any {
 	}
 }
 
-# What the API server stores before the policies see a request: the engine's Cluster with each default of its CRD, and a pod with what the server injects (the service account's token
+# A Cluster with its CRD's defaults and a pod as the server stores it: the engine's Cluster with each default of its CRD, and a pod with what the server injects (the service account's token
 # volume and its mount, the scheduler, DNS and restart settings, the tolerations). Both must be admitted: a default the policy does not allow would refuse every new one. Other kinds are
 # judged as written, though the server defaults a Deployment's template too, before the policy sees it. The Cluster is defaulted by its CRD's schema alone: CloudNativePG's mutating webhook, which runs
 # before the policies, adds more (parameters, for one), which no offline case carries.
