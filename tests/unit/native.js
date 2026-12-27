@@ -20,6 +20,13 @@ export const exportOf = (pkg, expr, tags) => JSON.parse(cue(["export", pkg, ...(
 const read = (path) => Deno.readTextFileSync(root + path);
 const sorted = (l) => [...l].sort();
 
+/** A host source without its comments, so an old line kept as a comment is not read as live code (`//__HEALTH__`, the marker, is kept). Double-quoted strings are
+ * kept whole, except a string nested in `${...}` or `\(...)` and a triple-quoted string with quotes inside; single-quoted and backtick strings and regex
+ * literals are not known either. A `//` inside any of these cuts the rest of its line, so a wrong argument later on that line is not seen
+ * (none of the three host files has one today). */
+const code = (t) => t.replace(/"(?:\\.|[^"\\\n])*"|\/\*[\s\S]*?\*\/|\/\/(?!__).*/g, (m) => (m[0] === '"' ? m : ""));
+const hostCode = (path) => code(read(path));
+
 export async function playClips() {
   const g = { URL: class extends URL {}, location: new URL("https://app.invalid/") };
   const calls = [];
@@ -65,7 +72,7 @@ export function battery() {
 /** The bridges the contract names against the ones Android's engine defines: what is missing from Android, and what it adds. */
 export function androidBridges() {
   const contract = Object.keys(exportOf("./native", "bridges"));
-  const have = [...read("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt").matchAll(/qjs\.function\("(__native_\w+)"\)/g)].map((m) => m[1]);
+  const have = [...hostCode("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt").matchAll(/qjs\.function\("(__native_\w+)"\)/g)].map((m) => m[1]);
   return { missing: sorted(contract.filter((n) => !have.includes(n))), extra: sorted(have.filter((n) => !contract.includes(n))) };
 }
 
@@ -73,10 +80,92 @@ export function androidBridges() {
 export function iosBridges() {
   const contract = Object.keys(exportOf("./native", "bridges"));
   const have = [
-    ...read("ios/template/Sources/TerminalEngine.swift").matchAll(/bind\("(__native_\w+)"/g),
-    ...read("ios/template/Sources/Resources/prelude.js").matchAll(/globalThis\.(__native_\w+) =/g),
+    ...hostCode("ios/template/Sources/TerminalEngine.swift").matchAll(/bind\("(__native_\w+)"/g),
+    ...hostCode("ios/template/Sources/Resources/prelude.js").matchAll(/globalThis\.(__native_\w+) =/g),
   ].map((m) => m[1]);
   return { missing: sorted(contract.filter((n) => !have.includes(n))), extra: sorted(have.filter((n) => !contract.includes(n))) };
+}
+
+/** The contract's argument list of a bridge as text, a nullable position marked `?`: "(int, string, string, json, string?)". */
+const contractArgs = (b) => `(${b.args.map((t, i) => t + (b.nullable.includes(i) ? "?" : "")).join(", ")})`;
+
+/** Each host states a value's type in its own words; two contract types (`string`, `json`) are both text to a host. */
+const kotlinType = { string: "String", json: "String", int: "Number", bool: "Boolean" };
+const swiftType = { string: "String", json: "String", int: "Int", bool: "Bool" };
+
+/** The text of Kotlin's `qjs.function("name") { a -> ... }` block, up to the next one. */
+function kotlinBody(text, name) {
+  const start = text.indexOf(`qjs.function("${name}")`);
+  if (start < 0) return null;
+  const end = text.slice(start + 1).search(/qjs\.function\(|\/\/__|\n {4}\}\n/);
+  return text.slice(start, end < 0 ? undefined : start + 1 + end);
+}
+
+/** The arguments Android's bridge reads, by position: `a[i] as String` is text, `as Number` an int, `as Boolean` a bool, a trailing `?` is null allowed,
+ * and an `a[i]` inside a `${...}` is text (an `a[i]` inside a string literal is read as if it were code; only `$a` and `$a[i]` are not seen, and an argument that is only logged counts as read; a bare word `a` inside a string fails loudly as unreadable). Null (unreadable) when the block's parameter is not `a ->` or `_ ->`, when `a` is used any way but `a[<number>]`,
+ * when a read has no type outside a `${...}`, or when two reads of a position disagree. A position never read is a gap (null) in the list. */
+function kotlinArgs(body) {
+  const header = body.match(/^qjs\.function\("\w+"\)\s*\{\s*(a|_)\s*->/);
+  if (!header) return null;
+  const rest = body.slice(header[0].length);
+  if (/(?<![\w.$])a\b(?!\[\d+\])/.test(rest)) return null;
+  const seen = [];
+  for (const m of rest.matchAll(/(\$\{)?(?<![\w.$])a\[(\d+)\](?: as (\w+)(\?)?)?/g)) {
+    const [, template, index, type, nullable] = m;
+    if (!type && !template) return null;
+    const read = type ? { type, nullable: !!nullable } : { type: "String", nullable: false };
+    const before = seen[Number(index)];
+    if (before && (before.type !== read.type || before.nullable !== read.nullable)) return null;
+    seen[Number(index)] = read;
+  }
+  return Array.from(seen, (a) => a ?? null);
+}
+
+/** Swift's `bind("name", { ... } as @convention(block) (String, Int) -> Any?)`: the block's parameter types, in order, or null where there is no such block. */
+function swiftArgs(text, name) {
+  const at = text.indexOf(`bind("${name}"`);
+  if (at < 0) return null;
+  const next = text.indexOf('bind("', at + 1);
+  const m = text.slice(at, next < 0 ? undefined : next).match(/as @convention\(block\) \(([^)]*)\) ->/);
+  return m ? m[1].split(",").map((t) => t.trim()).filter(Boolean).map((t) => ({ type: t.replace(/\?$/, ""), nullable: t.endsWith("?") })) : null;
+}
+
+/** A host's arguments against the contract's: nothing when each position has the contract's type and nullability; else a line naming the bridge and the host.
+ * `got` null, a gap, or a position with no type is a bridge this check cannot read, which is a mismatch too, never a skip. */
+function compareArgs(host, name, bridge, got, hostTypes) {
+  const want = contractArgs(bridge);
+  const read = got === null || got.some((a) => a === null) ? null : got;
+  const ok = read !== null && read.length === bridge.args.length &&
+    read.every((a, i) => a.type === hostTypes[bridge.args[i]] && a.nullable === bridge.nullable.includes(i));
+  if (ok) return [];
+  const have = read === null ? "arguments this check cannot read" : `(${read.map((a) => a.type + (a.nullable ? "?" : "")).join(", ")})`;
+  return [`${host} ${name}: has ${have}, the contract says ${want}`];
+}
+
+/** Android's bridges against the contract's argument count, types and nullable positions (what native/bridges.cue says; the result is not stated at the call, so not held):
+ * the mismatches, each naming the host and the bridge. Kotlin states an argument where it reads `a[i]`, so a bridge that reads fewer or more than the contract is a mismatch. */
+export function androidSignatures() {
+  const contract = exportOf("./native", "bridges");
+  const text = hostCode("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
+  return Object.entries(contract).flatMap(([name, bridge]) => {
+    const body = kotlinBody(text, name);
+    return body === null ? [] : compareArgs("android", name, bridge, kotlinArgs(body), kotlinType);
+  });
+}
+
+/** iOS's bridges against the contract the same way: the block's parameter types for Swift's `bind`, the parameter count alone for the prelude's JS functions (JS states no types). */
+export function iosSignatures() {
+  const contract = exportOf("./native", "bridges");
+  const swift = hostCode("ios/template/Sources/TerminalEngine.swift");
+  const prelude = hostCode("ios/template/Sources/Resources/prelude.js");
+  return Object.entries(contract).flatMap(([name, bridge]) => {
+    if (swift.includes(`bind("${name}"`)) return compareArgs("ios", name, bridge, swiftArgs(swift, name), swiftType);
+    if (!new RegExp(`globalThis\\.${name}\\s*=`).test(prelude)) return [];
+    const js = prelude.match(new RegExp(`globalThis\\.${name}\\s*=\\s*\\(([^()]*)\\)\\s*=>`));
+    const params = js ? js[1].split(",").map((p) => p.trim()).filter(Boolean) : null;
+    if (params === null || !params.every((p) => /^[A-Za-z_$][\w$]*$/.test(p))) return [`ios ${name}: has arguments this check cannot read, the contract says ${contractArgs(bridge)}`];
+    return params.length === bridge.args.length ? [] : [`ios ${name}: has ${params.length} arguments, the contract says ${contractArgs(bridge)}`];
+  });
 }
 
 /** The files iOS writes from native/ against native/'s text: the paths that differ. */
@@ -141,8 +230,8 @@ export function iosPinsDrift() {
  * and the cases the hosts' own tests loop over (Android's android_cases.json, iOS's open.json) are the contract's. */
 export function openPolicy() {
   const open = exportOf("./native", "open");
-  const kotlin = read("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
-  const swift = read("ios/template/Sources/TerminalEngine.swift");
+  const kotlin = hostCode("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
+  const swift = hostCode("ios/template/Sources/TerminalEngine.swift");
   const lacks = (text) => open.schemes.filter((scheme) => !text.includes(`"${scheme}"`));
   const android = JSON.parse(exportOf("./android/export", "files", ["app=emit"])["android/app/src/test/resources/android_cases.json"].text);
   const ios = exportOf("./ios/export", "files", ["app=emit"])["ios/Tests/Resources/open.json"].text;
@@ -162,8 +251,8 @@ export function openPolicy() {
  * (run here over a bridge that gives what the host would) rather than leave the rest of the array zeros. */
 export function randomPolicy() {
   const random = exportOf("./native", "random");
-  const kotlin = read("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
-  const swift = read("ios/template/Sources/TerminalEngine.swift");
+  const kotlin = hostCode("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
+  const swift = hostCode("ios/template/Sources/TerminalEngine.swift");
   const browser = read("android/template/terminal/browser.js");
   const android = JSON.parse(exportOf("./android/export", "files", ["app=emit"])["android/app/src/test/resources/android_cases.json"].text);
   const ios = exportOf("./ios/export", "files", ["app=emit"])["ios/Tests/Resources/random.json"].text;

@@ -19,6 +19,10 @@ cases: {
 		{call: "native.androidBridges", expect: {missing: [], extra: []}, why: "a bridge Android lacks leaves the bundle calling nothing, and one it adds is outside the contract another host must meet"},
 	]}
 
+	"Android's bridges take the arguments the contract names, by count, type and null": {suite: "native", steps: [
+		{call: "native.androidSignatures", expect: [], why: "a bridge that reads one argument more or fewer, or reads one as another type, is a host the bundle calls wrongly"},
+	]}
+
 	"Android's bundle defines exactly the callbacks the contract names": {suite: "native", steps: [
 		{call: "native.androidCallbacks", expect: {missing: [], extra: []}, why: "the host calls these by name, on every platform"},
 	]}
@@ -48,6 +52,10 @@ cases: {
 
 	"iOS defines no bridge outside the contract and lacks network, passkeys and audio": {suite: "native", steps: [
 		{call: "native.iosBridges", expect: {missing: ["__native_answer", "__native_audio", "__native_fetch", "__native_fetch_abort", "__native_passkey", "__native_passkeys"], extra: []}},
+	]}
+
+	"iOS's bridges take the arguments the contract names, by count, type and null": {suite: "native", steps: [
+		{call: "native.iosSignatures", expect: [], why: "the bridges iOS defines (the prelude's, whose JS has no types, by count alone) are held to native/bridges.cue; the ones it lacks are the case above"},
 	]}
 
 	"iOS runs the shared host battery and SES, the one source Android reads": {suite: "native", steps: [

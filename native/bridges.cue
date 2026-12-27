@@ -3,8 +3,11 @@
 // result, and the functions the bundle defines for the host to call back. The bundle (browser.js, display.js,
 // main.js) is one JS artifact for every platform, so these names and shapes are what a host implements.
 // Android's are Kotlin's `qjs.function` calls (TerminalEngine.kt); tests/unit/native.cue holds the set of names to
-// them, and the battery (native/battery.cue) holds the behaviour of the storage bridges. Argument types are the contract's
-// alone for now: nothing checks a host's arity against them.
+// them, and the battery (native/battery.cue) holds the behaviour of the storage bridges and their results on iOS and on the headless engine (nothing under android/ runs it). Each host's argument count,
+// types and nullable positions are held to `args` and `nullable` by tests/unit/native.js (androidSignatures, iosSignatures), read from
+// the Kotlin and Swift sources with their comments removed. The prelude's functions (iOS's `__native_intl`) are held by count alone,
+// `string` and `json` are both text to a host so a swap between them is not seen, and no signature check covers `result` or
+// `resultNullable`: a host does not state them where it defines a bridge.
 package native
 
 // A value on the bridge: text, an integer, a boolean, text that holds JSON, or nothing.
