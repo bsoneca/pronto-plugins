@@ -20,11 +20,12 @@ const A = "https://a.example", B = "https://b.example";
 const ANA = "00000000-0000-4000-8000-00000000000a";
 const BEA = "00000000-0000-4000-8000-00000000000b";
 const PLANS = { analysis: { name: "Analysis", interval: "month", prices: { usd: 499, brl: 1990 } } };
+const SANDBOX_SECRET = "whsec_sandbox";
 const TRIAL = { months: 3, plans: ["analysis"], remindDays: 7 };
 
 // `replicas` brokers share one store (store.ts), as the node's pods share their database: each
 // request goes to the next, round robin.
-async function setup(o: { searchLagMs?: number; issuer?: string; replicas?: number; store?: Store; mode?: "live" | "sandbox"; switched?: "asked" | "never" | "direct" | "door"; tunnel?: boolean } = {}) {
+async function setup(o: { searchLagMs?: number; issuer?: string; replicas?: number; store?: Store; mode?: "live" | "sandbox"; switched?: "asked" | "never" | "direct" | "door"; tunnel?: boolean; sandboxed?: (t: string) => boolean } = {}) {
   const fake = fakeStripe(ISSUER, { searchLagMs: o.searchLagMs ?? 0 });
   // Every request the broker makes to Stripe, as the stand-in is asked it.
   const sent: { method: string; path: string; params?: Record<string, unknown> }[] = [];
@@ -88,7 +89,14 @@ async function setup(o: { searchLagMs?: number; issuer?: string; replicas?: numb
   const store = o.store ?? new MemoryStore();
   // Replicas sign with one key, as the node's pods read BILLING_SIGNING_KEY from one Secret.
   const signingKey = (o.replicas ?? 1) > 1 ? await newSigningKey() : undefined;
-  const replicas = await Promise.all(Array.from({ length: o.replicas ?? 1 }, () =>
+  const replicas = o.sandboxed ? [await (async () => {
+    // Two modes over one store and one signing key, as on the node: the sandbox has a webhook secret of its own.
+    const key = await newSigningKey();
+    const common = { issuer: ISSUER, secret: "s".repeat(32), stripe: routed, fetcher, cacheMs: 0, feePercent: 10, store, signingKey: key, sandboxed: o.sandboxed };
+    const live = await broker({ ...common, webhookSecret: fake.webhookSecret });
+    const sandbox = await broker({ ...common, webhookSecret: SANDBOX_SECRET, mode: "sandbox" });
+    return twoModes({ live, sandbox, sandboxed: o.sandboxed!, sandboxWebhookSecret: SANDBOX_SECRET });
+  })()] : await Promise.all(Array.from({ length: o.replicas ?? 1 }, () =>
     broker({ issuer: ISSUER, secret: "s".repeat(32), stripe: routed, webhookSecret: fake.webhookSecret, fetcher, cacheMs: 0, feePercent: 10, store, signingKey, mode: o.mode, tunnelAddress: o.tunnel, doorAsked: o.switched === "asked" || o.switched === "never" }).then((h) => fixed ? tracked(h) : o.switched ? forAccount(h) : h)));
   let turn = 0;
   const handler = (req: Request, info?: Deno.ServeHandlerInfo) => replicas[turn++ % replicas.length](req, info);
@@ -1366,4 +1374,75 @@ Deno.test("an unknown path, a wrong method and /route without the door asked are
     // read would have pulled without end until the cap or the end.
     assertEquals(reads.n <= 2, true, `${method} ${path}: the body was not read (${reads.n} chunks pulled)`);
   }
+});
+
+// A notice changes a tenant's plan only when it comes from the mode the tenant sells in (`sandboxed` is the one test of
+// that). A notice of the other mode is answered 200 and leaves nothing behind. A is a live tenant, B a sandbox one.
+const sellsIn = (t: string) => t === B ? "sandbox" : "live";
+for (const from of ["live", "sandbox"] as const) {
+  for (const tenant of [A, B]) {
+    Deno.test(`a ${from} notice for a ${sellsIn(tenant)} tenant: purchase, renewal, cancellation`, async () => {
+      const s = await setup({ sandboxed: (t) => t === B });
+      await s.prove(tenant);
+      await s.payouts(tenant);
+      await s.press((await (await s.post("/checkout", { tenant, account: ANA, plan: "analysis" })).json()).url, "pay");
+      const sub = [...s.fake.held.subscriptions.values()].at(-1)!;
+      const got = s.tenants.get(tenant)!.got;
+      const send = async (mode: string, id: string, type: string) => {
+        const payload = JSON.stringify({ id, type, created: 1, data: { object: sub } });
+        const r = await s.call("/stripe", { method: "POST", body: payload, headers: { "stripe-signature": await signWebhook(mode === "sandbox" ? SANDBOX_SECRET : s.fake.webhookSecret, payload) } });
+        return [r.status, await r.json()];
+      };
+      const logged: string[] = [];
+      const { error, warn } = console;
+      console.error = console.warn = (...a: unknown[]) => { logged.push(a.join(" ")); };
+      try {
+        const right = from === sellsIn(tenant);
+        const steps: [string, string, () => void][] = [
+          ["purchase", "customer.subscription.created", () => {}],
+          ["renewal", "customer.subscription.updated", () => { sub.current_period_end = Number(sub.current_period_end) + 86400 * 30; }],
+          ["cancellation", "customer.subscription.deleted", () => { s.fake.held.subscriptions.delete(sub.id); }],
+        ];
+        got.length = 0;
+        const start = s.sent.length;
+        for (const [what, type, change] of steps) {
+          change();
+          const before = got.length, asked = s.sent.length;
+          const [status, body] = await send(from, `evt_${what}`, type);
+          if (right) {
+            assertEquals([status, body, got.length], [200, { delivered: `evt_${what}` }, before + 1], `${what} from its own mode is delivered and pushed`);
+          } else {
+            assertEquals([status, body], [200, { ignored: "other mode" }], `${what} from the other mode is set aside`);
+            assertEquals([got.length, s.sent.length], [before, asked], `${what}: nothing pushed, nothing asked of Stripe`);
+          }
+        }
+        if (right) return;
+        assertEquals(s.sent.slice(start).filter((c) => c.method !== "GET"), [], "no Stripe write");
+        assertEquals(logged.some((l) => l.includes(`${from}-mode`) && l.includes("set aside")), true, "the log names the mode it came from and that it was set aside");
+        for (const secret of [tenant, ANA, sub.customer as string, SANDBOX_SECRET, s.fake.webhookSecret]) assertEquals(logged.some((l) => l.includes(secret)), false, "no tenant, account, customer or secret in the log");
+        // Nothing was claimed: the same events from the mode the tenant sells in are delivered.
+        for (const [what, type] of steps) {
+          assertEquals(await send(sellsIn(tenant), `evt_${what}`, type), [200, { delivered: `evt_${what}` }], `${what}: not blocked by the set-aside notice`);
+        }
+      } finally {
+        console.error = error;
+        console.warn = warn;
+      }
+    });
+  }
+}
+
+Deno.test("a notice of the other mode ends no trial: a failed first charge and a duplicate stay as they are", async () => {
+  const s = await setup({ sandboxed: (t) => t === B });
+  await s.prove(A, TRIAL);
+  await s.payouts(A);
+  const sub = await startTrial(s);
+  const writes = s.sent.length;
+  for (const [id, type, status] of [["evt_failed", "customer.subscription.updated", "past_due"], ["evt_dup", "customer.subscription.created", "trialing"]]) {
+    const payload = JSON.stringify({ id, type, created: 1, data: { object: { ...sub, status } } });
+    const r = await s.call("/stripe", { method: "POST", body: payload, headers: { "stripe-signature": await signWebhook(SANDBOX_SECRET, payload) } });
+    assertEquals([r.status, await r.json()], [200, { ignored: "other mode" }], id);
+  }
+  assertEquals(s.sent.length, writes, "Stripe was not asked anything");
+  assertEquals(s.fake.held.subscriptions.has(sub.id as string), true, "the trial stands");
 });
