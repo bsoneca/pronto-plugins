@@ -76,7 +76,6 @@ reporterHolds:  strings.Contains(_reporter, "if (state === \"pending\") held.pus
 reporterDrops:  strings.Contains(_reporter, "held = [];") & true
 // What it sends: the page's origin alone (a path keeps what is not an id, and an invite code can be a word), the release, no user.
 reporterPath:     strings.Contains(_reporter, "request: { url: location.origin },") & true
-reporterNoPath:   strings.Contains(_reporter, "location.pathname") & false
 reporterRelease:  strings.Contains(_reporter, "getElementById(\"pronto-assets\")") & true
 reporterNoUser:   strings.Contains(_reporter, "user:") & false
 reporterNoCookie: strings.Contains(_reporter, "document.cookie") & false

@@ -18,6 +18,11 @@
 // release: none of the error's message, which carries file addresses, the page's path and a screen's data filters, and no
 // stack.
 //
+// What a message or an address can still carry: a failed image with a relative address on a page with no <base> takes the page's path
+// (Bonk's shell has `<base href="/shell/">`, so there it does not); an error message that spells the page's path in another way
+// (decoded, or with a prefix of its own) is not recognised; an address in a message keeps its path. Everything else of the path is
+// cut: the request address, the page's own path in a message (":path"), a frame whose address is a page (the origin), a query or hash.
+//
 // With a flag configured it reports only when config.flag answers true, asked over OFREP on the
 // page's own origin, as every other flag is. What is thrown before the flag answers is held, then
 // sent or dropped. At most one report of each message, and twenty events a page load.
@@ -49,7 +54,21 @@ const scrub = (segment) => {
 export const route = (pathname) => String(pathname).split("/").map(scrub).join("/");
 // A UUID inside a message (an error that names a game) is ":id" too, so one issue is not made for each. Not for a debug ID, a UUID GlitchTip needs.
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-const words = (value) => text(value).replace(UUID, ":id");
+// An address in a message loses its query and hash (a data request's filters, a short code in them), as a frame's does.
+const ADDRESS_QUERY = /((?:https?:\/\/[^\s"'`<>?#]*)|(?:\/[^\s"'`<>?#]*))[?#]([^\s"'`<>]*)/g;
+const cutQuery = (message) => message.replace(ADDRESS_QUERY, (_, address, rest) => address + (/[:;,.]$/.test(rest) ? rest.slice(-1) : ""));
+// The page's own path, where a message names it whole (the shell's "no route for /path"), is ":path", the page's address with it. Not a
+// longer path, nor a file that only starts the same ("/learn.html" on /learn); not "/".
+const ownPath = (message) => {
+	const path = location.pathname;
+	if (path === "/") return message;
+	const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const ends = "(?![\\w%~/-]|\\.\\w)";
+	return message
+		.replace(new RegExp(location.origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + escaped + ends, "g"), `${location.origin}/:path`)
+		.replace(new RegExp(`(^|[^\\w%~./-])${escaped}${ends}`, "g"), "$1:path");
+};
+const words = (value) => ownPath(cutQuery(text(value))).replace(UUID, ":id");
 
 // An address without its query or hash, where a token or an ad's parameters may be, and without an id in its path (a file's, a frame's).
 const bare = (address) => {
@@ -65,12 +84,21 @@ const bare = (address) => {
 // and Safari's ("fn@file:1:2"), the oldest call first as Sentry reads them.
 const CHROME = /^\s*at (?:async )?(?:(.+?) \()?(.+?):(\d+):(\d+)\)?\s*$/;
 const GECKO = /^\s*(.*?)@(.+?):(\d+):(\d+)\s*$/;
+// A frame whose address has no file extension is a page, not a script: the origin alone, whatever page the visitor is on by then.
+const frameAddress = (address) => {
+	try {
+		const url = new URL(address, globalThis.location?.href);
+		return url.origin !== "null" && !/\.[A-Za-z0-9]{1,8}$/.test(url.pathname) ? url.origin : bare(address);
+	} catch {
+		return bare(address);
+	}
+};
 export const frames = (stack) => {
 	const out = [];
 	for (const line of String(stack ?? "").split("\n")) {
 		const m = CHROME.exec(line) ?? GECKO.exec(line);
 		if (m) {
-			const file = bare(m[2]);
+			const file = frameAddress(m[2]);
 			out.push({ function: m[1] || "?", filename: file, abs_path: file, lineno: Number(m[3]), colno: Number(m[4]) });
 		}
 	}
@@ -194,7 +222,7 @@ const onError = (e) => {
 	const error = e.error;
 	if (failedOpen(error)) reportOpen(error);
 	else if (error instanceof Error) report(words(error.name || "Error"), words(error.message), frames(error.stack));
-	else report("Error", words(e.message), e.filename ? [{ function: "?", filename: bare(e.filename), abs_path: bare(e.filename), lineno: e.lineno, colno: e.colno }] : []);
+	else report("Error", words(e.message), e.filename ? [{ function: "?", filename: frameAddress(e.filename), abs_path: frameAddress(e.filename), lineno: e.lineno, colno: e.colno }] : []);
 };
 const onRejection = (e) => {
 	const reason = e.reason;

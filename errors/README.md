@@ -77,7 +77,7 @@ Each is one Sentry envelope, a `POST` with `fetch` (`keepalive`, no credentials)
 `/e/api/<project>/envelope/?sentry_key=<key>&sentry_version=7`. An event carries `platform:
 "javascript"`, `level: "error"`, `environment: "production"`, the `release`, the exception, and
 `request.url`: the page's origin alone, never its path: a path can hold an id or an invite code, and a code can look like a
-word. A stack frame's file address keeps no query or hash, and an id-like segment of it is `:id`. The release is a digest of the
+word. A stack frame's script address keeps its path (the source maps match on it) without query or hash, and an id-like segment of it is `:id`; a frame whose address has no file extension is a page, and is its origin alone. In a message, the page's own path is `:path` (not a longer path, nor `/learn.html` on `/learn`) and an address loses its query and hash. The release is a digest of the
 page's own entry map (`#pronto-assets`, which names every file the page loads by content address), so it changes with each
 release and with nothing else; a page served without one says `unknown`.
 
@@ -159,7 +159,6 @@ door `GET /e/api/events`, so a scenario can read what a page reported. Turn the 
 
 - [`tests.cue`](tests.cue): the spec's output, the reporter's guarantees and the host's files, checked with `cue vet`.
 - [`test.nu`](test.nu): the door's route, the generate step, the stand-in (run with deno), the reporter's stack parsing and its records of a screen that fails to open (a fake Navigation API, with and without).
-- [`test/open_failures.ts`](test/open_failures.ts): the same failures in a real headless Chromium against omnishell's own shell, with and without the Navigation API. It needs a browser and an omnishell checkout, so CI does not run it: `deno run -A errors/test/open_failures.ts <omnishell checkout>/interpreter [nav|nonav]`.
 
 ```sh
 ./saytw --script tools.nu cue vet -c ./errors

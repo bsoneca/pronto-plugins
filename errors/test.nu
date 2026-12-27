@@ -163,7 +163,7 @@ def main [] {
 	$script | save --force parse.js
 	let old = ^deno run --no-config --allow-read parse.js | from json
 	check "without Array.prototype.at a bundle is still named by its debug ID" ($old.images == [{type: "sourcemap", code_file: "https://h/a.js", debug_id: "id-a"}])
-	check "a path's id-like segments (uuid, number, hex, token, with a file extension or params) are replaced, in a frame's file too, words are kept" ($old.paths == ["/player/:id" "/table/:id" "/game/:id" "/p/:id" "/" "/lobby/online" "/v2/games" "/player/Ana" "/pt-br/player/:id" "/img/avatar/s3://b/:id/:id" "/p/:id" "/room/:id" "/p/:id" "/about" "/privacy"] and $old.bare == ["https://h/player/:id"])
+	check "a path's id-like segments (uuid, number, hex, token, with a file extension or params) are replaced, in a frame's file too, words are kept" ($old.paths == ["/player/:id" "/table/:id" "/game/:id" "/p/:id" "/" "/lobby/online" "/v2/games" "/player/Ana" "/pt-br/player/:id" "/img/avatar/s3://b/:id/:id" "/p/:id" "/room/:id" "/p/:id" "/about" "/privacy"] and $old.bare == ["https://h"])
 
 
 	# A screen that fails to open, or passes the 15-second limit, leaves one record (PRONTO-5225): the screen's name when it is one
@@ -176,18 +176,18 @@ def main [] {
 		const assets = JSON.stringify({ imports: { "/shell/screens/join.html": `/shell/screens/_immutable-${hex}-join.html`, "/shell/screens/join.css": "/shell/screens/join.css" }, screens: { join: [], home: [] } });
 		const sent = [];
 		globalThis.fetch = async (url, init) => { if (String(url).startsWith("/e/")) sent.push(JSON.parse(init.body.split("\n")[2])); return { ok: true, json: async () => ({}) }; };
-		const loaded = (name, listed, withNavigation) => {
+		const loaded = (name, listed, withNavigation, pathname) => {
 			const handlers = {};
 			globalThis.addEventListener = (type, fn) => { handlers[type] = fn; };
-			globalThis.location = { origin: "https://app.test", pathname: "/join/qzxvwb", href: "https://app.test/join/qzxvwb" };
+			globalThis.location = { origin: "https://app.test", pathname, href: "https://app.test" + pathname };
 			globalThis.document = { documentElement: { dataset: {} }, getElementById: (id) => id === "pronto-assets" && listed ? { textContent: assets } : null };
 			const navigation = withNavigation ? new EventTarget() : undefined;
 			Object.defineProperty(globalThis, "navigation", { configurable: true, value: navigation });
 			return { handlers, navigation };
 		};
-		const run = async (name, error, { listed = true, via = "navigation", twice = false } = {}) => {
+		const run = async (name, error, { listed = true, via = "navigation", twice = false, pathname = "/join/qzxvwb" } = {}) => {
 			sent.length = 0;
-			const { handlers, navigation } = loaded(name, listed, via !== "rejection");
+			const { handlers, navigation } = loaded(name, listed, via !== "rejection", pathname);
 			const { default: mount } = await import(`./shell/errors.js?case=${name}`);
 			mount();
 			while (document.documentElement.dataset.errors !== "on") await new Promise((r) => setTimeout(r, 5));
@@ -216,6 +216,13 @@ def main [] {
 			dataRequest: await run("dataRequest", new Error("nothing answered https://app.test/electric/v1/shape?table=lists: Failed to fetch"), { via: "rejection" }),
 			dataServer: await run("dataServer", new Error("503 fetching https://app.test/electric/v1/shape"), { via: "rejection" }),
 			elsewhere: await run("elsewhere", new Error("boom"), { via: "rejection" }),
+			noRoute: await run("noRoute", new Error("no route for /join/qzxvwb"), { via: "rejection" }),
+			noRouteUrl: await run("noRouteUrl", new Error("no route for https://app.test/join/qzxvwb?x=1, then /join/qzxvwb."), { via: "rejection" }),
+			longer: await run("longer", new Error("see /learn.html, /learn/x, /learned and /a/learn"), { via: "rejection", pathname: "/learn" }),
+			whole: await run("whole", new Error("no route for /learn"), { via: "rejection", pathname: "/learn" }),
+			root: await run("root", new Error("no route for /"), { via: "rejection", pathname: "/" }),
+			query: await run("query", new Error("nothing answered https://app.test/electric/v1/shape?table=lists&code=qzxvwb#h: Failed to fetch"), { via: "rejection" }),
+			queryRelative: await run("queryRelative", new Error("503 fetching /electric/v1/shape?code=qzxvwb"), { via: "rejection" }),
 		};
 		console.log(JSON.stringify(results));
 	' | from json
@@ -228,7 +235,9 @@ def main [] {
 	check "any other failure to open is the kind other, with no message or stack, its screen unknown" ($opens.other == [["ScreenError" "unknown: other" $origin 0]])
 	check "a name that is not one of the page's own screens, or a page with no list, is unknown" (($opens.unlisted == [["ScreenError" "unknown: timeout" $origin 0]]) and ($opens.noList == $opens.unlisted))
 	check "every record's address is the page's origin alone" (($opens | values | flatten | each {|r| $r | get 2 } | uniq) == [$origin])
-	check "a failed data request, and any other error, keep their own record" ((($opens.dataRequest | get 0 | first 2) == ["Error" "nothing answered https://app.test/electric/v1/shape?table=lists: Failed to fetch"]) and (($opens.dataServer | get 0 | first 2) == ["Error" "503 fetching https://app.test/electric/v1/shape"]) and (($opens.elsewhere | get 0 | first 2) == ["Error" "boom"]))
+	check "an error that names the page's own path whole has it as :path, a longer path or a file that only starts the same is kept, and / is kept" ((($opens.noRoute | get 0 | get 1) == "no route for :path") and (($opens.noRouteUrl | get 0 | get 1) == "no route for https://app.test/:path, then :path.") and (($opens.longer | get 0 | get 1) == "see /learn.html, /learn/x, /learned and /a/learn") and (($opens.whole | get 0 | get 1) == "no route for :path") and (($opens.root | get 0 | get 1) == "no route for /"))
+	check "an address in a message loses its query and hash" ((($opens.query | get 0 | get 1) == "nothing answered https://app.test/electric/v1/shape: Failed to fetch") and (($opens.queryRelative | get 0 | get 1) == "503 fetching /electric/v1/shape"))
+	check "a failed data request, and any other error, keep their own record" ((($opens.dataRequest | get 0 | first 2) == ["Error" "nothing answered https://app.test/electric/v1/shape: Failed to fetch"]) and (($opens.dataServer | get 0 | first 2) == ["Error" "503 fetching https://app.test/electric/v1/shape"]) and (($opens.elsewhere | get 0 | first 2) == ["Error" "boom"]))
 
 	cd -
 	rm --recursive $dir
