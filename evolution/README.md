@@ -76,12 +76,12 @@ The [app profile](bonk.sb) is for **trusted calibration only**. It permits conne
 
 [`hostile.js`](hostile.js) runs a registered gate on its verified starting tree, then on a fresh copy with the patch applied. **A start whose gate fails is refused as a case.** A patch is refused unrun when its diff is binary, holds a control character or an invisible or reordering mark, sets a mode other than a plain or executable file, exceeds 1 MiB, or leaves the tree for git. The result keeps the digest of the patch's raw bytes and both trees.
 
-Each step runs under [`hostile.sb`](hostile.sb) with an empty environment, as a macOS account of its own, within one deadline. Everything the account runs is ended after the step, and a step that leaves something running fails. The verdict is the exit status the controller sees. It never reads the output, which is capped at 1 MiB and deleted with the run. `hostile-check.js` runs from `verify.nu` on a synthetic app. Each of these hostile fixtures is stopped, and works once its protection is removed:
+Each step runs under [`hostile.sb`](hostile.sb) with an empty environment, as a macOS account of its own, within one deadline. Everything the account runs is ended after the step, and a step that leaves something running fails. macOS runs helpers of its own for any account from `/usr/sbin`, `/usr/libexec` and `/System`. The runner ignores those, so no step can start a program there, whatever its case allows. The verdict is the exit status the controller sees. It never reads the output, which is capped at 1 MiB and deleted with the run. `hostile-check.js` runs from `verify.nu` on a synthetic app. Each of these hostile fixtures is stopped, and works once its protection is removed:
 
 - reading a file outside the run, directly or through a link, or listing the accounts' homes;
 - a host service on loopback or on the Mac's own address, an outside address, and the pasteboard service;
 - writing the controller's files, signalling it, or printing a pass with a failing exit, which the trusted gate's log reader would accept;
-- a process left behind in a new session that ignores TERM, a child that disclaims its parent, launchd's jobs, and a step that ignores TERM past its deadline.
+- a process left behind in a new session that ignores TERM, a child that disclaims its parent, a program started from a folder the runner ignores, launchd's jobs, and a step that ignores TERM past its deadline.
 
 **Patched code sets the exit status of any step that runs it.** A product that exits 0 on import passes its test. The runner only stops forgery through the output, the controller's files and signals. Whether a pass means anything is for `kept.js` (#1175) to judge, by planting defects in the revised program.
 
@@ -89,13 +89,32 @@ Each step runs under [`hostile.sb`](hostile.sb) with an empty environment, as a 
 
 [`account.sh`](account.sh) makes the account. It has no password, login shell, admin rights or data. One sudo rule lets its owner run commands as it, and gives the account nothing. `account.sh plan` prints each change and needs no admin rights. `sudo evolution/account.sh create` makes the account and undoes its own work if a step fails. `account.sh check`, run by the owner without sudo, tests that a sandboxed process of the account cannot read the owner's processes, that the account cannot signal them, and that the owner can end whatever the account leaves running. Outside a sandbox, `ps` still shows the account every process's arguments. `sudo evolution/account.sh remove` removes the account, its folder and its rule, but not files the account wrote elsewhere. **On a Mac without the account, every patch is refused**, and `hostile-check.js` says that it ran no attack.
 
-One controller uses the account at a time; another waits. Each run copies the tree and its tools into the account's folder and deletes them afterward. No registered app gate runs this way yet.
+One controller uses the account at a time; another waits. Each run copies the tree and its tools into the account's folder and deletes them afterward.
+
+### Judge a patch to Bonk Chess
+
+[`hostile-case.js`](hostile-case.js) prepares the pinned Bonk Chess commit as a case for `hostile.js`. Run `bin/pronto-evolution bonk` once first: the trusted gate prepares and caches the inputs, and the case checks a copy of them against the same digests. Then, from the repository root:
+
+```sh
+./saytw --script tools.nu mise exec deno@2.5.0 -- deno run -A harness/files/tests/slot.ts \
+  --weight 2 --mem 14 --what 'bonk patch' -- deno run --no-config --cached-only -A evolution/hostile-case.js bonk change.patch
+```
+
+It runs generation, the clean-tree check, lint and every unit rule twice, on the start and on the patched tree, and prints the result as JSON. **The sandbox allows no more ports than for any other patch.** Three things a gate expects are missing under it, so trusted [shims](shim) stand in:
+
+- a test that asks for any free port gets one of the run's own;
+- PostgreSQL learns the account's name without launchd;
+- `ps`, `openssl` and `mktemp` are the ones the trusted gate uses, and `sysctl` is a copy outside `/usr/sbin`.
+
+The case's own rules add read access to installed software, and the use of System V shared memory, without which PostgreSQL does not start. After every step, the runner removes the shared memory, semaphores and message queues that are left. Until then a step can use up the Mac's shared memory segments and semaphores, which other PostgreSQL servers also need, or fill the disk. A step cannot write to the tools, the shims or the Git data that a later step uses. It can still change caches and files in the working tree, as in a normal gate.
+
+Studio is not registered yet.
 
 Apple's base profile also lets every process reach a few OS services: notifications, preferences, directory lookups, logging, certificate trust and the system log socket. None has a fixture.
 
 macOS filters TCP by port only, and treats the Mac's own addresses as loopback. A run gets one block of ports on every local address, and cannot bind a port the system picks. Before each step, a listener on those ports from any user refuses the run, except one bound only to a link-local address. During the step, the controller checks this user's listeners four times a second and stops the run when one is outside it. **A listener of another user, or one that opens and closes between checks, goes unseen.**
 
-Bonk Chess and Studio cases and the recorded runs for `kept.js` are not wired in yet.
+The recorded runs for `kept.js` are not wired in yet.
 
 ## Reproduce the Academy regression
 

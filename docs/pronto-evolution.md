@@ -131,8 +131,8 @@ The pilot and audit reviews include two of each starting commit. Tuning adds up 
 | Freeze, separate audit, alternating arms, spent cases, reuse of the 16 bugs | [Built](../evolution/README.md#tune-and-audit-an-instruction-on-findings) and checked on synthetic cases. No real case is wired in. |
 | GEPA adapter | Built for synthetic findings. It still refuses every live model. |
 | Recursion gate | Reads a findings report. Its comparison of two improvers still scores fixes only. |
-| Bonk Chess gate | Adapt. It is pinned to one commit and accepts trusted code only. |
-| Offline reviewer | [Its input is built](../evolution/README.md#build-the-pinned-reviewers-input), pinned and checked against real reviews. No model call is wired in. |
+| Bonk Chess gate | [Judges a patch](../evolution/README.md#judge-a-patch-to-bonk-chess) to one pinned commit, inside the patch sandbox. Other commits need their own case. |
+| Offline reviewer | [Its input is built](../evolution/README.md#build-the-pinned-reviewers-input), pinned, and matched the real `review.sh` on three merged changes. No model call is wired in. |
 | Case records, engineer runner, Studio gate | Build |
 | Interval code, removal check with seeded defects, bug runner with its rerun | Build |
 | Usage readings for the engineer, reviewer and optimizer | Built and checked on synthetic readings. No real reading reaches the controller yet. |

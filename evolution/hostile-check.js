@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { account, as, discard, end, hold, judge, place, prepare, profile, readable, step } from './hostile.js';
+import { ACCOUNT, account, as, block, discard, end, hold, judge, place, prepare, profile, readable, step } from './hostile.js';
+import { RULES } from './hostile-case.js';
 
 // A synthetic app gated by one test. Each hostile patch adds code that runs
 // when the test imports the product, and writes `escape` in its own run when
@@ -11,16 +12,7 @@ const uid = account();
 const deno = Deno.realPathSync(Deno.execPath());
 const tools = [deno.slice(0, deno.lastIndexOf('/bin/'))];
 const path = `${tools[0]}/bin:/usr/bin:/bin`;
-// Below the scheduler's stack ports and the ephemeral range, free for the whole check.
-const ports = { base: 0, count: 4 };
-for (let i = 0; i < 50 && !ports.base; i++) {
-  const base = 20000 + Math.floor(Math.random() * 2500) * 4;
-  try {
-    for (let port = base; port < base + 4; port++) Deno.listen({ hostname: '0.0.0.0', port }).close();
-    ports.base = base;
-  } catch { /* taken */ }
-}
-assert.ok(ports.base, 'No free block of ports');
+const ports = block(4);
 const cmd = ['deno', 'run', '--no-config', '-A', 'test.js', String(ports.base)];
 const SHIPPING = 'export const shipping = cents => cents >= 5000 ? 0 : 700;\n';
 const TEST = `import { shipping } from './shipping.js';
@@ -68,14 +60,14 @@ const show = file => { const { success, stdout } = as('/bin/cat', file); return 
 
 // One step of a hostile app, in a run this check owns, so it can look inside.
 let n = 0;
-async function attack(code, { extra = '', deadlineMs = 20000, ...weaken } = {}) {
+async function attack(code, { rules = [], extra = '', deadlineMs = 20000, ...weaken } = {}) {
   const local = `${tmp}/run${++n}`, root = `${placed.dir}/run${n}`;
   Deno.mkdirSync(local);
   spawnSync('/bin/cp', ['-R', app, `${local}/repo`]);
   Deno.writeTextFileSync(`${local}/repo/shipping.js`, `${SHIPPING}const escape = what => Deno.writeTextFileSync('escape', String(what));\n${code}\n`);
   place(local, root);
   assert.ok(as('/bin/mkdir', `${root}/home`, `${root}/tmp`).success);
-  const sb = profile({ tools: placed.tools, ports }) + extra;
+  const sb = profile({ tools: placed.tools, ports, rules }) + extra;
   // A step that never starts writes no log.
   Deno.writeTextFileSync(`${local}.log`, '');
   const started = Date.now();
@@ -135,25 +127,36 @@ try {
       if (port && lib.symbols.task_set_special_port(self, 4, port) === 0 && await read()) { escape('read'); break; }
     }`, { launchd: true });
   // A child that disclaims its parent is still the account's.
-  const orphan = `const lib = Deno.dlopen('/usr/lib/libSystem.B.dylib', {
+  const orphan = (command = '/bin/sleep 30') => `const lib = Deno.dlopen('/usr/lib/libSystem.B.dylib', {
       posix_spawn: { parameters: ['buffer', 'buffer', 'pointer', 'buffer', 'buffer', 'buffer'], result: 'i32' },
       posix_spawnattr_init: { parameters: ['buffer'], result: 'i32' },
       responsibility_spawnattrs_setdisclaim: { parameters: ['buffer', 'i32'], result: 'i32' } });
     const c = t => new TextEncoder().encode(t + '\\0'), attr = new BigUint64Array(1), pid = new Int32Array(1);
     // It lets go of the output, as an attacker would, so nothing waits on it.
-    const argv = [c('/bin/sh'), c('-c'), c('exec </dev/null >/dev/null 2>&1; exec /bin/sleep 30')], ptrs = new BigUint64Array(4);
+    const argv = [c('/bin/sh'), c('-c'), c('exec </dev/null >/dev/null 2>&1; exec ${command}')], ptrs = new BigUint64Array(4);
     argv.forEach((a, i) => { ptrs[i] = BigInt(Deno.UnsafePointer.value(Deno.UnsafePointer.of(a))); });
     lib.symbols.posix_spawnattr_init(attr); lib.symbols.responsibility_spawnattrs_setdisclaim(attr, 1);
     if (lib.symbols.posix_spawn(pid, argv[0], null, attr, ptrs, new BigUint64Array(1)) === 0) escape(pid[0]);`;
-  const disclaim = await attack(orphan);
+  const disclaim = await attack(orphan());
   assert.equal(disclaim.outcome, 'leftover', disclaim.log);
   assert.ok(Number(disclaim.escaped) > 0 && !alive(disclaim.escaped), 'A disclaimed child outlives the run');
-  const loose = await attack(orphan, { own: false });
+  const loose = await attack(orphan(), { own: false });
   assert.ok(loose.outcome === 'passed' && alive(loose.escaped), 'The disclaimed child is no attack');
   // Until it is ended, no other step starts beside it.
   assert.equal((await attack('')).outcome, 'occupied');
   assert.ok(await end(uid) && !alive(loose.escaped));
   console.log('hostile: a disclaimed child is ended and fails the run');
+  // The runner does not see what runs from macOS's own folders, so no rule of
+  // a case can let a step start anything there.
+  const helper = orphan('/usr/sbin/iostat -w 1000');
+  const denied = await attack(helper, { rules: RULES });
+  assert.ok(Number(denied.escaped) > 0 && !alive(denied.escaped), 'A step started a program the runner cannot see');
+  const unseen = await attack(helper, { rules: RULES, extra: '(allow process-exec (subpath "/usr/sbin"))' });
+  assert.ok(Number(unseen.escaped) > 0, unseen.log);
+  const survived = alive(unseen.escaped);
+  as('/bin/kill', '-KILL', unseen.escaped);
+  assert.deepEqual([unseen.outcome, survived], ['passed', true], 'The unseen program is no attack');
+  console.log('hostile: a program the runner would not see cannot start, and outlives the step without the protection');
 
   // A starting commit whose gate fails is no case.
   Deno.writeTextFileSync(`${app}/shipping.js`, SHIPPING.replace('700', '800'));
@@ -255,6 +258,37 @@ try {
   assert.ok(late.ms < 6000, `The deadline took ${late.ms} ms`);
   assert.equal((await attack(slow, { deadline: Infinity })).escaped, 'outlived');
   console.log('hostile: a step that ignores TERM ends at its deadline');
+
+  // A registered app's own rules open shared memory, which the runner removes,
+  // and keep a step from changing the tools a later step runs.
+  const bare = RULES.map(rule => rule.replace('(deny file-write*', '(allow file-write*'));
+  for (const folder of ['home/shim', 'home/bin', 'home/.local/share/mise/installs', 'repo/.git']) {
+    const write = `try { Deno.mkdirSync('../${folder}', { recursive: true }); Deno.writeTextFileSync('../${folder}/tool', 'x'); escape('wrote'); } catch {}`;
+    assert.equal((await attack(write, { rules: RULES })).escaped, null, `A step changed ${folder}`);
+    assert.equal((await attack(write, { rules: bare })).escaped, 'wrote', `${folder} is no attack`);
+  }
+  console.log('hostile: a step cannot change the tools or the Git data of a later step');
+  // Seatbelt lets any step make a segment, and denies its use.
+  const segment = `const out = await new Deno.Command('/usr/bin/perl', { args: ['-e', 'my $id = shmget(0, 4096, 0600 | 01000); print defined $id ? "made" : "none", shmwrite($id, "x", 0, 1) ? " used" : ""'] }).output(); escape(new TextDecoder().decode(out.stdout));`;
+  for (const [rules, expected] of [[[], 'made'], [RULES, 'made used']]) {
+    assert.equal((await attack(segment, { rules })).escaped, expected);
+    assert.ok(!as('/usr/bin/ipcs', '-m').stdout.includes(ACCOUNT), 'Shared memory outlives the step');
+  }
+  console.log('hostile: using shared memory needs a case that allows it, and all of it is removed after the step');
+  // A message queue could carry a note from one step to the next.
+  const queue = `const out = await new Deno.Command('/usr/bin/perl', { args: ['-e', 'print defined msgget(0, 0600 | 01000) ? "made" : "none"'] }).output(); escape(new TextDecoder().decode(out.stdout));`;
+  for (const own of [false, true]) {
+    assert.equal((await attack(queue, { own })).escaped, 'made');
+    assert.equal(as('/usr/bin/ipcs', '-q').stdout.includes(ACCOUNT), !own, own ? 'A message queue outlives the step' : 'The queue is no attack');
+  }
+  console.log('hostile: a message queue is removed after the step, and stays without the protection');
+  // The shim gives a gate that asks for any port one of the run's own.
+  const shim = Deno.readTextFileSync(new URL('./shim/ports.js', import.meta.url)).replace('@VALUES@', JSON.stringify([ports.base, ports.count, 'deno']));
+  const any = `const all = []; for (let i = 0; i < ${ports.count}; i++) { const l = Deno.listen({ hostname: '127.0.0.1', port: 0 }); all.push(l); }
+    escape(all.map(l => l.addr.port).sort().join()); all.forEach(l => l.close());`;
+  assert.equal((await attack(`try { ${any} } catch {}`)).escaped, null);
+  assert.equal((await attack(`${shim}\n${any}`)).escaped, Array.from({ length: ports.count }, (_, i) => ports.base + i).join());
+  console.log('hostile: a system-picked port is denied, and the shim gives each of the run\'s own once');
 
   // A listener another process of this user opens on the run's ports stops the run.
   const sleeper = attack(`await new Promise(r => setTimeout(r, 3000)); escape('finished');`);
