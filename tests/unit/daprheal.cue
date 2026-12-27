@@ -494,34 +494,57 @@ cases: "a failed cross-check blocks the sidecar stop and reports the uncertainty
 // same name that was deleted, and a rollout is over when no old pod is left.
 _hw: "aprende.Deployment.aprende-flagd"
 _hwk: "aprende/Deployment/aprende-flagd"
+_sts: "bonk.StatefulSet.bonk-crud"
+_stsk: "bonk/StatefulSet/bonk-crud"
+_stslive: {(_stsk): ["Running|crud,daprd,|StatefulSet@OWN", "Running|crud,daprd,|StatefulSet@OWN"]}
 
-cases: "scaling a workload is no new template: its generation moves on, the bare pods the roll covered are still an error, and nothing is restarted": {
+cases: "scaling a workload is no new template: replicas and generation move on, the bare pods the roll covered are still an error, and nothing is restarted": {
 	suite: "daprheal"
 	steps: [
-		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, generation: {(_hwk): 9}}], holds: {code: 1, rolled: [], marked: [_hw]}, why: "a manual scale or an HPA moves metadata.generation; the pod template is the one the attempt was made on, so this is not a later revision and not a reason to roll again"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, generation: {(_hwk): 9}, replicas: {(_hwk): 5}}], holds: {code: 1, rolled: [], marked: [_hw]}, why: "a manual scale or an HPA moves spec.replicas and metadata.generation; the pod template is the one the attempt was made on, so this is not a later revision and not a reason to roll again"},
 		{pick: ["err"], matches: "not rolled again"},
-		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, generation: {(_hwk): 12}, template: {(_hwk): "t2"}}], holds: {code: 0, rolled: [_hwk]}, why: "the same generation move with another template is a later revision: an attempt of its own"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, template: {(_hwk): "t2"}}], holds: {code: 1, rolled: []}, why: "a digest that differs while the generation does not (a default field a Kubernetes upgrade added) is no new revision either"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, generation: {(_hwk): 12}, template: {(_hwk): "t2"}}], holds: {code: 0, rolled: [_hwk]}, why: "both moved: a later revision, an attempt of its own"},
 		{pick: ["out"], matches: "template changed since its last attempt"},
 	]
 }
 
-cases: "the script's own patch is not a new template: its attempt count goes up, and the third sweep fails instead of rolling a third time": {
+cases: "an acknowledged mark whose attempt annotation is gone from the workload is judged by its template, not sent again": {
 	suite: "daprheal"
 	steps: [
-		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, again: [{age: 45, pods: [(_bare & {name: "replacement-1", ageSec: 1200})]}, {age: 45, pods: [(_bare & {name: "replacement-2", ageSec: 1200})]}]}], holds: {code: 1, rolled: [], marked: [_hw]}, why: "the patch writes pronto.dev/dapr-heal-attempt into the template; if that counted, every sweep would see a new revision, reset the count and roll again for ever"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, attempt: {(_hwk): null}}], holds: {code: 1, rolled: [], ids: {}}, why: "a rollback took the annotation off: the same template, a covered pod still bare: the same error, and no patch"},
+		{pick: ["err"], matches: "not rolled again"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 5}, attempt: {(_hwk): null}}], holds: {code: 0, rolled: [], ids: {}}, why: "inside the cooldown it waits"},
+	]
+}
+
+cases: "the script's own patch is no new template, even when the attempt annotation is rolled back: its attempt count goes up, and the third sweep fails instead of rolling a third time": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, again: [{age: 45, rollback: true, pods: [(_bare & {name: "replacement-1", ageSec: 1200})]}, {age: 45, pods: [(_bare & {name: "replacement-2", ageSec: 1200})]}]}], holds: {code: 1, rolled: [], marked: [_hw]}, why: "the patch writes pronto.dev/dapr-heal-attempt into the template and a rollback takes it off, moving the generation: if the annotation counted, the digest and the generation would both move and the count would start again for ever"},
 		{pick: ["rounds"], expect: [[{code: 0, rolled: [_hwk], attempts: {(_hw): 1}}, {code: 0, rolled: [_hwk], attempts: {(_hw): 2}}, {code: 1, rolled: [], attempts: {(_hw): 2}}]]},
 	]
 }
 
-cases: "a template's identity does not depend on the order its keys come in, and a template that cannot be digested rolls nothing and fails the run": {
+cases: "a template's identity does not depend on the order its keys come in; a template that cannot be digested rolls nothing and fails the run; a sweep with no jq or cksum fails before it reads a pod": {
 	suite: "daprheal"
 	steps: [
-		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, templateOrder: "reverse"}], holds: {code: 1, rolled: []}, why: "the same template served with its keys the other way round is the same template: the covered pod is an error, not a new incident"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, templateOrder: "reverse", generation: {(_hwk): 9}}], holds: {code: 1, rolled: []}, why: "the same template served with its keys the other way round is the same template (the generation moved, as in a scale): the covered pod is an error, not a new incident"},
 		{pick: ["err"], matches: "not rolled again"},
-		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, failJq: true}], holds: {code: 1, rolled: [], marked: []}, why: "no digest, no way to tell a scale from a release: nothing is rolled"},
-		{pick: ["err"], matches: "could not be digested: not rolled"},
 		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, noTemplate: [_hwk]}], holds: {code: 1, rolled: [], marked: []}},
 		{pick: ["err"], matches: "could not be digested: not rolled"},
+		{call: "daprheal.run", args: [{pods: [], failJq: true}], holds: {code: 1, rolled: []}, why: "no bare pod at all: the sweep still fails, so a node without jq shows before an outage and not in it"},
+		{pick: ["err"], matches: "jq and cksum are needed"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, failCksum: true}], holds: {code: 1, rolled: [], marked: []}},
+		{pick: ["err"], matches: "jq and cksum are needed"},
+	]
+}
+
+cases: "a patch that lands while its answer cannot be read leaves the attempt unacknowledged, fails the run, and the next sweep acknowledges it without rolling again": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, patchNoTemplate: true, again: [{age: 5, pods: [_bare]}]}], holds: {code: 0, rolled: [], acknowledged: [_hw], attempts: {(_hw): 1}}},
+		{pick: ["rounds"], expect: [[{code: 1, rolled: [_hwk], attempts: {(_hw): 1}}, {code: 0, rolled: [], attempts: {(_hw): 1}}]]},
 	]
 }
 
@@ -547,13 +570,17 @@ cases: "a mark written by the version before (a generation, no template or uid) 
 	]
 }
 
-cases: "a rollout is over only when no old pod is left and the pods are available: old ready pods, pods not yet available and a StatefulSet's revisions keep the mark": {
+cases: "a rollout is over only when no old pod is left and the pods are available: old ready pods, pods not yet available, a DaemonSet's availability and a StatefulSet's revisions keep the mark": {
 	suite: "daprheal"
 	steps: [
 		{call: "daprheal.run", args: [{pods: [], marks: {(_hw): 5}, rollout: {(_hwk): "oldready"}}], holds: {code: 0, marked: [_hw], err: ""}, why: "updated 2 of 2, but 3 pods counted and 3 ready: an old one is still running"},
 		{call: "daprheal.run", args: [{pods: [], marks: {(_hw): 5}, rollout: {(_hwk): "unavailable"}}], holds: {code: 0, marked: [_hw], err: ""}, why: "ready 2 and updated 2, but one is not available yet (minReadySeconds)"},
 		{pick: ["out"], matches: "still rolling out"},
-		{call: "daprheal.run", args: [{pods: [], marks: {"bonk.StatefulSet.bonk-crud": 5}, rollout: {"bonk/StatefulSet/bonk-crud": "revisions"}}], holds: {code: 0, marked: ["bonk.StatefulSet.bonk-crud"]}, why: "every pod updated and ready, but the current revision is not the update revision yet"},
-		{call: "daprheal.run", args: [{pods: [], marks: {"bonk.StatefulSet.bonk-crud": 5}, live: {"bonk/StatefulSet/bonk-crud": ["Running|crud,daprd,|StatefulSet@OWN", "Running|crud,daprd,|StatefulSet@OWN"]}}], holds: {code: 0, marked: []}, why: "settled, and its pods run daprd: the mark goes"},
+		{call: "daprheal.run", args: [{pods: [], marks: {"bonk.DaemonSet.bonk-agent": 5}, rollout: {"bonk/DaemonSet/bonk-agent": "dsunavailable"}, live: {"bonk/DaemonSet/bonk-agent": ["Running|agent,daprd,|DaemonSet@OWN", "Running|agent,daprd,|DaemonSet@OWN"]}}], holds: {code: 0, marked: ["bonk.DaemonSet.bonk-agent"]}, why: "two pods updated and ready on two nodes, one not available"},
+		{call: "daprheal.run", args: [{pods: [], marks: {"bonk.DaemonSet.bonk-agent": 5}, rollout: {"bonk/DaemonSet/bonk-agent": "dsok"}, live: {"bonk/DaemonSet/bonk-agent": ["Running|agent,daprd,|DaemonSet@OWN", "Running|agent,daprd,|DaemonSet@OWN"]}}], holds: {code: 0, marked: []}, why: "available: the mark goes"},
+		{call: "daprheal.run", args: [{pods: [], marks: {(_sts): 5}, rollout: {(_stsk): "revisions"}, live: _stslive}], holds: {code: 0, marked: [_sts]}, why: "every pod updated and ready and its own, but a RollingUpdate StatefulSet's current revision is not its update revision yet"},
+		{call: "daprheal.run", args: [{pods: [], marks: {(_sts): 5}, rollout: {(_stsk): "ondelete"}, live: _stslive}], holds: {code: 0, marked: []}, why: "OnDelete: the controller never moves currentRevision, so the revisions are not compared and the mark does not stay for ever"},
+		{call: "daprheal.run", args: [{pods: [], marks: {(_sts): 5}, rollout: {(_stsk): "stsnoavail"}, live: _stslive}], holds: {code: 0, marked: []}, why: "a StatefulSet's availability is not read: a cluster that leaves the field empty does not keep the mark"},
+		{call: "daprheal.run", args: [{pods: [], marks: {(_sts): 5}, live: _stslive}], holds: {code: 0, marked: []}, why: "settled: the mark goes"},
 	]
 }

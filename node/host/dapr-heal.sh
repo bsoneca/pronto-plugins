@@ -22,6 +22,13 @@ state=${DAPR_HEAL_STATE:-/var/lib/pronto/dapr-heal}
 # shellcheck disable=SC2086 # KUBECTL is words: "k3s kubectl"
 k() { $KUBECTL --request-timeout=30s "$@"; }
 
+# The template's identity (below) needs jq and cksum, and every repair needs it: a node that lacks one must fail here, in every sweep, and not
+# find out when a pod is bare.
+if ! jq -n . >/dev/null 2>&1 || ! echo . | cksum >/dev/null 2>&1; then
+  echo "dapr-heal: jq and cksum are needed to tell a new revision of a workload from a scale, and one of them cannot run: no sweep" >&2
+  exit 1
+fi
+
 # A file's time, as seconds since 1970 (GNU stat, else BSD's).
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
 
@@ -148,7 +155,7 @@ prune_marks() {
     esac
     owner="$kind/$name"
     rc=0
-    out=$(k -n "$ns" get "$owner" -o jsonpath='{.metadata.generation}|{.status.observedGeneration}|{.spec.replicas}|{.status.readyReplicas}|{.status.updatedReplicas}|{.status.desiredNumberScheduled}|{.status.numberReady}|{.status.updatedNumberScheduled}|{.status.replicas}|{.status.currentNumberScheduled}|{.status.availableReplicas}|{.status.numberAvailable}|{.status.currentRevision}|{.status.updateRevision}' 2>"$errf") || rc=$?
+    out=$(k -n "$ns" get "$owner" -o jsonpath='{.metadata.generation}|{.status.observedGeneration}|{.spec.replicas}|{.status.readyReplicas}|{.status.updatedReplicas}|{.status.desiredNumberScheduled}|{.status.numberReady}|{.status.updatedNumberScheduled}|{.status.replicas}|{.status.currentNumberScheduled}|{.status.availableReplicas}|{.status.numberAvailable}|{.status.currentRevision}|{.status.updateRevision}|{.spec.updateStrategy.type}' 2>"$errf") || rc=$?
     if [ "$rc" -ne 0 ]; then
       if ! grep -q NotFound "$errf"; then
         echo "dapr-heal: $ns/$owner could not be read to confirm it recovered: its mark stays" >&2
@@ -156,13 +163,17 @@ prune_marks() {
         continue
       fi
     else
-      local gen obs want ready upd desired nready updsched total cur avail navail currev updrev
-      IFS='|' read -r gen obs want ready upd desired nready updsched total cur avail navail currev updrev <<<"$out"
+      local gen obs want ready upd desired nready updsched total cur avail navail currev updrev strategy
+      IFS='|' read -r gen obs want ready upd desired nready updsched total cur avail navail currev updrev strategy <<<"$out"
       if [ "$kind" = DaemonSet ]; then want=${desired:-0}; ready=${nready:-0}; upd=${updsched:-0}; total=${cur:-0}; avail=${navail:-0}; fi
       # status.replicas counts the old pods too: a surge (3 of 2 wanted) is a rollout still going, though ready and updated are as wanted. Ready is
       # not available (minReadySeconds), and a StatefulSet's pods can all be updated while its current revision has not moved to the update one.
-      # A StatefulSet has no availability read here: its field is empty on a cluster that does not fill it, and a mark would never go.
+      # A StatefulSet has no availability read here: its field is empty on a cluster that does not fill it, and a mark would never go. Its revisions
+      # are compared only under RollingUpdate: the controller moves currentRevision to updateRevision only there (completeRollingUpdate in
+      # kubernetes pkg/controller/statefulset/stateful_set_utils.go), so under OnDelete they differ for ever once a template has changed and the
+      # mark would never go.
       if [ "$kind" = StatefulSet ]; then avail=$want; fi
+      if [ "$kind" != StatefulSet ] || [ "${strategy:-}" != RollingUpdate ]; then currev=; updrev=; fi
       if [ "${obs:-}" != "${gen:-}" ] || [ "${ready:-0}" != "${want:-0}" ] || [ "${upd:-0}" != "${want:-0}" ] || [ "${total:-0}" != "${want:-0}" ] ||
         [ "${avail:-0}" -lt "${want:-0}" ] || [ "$currev" != "$updrev" ]; then
         echo "dapr-heal: $ns/$owner has no bare pod now but is still rolling out (generation ${gen:-?}, observed ${obs:-?}, ready ${ready:-0}, available ${avail:-0}, updated ${upd:-0}, counted ${total:-0}, of ${want:-0}): its mark stays"
@@ -376,32 +387,35 @@ fi
 
 # One attempt at a workload: an id, written into its mark with the uids of the bare pods it covers and the time it was made, and patched onto the
 # workload's pod template as the annotation pronto.dev/dapr-heal-attempt (a changed template is a rolling restart). The patch answers with the
-# workload, whose template's digest the mark then holds: that is the attempt acknowledged. A later change to the template (a release, a rollback,
-# another rollout, a manual `kubectl rollout restart`, which writes its own annotation there) changes the digest, which is how a bare pod of a later
-# revision is told from the roll's own replacements. The generation is not that: it moves on a scale, a paused flag and any other spec field too, and
-# a scale is no new revision. The attempt annotation is left out of the digest, so it is the same before and after our own patch, when an
-# unacknowledged attempt is sent again, and when a rollback takes the annotation off. The mark also holds the workload's uid, so a workload deleted
+# workload, whose template's digest and generation the mark then holds: that is the attempt acknowledged. A later change to the template (a release,
+# a rollback, another rollout, a manual `kubectl rollout restart`, which writes its own annotation there) is how a bare pod of a later revision is
+# told from the roll's own replacements, and it is read as one only when the digest and the generation both moved: the generation alone moves on a
+# scale, a paused flag and any other spec field too, and the digest alone can move when a Kubernetes upgrade adds or drops a default field nobody
+# wrote. The attempt annotation is left out of the digest, so it is the same before and after our own patch, when an unacknowledged attempt is
+# sent again, and when a rollback takes the annotation off. The mark also holds the workload's uid, so a workload deleted
 # and made again under the same name does not read its predecessor's mark. The time is only the cooldown's. Whether the attempt landed is read back
 # by comparing the annotation with the mark's id, never by a clock, and the same patch can be sent again, since the same id changes nothing.
 attempt_note='pronto.dev/dapr-heal-attempt'
 # tdigest: a workload's JSON on stdin, its pod template's identity on stdout: the template with its keys sorted (so the order the API writes them in
-# is no part of it) and without our annotation (nor the empty annotations or metadata it would leave), checksummed. It fails, printing nothing, when there is no
-# template or jq or cksum cannot run.
+# is no part of it) and without our annotation, checksummed. It fails when there is no template or jq or cksum cannot run; what it printed then is no
+# digest and is never used.
 tdigest() {
-  jq -ceS --arg a "$attempt_note" '.spec.template | select(type == "object") | del(.metadata.annotations[$a]) | if (.metadata.annotations // {}) == {} then del(.metadata.annotations) else . end | if .metadata == {} then del(.metadata) else . end' | cksum | awk '{ print $1 "-" $2 }'
+  jq -ceS --arg a "$attempt_note" '.spec.template | select(type == "object") | del(.metadata.annotations[$a])' | cksum | awk '{ print $1 "-" $2 }'
 }
-patch_id() { # ns owner id: the digest of the workload's pod template after the patch, on stdout
-  local t
+# patch_id NS OWNER ID: "generation digest" of the workload after the patch, on stdout. Status 1: the patch was not made. Status 2: it was, and its
+# answer cannot be read (the attempt is on the workload and the next sweep acknowledges it).
+patch_id() {
+  local t g d
   t=$(k -n "$1" patch "$2" --type=merge -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"$attempt_note\":\"$3\"}}}}}" -o json) || return 1
-  tdigest <<<"$t"
+  if g=$(jq -re '.metadata.generation' <<<"$t") && d=$(tdigest <<<"$t") && [ -n "$d" ]; then echo "$g $d"; else echo "the answer of the patch could not be read" >&2; return 2; fi
 }
-# write_mark ID PODS TIME TEMPLATE ATTEMPTS: the mark of the workload being handled ($mark, of the workload $ouid), to a dot-named temporary no workload can have, flushed, renamed over
-# the mark and the folder flushed: a power cut must not leave a mark that is empty or half there. TEMPLATE is empty until the attempt is acknowledged. ATTEMPTS is how many rolls this
+# write_mark ID PODS TIME TEMPLATE GENERATION ATTEMPTS: the mark of the workload being handled ($mark, of the workload $ouid), to a dot-named temporary no workload can have, flushed, renamed over
+# the mark and the folder flushed: a power cut must not leave a mark that is empty or half there. TEMPLATE and GENERATION are empty until the attempt is acknowledged. ATTEMPTS is how many rolls this
 # incident has had (the same template, no prune between): the run fails instead of rolling a third time.
 write_mark() {
   local tmp="$state/.tmp.$$"
   # Every write must succeed: the optional template line is joined with &&, so a failed first printf is the group's status, never the empty test.
-  if { printf 'attempt=%s\npods=%s\ntime=%s\nattempts=%s\nuid=%s\n' "$1" "$2" "$3" "${5:-1}" "$ouid" && { [ -z "$4" ] || printf 'template=%s\n' "$4"; }; } >"$tmp" && flush "$tmp" && mv -f "$tmp" "$mark" && flush "$state"; then return 0; fi
+  if { printf 'attempt=%s\npods=%s\ntime=%s\nattempts=%s\nuid=%s\n' "$1" "$2" "$3" "${6:-1}" "$ouid" && { [ -z "$4" ] || printf 'template=%s\ngeneration=%s\n' "$4" "$5"; }; } >"$tmp" && flush "$tmp" && mv -f "$tmp" "$mark" && flush "$state"; then return 0; fi
   rm -f "$tmp" 2>/dev/null || true
   return 1
 }
@@ -429,12 +443,12 @@ while IFS='|' read -r ns owner ouid; do
     failed=1
     continue
   fi
-  if ! fields=$(jq -r '[.metadata.uid, .spec.template.metadata.annotations["dapr.io/enabled"], .spec.template.metadata.annotations["pronto.dev/dapr-heal-attempt"]] | map(. // "") | join("|")' <<<"$info"); then
+  if ! fields=$(jq -r '[.metadata.uid, .spec.template.metadata.annotations["dapr.io/enabled"], .spec.template.metadata.annotations["pronto.dev/dapr-heal-attempt"], .metadata.generation] | map(. // "") | join("|")' <<<"$info"); then
     echo "dapr-heal: $ns/$owner could not be read: not rolled" >&2
     failed=1
     continue
   fi
-  IFS='|' read -r luid ldapr lattempt <<<"$fields"
+  IFS='|' read -r luid ldapr lattempt lgen <<<"$fields"
   if [ -z "$luid" ] || [ "$luid" != "$ouid" ]; then
     echo "dapr-heal: $ns/$owner is not the workload the pod's owner reference names (uid $luid, not $ouid): not rolled" >&2
     failed=1
@@ -500,13 +514,19 @@ while IFS='|' read -r ns owner ouid; do
       # An attempt that was never acknowledged (the mark has no template) and is not on the workload: a reboot or a lost request came between the
       # mark and the patch. The same patch is sent again, with the same id, whatever the cooldown says; its answer acknowledges it.
       if [ "$dry" = 1 ]; then echo "dapr-heal: would send $ns/$owner's attempt $mid again (it is not on the workload)"; continue; fi
-      if tmpl=$(patch_id "$ns" "$owner" "$mid" 2>"$state.err.$$"); then
-        if write_mark "$mid" "$mpods" "$now" "$tmpl" "$mattempts"; then
+      prc=0
+      answer=$(patch_id "$ns" "$owner" "$mid" 2>"$state.err.$$") || prc=$?
+      if [ "$prc" = 0 ]; then
+        read -r gen tmpl <<<"$answer"
+        if write_mark "$mid" "$mpods" "$now" "$tmpl" "$gen" "$mattempts"; then
           echo "dapr-heal: rolled $ns/$owner: attempt $mid had not landed and was sent again"
         else
           echo "dapr-heal: attempt $mid was sent again to $ns/$owner, but its mark $mark could not be written" >&2
           failed=1
         fi
+      elif [ "$prc" = 2 ]; then
+        echo "dapr-heal: attempt $mid was sent again to $ns/$owner, but $(cat "$state.err.$$"): the next sweep acknowledges it" >&2
+        failed=1
       else
         echo "dapr-heal: sending attempt $mid to $ns/$owner again failed: $(cat "$state.err.$$")" >&2
         failed=1
@@ -515,14 +535,16 @@ while IFS='|' read -r ns owner ouid; do
       continue
     else
       # The attempt is on the workload, or was acknowledged. One that landed unacknowledged (the sweep that sent it did not live to write the
-      # template) is acknowledged now, at the template the workload has. A mark of the version before this one holds a generation, which says
-      # nothing of the template: it is adopted the same way, at the template and uid the workload has now, with its time and count kept, so an
-      # upgrade rolls nothing by itself. What it cannot tell is a template that changed since: that is a later sweep's, never a roll made here.
+      # template) is acknowledged now, at the template and generation the workload has. A mark of the version before this one holds a generation
+      # and no template: it is adopted the same way, at the template, generation and uid the workload has now, with its time and count kept, so an
+      # upgrade rolls nothing by itself. A change made to the template between the mark and the adoption cannot be seen: its bare pods are then
+      # judged as the same incident (an error that says so, never a roll made here).
       if [ -z "$mtmpl" ]; then
-        mtmpl=$ltmpl
-        if [ -n "$mgen" ] && [ "$dry" = 1 ]; then echo "dapr-heal: the mark of $ns/$owner is of an older format: would be adopted at its workload's template"; fi
-        if [ -n "$mgen" ] && [ "$dry" != 1 ]; then echo "dapr-heal: the mark of $ns/$owner is of an older format: adopted at its workload's template"; fi
-        if [ "$dry" != 1 ] && ! write_mark "$mid" "$mpods" "$mtimev" "$mtmpl" "$mattempts"; then
+        legacy=0; if [ -n "$mgen" ]; then legacy=1; fi
+        mtmpl=$ltmpl; mgen=$lgen
+        if [ "$legacy" = 1 ] && [ "$dry" = 1 ]; then echo "dapr-heal: the mark of $ns/$owner is of an older format: would be adopted at its workload's template"; fi
+        if [ "$legacy" = 1 ] && [ "$dry" != 1 ]; then echo "dapr-heal: the mark of $ns/$owner is of an older format: adopted at its workload's template"; fi
+        if [ "$dry" != 1 ] && ! write_mark "$mid" "$mpods" "$mtimev" "$mtmpl" "$mgen" "$mattempts"; then
           echo "dapr-heal: the attempt $mid of $ns/$owner landed, but its mark $mark could not be written: not rolled" >&2
           failed=1
           continue
@@ -532,9 +554,10 @@ while IFS='|' read -r ns owner ouid; do
         echo "dapr-heal: $ns/$owner was rolled less than $COOLDOWN_MINUTES minutes ago and a pod of it is still without its sidecar: waiting"
         continue
       fi
-      if [ "$ltmpl" != "$mtmpl" ]; then
-        # The workload's template has changed since the attempt (a release, a rollback, a later rollout; a scale is not one): the bare pods are of a
-        # later revision, not the roll's replacements, so they are a new incident whatever their age and annotation, and get an attempt.
+      if [ "$ltmpl" != "$mtmpl" ] && [ "$lgen" != "$mgen" ]; then
+        # The workload's template has changed since the attempt (a release, a rollback, a later rollout): the bare pods are of a later revision, not
+        # the roll's replacements, so they are a new incident whatever their age and annotation, and get an attempt. Both must have moved: a scale
+        # moves the generation alone, and a digest that moved with no new generation (a default field a Kubernetes upgrade added) is no revision.
         echo "dapr-heal: $ns/$owner's template changed since its last attempt: its bare pods are a new incident"
       else
         # Same template, past the cooldown. A bare pod the attempt covered is still bare: the roll landed and did not fix it (the injector injects
@@ -556,7 +579,7 @@ while IFS='|' read -r ns owner ouid; do
         # still injects nothing (a webhook or certificate broken, failurePolicy Ignore) would be rolled every cooldown for ever: a second roll of
         # one incident is the last, and the third is an error until someone looks.
         if [ "$mattempts" -ge 2 ]; then
-          echo "dapr-heal: $ns/$owner was rolled $mattempts times for this incident (generation $mgen) and a pod of it is still without its sidecar: not rolled again" >&2
+          echo "dapr-heal: $ns/$owner was rolled $mattempts times for this incident and a pod of it is still without its sidecar: not rolled again" >&2
           failed=1
           continue
         fi
@@ -569,17 +592,24 @@ while IFS='|' read -r ns owner ouid; do
   # The mark is written before the patch is sent: a state folder that cannot be written must not leave a restart nothing remembers (every sweep
   # would send it again). The patch's answer then acknowledges it.
   id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
-  if ! write_mark "$id" "$uids" "$now" "" "$attempts"; then
+  if ! write_mark "$id" "$uids" "$now" "" "" "$attempts"; then
     echo "dapr-heal: $ns/$owner: the mark $mark cannot be written: not rolled" >&2
     failed=1
     continue
   fi
-  if tmpl=$(patch_id "$ns" "$owner" "$id" 2>"$state.err.$$"); then
+  prc=0
+  answer=$(patch_id "$ns" "$owner" "$id" 2>"$state.err.$$") || prc=$?
+  if [ "$prc" = 0 ]; then
+    read -r gen tmpl <<<"$answer"
     echo "dapr-heal: rolled $ns/$owner: a pod of it ran without its Dapr sidecar (attempt $id)"
-    if ! write_mark "$id" "$uids" "$now" "$tmpl" "$attempts"; then
+    if ! write_mark "$id" "$uids" "$now" "$tmpl" "$gen" "$attempts"; then
       echo "dapr-heal: the attempt $id was sent to $ns/$owner, but its acknowledgement could not be written to $mark: the next sweep acknowledges it" >&2
       failed=1
     fi
+  elif [ "$prc" = 2 ]; then
+    echo "dapr-heal: rolled $ns/$owner: a pod of it ran without its Dapr sidecar (attempt $id)"
+    echo "dapr-heal: the attempt $id was sent to $ns/$owner, but $(cat "$state.err.$$"): the next sweep acknowledges it" >&2
+    failed=1
   else
     echo "dapr-heal: rolling $ns/$owner failed: $(cat "$state.err.$$")" >&2
     failed=1
