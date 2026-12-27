@@ -139,8 +139,9 @@ live_recovered() {
 # A mark is removed when its workload is confirmed recovered or gone, never because a sweep saw no bare pod of it: during a Recreate rollout the
 # old pod is terminating (not counted) and its replacement does not exist yet. `prune_marks PRESENT` goes over the marks of workloads not in
 # PRESENT (the ones with a bare pod): a workload whose rollout is over, as `kubectl rollout status` reads it (observed generation current; ready,
-# available, updated and counted replicas as wanted, so no old pod is left; a StatefulSet's current revision the update revision), or that is
-# NotFound, loses its mark; one still rolling, or that cannot be read, keeps it (the latter fails the run).
+# available, updated and counted replicas as wanted, so no old pod is left; a RollingUpdate StatefulSet's current revision its update revision), or
+# that is NotFound, loses its mark; a StatefulSet's availability is not read, and a partitioned rollout, whose current revision never reaches the
+# update one, never counts as finished; one still rolling, or that cannot be read, keeps it (the latter fails the run).
 prune_marks() {
   local present=${1:-} mark f ns rest kind name owner out rc errf
   errf="$state.err.$$"
@@ -388,7 +389,7 @@ fi
 # One attempt at a workload: an id, written into its mark with the uids of the bare pods it covers and the time it was made, and patched onto the
 # workload's pod template as the annotation pronto.dev/dapr-heal-attempt (a changed template is a rolling restart). The patch answers with the
 # workload, whose template's digest and generation the mark then holds: that is the attempt acknowledged. A later change to the template (a release,
-# a rollback, another rollout, a manual `kubectl rollout restart`, which writes its own annotation there) is how a bare pod of a later revision is
+# a rollback to another template, another rollout, a manual `kubectl rollout restart`, which writes its own annotation there) is how a bare pod of a later revision is
 # told from the roll's own replacements, and it is read as one only when the digest and the generation both moved: the generation alone moves on a
 # scale, a paused flag and any other spec field too, and the digest alone can move when a Kubernetes upgrade adds or drops a default field nobody
 # wrote. The attempt annotation is left out of the digest, so it is the same before and after our own patch, when an unacknowledged attempt is
@@ -537,8 +538,9 @@ while IFS='|' read -r ns owner ouid; do
       # The attempt is on the workload, or was acknowledged. One that landed unacknowledged (the sweep that sent it did not live to write the
       # template) is acknowledged now, at the template and generation the workload has. A mark of the version before this one holds a generation
       # and no template: it is adopted the same way, at the template, generation and uid the workload has now, with its time and count kept, so an
-      # upgrade rolls nothing by itself. A change made to the template between the mark and the adoption cannot be seen: its bare pods are then
-      # judged as the same incident (an error that says so, never a roll made here).
+      # upgrade rolls nothing by itself, and a count of 1 is kept. A change made to the template between the mark and the adoption cannot be seen: its
+      # bare pods are then judged as the same incident: an error that says so when the mark covers them, and the one more roll the count allows
+      # (attempt 2) when it does not.
       if [ -z "$mtmpl" ]; then
         legacy=0; if [ -n "$mgen" ]; then legacy=1; fi
         mtmpl=$ltmpl; mgen=$lgen
