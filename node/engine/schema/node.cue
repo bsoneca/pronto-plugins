@@ -401,7 +401,6 @@ import (
 
 // Each kind a tenant's publisher writes, as the API group and resource an admission rule matches: the one table #PublisherKinds is read from.
 #PublisherResources: {
-	[string]: {group: string, resource: string}
 	"v1/Service":                                                  {group: "", resource: "services"}
 	"v1/ConfigMap":                                                {group: "", resource: "configmaps"}
 	"v1/Secret":                                                   {group: "", resource: "secrets"}
