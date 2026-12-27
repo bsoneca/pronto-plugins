@@ -543,7 +543,7 @@ function outerBox(el, st, pctx, C, type, hint) {
     else if (pctx.ta === "center" || pctx.ta === "right") alignH = pctx.ta;
   }
   if (kind === "row" && !pctx.wrap && grow > 0 && wpx !== null && wv === undefined) { wpx = null; stretch = true; weight = grow; }
-  let wrapMin = null, wrapMax = null;
+  let wrapMin = null, wrapMax = null, wMin = 0;
   const maxv = p["max-width"];
   if (maxv && maxv !== "none") {
     const mx = size(maxv, sctx);
@@ -558,7 +558,7 @@ function outerBox(el, st, pctx, C, type, hint) {
   if (minv && minv !== "auto" && minv !== "0") {
     const mn = size(minv, sctx);
     if (mn && mn.px !== undefined && mn.px > 0) {
-      const npx = borderBox ? mn.px : mn.px + padW;
+      const npx = wMin = borderBox ? mn.px : mn.px + padW;
       if (wpx !== null) wpx = Math.max(wpx, npx);
       else if (stretch) { if (availW < npx && weight === null) { wpx = npx; stretch = false; } }
       else wrapMin = npx;
@@ -609,6 +609,17 @@ function outerBox(el, st, pctx, C, type, hint) {
     if (mx && mx.px !== undefined) hMax = borderBox ? mx.px : mx.px + padH;
     else C.rep("max-height: " + maxh, sel);
   }
+  if (hMax !== null && hMin !== null) hMax = Math.max(hMax, hMin);
+  // A height cut by max-height takes the width with it only where the page leaves the width to the picture.
+  let capped = hMax !== null && hpx !== null && hpx > hMax;
+  if (capped) {
+    hpx = hMax;
+    if (natural && wv === "auto") {
+      wpx = Math.min(wpx, Math.max(wMin, Math.max(0, hMax - padH) * natural + padW));
+      fields.width.value = round(wpx);
+      capped = false;
+    }
+  }
   const background = C.noBg === el ? [] : backgroundOf(el, st, C);
   const aself = p["align-self"] && p["align-self"] !== "auto" ? p["align-self"] : null;
   const alignV = crossAlign(kind === "row" ? aself || pctx.ai : kind === "grid" ? aself || pctx.ai : null);
@@ -632,6 +643,16 @@ function outerBox(el, st, pctx, C, type, hint) {
     const ratio = parts.length === 2 ? parts[0] / parts[1] : parts[0];
     if (ratio > 0 && isFinite(ratio)) fields.aspect = { ratio: Math.round(ratio * 1000) / 1000 };
   }
+  // DivKit's ratio overrules a height, so a box it would make too high is given its height instead.
+  if (fields.aspect && hMax !== null) {
+    const full = weight !== null ? null : wpx !== null ? wpx : stretch ? availW : null;
+    if (full === null) C.rep("max-height with an aspect ratio and no known width", sel);
+    else if (full / fields.aspect.ratio > hMax) {
+      fields.height = { type: "fixed", value: round(hpx !== null && hv !== "auto" ? Math.max(hpx, hMin || 0) : hMax) };
+      delete fields.aspect;
+      capped = true;
+    }
+  }
 
   // --- spacing and paint
   const edge = (e) => {
@@ -653,7 +674,7 @@ function outerBox(el, st, pctx, C, type, hint) {
 
   const visible = background.length > 0 || !!bd.border || hpx !== null || hMin !== null || padH + padW > 0 || !!fields.aspect;
   const contentH = fields.height.type === "fixed" ? Math.max(0, fields.height.value - padH) : undefined;
-  return { fields, contentW, contentH, visible, auto, pads, wFixed: wpx };
+  return { fields, contentW, contentH, visible, auto, pads, wFixed: wpx, capped };
 }
 
 // ---------------------------------------------------------------- accessibility and actions
@@ -1294,9 +1315,11 @@ function imageDiv(el, st, pctx, C) {
     && !div.aspect && !div.paddings && !st.p["min-height"] && parseFloat(st.p["min-width"]) === 0 && st.p["flex-shrink"] !== "0" && !b.auto.l && !b.auto.r) {
     const wrap = { type: "container", id: div.id + "_w", orientation: "vertical", width: { type: "wrap_content", constrained: true }, height: { type: "wrap_content" } };
     for (const k of ["margins", "alignment_horizontal", "alignment_vertical"]) if (div[k]) { wrap[k] = div[k]; delete div[k]; }
-    div.aspect = { ratio: Math.round(w.value / h.value * 1000) / 1000 };
     div.width = { type: "match_parent" };
-    div.height = { type: "wrap_content" };
+    if (!b.capped) {
+      div.aspect = { ratio: Math.round(w.value / h.value * 1000) / 1000 };
+      div.height = { type: "wrap_content" };
+    }
     wrap.items = [{ type: "container", id: div.id + "_l", width: w, height: { type: "fixed", value: 0 }, items: [] }, div];
     return [wrap];
   }

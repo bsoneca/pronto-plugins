@@ -119,6 +119,10 @@ def painted(name, checks):
     return at
 
 
+def density():
+    return int(re.findall(r'\d+', shell('wm', 'density'))[-1]) / 160
+
+
 def shapes():
     """Two 3 by 1 pictures wider than the screen: narrowed to the page's width with their shape kept, the second beside a word."""
     narrowed, sharing, word = shown('Narrowed'), shown('Sharing'), find('Beside')
@@ -130,6 +134,11 @@ def shapes():
     assert abs(narrowed[0] - left) <= 4, f'Narrowed starts at {narrowed[0]}, not {left}'
     # "Beside" is one line, wider than it is high; broken over two it is not.
     assert word and word[2] - word[0] > 1.5 * (word[3] - word[1]) and word[2] <= sharing[0], f'Beside at {word} has no room beside {sharing}'
+    # max-height: 40px cuts both to one height; only the one with width: auto is narrowed for it.
+    low, flat, dp = shown('Low'), shown('Flat'), density()
+    for label, b, wide in [('Low', low, 120 * dp), ('Flat', flat, right - left)]:
+        assert abs(b[3] - b[1] - 40 * dp) <= 4 and abs(b[2] - b[0] - wide) <= 4, f'{label} is {b}, not {wide:.0f} by {40 * dp:.0f}'
+        print('ok  ', f'{label} is capped at {b}', flush=True)
 
 
 def type_in(label, text):
