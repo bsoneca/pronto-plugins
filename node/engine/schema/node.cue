@@ -209,8 +209,48 @@ import (
 }
 
 // The kinds a tenant's publisher may write, as `apiVersion/kind`, in the order of #PublisherResources: the subset of `operators.served` that
-// Studio's publisher Role covers (apps/studio/spec/tenants.cue `rules`). A kind outside it makes a tenant's release refuse before anything is written.
+// the publisher Role grants (#PublisherRole, below, made from the same table). A kind outside it makes a tenant's release refuse before anything is written.
 #PublisherKinds: [for k, _ in #PublisherResources {k}]
+
+// What a publisher's Kubernetes Role grants (PRONTO-2123), made from #PublisherResources: the Role is no list of its own, so a kind added to the table reaches it
+// with no second edit, and a kind outside the table (an Ingress, a PersistentVolumeClaim) is one the Role cannot hold.
+// The verbs on a kind it writes (every kind of the table), and the verbs on what it only reads.
+#PublisherVerbs:     ["get", "list", "watch", "create", "update", "patch", "delete"]
+#PublisherReadVerbs: ["get", "list", "watch"]
+
+// What the release only reads, never writes. On every release: the database's pods (release.nu `wait-primary`, and `wait-standbys` with more than one instance), the Dapr
+// sidecar check and the logs of a Job's pods. When a release fails: `rollout undo`, which lists a Deployment's ReplicaSets (rollback.nu), and the evidence printed first
+// (release.nu `rollout-evidence`). The Deployment, the Job and the database operator make these objects: the publisher writes none, so none of these is in
+// #PublisherResources. Do not remove one of these as "evidence only".
+#PublisherReads: [
+	{group: "", resources: ["pods", "pods/log"]},
+	{group: "apps", resources: ["replicasets"]},
+]
+
+// The Lease that serialises the releases of one namespace (nslease.nu `lease_name`): created to take it, then read, replaced, renewed and deleted by that name alone.
+#PublisherLease: {group: "coordination.k8s.io", resource: "leases", name: "pronto-release"}
+
+// The rules of a tenant's publisher Role, as RBAC PolicyRules: `rules` for a game's namespace, and `appRules` for an app's, which leaves out the whole verb set on Secrets
+// (an app's Secrets hold its database credentials) for a create and, on the Secrets named in `appSecretNames` alone, a get, update, patch and delete. Studio's Role (apps/studio/spec/tenants.cue) stays a
+// separate list until it adopts these, so a kind added to the table does not reach a live Role until then. One rule for each API group of the table, in the order the table first names it.
+#PublisherRole: {
+	appSecretNames: [string, ...string]
+	_groups: {for _, r in #PublisherResources {(r.group): _}}
+	rules: [
+		for g, _ in _groups {apiGroups: [g], resources: [for _, r in #PublisherResources if r.group == g {r.resource}], verbs: #PublisherVerbs},
+		for r in #PublisherReads {apiGroups: [r.group], resources: r.resources, verbs: #PublisherReadVerbs},
+		{apiGroups: [#PublisherLease.group], resources: [#PublisherLease.resource], verbs: ["create"]},
+		{apiGroups: [#PublisherLease.group], resources: [#PublisherLease.resource], resourceNames: [#PublisherLease.name], verbs: ["get", "update", "patch", "delete"]},
+	]
+	appRules: [
+		for r in rules {
+			if r.apiGroups != [""] {r}
+			if r.apiGroups == [""] {{apiGroups: r.apiGroups, verbs: r.verbs, resources: [for x in r.resources if x != "secrets" {x}]}}
+		},
+		{apiGroups: [""], resources: ["secrets"], verbs: ["create"]},
+		{apiGroups: [""], resources: ["secrets"], resourceNames: appSecretNames, verbs: ["get", "update", "patch", "delete"]},
+	]
+}
 
 // The OIDC issuers a tenant's release may name (every `OIDC_*_ISSUER` and `*_INTERNAL` of its auth settings), each as the exact origin: the
 // release registers its clients at the issuer from Studio's builder pod, which reaches the node's API and its pods, so a tenant's own
