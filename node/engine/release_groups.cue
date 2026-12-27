@@ -449,5 +449,7 @@ groups: {
 		"test_a_lost_job_over_a_dead_tunnel_is_not_tried_again",
 		"test_one_limit_covers_every_try_of_a_batch",
 		"test_only_the_lost_batch_among_several_is_baked_again",
+		"test_a_batch_of_one_target_whose_jobs_were_lost_is_baked_again",
+		"test_a_last_line_that_is_another_error_holding_the_words_is_not_tried_again",
 	]
 }

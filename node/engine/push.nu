@@ -421,10 +421,11 @@ const bake_batch = 6
 
 # The final line buildx prints when the buildkitd no longer knows a job of this build ("no such job"): the connection to it was
 # disturbed and it dropped the build's jobs, though it did not restart. Taken from the last line of the output and nowhere else,
-# for a build step can print the same words (a step's lines all start with `#<n>`).
+# for a build step can print the same words (a step's lines all start with `#<n>`). `target <t>: ` is there only when the bake has more
+# than one target.
 def lost-jobs [output: string]: nothing -> bool {
 	let last = ($output | lines | each {|l| $l | str replace -a (char cr) '' | str trim } | where {|l| $l != "" } | last 1)
-	($last | is-not-empty) and ($last | first) =~ '^ERROR: target [A-Za-z0-9_.-]+: failed to receive status: rpc error: code = NotFound desc = no such job [A-Za-z0-9]+$'
+	($last | is-not-empty) and ($last | first) =~ '^ERROR: (target [A-Za-z0-9_.-]+: )?failed to receive status: rpc error: code = NotFound desc = no such job [A-Za-z0-9]+$'
 }
 
 # How many times one batch is baked at most when the buildkitd loses its jobs, and how long it waits between two tries.
@@ -432,7 +433,7 @@ const bake_tries = 3
 const bake_retry_pause = 30sec
 
 # Bakes each of `batches` (lists of targets) in turn on the node's buildkitd, `argv` being `{|metadata-file batch| ...}` the command of one.
-# One batch whose bake ends on the lost-jobs line (`lost-jobs`) while the tunnel still answers is baked again after `pause`, up to `bake_tries` in
+# One batch whose bake ends on the lost-jobs line (`lost-jobs`) while the tunnel is still up is baked again after `pause`, up to `bake_tries` in
 # all; building again is safe, nothing is deployed yet. Every other failure ends at once, and so does a dead tunnel (its error is the tunnel's to
 # say, and a second try over it is useless). `limit` is the one clock of all of a batch's tries and pauses. A batch's metadata file is read only
 # after the try that wrote it succeeded; a batch already built is not baked again. Answers {merged: the digests of all batches, output: the lines
@@ -444,6 +445,7 @@ export def bake-batches [work: string, staged: string, fwd: record, batches: lis
 		let part = ($work | path join $"meta-($batch.index).json")
 		let deadline = ((date now) + $limit)
 		mut tries = 0
+		mut lost_tail = ""
 		loop {
 			$tries += 1
 			rm -f $part
@@ -453,15 +455,16 @@ export def bake-batches [work: string, staged: string, fwd: record, batches: lis
 			}
 			let text = ($output + $rb.output + (char nl))
 			let tail = ($text | lines | last 40 | str join (char nl))
-			if $rb.timed_out { error make {msg: $"docker buildx bake on the node's buildkitd did not finish in ($limit) and was stopped, with everything it had started. No verdict on this batch: nothing from it is confirmed as pushed, and a push may be partly done. The builder may still hold the work; run the release again.\n($tail)"} }
+			if $rb.timed_out { error make {msg: $"docker buildx bake on the node's buildkitd did not finish in ($limit) and was stopped, with everything it had started. No verdict on this batch: nothing from it is confirmed as pushed, and a push may be partly done. The builder may still hold the work; run the release again.(if $lost_tail != '' { $"\nThe batch had already lost its build jobs \(no such job) on try ($tries - 1); that try's last lines:\n($lost_tail)" } else { '' })\n($tail)"} }
 			if $rb.exit_code == 0 {
 				$merged = ($merged | merge (open $part))
 				$output = $text
 				break
 			}
 			if (lost-jobs $rb.output) and (tunnel alive $fwd.pid) and (tunnel answers $fwd.buildkit) {
-				if $tries >= $bake_tries { error make {msg: $"docker buildx bake on the node's buildkitd lost its build jobs \(no such job\) on every one of its ($tries) tries of batch ($batch.index + 1) of ($batches | length) \(($batch.item | str join ', ')\), though the ssh tunnel answered:\n($tail)"} }
-				print -e $"node: (stamp) batch ($batch.index + 1) of ($batches | length) \(($batch.item | str join ', ')\) lost its build jobs on the buildkitd \(no such job; the ssh tunnel still answers\): baking it again in ($pause), try ($tries + 1) of ($bake_tries)"
+				if $tries >= $bake_tries { error make {msg: $"docker buildx bake on the node's buildkitd lost its build jobs \(no such job\) on every one of its ($tries) tries of batch ($batch.index + 1) of ($batches | length) \(($batch.item | str join ', ')\), though the ssh tunnel is still up:\n($tail)"} }
+				print -e $"node: (stamp) batch ($batch.index + 1) of ($batches | length) \(($batch.item | str join ', ')\) lost its build jobs on the buildkitd \(no such job; the ssh tunnel is still up\): baking it again in ($pause), try ($tries + 1) of ($bake_tries)"
+				$lost_tail = $tail
 				sleep $pause
 			} else {
 				error make {msg: $"docker buildx bake on the node's buildkitd failed:\n($tail)(failed-step $text)(buildx-hint $text)"}
@@ -471,7 +474,7 @@ export def bake-batches [work: string, staged: string, fwd: record, batches: lis
 	{merged: $merged, output: $output}
 }
 
-# Builds the services images on the node's buildkitd and pushes them to its registry, tagged `tag`
+# Builds the services' images on the node's buildkitd and pushes them to its registry, tagged `tag`
 # (`release`, a preview's name, or `check`). Answers {<svc>: {tag, digest}}, the database's tag being
 # its Postgres major (CloudNativePG reads it as one). `fwd` is the tunnel's local ports.
 export def images [app_dir: string, node: record, fwd: record, services: list<string>, tag: string, lease: string = ""]: nothing -> record {
