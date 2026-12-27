@@ -1932,7 +1932,7 @@ export def check-door [node: record, gateway: string, --direct] {
 	}
 	let local = (tunnel free-ports 1 | first)
 	let log = (mktemp --tmpdir-path (scratch temp-dir) door-forward.XXXXXX | str trim)
-	let started = (^sh -c $"kubectl port-forward -n envoy-gateway-system 'service/($service.metadata.name)' '($local):($remote)' >'($log)' 2>&1 & echo $!" | complete)
+	let started = (^sh -c 'kubectl port-forward -n envoy-gateway-system "$1" "$2:$3" >"$4" 2>&1 & echo $!' sh $"service/($service.metadata.name)" $local $remote $log | complete)
 	if $started.exit_code != 0 { rm -f $log; error make {msg: $"kubectl port-forward did not start: ($started.stderr | str trim)"} }
 	let pid = ($started.stdout | str trim | into int)
 	let asked = (try {

@@ -895,8 +895,8 @@ import (
 	clock?: {
 		deployment: *false | bool
 		schedule: *"* * * * *" | =~"^(\\*|\\*/(1|2|3|4|5|6|10|12|15|20|30)) \\* \\* \\* \\*$"
-		// No quote, $, backtick, space, ? or # (PRONTO-2272): the script also gets it as an argument, never inside it.
-		path:     *"/poke" | =~"^/[A-Za-z0-9._~/-]*$"
+		// No quote, $, backtick, space, ? or # (PRONTO-2272): the script also gets it as an argument, never inside it. No `.` or `..` segment (PRONTO-2304), as in `files`.
+		path:     *"/poke" | (=~"^/[A-Za-z0-9._~/-]*$" & !~"(^|/)\\.\\.?(/|$)")
 	}
 	// Connects to the app's own database as one of `database.logins`, its URL in the variable `env` (an exporter's
 	// SQLEXPORTER_TARGET_DSN), read from the login's Secret.

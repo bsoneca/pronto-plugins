@@ -51,8 +51,8 @@ def open-tunnel [api: record, build: record, ports: record]: nothing -> record {
 		$"($ports.api):127.0.0.1:($api.remotePort)"
 		...(if ($ports | get -o buildkit) == null { [] } else { [$"($ports.buildkit):127.0.0.1:($build.buildkit.port)"] })
 		$"($ports.registry):127.0.0.1:($build.registry.port)"
-	] | each {|f| $"-L '($f)'" } | str join " "
-	let r = (^sh -c $"ssh -N -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o StreamLocalBindMask=0177 -o StreamLocalBindUnlink=yes ($forwards) '($api.ssh)' >'($log)' 2>&1 & echo $!" | complete)
+	] | each {|f| [-L $f] } | flatten
+	let r = (^sh -c 'log=$1; target=$2; shift 2; ssh -N -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o StreamLocalBindMask=0177 -o StreamLocalBindUnlink=yes "$@" "$target" >"$log" 2>&1 & echo $!' sh $log $api.ssh ...$forwards | complete)
 	if $r.exit_code != 0 { error make {msg: $"ssh did not start: ($r.stderr | str trim)"} }
 	{pid: ($r.stdout | str trim | into int), log: $log}
 }

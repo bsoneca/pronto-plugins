@@ -1115,7 +1115,7 @@ export def with-registry-forward [push_kubeconfig: string, body: closure]: nothi
 		let pod = {stdout: ($running | first | get metadata.name), stderr: "", exit_code: 0}
 		let local = (tunnel free-ports 1 | first)
 		let log = (mktemp --tmpdir-path (scratch temp-dir) registry-forward.XXXXXX | str trim)
-		let started = (^sh -c $"kubectl port-forward -n ($registry.namespace) 'pod/($pod.stdout | str trim)' '($local):($registry.podPort)' >'($log)' 2>&1 & echo $!" | complete)
+		let started = (^sh -c 'kubectl port-forward -n "$1" "$2" "$3:$4" >"$5" 2>&1 & echo $!' sh $registry.namespace $"pod/($pod.stdout | str trim)" $local $registry.podPort $log | complete)
 		if $started.exit_code != 0 { rm -f $log; error make {msg: $"kubectl port-forward did not start: ($started.stderr | str trim)"} }
 		let pid = ($started.stdout | str trim | into int)
 		let out = (try {

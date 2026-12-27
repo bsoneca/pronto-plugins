@@ -182,3 +182,39 @@ def test_a_tunnel_that_dies_mid_release_is_named [] {
 	assert equal $alive_msg "the release failed"
 	rm -rf $w.dir
 }
+
+def test_the_background_commands_take_their_values_as_arguments [] {
+	print "test the ssh tunnel, the door check's forward and the registry's forward hold a temp folder with a space and a quote as one argument each, start the process, and stop it by its pid (PRONTO-2304)..."
+	let w = (sandbox)
+	let odd = ($w.dir | path join "odd dir'q")
+	mkdir $odd
+	let lines = {|f| open --raw ($w.state | path join $f) | lines }
+	let run = {|body| with-env {TMPDIR: $odd} { in-world $w -c (script $w $"use ($engine_dir | path join tunnel.nu); use ($engine_dir | path join tenant.nu); ($body)") } }
+	# ssh: the socket's path is one forward, the host is the last argument, and the tunnel is closed when the body is done
+	let tun = (do $run "tunnel with-tunnel {ssh: 'deploy@node.example', remotePort: 6443} {buildkit: {port: 1234}, registry: {port: 5000}} {|fwd| print $fwd.pid }")
+	assert equal $tun.exit_code 0 $"($tun.stdout)\n($tun.stderr)"
+	let ssh = (open --raw ($w.dir | path join ssh.argv) | lines)
+	assert ($ssh | any {|l| ($l | str contains "odd dir'q/sock.") and ($l | str ends-with "/bk.sock:127.0.0.1:1234") }) $"the socket forward is one argument: ($ssh)"
+	assert equal ($ssh | last) "deploy@node.example"
+	assert equal ($ssh | where {|l| $l == "-L" } | length) 3 "one -L before each forward"
+	assert (not (alive ($tun.stdout | str trim | into int))) "the tunnel is stopped by its pid"
+	rm -f ($w.dir | path join ssh_started) # the fake nc answers while it exists: the forwards below answer only once kubectl is up
+	# the door check's forward: a Service, a local port and the Service's port, each its own argument; the forward is stopped and its log removed
+	let door = (do $run (inputs $w | append " check-door $node aprende-gateway" | str join))
+	assert equal $door.exit_code 0 $"($door.stdout)\n($door.stderr)"
+	let fwd = (do $lines portforward.argv)
+	assert equal ($fwd | first 4) ["port-forward" "-n" "envoy-gateway-system" "service/envoy-aprende-gateway"]
+	assert ($fwd | last | str replace -r '^[0-9]+:' '' | $in == "80") $fwd
+	assert (not ($w.state | path join portforward.pid | path exists)) "the door check's forward is stopped"
+	# the registry's forward
+	"" | save -f ($w.dir | path join push.kubeconfig)
+	let reg = (do $run $"tenant with-registry-forward '($w.dir | path join push.kubeconfig)' {|port| print $port }")
+	assert equal $reg.exit_code 0 $"($reg.stdout)\n($reg.stderr)"
+	let rfwd = (do $lines portforward.argv)
+	assert equal ($rfwd | length) 5
+	assert equal ($rfwd | first 2 | append $rfwd.3) ["port-forward" "-n" "pod/registry-x"]
+	assert ($rfwd | last | str starts-with ($reg.stdout | str trim)) $"the local port is the one the body got: ($rfwd)"
+	assert (not ($w.state | path join portforward.pid | path exists)) "the registry's forward is stopped"
+	assert equal (ls $odd | where name =~ "forward" | length) 0 "no forward log is left"
+	rm -rf $w.dir
+}

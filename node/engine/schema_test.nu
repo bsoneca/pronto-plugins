@@ -161,11 +161,15 @@ def test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_releas
 }
 
 def test_a_clock_path_cannot_carry_shell [] {
-	print "test a clock path with a quote, $(...), a backtick, a space, ; or a query is refused by the schema (PRONTO-2272)..."
-	for e in [clockPathQuote clockPathSubshell clockPathBacktick clockPathSpace clockPathQuery] {
+	print "test a clock path with a quote, $(...), a backtick, a space, ; or a query, or a . or .. segment, is refused by the schema (PRONTO-2272, PRONTO-2304)..."
+	for e in [clockPathQuote clockPathSubshell clockPathBacktick clockPathSpace clockPathQuery clockPathDot clockPathDotDotFirst clockPathDotDotLast clockPathDotMiddle] {
 		let r = (refused $e)
 		assert ($r | str contains "clock.path") $"($e): ($r)"
 	}
+	# a name that only contains dots is no segment of dots (PRONTO-2304)
+	let ok = (cue-in export ./node/engine/tests/refused -e clockPathsOk --out json)
+	assert equal $ok.exit_code 0 $ok.stderr
+	assert equal ($ok.stdout | from json) ["/poke" "/a.b" "/..a" "/a/b.c/..d" "/"]
 }
 
 def test_a_clock_schedule_is_an_interval_of_the_hour [] {
