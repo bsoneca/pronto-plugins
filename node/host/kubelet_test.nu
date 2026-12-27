@@ -357,11 +357,11 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 		}
 		let all = ({read: 1hr, wait: 1hr, rollback: 1hr} | merge ($limits | reject -o step -o nap))
 		if ($limits | is-empty) {
-			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause $pause } catch {|e| {code: 99, msg: $e.msg} }
+			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause $pause } catch {|e| print --stderr $"scenario ($mode): the run threw: ($e.msg)"; {code: 99, msg: $e.msg} }
 		} else if $realclock {
-			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause $pause --limits $all } catch {|e| {code: 99, msg: $e.msg} }
+			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause $pause --limits $all } catch {|e| print --stderr $"scenario ($mode): the run threw: ($e.msg)"; {code: 99, msg: $e.msg} }
 		} else {
-			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause $pause --limits $all --clock $fake } catch {|e| {code: 99, msg: $e.msg} }
+			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause $pause --limits $all --clock $fake } catch {|e| print --stderr $"scenario ($mode): the run threw: ($e.msg)"; {code: 99, msg: $e.msg} }
 		}
 	})
 	let read = {|f| if ($f | path exists) { open --raw $f } else { null } }
@@ -878,16 +878,16 @@ def test_the_run_has_a_time_limit_and_the_rollback_keeps_its_own [] {
 	assert equal $reason_none.code 99 $"reason_none: ($reason_none | reject kubectl | to nuon)"
 	assert str contains $reason_none.msg "the new file is removed (there was no previous file)"
 	assert (not ($reason_none.msg | str contains "the previous file is back"))
-	# A marker that cannot be read when the rollback's limit runs out: the timeout message stays and says what could not be read.
 	# ssh itself failing on that marker read: the run stops as an ssh failure with no further login (the lock is left to expire), and keeps the timeout text.
 	let ok_calls = (scenario noapi {live: "good: file\n", pending: "rollback-had\n", prev: "good: file\n"} --limits {rollback: 2500ms} --polls 50)
-	let s255 = (scenario ssh255marker {live: "good: file\n", pending: "rollback-had\n", prev: "good: file\n"} --limits {rollback: 2500ms} --polls 50 --envs {})
+	let s255 = (scenario ssh255marker {live: "good: file\n", pending: "rollback-had\n", prev: "good: file\n"} --limits {rollback: 2500ms} --polls 50)
 	assert equal $s255.code 99 $"s255: ($s255 | reject kubectl | to nuon)"
 	assert str contains $s255.msg "ssh failed, stopping"
 	assert str contains $s255.msg "the rollback ran out of time"
 	assert str contains $s255.msg "left to expire"
 	assert equal $s255.lock true "no login is made to release the lock"
 	assert (($s255.ssh_calls) < ($ok_calls.ssh_calls)) $"ssh calls ($s255.ssh_calls) against ($ok_calls.ssh_calls)"
+	# A marker that cannot be read when the rollback's limit runs out: the timeout message stays and says what could not be read.
 	let unread = (scenario noapi {live: "good: file\n", pending: "rollback-had\n", prev: "good: file\n"} --limits {rollback: 2500ms} --polls 50 --envs {CATFAIL: "1"})
 	assert equal $unread.code 99 $"unread: ($unread | reject kubectl | to nuon)"
 	assert str contains $unread.msg "the rollback ran out of time"

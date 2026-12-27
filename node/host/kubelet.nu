@@ -512,13 +512,13 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 		let r = (read-settled $node $want $polls $pause $lock (span $clock "rollback" $limits.rollback))
 		if ($r | get -o timedout | default false) {
 			# What is on disk depends on whether there was a previous file: the marker says (rollback-had or rollback-none).
-			# A marker that cannot be read (the command failing; sh itself throws when ssh cannot start) never replaces this message: it says the
-			# state could not be read. ssh's own failure (255) starts the message as an ssh failure, so the run makes no further login.
+			# A marker read that fails never replaces this message; only ssh failing to start does, because sh throws. ssh's own failure (255)
+			# starts the message as an ssh failure, so the run makes no further login.
 			let m = (sh $node $"cat '($pending)'")
 			let phase = ($m.stdout | str trim)
 			let left = (if $m.exit_code != 0 { $"what is on disk could not be read \(($m.stderr | str trim)\): check ($pending) and ($prev) by hand" } else if $phase == "rollback-had" { $"the previous file is back and ($pending) and ($prev) are kept" } else if $phase == "rollback-none" { $"the new file is removed \(there was no previous file\) and ($pending) is kept" } else { $"the marker holds ($phase | to json --raw), so what is on disk is not known: check ($pending) and ($prev) by hand" })
-			let head = (if $m.exit_code == 255 { "k3s-kubelet: ssh failed, stopping: " } else { "" })
-			error make {msg: $"($head)k3s-kubelet: the rollback ran out of time \(its limit is ($limits.rollback)\): k3s was restarted, but the kubelet was not seen answering \(($r.said)\); ($left): apply again once k3s is up"}
+			let head = (if $m.exit_code == 255 { "ssh failed, stopping: " } else { "" })
+			error make {msg: $"k3s-kubelet: ($head)the rollback ran out of time \(its limit is ($limits.rollback)\): k3s was restarted, but the kubelet was not seen answering \(($r.said)\); ($left): apply again once k3s is up"}
 		}
 		$r.state != "unreadable"
 	}
