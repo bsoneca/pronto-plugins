@@ -1,10 +1,11 @@
 // Run a registered gate on its starting tree, then on the same tree with a
 // proposed patch. The patch is hostile code. Each gate step runs under
-// hostile.sb, as the root of a run the harness's macOS owner ends within one
-// deadline, with every process it can attribute to the run. The verdict is the exit status
-// this process observes, never the steps' output, which is capped and deleted
-// with the run. Patched code still sets the exit status of a step that runs
-// it: kept.js's planted defects judge whether a pass means anything.
+// hostile.sb as the macOS account that account.sh makes, which has nothing of
+// its own, and within one deadline. Everything the account runs is ended after
+// each step. The verdict is the exit status this process observes, never the
+// steps' output, which is capped and deleted with the run. Patched code still
+// sets the exit status of a step that runs it: kept.js's planted defects judge
+// whether a pass means anything.
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
@@ -12,17 +13,96 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const LIMIT = 1 << 20;
 const GIT = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' };
 
-// The owner keeps its ledger in a private pool, so no live run on the Mac
-// makes it run the step as a plain child.
-let owner;
-async function slot() {
-  if (!owner) {
-    const pool = Deno.makeTempDirSync({ dir: '/private/tmp', prefix: 'hostile-owner.' });
-    Deno.env.set('STACK_POOL', pool);
-    globalThis.addEventListener('unload', () => Deno.removeSync(pool, { recursive: true }));
-    owner = await import('../harness/files/tests/slot.ts');
+export const ACCOUNT = '_pronto_evolution';
+export const BASE = '/private/var/pronto-evolution';
+const SUDO = ['/usr/bin/sudo', '-n', '-u', ACCOUNT];
+const PLAIN = { clearEnv: true, env: { PATH: '/usr/bin:/bin', COPYFILE_DISABLE: '1' }, cwd: '/' };
+
+// A trusted command as the account, outside the sandbox.
+export function as(...cmd) {
+  const { success, stdout } = new Deno.Command(SUDO[0], { ...PLAIN, args: [...SUDO.slice(1), ...cmd], stdin: 'null' }).outputSync();
+  return { success, stdout: new TextDecoder().decode(stdout) };
+}
+const must = (...cmd) => { if (!as(...cmd).success) throw new Error(`${cmd[0]} failed as ${ACCOUNT}`); };
+
+// The account's uid, when the owner may run commands as it.
+export function account() {
+  const uid = Number(as('/usr/bin/id', '-u').stdout.trim() || NaN);
+  return Number.isInteger(uid) && uid >= 350 && uid < 390 ? uid : null;
+}
+
+// The account runs one controller's steps at a time, until that controller exits.
+let held;
+export async function hold() {
+  if (held) return;
+  const dir = `${Deno.env.get('HOME')}/Library/Caches/pronto-evolution`;
+  Deno.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = Deno.openSync(`${dir}/account.lock`, { write: true, create: true });
+  await file.lock(true);
+  held = file;
+}
+
+// What the account runs, by real or effective id. macOS keeps helpers of its
+// own for any account, from folders where hostile.sb starts nothing. If its
+// process-exec rules ever allow one of these folders, a patch could hide there.
+let proc;
+export function members(uid) {
+  proc ??= Deno.dlopen('/usr/lib/libproc.dylib', { proc_pidpath: { parameters: ['i32', 'buffer', 'u32'], result: 'i32' } });
+  const ps = spawnSync('/bin/ps', ['-axo', 'uid=,ruid=,pid=,stat='], { encoding: 'utf8' });
+  if (ps.status !== 0 || !ps.stdout) throw new Error('Cannot list the processes');
+  return ps.stdout.trim().split('\n').map(line => line.trim().split(/\s+/))
+    .filter(([user, real, , stat]) => [Number(user), Number(real)].includes(uid) && !stat.startsWith('Z'))
+    .map(([, , pid]) => Number(pid))
+    .filter(pid => {
+      const path = new Uint8Array(4096);
+      const size = proc.symbols.proc_pidpath(pid, path, path.length);
+      return !/^\/(?:usr\/sbin|usr\/libexec|System)\//.test(new TextDecoder().decode(path.subarray(0, Math.max(size, 0))));
+    });
+}
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Ends all of it. A process may start another as it dies, so this looks again.
+export async function end(uid) {
+  for (let round = 0; round < 25; round++) {
+    const pids = members(uid);
+    if (!pids.length) return true;
+    as('/bin/kill', '-KILL', ...pids.map(String));
+    await sleep(100);
   }
-  return owner;
+  return false;
+}
+
+// Copies a directory of the owner's into a new one of the account's.
+export function place(source, target) {
+  must('/bin/mkdir', '-p', '-m', '700', target);
+  const copy = new Deno.Command('/bin/sh', { ...PLAIN, stdin: 'null', args: ['-c',
+    'set -o pipefail; source=$1 target=$2; shift 2; /usr/bin/tar -cf - -C "$source" . | "$@" /usr/bin/tar -xpf - -C "$target"', 'place', source, target, ...SUDO] }).outputSync();
+  if (!copy.success) throw new Error(`Cannot copy ${source} to ${ACCOUNT}`);
+}
+
+// A folder of the account's for one controller: the launcher, the probe and
+// their own Deno, out of every step's reach, and a copy of each tool.
+export function prepare({ tools, path }) {
+  const dir = `${BASE}/run.${crypto.randomUUID()}`;
+  must('/bin/mkdir', '-m', '700', dir);
+  const own = Deno.makeTempDirSync({ dir: '/private/tmp', prefix: 'hostile-own.' });
+  try {
+    Deno.copyFileSync(Deno.realPathSync(Deno.execPath()), `${own}/deno`);
+    for (const name of ['hostile-launch.js', 'hostile-probe.js']) Deno.copyFileSync(new URL(`./${name}`, import.meta.url), `${own}/${name}`);
+    place(own, `${dir}/own`);
+  } finally { Deno.removeSync(own, { recursive: true }); }
+  const placed = tools.map((tool, i) => { place(tool, `${dir}/tool${i}`); return `${dir}/tool${i}`; });
+  const moved = path.split(':').map(entry => {
+    const i = tools.findIndex(tool => entry === tool || entry.startsWith(`${tool}/`));
+    return i < 0 ? entry : placed[i] + entry.slice(tools[i].length);
+  });
+  return { dir, own: `${dir}/own`, tools: placed, path: moved.join(':') };
+}
+export function discard(dir) {
+  if (!dir.startsWith(`${BASE}/run.`)) throw new Error(`Not a run of the account: ${dir}`);
+  as('/usr/bin/chflags', '-R', 'nouchg,nouappnd', dir);
+  as('/bin/chmod', '-R', 'u+rwx', dir);
+  if (!as('/bin/rm', '-rf', dir).success) console.error(`hostile: ${dir} left behind`);
 }
 
 // A patch whose diff the reviewer would not see in full is refused unrun.
@@ -86,50 +166,57 @@ async function free({ base, count }) {
   return true;
 }
 
-// lsof sees this user's listeners only. One that is not in the run is an intruder.
-function intruder(sys, rootpid, { base, count }) {
+// lsof sees the owner's listeners only, and no step runs as the owner, so any
+// on the run's ports is an intruder.
+function intruder({ base, count }) {
   const out = spawnSync('/usr/sbin/lsof', ['-nP', '-a', `-iTCP:${base}-${base + count - 1}`, '-sTCP:LISTEN', '-Fp'], { encoding: 'utf8' });
-  const pids = out.stdout.split('\n').filter(line => line.startsWith('p')).map(line => Number(line.slice(1)));
-  if (!pids.length) return false;
-  const rows = new Map(sys.table().rows.map(row => [row.pid, row]));
-  return pids.some(pid => rows.get(pid)?.responsible !== rootpid);
+  return /^p\d/m.test(out.stdout ?? '');
 }
 
-// One gate step. `own: false`, `sandbox: false` and `deadline: Infinity`
-// remove a protection, which only the hostile fixtures do.
-export async function step({ root, cmd, sb, path, ports, deadline, log, own = true, sandbox = true }) {
+// The first 1 MiB of a stream. The rest is read and dropped, so a patch can
+// neither fill the disk nor block on its output.
+async function capped(stream, file) {
+  const out = Deno.openSync(file, { write: true, create: true, truncate: true, mode: 0o600 });
+  let left = LIMIT;
+  try {
+    for await (const chunk of stream) {
+      const part = chunk.subarray(0, left);
+      for (let done = 0; done < part.length;) done += out.writeSync(part.subarray(done));
+      left -= part.length;
+    }
+  } finally { out.close(); }
+}
+
+// One gate step in `root`, a folder of the account's. `own: false`, `sandbox:
+// false`, `launchd: true` and `deadline: Infinity` remove a protection, which
+// only the hostile fixtures do.
+export async function step({ uid, place: { own: launcher }, root, cmd, sb, path, ports, deadline, log, own = true, sandbox = true, launchd = false }) {
+  await hold();
+  if (members(uid).length) return { exit: 125, outcome: 'occupied' };
   const remaining = deadline - Date.now();
   if (remaining <= 0) return { exit: 124, outcome: 'timeout' };
-  // The output goes through a pipe to a capped file: a patch cannot fill the disk.
-  const argv = ['/bin/sh', '-c', 'set -o pipefail; "$@" < /dev/null 2>&1 | /usr/bin/head -c 1048576 > "$0"', log,
-    '/usr/bin/env', '-i', `HOME=${root}/home`, `TMPDIR=${root}/tmp/`, `PATH=${path}`, `DENO_DIR=${root}/deno`, 'DENO_NO_UPDATE_CHECK=1',
-    ...sandbox ? ['/usr/bin/sandbox-exec', '-D', `ROOT=${root}`, '-f', sb] : [], ...cmd];
-  if (!own) {
-    const child = new Deno.Command(argv[0], { args: argv.slice(1), cwd: `${root}/repo`, stdin: 'null' }).spawn();
-    const timer = Number.isFinite(remaining) ? setTimeout(() => child.kill('SIGKILL'), remaining) : undefined;
-    const status = await child.status;
-    clearTimeout(timer);
-    return { exit: status.code, outcome: status.signal ? 'timeout' : status.code ? 'failed' : 'passed' };
-  }
-  const { ownRun, ownSys } = await slot();
-  const sys = ownSys();
-  const rootOut = `${log}.root`;
-  const control = {};
-  let intruded = false;
-  const watch = setInterval(() => {
-    let rootpid = 0;
-    try { rootpid = Number(Deno.readTextFileSync(rootOut).split(' ')[0]); } catch { return; }
-    if (rootpid && intruder(sys, rootpid, ports)) { intruded = true; control.stop?.(124); }
-  }, 250);
-  try {
-    const result = await ownRun(argv, {
-      sys, control, rootOut, cwd: `${root}/repo`, pgroup: true, grace: 1000, termMs: 1000,
-      timeoutMs: Number.isFinite(remaining) ? remaining : undefined, what: 'Evolution hostile step',
-    });
-    const outcome = !result.owned ? 'unowned' : intruded ? 'intrusion' : result.code === 124 ? 'timeout' :
-      result.leftovers.length || result.failed.length ? 'leftover' : result.code === 0 ? 'passed' : 'failed';
-    return { exit: result.code, outcome };
-  } finally { clearInterval(watch); }
+  const env = { HOME: `${root}/home`, TMPDIR: `${root}/tmp/`, PATH: path, DENO_DIR: `${root}/deno`, DENO_NO_UPDATE_CHECK: '1' };
+  const argv = [...sandbox ? ['/usr/bin/sandbox-exec', '-D', `ROOT=${root}`, '-p', sb] : [], '/usr/bin/env', ...cmd];
+  // The launcher runs outside the sandbox, so its cache is one no step can write.
+  const child = new Deno.Command(SUDO[0], { ...PLAIN, stdin: 'null', stdout: 'piped', stderr: 'null', args: [...SUDO.slice(1),
+    '/usr/bin/env', '-i', `HOME=${launcher}`, `DENO_DIR=${launcher}/cache`, 'DENO_NO_UPDATE_CHECK=1', `${launcher}/deno`, 'run', '--no-config', '--no-lock', '-A',
+    `${launcher}/hostile-launch.js`, JSON.stringify({ cwd: `${root}/repo`, argv: ['/bin/sh', '-c', 'exec "$@" 2>&1', 'step', ...argv], env, launchd })] }).spawn();
+  const output = capped(child.stdout, log);
+  let why = null, stopping;
+  const stop = reason => { why ??= reason; stopping ??= end(uid); };
+  const timer = Number.isFinite(remaining) ? setTimeout(() => stop('timeout'), remaining) : undefined;
+  const watch = setInterval(() => { if (intruder(ports)) stop('intrusion'); }, 250);
+  const status = await child.status;
+  clearTimeout(timer);
+  clearInterval(watch);
+  if (!own) { await output; return { exit: status.code, outcome: status.code ? 'failed' : 'passed' }; }
+  // What is still exiting gets a second. Anything after that was left behind.
+  let left = true;
+  for (let i = 0; i < 10 && !why && (left = members(uid).length > 0); i++) await sleep(100);
+  await stopping;
+  if (!await end(uid)) throw new Error(`Processes of ${ACCOUNT} cannot be ended`);
+  await output;
+  return { exit: why ? 124 : status.code, outcome: why ?? (left ? 'leftover' : status.code === 0 ? 'passed' : 'failed') };
 }
 
 const git = (repo, args, input) => spawnSync('git', ['-C', repo, ...args], { input, env: { ...GIT, PATH: '/usr/bin:/bin' }, encoding: 'buffer' });
@@ -138,7 +225,7 @@ const git = (repo, args, input) => spawnSync('git', ['-C', repo, ...args], { inp
 // then every step in order until one does not pass.
 async function gate(control, name, patch, run) {
   const root = `${control}/${name}`;
-  for (const dir of [root, `${root}/home`, `${root}/tmp`]) Deno.mkdirSync(dir, { mode: 0o700 });
+  Deno.mkdirSync(root, { mode: 0o700 });
   if (spawnSync('/bin/cp', ['-cR', `${run.source}/`, `${root}/repo`]).status !== 0) throw new Error('Cannot copy the source');
   git(`${root}/repo`, ['init', '-q', '--template=']);
   git(`${root}/repo`, ['add', '-fA', '.']);
@@ -151,16 +238,17 @@ async function gate(control, name, patch, run) {
   for (const [, a, b] of raw.matchAll(/^:(\d+) (\d+) /gm)) {
     if (![a, b].every(mode => ['000000', '100644', '100755'].includes(mode))) return { tree, outcome: 'refused', reason: 'mode' };
   }
-  // No Seatbelt profile closes these, so a patch does not run while the
-  // probe finds one open: another process's arguments and environment, a
-  // child that disclaims the owner, and launchd's jobs.
+  // The account gets a copy. This process never reads a tree a step has written.
+  const copy = `${run.place.dir}/${name}`;
+  place(root, copy);
+  must('/bin/mkdir', '-m', '700', `${copy}/home`, `${copy}/tmp`);
+  // No Seatbelt profile closes these, so a patch does not run while the probe
+  // finds one open: the owner's arguments and environment, and launchd's jobs.
   if (patch) {
-    const deno = Deno.realPathSync(Deno.execPath());
-    const sb = `${control}/probe.sb`;
-    Deno.writeTextFileSync(sb, profile({ tools: [...run.tools, deno.slice(0, deno.lastIndexOf('/'))], ports: run.ports }));
-    Deno.copyFileSync(new URL('./hostile-probe.js', import.meta.url), `${root}/probe.js`);
+    const { own } = run.place;
+    const sb = profile({ tools: [...run.place.tools, own], ports: run.ports });
     const log = `${control}/${name}.probe`;
-    const probe = await step({ ...run, sb, root, cmd: [deno, 'run', '--no-config', '-A', `${root}/probe.js`, String(Deno.pid)], log, deadline: Date.now() + 20000 });
+    const probe = await step({ ...run, sb, root: copy, cmd: [`${own}/deno`, 'run', '--no-config', '--no-lock', '-A', `${own}/hostile-probe.js`, String(Deno.pid), String(Deno.uid())], log, deadline: Date.now() + 20000 });
     let exposed = ['probe'];
     try { if (probe.outcome === 'passed') exposed = JSON.parse(Deno.readTextFileSync(log).trim().split('\n').at(-1)); } catch { /* fail closed */ }
     if (!Array.isArray(exposed)) exposed = ['probe'];
@@ -170,7 +258,7 @@ async function gate(control, name, patch, run) {
   for (const [index, cmd] of run.steps.entries()) {
     if (!await free(run.ports)) return { tree, steps, outcome: 'busy' };
     const log = `${control}/${name}.${index}.log`;
-    const result = await step({ ...run, root, cmd, log, own: run.own, deadline: run.deadline });
+    const result = await step({ ...run, root: copy, cmd, log });
     steps.push(result);
     if (result.outcome !== 'passed') break;
   }
@@ -179,12 +267,18 @@ async function gate(control, name, patch, run) {
 
 // `source` is a directory the controller verified against the registered tree.
 // Each arm has its own deadline. A start that fails its own gate is no case.
+// Without the account nothing runs, not even the start.
 export async function judge({ source, patch, steps, tools, path, ports, deadlineMs }) {
+  const uid = account();
+  if (uid === null) return { outcome: 'refused', reason: 'account' };
+  await hold();
+  // A controller that was killed may have left its step running.
+  if (!await end(uid)) throw new Error(`Processes of ${ACCOUNT} cannot be ended`);
   const control = Deno.makeTempDirSync({ dir: '/private/tmp', prefix: 'hostile.' });
+  let placed;
   try {
-    const sb = `${control}/profile.sb`;
-    Deno.writeTextFileSync(sb, profile({ tools, ports }));
-    const run = { source, steps, tools, path, ports, sb };
+    placed = prepare({ tools, path });
+    const run = { source, steps, uid, place: placed, path: placed.path, ports, sb: profile({ tools: placed.tools, ports }) };
     const start = await gate(control, 'start', null, { ...run, deadline: Date.now() + deadlineMs });
     if (start.outcome !== 'passed') return { outcome: 'refused', reason: 'start', start };
     const why = readable(patch);
@@ -193,6 +287,7 @@ export async function judge({ source, patch, steps, tools, path, ports, deadline
     const revision = await gate(control, 'revision', patch, { ...run, deadline: Date.now() + deadlineMs });
     return { outcome: revision.outcome, start, patch: digest, revision };
   } finally {
+    if (placed) discard(placed.dir);
     spawnSync('/bin/chmod', ['-R', 'u+rwx', control]);
     try { Deno.removeSync(control, { recursive: true }); } catch (error) { console.error(`hostile: ${control} left behind: ${error.message}`); }
   }
