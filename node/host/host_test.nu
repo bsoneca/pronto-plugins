@@ -76,7 +76,7 @@ def tmp []: nothing -> string { mktemp --directory --tmpdir node-host-XXXXXX }
 
 # A stand-in docker: `images` are [ref, hours ago | text], `sizes` is `system df`'s column, `rm` of a ref in
 # `stuck` fails. Returns {code, out, calls, would}.
-def run-gc [host: record, images: list, sizes: list<string>, stuck: list<string>, args: list<string>]: nothing -> record {
+def run-gc [host: record, images: list, sizes: list<string>, stuck: list<string>, args: list<string>, locale: string = "C"]: nothing -> record {
 	let dir = (tmp)
 	let go_time = {|h| (date now | date to-timezone utc) - ($h * 1hr) | format date "%Y-%m-%d %H:%M:%S.456789 +0000 UTC" }
 	($images | each {|i| $i.0} | str join "\n") + "\n" | save --raw ($dir | path join refs)
@@ -96,7 +96,12 @@ case "$1 $2" in
 esac
 '## | save --raw ($dir | path join docker)
 	chmod 755 ($dir | path join docker)
-	let r = (with-env {PATH: $"($dir):/usr/bin:/bin", DOCKER_GC_ENV: ($dir | path join gc.env)} { ^/bin/bash ($here | path join docker-gc.sh) ...$args | complete })
+	# A stand-in awk as awk is where the decimal mark is a comma: unless LC_ALL is C, "80.7" reads as 80. It hands over to the real awk.
+	'#!/bin/bash
+if [ "${LC_ALL:-C}" != C ]; then sed -E "s/\.[0-9]+//g" | /usr/bin/awk "$@"; else exec /usr/bin/awk "$@"; fi
+' | save --raw ($dir | path join awk)
+	chmod 755 ($dir | path join awk)
+	let r = (with-env {PATH: $"($dir):/usr/bin:/bin", DOCKER_GC_ENV: ($dir | path join gc.env), LC_ALL: $locale} { ^/bin/bash ($here | path join docker-gc.sh) ...$args | complete })
 	let out = $r.stdout + $r.stderr
 	let calls = (open --raw ($dir | path join calls) | lines | where {|l| $l != ""})
 	rm -rf $dir
@@ -188,6 +193,11 @@ def test_the_cleanup_goes_on_past_an_image_it_cannot_remove_and_fails_over_the_c
 	let over = (run-gc (defaults) [] ["80.7GB" "0B" "0B" "39.4GB"] [] [])
 	assert equal $over.code 1
 	assert str contains $over.out "over the cap of 120GB"
+	# The sum is the same where the decimal mark is a comma (run-gc's stand-in awk drops the decimals unless LC_ALL is C): 80.7 + 39.4
+	# is over 120 only if both decimals count.
+	let comma = (run-gc (defaults) [] ["80.7GB" "0B" "0B" "39.4GB"] [] [] "pt_BR.UTF-8")
+	assert equal $comma.code 1 "over the cap under a decimal-comma locale"
+	assert str contains $comma.out "over the cap of 120GB"
 	# A tag time no run can read would keep every image for ever, so the unit fails.
 	let zero = (run-gc (defaults) [["localhost:5000/zero:a" "0001-01-01 00:00:00 +0000 UTC"]] ["1GB"] [] [])
 	assert equal $zero.code 1
