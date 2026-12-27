@@ -1060,6 +1060,8 @@ _journeysHours: {
 		// A message longer than 2000 characters is never scanned: it is a fixed marker, so no cut can leave part of a credential.
 		[
 			{name: "a message past 2000 characters is a marker", in: strings.Repeat("x ", 1001), out: "<too long>"},
+			{name: "a message of 2001 characters is a marker", in: strings.Repeat("x ", 1000) + "x", out: "<too long>"},
+			{name: "an emoji is one character: a long query of them is cut, not a marker", in: "call?k=" + strings.Repeat("\U0001F600", 1500), out: "call"},
 			{name: "a long run of a credential is a marker, not its token", in: "key " + strings.Repeat("k", 2100), out: "<too long>"},
 			{name: "a message of exactly 2000 characters is still read and cut", in: strings.Repeat("x ", 1000), out: strings.Repeat("x ", 100)},
 		],

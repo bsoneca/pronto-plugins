@@ -297,7 +297,12 @@ if (!globalThis.__prontoJourneys) {
 		const error = thrown instanceof Error;
 		const expanded = globalThis.__prontoObjectErrorDetail === true && !error && thrown !== null && typeof thrown === "object";
 		const detail = expanded ? detailOf(thrown) : error ? thrown : { message: typeof thrown === "string" ? thrown : "" };
-		const bounded = (value) => String(value ?? "").length > MESSAGE_SCAN ? TOO_LONG : clean(value);
+		// The value becomes text once, and what is read is that text. Characters are counted as the collector counts them (an
+		// emoji is one, two UTF-16 units): over twice the limit in units is too long whatever it is, else the count decides.
+		const bounded = (value) => {
+			const text = String(value ?? "");
+			return text.length > 2 * MESSAGE_SCAN || [...text].length > MESSAGE_SCAN ? TOO_LONG : clean(text);
+		};
 		const text = bounded(detail.message) || (expanded ? "" : bounded(fallback));
 		const original = objectCodes(text, expanded);
 		const capped = original.slice(0, ERROR_TEXT);
