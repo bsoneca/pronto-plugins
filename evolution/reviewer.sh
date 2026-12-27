@@ -206,11 +206,16 @@ case ${1:-} in
       CODEX_REVIEW_WRAPPER="$out/bin/codex-review" CODEX_REVIEW_READY="$out/ready" CODEX_REVIEW_SUDO='' \
       /usr/bin/sandbox-exec -D "SCRATCH=$out" -D "PROXY_PORT=$port" -f "$here/reviewer.sb" \
       bash "$out/review.sh" practices "$base" "$head" "$out/review") > "$out/review.log" 2>&1 || rc=$?
-    # A refusal after the run leaves no payload behind.
-    drop() { rm -f "$out/payload" "$out/call.args"; refuse "$@"; }
+    # A refusal after the run leaves no payload or input behind.
+    drop() { rm -f "$out/payload" "$out/review/input.txt" "$out/call.args"; refuse "$@"; }
     # Without the pinned-copy list, or with a GitHub answer missing from it, review.sh sends copies the real reviewer may leave out.
     if [ -s "$out/gh.failed" ] || grep -q -e '^review: no pinned-copy list' -e '^review: harness.sh listed a path outside' -e '^pin: .*could not say' "$out/review.log"; then
       drop "the pinned-copy list could not be made whole, so this input may differ from the real one ($out/review.log)"
+    fi
+    # harness.sh looks for a pin move's merges among pronto-plugins' newest closed pull requests, so a move it vouches for today it may
+    # refuse later, and the same case would get another input. Its one line does not say which refusals last, so all are refused.
+    if grep -q '^harness: .* reviewed in full$' "$out/review.log"; then
+      drop "a pin move could not be confirmed, so this input may change as pronto-plugins grows ($out/review.log)"
     fi
     [ "$rc" -eq 97 ] && [ -f "$out/call.args" ] || drop "the pinned review.sh stopped before the model call (exit $rc): $out/review.log"
     printf -- '--model\n%s\n--codex-version\n%s\n' "$(jq -r .model "$p")" "$(jq -r .codex "$p")" | cmp -s - "$out/call.args" \
