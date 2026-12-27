@@ -593,7 +593,7 @@ def cases [ns: string]: nothing -> list {
 		["a StatefulSet with no volumeClaimTemplate" {apiVersion: apps/v1, kind: StatefulSet, metadata: {name: ss, namespace: $ns}, spec: {serviceName: ss, selector: {matchLabels: {a: ss}}, template: {metadata: {labels: {a: ss}}, spec: {containers: [{name: c, image: $own, securityContext: $safe}]}}}} ""]
 		["a Secret named as a database's superuser Secret" {apiVersion: v1, kind: Secret, metadata: {name: app-db-superuser, namespace: $ns}} secrets]
 		["an Opaque Secret with an annotation of its own" {apiVersion: v1, kind: Secret, metadata: {name: t, namespace: $ns, annotations: {a: b}}} ""]
-		["an ExternalSecret that takes a superuser Secret as a template source" {apiVersion: "external-secrets.io/v1beta1", kind: ExternalSecret, metadata: {name: es, namespace: $ns}, spec: {target: {name: es, creationPolicy: Owner, template: {templateFrom: [{secret: {name: app-db-superuser}}]}}}} externalsecrets]
+		["an ExternalSecret that takes a superuser Secret as a template source" {apiVersion: "external-secrets.io/v1beta1", kind: ExternalSecret, metadata: {name: es, namespace: $ns}, spec: {target: {name: es, creationPolicy: Owner, template: {templateFrom: [{secret: {name: app-db-superuser, items: [{key: password}]}}]}}}} externalsecrets]
 	]
 	# Cases that break exactly one branch of one rule, and name the rule (a piece of its message) that must be the one to refuse it: the policy that refuses is not enough, a rule could be
 	# refusing it for another branch. An admitted case has no rule.
@@ -792,9 +792,9 @@ def verdict [r: record]: nothing -> string {
 }
 
 # PRONTO-2126: the cases, evaluated offline. `kyverno apply` of the Kyverno CLI runs a ValidatingAdmissionPolicy through the Kubernetes API server's own code
-# (k8s.io/apiserver's validating-admission plugin: the same CEL environment and cost limits, the same matching of kinds and namespace labels), so a CEL that the
-# server would refuse to compile, fail to evaluate or judge the other way is judged here the same way, with no cluster. cel-go alone would leave us to rebuild that
-# environment (the Kubernetes CEL library, `variables`, `request`, `object`) and its matching, and a rebuild is what could differ from the server's.
+# (k8s.io/apiserver's validating-admission plugin, of the version the CLI vendors), so a CEL that this code refuses to compile, fails to evaluate or judges the other way is judged here
+# the same way, with no cluster. cel-go alone would leave us to rebuild the Kubernetes CEL library, `variables`, `request`, `object` and the matching, and a rebuild is what could differ
+# from the server's. The node's k3s may be another Kubernetes: its limits and matching are the --kind run's to show.
 # What the CLI does not do offline: every request is a CREATE with no oldObject (the frozen ExternalSecret and the legacy Cluster stay the --kind run's), and the
 # CRDs' own schema refuses before any policy runs (the `crd:` cases stay the --kind run's too). It also judges the object as written: the server fills in the CRD's defaults and a pod's
 # service account volume before the policies see it, which two cases (`defaulted-cases`) carry and no other case does, and its CEL environment, matching and cost limits are the plugin's of the
