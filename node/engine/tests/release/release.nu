@@ -489,7 +489,7 @@ def test_a_preview_refuses_the_file_production_names [] {
 	let s = (in-world $w -c (script $w ((inputs $w --preview blue) + " preflight $app_info $node $fwd --check | length")))
 	assert equal $s.exit_code 0 $s.stderr
 	# sops got the preview's own file, not the one production names under sub/
-	assert equal (sops-calls $w | last | split row " " | last | path expand) ($w.app | path join secrets.blue.enc.yaml | path expand)
+	assert equal (sops-calls $w | last | str replace "-d " "" | path expand) ($w.app | path join secrets.blue.enc.yaml | path expand)
 	open --raw $cue | str replace 'secrets: "sub/secrets.blue.enc.yaml"' 'secrets: "secrets.blue.enc.yaml"' | save -f $cue
 	# production names nothing and reads its default file, which is a link to the preview's own file
 	open --raw $cue | str replace 'if _preview == "" {secrets: "secrets.blue.enc.yaml"}, ' '' | save -f $cue
