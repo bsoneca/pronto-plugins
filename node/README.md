@@ -499,7 +499,7 @@ With the empty defaults none of this runs: no extra read or write. For the same 
 ### A preview's secrets (PRONTO-2271)
 
 A release applies `Node.secrets` (default `secrets.metal.enc.yaml`). A preview reads only `secrets.<preview>.enc.yaml` in the app's folder, and none when it is absent
-(the services' Secrets must then be in the namespace). It refuses a set `Node.secrets`, the preview name `metal`, and a file that is a link, before `sops` runs.
+(the services' Secrets must then be in the namespace). It refuses a set `Node.secrets`, the preview name `metal`, a preview whose own file is the one production reads (`Node.secrets`, or its default, also through a link), and a file that is a link, before `sops` runs.
 One age key decrypts every file: this guards against accidents, not against a hostile committer.
 
 ### Tests

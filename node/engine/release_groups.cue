@@ -233,6 +233,7 @@ groups: {
 		"test_a_preview_decrypts_only_its_own_sops_file",
 		"test_a_preview_without_its_own_sops_file_decrypts_nothing",
 		"test_a_preview_refuses_a_sops_file_that_is_not_its_own",
+		"test_a_preview_refuses_the_file_production_names",
 		"test_secret_hashes_roll_the_readers_of_a_changed_secret_alone",
 		"test_a_tenants_seed_is_a_file_git_tracks",
 		"test_the_dev_door_is_held_again_in_trusted_code",
