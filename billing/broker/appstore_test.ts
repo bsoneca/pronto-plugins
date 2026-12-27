@@ -6,7 +6,7 @@ import { Refused } from "../shared.ts";
 import { fakeStripe } from "./fake.ts";
 import { bodyLimitOf, endpointRefusal, stripe as stripeClient, withCappedBody } from "./stripe.ts";
 import { broker, twoModes } from "./main.ts";
-import { type AppStoreConfig, appstore, appstoreConfigFrom, checkSandboxApps, heldOf, importApiKey, merged, verifySigned } from "./appstore.ts";
+import { type AppStoreConfig, appstore, appstoreConfigFrom, checkSandboxApps, heldOf, importApiKey, merged, rawSignature, verifySigned } from "./appstore.ts";
 import { MemoryStore } from "./store.ts";
 import { RULES } from "../rules.ts";
 import { apiKeyPem, type Chain, makeChain, notification, transaction } from "./appstore_fixture.ts";
@@ -628,4 +628,169 @@ Deno.test("two tenants' notifications go to the mode their bundle's tenant sells
     assertEquals(await (await handler(new Request(`${ISSUER}/appstore`, { method: "POST", body }))).text(), "live", body);
   }
   assertEquals(seen.length, 11, "each notification reached exactly one mode");
+});
+
+// DER, as far as the tests below cut a certificate and put it together again.
+const span = (b: Uint8Array, at: number) => {
+  const n = b[at + 1] & 0x80 ? b[at + 1] & 0x7f : 0;
+  let len = n ? 0 : b[at + 1];
+  for (let i = 0; i < n; i++) len = len * 256 + b[at + 2 + i];
+  return { at, tag: b[at], start: at + 2 + n, end: at + 2 + n + len };
+};
+const kids = (b: Uint8Array, e: { start: number; end: number }) => {
+  const out = [];
+  for (let at = e.start; at < e.end;) out.push(span(b, at)), at = out.at(-1)!.end;
+  return out;
+};
+const cat = (...p: ArrayLike<number>[]) => Uint8Array.from(p.flatMap((x) => Array.from(x)));
+const der = (tag: number, body: Uint8Array) => cat(body.length < 128 ? [tag, body.length] : body.length < 256 ? [tag, 0x81, body.length] : [tag, 0x82, body.length >> 8, body.length & 255], body);
+
+// Stricter parsing (PRONTO-1859): what the DER readers took that DER does not allow. None of it forged a purchase (the signatures
+// still had to verify); each is refused now the way the file refuses any other malformed input.
+Deno.test("a certificate's outer tag must be SEQUENCE", async () => {
+  const payload = { transactionId: "1" };
+  const now = Date.now() + 10_000;
+  const [leaf, inter, root] = chain.x5c;
+  // The first byte is outside what the issuer signed, so every signature in the chain still holds.
+  const retag = (b64: string, tag: number) => {
+    const der = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    der[0] = tag;
+    return btoa(String.fromCharCode(...der));
+  };
+  assertEquals(await verifySigned(await chain.sign(payload, { x5c: [leaf, inter, root] }), [chain.rootPem], now), payload);
+  for (const tag of [0x31, 0x02, 0x00, 0x10]) {
+    for (const x5c of [[retag(leaf, tag), inter, root], [leaf, retag(inter, tag), root]]) {
+      try {
+        await verifySigned(await chain.sign(payload, { x5c }), [chain.rootPem], now);
+      } catch (e) {
+        assertEquals((e as Error).message, "signed data refused: certificate chain");
+        continue;
+      }
+      throw new Error(`tag ${tag}: accepted`);
+    }
+  }
+  // A pinned root with the wrong tag is no root: it fails when the operator sets it, and anchors nothing before.
+  const pinned = (tag: number) => `-----BEGIN CERTIFICATE-----\n${retag(root, tag)}\n-----END CERTIFICATE-----\n`;
+  try {
+    await verifySigned(await chain.sign(payload), [pinned(0x31)], now);
+    throw new Error("a root with the wrong tag anchored the chain");
+  } catch (e) {
+    assertEquals((e as Error).message, "signed data refused: not Apple's root");
+  }
+});
+
+Deno.test("a certificate's validity dates must be real dates", async () => {
+  const env = (o: Record<string, string>) => (k: string) => o[k];
+  const apps = JSON.stringify([{ bundleId: BUNDLE, tenant: A, products: { [PREMIUM]: "analysis" } }]);
+  // The pinned root with its validity set to the two times given (UTCTime YYMMDDHHMMSSZ, or GeneralizedTime YYYYMMDDHHMMSSZ when
+  // 15 characters): the configuration reads the dates but does not check the signature, which these do not touch.
+  const rootWith = (before: string, after: string) => {
+    const b = Uint8Array.from(atob(chain.x5c[2]), (c) => c.charCodeAt(0));
+    const top = span(b, 0), tbs = span(b, top.start);
+    const fields = kids(b, tbs);
+    const v = fields[fields[0].tag === 0xa0 ? 4 : 3];
+    const time = (t: string) => der(t.length === 15 ? 0x18 : 0x17, new TextEncoder().encode(t));
+    const body = cat(b.slice(tbs.start, v.at), der(0x30, cat(time(before), time(after))), b.slice(v.end, tbs.end));
+    return `-----BEGIN CERTIFICATE-----\n${btoa(String.fromCharCode(...der(0x30, cat(der(0x30, body), b.slice(tbs.end)))))}\n-----END CERTIFICATE-----\n`;
+  };
+  const read = (before: string, after: string) =>
+    appstoreConfigFrom(env({ APPSTORE_APPS: apps, APPSTORE_ROOTS: rootWith(before, after), APPSTORE_ISSUER_ID: "i", APPSTORE_KEY_ID: "k", APPSTORE_KEY: key }));
+  // Real dates: a leap day in a leap year, the last second of a day and of a year, and the last day of each month, in a common year
+  // and in a leap one, in either kind of time (GeneralizedTime from 2050 on, and for 2000 and 2100 as a century year).
+  const last = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const mm = (m: number) => String(m + 1).padStart(2, "0");
+  const real = ["280229235959Z", "261231235959Z", "260430235959Z", "261231000000Z", "20500831235959Z", "20000229000000Z"];
+  const carried = ["261332000000Z", "270229000000Z", "261131000000Z", "260431000000Z", "260230000000Z", "260100000000Z", "260001000000Z", "261231240000Z", "261231236000Z", "261231235960Z", "21000229000000Z", "20500832000000Z"];
+  for (const [m, days] of last.entries()) {
+    real.push(`27${mm(m)}${days}235959Z`, `28${mm(m)}${m === 1 ? 29 : days}235959Z`);
+    carried.push(`27${mm(m)}${days + 1}000000Z`, `28${mm(m)}${(m === 1 ? 29 : days) + 1}000000Z`);
+  }
+  for (const after of real) assertEquals((await read("260101000000Z", after))!.roots.length, 1, after);
+  // Dates that do not exist, which Date.UTC would carry into the next month or day: refused, in either field.
+  for (const bad of carried) {
+    for (const [before, after] of [[bad, "261231235959Z"], ["260101000000Z", bad]]) {
+      try {
+        await read(before, after);
+      } catch (e) {
+        assertEquals((e as Error).message, "der");
+        continue;
+      }
+      throw new Error(`${bad}: accepted`);
+    }
+  }
+});
+
+Deno.test("an ECDSA signature is a SEQUENCE of two INTEGERs in their shortest form, never negative", () => {
+  const hex = (s: string) => Uint8Array.from(s.match(/../g) ?? [], (b) => parseInt(b, 16));
+  const out = (u: Uint8Array) => Array.from(u, (b) => b.toString(16).padStart(2, "0")).join("");
+  // n is 4 here, a curve of four bytes: the cases are the shapes a signature of 32 or 48 takes.
+  const cases: [string, string, string | null][] = [
+    ["r and s as long as the curve", "300c02047f00000102047e000002", "7f0000017e000002"],
+    ["r and s shorter than the curve", "300702010102020a0b", "0000000100000a0b"],
+    ["r and s needing their leading zero byte", "300b02050080000001020200ff", "80000001000000ff"],
+    ["zero, as one byte", "3006020100020101", "0000000000000001"],
+    ["a SET, not a SEQUENCE", "310c02047f00000102047e000002", null],
+    ["an INTEGER's tag as the outer one", "020c02047f00000102047e000002", null],
+    ["the SEQUENCE's low five bits only", "100c02047f00000102047e000002", null],
+    ["bytes after the SEQUENCE", "300c02047f00000102047e00000200", null],
+    ["r with a zero byte it does not need", "300d0205007f00000102047e000002", null],
+    ["s with a zero byte it does not need", "300d02047f0000010205007e000002", null],
+    ["r with two zero bytes", "300a02050000800001020101", null],
+    ["r of zeros only, longer than one byte", "300702020000020101", null],
+    ["a negative r", "300c02048000000102047e000002", null],
+    ["a negative s", "300c02047f000001020480000002", null],
+    ["a single negative byte", "3006020180020101", null],
+    ["an INTEGER with no content", "30050200020101", null],
+    ["r wider than the curve", "300a02050100000001020101", null],
+  ];
+  for (const [why, der, raw] of cases) {
+    if (raw !== null) {
+      assertEquals(out(rawSignature(hex(der), 4)), raw, why);
+      continue;
+    }
+    try {
+      rawSignature(hex(der), 4);
+    } catch (e) {
+      assertEquals((e as Error).message, "der", why);
+      continue;
+    }
+    throw new Error(`${why}: accepted`);
+  }
+});
+
+Deno.test("a certificate's signature is read as strictly as any other DER", async () => {
+  const payload = { transactionId: "1" };
+  const now = Date.now() + 10_000;
+  const bytes = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+  // A certificate with its signatureValue replaced: outside what the issuer signed, so only how it is read can refuse it.
+  const resign = (b64: string, change: (sig: Uint8Array) => Uint8Array) => {
+    const b = bytes(b64), top = span(b, 0), tbs = span(b, top.start), alg = span(b, tbs.end), sig = span(b, alg.end);
+    return btoa(String.fromCharCode(...der(0x30, cat(b.slice(top.start, alg.end), der(0x03, cat([0], change(b.slice(sig.start + 1, sig.end))))))));
+  };
+  const ints = (sig: Uint8Array) => {
+    const [r, s] = kids(sig, span(sig, 0));
+    return [sig.slice(r.start, r.end), sig.slice(s.start, s.end)];
+  };
+  const variants: Record<string, (sig: Uint8Array) => Uint8Array> = {
+    "a SET": (sig) => cat([0x31], sig.slice(1)),
+    "r with a zero byte it does not need": (sig) => {
+      const [r, s] = ints(sig);
+      return der(0x30, cat(der(0x02, cat([0], r)), der(0x02, s)));
+    },
+    "bytes after the SEQUENCE": (sig) => cat(sig, [0, 0]),
+  };
+  const [leaf, inter, root] = chain.x5c;
+  const accepts = async (x5c: string[]) => assertEquals(await verifySigned(await chain.sign(payload, { x5c }), [chain.rootPem], now), payload);
+  await accepts([resign(leaf, (sig) => sig), resign(inter, (sig) => sig), root]);
+  for (const [why, change] of Object.entries(variants)) {
+    for (const x5c of [[resign(leaf, change), inter, root], [leaf, resign(inter, change), root]]) {
+      try {
+        await verifySigned(await chain.sign(payload, { x5c }), [chain.rootPem], now);
+      } catch (e) {
+        assertEquals((e as Error).message, "signed data refused: certificate chain", why);
+        continue;
+      }
+      throw new Error(`${why}: accepted`);
+    }
+  }
 });
