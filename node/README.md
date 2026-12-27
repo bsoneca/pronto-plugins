@@ -673,14 +673,12 @@ so a bound every node needs is written here once, with defaults, and each reposi
   environment files set `kubelet-arg`, and refuses a restart into a disk, inodes or memory (under twice the threshold) already past the new eviction line.
   The thresholds bound the damage when a disk fills; what prevents it is `docker-gc.sh`. k3s's unit has `KillMode=process` (read from the unit
   on the node, not confirmed by a restart): a restart should stop k3s alone and leave the containers running; it is run under `timeout 180`.
-  Time limits (`limits` in `kubelet.nu`, the only place the numbers are written): the change phase (reading the kubelet's config, the write, the
-  restart, the wait for the kubelet to report the args) stops starting new polls after 8 minutes, and the rollback has a fixed reserve of its own,
-  5 minutes of waiting for the kubelet to answer, started only when it begins, so a change phase that ran out of time never shortens it. A limit
-  never cuts a call in flight (a restart is under `timeout 180`, a request under its own timeout), so the worst case of a whole run is about
-  20 minutes: 8 for the change phase, 3 for its restart and a poll that began before the limit, then 3 for the rollback's restart, its 5 and a last poll
-  (it was about 30 before). A change phase that runs out of time before the write changes nothing and restarts nothing, and says so. One that
-  runs out after the restart says the new file is live, rolls back, and exits 1. A rollback that runs out of its own is an error, never a
-  success: the previous file is back and k3s restarted, but the kubelet was not seen answering, so the marker and the backup stay and the next run finishes it.
+  Time limits (`limits` in `kubelet.nu`, the only place the numbers are written): each wait has its own, started when it starts: 3 minutes
+  to read the kubelet's config before anything is written (out of time there: nothing changed), 5 for the kubelet to report the args after a
+  restart (it always reads once), 5 for the kubelet to answer after a rollback. A limit stops the next poll, never a call in flight. Worst case
+  of a run: 3 + 5 + 5 = 13 minutes of waiting, two restarts of up to 3 minutes each (the change and the rollback), and the polls in flight: about
+  21 minutes (it was about 30). A rollback that runs out of its own is an error, never a success: the marker and the backup stay and the next run
+  finishes it. A timeout says whether this run restarted k3s and what is on disk.
   `--check` has no limit of its own (it changes nothing).
   Every ssh has a connect timeout and keepalives, every kubectl a request timeout. Tests: `kubelet_test.nu` (fake ssh, sudo, tee, systemctl,
   df and kubectl).

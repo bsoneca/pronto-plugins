@@ -343,14 +343,14 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	# the API server (the node's capacity, the pods' requests) is passed as an environment of its own.
 	let base_env = {PATH: $"($dir | path join bin):($env.PATH | str join ':')", KUBECTL: ($dir | path join nodebin kubectl), MODE: $mode, K3S_VERSION: $k3s, KUBELET_LIVE: $live, DF_PCT: $df, DF_IMG_PCT: $img, DFI_PCT: $dfi, RMFAIL_LOCK: (if $rmlock { "1" } else { "0" })}
 	let r = (with-env ($base_env | merge $envs) {
-		# --limits {change, rollback, step}: the run's time limits and a clock that moves $step at every reading (no real wait).
+		# --limits {read, wait, rollback, step}: the run's time limits and a clock that moves $step at every reading (no real wait).
 		let clock_file = ($dir | path join clock)
 		let step = ($limits | get -o step | default 1sec)
 		let fake = {|| let n = (if ($clock_file | path exists) { open --raw $clock_file | into int } else { 0 }); ($n + 1 | into string) | save --force --raw $clock_file; ("2026-01-01T00:00:00Z" | into datetime) + ($n * $step) }
 		if ($limits | is-empty) {
 			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause 0sec } catch {|e| {code: 99, msg: $e.msg} }
 		} else {
-			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause 0sec --change ($limits | get -o change | default 1hr) --rollback ($limits | get -o rollback | default 1hr) --clock $fake } catch {|e| {code: 99, msg: $e.msg} }
+			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause 0sec --limits ({read: 1hr, wait: 1hr, rollback: 1hr} | merge ($limits | reject -o step)) --clock $fake } catch {|e| {code: 99, msg: $e.msg} }
 		}
 	})
 	let read = {|f| if ($f | path exists) { open --raw $f } else { null } }
@@ -358,7 +358,7 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	let out = {
 		code: $r.code
 		msg: ($r | get -o msg | default "")
-		ran_out: ($r | get -o ran_out)
+		said: ($r | get -o said | default "")
 		live: (do $read $live)
 		pending: (do $trim (do $read $"($live).pending"))
 		prev: (do $read $"($live).prev")
@@ -797,30 +797,47 @@ def test_check_changes_nothing [] {
 	assert equal [$unchecked.code $unchecked.restarts $unchecked.pending] [1 0 "had"]
 }
 
-# PRONTO-2099: the change phase's limit, and the rollback's reserve that it never shortens. The stand-in clock moves one second at
-# every reading, so a limit is a count of readings and nothing waits.
+# PRONTO-2099: each wait has its own limit, started when it starts. The stand-in clock moves `step` at every reading, so a limit is a
+# count of readings and nothing waits.
 def test_the_run_has_a_time_limit_and_the_rollback_keeps_its_own [] {
-	print "test a run that runs out of time before the write changes nothing, one that runs out after the restart rolls back in full, and a rollback that runs out says so..."
-	# Out of time while reading the kubelet's config: nothing is written, nothing restarted, and not a call made.
-	let before = (scenario ok {live: "old: file\n"} --limits {change: 1sec} --polls 50)
-	assert equal [$before.code $before.ran_out $before.live $before.pending $before.prev $before.restarts $before.leftover] [1 "change" "old: file\n" null null 0 false]
-	assert equal $before.kubectl ""
-	# A limit that is long enough is the control: the same run installs, restarts once and succeeds.
-	let ok = (scenario ok {live: "old: file\n"} --limits {change: 1hr, rollback: 1sec} --polls 50)
-	assert equal [$ok.code $ok.ran_out $ok.live $ok.restarts $ok.pending] [0 null (desired) 1 null]
-	# Out of time after the restart, with the kubelet still on the old args and many polls left: the wait stops at the limit, not at
-	# the polls, and the rollback still has its whole reserve: the old file is back, k3s restarted again, the marker settled.
-	let after = (scenario stuck {live: "old: file\n"} --limits {change: 3500ms, rollback: 1hr} --polls 50)
-	assert equal [$after.code $after.ran_out $after.live $after.pending $after.prev $after.restarts $after.leftover] [1 "change" "old: file\n" null null 2 false]
+	print "test every wait has its own limit: a slow first read does not undo a good change, a rollback that runs out says so..."
+	# Out of time reading the kubelet's config before anything is written: nothing changed, nothing restarted.
+	let before = (scenario noapi {live: "old: file\n"} --limits {read: 1sec} --polls 50)
+	assert equal [$before.code $before.live $before.pending $before.prev $before.restarts $before.leftover] [1 "old: file\n" null null 0 false]
+	assert str contains $before.said "ran out of its limit of 1sec"
+	# A first read that uses most of its time, then a restart that works: installed, restarted once, no rollback (one limit for both
+	# would have refused here, or waited with no time left and rolled back a kubelet nobody asked).
+	let slow = (scenario ok {live: "old: file\n"} --limits {read: 3sec, wait: 1sec, step: 2sec} --polls 50)
+	assert equal [$slow.code $slow.live $slow.restarts $slow.pending $slow.prev] [0 (desired) 1 null null]
+	# An earlier marker whose first read times out, and a kubelet that then answers with the file's args: the wait reads, finds
+	# them, settles the marker; nothing is rolled back and nothing restarted.
+	let marked = (scenario ok {live: (desired), running: (desired), pending: "had\n", prev: "old: file\n"} --limits {read: 1sec, step: 2sec} --polls 50)
+	assert equal [$marked.code $marked.live $marked.pending $marked.prev $marked.restarts] [0 (desired) null null 0]
+	# The wait after a restart always makes its read, even with no time: a limit of nothing still reads once.
+	let once = (scenario ok {live: "old: file\n"} --limits {wait: 0sec, step: 1sec} --polls 50)
+	assert equal [$once.code $once.live $once.restarts] [0 (desired) 1]
+	# Out of time waiting after the restart, the kubelet still on the old args, many polls left: the wait stops at its limit, not at the
+	# polls, and the rollback has its own: the old file is back, k3s restarted again, the marker settled.
+	let after = (scenario stuck {live: "old: file\n"} --limits {wait: 2500ms} --polls 50)
+	assert equal [$after.code $after.live $after.pending $after.prev $after.restarts $after.leftover] [1 "old: file\n" null null 2 false]
+	assert str contains $after.said "this run restarted k3s"
+	assert str contains $after.said "this run installed the new file"
 	assert (($after.kubectl | lines | where {|l| $l =~ "--raw"} | length) < 10) "the wait stopped at the limit, not after 50 polls"
+	# A matching file the kubelet does not run: this run restarts k3s, installs nothing, and says exactly that.
+	let match = (scenario stuck {live: (desired), running: "old: running\n"} --limits {wait: 2500ms} --polls 50)
+	assert equal [$match.code $match.restarts $match.live] [1 1 (desired)]
+	assert str contains $match.said "this run restarted k3s"
+	assert str contains $match.said "the file is as it was"
+	# An earlier run's marker, a kubelet that never takes the file: this run did not restart k3s and does not say it did.
+	let theirs = (scenario noapi {live: (desired), pending: "had\n", prev: "old: file\n"} --limits {wait: 2500ms} --polls 50)
+	assert str contains $theirs.said "this run did not restart k3s"
+	assert str contains $theirs.said "an earlier run's marker"
 	# The rollback runs out too: an error, never a success, with the previous file back and the marker and backup kept.
-	let both = (scenario stuck {live: "old: file\n"} --limits {change: 3500ms, rollback: 1sec} --polls 50)
+	let both = (scenario stuck {live: "old: file\n"} --limits {wait: 2500ms, rollback: 1sec} --polls 50)
 	assert equal [$both.code $both.live $both.pending $both.prev $both.restarts] [99 "old: file\n" "rollback-had" "old: file\n" 2]
 	assert str contains $both.msg "the rollback ran out of time"
-	assert str contains $both.msg "kept"
 	assert equal $both.lock false "the lock is released"
-	# With no previous file the same: the new file is gone, the marker says none.
-	let none = (scenario stuck {} --limits {change: 3500ms, rollback: 1sec} --polls 50)
+	let none = (scenario stuck {} --limits {wait: 2500ms, rollback: 1sec} --polls 50)
 	assert equal [$none.code $none.live $none.pending $none.restarts] [99 null "rollback-none" 2]
 }
 
