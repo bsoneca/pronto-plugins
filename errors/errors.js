@@ -26,7 +26,9 @@
 // and the page's own decoded path, query and hash with the rest of their address. Masked first, cut to 1,000 characters last. An image
 // of another host is its origin alone; data: and blob: are their scheme.
 // Limits: "join/x" with no slash before it, "join?x", backslash paths, a host with a trailing dot, double encoding ("%252F"), the hash
-// of a page already left; text after a space or quote inside a path; any path under a safe prefix or ending in .js; another host's path.
+// of a page already left, a path right after an escaped newline, user@our-host/path with no scheme, a failure of the very first screen (the
+// reporter loads as part of a screen); text after a space or after an apostrophe that closes an address; any path under a safe prefix or
+// ending in .js; another host's path. An apostrophe ends an address only before closing punctuation and then a space, quote, < > or the end.
 // A failed prefetch still leaves its own LoadError until PRONTO-5224, so a screen can have two records. A message or frame that now reads
 // differently, and an error with no frames, may open a new issue once after this version.
 //
@@ -106,17 +108,46 @@ const ownPath = (path, unsafe, list) => {
 const hostOf = (authority) => authority.replace(/^.*@/, "").replace(/:\d*$/, "").toLowerCase();
 const ownHost = () => hostOf(toText(globalThis.location?.host));
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-// An address ends at a space, a quote or "<" ">": nothing else, since a data request holds raw commas, brackets and "|". The closing
-// punctuation at its very end is set aside and kept.
-const STOP = "\\s\"'`“”‘’<>";
-const ENDS = new RegExp(`[${STOP}]`);
+// An address ends at a space, a quote or "<" ">"; an apostrophe (which encodeURIComponent leaves in a name) ends it only when what follows
+// is closing punctuation and then a space, a quote, "<", ">" or the end of the text, else it is part of the address. A data request holds
+// raw commas, brackets and "|", so none of them ends one. The closing punctuation at its very end is set aside and kept.
+const STOP_CHARS = /[\s"`“”‘’<>]/;
 const CLOSING = /[:.,;!)\]}]+$/;
-const QUERY = new RegExp(`\\?[\\w.~%[\\]-]+=[^${STOP}]*`, "g");
-const PERCENT_SLASH = new RegExp(`[^${STOP}]*%2[Ff][^${STOP}]*`, "g");
-const DATA = /(^|[^A-Za-z0-9])data:[^\s"'`“”‘’<>]*/gi;
+const addressEnd = (message, from) => {
+	let end = from;
+	while (end < message.length && !STOP_CHARS.test(message[end])) {
+		if (message[end] === "'") {
+			let next = end + 1;
+			while (next < message.length && /[:.,;!)\]}]/.test(message[next])) next++;
+			if (next >= message.length || STOP_CHARS.test(message[next]) || message[next] === "'") break;
+		}
+		end++;
+	}
+	return end;
+};
+// The same rule as a pattern, for what runs to the end of an address.
+const STOPS = "\\s\"`“”‘’<>";
+const KEEP = `(?:[^${STOPS}']|'(?![:.,;!)\\]}]*(?:[${STOPS}']|$)))*`;
+const QUERY = new RegExp(`\\?[\\w.~%[\\]-]+=${KEEP}`, "g");
+const DATA = new RegExp(`(^|[^A-Za-z0-9])data:${KEEP}`, "gi");
 // A UUID inside a message (an error that names a game) is ":id" too, so one issue is not made for each. Not for a debug ID, a UUID GlitchTip needs.
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const MAX_INPUT = 5000;
+// A token that holds an encoded slash (%2F) is ":path".
+const percentSlash = (message) => {
+	let out = "";
+	for (let i = 0; i < message.length;) {
+		if (STOP_CHARS.test(message[i])) {
+			out += message[i++];
+			continue;
+		}
+		const end = Math.max(addressEnd(message, i), i + 1);
+		const token = message.slice(i, end);
+		out += /%2f/i.test(token) ? ":path" + (CLOSING.exec(token)?.[0] ?? "") : token;
+		i = end;
+	}
+	return out;
+};
 const apart = (text) => {
 	const tail = CLOSING.exec(text)?.[0] ?? "";
 	return [text.slice(0, text.length - tail.length), tail];
@@ -135,8 +166,7 @@ const dropFrom = (message, needle, label) => {
 			from = after;
 			continue;
 		}
-		let end = after;
-		while (end < message.length && !ENDS.test(message[end])) end++;
+		const end = addressEnd(message, after);
 		out += message.slice(from, at) + label + apart(message.slice(at, end))[1];
 		from = end;
 	}
@@ -156,7 +186,7 @@ const address = (body, list, mine) => {
 	}
 	return ownPath(path, ":path", list);
 };
-const addresses = (message) => {
+const addresses = (message, isName) => {
 	const list = releaseList();
 	const mine = ownHost();
 	// Our host written with no scheme, and maybe a port (app.test:8443/join/x), is read as an address with a host.
@@ -167,13 +197,12 @@ const addresses = (message) => {
 		const before = message[i - 1] ?? "";
 		// A "/" starts an address when a non-space follows and no letter or digit precedes ("and/or", "1 / 2"); "<" before it exempts only
 		// a closing tag ("</div>"), not "</join/x>".
-		const closingTag = before === "<" && /^\/[A-Za-z][\w:-]*>/.test(message.slice(i, i + 40));
+		const closingTag = before === "<" && (isName || /^\/[A-Za-z][\w:-]*>/.test(message.slice(i, i + 40)));
 		if (message[i] !== "/" || next === "" || /\s/.test(next) || /[A-Za-z0-9]/.test(before) || closingTag) {
 			out += message[i++];
 			continue;
 		}
-		let end = i;
-		while (end < message.length && !ENDS.test(message[end])) end++;
+		const end = addressEnd(message, i);
 		const [body, tail] = apart(message.slice(i, end));
 		i = end;
 		out += address(body, list, mine) + tail;
@@ -182,7 +211,7 @@ const addresses = (message) => {
 };
 // A message with no address of the page's in it, in this order: data: URLs are their scheme; the page's decoded path (it can hold
 // spaces); every address; a bare "?key=…"; a "%2F" token; the page's own query and hash. Masked first, cut to 1,000 characters last.
-const words = (value) => {
+const words = (value, isName = false) => {
 	let message = toText(value).slice(0, MAX_INPUT).replace(/\\\//g, "/").replace(DATA, "$1data:");
 	const here = globalThis.location;
 	if (here) {
@@ -192,8 +221,8 @@ const words = (value) => {
 		} catch { /* a path that is not valid UTF-8 as written */ }
 		if (decoded !== here.pathname) message = dropFrom(message, decoded, ":path");
 	}
-	message = addresses(message).replace(QUERY, (found) => CLOSING.exec(found)?.[0] ?? "");
-	if (/%2f/i.test(message)) message = message.replace(PERCENT_SLASH, (found) => ":path" + (CLOSING.exec(found)?.[0] ?? ""));
+	message = addresses(message, isName).replace(QUERY, (found) => CLOSING.exec(found)?.[0] ?? "");
+	if (/%2f/i.test(message)) message = percentSlash(message);
 	if (here) message = dropFrom(dropFrom(message, toText(here.search), ":query"), toText(here.hash), ":hash");
 	return message.replace(UUID, ":id").slice(0, MAX_TEXT);
 };
@@ -230,7 +259,7 @@ export const frames = (stack) => {
 	}
 	return parsed.reverse().map((m) => {
 		const file = frameAddress(m[2]);
-		return { function: words(m[1] || "?"), filename: file, abs_path: file, lineno: Number(m[3]), colno: Number(m[4]) };
+		return { function: words(m[1] || "?", true), filename: file, abs_path: file, lineno: Number(m[3]), colno: Number(m[4]) };
 	});
 };
 // What a failed script, link or image names: the address its element writes, never resolved against the page. data: and blob: are their

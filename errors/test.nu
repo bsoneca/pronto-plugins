@@ -251,6 +251,20 @@ def main [] {
 			["/p", "retry ?lang=pt&code=x now", "retry  now", { search: "?lang=pt" }],
 			["/p", "at ?wolfpack&x end", "at :query end", { search: "?wolfpack" }],
 			["/p", "at #room-wolfpack end", "at :hash end", { hash: "#room" }],
+			[P, "503 GET https://app.test/crud/player?name=eq.Ana%20O\u0027Brien: upstream down", "503 GET https://app.test/:path: upstream down"],
+			[P, "503 GET https://app.test/crud/player?name=eq.James\u0027&code=eq.SECRET: down", "503 GET https://app.test/:path: down"],
+			[P, "503 GET https://app.test/crud/player?name=like.*O\u0027*&code=eq.SECRET: down", "503 GET https://app.test/:path: down"],
+			[P, "503 GET https://app.test/crud/player?name=eq.O\u0027%20SECRET: down", "503 GET https://app.test/:path: down"],
+			[P, "503 GET https://app.test/crud/player?name=in.(O\u0027,SECRET): down", "503 GET https://app.test/:path): down"],
+			[P, "/player/O\u0027Brien", ":path"],
+			[P, "bare ?name=O\u0027&code=SECRET end", "bare  end"],
+			[P, "\u0027/join/SECRET\u0027. gives", "\u0027:path\u0027. gives"],
+			[P, "\u0027/join/SECRET\u0027,\u0027/join/SECRET2\u0027", "\u0027:path\u0027,\u0027:path\u0027"],
+			[P, "import(\u0027/a/b.js\u0027): failed", "import(\u0027/a/b.js\u0027): failed"],
+			[P, "can\u0027t open the player\u0027s page", "can\u0027t open the player\u0027s page"],
+			[P, "failed data:text/plain,O\u0027Brien&code=SECRET more", "failed data: more"],
+			[P, "x%2F\u0027y SECRET%2Fz\u0027 end", ":path :path\u0027 end"],
+			["/join/Ana%20Maria", "no route for /join/Ana Maria", "no route for :path"],
 			["/%", "no route for /%", "no route for :path"],
 			["/join/Jos%C3%A9", "no route for /join/José", "no route for :path"],
 			["/elsewhere", "left /join/wolfpack, opening /join/other", "left :path, opening :path"],
@@ -383,6 +397,7 @@ def main [] {
 			imgBlob: await run("imgBlob", undefined, { via: "error", event: { target: { localName: "img", getAttribute: (n) => n === "src" ? "blob:https://app.test/join/wolfpack" : null } } }),
 			framesHost: await run("framesHost", Object.assign(new Error("boom"), { stack: "Error: boom\n    at a (https://app.test:8443/join/qzxvwb:1:2)\n    at b (wss://app.test/join/qzxvwb:1:1)\n    at c (https://APP.TEST/shell/bundle.js:3:4)\n    at d (blob:https://app.test/join/wolfpack:5:5)\n    at e (http://user@other.test/p/q.js:6:6)" }), { via: "rejection", out: "frames" }),
 			framesRelativeQuery: await run("framesRelativeQuery", Object.assign(new Error("boom"), { stack: "Error: boom\n    at board.js?code=wolfpack:7:8" }), { via: "rejection", out: "frames" }),
+			framesFirefoxName: await run("framesFirefoxName", Object.assign(new Error("boom"), { stack: "mount</result.then<@https://app.test/a.js:1:2" }), { via: "rejection", out: "functions" }),
 			framesEval: await run("framesEval", undefined, { via: "error", event: { message: "x", filename: "eval at f (https://app.test/join/qzxvwb:1:2)", lineno: 1, colno: 2 }, out: "frames" }),
 			framesFunction: await run("framesFunction", Object.assign(new Error("boom"), { stack: "Error: boom\n    at /join/wolfpack (https://app.test/shell/bundle.js:1:2)" }), { via: "rejection", out: "functions" }),
 			queryRelative: await run("queryRelative", new Error("503 fetching /electric/v1/shape?code=qzxvwb"), { via: "rejection" }),
@@ -397,7 +412,7 @@ def main [] {
 	check "a server error and an unanswered file are their own kinds" (($opens.server == [["ScreenError" "join: server" $origin 0]]) and ($opens.unanswered == [["ScreenError" "join: unanswered" $origin 0]]))
 	check "any other failure to open is the kind other, with no message or stack, its screen unknown" ($opens.other == [["ScreenError" "unknown: other" $origin 0]])
 	check "a name that is not one of the page's own screens, or a page with no list, is unknown" (($opens.unlisted == [["ScreenError" "unknown: timeout" $origin 0]]) and ($opens.noList == $opens.unlisted))
-	check "every record's address is the page's origin alone" (($opens | reject rows heldCase refreshed images framesRelativeQuery lateReads viaErrorFrames frames framesHost framesEval framesFunction | values | flatten | each {|r| $r | get 2 } | uniq) == [$origin])
+	check "every record's address is the page's origin alone" (($opens | reject rows framesFirefoxName heldCase refreshed images framesRelativeQuery lateReads viaErrorFrames frames framesHost framesEval framesFunction | values | flatten | each {|r| $r | get 2 } | uniq) == [$origin])
 	check "an error that names the page's own path whole has it as :path, a path on our own origin that is not safe is :path whatever it starts with, a script, a framework data path and a file of the release are kept, and / is kept" ((($opens.noRoute | get 0 | get 1) == "no route for :path") and (($opens.noRouteUrl | get 0 | get 1) == "no route for https://app.test/:path, then :path.") and (($opens.longer | get 0 | get 1) == "see :path, :path, :path, :path, /learn.js, /electric/v1/shape and /shell/screens/join.html") and (($opens.whole | get 0 | get 1) == "no route for :path") and (($opens.root | get 0 | get 1) == "no route for /"))
 	check "the page's own path, however it is spelled, is :path: decoded, with a slash added or missing, in an address, without a scheme, a page left or being opened, split by the cut" ((($opens.decoded | get 0 | get 1) == "no route for :path") and (($opens.slashAdded | get 0 | get 1) == "no route for :path") and (($opens.slashPage | get 0 | get 1) == "no route for :path") and (($opens.absoluteFile | get 0 | get 1) == "asked https://app.test/:path and //app.test/:path") and (($opens.left | get 0 | get 1) == "left :path, opening :path") and (not (($opens.split | get 0 | get 1) | str contains "wolf")) and ((($opens.split | get 0 | get 1) | str length) <= 1000))
 	check "the page's own query and hash are masked where a message holds them" (($opens.search | get 0 | get 1) == "no route for :path at :hash")
@@ -416,6 +431,7 @@ def main [] {
 	check "what is thrown before the flag answers is held, then sent" ($opens.heldCase == [0 ["thrown before the flag answers"]])
 	check "the release's list is read again when the page's list changes" ($opens.refreshed == ["see /a/b.png" "see :path again"])
 	check "a debug ID names the newest frame's bundle, not an origin" ($opens.images == [{type: "sourcemap", code_file: "https://app.test/shell/a.js", debug_id: "id-a"}])
+	check "a Firefox function name with a slash after < is left as it is" ($opens.framesFirefoxName == [["mount</result.then<"]])
 	check "a relative frame keeps no query" ($opens.framesRelativeQuery == [["board.js"]])
 	check "an address in a message loses its query and hash" ((($opens.query | get 0 | get 1) == "nothing answered https://app.test/electric/v1/shape: Failed to fetch") and (($opens.queryRelative | get 0 | get 1) == "503 fetching /electric/v1/shape"))
 	check "a failed data request, and any other error, keep their own record" ((($opens.dataRequest | get 0 | first 2) == ["Error" "nothing answered https://app.test/electric/v1/shape: Failed to fetch"]) and (($opens.dataServer | get 0 | first 2) == ["Error" "503 fetching https://app.test/electric/v1/shape"]) and (($opens.elsewhere | get 0 | first 2) == ["Error" "boom"]))
