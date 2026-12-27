@@ -442,9 +442,11 @@ def test_a_preview_refuses_a_sops_file_that_is_not_its_own [] {
 		assert ($r.exit_code != 0) $"($named) was not refused"
 		assert (has $r.stderr "reads only secrets.rc.enc.yaml") $r.stderr
 	}
-	let m = (in-world $w -c (script $w ((inputs $w --preview metal) + " preflight $app_info $node $fwd --check")))
-	assert ($m.exit_code != 0) "--preview metal was not refused"
-	assert (not (has $m.stderr "sops -d")) $m.stderr
+	# The schema refuses `--preview metal` before the engine runs, so the engine's own check is reached with a valid render whose preview is then set to metal.
+	let m = (in-world $w -c (script $w ((inputs $w --preview rc) + " let node = \($node | upsert preview 'metal'\); preflight $app_info $node $fwd --check")))
+	assert ($m.exit_code != 0) "a preview named metal was not refused"
+	assert (has $m.stderr "would read secrets.metal.enc.yaml, production's SOPS file") $m.stderr
+	assert equal (sops-calls $w) []
 	"" | save -f ($w.dir | path join outside.enc.yaml)
 	^ln -s ($w.dir | path join outside.enc.yaml) ($w.app | path join secrets.rc.enc.yaml)
 	let l = (in-world $w -c (script $w ((inputs $w --preview rc) + " preflight $app_info $node $fwd --check")))
@@ -456,6 +458,29 @@ def test_a_preview_refuses_a_sops_file_that_is_not_its_own [] {
 	assert ($i.exit_code != 0) "a link inside the app was not refused"
 	assert (has $i.stderr "is a link") $i.stderr
 	assert equal (sops-calls $w) []
+	rm -rf $w.dir
+}
+
+def test_a_preview_refuses_the_file_production_names [] {
+	print "test a preview whose own file is the one production's Node.secrets names is refused before sops runs, and the other previews and production are not..."
+	let w = (sandbox)
+	"apiVersion: v1\nkind: Secret\nmetadata:\n  name: keep\n" | save -f ($w.dir | path join sops.yaml)
+	# Node.secrets is set for production alone, as an app must: the preview's own render never shows it.
+	let cue = ($w.app | path join release.cue)
+	open --raw $cue | str replace 'hooks: afterJobs' 'if _preview == "" {secrets: "secrets.blue.enc.yaml"}, hooks: afterJobs' | save -f $cue
+	for f in [secrets.blue.enc.yaml secrets.rc.enc.yaml] { "" | save -f ($w.app | path join $f) }
+	let b = (in-world $w -c (script $w ((inputs $w --preview blue) + " preflight $app_info $node $fwd --check")))
+	assert ($b.exit_code != 0) "a preview named for production's file was not refused"
+	assert (has $b.stderr "would read secrets.blue.enc.yaml, the file production's Node.secrets names") $b.stderr
+	assert equal (sops-calls $w) []
+	# another preview with its own file still decrypts it, and only it
+	let r = (in-world $w -c (script $w ((inputs $w --preview rc) + " preflight $app_info $node $fwd --check | length")))
+	assert equal $r.exit_code 0 $r.stderr
+	assert equal (sops-calls $w | each {|c| $c | split row "/" | last }) ["secrets.rc.enc.yaml"]
+	# production still decrypts the file it names
+	let p = (in-world $w -c (script $w ((inputs $w) + " preflight $app_info $node $fwd --check | length")))
+	assert equal $p.exit_code 0 $p.stderr
+	assert equal (sops-calls $w | each {|c| $c | split row "/" | last }) ["secrets.rc.enc.yaml" "secrets.blue.enc.yaml"]
 	rm -rf $w.dir
 }
 

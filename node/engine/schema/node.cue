@@ -1202,7 +1202,8 @@ import (
 	// `<app>-caddy-egress`, caddy's TCP 443 to the internet and nothing private, link-local or the metadata address.
 	doorEgress: *false | bool
 	// The SOPS file applied into the namespace; absent, `secrets.metal.enc.yaml` when it exists.
-	// A preview ignores this and refuses it set: it reads only `secrets.<preview>.enc.yaml` (PRONTO-2271).
+	// A preview ignores this and refuses it set: it reads only `secrets.<preview>.enc.yaml` (PRONTO-2271). The engine also refuses a preview
+	// whose own file is `secrets.metal.enc.yaml` or the file this names for production, before sops runs.
 	secrets?: string
 	// The order the schema Jobs run in. A rendered Job not named here refuses the release: a new
 	// upstream Job is noticed, never skipped.
