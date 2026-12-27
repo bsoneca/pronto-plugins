@@ -208,11 +208,11 @@ def test_a_lost_job_over_a_dead_tunnel_is_not_tried_again [] {
 
 def test_one_limit_covers_every_try_of_a_batch [] {
 	print "test a second try that hangs is stopped at the first try's deadline, not a whole limit after the pause..."
-	let o = (lost-world [lost hang ok] [[a]] 8sec 5sec)
+	let o = (lost-world [lost hang ok] [[a]] 15sec 8sec)
 	assert equal (bakes $o.w) 2 "no third try after the limit"
-	assert (has $o.r.err "did not finish in 8sec and was stopped") $o.r.err
-	assert ($o.elapsed >= 5sec) $"it took ($o.elapsed): the pause was not made"
-	assert ($o.elapsed < 12sec) $"it took ($o.elapsed): the second try had a limit of its own"
+	assert (has $o.r.err "did not finish in 15sec and was stopped") $o.r.err
+	assert ($o.elapsed >= 8sec) $"it took ($o.elapsed): the pause was not made"
+	assert ($o.elapsed < 20sec) $"it took ($o.elapsed): the second try had a limit of its own"
 	# the limit ended a batch that had lost its jobs once: the message says so, with that try's lines
 	assert (has $o.r.err "The batch had already lost its build jobs (no such job) on try 1") $o.r.err
 	assert (has $o.r.err "ERROR: failed to receive status: rpc error: code = NotFound desc = no such job") $o.r.err
@@ -248,5 +248,13 @@ def test_a_last_line_that_is_another_error_holding_the_words_is_not_tried_again 
 	assert equal (bakes $o.w) 1
 	assert (has $o.r.err "docker buildx bake on the node's buildkitd failed:") $o.r.err
 	assert (not (has $o.stderr "baking it again")) $o.stderr
+	rm -rf $o.w.dir
+}
+
+def test_each_batch_has_its_own_count_of_tries [] {
+	print "test a second batch that loses its jobs once is baked again though the first batch used up two lost tries..."
+	let o = (lost-world [lost lost ok lost ok] [[a b] [c d]])
+	assert ($o.r.err? == null) ($o.r | to json)
+	assert equal (bakes $o.w) 5
 	rm -rf $o.w.dir
 }

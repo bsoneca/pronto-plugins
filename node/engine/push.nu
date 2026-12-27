@@ -464,7 +464,7 @@ export def bake-batches [work: string, staged: string, fwd: record, batches: lis
 			if (lost-jobs $rb.output) and (tunnel alive $fwd.pid) and (tunnel answers $fwd.buildkit) {
 				if $tries >= $bake_tries { error make {msg: $"docker buildx bake on the node's buildkitd lost its build jobs \(no such job\) on every one of its ($tries) tries of batch ($batch.index + 1) of ($batches | length) \(($batch.item | str join ', ')\), though the ssh tunnel is still up:\n($tail)"} }
 				print -e $"node: (stamp) batch ($batch.index + 1) of ($batches | length) \(($batch.item | str join ', ')\) lost its build jobs on the buildkitd \(no such job; the ssh tunnel is still up\): baking it again in ($pause), try ($tries + 1) of ($bake_tries)"
-				$lost_tail = $tail
+				$lost_tail = ($rb.output | lines | last 40 | str join (char nl))
 				sleep $pause
 			} else {
 				error make {msg: $"docker buildx bake on the node's buildkitd failed:\n($tail)(failed-step $text)(buildx-hint $text)"}
