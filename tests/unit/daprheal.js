@@ -7,19 +7,28 @@ const script = `${here}../../node/host/dapr-heal.sh`;
 // A uid as Kubernetes writes one (36 characters, hex and dashes), the same for a name every time.
 const uidOf = (name) => { let h = 0n; for (const c of name) h = (h * 131n + BigInt(c.charCodeAt(0))) % (1n << 128n); const x = h.toString(16).padStart(32, '0'); return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`; };
 const ATTEMPT = '20260101T000000Z-1';
+// A template token's identity as the script digests it: the filter is the script's, the template the stand-in kubectl serves for the token.
+const digestOf = (token) => {
+  const f = Deno.makeTempFileSync();
+  try {
+    Deno.writeTextFileSync(f, JSON.stringify({ spec: { template: { metadata: { annotations: { 'dapr.io/enabled': 'true' } }, spec: { containers: [{ name: token, image: 'i' }] } } } }));
+    const r = new Deno.Command('sh', { args: ['-c', `jq -ceS --arg a pronto.dev/dapr-heal-attempt '.spec.template | select(type == "object") | del(.metadata.annotations[$a]) | if (.metadata.annotations // {}) == {} then del(.metadata.annotations) else . end | if .metadata == {} then del(.metadata) else . end' <"$1" | cksum | awk '{ print $1 "-" $2 }'`, 'sh', f], stdout: 'piped' }).outputSync();
+    return new TextDecoder().decode(r.stdout).trim();
+  } finally { Deno.removeSync(f); }
+};
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
 
 /**
  * Options: `pods`, [{ns, name, owner, containers, init, phase = Running, deleting, ageSec = 3600}]; `injector`, the injector's ready
  * replicas as kubectl prints them ("1", "" for none); `rs`, {"ns/replicaset": "Deployment/name"}; `marks`, {"ns.Deployment.name":
- * minutes since it was rolled}; `failRoll`, workloads whose roll fails; `args`; `cooldown`, `grace`; `namespaces`, the ones swept (aprende and bonk); `failRs`, every ReplicaSet read fails; `readonlyState`, the marks' folder cannot be written; `rollError`, what a failed restart says; `noStateDir`, there is none yet (`stateCreated` says whether the run made it); `attempt`, {"ns/Kind/name": the attempt id the workload's template carries, null for none} (default: `a1` for a workload with a mark, so the mark landed); `markPods`, {mark name: [names of the pods its attempt covered]} (default: every pod given); `failGrep`, the script's grep fails; `oldMarks`, {name: minutes} marks of the older format (empty); `markAttempt`, {name: the id its mark holds}; `markIsDir`, mark names that cannot be read (mode 000); `generation`, {"ns/Kind/name": the workload's generation (default 7)}; `markGeneration`, {mark name: the generation its mark acknowledges, null for none (default 7)}; `patchGeneration` (8), what a patch answers; `rollout`, {"ns/Kind/name": "pending" | "surge" | "gone" | "unreadable"} for the status read that confirms recovery; `lockError`, flock fails for another reason; `lockHeld`, another sweep holds the lock (`lockAge`, minutes since the lock file was written: the holder's start; with no `lockHeld` the lock is free and the sweep takes it; `strayTmp`, names of leftover temporary marks in the state folder; `syncFails`, sync of files fails (an I/O error), a plain sync works; `syncFolderFails`, sync fails for the state folder alone; `syncPlain`, sync takes no file arguments (BSD's); a pod's `uid` overrides its own; `syncs`, what the sweep flushed; `markAges`, minutes since each mark was last written); `uidMismatch`, workloads whose live uid is not the owner reference's; `noDaprTemplate`, workloads whose template does not ask for a sidecar; `failLive`, workload reads fail; `failSort`, sort fails; `extraOut`, raw text the first namespace's pod list ends with (a forged line); `injectorError`, the injector read fails; `markAttempts`, {mark name: the attempts= its mark holds (none by default)}; `live`, {"ns/Kind/name": the pods the workload's selector names when the recovery is confirmed, "phase|containers" lines (default: two Running ones with daprd) or "unreadable" or "expressions"}.
+ * minutes since it was rolled}; `failRoll`, workloads whose roll fails; `args`; `cooldown`, `grace`; `namespaces`, the ones swept (aprende and bonk); `failRs`, every ReplicaSet read fails; `readonlyState`, the marks' folder cannot be written; `rollError`, what a failed restart says; `noStateDir`, there is none yet (`stateCreated` says whether the run made it); `attempt`, {"ns/Kind/name": the attempt id the workload's template carries, null for none} (default: `a1` for a workload with a mark, so the mark landed); `markPods`, {mark name: [names of the pods its attempt covered]} (default: every pod given); `failGrep`, the script's grep fails; `oldMarks`, {name: minutes} marks of the older format (empty); `markAttempt`, {name: the id its mark holds}; `markIsDir`, mark names that cannot be read (mode 000); `generation`, {"ns/Kind/name": the workload's generation (default 7)}; `markGeneration`, {mark name: the generation its mark acknowledges, null for none (default 7)}; `patchGeneration` (8), what a patch answers; `rollout`, {"ns/Kind/name": "pending" | "surge" | "gone" | "unreadable"} for the status read that confirms recovery; `lockError`, flock fails for another reason; `lockHeld`, another sweep holds the lock (`lockAge`, minutes since the lock file was written: the holder's start; with no `lockHeld` the lock is free and the sweep takes it; `strayTmp`, names of leftover temporary marks in the state folder; `syncFails`, sync of files fails (an I/O error), a plain sync works; `syncFolderFails`, sync fails for the state folder alone; `syncPlain`, sync takes no file arguments (BSD's); a pod's `uid` overrides its own; `syncs`, what the sweep flushed; `markAges`, minutes since each mark was last written); `uidMismatch`, workloads whose live uid is not the owner reference's; `noDaprTemplate`, workloads whose template does not ask for a sidecar; `failLive`, workload reads fail; `failSort`, sort fails; `extraOut`, raw text the first namespace's pod list ends with (a forged line); `injectorError`, the injector read fails; `markAttempts`, {mark name: the attempts= its mark holds (none by default)}; `live`, {"ns/Kind/name": the pods the workload's selector names when the recovery is confirmed, "phase|containers" lines (default: two Running ones with daprd) or "unreadable" or "expressions"}; `template`, {"ns/Kind/name": a token that stands for the workload's pod template (default t1; a scale changes `generation` and not this)}; `markTemplate`, {mark name: the token its mark's template digest is of (default t1), null for a mark with no template: an attempt not acknowledged}; `markUid`, {mark name: the name its uid is made from (default: the workload's own), null for a mark with no uid}; `markLegacy`, mark names written as the version before the template and the uid were kept (a generation and no template or uid); `templateOrder`, "reverse" serves the template's keys the other way round; `noTemplate`, workloads that answer no pod template; `failJq`, jq cannot run; `again`, [{age, pods}]: more sweeps over the same state, each after `age` minutes (every mark's time moves back, the pods are the step's), the workload carrying what the earlier sweeps' patches wrote; `rounds`, what each sweep gave: its code and the workloads it rolled and the attempts its marks hold.
  */
-export const run = ({ pods = [], injector = '1', rs = {}, marks = {}, failRoll = [], args = [], cooldown = 30, grace = 120, namespaces = ['aprende', 'bonk'], rollError = 'the server rejected our request', failRs = false, readonlyState = false, noStateDir = false, attempt = {}, markPods = {}, failGrep = false, oldMarks = {}, markAttempt = {}, markIsDir = [], lockHeld = false, lockError = false, lockAge, strayTmp = [], syncFails = false, syncFolderFails = false, syncPlain = false, generation = {}, markGeneration = {}, patchGeneration = '8', rollout = {}, uidMismatch = [], noDaprTemplate = [], failLive = false, failSort = false, injectorError = false, extraOut = '', live = {}, markAttempts = {} } = {}) => {
+export const run = ({ pods = [], injector = '1', rs = {}, marks = {}, failRoll = [], args = [], cooldown = 30, grace = 120, namespaces = ['aprende', 'bonk'], rollError = 'the server rejected our request', failRs = false, readonlyState = false, noStateDir = false, attempt = {}, markPods = {}, failGrep = false, oldMarks = {}, markAttempt = {}, markIsDir = [], lockHeld = false, lockError = false, lockAge, strayTmp = [], syncFails = false, syncFolderFails = false, syncPlain = false, generation = {}, markGeneration = {}, patchGeneration = '8', rollout = {}, uidMismatch = [], noDaprTemplate = [], failLive = false, failSort = false, injectorError = false, extraOut = '', live = {}, markAttempts = {}, template = {}, markTemplate = {}, markUid = {}, markLegacy = [], templateOrder = '', noTemplate = [], failJq = false, again = [] } = {}) => {
   const dir = Deno.makeTempDirSync();
   try {
     const now = Date.now();
-    const lines = pods.map((p) => [p.ns, p.name, p.phase ?? 'Running', p.deleting ? 'deleting' : '', (p.created ?? iso(now - (p.ageSec ?? 3600) * 1000)), (p.owner ? `${p.owner}@${p.ownerUid ?? uidOf(p.owner)}` : ''), [...(p.containers ?? ['app']), ...(p.init ?? [])].map((c) => `${c},`).join(''), p.uid ?? uidOf(`pod:${p.name}`)].join('|'));
-    Deno.writeTextFileSync(`${dir}/pods`, lines.map((l) => `${l}\n`).join(''));
+    const podLines = (list) => list.map((p) => [p.ns, p.name, p.phase ?? 'Running', p.deleting ? 'deleting' : '', (p.created ?? iso(now - (p.ageSec ?? 3600) * 1000)), (p.owner ? `${p.owner}@${p.ownerUid ?? uidOf(p.owner)}` : ''), [...(p.containers ?? ['app']), ...(p.init ?? [])].map((c) => `${c},`).join(''), p.uid ?? uidOf(`pod:${p.name}`)].join('|')).map((l) => `${l}\n`).join('');
+    Deno.writeTextFileSync(`${dir}/pods`, podLines(pods));
     Deno.writeTextFileSync(`${dir}/injector`, injector);
     if (injectorError) Deno.writeTextFileSync(`${dir}/injectorerror`, '');
     if (failLive) Deno.writeTextFileSync(`${dir}/faillive`, '');
@@ -37,6 +46,9 @@ export const run = ({ pods = [], injector = '1', rs = {}, marks = {}, failRoll =
       Deno.writeTextFileSync(`${dir}/uid.${wl.join('.')}`, own);
     }
     Deno.writeTextFileSync(`${dir}/patchgen`, String(patchGeneration));
+    for (const [w, t] of Object.entries(template)) Deno.writeTextFileSync(`${dir}/tmpl.${w.replaceAll('/', '.')}`, t);
+    Deno.writeTextFileSync(`${dir}/notmpl`, noTemplate.map((w) => `${w}\n`).join(''));
+    Deno.writeTextFileSync(`${dir}/order`, templateOrder);
     for (const [w, id] of Object.entries(attempt)) Deno.writeTextFileSync(`${dir}/attempt.${w.replaceAll('/', '.')}`, id ?? '');
     Deno.writeTextFileSync(`${dir}/fail`, failRoll.map((f) => `${f}\n`).join(''));
     Deno.writeTextFileSync(`${dir}/calls`, '');
@@ -50,7 +62,12 @@ export const run = ({ pods = [], injector = '1', rs = {}, marks = {}, failRoll =
     for (const [name, minutes] of Object.entries(marks)) {
       const at0 = now - minutes * 60000;
       const covered = (markPods[name] ?? pods.map((p) => p.name)).map((n) => uidOf(`pod:${n}`)).join(' ');
-      Deno.writeTextFileSync(`${dir}/state/${name}`, `attempt=${markAttempt[name] ?? ATTEMPT}\npods=${covered}\ntime=${Math.floor(at0 / 1000)}\n${markAttempts[name] === undefined ? '' : `attempts=${markAttempts[name]}\n`}${(markGeneration[name] === undefined ? '7' : markGeneration[name]) === null ? '' : `generation=${markGeneration[name] === undefined ? '7' : markGeneration[name]}\n`}`);
+      const [, kind, ...wname] = name.split('.');
+      const legacy = markLegacy.includes(name);
+      const acked = markGeneration[name] !== null && markTemplate[name] !== null;
+      const tmplLine = legacy || !acked ? '' : `template=${digestOf(markTemplate[name] ?? 't1')}\n`;
+      const uidLine = legacy || markUid[name] === null ? '' : `uid=${uidOf(markUid[name] ?? `${kind}/${wname.join('.')}`)}\n`;
+      Deno.writeTextFileSync(`${dir}/state/${name}`, `attempt=${markAttempt[name] ?? ATTEMPT}\npods=${covered}\ntime=${Math.floor(at0 / 1000)}\n${markAttempts[name] === undefined ? '' : `attempts=${markAttempts[name]}\n`}${uidLine}${tmplLine}${(markGeneration[name] === undefined ? '7' : markGeneration[name]) === null ? '' : `generation=${markGeneration[name] === undefined ? '7' : markGeneration[name]}\n`}`);
       const at = new Date(now - minutes * 60000);
       Deno.utimeSync(`${dir}/state/${name}`, at, at);
     }
@@ -63,7 +80,18 @@ export const run = ({ pods = [], injector = '1', rs = {}, marks = {}, failRoll =
     for (const name of markIsDir) { try { Deno.mkdirSync(`${dir}/state`); } catch { /* there */ } Deno.writeTextFileSync(`${dir}/state/${name}`, 'attempt=x\npods=\n'); Deno.chmodSync(`${dir}/state/${name}`, 0o000); }
     Deno.writeTextFileSync(`${dir}/kubectl`, `#!/bin/bash
 d=$(dirname "$0")
+PATH=/usr/bin:/bin
 echo "$*" >>"$d/calls"
+# The workload as the API answers it: its uid, and a pod template that asks for the sidecar (when it does) and carries the attempt (when it has one).
+wljson() { # key uid dapr attempt
+  local kk tm
+  kk=$(echo "$1" | tr / .); tm=t1; if [ -e "$d/tmpl.$kk" ]; then tm=$(cat "$d/tmpl.$kk"); fi
+  if grep -qxF "$1" "$d/notmpl"; then jq -nc --arg uid "$2" '{metadata: {uid: $uid}, spec: {}}'; return; fi
+  jq -nc --arg uid "$2" --arg dapr "$3" --arg at "$4" --arg tm "$tm" --arg order "$(cat "$d/order")" '
+    ({} | if $dapr != "" then .["dapr.io/enabled"] = $dapr else . end | if $at != "" then .["pronto.dev/dapr-heal-attempt"] = $at else . end) as $a
+    | {metadata: {uid: $uid}, spec: {template: {metadata: {annotations: $a}, spec: {containers: [{name: $tm, image: "i"}]}}}}
+    | if $order == "reverse" then .spec.template |= (.metadata.annotations |= (to_entries | reverse | from_entries) | to_entries | reverse | from_entries) else . end'
+}
 case "$*" in
   *"get pods -l "*) sel=$(echo "$*" | sed -E 's/.* -l ([^ ]+) .*/\\1/'); kk=$(echo "$sel" | sed -E 's/^app=//'); f="$d/live.$kk"
     if [ -e "$f" ]; then if [ "$(cat "$f")" = unreadable ]; then echo "the server is not answering" >&2; exit 1; fi; awk -F'|' 'NF==2{print $0"|ReplicaSet@x";next}{print}' "$f"; else printf 'Running|app,daprd,|ReplicaSet@x\\nRunning|app,daprd,|ReplicaSet@x\\n'; fi ;;
@@ -74,24 +102,31 @@ case "$*" in
     case "$*" in
       *matchLabels*) lf="$d/live.$kk"; wu=$(cat "$d/uid.$(echo "$w" | tr / .)" 2>/dev/null); if [ -e "$lf" ] && [ "$(cat "$lf")" = expressions ]; then printf '%s|(expressions)' "$wu"; else printf '%s|app=%s,' "$wu" "$kk"; fi; exit 0 ;;
       *observedGeneration*)
-        if [ -e "$d/rollout.$kk" ]; then
-          case "$(cat "$d/rollout.$kk")" in
-            gone) echo 'Error from server (NotFound): deployments.apps "x" not found' >&2; exit 1 ;;
-            unreadable) echo 'Unable to connect to the server' >&2; exit 1 ;;
-            surge) printf '7|7|2|2|2||||3|' ; exit 0 ;;
-            pending) printf '7|6|2|1|1||||1|' ; exit 0 ;;
-          esac
-        fi
-        case "$(cat "$d/rollout.$kk" 2>/dev/null)" in surge) printf '7|7|2|2|2||||3|'; exit 0 ;; esac; printf '7|7|2|2|2||||2|'; exit 0 ;;
+        # generation|observed|replicas|ready|updated|desired|numberReady|updatedScheduled|counted|currentScheduled|available|numberAvailable|currentRevision|updateRevision
+        st=ok; if [ -e "$d/rollout.$kk" ]; then st=$(cat "$d/rollout.$kk"); fi
+        case "$st" in
+          gone) echo 'Error from server (NotFound): deployments.apps "x" not found' >&2; exit 1 ;;
+          unreadable) echo 'Unable to connect to the server' >&2; exit 1 ;;
+          surge) printf '7|7|2|2|2||||3||2||r1|r1' ;;
+          oldready) printf '7|7|2|3|2||||3||3||r1|r1' ;;
+          unavailable) printf '7|7|2|2|2||||2||1||r1|r1' ;;
+          revisions) printf '7|7|2|2|2||||2||2||r1|r2' ;;
+          pending) printf '7|6|2|1|1||||1||1||r1|r1' ;;
+          *) printf '7|7|2|2|2||||2||2||r1|r1' ;;
+        esac
+        exit 0 ;;
     esac
     if [ -e "$d/faillive" ]; then echo "the server is not answering" >&2; exit 1; fi
     uid=$(cat "$d/uid.$(echo "$w" | tr / .)" 2>/dev/null); if grep -qxF "$key" "$d/uidmismatch"; then uid=00000000-0000-0000-0000-000000000000; fi
     dapr=true; if grep -qxF "$key" "$d/nodapr"; then dapr=; fi
     r="$d/attempt.$kk"; if [ -e "$r" ]; then at=$(cat "$r"); else at=; fi
     g=7; if [ -e "$d/gen.$kk" ]; then g=$(cat "$d/gen.$kk"); fi
-    printf '%s|%s|%s|%s' "$uid" "$dapr" "$at" "$g" ;;
+    case "$*" in *metadata.generation*) printf '%s|%s|%s|%s' "$uid" "$dapr" "$at" "$g"; exit 0 ;; esac
+    wljson "$key" "$uid" "$dapr" "$at" ;;
   *" get replicaset/"*) if [ -e "$d/failrs" ]; then echo "the server is not answering" >&2; exit 1; fi; printf '%s' "$(cat "$d/rs.$(echo "$*" | sed -E 's#.*-n ([^ ]+) get replicaset/([^ ]+) .*#\\1.\\2#')" 2>/dev/null)" ;;
-  *" patch "*) w=$(echo "$*" | sed -E 's/.*-n ([^ ]+) patch ([^ ]+) .*/\\1\\/\\2/'); id=$(echo "$*" | sed -E 's/.*dapr-heal-attempt":"([^"]*)".*/\\1/'); if grep -qxF "$w" "$d/fail"; then cat "$d/rollerror" >&2; exit 1; fi; echo "$w" >>"$d/rolled"; echo "$w $id" >>"$d/patched"; cat "$d/patchgen" ;;
+  *" patch "*) w=$(echo "$*" | sed -E 's/.*-n ([^ ]+) patch ([^ ]+) .*/\\1\\/\\2/'); id=$(echo "$*" | sed -E 's/.*dapr-heal-attempt":"([^"]*)".*/\\1/'); if grep -qxF "$w" "$d/fail"; then cat "$d/rollerror" >&2; exit 1; fi; echo "$w" >>"$d/rolled"; echo "$w $id" >>"$d/patched"
+    case "$*" in *metadata.generation*) cat "$d/patchgen" ;; *) kk=$(echo "$w" | tr / .); echo "$id" >"$d/attempt.$kk"; dp=true; if grep -qxF "$w" "$d/nodapr"; then dp=; fi
+      wljson "$w" "$(cat "$d/uid.$(echo "$w" | cut -d/ -f2- | tr / .)" 2>/dev/null)" "$dp" "$id" ;; esac ;;
   *) echo "unexpected: $*" >&2; exit 9 ;;
 esac
 `);
@@ -102,15 +137,32 @@ esac
     if (lockHeld || lockError || lockAge !== undefined) { Deno.writeTextFileSync(`${dir}/bin/flock`, `#!/bin/sh\nexit ${lockHeld ? 200 : lockError ? 1 : 0}\n`); Deno.chmodSync(`${dir}/bin/flock`, 0o755); }
     if (lockAge !== undefined) { Deno.writeTextFileSync(`${dir}/state.lock`, ''); const at = new Date(now - lockAge * 60000); Deno.utimeSync(`${dir}/state.lock`, at, at); }
     for (const name of strayTmp) { try { Deno.mkdirSync(`${dir}/state`); } catch { /* there */ } Deno.writeTextFileSync(`${dir}/state/${name}`, 'attempt=\n'); }
+    if (failJq) { Deno.writeTextFileSync(`${dir}/bin/jq`, '#!/bin/sh\nexit 127\n'); Deno.chmodSync(`${dir}/bin/jq`, 0o755); }
     if (failGrep) { Deno.writeTextFileSync(`${dir}/bin/grep`, '#!/bin/sh\ncase " $* " in *" -- "*|*" -c "*) exit 2 ;; esac\nexec /usr/bin/grep "$@"\n'); Deno.chmodSync(`${dir}/bin/grep`, 0o755); }
     if (failSort) { Deno.writeTextFileSync(`${dir}/bin/sort`, '#!/bin/sh\nexit 2\n'); Deno.chmodSync(`${dir}/bin/sort`, 0o755); }
     Deno.writeTextFileSync(`${dir}/env`, `KUBECTL='${dir}/kubectl'\nNAMESPACES='${namespaces.join(' ')}'\nGRACE_SECONDS=${grace}\nCOOLDOWN_MINUTES=${cooldown}\n`);
     if (readonlyState) Deno.chmodSync(`${dir}/state`, 0o555);
-    const r = new Deno.Command('bash', {
+    const sweep = () => new Deno.Command('bash', {
       args: [script, ...args], stdout: 'piped', stderr: 'piped',
       env: { DAPR_HEAL_ENV: `${dir}/env`, DAPR_HEAL_STATE: `${dir}/state`, PATH: `${dir}/bin:/usr/bin:/bin` },
     }).outputSync();
+    const rolledNow = () => { try { const l = Deno.readTextFileSync(`${dir}/rolled`).trim().split('\n'); Deno.removeSync(`${dir}/rolled`); return l; } catch { return []; } };
+    const attemptsNow = () => { const o = {}; try { for (const e of Deno.readDirSync(`${dir}/state`)) { if (e.name.startsWith('.')) continue; try { o[e.name] = Number((Deno.readTextFileSync(`${dir}/state/${e.name}`).match(/^attempts=(\d+)$/m) ?? [])[1]); } catch { /* unreadable */ } } } catch { /* none */ } return o; };
+    let r = sweep();
     const dec = new TextDecoder();
+    const rounds = [];
+    for (const step of again) {
+      rounds.push({ code: r.code, rolled: rolledNow(), attempts: attemptsNow() });
+      // Time passes: each mark's own time and its file's move back, and the pods are the step's.
+      for (const e of Deno.readDirSync(`${dir}/state`)) {
+        if (e.name.startsWith('.')) continue;
+        const f = `${dir}/state/${e.name}`;
+        Deno.writeTextFileSync(f, Deno.readTextFileSync(f).replace(/^time=(\d+)$/m, (_, t) => `time=${Number(t) - step.age * 60}`));
+        const at = new Date(Date.now() - step.age * 60000); Deno.utimeSync(f, at, at);
+      }
+      Deno.writeTextFileSync(`${dir}/pods`, podLines(step.pods ?? pods));
+      r = sweep();
+    }
     let rolled = [];
     try { rolled = Deno.readTextFileSync(`${dir}/rolled`).trim().split('\n'); } catch { /* none rolled */ }
     const ids = {};
@@ -127,7 +179,10 @@ esac
     const markAges = {};
     try { Deno.statSync(`${dir}/state`); stateCreated = true; for (const e of Deno.readDirSync(`${dir}/state`)) { marked.push(e.name); try { markText[e.name] = Deno.readTextFileSync(`${dir}/state/${e.name}`); } catch { /* unreadable */ } markAges[e.name] = Math.round((Date.now() - Deno.statSync(`${dir}/state/${e.name}`).mtime.getTime()) / 60000); } } catch { /* none */ }
     const attempts = Object.fromEntries(Object.entries(markText).map(([n, t]) => [n, Number((t.match(/^attempts=(\d+)$/m) ?? [])[1])]));
-    return { lockMinutes, attempts, acknowledged: Object.keys(markText).filter((n) => markText[n].includes('generation=')), markText, syncs, markAges, ids, stateCreated, code: r.code, out: dec.decode(r.stdout), err: dec.decode(r.stderr), rolled, marked: marked.sort() };
+    rounds.push({ code: r.code, rolled, attempts: attemptsNow() });
+    const markTimes = Object.fromEntries(Object.entries(markText).map(([n, t]) => [n, Math.round((Date.now() / 1000 - Number((t.match(/^time=(\d+)$/m) ?? [])[1])) / 60)]));
+    const ownedMarks = Object.keys(markText).filter((n) => { const [, kind, ...w] = n.split('.'); return markText[n].includes(`uid=${uidOf(`${kind}/${w.join('.')}`)}\n`); });
+    return { rounds, markTimes, ownedMarks, lockMinutes, attempts, acknowledged: Object.keys(markText).filter((n) => markText[n].includes('template=')), markText, syncs, markAges, ids, stateCreated, code: r.code, out: dec.decode(r.stdout), err: dec.decode(r.stderr), rolled, marked: marked.sort() };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
