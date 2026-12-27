@@ -443,5 +443,14 @@ groups: {
 		"test_a_wrapper_whose_flag_file_is_not_writable_starts_nothing",
 		"test_a_signal_to_the_wrapper_stops_the_bake_and_the_timer_at_once",
 		"test_a_bakes_lines_are_stamped_while_it_still_runs",
+		"test_a_batch_whose_jobs_were_lost_is_baked_again_after_a_pause",
+		"test_a_batch_whose_jobs_are_lost_on_every_try_fails_saying_how_many_were_made",
+		"test_a_build_error_whose_step_prints_no_such_job_is_not_tried_again",
+		"test_a_lost_job_over_a_dead_tunnel_is_not_tried_again",
+		"test_one_limit_covers_every_try_of_a_batch",
+		"test_only_the_lost_batch_among_several_is_baked_again",
+		"test_a_batch_of_one_target_whose_jobs_were_lost_is_baked_again",
+		"test_a_last_line_that_is_another_error_holding_the_words_is_not_tried_again",
+		"test_each_batch_has_its_own_count_of_tries",
 	]
 }

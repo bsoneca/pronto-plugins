@@ -153,10 +153,28 @@ case "$*" in
         *) targets="$targets $a" ;;
       esac
     done
+    # bake_plan: one word per bake call, in order: lost (buildx's last line says the buildkitd lost the job, after a metadata file written in part),
+    # other (the last line is another error that holds the words), step (a step prints that line and the bake fails for the step's own reason), dead (ssh dies, then lost), hang; ok or no word: it builds.
+    # With a plan the digests are of the target and the number of the call, to tell which try's they are.
+    n=$(cat "$d/bake_n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$d/bake_n"
+    plan=""; salt=""
+    if [ -f "$d/bake_plan" ]; then plan=$(sed -n "${n}p" "$d/bake_plan"); salt=$n; fi
+    # buildx names the target only when the bake has more than one
+    if [ "$(echo $targets | wc -w)" -gt 1 ]; then lostline="ERROR: target auth: failed to receive status: rpc error: code = NotFound desc = no such job k3x9w0q"; else lostline="ERROR: failed to receive status: rpc error: code = NotFound desc = no such job k3x9w0q"; fi
+    case "$plan" in
+      lost|dead|hang) [ -z "$meta" ] || printf '{"%s":{"containerimage.dig' "${targets# }" > "$meta" ;;
+    esac
+    case "$plan" in
+      lost) echo "#6 0.5 resolving" >&2; echo "$lostline" >&2; exit 1 ;;
+      dead) kill "$(cat "$d/ssh.pid")"; sleep 0.5; echo "$lostline" >&2; exit 1 ;;
+      hang) sleep 60; exit 1 ;;
+      other) echo "#9 ERROR: process did not complete successfully: exit code: 1" >&2; echo "ERROR: failed to solve: no such job k3x9w0q" >&2; exit 1 ;;
+      step) echo "$lostline" >&2; echo "#9 3.1 rpc error: code = NotFound desc = no such job k3x9w0q" >&2; echo "#9 ERROR: process \"/bin/sh -c make\" did not complete successfully: exit code: 2" >&2; echo "ERROR: failed to solve: process \"/bin/sh -c make\" did not complete successfully: exit code: 2" >&2; exit 1 ;;
+    esac
     [ -n "$meta" ] || exit 0
     printf '{' > "$meta"; sep=""
     for t in $targets; do
-      printf '%s"%s":{"containerimage.digest":"sha256:%s"}' "$sep" "$t" "$(printf %s "$t" | shasum -a 256 | cut -d' ' -f1)" >> "$meta"; sep=","
+      printf '%s"%s":{"containerimage.digest":"sha256:%s"}' "$sep" "$t" "$(printf %s "$t$salt" | shasum -a 256 | cut -d' ' -f1)" >> "$meta"; sep=","
     done
     printf '}' >> "$meta" ;;
 esac

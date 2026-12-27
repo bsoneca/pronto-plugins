@@ -140,3 +140,121 @@ def test_a_tenants_build_targets_are_names_and_buildx_may_be_dockers_own [] {
 	assert equal ($found.stdout | str trim) ($plugins | path join docker-buildx)
 	rm -rf $w.dir
 }
+
+# bake-batches over the fake docker and a fake tunnel, in a nu of its own (so the log lines it prints are caught): `plan` is one word per bake call
+# (see the fake docker's bake_plan). Answers {w, r: the record bake-batches answered, or {err: the error's message}, stderr, elapsed}.
+def lost-world [plan: list<string>, batches: list<list<string>>, limit: duration = 60sec, pause: duration = 1sec]: nothing -> record {
+	let w = (sandbox)
+	$plan | str join "\n" | save -f ($w.dir | path join bake_plan)
+	let work = ($w.dir | path join work)
+	mkdir ($work | path join app)
+	"services: {}\n" | save -f ($work | path join release.compose.yaml)
+	let body = $"use ($engine_dir | path join push.nu); use ($engine_dir | path join tunnel.nu); $env.GCP_T0 = \(date now\)
+let r = try {
+	tunnel with-tunnel {ssh: 'deploy@node.example', remotePort: 6443} {buildkit: {port: 1234}, registry: {port: 5000}} {|fwd|
+		let argv = {|part batch| [docker buildx bake -f - --push --metadata-file $part ...$batch] }
+		push bake-batches '($work)' '($work | path join app)' $fwd ($batches | to nuon) $argv ($limit) ($pause)
+	}
+} catch {|e| {err: $e.msg} }
+print \($r | to json --raw\)"
+	let t0 = (date now)
+	let run = (with-env {PATH: ([($w.dir | path join bin)] | append $env.PATH)} { ^$nu.current-exe --no-config-file -c $body | complete })
+	assert equal $run.exit_code 0 $run.stderr
+	{w: $w, r: ($run.stdout | lines | last | from json), stderr: $run.stderr, elapsed: ((date now) - $t0)}
+}
+
+def digest-of [target: string, call: int]: nothing -> string { $"sha256:(($target + ($call | into string)) | hash sha256)" }
+
+def test_a_batch_whose_jobs_were_lost_is_baked_again_after_a_pause [] {
+	print "test a bake that ends on buildx's lost-job line while the tunnel answers is baked again after a pause, the log says which batch and why, and the merged metadata holds the digests of the try that built it..."
+	let o = (lost-world [lost ok] [[a b c]] 60sec 3sec)
+	assert ($o.r.err? == null) ($o.r | to json)
+	assert equal (bakes $o.w) 2 "baked twice"
+	assert equal ($o.r.merged | columns | sort) [a b c]
+	for t in [a b c] { assert equal ($o.r.merged | get $t | get "containerimage.digest") (digest-of $t 2) $"($t) is the second try's" }
+	assert (has $o.stderr "batch 1 of 1 (a, b, c) lost its build jobs on the buildkitd (no such job; the ssh tunnel is still up): baking it again in 3sec, try 2 of 3") $o.stderr
+	assert ($o.elapsed >= 3sec) $"it took ($o.elapsed): the pause was not made"
+	assert (not (has $o.stderr "ssh tunnel answers")) "the log claims more than the check knows"
+	rm -rf $o.w.dir
+}
+
+def test_a_batch_whose_jobs_are_lost_on_every_try_fails_saying_how_many_were_made [] {
+	print "test a batch lost on all of its tries fails saying so and how many tries were made..."
+	let o = (lost-world [lost lost lost lost] [[a b]])
+	assert equal (bakes $o.w) 3 "three tries, no more"
+	assert (has $o.r.err "lost its build jobs (no such job) on every one of its 3 tries of batch 1 of 1 (a, b), though the ssh tunnel is still up") $o.r.err
+	rm -rf $o.w.dir
+}
+
+def test_a_build_error_whose_step_prints_no_such_job_is_not_tried_again [] {
+	print "test a failure whose own last line is another error fails at once with today's message, though a step printed the lost-job words..."
+	let o = (lost-world [step ok] [[a b]])
+	assert equal (bakes $o.w) 1
+	assert (has $o.r.err "docker buildx bake on the node's buildkitd failed:") $o.r.err
+	assert (has $o.r.err "the failed step, #9") $o.r.err
+	assert (not (has $o.stderr "baking it again")) $o.stderr
+	rm -rf $o.w.dir
+}
+
+def test_a_lost_job_over_a_dead_tunnel_is_not_tried_again [] {
+	print "test the lost-job line after the ssh tunnel died fails at once, naming the tunnel, with no second bake..."
+	let o = (lost-world [dead ok] [[a b]])
+	assert equal (bakes $o.w) 1
+	assert (has $o.r.err "the ssh tunnel to deploy@node.example died while it was in use") $o.r.err
+	assert (has $o.r.err "docker buildx bake on the node's buildkitd failed:") $o.r.err
+	assert (not (has $o.stderr "baking it again")) $o.stderr
+	rm -rf $o.w.dir
+}
+
+def test_one_limit_covers_every_try_of_a_batch [] {
+	print "test a second try that hangs is stopped at the first try's deadline, not a whole limit after the pause..."
+	let o = (lost-world [lost hang ok] [[a]] 15sec 8sec)
+	assert equal (bakes $o.w) 2 "no third try after the limit"
+	assert (has $o.r.err "did not finish in 15sec and was stopped") $o.r.err
+	assert ($o.elapsed >= 8sec) $"it took ($o.elapsed): the pause was not made"
+	assert ($o.elapsed < 20sec) $"it took ($o.elapsed): the second try had a limit of its own"
+	# the limit ended a batch that had lost its jobs once: the message says so, with that try's lines
+	assert (has $o.r.err "The batch had already lost its build jobs (no such job) on try 1") $o.r.err
+	assert (has $o.r.err "ERROR: failed to receive status: rpc error: code = NotFound desc = no such job") $o.r.err
+	rm -rf $o.w.dir
+}
+
+def test_only_the_lost_batch_among_several_is_baked_again [] {
+	print "test a lost batch in the middle of three is baked again alone: the batches built before it and after it are baked once, and the metadata is all of them..."
+	let o = (lost-world [ok lost ok ok] [[a b] [c d] [e]])
+	assert ($o.r.err? == null) ($o.r | to json)
+	assert equal (bakes $o.w) 4
+	let log = (docker-calls $o.w | where {|l| $l | str starts-with "buildx bake" })
+	assert equal ($log | where {|l| $l | str ends-with " a b" } | length) 1
+	assert equal ($log | where {|l| $l | str ends-with " c d" } | length) 2
+	assert equal ($o.r.merged | columns | sort) [a b c d e]
+	for p in [[a 1] [b 1] [c 3] [d 3] [e 4]] { assert equal ($o.r.merged | get $p.0 | get "containerimage.digest") (digest-of $p.0 $p.1) $"($p.0)'s digest" }
+	assert (has $o.stderr "batch 2 of 3 (c, d) lost its build jobs") $o.stderr
+	rm -rf $o.w.dir
+}
+
+def test_a_batch_of_one_target_whose_jobs_were_lost_is_baked_again [] {
+	print "test buildx's lost-job line of a bake of one target, which does not name the target, is retried too..."
+	let o = (lost-world [lost ok] [[a]])
+	assert ($o.r.err? == null) ($o.r | to json)
+	assert equal (bakes $o.w) 2
+	assert equal ($o.r.merged | get a | get "containerimage.digest") (digest-of a 2)
+	rm -rf $o.w.dir
+}
+
+def test_a_last_line_that_is_another_error_holding_the_words_is_not_tried_again [] {
+	print "test a bake whose last line is another error that holds \"no such job\" fails at once..."
+	let o = (lost-world [other ok] [[a b]])
+	assert equal (bakes $o.w) 1
+	assert (has $o.r.err "docker buildx bake on the node's buildkitd failed:") $o.r.err
+	assert (not (has $o.stderr "baking it again")) $o.stderr
+	rm -rf $o.w.dir
+}
+
+def test_each_batch_has_its_own_count_of_tries [] {
+	print "test a second batch that loses its jobs once is baked again though the first batch used up two lost tries..."
+	let o = (lost-world [lost lost ok lost ok] [[a b] [c d]])
+	assert ($o.r.err? == null) ($o.r | to json)
+	assert equal (bakes $o.w) 5
+	rm -rf $o.w.dir
+}
