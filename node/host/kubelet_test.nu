@@ -68,6 +68,7 @@ def main [] {
 	test_every_remote_operation_keeps_ssh_failure_apart
 	test_a_failed_sync_after_a_rewrite_is_not_reported_as_unchanged
 	test_check_changes_nothing
+	test_the_run_has_a_time_limit_and_the_rollback_keeps_its_own
 	test_every_call_has_a_deadline
 	print "\nAll node kubelet tests passed."
 }
@@ -274,9 +275,9 @@ def test_cue_refuses_a_map_missing_a_threshold_and_a_gc_that_does_not_come_first
 
 # Runs apply-kubelet against a fake node. `start`: the node's files before the run ({live, pending, prev, running}, each
 # text or null). `mode`: ok (the kubelet runs the live file after a restart), stuck (it keeps running the old file),
-# noapi (kubectl fails), empty (kubectl answers nothing, exit 0), fulldisk (tee fails halfway), stuckfail (stuck, and the second
+# ssh255marker (noapi, and ssh fails on the rollback timeout's read of the marker), noapi (kubectl fails), empty (kubectl answers nothing, exit 0), fulldisk (tee fails halfway), slowok (the kubelet reports the new args from its third read), lostlock (stuck, and the lock heartbeat fails from the second configz read), firstfail (the first restart fails and the kubelet stays on its old args), stuckfail (stuck, and the second
 # k3s restart fails). Returns what the run did.
-def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: int = -2, --dfi: int = 10, --other: string = "", --dropin: string = "", --unit: string = "", --stale: string = "", --mem: int = 4096, --unreadable, --rmlock, --locked, --regpending, --oldlock, --k: record = {}, --was: record = {}, --k3s: string = "v1.30.4+k3s1", --annotation: string = "", --envs: record = {}]: nothing -> record {
+def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: int = -2, --dfi: int = 10, --other: string = "", --dropin: string = "", --unit: string = "", --stale: string = "", --mem: int = 4096, --unreadable, --rmlock, --locked, --regpending, --oldlock, --limits: record = {}, --polls: int = 2, --pause: duration = 0sec, --realclock, --k: record = {}, --was: record = {}, --k3s: string = "v1.30.4+k3s1", --annotation: string = "", --envs: record = {}]: nothing -> record {
 	let dir = (mktemp --directory --tmpdir node-kubelet-XXXXXX)
 	let root = ($dir | path join root)
 	let live = $root + $live_path
@@ -319,22 +320,24 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	if $unit != "" { $unit | save --raw ($dir | path join unitcat) }
 	let shim = {|name, body| $"#!/usr/bin/env bash\n($body)\n" | save --raw ($dir | path join bin $name); chmod 755 ($dir | path join bin $name) }
 	let nshim = {|name, body| $"#!/usr/bin/env bash\n($body)\n" | save --raw ($dir | path join nodebin $name); chmod 755 ($dir | path join nodebin $name) }
-	do $shim ssh 'd=$(dirname "$0")/..; echo x >>"$d/ssh.count"; while [ "$1" = -o ]; do echo "$2" >>"$d/ssh.opts"; shift 2; done; shift; export FAKE_REMOTE=1; export PATH="$d/nodebin:$PATH"; if [ "$MODE" = ssh255raw ]; then case "$1" in *--raw*) echo "ssh: connect timed out" >&2; exit 255;; esac; fi; if [ "$MODE" = ssh255scan ]; then case "$1" in *"systemctl cat k3s"*) echo "ssh: connection reset" >&2; exit 255;; esac; fi; if [ "$MODE" = ssh255restart ]; then case "$1" in *"systemctl restart"*) echo "ssh: connection reset" >&2; exit 255;; esac; fi; if [ "$MODE" = ssh255 ]; then case "$1" in *owner*) echo "ssh: connect timed out" >&2; exit 255;; esac; fi; exec bash -c "$1"'
+	do $shim ssh 'd=$(dirname "$0")/..; echo x >>"$d/ssh.count"; while [ "$1" = -o ]; do echo "$2" >>"$d/ssh.opts"; shift 2; done; shift; export FAKE_REMOTE=1; export PATH="$d/nodebin:$PATH"; if [ "$MODE" = ssh255raw ]; then case "$1" in *--raw*) echo "ssh: connect timed out" >&2; exit 255;; esac; fi; if [ "$MODE" = ssh255marker ] && grep -q "^restart" "$d/systemctl.log" 2>/dev/null; then case "$1" in "sudo bash -c "?"cat "*.pending*) echo "ssh: connection reset" >&2; exit 255;; esac; fi; if [ "$MODE" = ssh255scan ]; then case "$1" in *"systemctl cat k3s"*) echo "ssh: connection reset" >&2; exit 255;; esac; fi; if [ "$MODE" = ssh255restart ]; then case "$1" in *"systemctl restart"*) echo "ssh: connection reset" >&2; exit 255;; esac; fi; if [ "$MODE" = ssh255 ]; then case "$1" in *owner*) echo "ssh: connect timed out" >&2; exit 255;; esac; fi; exec bash -c "$1"'
 	do $nshim sudo 'exec "$@"'
 	# The node's flock (util-linux's) on a descriptor the script opened; macOS has none, so perl locks the same open file.
 	do $nshim flock 'exec perl -e "use Fcntl qw(:flock); open(my \$f, qq(>&=), \$ARGV[2]) or exit 1; \$SIG{ALRM}=sub{exit 1}; alarm \$ARGV[1]; flock(\$f, LOCK_EX) or exit 1" -- "$@"'
 	do $nshim k3s 'echo "k3s version $K3S_VERSION (abcdef12)"; echo "go version go1.22"'
 	do $nshim sha256sum 'exec shasum -a 256 "$@"'
-	do $nshim systemctl 'd=$(dirname "$0")/..; [ -n "$FAKE_REMOTE" ] || { echo "$*" >>"$d/local-systemctl.log"; exit 0; }; echo "$*" >>"$d/systemctl.log"; case "$1" in cat) [ "$MODE" != nounit ] || { echo "no such unit" >&2; exit 1; }; cat "$d/unitcat" 2>/dev/null; exit 0;; esac; n=$(grep -c "^restart" "$d/systemctl.log"); if [ "$MODE" = stuckfail ] && [ "$n" -ge 2 ]; then exit 1; fi; [ -e "$KUBELET_LIVE" ] && cp "$KUBELET_LIVE" "$d/running"; true'
+	do $nshim systemctl 'd=$(dirname "$0")/..; [ -n "$FAKE_REMOTE" ] || { echo "$*" >>"$d/local-systemctl.log"; exit 0; }; echo "$*" >>"$d/systemctl.log"; case "$1" in cat) [ "$MODE" != nounit ] || { echo "no such unit" >&2; exit 1; }; cat "$d/unitcat" 2>/dev/null; exit 0;; esac; n=$(grep -c "^restart" "$d/systemctl.log"); if [ "$MODE" = stuckfail ] && [ "$n" -ge 2 ]; then exit 1; fi; if [ "$MODE" = firstfail ] && [ "$n" -eq 1 ]; then echo "restart failed" >&2; exit 1; fi; [ -e "$KUBELET_LIVE" ] && cp "$KUBELET_LIVE" "$d/running"; true'
 	do $nshim tee 'if [ "$MODE" = fulldisk ]; then head -c 12 >"$1"; exit 1; fi; if [ "$MODE" = shorttee ]; then head -c 12 >"$1"; exit 0; fi; exec /usr/bin/tee "$@"'
 	do $nshim sync 'd=$(dirname "$0")/..; n=$(cat "$d/synccount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/synccount"; if [ "$MODE" = syncfail ] && cmp -s "$KUBELET_LIVE" "$d/desired.yaml"; then exit 1; fi; exit 0'
 	do $nshim rm 'if [ "$MODE" = rmfail ]; then case "$*" in *.pending) exit 1;; esac; fi; if [ "$MODE" = prevrmfail ]; then for a in "$@"; do case "$a" in *.prev) echo "rm: I/O error" >&2; exit 1;; esac; done; fi; if [ "$RMFAIL_LOCK" = 1 ]; then case "$*" in *.lock*) echo "rm: Read-only file system" >&2; exit 1;; esac; fi; exec /bin/rm "$@"'
 	do $nshim mv 'if [ "$MODE" = pendingmvfail ]; then case "$*" in *pending.tmp*) echo "mv: I/O error" >&2; exit 1;; esac; fi; exec /bin/mv "$@"'
-	do $nshim touch 'd=$(dirname "$0")/..; echo "$*" >>"$d/touch.log"; if [ "$MODE" = touchfail ]; then echo "touch: Read-only file system" >&2; exit 1; fi; exec /usr/bin/touch "$@"'
+	do $nshim touch 'd=$(dirname "$0")/..; echo "$*" >>"$d/touch.log"; if [ "$MODE" = touchfail ]; then echo "touch: Read-only file system" >&2; exit 1; fi; if [ "$MODE" = lostlock ] && [ "$(grep -c -e --raw "$d/kubectl.log" 2>/dev/null)" -ge 2 ]; then echo "touch: the lock is gone" >&2; exit 1; fi; exec /usr/bin/touch "$@"'
 	do $nshim mkdir 'd=$(dirname "$0")/..; if [ "$MODE" = nomkdir ] && [ "$1" = -p ]; then echo "mkdir: Permission denied" >&2; exit 1; fi; exec /bin/mkdir "$@"'
+	# CATFAIL: a read of a pending marker fails once k3s has been restarted (the rollback's timeout reads it to say what is on disk).
+	do $nshim cat 'd=$(dirname "$0")/..; if [ -n "$CATFAIL" ] && grep -q "^restart" "$d/systemctl.log" 2>/dev/null; then case "$*" in *.pending*) echo "cat: Input/output error" >&2; exit 1;; esac; fi; exec /bin/cat "$@"'
 	do $nshim timeout 'd=$(dirname "$0")/..; echo "$*" >>"$d/timeout.log"; shift; exec "$@"'
 	do $nshim df '[ "$DF_PCT" = -1 ] && exit 0; case "$*" in *-Pi*) p=$DFI_PCT;; *containerd*) p=$DF_IMG_PCT;; *) p=$DF_PCT;; esac; echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/x 100 $p 100 ${p}% /"'
-	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; case "$MODE" in noapi) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *status.capacity*) echo "${CAPACITY-4|4294967296}";; *field-selector*) echo "${REQS-}";; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac; true'
+	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; if [ "$MODE" = slowok ]; then echo $((n+1)) >"$d/kcount"; if [ "$n" -ge 2 ]; then cat "$d/configz.new"; else cat "$d/configz.old"; fi; exit 0; fi; case "$MODE" in noapi|ssh255marker) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ "$MODE" != lostlock ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *status.capacity*) echo "${CAPACITY-4|4294967296}";; *field-selector*) echo "${REQS-}";; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac; true'
 
 	"" | save --raw ($dir | path join systemctl.log)
 	let img = if $df_img == -2 { $df } else { $df_img }
@@ -342,13 +345,31 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	# the API server (the node's capacity, the pods' requests) is passed as an environment of its own.
 	let base_env = {PATH: $"($dir | path join bin):($env.PATH | str join ':')", KUBECTL: ($dir | path join nodebin kubectl), MODE: $mode, K3S_VERSION: $k3s, KUBELET_LIVE: $live, DF_PCT: $df, DF_IMG_PCT: $img, DFI_PCT: $dfi, RMFAIL_LOCK: (if $rmlock { "1" } else { "0" })}
 	let r = (with-env ($base_env | merge $envs) {
-		try { apply-kubelet $k --check=$check --node fake --root $root --polls 2 --pause 0sec } catch {|e| {code: 99, msg: $e.msg} }
+		# --limits {read, wait, rollback, step, nap}: the run's time limits and a clock that moves $step at every reading and $nap at every
+		# pause between polls (no real wait). --realclock: the run's own clock and sleep, with the pause given.
+		let clock_file = ($dir | path join clock)
+		let nap_file = ($dir | path join nap)
+		let step = ($limits | get -o step | default 1sec)
+		let nap = ($limits | get -o nap | default 0sec)
+		let fake = {
+			now: {|| let n = (if ($clock_file | path exists) { open --raw $clock_file | into int } else { 0 }); let off = (if ($nap_file | path exists) { open --raw $nap_file | into int } else { 0 }); ($n + 1 | into string) | save --force --raw $clock_file; ("2026-01-01T00:00:00Z" | into datetime) + ($n * $step) + ($off * $nap) }
+			nap: {|d| let off = (if ($nap_file | path exists) { open --raw $nap_file | into int } else { 0 }); ($off + 1 | into string) | save --force --raw $nap_file }
+		}
+		let all = ({read: 1hr, wait: 1hr, rollback: 1hr} | merge ($limits | reject -o step -o nap))
+		if ($limits | is-empty) {
+			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause $pause } catch {|e| print --stderr $"scenario ($mode): the run threw: ($e.msg)"; {code: 99, msg: $e.msg} }
+		} else if $realclock {
+			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause $pause --limits $all } catch {|e| print --stderr $"scenario ($mode): the run threw: ($e.msg)"; {code: 99, msg: $e.msg} }
+		} else {
+			try { apply-kubelet $k --check=$check --node fake --root $root --polls $polls --pause $pause --limits $all --clock $fake } catch {|e| print --stderr $"scenario ($mode): the run threw: ($e.msg)"; {code: 99, msg: $e.msg} }
+		}
 	})
 	let read = {|f| if ($f | path exists) { open --raw $f } else { null } }
 	let trim = {|t| if $t == null { null } else { $t | str trim } }
 	let out = {
 		code: $r.code
 		msg: ($r | get -o msg | default "")
+		said: ($r | get -o said | default "")
 		live: (do $read $live)
 		pending: (do $trim (do $read $"($live).pending"))
 		prev: (do $read $"($live).prev")
@@ -785,6 +806,105 @@ def test_check_changes_nothing [] {
 	assert equal [$unreadable.code $unreadable.restarts] [1 0]
 	let unchecked = (scenario ok {live: (desired), pending: "had\n", prev: "x\n"} --check)
 	assert equal [$unchecked.code $unchecked.restarts $unchecked.pending] [1 0 "had"]
+}
+
+# PRONTO-2099: each wait has its own limit, started when it starts. The stand-in clock moves `step` at every reading, so a limit is a
+# count of readings and nothing waits.
+def test_the_run_has_a_time_limit_and_the_rollback_keeps_its_own [] {
+	print "test every wait has its own limit: a slow first read does not undo a good change, a rollback that runs out says so..."
+	# Out of time reading the kubelet's config before anything is written: nothing changed, nothing restarted.
+	let before = (scenario noapi {live: "old: file\n"} --limits {read: 2500ms} --polls 50)
+	assert equal [$before.code $before.live $before.pending $before.prev $before.restarts $before.leftover] [1 "old: file\n" null null 0 false]
+	assert str contains $before.said "ran out of its limit of 2sec 500ms"
+	assert str contains $before.said "the request failed" "the reason the reads failed is kept"
+	# A first read that uses most of its time, then a restart that works: installed, restarted once, no rollback (one limit for both
+	# would have refused here, or waited with no time left and rolled back a kubelet nobody asked).
+	let slow = (scenario ok {live: "old: file\n"} --limits {read: 3sec, wait: 1sec, step: 2sec} --polls 50)
+	assert equal [$slow.code $slow.live $slow.restarts $slow.pending $slow.prev] [0 (desired) 1 null null]
+	# An earlier marker whose first read times out, and a kubelet that then answers with the file's args: the wait reads, finds
+	# them, settles the marker; nothing is rolled back and nothing restarted.
+	let marked = (scenario ok {live: (desired), running: (desired), pending: "had\n", prev: "old: file\n"} --limits {read: 1sec, step: 2sec} --polls 50)
+	assert equal [$marked.code $marked.live $marked.pending $marked.prev $marked.restarts] [0 (desired) null null 0]
+	# The wait after a restart always makes its read, even with no time: a limit of nothing still reads once.
+	let once = (scenario ok {live: "old: file\n"} --limits {wait: 0sec, step: 1sec} --polls 50)
+	assert equal [$once.code $once.live $once.restarts] [0 (desired) 1]
+	# Out of time waiting after the restart, the kubelet still on the old args, many polls left: the wait stops at its limit, not at the
+	# polls, and the rollback has its own: the old file is back, k3s restarted again, the marker settled.
+	let after = (scenario stuck {live: "old: file\n"} --limits {wait: 2500ms} --polls 50)
+	assert equal [$after.code $after.live $after.pending $after.prev $after.restarts $after.leftover] [1 "old: file\n" null null 2 false]
+	assert str contains $after.said "this run restarted k3s"
+	assert str contains $after.said "this run installed the new file"
+	assert (($after.kubectl | lines | where {|l| $l =~ "--raw"} | length) < 10) "the wait stopped at the limit, not after 50 polls"
+	# A matching file the kubelet does not run: this run restarts k3s, installs nothing, and says exactly that.
+	let match = (scenario stuck {live: (desired), running: "old: running\n"} --limits {wait: 2500ms} --polls 50)
+	assert equal [$match.code $match.restarts $match.live] [1 1 (desired)]
+	assert str contains $match.said "this run restarted k3s"
+	assert str contains $match.said "the file is as it was"
+	# An earlier run's marker, a kubelet that never takes the file: this run did not restart k3s and does not say it did.
+	let theirs = (scenario noapi {live: (desired), pending: "had\n", prev: "old: file\n"} --limits {wait: 2500ms} --polls 50)
+	assert equal $theirs.code 1 $"theirs: ($theirs | reject kubectl | to nuon)"
+	assert str contains $theirs.said "this run did not restart k3s"
+	assert str contains $theirs.said "an earlier run's marker"
+	# An earlier marker and a file that differs: this run installs the new file and says so, not that the marker's run did.
+	let both_runs = (scenario stuck {live: "old: file\n", pending: "had\n", prev: "old: file\n"} --limits {wait: 2500ms} --polls 50)
+	assert equal $both_runs.code 1 $"both_runs: ($both_runs | reject kubectl | to nuon)"
+	assert str contains $both_runs.said "this run installed the new file"
+	assert (not ($both_runs.said | str contains "earlier run's marker")) "the marker is not what installed it"
+	# A restart command that fails is not a restart: the wait and the rollback go on as before, and the message says it failed.
+	let failed = (scenario firstfail {live: "old: file\n"} --limits {wait: 2500ms} --polls 50)
+	assert equal [$failed.code $failed.live $failed.pending $failed.prev] [1 "old: file\n" null null]
+	assert str contains $failed.said "this run's restart command failed"
+	assert (not ($failed.said | str contains "this run restarted k3s"))
+	# A limit that passes during the pause before a read that would have matched: that read is made, nothing is rolled back.
+	let jump = (scenario slowok {live: "old: file\n"} --limits {wait: 5min, nap: 10min} --polls 50)
+	assert equal [$jump.code $jump.live $jump.restarts $jump.pending $jump.prev] [0 (desired) 1 null null]
+	# The lock taken away while the wait ran: it is noticed before the rollback writes anything, so the file stays as it was installed.
+	let lost = (scenario lostlock {live: "old: file\n"} --limits {wait: 500ms} --polls 50)
+	assert equal [$lost.code $lost.live $lost.pending $lost.prev] [99 (desired) "had" "old: file\n"]
+	assert str contains $lost.msg "heartbeat failed"
+	# The cap of polls ends the wait before its limit: the message still says what this run did and what is on disk.
+	let capped = (scenario stuck {live: "old: file\n"} --polls 3 --limits {wait: 1hr})
+	assert equal $capped.code 1 $"capped: ($capped | reject kubectl | to nuon)"
+	assert str contains $capped.said "after 3 reads"
+	assert str contains $capped.said "this run restarted k3s"
+	assert str contains $capped.said "this run installed the new file"
+	# The rollback's limit runs out while the kubelet cannot be read: the reason is in the error, and with no previous file the message
+	# does not claim one is back.
+	let reason = (scenario noapi {live: "good: file\n", pending: "rollback-had\n", prev: "good: file\n"} --limits {rollback: 2500ms} --polls 50)
+	assert equal $reason.code 99
+	assert str contains $reason.msg "the request failed"
+	assert str contains $reason.msg "the previous file is back"
+	let reason_none = (scenario noapi {live: "good: file\n", pending: "rollback-none\n"} --limits {rollback: 2500ms} --polls 50)
+	assert equal $reason_none.code 99 $"reason_none: ($reason_none | reject kubectl | to nuon)"
+	assert str contains $reason_none.msg "the new file is removed (there was no previous file)"
+	assert (not ($reason_none.msg | str contains "the previous file is back"))
+	# ssh itself failing on that marker read: the run stops as an ssh failure with no further login (the lock is left to expire), and keeps the timeout text.
+	let ok_calls = (scenario noapi {live: "good: file\n", pending: "rollback-had\n", prev: "good: file\n"} --limits {rollback: 2500ms} --polls 50)
+	let s255 = (scenario ssh255marker {live: "good: file\n", pending: "rollback-had\n", prev: "good: file\n"} --limits {rollback: 2500ms} --polls 50)
+	assert equal $s255.code 99 $"s255: ($s255 | reject kubectl | to nuon)"
+	assert str contains $s255.msg "ssh failed, stopping"
+	assert str contains $s255.msg "the rollback ran out of time"
+	assert str contains $s255.msg "left to expire"
+	assert equal $s255.lock true "no login is made to release the lock"
+	assert (($s255.ssh_calls) < ($ok_calls.ssh_calls)) $"ssh calls ($s255.ssh_calls) against ($ok_calls.ssh_calls)"
+	# A marker that cannot be read when the rollback's limit runs out: the timeout message stays and says what could not be read.
+	let unread = (scenario noapi {live: "good: file\n", pending: "rollback-had\n", prev: "good: file\n"} --limits {rollback: 2500ms} --polls 50 --envs {CATFAIL: "1"})
+	assert equal $unread.code 99 $"unread: ($unread | reject kubectl | to nuon)"
+	assert str contains $unread.msg "the rollback ran out of time"
+	assert str contains $unread.msg "the request failed"
+	assert str contains $unread.msg "could not be read"
+	# The run's own clock, with a real pause of 200ms and a limit of 300ms: the limit fires, so the default clock moves.
+	let real = (scenario noapi {live: "old: file\n"} --limits {read: 300ms} --realclock --pause 200ms --polls 50)
+	assert equal $real.code 1 $"real: ($real | reject kubectl | to nuon)"
+	assert equal [$real.code $real.live $real.restarts] [1 "old: file\n" 0]
+	assert str contains $real.said "ran out of its limit"
+	# The rollback runs out too: an error, never a success, with the previous file back and the marker and backup kept.
+	let both = (scenario stuck {live: "old: file\n"} --limits {wait: 2500ms, rollback: 1sec} --polls 50)
+	assert equal [$both.code $both.live $both.pending $both.prev $both.restarts] [99 "old: file\n" "rollback-had" "old: file\n" 2]
+	assert str contains $both.msg "the rollback ran out of time"
+	assert equal $both.lock false "the lock is released"
+	let none = (scenario stuck {} --limits {wait: 2500ms, rollback: 1sec} --polls 50)
+	assert equal [$none.code $none.live $none.pending $none.restarts] [99 null "rollback-none" 2]
 }
 
 def test_nothing_in_the_scripts_runs_on_the_operators_machine [] {

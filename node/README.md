@@ -674,6 +674,15 @@ so a bound every node needs is written here once, with defaults, and each reposi
   environment files set `kubelet-arg`, and refuses a restart into a disk, inodes or memory (under twice the threshold) already past the new eviction line.
   The thresholds bound the damage when a disk fills; what prevents it is `docker-gc.sh`. k3s's unit has `KillMode=process` (read from the unit
   on the node, not confirmed by a restart): a restart should stop k3s alone and leave the containers running; it is run under `timeout 180`.
+  Time limits (`limits` in `kubelet.nu`, the only place the numbers are written): each wait has its own, started when it starts: 3 minutes
+  for a read of the kubelet's config before anything is written, or after a file is rewritten without a restart (out of time before a
+  write: nothing changed), 5 for the kubelet to report the args after a restart (checked after each read, so it always reads once), 5 for the
+  kubelet to answer after a rollback. A limit stops the next poll, never a call in flight. Typically that is up to about 19 minutes for a run:
+  3 + 5 + 5 of waiting and two restarts of up to 3 minutes. That is not a hard bound: the lock, the scan for other `kubelet-arg`, the preflight,
+  the install and the settle are not counted, and a poll in flight can take about 80 seconds. A rollback that runs out of its own is an error,
+  never a success: the marker stays (and the backup, when there was a previous file), and the next run finishes it. A timeout says why the last
+  read failed, whether this run restarted k3s, and what is on disk.
+  `--check` has no limit of its own (it changes nothing).
   Every ssh has a connect timeout and keepalives, every kubectl a request timeout. Tests: `kubelet_test.nu` (fake ssh, sudo, tee, systemctl,
   df and kubectl).
   Two opt-in hardening values (PRONTO-1935), both off unless a node says them: `seccompDefault: true` (the kubelet's `--seccomp-default`: a pod with no seccomp profile runs under the runtime's default; check `kubectl get pods -A -o json` for pods without one first) and `denyServiceExternalIPs: true` (the API server's `DenyServiceExternalIPs` admission plugin, CVE-2020-8554, written as `kube-apiserver-arg: enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs` in the same file, so the same apply and restart set it, and another file that sets `kube-apiserver-arg` refuses as one that sets `kubelet-arg` does). The kubelet's `configz` shows `seccompDefault`; the plugin is checked by hand: a Service with `externalIPs` is refused (`kubectl create --dry-run=server`).

@@ -53,6 +53,14 @@ const file = "/etc/rancher/k3s/config.yaml.d/max-pods.yaml"
 const nodefs_dir = "/var/lib/kubelet"
 const imagefs_dir = "/var/lib/rancher/k3s/agent/containerd"
 
+# The run's time limits (PRONTO-2099), the only place the numbers are written (the README states what they add up to). Each wait has
+# its own, started when that wait starts, so time one wait used never shortens the next: `read` is the read of the kubelet's config
+# before anything is written (and before a marker's restart), and again for the read that confirms a file rewritten without a restart;
+# `wait` is the wait after a restart for the kubelet to report the args (it always makes one read, and the limit is checked after
+# each read, before the pause); `rollback` is the wait for the kubelet to answer after the previous file is back. A limit stops the
+# next poll, never a call in flight (a restart is under `timeout 180`, a request under its own timeout).
+const limits = {read: 3min, wait: 5min, rollback: 5min}
+
 # A bad value stops the only node's kubelet, so each arg must be one of these, whole.
 const allowed = [
 	'^max-pods=[1-9][0-9]{2,3}$'
@@ -309,16 +317,30 @@ def read-configz [node: string, want: record]: nothing -> record {
 	{state: (if $norm.got == $norm.want { "match" } else { "differs" }), said: ($got | to json --raw)}
 }
 
+# The result of a run that read nothing: code 1, with what it said when a limit ran out (the tests read that).
+def stopped [r: record]: nothing -> record {
+	if ($r | get -o timedout | default false) { {code: 1, said: $r.said} } else { {code: 1} }
+}
+
+# A wait's limit, started now.
+# `clock` is {now, nap}: the time, and the pause between polls (the tests' own move the time by it, nothing waits).
+def span [clock: record, name: string, limit: duration]: nothing -> record {
+	{at: (do $clock.now | $in + $limit), clock: $clock, name: $name, limit: $limit}
+}
+
 def beat [node: string, lock: any] { k3s-apply beat "k3s-kubelet" $node $lock }
 
-# Reads until it is not unreadable, up to $polls times.
-def read-settled [node: string, want: record, polls: int, pause: duration, lock: any]: nothing -> record {
-	mut r = {state: "unreadable", said: "no answer"}
+# Reads until it is not unreadable, up to $polls times, or until the limit ($lim: null, or {at, clock, name, limit}) has passed:
+# then it is unreadable and says which wait ran out of time ($lim.name, of $lim.limit), why the last read was unreadable, and timedout, before
+# it makes another call.
+def read-settled [node: string, want: record, polls: int, pause: duration, lock: any, lim: any]: nothing -> record {
+	mut r = {state: "unreadable", said: "no read was made"}
 	for _ in 1..$polls {
+		if $lim != null and (do $lim.clock.now) >= $lim.at { return {state: "unreadable", said: $"the ($lim.name) ran out of its limit of ($lim.limit); the last read said: ($r.said)", timedout: true} }
 		beat $node $lock
 		$r = (read-configz $node $want)
 		if $r.state != "unreadable" { break }
-		sleep $pause
+		if $lim == null { sleep $pause } else { do $lim.clock.nap $pause }
 	}
 	$r
 }
@@ -424,16 +446,17 @@ def vet-kubelet [k: record] {
 
 # Applies the kubelet's args, or with --check only says. Returns {code: 0 | 1}: 1 on drift (--check), a refusal, or a
 # kubelet that did not take them. One apply at a time on a node.
-export def apply-kubelet [k: record, --check, --node: string = "", --root: string = "", --polls: int = 60, --pause: duration = 2sec]: nothing -> record {
+export def apply-kubelet [k: record, --check, --node: string = "", --root: string = "", --polls: int = 60, --pause: duration = 2sec, --limits: record = $limits, --clock: any = null]: nothing -> record {
 	if ($env.KUBECTL? | default "") == "" { error make {msg: "k3s-kubelet: set KUBECTL to the kubectl the node's shell runs, with its kubeconfig (expanded on the node)"} }
 	vet-kubelet $k
 	let config = (kubelet-config $k)
-	if $check { return (apply-locked $k $config "" --check --node $node --root $root --polls $polls --pause $pause) }
+	if $check { return (apply-locked $k $config "" --check --node $node --root $root --polls $polls --pause $pause --limits $limits --clock $clock) }
 	# One lock for every apply that restarts k3s (k3s-apply.nu), the registries' too.
-	k3s-apply with-lock "k3s-kubelet" $node $root $"($root)($dir)/config.yaml.d" $pause $"($root)($dir)/config.yaml.d/max-pods.yaml.pending" $"($root)($dir)/registries.yaml.pending" "registries.nu" {|lock| apply-locked $k $config $lock --node $node --root $root --polls $polls --pause $pause }
+	k3s-apply with-lock "k3s-kubelet" $node $root $"($root)($dir)/config.yaml.d" $pause $"($root)($dir)/config.yaml.d/max-pods.yaml.pending" $"($root)($dir)/registries.yaml.pending" "registries.nu" {|lock| apply-locked $k $config $lock --node $node --root $root --polls $polls --pause $pause --limits $limits --clock $clock }
 }
 
-def apply-locked [k: record, config: string, lock: any, --check, --node: string = "", --root: string = "", --polls: int = 60, --pause: duration = 2sec]: nothing -> record {
+def apply-locked [k: record, config: string, lock: any, --check, --node: string = "", --root: string = "", --polls: int = 60, --pause: duration = 2sec, --limits: record = $limits, --clock: any = null]: nothing -> record {
+	let clock = (if $clock == null { {now: {|| date now}, nap: {|d| sleep $d}} } else { $clock })
 	let want = (want-configz $k)
 	let live = $root + $file
 	let prev = $"($live).prev"
@@ -471,6 +494,10 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 		return {code: 1}
 	}
 	mut changed = $marked
+	# What this run did, for what it says when a limit runs out (an earlier run's marker says nothing of either): whether it installed
+	# the file, and its restart: "no", "restarted" or "failed" (the command's own answer).
+	mut installed = false
+	mut restarted = "no"
 	# What the kubelet reported before anything was written: when it already runs these args, a change to the file's text needs
 	# no restart.
 	mut before = ""
@@ -478,7 +505,24 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 	# timeout; a rollback puts the previous file back by a rename, restarts k3s and checks the kubelet answers.
 	let settle = (k3s-apply settle-script $live)
 	let restart = (k3s-apply restarter "k3s-kubelet" $node $lock)
-	let rollback = (k3s-apply roll-backer "k3s-kubelet" "kubelet" $node $live $"($root)($dir)/registries.yaml.pending" "registries.nu" $restart {|| (read-settled $node $want $polls $pause $lock).state != "unreadable" })
+	# A rollback that runs out of its own limit is an error, never a success: the marker and the backup stay, and the message says what
+	# was left.
+	let read_lim = {|what| span $clock $what $limits.read }
+	let answers = {||
+		let r = (read-settled $node $want $polls $pause $lock (span $clock "rollback" $limits.rollback))
+		if ($r | get -o timedout | default false) {
+			# What is on disk depends on whether there was a previous file: the marker says (rollback-had or rollback-none).
+			# A marker read that fails never replaces this message; only ssh failing to start does, because sh throws. ssh's own failure (255)
+			# starts the message as an ssh failure, so the run makes no further login.
+			let m = (sh $node $"cat '($pending)'")
+			let phase = ($m.stdout | str trim)
+			let left = (if $m.exit_code != 0 { $"what is on disk could not be read \(($m.stderr | str trim)\): check ($pending) and ($prev) by hand" } else if $phase == "rollback-had" { $"the previous file is back and ($pending) and ($prev) are kept" } else if $phase == "rollback-none" { $"the new file is removed \(there was no previous file\) and ($pending) is kept" } else { $"the marker holds ($phase | to json --raw), so what is on disk is not known: check ($pending) and ($prev) by hand" })
+			let head = (if $m.exit_code == 255 { "ssh failed, stopping: " } else { "" })
+			error make {msg: $"k3s-kubelet: ($head)the rollback ran out of time \(its limit is ($limits.rollback)\): k3s was restarted, but the kubelet was not seen answering \(($r.said)\); ($left): apply again once k3s is up"}
+		}
+		$r.state != "unreadable"
+	}
+	let rollback = (k3s-apply roll-backer "k3s-kubelet" "kubelet" $node $live $"($root)($dir)/registries.yaml.pending" "registries.nu" $restart $answers)
 	# An interrupted rollback is finished before anything else: no new install, no check of the config that was rejected.
 	if $marked and not $check and ($phase | str starts-with "rollback") {
 		print "an earlier rollback did not finish: finishing it"
@@ -490,7 +534,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 		if $check {
 			if $marked { print $"($pending): an earlier apply was not checked"; return {code: 1} }
 			# The file matching is not the kubelet running it: a file copied in without a restart passes only if configz agrees.
-			let r = (read-settled $node $want $polls $pause "")
+			let r = (read-settled $node $want $polls $pause "" null)
 			if $r.state != "match" {
 				print --stderr $"k3s-kubelet: the file is as #Host says, but the kubelet does not report #Host's args \(($r.state)\): ($r.said)"
 				return {code: 1}
@@ -500,25 +544,25 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 		# With the marker the earlier run's check is ours to finish, and a kubelet that is down (k3s crashed after the
 		# rename) must reach the rollback below, so there is no early return then.
 		if not $marked {
-			let r = (read-settled $node $want $polls $pause $lock)
+			let r = (read-settled $node $want $polls $pause $lock (do $read_lim "first read of the kubelet's config"))
 			if $r.state == "unreadable" {
 				print --stderr $"k3s-kubelet: the kubelet's config could not be read: ($r.said); nothing restarted"
-				return {code: 1}
+				return (stopped $r)
 			}
 			if $r.state == "differs" {
 				print "the kubelet does not run with it yet"
 				if not (preflight $node $k $root) { return {code: 1} }
-				do $restart | ignore
+				$restarted = (if (do $restart) { "restarted" } else { "failed" })
 			}
 		} else {
 			# An earlier apply installed the file and stopped: if it died before its restart, the kubelet still runs the old args
 			# (readable, differing), and restarting it is that apply's next step. A kubelet that is down falls through to the wait and
 			# the rollback below.
-			let r = (read-settled $node $want $polls $pause $lock)
+			let r = (read-settled $node $want $polls $pause $lock (do $read_lim "first read of the kubelet's config"))
 			if $r.state == "differs" {
 				print "an earlier apply installed the file but the kubelet does not run it: restarting"
 				if not (preflight $node $k $root) { return {code: 1} }
-				do $restart | ignore
+				$restarted = (if (do $restart) { "restarted" } else { "failed" })
 			}
 		}
 	} else {
@@ -527,10 +571,10 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 		# The kubelet's config is read before anything is written or restarted: a wrong KUBECTL, missing rights or a node-name
 		# mismatch must cost no restart. (With the marker an earlier run's rollback is due, whatever it reads.)
 		if not $marked {
-			let r = (read-settled $node $want $polls $pause $lock)
+			let r = (read-settled $node $want $polls $pause $lock (do $read_lim "first read of the kubelet's config"))
 			if $r.state == "unreadable" {
 				print --stderr $"k3s-kubelet: the kubelet's config could not be read: ($r.said); nothing changed"
-				return {code: 1}
+				return (stopped $r)
 			}
 			$before = $r.state
 			# The API server's args are not in the kubelet's configz: a kubelet that already reports #Host's args says nothing of them, so a
@@ -555,16 +599,18 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 				print --stderr $"k3s-kubelet: writing the file failed, the live file is as it was: ($w.stderr | str trim)"
 				return {code: 1}
 			}
-			let again = (read-settled $node $want $polls $pause $lock)
+			let again = (read-settled $node $want $polls $pause $lock (do $read_lim "read of the kubelet's config after the rewrite"))
 			if $again.state != "match" {
-				print --stderr $"k3s-kubelet: the file is rewritten, but the kubelet no longer reports #Host's args \(($again.state)\): ($again.said)"
-				return {code: 1}
+				let what = (if $again.state == "unreadable" { "the kubelet's args could not be confirmed" } else { "the kubelet no longer reports #Host's args" })
+				print --stderr $"k3s-kubelet: the file is rewritten, but ($what) \(($again.state)\): ($again.said)"
+				return (stopped $again)
 			}
 			print "the kubelet already runs #Host's args: the file is rewritten, nothing restarted"
 			return {code: 0}
 		}
 		if not (preflight $node $k $root) { return {code: 1} }
 		$changed = true
+		$installed = true
 		# The backup, the marker, the write and the rename are k3s-apply.nu's install: the new file is written from this script's input and
 		# checked by its sha256 before the rename.
 		let install = (k3s-apply install-script $live $"rm -f '($tmp)' && tee '($tmp)' >/dev/null && sync && [ \"$\(sha256sum '($tmp)' | cut -d' ' -f1\)\" = ($sum) ]")
@@ -578,11 +624,15 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 			print --stderr $"k3s-kubelet: writing the file failed, the live file is as it was: ($w.stderr | str trim)"
 			return {code: 1}
 		}
-		do $restart | ignore
+		$restarted = (if (do $restart) { "restarted" } else { "failed" })
 	}
 
 	# Also when the file did not change: an earlier restart may have failed. The API answers again within a minute of a restart.
-	mut last = {state: "unreadable", said: "no answer"}
+	mut last = {state: "unreadable", said: "no read was made"}
+	mut late = false
+	let wait = (span $clock "wait for the kubelet to report #Host's args" $limits.wait)
+	# The limit is checked after a read and before the pause: the wait always reads once, and a limit that passes during the pause
+	# still gets one more read before anything is rolled back.
 	for _ in 1..$polls {
 		beat $node $lock
 		$last = (read-configz $node $want)
@@ -591,12 +641,23 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 			if $changed { kmust (sh $node $settle) $"removing ($pending) and ($prev) \(the kubelet runs the file, but the marker stays: apply again\)" | ignore }
 			return {code: 0}
 		}
-		sleep $pause
+		if (do $clock.now) >= $wait.at { $late = true; break }
+		do $clock.nap $pause
 	}
-	print --stderr $"k3s-kubelet: the kubelet does not report #Host's args: ($last.said)"
-	if not $changed { return {code: 1} }
+	# Said exactly, whichever ended the wait (its limit or the cap of polls): whether this run restarted k3s, and what is on disk (a marker
+	# is written before the file is renamed, so an earlier run's marker means it may have installed it).
+	let ks = (match $restarted { "restarted" => "this run restarted k3s", "failed" => "this run's restart command failed", _ => "this run did not restart k3s" })
+	let file = (if $installed { "this run installed the new file" } else if $marked { "an earlier run's marker is waiting: it may have installed the file" } else { "the file is as it was" })
+	let ending = (if $changed { "rolling back to the previous file, which has its own limit of " + ($limits.rollback | into string) } else { "nothing to roll back" })
+	let why = (if $late { $"the wait for the kubelet to report #Host's args ran out of its limit of ($limits.wait)" } else { $"the kubelet does not report #Host's args after ($polls) reads" })
+	let said = $"k3s-kubelet: ($why): ($ks); ($file); last read: ($last.said); ($ending)"
+	print --stderr $said
+	let out = {code: 1, said: $said}
+	if not $changed { return $out }
 
-	return (do $rollback)
+	# The lock is checked once more before the file is put back: another apply may have taken it over while this one waited.
+	beat $node $lock
+	$out | merge (do $rollback)
 }
 
 def "main apply" [host: path, --check, --node: string = "", --root: string = "", --polls: int = 60, --pause: duration = 2sec] {
