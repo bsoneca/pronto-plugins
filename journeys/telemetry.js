@@ -31,6 +31,9 @@ const ERROR_TEXT = 200;
 // and a cut can never leave part of a credential. The collector (journeys/schema.cue) reads the same limit.
 const MESSAGE_SCAN = 2000;
 const TOO_LONG = "<too long>";
+// A cut inside an emoji leaves half of it, which the collector's JSON parser refuses, and the whole beacon with it:
+// each half left over is sent as U+FFFD. A pair is kept. Not toWellFormed, which older browsers lack.
+const whole = (text) => text.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (c) => (c.length === 2 ? c : "\uFFFD"));
 // The frames of an error's stack that leave the page, and their total length.
 const STACK_FRAMES = 5;
 const STACK_TEXT = 600;
@@ -309,7 +312,7 @@ if (!globalThis.__prontoJourneys) {
 		// A cut inside a code must not turn its first few digits back into a short number.
 		const message = hideCodes(/\d/.test(original[ERROR_TEXT]) ? capped.replace(/\d+$/, "<number>") : capped).slice(0, ERROR_TEXT);
 		const { frames, first } = framesOf(detail, expanded);
-		const event = { type: "error", kind, name: nameOf(thrown), message, frame: frames[0] ?? "", stack: frames.join("\n").slice(0, STACK_TEXT), browser: browserOf(), screen: current };
+		const event = { type: "error", kind, name: nameOf(thrown), message: whole(message), frame: whole(frames[0] ?? ""), stack: whole(frames.join("\n").slice(0, STACK_TEXT)), browser: browserOf(), screen: current };
 		const key = `${event.name} ${capped} ${first}`;
 		if (reported.has(key)) return;
 		reported.add(key);

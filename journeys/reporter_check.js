@@ -164,6 +164,17 @@ check("a scrubbed file name keeps its ending", trickyLines[3] === "m (/d/<email>
 const lone = await thrown(withStack("x", ["n (https://x.example/e/ana@example.com\uD800/app.js:1:2)", "o (https://x.example/ok/app.js:3:4)"]), { detail: true });
 check("a lone surrogate in a scrubbed segment does not lose the beacon or the address", lone !== undefined && !lone.stack.includes("ana") && lone.stack.split("\n").length === 2 && lone.stack.endsWith("o (/ok/app.js:3:4)"));
 
+// A cut in the middle of an emoji leaves half of it, which the collector's JSON parser refuses, and the whole beacon with it:
+// the message (200), the frame (200) and the stack (600) are cut, each is sent whole or with the half replaced.
+const wholeText = (text) => typeof text === "string" && text.isWellFormed();
+const emojis = "\u{1F600}".repeat(150);
+const cutMessage = await thrown(withStack(`x${emojis}`, ["f (/a.js:1:2)"]), { detail: true });
+check("a message cut inside an emoji is sent whole, the half replaced", wholeText(cutMessage?.message) && cutMessage.message === `x${"\u{1F600}".repeat(99)}\uFFFD`);
+const cutFrames = await thrown(withStack("m", [1, 2, 3].map((n) => `f (/x${emojis}${n}/a.js:${n}:2)`)), { detail: true });
+check("a frame and a stack cut inside an emoji are sent whole", wholeText(cutFrames?.frame) && wholeText(cutFrames?.stack) && cutFrames.stack.length <= 600);
+const evenCut = await thrown(withStack(emojis, ["f (/a.js:1:2)"]), { detail: true });
+check("a message cut between two emojis is sent as it was", evenCut.message === "\u{1F600}".repeat(100));
+
 // A valid emoji and an address in one segment: the name is escaped whole, not discarded.
 const emoji = await thrown(withStack("x", ["p (https://x.example/f/\u{1F600}ana@example.com/app.js:1:2)"]), { detail: true });
 check("a valid emoji beside an address is kept, escaped", emoji.stack === "p (/f/%F0%9F%98%80<email>/app.js:1:2)");
