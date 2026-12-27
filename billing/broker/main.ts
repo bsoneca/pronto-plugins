@@ -43,6 +43,9 @@ const EVENT_KEPT_MS = RULES.claimRetentionMs;
 // pushed by a second replica too, which the tenant takes as one entitlement newer than the other.
 const EVENT_LEASE_MS = RULES.claimLeaseMs;
 
+/** A tenant as the mode test takes it: without a trailing slash. */
+const unslashed = (t: string) => t.replace(/\/$/, "");
+
 export const SUBSCRIPTION_EVENTS = new Set([
   "customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted",
   "customer.subscription.paused", "customer.subscription.resumed",
@@ -109,6 +112,9 @@ export async function broker(p: {
   /** Which Stripe account this broker answers for: the live broker and its sandbox share one store, so the
    * per-client limits are kept apart by it. */
   mode?: "live" | "sandbox";
+  /** Given where two modes run side by side: whether a tenant sells in the sandbox. A Stripe notice
+   * changes only the plan of a tenant that sells in the mode it came from. Without it, one mode serves every notice. */
+  sandboxed?: (tenant: string) => boolean;
   /** Whether this broker is asked which way each call goes (STRIPE_DOOR_ASKED). Only then does it have a /route: a
    * fixed-route broker has none. */
   doorAsked?: boolean;
@@ -631,6 +637,12 @@ export async function broker(p: {
     const account = accountOf(sub.metadata?.account);
     const plan = sub.metadata?.plan;
     if (!t || !account || !plan) return json(200, { ignored: "not a pronto subscription" });
+    // A notice from the mode this tenant does not sell in changes nothing: answered before any claim, trial end or Stripe call.
+    if (p.sandboxed && p.sandboxed(unslashed(t)) !== (mode === "sandbox")) {
+      console.warn(`billing: a ${mode}-mode notice (${event.type}) is for a tenant that sells in the ${mode === "sandbox" ? "live" : "sandbox"} mode; set aside`);
+      return json(200, { ignored: "other mode" });
+    }
+    if (p.sandboxed) console.log(`billing: a ${mode}-mode notice (${event.type})`);
     // Stripe sends an event again until it is answered, for up to three days, and to every replica
     // alike: one delivered (or refused for good) already is answered so without a second push, and one
     // another replica is working on now is answered 409, for Stripe to send again if that one fails.
@@ -888,13 +900,15 @@ export function twoModes(p: {
       // Apple's notification carries no tenant: its bundle's tenant (the configuration's, one per bundle) is the one it is for.
       tenant = tenantOfNotification(p.appstoreConfig, await req.clone().text());
     } else if (bodyLimitOf(req.method, path) !== undefined) {
-      try {
-        tenant = JSON.parse(await req.clone().text())?.tenant;
-      } catch {
-        tenant = null;
-      }
+      // Read as the broker of the route reads it: /route and the App Store's transaction read JSON whatever the content
+      // type says, every other route by content type. Both modes read a request's tenant the same way.
+      if (path === "/route" || path === "/appstore/transaction") {
+        try {
+          tenant = JSON.parse(await req.clone().text())?.tenant;
+        } catch { /* the broker refuses it */ }
+      } else tenant = (await body(req.clone())).tenant;
     }
-    return (typeof tenant === "string" && p.sandboxed(tenant.replace(/\/$/, "")) ? p.sandbox : p.live)(req, info);
+    return (typeof tenant === "string" && p.sandboxed(unslashed(tenant)) ? p.sandbox : p.live)(req, info);
   };
 }
 
@@ -955,20 +969,24 @@ if (import.meta.main) {
   if (!standIn && (key || door)) {
     const webhookSecret = env("STRIPE_WEBHOOK_SECRET");
     if (!webhookSecret) throw new Error("STRIPE_WEBHOOK_SECRET is required with STRIPE_SECRET_KEY: bin/pronto-billing-broker webhook");
-    const live = await broker({ ...settings, stripe: client(key, `${door}/door/stripe`), webhookSecret });
+    // Which tenants sell in the sandbox, when one is configured: each broker sets aside a notice of the other mode.
+    const sandboxTenants = env("BILLING_SANDBOX_TENANTS"), sandboxKey = env("STRIPE_SANDBOX_SECRET_KEY");
+    const hasSandbox = Boolean(sandboxKey || (door && sandboxTenants));
+    let pattern: RegExp;
+    const sandboxed = hasSandbox ? (t: string) => pattern.test(t) : undefined;
+    const live = await broker({ ...settings, stripe: client(key, `${door}/door/stripe`), webhookSecret, sandboxed });
     // A sandbox beside the live account, for the tenants BILLING_SANDBOX_TENANTS matches: an
     // app's previews test a purchase there, with Stripe's test cards, never a live charge.
     // Through the door, the sandbox's key is the airlock's too, behind its door stripe-sandbox.
-    const sandboxKey = env("STRIPE_SANDBOX_SECRET_KEY"), sandboxTenants = env("BILLING_SANDBOX_TENANTS");
     if (doorAsked && sandboxTenants && !sandboxKey) throw new Error("STRIPE_DOOR_ASKED with a sandbox needs STRIPE_SANDBOX_SECRET_KEY too: the sandbox's calls go straight to Stripe while the flag is off");
     if (door && sandboxKey && !doorAsked) throw new Error("STRIPE_DOOR and STRIPE_SANDBOX_SECRET_KEY: the airlock holds the sandbox's key too");
-    if (sandboxKey || (door && sandboxTenants)) {
+    if (hasSandbox) {
       const sandboxWebhookSecret = env("STRIPE_SANDBOX_WEBHOOK_SECRET");
       if (!sandboxWebhookSecret || !sandboxTenants) throw new Error("a sandbox (STRIPE_SANDBOX_SECRET_KEY, or BILLING_SANDBOX_TENANTS through the door) needs STRIPE_SANDBOX_WEBHOOK_SECRET and BILLING_SANDBOX_TENANTS");
-      const pattern = new RegExp(sandboxTenants);
-      const sandbox = await broker({ ...settings, stripe: client(sandboxKey, `${door}/door/stripe-sandbox`), webhookSecret: sandboxWebhookSecret, mode: "sandbox" });
+      pattern = new RegExp(sandboxTenants);
+      const sandbox = await broker({ ...settings, stripe: client(sandboxKey, `${door}/door/stripe-sandbox`), webhookSecret: sandboxWebhookSecret, mode: "sandbox", sandboxed });
       console.warn(`billing: tenants matching ${sandboxTenants} sell through the sandbox`);
-      Deno.serve({ port }, asked(twoModes({ live, sandbox, sandboxed: (t) => pattern.test(t), sandboxWebhookSecret, doorAsked, appstore: settings.appstore !== undefined, appstoreConfig: settings.appstore })));
+      Deno.serve({ port }, asked(twoModes({ live, sandbox, sandboxed: sandboxed!, sandboxWebhookSecret, doorAsked, appstore: settings.appstore !== undefined, appstoreConfig: settings.appstore })));
     } else {
       Deno.serve({ port }, asked(live));
     }
