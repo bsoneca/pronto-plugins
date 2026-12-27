@@ -32,6 +32,11 @@ def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	assert equal ($docker | where {|l| $l | str starts-with "buildx rm node-" } | length) 2
 	assert (not ((open --raw ($w.dir | path join docker_config) | str trim) | path exists)) "the release's docker config is gone"
 	assert (has $r.stdout "[SUCCESS] Released aprende")
+	# the build's builder was made with the ID the engine keeps for the app, put back after the build
+	let ids = ($w.dir | path join builder-home upload-ids)
+	let prod_id = (open --raw ($w.dir | path join buildx_node_id) | str trim)
+	assert ($prod_id =~ '^[0-9a-f]{16}$') $"the build's builder has a node ID: ($prod_id)"
+	assert equal (ls $ids | get name | each {|f| open --raw $f | str trim }) [$prod_id] "one ID is kept, the one the build used"
 	# no listener behind the registry's forward: the prune fails, the release is live all the same, and the command says so
 	# with its own status (3), after the tunnel is closed
 	assert equal $r.exit_code 3 $r.stderr
@@ -42,7 +47,19 @@ def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	assert (released $p) $"($p.stdout)\n($p.stderr)"
 	let pbake = (docker-calls $w | where {|l| $l | str starts-with "buildx bake" } | last)
 	assert (has $pbake "--set crud.tags=127.0.0.1:5000/aprende-crud:rc")
-	rm -rf $w.dir
+	# a preview has an ID of its own, and production's is as it was
+	let preview_id = (open --raw ($w.dir | path join buildx_node_id) | str trim)
+	assert ($preview_id =~ '^[0-9a-f]{16}$' and $preview_id != $prod_id) $"the preview's ID ($preview_id) is not production's ($prod_id)"
+	assert equal (ls $ids | get name | each {|f| open --raw $f | str trim } | sort) ([$prod_id $preview_id] | sort) "production's ID and the preview's are both kept"
+	# another app, with the engine's folder as it is now: its own ID, and neither of the first app's is used or touched
+	let other = (sandbox --fixture game)
+	mkdir ($other.dir | path join builder-home)
+	^cp -R $ids ($other.dir | path join builder-home upload-ids)
+	in-world $other $release_nu --app $other.app | ignore
+	let other_id = (open --raw ($other.dir | path join buildx_node_id) | str trim)
+	assert ($other_id =~ '^[0-9a-f]{16}$' and $other_id not-in [$prod_id $preview_id]) $"the second app's ID ($other_id) is neither production's nor the preview's"
+	assert equal (ls ($other.dir | path join builder-home upload-ids) | get name | each {|f| open --raw $f | str trim } | sort) ([$prod_id $preview_id $other_id] | sort) "the first app's two IDs are kept as they were beside the second's"
+	rm -rf $w.dir $other.dir
 }
 
 def test_the_build_context_is_the_tree_git_sees [] {

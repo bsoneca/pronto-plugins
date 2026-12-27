@@ -261,16 +261,21 @@ reproduces the same digest. Never the tenants' buildkitd (`pronto-buildkit-tenan
 Dockerfiles and cannot reach the registry. The node's builder and registry are pronto's services, which a
 release never creates or changes; the preflight refuses when either is down.
 
-**What a release uploads (PRONTO-5258).** The buildkitd keeps the last context an app uploaded and takes only the files that differ in size or
-modification time (it never reads their content for that). The key it finds them under holds the staged folder's name, which is `app` for
+**What a release uploads (PRONTO-5258).** The buildkitd keeps the last context an app uploaded and takes only the files that differ in size, mode, owner,
+link target or modification time (it never reads their content for that). The key it finds them under holds the staged folder's name, which is `app` for
 every app, and buildx's node ID, so the engine keeps one random ID for each app (and one for each preview of it) in `$PRONTO_NODE_BUILD_HOME/upload-ids`
 (`~/.cache/pronto-node-build/upload-ids` by default) and gives a release's buildx only that file, in a config folder of the release's own
-(`BUILDX_CONFIG` is set by the engine, whatever the environment says): the credentials, the builders and the rest of the config belong to the release. A missing,
-damaged or unwritable ID means a full upload and a line saying so, never a failed release. A tenant's build keeps no ID: it gets a new one, in a
-folder of its own, every time. Each staged file's time is made from its content (`stage-context`, not in a tenant's build), so a checkout,
-a clone or a generate that rewrites a file with the same content does not send it again, and a changed file of the same size is not missed
-(two different contents get the same second about once in 900 million). **Limit:** an app whose Dockerfile COPYs context files straight into a
-folder its door serves would show these times to browsers (Last-Modified, ETag); the generated Dockerfiles `install` served files without `-p`, so theirs carry the time of the build.
+(`BUILDX_CONFIG` is set by the engine, whatever the environment says): the credentials, the builders and the rest of the config belong to the release. An ID
+is lent to one release at a time: it is taken out of the folder when the release starts and put back only when its build ended well, so a release that is cut
+short (the buildkitd killed in the middle of an upload can leave what it saved under the key holding a new file with the old file's content hash) never lends
+its ID again, and the next one uploads in full; a batch baked again after lost jobs changes the ID too. A missing, damaged or unwritable ID, and a staging that
+could not set the files' times, mean a full upload and a line saying so, never a failed release. A tenant's build keeps no ID: it gets a new one, in a folder of
+its own, every time. `build.builder: "local"` is not covered: its one persistent builder keeps one ID for every app on that Mac. Each staged file's time is made
+from its content (`stage-context`, not in a tenant's build), so a checkout, a clone or a generate that rewrites a file with the same content does not send it again,
+and a changed file of the same size is not missed (two different contents get the same second about once in 750 million). **Limit:** a generated Dockerfile that
+COPYs context files straight into a folder its door serves (the hello-journeys example copies `robots.txt`, `sitemap.xml` and its docs into `/srv`) shows these times to browsers
+(Last-Modified, ETag), and a time that looks old lets a browser keep the file without asking again; the apps' `served-source` stage `install`s served files without `-p`, so theirs
+carry the time of the build.
 
 ### Building on the machine that releases (`Node.build.builder: "local"`)
 
