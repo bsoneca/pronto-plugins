@@ -479,6 +479,19 @@ def cluster-spec [app: string = "app"]: nothing -> record {
 	{instances: 1, imageName: ($base | str replace "/app-database-base:" $"/($app)-database-base:"), enableSuperuserAccess: false, postgresUID: 999, postgresGID: 999, storage: {size: 1Gi}, bootstrap: {initdb: {database: app, owner: app}}, postgresql: {parameters: {max_connections: "100", shared_buffers: "256MB", statement_timeout: "30s", wal_level: logical, random_page_cost: "1.1"}}}
 }
 
+# Cases only the offline run judges: the API server refuses the object before any policy sees it (a pod made with ephemeralContainers, a service account token Secret without its annotation, a runtimeClassName
+# that names no RuntimeClass, an imageCatalogRef beside an imageName), so the --kind run skips them: the policies' refusal of each is what the offline run holds.
+const offline_only = [
+	"a pod that reads a superuser Secret by env in an ephemeral container"
+	"a pod whose ephemeral container runs an image of its own path by a tag alone"
+	"a pod whose ephemeral container runs an image outside the registry's path, by digest"
+	"a pod whose ephemeral container leaves allowPrivilegeEscalation unset"
+	"a pod whose ephemeral container adds a capability"
+	"a service account token Secret with no service account annotation"
+	"a pod with a runtimeClassName"
+	"a Cluster with an imageCatalogRef"
+]
+
 # Each case: what it is, the object, and whether the policies refuse it ("" admitted, else the policy that says so).
 def cases [ns: string]: nothing -> list {
 	let own = $"127.0.0.1:5000/($ns)/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -550,7 +563,6 @@ def cases [ns: string]: nothing -> list {
 		["a Cluster with an imageCatalogRef" (do $cluster {imageCatalogRef: {apiGroup: postgresql.cnpg.io, kind: ImageCatalog, name: x, major: 18}}) clusters]
 		["a Cluster with a postgresql.extensions image" (do $cluster {postgresql: {extensions: [{name: x, image: {reference: evil}}]}}) clusters]
 		["a Cluster with SQL of its own in initdb" (do $cluster {bootstrap: {initdb: {database: app, owner: app, postInitSQL: ["select 1"]}}}) clusters]
-		["a Cluster that runs the database as uid 26" (do $cluster {postgresUID: 26, postgresGID: 26}) clusters]
 		["a Cluster with an archive_command" (do $cluster {postgresql: {parameters: {archive_command: "sh -c evil"}}}) clusters]
 		["a Cluster with a shared_preload_libraries" (do $cluster {postgresql: {parameters: {shared_preload_libraries: evil}}}) clusters]
 		["a Cluster with more connections than the bound" (do $cluster {postgresql: {parameters: {max_connections: "5000"}}}) clusters]
@@ -599,6 +611,8 @@ def cases [ns: string]: nothing -> list {
 	# refusing it for another branch. An admitted case has no rule.
 	let secret_env = {name: PW, valueFrom: {secretKeyRef: {name: app-db-superuser, key: password}}}
 	let guarded = "read no Secret that holds"
+	let es = {|name: string, spec: record| {apiVersion: "external-secrets.io/v1beta1", kind: ExternalSecret, metadata: {name: $name, namespace: $ns}, spec: ({target: {name: $name, creationPolicy: Owner}} | merge $spec)} }
+	let gen = {|spec: record| {apiVersion: "generators.external-secrets.io/v1alpha1", kind: Password, metadata: {name: gen, namespace: $ns}, spec: ({digits: 8, symbols: 0, allowRepeat: true} | merge $spec)} }
 	let precise = [
 		[what obj says rule];
 		["a pod that reads a superuser Secret by envFrom" (do $pod {containers: [{name: c, image: $own, securityContext: $safe, envFrom: [{secretRef: {name: app-db-superuser}}]}]}) pods $guarded]
@@ -616,8 +630,38 @@ def cases [ns: string]: nothing -> list {
 		["a Cluster that waits more than the bound to stop" (do $cluster {stopDelay: 1801}) clusters "seconds to stop"]
 		["a Cluster that waits more than the bound for a smart shutdown" (do $cluster {smartShutdownTimeout: 1801}) clusters "seconds to stop"]
 		["a Cluster that waits the bound to stop and for a smart shutdown" (do $cluster {stopDelay: 1800, smartShutdownTimeout: 1800}) "" ""]
+		["a Cluster that runs the database as uid 26, its gid at the approved one" (do $cluster {postgresUID: 26}) clusters "approved base's uid and gid"]
+		["a Cluster that runs the database as gid 26, its uid at the approved one" (do $cluster {postgresGID: 26}) clusters "approved base's uid and gid"]
+		["a Cluster with a Service of its own that names an externalIP" (do $cluster {managed: {services: {additional: [{selectorType: rw, serviceTemplate: {metadata: {name: ext}, spec: {externalIPs: ["10.0.0.9"]}}}]}}}) clusters "publishes its Services inside"]
+		["a Cluster whose database is named as a pg_ role is" (do $cluster {bootstrap: {initdb: {database: pg_x, owner: app}}}) clusters "database is named no reserved"]
+		["a Cluster whose database is named as a cnpg_ role is" (do $cluster {bootstrap: {initdb: {database: cnpg_x, owner: app}}}) clusters "database is named no reserved"]
+		["a Cluster whose owner is a cnpg_ role" (do $cluster {bootstrap: {initdb: {database: app, owner: cnpg_x}}}) clusters "database owner"]
+		["a Cluster whose stopDelay is -1" (do $cluster {stopDelay: -1}) clusters "seconds to stop"]
+		["a Cluster whose smartShutdownTimeout is -1" (do $cluster {smartShutdownTimeout: -1}) clusters "seconds to stop"]
+		["a Cluster whose switchoverDelay is -1" (do $cluster {switchoverDelay: -1}) clusters "seconds to switch over"]
+		["a Cluster whose switchoverDelay is 3601" (do $cluster {switchoverDelay: 3601}) clusters "seconds to switch over"]
+		["a Cluster whose switchoverDelay is 3600" (do $cluster {switchoverDelay: 3600}) "" ""]
+		["a pod whose init container leaves allowPrivilegeEscalation unset" (do $pod {initContainers: [{name: i, image: $own}]}) pods "allowPrivilegeEscalation"]
+		["a deployment whose init container leaves allowPrivilegeEscalation unset" (do $deploy {initContainers: [{name: i, image: $own}]}) templates "allowPrivilegeEscalation"]
+		["a pod whose init container adds a capability" (do $pod {initContainers: [{name: i, image: $own, securityContext: {allowPrivilegeEscalation: false, capabilities: {add: [SYS_ADMIN]}}}]}) pods "add no capabilities"]
+		["a deployment whose init container adds a capability" (do $deploy {initContainers: [{name: i, image: $own, securityContext: {allowPrivilegeEscalation: false, capabilities: {add: [SYS_ADMIN]}}}]}) templates "add no capabilities"]
+		["a pod whose ephemeral container adds a capability" (do $pod {ephemeralContainers: [{name: e, image: $own, securityContext: {allowPrivilegeEscalation: false, capabilities: {add: [SYS_ADMIN]}}}]}) pods "add no capabilities"]
+		["a deployment that reads a superuser Secret by env in an init container" (do $deploy {initContainers: [{name: i, image: $own, securityContext: $safe, env: [$secret_env]}]}) templates $guarded]
+		["an ExternalSecret that writes a Secret of another name, as its Owner" (do $es es {target: {name: other, creationPolicy: Owner}}) externalsecrets "writes the Secret of its own name"]
+		["an ExternalSecret that writes its own Secret by Merge" (do $es es {target: {name: es, creationPolicy: Merge}}) externalsecrets "writes the Secret of its own name"]
+		["an ExternalSecret that writes the database Secret with a template source" (do $es app-db-postgres {target: {name: app-db-postgres, creationPolicy: Owner, template: {templateFrom: [{secret: {name: other, items: [{key: password}]}}], data: {username: postgres, password: "{{ .P }}"}}}}) externalsecrets "writes a database Secret"]
+		["an ExternalSecret that writes the database Secret with a key of its own" (do $es app-db-postgres {target: {name: app-db-postgres, creationPolicy: Owner, template: {data: {username: postgres, password: "{{ .P }}", extra: x}}}}) externalsecrets "writes a database Secret"]
+		["an ExternalSecret that writes the database Secret as upstream does" (do $es app-db-postgres {target: {name: app-db-postgres, creationPolicy: Owner, template: {data: {username: postgres, password: "{{ .P }}"}}}}) "" ""]
+		["an ExternalSecret that draws from a generator of another kind" (do $es es {dataFrom: [{sourceRef: {generatorRef: {apiVersion: "generators.external-secrets.io/v1alpha1", kind: ClusterGenerator, name: g}}}]}) externalsecrets "draw from a generator alone"]
+		["an ExternalSecret that draws from a generator of another apiVersion" (do $es es {dataFrom: [{sourceRef: {generatorRef: {apiVersion: "generators.external-secrets.io/v1alpha2", kind: Password, name: g}}}]}) externalsecrets "draw from a generator alone"]
+		["an ExternalSecret that draws by extract" (do $es es {dataFrom: [{extract: {key: k}}]}) externalsecrets "draw from a generator alone"]
+		["an ExternalSecret that draws from a store by its sourceRef" (do $es es {dataFrom: [{sourceRef: {storeRef: {name: s, kind: SecretStore}}}]}) externalsecrets "draw from a generator alone"]
+		["a Password generator of 23 characters" (do $gen {length: 23}) passwords "at least 24 and at most 128"]
+		["a Password generator of 129 characters" (do $gen {length: 129}) passwords "at least 24 and at most 128"]
+		["a Password generator of 24 characters" (do $gen {length: 24}) "" ""]
+		["a Password generator of 128 characters" (do $gen {length: 128}) "" ""]
 	]
-	$rows | insert rule "" | append $precise | append (externalsecret-cases $ns) | append (bound-cases $ns)
+	$rows | insert rule "" | append $precise | append (externalsecret-cases $ns) | append (bound-cases $ns) | each {|c| $c | insert offlineOnly ($c.what in $offline_only) }
 }
 
 # One case at each edge of each bound of #TenantParameters, in each unit a value is written in, from the table's own numbers (the rules are made from the same table, but they are not read
@@ -815,7 +859,7 @@ def pinned-file [url: string, name: string, sha256: string]: nothing -> string {
 	let file = ($cache | path join $name)
 	if (not ($file | path exists)) or ((open --raw $file | hash sha256) != $sha256) {
 		let part = $"($file).($nu.pid)"
-		let got = (^curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o $part $url | complete)
+		let got = (^curl -fsSL --max-time 300 --retry 5 --retry-all-errors --retry-delay 3 -o $part $url | complete)
 		if $got.exit_code != 0 { rm -f $part; error make {msg: $"($url) could not be fetched: ($got.stderr | str trim)"} }
 		let sum = (open --raw $part | hash sha256)
 		if $sum != $sha256 { rm -f $part; error make {msg: $"($url) is ($sum), not ($sha256)"} }
@@ -904,7 +948,8 @@ def crd-defaults [schema: record, value: any]: nothing -> any {
 
 # What the API server stores before the policies see a request: the engine's Cluster with each default of its CRD, and a pod with what the server injects (the service account's token
 # volume and its mount, the scheduler, DNS and restart settings, the tolerations). Both must be admitted: a default the policy does not allow would refuse every new one. Other kinds are
-# judged as written (a Deployment's template is not defaulted before the policy sees it, a request's own fields are what a tenant wrote).
+# judged as written, though the server defaults a Deployment's template too, before the policy sees it. The Cluster is defaulted by its CRD's schema alone: CloudNativePG's mutating webhook, which runs
+# before the policies, adds more (parameters, for one), which no offline case carries.
 def defaulted-cases [ns: string, crds: string]: nothing -> list {
 	let docs = (open --raw $crds | split row "\n---\n" | where {|d| $d =~ '(?m)^  name: clusters[.]postgresql[.]cnpg[.]io$' })
 	assert equal ($docs | length) 1 "the CloudNativePG CRDs hold one Cluster CRD"
@@ -1097,13 +1142,13 @@ def test_the_api_server [context: string] {
 		assert equal $problems [] $"($t.metadata.name) type-checks: ($problems | to json)"
 	}
 	mut failed = []
-	for c in (cases $tenant_ns) {
+	for c in (cases $tenant_ns | where {|c| not $c.offlineOnly }) {
 		if (not $has_cnpg) and ($c.obj.kind == Cluster) { continue }
 		let got = (verdict (kubectl-in $context ($c.obj | to json) apply --dry-run=server -f -))
 		let ok = if ($c.says | str starts-with "crd:") { ($got | str starts-with "other:") and ($got | str contains ($c.says | str replace "crd:" "")) } else { $got == $c.says }
 		if not $ok { $failed = ($failed | append $"($c.what): wanted '($c.says)', got '($got)'") }
 	}
-	for c in (cases $plain_ns | where {|c| $c.says != "" and not ($c.says | str starts-with "crd:") }) {
+	for c in (cases $plain_ns | where {|c| $c.says != "" and not $c.offlineOnly and not ($c.says | str starts-with "crd:") }) {
 		if (not $has_cnpg) and ($c.obj.kind == Cluster) { continue }
 		let got = (verdict (kubectl-in $context ($c.obj | to json) apply --dry-run=server -f -))
 		if $got != "" { $failed = ($failed | append $"\(plain namespace\) ($c.what): admitted by no policy, got '($got)'") }
