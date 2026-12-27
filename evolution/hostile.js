@@ -267,6 +267,9 @@ export function revise(source, root, patch, plant) {
   }
   if (plant) {
     plant(repo);
+    // The old repository still holds the text that was there before.
+    Deno.removeSync(`${repo}/.git`, { recursive: true });
+    git(repo, ['init', '-q', '--template=']);
     git(repo, ['add', '-fA', '.']);
   }
   // An app's gate compares its generated files with the commit it started from.
