@@ -401,8 +401,9 @@ out=$(/usr/bin/stat "$@" 2>/dev/null) && { printf "%s\n" "$out"; exit 0; }
 [ "$1" = -c ] || exec /usr/bin/stat "$@"
 /usr/bin/stat -f "$(echo "$2" | sed "s/%a/%Mp%Lp/;s/%U/%Su/;s/%G/%Sg/")" "$3" | sed "s/^0*\([0-7]\)/\1/"
 ' | save --raw --force ($bin | path join stat)
-		# A chown that leaves the bits alone (the real one may clear them, which hides a chmod that keeps them).
+		# A chown that leaves the bits alone (the real one may clear them, which hides a chmod that keeps them), and says what it was asked.
 		'#!/bin/sh
+echo "chown $*" >> "$(dirname "$0")/../order.log"
 exit 0
 ' | save --raw --force ($bin | path join chown)
 		chmod 755 ($bin | path join chmod) ($bin | path join mkdir) ($bin | path join stat) ($bin | path join chown)
@@ -417,8 +418,13 @@ exit 0
 		let root4 = ($dir | path join root4)
 		mkdir ($root4 + "/etc") ($root4 + "/usr/local/lib")
 		chmod 2755 ($root4 + "/etc") ($root4 + "/usr/local/lib")
+		"" | save --raw --force ($dir | path join order.log)
 		apply (defaults) --root $root4 | ignore
-		for f in [($root4 + "/etc/pronto") ($root4 + "/usr/local/lib/pronto")] { assert equal (mode-of $f) "755" "made under a setgid parent, at 755" }
+		let made = (open --raw ($dir | path join order.log) | lines)
+		for f in [($root4 + "/etc/pronto") ($root4 + "/usr/local/lib/pronto")] {
+			assert equal (mode-of $f) "755" "made under a setgid parent, at 755"
+			assert equal ($made | where {|l| $l == $"chown (id -un):(id -gn) ($f)" } | length) 1 "a folder made here is given to the owner of the files, once"
+		}
 		assert equal (apply (defaults) --check --root $root4) []
 		rm ($bin | path join chmod) ($bin | path join mkdir) ($bin | path join stat) ($bin | path join chown)
 		# A wrong owner: a stat that reads one folder as another user's, and a chown that says what it was asked.
@@ -508,12 +514,23 @@ def test_a_link_or_a_plain_file_at_a_folder_path_is_refused [] {
 	print "test a symbolic link or a plain file where a folder should be is an error, for --check too, and nothing is changed..."
 	let dir = (tmp)
 	fake-systemctl $dir
-	for case in [{kind: "link", want: "is a symbolic link, not a folder"} {kind: "file", want: "is not a folder"}] {
+	# The bad path is /etc/pronto, or /usr/local/lib/pronto with /etc/pronto a folder at 777 that must be left at 777, or missing and still missing.
+	for case in [
+		{kind: "link", bad: "/etc/pronto", want: "is a symbolic link, not a folder"}
+		{kind: "file", bad: "/etc/pronto", want: "is not a folder"}
+		{kind: "link-late", bad: "/usr/local/lib/pronto", want: "is a symbolic link, not a folder"}
+		{kind: "file-late", bad: "/usr/local/lib/pronto", want: "is not a folder"}
+		{kind: "link-bare", bad: "/usr/local/lib/pronto", want: "is a symbolic link, not a folder"}
+		{kind: "file-bare", bad: "/usr/local/lib/pronto", want: "is not a folder"}
+	] {
 		let root = ($dir | path join $case.kind)
+		let late = ($case.kind | str ends-with "-late")
+		let bare = ($case.kind | str ends-with "-bare")
 		let elsewhere = ($dir | path join $"elsewhere-($case.kind)")
 		mkdir ($root + "/etc") ($root + "/usr/local/lib") $elsewhere
 		chmod 700 $elsewhere
-		if $case.kind == "link" { ^ln -s $elsewhere ($root + "/etc/pronto") } else { "x" | save --raw ($root + "/etc/pronto") }
+		if $late { mkdir ($root + "/etc/pronto"); chmod 777 ($root + "/etc/pronto") }
+		if ($case.kind | str starts-with "link") { ^ln -s $elsewhere ($root + $case.bad) } else { "x" | save --raw ($root + $case.bad) }
 		with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
 			for check in [true false] {
 				let msg = (try { if $check { apply (defaults) --check --root $root } else { apply (defaults) --root $root }; "no error" } catch {|e| $e.msg })
@@ -521,7 +538,13 @@ def test_a_link_or_a_plain_file_at_a_folder_path_is_refused [] {
 			}
 		}
 		assert equal (mode-of $elsewhere) "700" "the link's target is not touched"
-		assert (not (($root + "/usr/local/lib/pronto") | path exists)) "the other folder is not made"
+		if $late {
+			assert equal (mode-of ($root + "/etc/pronto")) "777" "the other folder is not repaired before the refusal"
+		} else if $bare {
+			assert (not (($root + "/etc/pronto") | path exists)) "the other folder is not made before the refusal"
+		} else {
+			assert (not (($root + "/usr/local/lib/pronto") | path exists)) "the other folder is not made"
+		}
 		assert (not (($root + "/etc/systemd") | path exists)) "no file is written"
 	}
 	rm -rf $dir
