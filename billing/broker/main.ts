@@ -900,8 +900,13 @@ export function twoModes(p: {
       // Apple's notification carries no tenant: its bundle's tenant (the configuration's, one per bundle) is the one it is for.
       tenant = tenantOfNotification(p.appstoreConfig, await req.clone().text());
     } else if (bodyLimitOf(req.method, path) !== undefined) {
-      // Read as the brokers read it, by content type: both modes read a request's tenant the same way.
-      tenant = (await body(req.clone())).tenant;
+      // Read as the broker of the route reads it: /route and the App Store's transaction read JSON whatever the content
+      // type says, every other route by content type. Both modes read a request's tenant the same way.
+      if (path === "/route" || path === "/appstore/transaction") {
+        try {
+          tenant = JSON.parse(await req.clone().text())?.tenant;
+        } catch { /* the broker refuses it */ }
+      } else tenant = (await body(req.clone())).tenant;
     }
     return (typeof tenant === "string" && p.sandboxed(unslashed(tenant)) ? p.sandbox : p.live)(req, info);
   };

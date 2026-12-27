@@ -334,7 +334,7 @@ Deno.test("one broker in two modes: a sandboxed tenant and the sandbox's webhook
   const handler = twoModes({
     live: mode("live"), sandbox: mode("sandbox"),
     sandboxed: (t) => /^https:\/\/[a-z0-9-]+-123456789012\.us-central1\.run\.app$/.test(t),
-    sandboxWebhookSecret: "whsec_sandbox",
+    sandboxWebhookSecret: "whsec_sandbox", appstore: true, doorAsked: true,
   });
   const ask = async (path: string, init?: RequestInit) => await (await handler(new Request(`${ISSUER}${path}`, init))).text();
   const json = (body: unknown) => ({ method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
@@ -351,6 +351,14 @@ Deno.test("one broker in two modes: a sandboxed tenant and the sandbox's webhook
   const both = `{"tenant":"${preview}","note":"&tenant=${live}&z="}`;
   assertEquals(await ask("/checkout", form(both, "application/json")), "sandbox", "read as JSON");
   assertEquals(await ask("/checkout", form(both)), "live", "read as a form");
+  // A repeated field: the last one counts, as in the brokers.
+  assertEquals(await ask("/checkout", form(`tenant=${encodeURIComponent(live)}&tenant=${encodeURIComponent(preview)}`)), "sandbox", "the last tenant field counts");
+  assertEquals(await ask("/checkout", form(`tenant=${encodeURIComponent(preview)}&tenant=${encodeURIComponent(live)}`)), "live", "the last tenant field counts");
+  // /route and the App Store's transaction read JSON whatever the content type, the transaction up to the App Store's limit.
+  const padded = JSON.stringify({ tenant: preview, transaction: "x".repeat(5000) });
+  assertEquals(await ask("/appstore/transaction", form(padded, "application/json")), "sandbox", "a transaction over 4,096 bytes");
+  assertEquals(await ask("/appstore/transaction", form(JSON.stringify({ tenant: preview }), "text/plain")), "sandbox", "a transaction without a JSON content type");
+  assertEquals(await ask("/route", form(JSON.stringify({ tenant: preview }), "text/plain")), "sandbox", "a route probe without a JSON content type");
   assertEquals(await ask("/portal", json({ tenant: preview })), "sandbox");
   assertEquals(await ask("/resync", json({ tenant: "https://shop.example.com" })), "live");
   assertEquals(await ask(`/onboarded?tenant=${encodeURIComponent(preview)}`), "sandbox");
@@ -360,7 +368,7 @@ Deno.test("one broker in two modes: a sandboxed tenant and the sandbox's webhook
   const signed = async (secret: string) => ({ method: "POST", body: payload, headers: { "stripe-signature": await signWebhook(secret, payload) } });
   assertEquals(await ask("/stripe", await signed("whsec_sandbox")), "sandbox", "the sandbox's webhook");
   assertEquals(await ask("/stripe", await signed("whsec_live")), "live", "any other signature is the live broker's to judge");
-  assertEquals(seen.length, 14, "every request reached exactly one mode");
+  assertEquals(seen.length, 19, "every request reached exactly one mode");
 });
 
 Deno.test("a plan re-priced keeps every existing subscription at its old price; only new checkouts pay the new one", async () => {
@@ -1467,42 +1475,91 @@ Deno.test("a notice of the other mode ends no trial: a failed first charge and a
   assertEquals(s.fake.held.subscriptions.has(sub.id as string), true, "the trial stands");
 });
 
-// The wiring of main.ts: the real program, a door that is not there, and a notice of each mode for a tenant of the other.
-// Answered 200 and set aside before any call to Stripe, which would fail on the dead door.
-Deno.test("main.ts: each mode sets aside the other mode's notice (the program as started)", async () => {
+
+// main.ts as started: the real program, with an environment of its own (never the developer's), and what it said.
+function startBroker(env: Record<string, string>) {
   const listener = Deno.listen({ port: 0, hostname: "127.0.0.1" });
   const port = (listener.addr as Deno.NetAddr).port;
   listener.close();
-  const secrets = { live: "whsec_live_wiring", sandbox: "whsec_sandbox_wiring" };
   const child = new Deno.Command(Deno.execPath(), {
     args: ["run", "--no-config", "-A", new URL("./main.ts", import.meta.url).pathname],
-    env: {
-      PORT: String(port), BROKER_ISSUER: "https://broker.invalid", BROKER_SECRET: "s".repeat(32),
-      STRIPE_DOOR: "http://127.0.0.1:1", STRIPE_WEBHOOK_SECRET: secrets.live, STRIPE_SANDBOX_WEBHOOK_SECRET: secrets.sandbox,
-      BILLING_SANDBOX_TENANTS: "^https://preview\\.",
-    },
-    stdout: "null", stderr: "null",
+    clearEnv: true, env: { HOME: Deno.env.get("HOME") ?? "/", PORT: String(port), BROKER_ISSUER: "https://broker.invalid", BROKER_SECRET: "s".repeat(32), ...env },
+    stdout: "null", stderr: "piped",
   }).spawn();
-  try {
-    for (let i = 0; ; i++) {
-      try {
-        await (await fetch(`http://127.0.0.1:${port}/health`)).body?.cancel();
-        break;
-      } catch {
-        if (i > 100) throw new Error("the broker did not start");
-        await new Promise((r) => setTimeout(r, 100));
+  let exit: string | null = null;
+  let said = "";
+  const reading = (async () => { for await (const c of child.stderr.pipeThrough(new TextDecoderStream())) said += c; })();
+  const gone = child.status.then(async (st) => { await reading; exit = `the broker exited with ${st.code}: ${said.trim()}`; });
+  const stop = async () => {
+    if (exit === null) child.kill();
+    await gone;
+  };
+  return { port, said: () => said, exit: () => exit, gone, stop };
+}
+
+// The wiring of main.ts, for each way a sandbox is configured: a notice of each mode for a tenant of the other is set aside
+// and answered 200, before any call to Stripe (which would fail: the door is not there).
+for (const [how, env] of [
+  ["through the door", { STRIPE_DOOR: "http://127.0.0.1:1" }],
+  ["with a key of its own", { STRIPE_SECRET_KEY: "sk_test_wiring", STRIPE_SANDBOX_SECRET_KEY: "sk_test_sandbox_wiring" }],
+] as const) {
+  Deno.test(`main.ts ${how}: each mode sets aside the other mode's notice`, async () => {
+    const secrets = { live: "whsec_live_wiring", sandbox: "whsec_sandbox_wiring" };
+    const b = startBroker({ ...env, STRIPE_WEBHOOK_SECRET: secrets.live, STRIPE_SANDBOX_WEBHOOK_SECRET: secrets.sandbox, BILLING_SANDBOX_TENANTS: "^https://preview\\." });
+    const deadline = Date.now() + 10_000;
+    try {
+      for (;;) {
+        if (b.exit() !== null) throw new Error(b.exit()!);
+        if (Date.now() > deadline) throw new Error("the broker did not start in 10 seconds");
+        try {
+          await (await fetch(`http://127.0.0.1:${b.port}/health`, { signal: AbortSignal.timeout(1000) })).body?.cancel();
+          break;
+        } catch {
+          await new Promise((r) => setTimeout(r, 100));
+        }
       }
+      for (const [from, tenant] of [["sandbox", "https://shop.example.com"], ["live", "https://preview.example.com"]] as const) {
+        const payload = JSON.stringify({
+          id: `evt_wiring_${from}`, type: "customer.subscription.updated", created: 1,
+          data: { object: { id: "sub_1", customer: "cus_1", status: "active", metadata: { tenant, account: ANA, plan: "analysis" } } },
+        });
+        const res = await fetch(`http://127.0.0.1:${b.port}/stripe`, {
+          method: "POST", body: payload, headers: { "stripe-signature": await signWebhook(secrets[from], payload) }, signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
+        });
+        assertEquals([from, res.status, await res.json()], [from, 200, { ignored: "other mode" }]);
+      }
+    } finally {
+      await b.stop();
     }
-    for (const [from, tenant] of [["sandbox", "https://shop.example.com"], ["live", "https://preview.example.com"]] as const) {
-      const payload = JSON.stringify({
-        id: `evt_wiring_${from}`, type: "customer.subscription.updated", created: 1,
-        data: { object: { id: "sub_1", customer: "cus_1", status: "active", metadata: { tenant, account: ANA, plan: "analysis" } } },
-      });
-      const res = await fetch(`http://127.0.0.1:${port}/stripe`, { method: "POST", body: payload, headers: { "stripe-signature": await signWebhook(secrets[from], payload) } });
-      assertEquals([from, res.status, await res.json()], [from, 200, { ignored: "other mode" }]);
-    }
+  });
+}
+
+Deno.test("main.ts: a sandbox missing its webhook secret says so before its pattern is read", async () => {
+  const b = startBroker({ STRIPE_DOOR: "http://127.0.0.1:1", STRIPE_WEBHOOK_SECRET: "whsec_live_wiring", BILLING_SANDBOX_TENANTS: "(" });
+  const timeout = setTimeout(() => b.stop(), 10_000);
+  try {
+    await b.gone;
+    assertEquals(b.said().includes("a sandbox (STRIPE_SANDBOX_SECRET_KEY, or BILLING_SANDBOX_TENANTS through the door) needs STRIPE_SANDBOX_WEBHOOK_SECRET"), true, b.said());
   } finally {
-    child.kill();
-    await child.status;
+    clearTimeout(timeout);
+    await b.stop();
   }
+});
+
+Deno.test("a broker with one mode logs no notice line, and sets nothing aside", async () => {
+  const s = await setup();
+  await s.prove(A, TRIAL);
+  await s.payouts(A);
+  const sub = await startTrial(s);
+  const logged: string[] = [];
+  const { log, warn } = console;
+  console.log = console.warn = (...a: unknown[]) => { logged.push(a.join(" ")); };
+  try {
+    const res = await deliver(s, "evt_one_mode", sub)();
+    assertEquals([res.status, await res.json()], [200, { delivered: "evt_one_mode" }]);
+  } finally {
+    console.log = log;
+    console.warn = warn;
+  }
+  assertEquals(logged.filter((l) => l.includes("-mode notice")), [], "what it logged before");
 });
