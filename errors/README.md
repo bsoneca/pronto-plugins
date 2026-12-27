@@ -84,9 +84,9 @@ Wherever an address stands (a message, a frame, a failed load) the rule is the s
   (`SAFE_PREFIXES` in errors.js: `/electric/`, the sync plane's shapes, from omnishell's data-sync.js; `/auth/`, the auth service, from
   omnishell's shell.js and identity/host.cue; `/ofrep/`, the flag lookups; and the reporter's own prefix). Any other is `:path`.
 - In a message, any `/` with a non-space after it and no letter or digit before it starts an address (`and/or`, `1 / 2` and `</div>`
-  stay; `</join/x>` does not). It ends only at a space, a quote or `<` `>`, since a data request holds raw commas and brackets; an
-  apostrophe (which `encodeURIComponent` leaves in a name) ends it only when closing punctuation and then a space, a quote, `<` `>` or the
-  end of the text follow, else it is part of the address; the punctuation at its very end is kept. It is judged whole: its query and hash go, and a path on our host holding `,` `;` `|` or a bracket
+  stay; `</join/x>` does not, and in a function name a `/` after `<` is kept only when a letter, digit or one of `_$/])` comes before the `<`). It ends only at a space, a quote or `<` `>`, since a data request holds raw commas and brackets; an
+  apostrophe (which `encodeURIComponent` leaves in a name) ends it only when closing punctuation (`?` too) and then a space, a quote, `<` `>` or the
+  end of the text follow and no apostrophe comes right after it (`O''Brien`), else it is part of the address; another host's path also stops at an apostrophe; the punctuation at its very end is kept. It is judged whole: its query and hash go, and a path on our host holding `,` `;` `|` or a bracket
   is not safe, so a list of our addresses is one `:path`. `\/` is read as `/`; our host with no scheme, even with a port, is read as an
   address. Then a bare `?key=…` is cut to its end, a `%2F` token is `:path`, and the page's own decoded path, query and hash (`:path`,
   `:query`, `:hash`, with the rest of their address; not where a letter or digit follows, so `#1` leaves `#130`) are masked. A UUID is
@@ -97,8 +97,8 @@ Wherever an address stands (a message, a frame, a failed load) the rule is the s
   a `srcset` alone). A debug ID is skipped for a frame that is only an origin, a scheme or `<eval>`.
 
 What can still reach the operator: `join/x` with no slash before it, `join?x`, backslash paths, a host with a trailing dot, double encoding
-(`%252F`), the hash of a page already left, a path right after an escaped newline (a literal `\n`), `user@our-host/path` with no scheme, and a failure of the very first screen, which is not recorded because the reporter loads as part of a screen; text after a space or after an apostrophe that closes an address; any path under a safe prefix or ending `.js`;
-another host's path in a message. A failed prefetch (a `<link>`) still leaves its own `LoadError` until
+(`%252F`), the hash of a page already left, a path right after an escaped newline (a literal `\n`), `user@our-host/path` with no scheme; text after a space, a quote, or an apostrophe that closes an address (in `a'.'b` and `a'?'b` the address ends at the first apostrophe); any path under a safe prefix or ending `.js`;
+another host's path in a message. A failure of the very first screen is not recorded at all, because the reporter loads as part of a screen. A failed prefetch (a `<link>`) still leaves its own `LoadError` until
 PRONTO-5224, so a screen can have two records. A message or a frame that now reads differently, and an error with no frames (grouped by
 its message alone), may open a new issue once after this version. The release is a digest of the page's own entry map
 (`#pronto-assets`, which names every file the page loads by content address), so it changes with each release and with nothing else; a

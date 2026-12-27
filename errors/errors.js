@@ -26,9 +26,10 @@
 // and the page's own decoded path, query and hash with the rest of their address. Masked first, cut to 1,000 characters last. An image
 // of another host is its origin alone; data: and blob: are their scheme.
 // Limits: "join/x" with no slash before it, "join?x", backslash paths, a host with a trailing dot, double encoding ("%252F"), the hash
-// of a page already left, a path right after an escaped newline, user@our-host/path with no scheme, a failure of the very first screen (the
-// reporter loads as part of a screen); text after a space or after an apostrophe that closes an address; any path under a safe prefix or
-// ending in .js; another host's path. An apostrophe ends an address only before closing punctuation and then a space, quote, < > or the end.
+// of a page already left, a path right after an escaped newline, user@our-host/path with no scheme; text after a space, a quote, or an
+// apostrophe that closes an address (in "a'.'b" and "a'?'b" the address ends at the first apostrophe); any path under a safe prefix or ending in .js; another host's path. An
+// apostrophe ends an address only before closing punctuation ("?" too) and then a space, quote, < > or the end, and not before another
+// apostrophe. A failure of the very first screen is not recorded at all (the reporter loads as part of a screen).
 // A failed prefetch still leaves its own LoadError until PRONTO-5224, so a screen can have two records. A message or frame that now reads
 // differently, and an error with no frames, may open a new issue once after this version.
 //
@@ -109,16 +110,17 @@ const hostOf = (authority) => authority.replace(/^.*@/, "").replace(/:\d*$/, "")
 const ownHost = () => hostOf(toText(globalThis.location?.host));
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // An address ends at a space, a quote or "<" ">"; an apostrophe (which encodeURIComponent leaves in a name) ends it only when what follows
-// is closing punctuation and then a space, a quote, "<", ">" or the end of the text, else it is part of the address. A data request holds
+// is closing punctuation ("?" too) and then a space, a quote, "<", ">" or the end of the text, and is not directly followed by another
+// apostrophe ("O''Brien"), else it is part of the address. A data request holds
 // raw commas, brackets and "|", so none of them ends one. The closing punctuation at its very end is set aside and kept.
 const STOP_CHARS = /[\s"`“”‘’<>]/;
 const CLOSING = /[:.,;!)\]}]+$/;
 const addressEnd = (message, from) => {
 	let end = from;
 	while (end < message.length && !STOP_CHARS.test(message[end])) {
-		if (message[end] === "'") {
+		if (message[end] === "'" && message[end + 1] !== "'") {
 			let next = end + 1;
-			while (next < message.length && /[:.,;!)\]}]/.test(message[next])) next++;
+			while (next < message.length && /[:.,;!)\]}?]/.test(message[next])) next++;
 			if (next >= message.length || STOP_CHARS.test(message[next]) || message[next] === "'") break;
 		}
 		end++;
@@ -127,7 +129,7 @@ const addressEnd = (message, from) => {
 };
 // The same rule as a pattern, for what runs to the end of an address.
 const STOPS = "\\s\"`“”‘’<>";
-const KEEP = `(?:[^${STOPS}']|'(?![:.,;!)\\]}]*(?:[${STOPS}']|$)))*`;
+const KEEP = `(?:[^${STOPS}']|'(?!(?!')[:.,;!)\\]}?]*(?:[${STOPS}']|$)))*`;
 const QUERY = new RegExp(`\\?[\\w.~%[\\]-]+=${KEEP}`, "g");
 const DATA = new RegExp(`(^|[^A-Za-z0-9])data:${KEEP}`, "gi");
 // A UUID inside a message (an error that names a game) is ":id" too, so one issue is not made for each. Not for a debug ID, a UUID GlitchTip needs.
@@ -177,12 +179,12 @@ const dropFrom = (message, needle, label) => {
 const address = (body, list, mine) => {
 	const path = body.split(/[?#]/, 1)[0];
 	if (body.startsWith("//")) {
-		const rest = body.slice(2);
-		const stop = rest.search(/[/?#,;|]/);
-		const authority = (stop === -1 ? rest : rest.slice(0, stop)).replace(/^.*@/, "");
+		const rest = body.slice(2).replace(/^[^/?#]*@/, "");
+		const stop = rest.search(/[/?#,;|']/);
+		const authority = stop === -1 ? rest : rest.slice(0, stop);
 		const found = stop === -1 || rest[stop] !== "/" ? "" : rest.slice(stop).split(/[?#]/, 1)[0];
 		if (hostOf(authority) === mine && mine !== "") return "//" + authority + ownPath(found, "/:path", list);
-		if (/[.:[]/.test(authority) || authority === "localhost") return "//" + authority + found.split(/[,;|]/, 1)[0];
+		if (/[.:[]/.test(authority) || authority === "localhost") return "//" + authority + found.split(/[,;|']/, 1)[0];
 	}
 	return ownPath(path, ":path", list);
 };
@@ -197,7 +199,7 @@ const addresses = (message, isName) => {
 		const before = message[i - 1] ?? "";
 		// A "/" starts an address when a non-space follows and no letter or digit precedes ("and/or", "1 / 2"); "<" before it exempts only
 		// a closing tag ("</div>"), not "</join/x>".
-		const closingTag = before === "<" && (isName || /^\/[A-Za-z][\w:-]*>/.test(message.slice(i, i + 40)));
+		const closingTag = before === "<" && (isName && /[\p{L}\p{N}_$/\])]/u.test(message[i - 2] ?? "") || /^\/[A-Za-z][\w:-]*>/.test(message.slice(i, i + 40)));
 		if (message[i] !== "/" || next === "" || /\s/.test(next) || /[A-Za-z0-9]/.test(before) || closingTag) {
 			out += message[i++];
 			continue;
