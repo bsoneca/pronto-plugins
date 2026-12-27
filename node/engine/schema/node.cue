@@ -308,8 +308,8 @@ import (
 #TenantRefusedDatabases: ["postgres", "template0", "template1"]
 
 // The suffixes of the Secrets that hold a database's postgres superuser password (`<cluster>-superuser`, `<app>-db-postgres`): no tenant workload reads them, and no
-// ExternalSecret of a tenant takes one as a template source (templateFrom), which would copy the password into a Secret a workload may read. tenant.nu's check-objects holds the
-// exact names (a legacy Cluster's own superuserSecret too); the admission policy, which cannot read the namespace's Clusters, holds the suffixes.
+// ExternalSecret of a tenant takes one as a template source (templateFrom), which would copy the password into a Secret a workload may read. tenant.nu's check-objects holds these suffixes
+// and the exact names a Cluster gives (its superuserSecret, a legacy one too); the admission policy, which cannot read the namespace's Clusters, holds the suffixes alone.
 #TenantGuardedSecretSuffixes: ["-superuser", #TenantExternalSecret.dbSecretSuffix]
 
 // What a tenant's ExternalSecret may be (PRONTO-2146): a Password generator's value renamed into the release's own Secret, as upstream's `<app>-db-postgres` and the engine's
