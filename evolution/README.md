@@ -106,7 +106,7 @@ It runs generation, the clean-tree check, lint and every unit rule twice, on the
 - PostgreSQL learns the account's name without launchd;
 - `ps`, `openssl` and `mktemp` are the ones the trusted gate uses, and `sysctl` is a copy outside `/usr/sbin`.
 
-The case's own rules add read access to installed software, and the use of System V shared memory, without which PostgreSQL does not start. After every step, the runner removes what is left of that memory. Until then a step can use up the Mac's shared memory segments and semaphores, which other PostgreSQL servers also need, or fill the disk. A step cannot write to the tools, the shims or the Git data that a later step uses. It can still change caches and files in the working tree, as in a normal gate.
+The case's own rules add read access to installed software, and the use of System V shared memory, without which PostgreSQL does not start. After every step, the runner removes the shared memory, semaphores and message queues that are left. Until then a step can use up the Mac's shared memory segments and semaphores, which other PostgreSQL servers also need, or fill the disk. A step cannot write to the tools, the shims or the Git data that a later step uses. It can still change caches and files in the working tree, as in a normal gate.
 
 Studio is not registered yet.
 

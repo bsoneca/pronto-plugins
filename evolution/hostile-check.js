@@ -275,6 +275,13 @@ try {
     assert.ok(!as('/usr/bin/ipcs', '-m').stdout.includes(ACCOUNT), 'Shared memory outlives the step');
   }
   console.log('hostile: using shared memory needs a case that allows it, and all of it is removed after the step');
+  // A message queue could carry a note from one step to the next.
+  const queue = `const out = await new Deno.Command('/usr/bin/perl', { args: ['-e', 'print defined msgget(0, 0600 | 01000) ? "made" : "none"'] }).output(); escape(new TextDecoder().decode(out.stdout));`;
+  for (const own of [false, true]) {
+    assert.equal((await attack(queue, { own })).escaped, 'made');
+    assert.equal(as('/usr/bin/ipcs', '-q').stdout.includes(ACCOUNT), !own, own ? 'A message queue outlives the step' : 'The queue is no attack');
+  }
+  console.log('hostile: a message queue is removed after the step, and stays without the protection');
   // The shim gives a gate that asks for any port one of the run's own.
   const shim = Deno.readTextFileSync(new URL('./shim/ports.js', import.meta.url)).replace('@VALUES@', JSON.stringify([ports.base, ports.count, 'deno']));
   const any = `const all = []; for (let i = 0; i < ${ports.count}; i++) { const l = Deno.listen({ hostname: '127.0.0.1', port: 0 }); all.push(l); }

@@ -75,10 +75,11 @@ export function block(count) {
   throw new Error('No free block of ports');
 }
 
-// Shared memory and semaphores outlive the processes that made them.
+// Shared memory, semaphores and message queues outlive the processes that made
+// them, and Seatbelt lets any step make them.
 export function sweep() {
-  as('/bin/sh', '-c', `/usr/bin/ipcs -ms | /usr/bin/awk '$5 == "${ACCOUNT}" { print "-" $1, $2 }' | /usr/bin/xargs -n 2 /usr/bin/ipcrm`);
-  if (as('/usr/bin/ipcs', '-ms').stdout.includes(` ${ACCOUNT} `)) throw new Error(`Shared memory of ${ACCOUNT} cannot be removed`);
+  as('/bin/sh', '-c', `/usr/bin/ipcs -mqs | /usr/bin/awk '$5 == "${ACCOUNT}" { print "-" $1, $2 }' | /usr/bin/xargs -n 2 /usr/bin/ipcrm`);
+  if (as('/usr/bin/ipcs', '-mqs').stdout.includes(` ${ACCOUNT} `)) throw new Error(`Shared memory or queues of ${ACCOUNT} cannot be removed`);
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
