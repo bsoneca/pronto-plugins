@@ -333,6 +333,8 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	do $nshim mv 'if [ "$MODE" = pendingmvfail ]; then case "$*" in *pending.tmp*) echo "mv: I/O error" >&2; exit 1;; esac; fi; exec /bin/mv "$@"'
 	do $nshim touch 'd=$(dirname "$0")/..; echo "$*" >>"$d/touch.log"; if [ "$MODE" = touchfail ]; then echo "touch: Read-only file system" >&2; exit 1; fi; if [ "$MODE" = lostlock ] && [ "$(grep -c -e --raw "$d/kubectl.log" 2>/dev/null)" -ge 2 ]; then echo "touch: the lock is gone" >&2; exit 1; fi; exec /usr/bin/touch "$@"'
 	do $nshim mkdir 'd=$(dirname "$0")/..; if [ "$MODE" = nomkdir ] && [ "$1" = -p ]; then echo "mkdir: Permission denied" >&2; exit 1; fi; exec /bin/mkdir "$@"'
+	# CATFAIL: a read of a pending marker fails once k3s has been restarted (the rollback's timeout reads it to say what is on disk).
+	do $nshim cat 'd=$(dirname "$0")/..; if [ -n "$CATFAIL" ] && grep -q "^restart" "$d/systemctl.log" 2>/dev/null; then case "$*" in *.pending*) echo "cat: Input/output error" >&2; exit 1;; esac; fi; exec /bin/cat "$@"'
 	do $nshim timeout 'd=$(dirname "$0")/..; echo "$*" >>"$d/timeout.log"; shift; exec "$@"'
 	do $nshim df '[ "$DF_PCT" = -1 ] && exit 0; case "$*" in *-Pi*) p=$DFI_PCT;; *containerd*) p=$DF_IMG_PCT;; *) p=$DF_PCT;; esac; echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/x 100 $p 100 ${p}% /"'
 	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; if [ "$MODE" = slowok ]; then echo $((n+1)) >"$d/kcount"; if [ "$n" -ge 2 ]; then cat "$d/configz.new"; else cat "$d/configz.old"; fi; exit 0; fi; case "$MODE" in noapi) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ "$MODE" != lostlock ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *status.capacity*) echo "${CAPACITY-4|4294967296}";; *field-selector*) echo "${REQS-}";; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac; true'
@@ -840,10 +842,12 @@ def test_the_run_has_a_time_limit_and_the_rollback_keeps_its_own [] {
 	assert str contains $match.said "the file is as it was"
 	# An earlier run's marker, a kubelet that never takes the file: this run did not restart k3s and does not say it did.
 	let theirs = (scenario noapi {live: (desired), pending: "had\n", prev: "old: file\n"} --limits {wait: 2500ms} --polls 50)
+	assert equal $theirs.code 1 $"theirs: ($theirs | reject kubectl | to nuon)"
 	assert str contains $theirs.said "this run did not restart k3s"
 	assert str contains $theirs.said "an earlier run's marker"
 	# An earlier marker and a file that differs: this run installs the new file and says so, not that the marker's run did.
 	let both_runs = (scenario stuck {live: "old: file\n", pending: "had\n", prev: "old: file\n"} --limits {wait: 2500ms} --polls 50)
+	assert equal $both_runs.code 1 $"both_runs: ($both_runs | reject kubectl | to nuon)"
 	assert str contains $both_runs.said "this run installed the new file"
 	assert (not ($both_runs.said | str contains "earlier run's marker")) "the marker is not what installed it"
 	# A restart command that fails is not a restart: the wait and the rollback go on as before, and the message says it failed.
@@ -860,6 +864,7 @@ def test_the_run_has_a_time_limit_and_the_rollback_keeps_its_own [] {
 	assert str contains $lost.msg "heartbeat failed"
 	# The cap of polls ends the wait before its limit: the message still says what this run did and what is on disk.
 	let capped = (scenario stuck {live: "old: file\n"} --polls 3 --limits {wait: 1hr})
+	assert equal $capped.code 1 $"capped: ($capped | reject kubectl | to nuon)"
 	assert str contains $capped.said "after 3 reads"
 	assert str contains $capped.said "this run restarted k3s"
 	assert str contains $capped.said "this run installed the new file"
@@ -870,10 +875,18 @@ def test_the_run_has_a_time_limit_and_the_rollback_keeps_its_own [] {
 	assert str contains $reason.msg "the request failed"
 	assert str contains $reason.msg "the previous file is back"
 	let reason_none = (scenario noapi {live: "good: file\n", pending: "rollback-none\n"} --limits {rollback: 2500ms} --polls 50)
+	assert equal $reason_none.code 99 $"reason_none: ($reason_none | reject kubectl | to nuon)"
 	assert str contains $reason_none.msg "the new file is removed (there was no previous file)"
 	assert (not ($reason_none.msg | str contains "the previous file is back"))
+	# A marker that cannot be read when the rollback's limit runs out: the timeout message stays and says what could not be read.
+	let unread = (scenario noapi {live: "good: file\n", pending: "rollback-had\n", prev: "good: file\n"} --limits {rollback: 2500ms} --polls 50 --envs {CATFAIL: "1"})
+	assert equal $unread.code 99 $"unread: ($unread | reject kubectl | to nuon)"
+	assert str contains $unread.msg "the rollback ran out of time"
+	assert str contains $unread.msg "the request failed"
+	assert str contains $unread.msg "could not be read"
 	# The run's own clock, with a real pause of 200ms and a limit of 300ms: the limit fires, so the default clock moves.
 	let real = (scenario noapi {live: "old: file\n"} --limits {read: 300ms} --realclock --pause 200ms --polls 50)
+	assert equal $real.code 1 $"real: ($real | reject kubectl | to nuon)"
 	assert equal [$real.code $real.live $real.restarts] [1 "old: file\n" 0]
 	assert str contains $real.said "ran out of its limit"
 	# The rollback runs out too: an error, never a success, with the previous file back and the marker and backup kept.

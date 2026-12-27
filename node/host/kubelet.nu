@@ -512,8 +512,10 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 		let r = (read-settled $node $want $polls $pause $lock (span $clock "rollback" $limits.rollback))
 		if ($r | get -o timedout | default false) {
 			# What is on disk depends on whether there was a previous file: the marker says (rollback-had or rollback-none).
-			let had = ((kmust (sh $node $"cat '($pending)' 2>/dev/null") "reading the marker" | str trim) == "rollback-had")
-			let left = (if $had { $"the previous file is back and ($pending) and ($prev) are kept" } else { $"the new file is removed \(there was no previous file\) and ($pending) is kept" })
+			# A marker that cannot be read (any failure of that call) never replaces this message: it says the state could not be read.
+			let m = (sh $node $"cat '($pending)'")
+			let phase = ($m.stdout | str trim)
+			let left = (if $m.exit_code != 0 { $"what is on disk could not be read \(($m.stderr | str trim)\): check ($pending) and ($prev) by hand" } else if $phase == "rollback-had" { $"the previous file is back and ($pending) and ($prev) are kept" } else if $phase == "rollback-none" { $"the new file is removed \(there was no previous file\) and ($pending) is kept" } else { $"the marker holds ($phase | to json --raw), so what is on disk is not known: check ($pending) and ($prev) by hand" })
 			error make {msg: $"k3s-kubelet: the rollback ran out of time \(its limit is ($limits.rollback)\): k3s was restarted, but the kubelet was not seen answering \(($r.said)\); ($left): apply again once k3s is up"}
 		}
 		$r.state != "unreadable"
@@ -540,7 +542,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 		# With the marker the earlier run's check is ours to finish, and a kubelet that is down (k3s crashed after the
 		# rename) must reach the rollback below, so there is no early return then.
 		if not $marked {
-			let r = (read-settled $node $want $polls $pause $lock (do $read_lim "read of the kubelet's config before the write"))
+			let r = (read-settled $node $want $polls $pause $lock (do $read_lim "first read of the kubelet's config"))
 			if $r.state == "unreadable" {
 				print --stderr $"k3s-kubelet: the kubelet's config could not be read: ($r.said); nothing restarted"
 				return (stopped $r)
@@ -554,7 +556,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 			# An earlier apply installed the file and stopped: if it died before its restart, the kubelet still runs the old args
 			# (readable, differing), and restarting it is that apply's next step. A kubelet that is down falls through to the wait and
 			# the rollback below.
-			let r = (read-settled $node $want $polls $pause $lock (do $read_lim "read of the kubelet's config before the write"))
+			let r = (read-settled $node $want $polls $pause $lock (do $read_lim "first read of the kubelet's config"))
 			if $r.state == "differs" {
 				print "an earlier apply installed the file but the kubelet does not run it: restarting"
 				if not (preflight $node $k $root) { return {code: 1} }
@@ -567,7 +569,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 		# The kubelet's config is read before anything is written or restarted: a wrong KUBECTL, missing rights or a node-name
 		# mismatch must cost no restart. (With the marker an earlier run's rollback is due, whatever it reads.)
 		if not $marked {
-			let r = (read-settled $node $want $polls $pause $lock (do $read_lim "read of the kubelet's config before the write"))
+			let r = (read-settled $node $want $polls $pause $lock (do $read_lim "first read of the kubelet's config"))
 			if $r.state == "unreadable" {
 				print --stderr $"k3s-kubelet: the kubelet's config could not be read: ($r.said); nothing changed"
 				return (stopped $r)
