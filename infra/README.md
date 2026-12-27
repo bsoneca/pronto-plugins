@@ -123,6 +123,14 @@ buckets also carry `prevent_destroy`. A secret's `file` is added as a new versio
 one is left behind, and a service reads that version, so a change to the file rolls a new
 revision.
 
+After an interrupted `verify@infra` or `release@infra`, look for what it may have left:
+`find -H "${TMPDIR:-/tmp}" tofu -maxdepth 1 \( -name 'infra-plan.*' -o -name 'scratch-*.tfplan' -o -name '*.tfplan.claim-*' \) -ls`. A plan's changes
+can hold secret values. First check that no verify or release is still running in that folder: a
+`.claim-*` file belongs to a release that may be applying, and a `scratch-*` file to a verify that
+may be planning. Ask before deleting any of them. The folder's `infra-check` plan is removed on
+Ctrl-C and on SIGTERM, SIGHUP, SIGQUIT and SIGPIPE, never on SIGKILL or a power cut; the other two are
+files of the verbs' own (`infra/plan.nu`), which they remove only when they finish or fail.
+
 A resource that leaves this state but stays live is forgotten, not deleted: `state.forget` names
 its address (`type.name`, a `for_each` resource whole) and why, and the export writes a `removed`
 block with `destroy = false`. The plan shows it as forget, never as delete, so `verify@infra` lets
