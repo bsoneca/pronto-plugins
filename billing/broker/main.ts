@@ -642,6 +642,7 @@ export async function broker(p: {
       console.warn(`billing: a ${mode}-mode notice (${event.type}) is for a tenant that sells in the ${mode === "sandbox" ? "live" : "sandbox"} mode; set aside`);
       return json(200, { ignored: "other mode" });
     }
+    if (p.sandboxed) console.log(`billing: a ${mode}-mode notice (${event.type})`);
     // Stripe sends an event again until it is answered, for up to three days, and to every replica
     // alike: one delivered (or refused for good) already is answered so without a second push, and one
     // another replica is working on now is answered 409, for Stripe to send again if that one fails.
@@ -694,7 +695,6 @@ export async function broker(p: {
       }
       if (!(await finished(event.id, claimToken))) return json(409, { error: "claim lost", event: event.id });
       kept = true;
-      console.log(`billing: a ${mode}-mode notice (${event.type}) delivered`);
       return json(200, { delivered: event.id });
     };
     let response: Response, failure: { error: unknown } | null = null;
@@ -900,11 +900,8 @@ export function twoModes(p: {
       // Apple's notification carries no tenant: its bundle's tenant (the configuration's, one per bundle) is the one it is for.
       tenant = tenantOfNotification(p.appstoreConfig, await req.clone().text());
     } else if (bodyLimitOf(req.method, path) !== undefined) {
-      try {
-        tenant = JSON.parse(await req.clone().text())?.tenant;
-      } catch {
-        tenant = null;
-      }
+      // Read as the brokers read it, by content type: both modes read a request's tenant the same way.
+      tenant = (await body(req.clone())).tenant;
     }
     return (typeof tenant === "string" && p.sandboxed(unslashed(tenant)) ? p.sandbox : p.live)(req, info);
   };
@@ -970,8 +967,8 @@ if (import.meta.main) {
     // Which tenants sell in the sandbox, when one is configured: each broker sets aside a notice of the other mode.
     const sandboxTenants = env("BILLING_SANDBOX_TENANTS"), sandboxKey = env("STRIPE_SANDBOX_SECRET_KEY");
     const hasSandbox = Boolean(sandboxKey || (door && sandboxTenants));
-    const pattern = hasSandbox && sandboxTenants ? new RegExp(sandboxTenants) : null;
-    const sandboxed = pattern ? (t: string) => pattern.test(t) : undefined;
+    let pattern: RegExp;
+    const sandboxed = hasSandbox ? (t: string) => pattern.test(t) : undefined;
     const live = await broker({ ...settings, stripe: client(key, `${door}/door/stripe`), webhookSecret, sandboxed });
     // A sandbox beside the live account, for the tenants BILLING_SANDBOX_TENANTS matches: an
     // app's previews test a purchase there, with Stripe's test cards, never a live charge.
@@ -981,6 +978,7 @@ if (import.meta.main) {
     if (hasSandbox) {
       const sandboxWebhookSecret = env("STRIPE_SANDBOX_WEBHOOK_SECRET");
       if (!sandboxWebhookSecret || !sandboxTenants) throw new Error("a sandbox (STRIPE_SANDBOX_SECRET_KEY, or BILLING_SANDBOX_TENANTS through the door) needs STRIPE_SANDBOX_WEBHOOK_SECRET and BILLING_SANDBOX_TENANTS");
+      pattern = new RegExp(sandboxTenants);
       const sandbox = await broker({ ...settings, stripe: client(sandboxKey, `${door}/door/stripe-sandbox`), webhookSecret: sandboxWebhookSecret, mode: "sandbox", sandboxed });
       console.warn(`billing: tenants matching ${sandboxTenants} sell through the sandbox`);
       Deno.serve({ port }, asked(twoModes({ live, sandbox, sandboxed: sandboxed!, sandboxWebhookSecret, doorAsked, appstore: settings.appstore !== undefined, appstoreConfig: settings.appstore })));
