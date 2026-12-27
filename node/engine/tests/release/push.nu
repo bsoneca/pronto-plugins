@@ -263,10 +263,12 @@ def test_each_batch_has_its_own_count_of_tries [] {
 # records that folder, what it held and the node ID in it. `home` is the engine's folder (PRONTO_NODE_BUILD_HOME); `extra` the environment on top of the sandbox's;
 # `unset` the variables taken out of it. Inside the body `seen` answers the node ID of the config it runs with. Answers {id: what the fake docker saw in the config
 # (null: no ID), config, files, out: the child's stdout, stderr, exit_code}.
-def builder-run [w: record, home: string, call: string, extra: record = {}, unset: list<string> = []]: nothing -> record {
+def builder-run [w: record, home: string, call: string, extra: record = {}, unset: list<string> = [], start: any = null]: nothing -> record {
 	for f in [buildx_config buildx_config_files buildx_node_id] { rm -f ($w.dir | path join $f) }
 	let work = (mktemp -d | str trim | path expand)
-	let script = ("use " + ($engine_dir | path join push.nu) + "; def seen [] { try { open --raw ($env.BUILDX_CONFIG | path join .buildNodeID) | str trim } catch { '' } }; " + ($call | str replace -a '$work' $work))
+	# `start`: a moment the child waits for, so that several of them take what is stored at the same instant
+	let wait = if $start == null { "" } else { $"let t = \(($start | into int) | into datetime\); while \(\(date now\) < $t\) { };" }
+	let script = ("use " + ($engine_dir | path join push.nu) + "; " + $wait + " def seen [] { try { open --raw ($env.BUILDX_CONFIG | path join .buildNodeID) | str trim } catch { '' } }; " + ($call | str replace -a '$work' $work))
 	let path = ([($w.dir | path join bin)] | append $env.PATH)
 	let unsets = ($unset | each {|n| ["-u" $n] } | flatten)
 	let r = (with-env ({PATH: $path, PRONTO_NODE_BUILD_HOME: $home} | merge $extra) { ^env ...$unsets $nu.current-exe --no-config-file -c $script | complete })
@@ -395,18 +397,43 @@ def test_a_release_with_no_home_folder_to_read_still_releases_and_names_no_path 
 }
 
 def test_releases_that_start_together_are_each_lent_an_id_of_their_own [] {
-	print "test several first releases of one app that overlap use IDs that differ, and the ID that stays is one of them..."
+	print "test several releases of one app that take the stored ID at the same instant are lent IDs that all differ (a copy then a delete would lend it twice), and the ID that stays is one of theirs..."
 	let w = (sandbox)
 	let home = ($w.dir | path join id-home)
-	let ran = (1..4 | par-each {|_| builder-run $w $home (node-call mines "" "print (seen); sleep 2sec") })
+	let stored = (builder-run $w $home (node-call mines) | get id)
+	assert equal (stored-ids $home) [$stored] "an ID is stored to compete for"
+	let start = ((date now) + 3sec)
+	let ran = (1..8 | par-each {|_| builder-run $w $home (node-call mines "" "print (seen); sleep 2sec") {} [] $start })
 	for r in $ran { assert equal $r.exit_code 0 $r.stderr }
 	let used = ($ran | each {|r| ids-of $r | first })
-	assert equal ($used | uniq | length) 4 $"no two releases used one ID: ($used | to json --raw)"
+	assert equal ($used | uniq | length) 8 $"no two releases used one ID: ($used | to json --raw)"
+	assert equal ($used | where {|i| $i == $stored } | length) 1 "and one of them was lent the stored one"
 	let kept = (stored-ids $home)
 	assert equal ($kept | length) 1
 	assert ($kept.0 in $used) "what stayed is one of theirs"
 	let later = (builder-run $w $home (node-call mines))
 	assert equal $later.id $kept.0 "and the next release is lent it"
+	rm -rf $w.dir
+}
+
+def test_what_a_build_returns_decides_whether_its_upload_id_is_put_back [] {
+	print "test a body that returns a record with an exit code that is not 0 leaves the ID out and is returned as it is, one with no exit code or a list keeps it, and the ID a retried batch ended with is the one kept..."
+	let w = (sandbox)
+	let home = ($w.dir | path join id-home)
+	let first = (builder-run $w $home (node-call mines))
+	let failed = (builder-run $w $home (node-call mines "" "print (seen); {exit_code: 1, stdout: 'x', stderr: 'y'}"))
+	assert equal $failed.exit_code 0 "a record that is returned is not raised"
+	assert equal (stored-ids $home) [] "a result with exit code 1: the ID is not put back"
+	for ok in ["{exit_code: 0, stdout: 'x'}" "{stdout: 'x'}" "[1 2 3]" "null"] {
+		let r = (builder-run $w $home (node-call mines "" $"print \(seen\); ($ok)"))
+		assert equal $r.exit_code 0 $r.stderr
+		assert equal (stored-ids $home) [(ids-of $r | first)] $"the result ($ok): the ID is put back"
+		rm -rf ($home | path join upload-ids)
+	}
+	# the ID a body leaves in the config (a retried batch changes it) is the one that is kept, not the one that was lent
+	let lent = (builder-run $w $home (node-call mines "" "print (seen); '0123456789abcdef' | save -f ($env.BUILDX_CONFIG | path join .buildNodeID)"))
+	assert equal $lent.exit_code 0 $lent.stderr
+	assert equal (stored-ids $home) ["0123456789abcdef"] "the changed ID is stored"
 	rm -rf $w.dir
 }
 
@@ -517,6 +544,7 @@ def test_a_tenants_staged_files_keep_their_own_times_and_a_failure_to_set_times_
 		assert (not $r.timed) $"timed: ($name | to json --raw)"
 		assert (has $r.err "keep their own times") $r.err
 		assert (has $r.err "no stored upload identity") $r.err
+		assert (has $r.err "a local build keeps its builder's own ID") $r.err
 		assert equal $r.count 2 "both files are staged"
 		assert equal (mtimes $dest | get "a.txt") $own "the files keep theirs"
 		rm -f ($app | path join $name)

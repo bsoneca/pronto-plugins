@@ -559,3 +559,25 @@ def test_build_include_stages_the_ignored_files_it_names [] {
 	assert ($o.exit_code != 0) "an escaping path fails the schema"
 	rm -rf $w.dir
 }
+
+def test_a_staging_that_cannot_set_the_files_times_lends_and_makes_no_upload_id [] {
+	print "test a build whose staged files could not all be given their times (a file named with a leading quote) is lent no stored ID and makes none, and the next build with times is lent the one that was kept..."
+	let w = (sandbox)
+	let ids = ($w.dir | path join builder-home upload-ids)
+	let good = (in-world $w $release_nu --app $w.app --check --build)
+	assert equal $good.exit_code 0 $"($good.stdout)\n($good.stderr)"
+	let kept = (open --raw (ls $ids | get name | first) | str trim)
+	rm -f ($w.dir | path join buildx_node_id)
+	"x" | save -f ($w.app | path join '"quoted.txt')
+	let odd = (in-world $w $release_nu --app $w.app --check --build)
+	assert equal $odd.exit_code 0 $"($odd.stdout)\n($odd.stderr)"
+	assert (open --raw ($w.dir | path join bake_tree) | str contains '"quoted.txt') "the file was staged"
+	assert (has $odd.stderr "no stored upload identity") $odd.stderr
+	assert (not ($w.dir | path join buildx_node_id | path exists)) "the builder was made with no ID in its config"
+	assert equal (ls $ids | get name | each {|f| open --raw $f | str trim }) [$kept] "the stored ID was not taken, replaced or added to"
+	rm -f ($w.app | path join '"quoted.txt')
+	let again = (in-world $w $release_nu --app $w.app --check --build)
+	assert equal $again.exit_code 0 $"($again.stdout)\n($again.stderr)"
+	assert equal (open --raw ($w.dir | path join buildx_node_id) | str trim) $kept "with times again, the kept ID is lent"
+	rm -rf $w.dir
+}

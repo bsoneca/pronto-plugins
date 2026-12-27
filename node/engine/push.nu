@@ -306,7 +306,8 @@ def upload-id-file [key: string]: nothing -> string {
 
 # The ID of `key`, taken out of the folder: the stored one when it is whole, else a new one. "" when the folder cannot be used (no HOME, a file
 # in its place, no right to write): the release then has no ID of its own and uploads in full. The take is a rename, so of two releases that
-# start together only one gets the stored ID.
+# start together only one gets the stored ID. Seen on buildkit 0.35.2: after a SIGKILL a file that had fully arrived kept the old content hash, and
+# a Dockerfile that copies that file in a step of its own then shipped the old one, so an ID that went through a kill is never used again.
 export def take-upload-id [key: string]: nothing -> string {
 	try {
 		let file = (upload-id-file $key)
@@ -347,7 +348,9 @@ def rotate-upload-id [] {
 # `body` run with a remote builder at the node's buildkitd, given its name: `{|builder| ... }`. The builder
 # and the docker config it lives in belong to this call (`work` holds the config), and go with it.
 # With `upload_key` (`upload-key`), buildx's node ID is the one this engine lends for it, so a release uploads what differs from the app's last: it is
-# put back when `body` ends without an error, and not otherwise. Without one, buildx makes a new ID, and the upload is in full.
+# put back when `body` ends well, and not otherwise. A body must RAISE when its build fails; as a second guard, a body that returns a record whose
+# `exit_code` is not 0 (a `complete` result) is a failed build too: the ID is not put back, and the result is returned as it is, never raised here.
+# Without a key, buildx makes a new ID, and the upload is in full.
 export def with-builder [work: string, fwd: record, body: closure, --upload-key: string = ""]: nothing -> any {
 	let plugin = (buildx-binary)
 	let config = ($work | path join docker)
@@ -378,7 +381,9 @@ export def with-builder [work: string, fwd: record, body: closure, --upload-key:
 			do { ^docker buildx rm $builder } | complete | ignore
 		}
 	})
-	if $id != "" {
+	# a result that is a record (bodies also return lists, null, a string) with an exit code that is not 0 is a build that failed without raising
+	let failed = (($result | describe | str starts-with "record") and (($result.exit_code? | default 0) != 0))
+	if $id != "" and not $failed {
 		# the ID the release ended with: a retried batch changed it
 		let ended = (try { open --raw ($buildx_home | path join .buildNodeID) | str trim } catch { "" })
 		if not (keep-upload-id $upload_key $ended) { print -e $"node: (stamp) the app's upload identity could not be kept: the next release sends its build context in full" }
@@ -480,7 +485,7 @@ export def stage-context [app_dir: string, work: string, dest: string, include: 
 			print $"node: (stamp) file times set from content: ($set) files in ((date now) - $t0)"
 			true
 		} catch {|e|
-			print -e $"node: (stamp) the staged files keep their own times, so no stored upload identity is used and the build context is sent in full: ($e.msg)"
+			print -e $"node: (stamp) the staged files keep their own times, so no stored upload identity is used \(a build on the node then sends its whole context; a local build keeps its builder's own ID\): ($e.msg)"
 			false
 		}
 	}

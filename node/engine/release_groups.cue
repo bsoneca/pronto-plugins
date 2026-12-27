@@ -312,6 +312,7 @@ groups: {
 		"test_the_background_commands_take_their_values_as_arguments",
 	]
 	"image-release": cases: [
+		"test_a_staging_that_cannot_set_the_files_times_lends_and_makes_no_upload_id",
 		"test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry",
 		"test_the_build_context_is_the_tree_git_sees",
 		"test_the_door_image_is_built_only_with_the_dapr_guard",
@@ -458,6 +459,7 @@ groups: {
 		"test_a_damaged_unwritable_or_missing_upload_id_means_a_full_upload_and_never_a_failed_release",
 		"test_a_release_with_no_home_folder_to_read_still_releases_and_names_no_path",
 		"test_releases_that_start_together_are_each_lent_an_id_of_their_own",
+		"test_what_a_build_returns_decides_whether_its_upload_id_is_put_back",
 		"test_a_tenants_builder_keeps_no_upload_id_and_reads_no_buildx_config_from_the_environment",
 		"test_a_batch_baked_again_after_lost_jobs_gets_another_upload_id",
 		"test_staged_files_get_a_time_made_from_their_content",
