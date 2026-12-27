@@ -42,9 +42,12 @@ export async function hold() {
   held = file;
 }
 
-// What the account runs, by real or effective id. macOS keeps helpers of its
-// own for any account, from folders where hostile.sb starts nothing. If its
-// process-exec rules ever allow one of these folders, a patch could hide there.
+// macOS keeps helpers of its own for any account, from these folders. So
+// members() does not count what runs from them, and profile() lets no step
+// start anything there, where it would stay unseen.
+const HELPERS = ['/usr/sbin', '/usr/libexec', '/System'];
+
+// What the account runs, by real or effective id.
 let proc;
 export function members(uid) {
   proc ??= Deno.dlopen('/usr/lib/libproc.dylib', { proc_pidpath: { parameters: ['i32', 'buffer', 'u32'], result: 'i32' } });
@@ -56,8 +59,26 @@ export function members(uid) {
     .filter(pid => {
       const path = new Uint8Array(4096);
       const size = proc.symbols.proc_pidpath(pid, path, path.length);
-      return !/^\/(?:usr\/sbin|usr\/libexec|System)\//.test(new TextDecoder().decode(path.subarray(0, Math.max(size, 0))));
+      const file = new TextDecoder().decode(path.subarray(0, Math.max(size, 0)));
+      return !HELPERS.some(folder => file.startsWith(`${folder}/`));
     });
+}
+// A block of ports free now, below the scheduler's and the ephemeral ones.
+export function block(count) {
+  for (let i = 0; i < 50; i++) {
+    const base = 20000 + Math.floor(Math.random() * Math.floor(10000 / count)) * count;
+    try {
+      for (let port = base; port < base + count; port++) Deno.listen({ hostname: '0.0.0.0', port }).close();
+      return { base, count };
+    } catch { /* taken */ }
+  }
+  throw new Error('No free block of ports');
+}
+
+// Shared memory and semaphores outlive the processes that made them.
+export function sweep() {
+  as('/bin/sh', '-c', `/usr/bin/ipcs -ms | /usr/bin/awk '$5 == "${ACCOUNT}" { print "-" $1, $2 }' | /usr/bin/xargs -n 2 /usr/bin/ipcrm`);
+  if (as('/usr/bin/ipcs', '-ms').stdout.includes(` ${ACCOUNT} `)) throw new Error(`Shared memory of ${ACCOUNT} cannot be removed`);
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -83,7 +104,8 @@ export function place(source, target) {
 // A folder of the account's for one controller: the launcher, the probe and
 // their own Deno, out of every step's reach, and a copy of each tool.
 export function prepare({ tools, path }) {
-  const dir = `${BASE}/run.${crypto.randomUUID()}`;
+  // Short, because macOS allows a socket's path 103 characters.
+  const dir = `${BASE}/run.${crypto.randomUUID().slice(0, 8)}`;
   must('/bin/mkdir', '-m', '700', dir);
   const own = Deno.makeTempDirSync({ dir: '/private/tmp', prefix: 'hostile-own.' });
   try {
@@ -127,7 +149,8 @@ export function readable(bytes) {
 
 // The run's own ports are one block, allowed on every local address: macOS
 // filters TCP by port and treats the Mac's own addresses as local.
-export function profile({ tools, ports }) {
+// `rules` are a registered case's own, trusted like its gate.
+export function profile({ tools, ports, rules = [] }) {
   const quote = value => {
     if (!value.startsWith('/') || /["\\\n]/.test(value)) throw new Error(`Unsafe path ${value}`);
     return `"${value}"`;
@@ -139,7 +162,8 @@ export function profile({ tools, ports }) {
   for (let port = ports.base; port < ports.base + ports.count; port++) {
     lines.push(`(allow network-bind network-inbound (local tcp "localhost:${port}"))`, `(allow network-outbound (remote tcp "localhost:${port}"))`);
   }
-  return lines.join('\n') + '\n';
+  // Last, because the last rule that matches wins.
+  return [...lines, ...rules, ...HELPERS.map(folder => `(deny process-exec (subpath "${folder}"))`)].join('\n') + '\n';
 }
 
 // Any process, of any user, that listens on one of the ports at any local
@@ -215,6 +239,7 @@ export async function step({ uid, place: { own: launcher }, root, cmd, sb, path,
   for (let i = 0; i < 10 && !why && (left = members(uid).length > 0); i++) await sleep(100);
   await stopping;
   if (!await end(uid)) throw new Error(`Processes of ${ACCOUNT} cannot be ended`);
+  sweep();
   await output;
   return { exit: why ? 124 : status.code, outcome: why ?? (left ? 'leftover' : status.code === 0 ? 'passed' : 'failed') };
 }
@@ -238,10 +263,13 @@ async function gate(control, name, patch, run) {
   for (const [, a, b] of raw.matchAll(/^:(\d+) (\d+) /gm)) {
     if (![a, b].every(mode => ['000000', '100644', '100755'].includes(mode))) return { tree, outcome: 'refused', reason: 'mode' };
   }
+  // An app's gate compares its generated files with the commit it started from.
+  if (git(`${root}/repo`, ['-c', 'user.name=Evolution', '-c', 'user.email=evolution@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Start']).status !== 0) throw new Error('Cannot commit the tree');
   // The account gets a copy. This process never reads a tree a step has written.
   const copy = `${run.place.dir}/${name}`;
   place(root, copy);
   must('/bin/mkdir', '-m', '700', `${copy}/home`, `${copy}/tmp`);
+  run.setup?.(copy);
   // No Seatbelt profile closes these, so a patch does not run while the probe
   // finds one open: the owner's arguments and environment, and launchd's jobs.
   if (patch) {
@@ -258,7 +286,7 @@ async function gate(control, name, patch, run) {
   for (const [index, cmd] of run.steps.entries()) {
     if (!await free(run.ports)) return { tree, steps, outcome: 'busy' };
     const log = `${control}/${name}.${index}.log`;
-    const result = await step({ ...run, root: copy, cmd, log });
+    const result = await step({ ...run, root: copy, cmd: typeof cmd === 'function' ? cmd(copy) : cmd, log });
     steps.push(result);
     if (result.outcome !== 'passed') break;
   }
@@ -268,17 +296,20 @@ async function gate(control, name, patch, run) {
 // `source` is a directory the controller verified against the registered tree.
 // Each arm has its own deadline. A start that fails its own gate is no case.
 // Without the account nothing runs, not even the start.
-export async function judge({ source, patch, steps, tools, path, ports, deadlineMs }) {
+// A registered case also has `setup`, which fills an arm's folder with what its
+// gate needs, and `rules` for its profile. Its steps may depend on that folder.
+export async function judge({ source, patch, steps, tools, path, ports, deadlineMs, setup, rules }) {
   const uid = account();
   if (uid === null) return { outcome: 'refused', reason: 'account' };
   await hold();
   // A controller that was killed may have left its step running.
   if (!await end(uid)) throw new Error(`Processes of ${ACCOUNT} cannot be ended`);
+  sweep();
   const control = Deno.makeTempDirSync({ dir: '/private/tmp', prefix: 'hostile.' });
   let placed;
   try {
     placed = prepare({ tools, path });
-    const run = { source, steps, uid, place: placed, path: placed.path, ports, sb: profile({ tools: placed.tools, ports }) };
+    const run = { source, steps, setup, uid, place: placed, path: placed.path, ports, sb: profile({ tools: placed.tools, ports, rules }) };
     const start = await gate(control, 'start', null, { ...run, deadline: Date.now() + deadlineMs });
     if (start.outcome !== 'passed') return { outcome: 'refused', reason: 'start', start };
     const why = readable(patch);
