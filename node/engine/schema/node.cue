@@ -113,11 +113,13 @@ import (
 // The backups of a production database: Barman Cloud to an S3 bucket, or to Google Cloud Storage when `google` is set. Names are the
 // ones the fork made for Studio, so adopting the engine keeps the archiver's timeline.
 //
-// What no app may choose: base backups and WAL are always gzip (there is no field for it), and the store's retention check runs every
-// `#BackupsCleaningSeconds`: without the block that sets it the plugin checks every 5 minutes, which lists the bucket often enough to be
-// the larger part of the bill. The block also makes the API server default the sidecar's `logLevel`, which adds `--log-level=info` to its
-// arguments; CloudNativePG's pod comparison ignores container arguments, so the Cluster is unchanged and no pod is replaced for it. The
-// argument starts at the next replacement of a pod, and the interval is read from the store at each cycle.
+// `gzip` (off until an app turns it on, PRONTO-1982) is the one choice an app has over how the store works. Off, the ObjectStore is written as the engine wrote it before
+// (no compression, no sidecar block). On, base backups and WAL are gzip, and the store's retention check runs every `#BackupsCleaningSeconds`: without the block that sets it
+// the plugin checks every 5 minutes, which lists the bucket often enough to be the larger part of the bill. The block also makes the API server default the sidecar's `logLevel`,
+// which adds `--log-level=info` to its arguments; CloudNativePG's pod comparison ignores container arguments, so the Cluster is unchanged and no pod is replaced for it. The
+// argument starts at the next replacement of a pod, and the interval is read from the store at each cycle. Backups already written as gzip stay readable when it is turned off
+// again: barman picks each object's decompression from its file extension, so a restore reads plain and gzip objects of one backup alike. Nothing else of the compression
+// or the interval can be chosen, in either state.
 //
 // `google` is a store at Google, in steps that never change the store and the pods in one release (a running primary with the new store
 // and no token volume cannot upload, and its old primary then never rejoins):
@@ -134,6 +136,7 @@ import (
 	bucket:   =~"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$"
 	path:     string & !=""
 	schedule: *"0 0 3 * * *" | string
+	gzip:     *false | bool
 	google?: {
 		token?: {
 			// The project, which Google's library reads as GOOGLE_CLOUD_PROJECT.
@@ -882,12 +885,15 @@ import (
 		port!: int & >1024 & <65536 & #FreePort
 		path:  *"/metrics" | =~"^/"
 	}
-	// A standing pod that POSTs to `path` on its port at each `schedule` (UTC) with the service role's token as its bearer, as Cloud Scheduler
-	// pokes mecha's ticker on Cloud Run. A missed tick is the next one's: no retry, no catch-up. It is one Deployment `<release>-<service>-clock` of
-	// one pod that sleeps to the next boundary, never two pokes at once, and not a CronJob: a CronJob made a pod for every tick (1,728 a day for
-	// Bonk Chess and Aprende, PRONTO-3841), each with its sandbox, network-policy wait and Job and Event objects in the datastore. The schedule is an
+	// Something that POSTs to `path` on its port at each `schedule` (UTC) with the service role's token as its bearer, as Cloud Scheduler
+	// pokes mecha's ticker on Cloud Run. A missed tick is the next one's: no retry, no catch-up. With `deployment` off it is the CronJob
+	// `<release>-<service>-clock`, as the engine rendered it before PRONTO-3841. With `deployment` on (PRONTO-3841; off until an app turns it on, PRONTO-1982) it is one
+	// Deployment of that name, one pod that sleeps to the next boundary, never two pokes at once: a CronJob made a pod for every tick (1,728 a day for Bonk Chess and
+	// Aprende), each with its sandbox, network-policy wait and Job and Event objects in the datastore. The release hands a clock over from the CronJob to the Deployment
+	// when it turns on, and back (the Deployment scaled to 0, the CronJob applied running, then the Deployment deleted) when it turns off again, so one clock pokes at any time. The schedule is an
 	// interval the loop can hold: every minute, or every N minutes for an N that divides the hour.
 	clock?: {
+		deployment: *false | bool
 		schedule: *"* * * * *" | =~"^(\\*|\\*/(1|2|3|4|5|6|10|12|15|20|30)) \\* \\* \\* \\*$"
 		// No quote, $, backtick, space, ? or # (PRONTO-2272): the script also gets it as an argument, never inside it.
 		path:     *"/poke" | =~"^/[A-Za-z0-9._~/-]*$"
@@ -968,6 +974,12 @@ import (
 // A public host as DNS and a certificate take it: lowercase RFC 1123 labels, at least two (a bare name routes nowhere), no trailing dot,
 // a last label that is not all digits (it would read as an IPv4 address), at most 253 characters.
 #PublicHost: =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$" & !~"\\.[0-9]+$" & strings.MaxRunes(253)
+
+// What `probes` holds when an app sets nothing (PRONTO-4900); written once, read by the field's defaults and by the refusal of numbers set while probes are off.
+#ProbesDefault: {
+	readiness: {period: 5, timeout: 3, threshold: 3}
+	liveness:  {period: 10, timeout: 5, threshold: 3, grace: 10}
+}
 
 // #Release is an app on the node.
 #Release: {
@@ -1114,9 +1126,14 @@ import (
 	// then, and is killed 2 s later. So a hung container restarts after `max(period, timeout)` x (`threshold` - 1) + `timeout` + `grace` (+ 2 s with such a sleep) seconds at the soonest, and
 	// `period` more than that at the latest. The grace the engine renders is never longer than the pod's own.
 	// A readiness probe whose final timeout is not below its final period is refused, unless upstream itself has it so and nothing here changed it.
+	//
+	// `enabled` is off until an app turns it on (PRONTO-1982): with it off the engine leaves every container's readiness and liveness probe exactly as upstream renders it, so an app's
+	// render is what it was before this field existed, and `containerProbes` is refused (it would tune probes nothing touches). Turning it on rolls every Deployment of the app that has a
+	// probe (their pod templates change), so an app turns it on in a release of its own; turning it off again puts upstream's probes back, which rolls them once more.
 	probes: {
-		readiness: {period: int & >=1 | *5, timeout: int & >=1 | *3, threshold: int & >=1 | *3}
-		liveness:  {period: int & >=1 | *10, timeout: int & >=1 | *5, threshold: int & >=1 | *3, grace: int & >=1 | *10}
+		enabled: *false | bool
+		readiness: {period: int & >=1 | *#ProbesDefault.readiness.period, timeout: int & >=1 | *#ProbesDefault.readiness.timeout, threshold: int & >=1 | *#ProbesDefault.readiness.threshold}
+		liveness:  {period: int & >=1 | *#ProbesDefault.liveness.period, timeout: int & >=1 | *#ProbesDefault.liveness.timeout, threshold: int & >=1 | *#ProbesDefault.liveness.threshold, grace: int & >=1 | *#ProbesDefault.liveness.grace}
 	}
 	// One container's own tunings, by the name of a container of upstream's Deployments: any of `period`, `timeout` and `threshold` of its readiness probe, and of
 	// its liveness probe with `grace`, replace what upstream's probe and `probes` give it. `liveness` may also name the handler of a liveness probe (`httpGet: {path, port}`
@@ -1219,7 +1236,7 @@ import (
 	// `blobs` instead. Only these three names exist here, so no core Service (`database`, `crud`) can be dropped. For each name the engine leaves out
 	// upstream's Deployment, PersistentVolumeClaim, PodDisruptionBudget and NetworkPolicy `<app>-<name>` and Service `<name>` and renders the app's own
 	// (the object names use the release's name, a preview's included: a preview's namespace differs, not its names); a name the app does not emit
-	// itself, or a tenant's release, is refused. The engine never prunes: a release that first replaces a name lists the live upstream objects in `retire`.
+	// itself, or a tenant's release, is refused. The engine never prunes: a release that first replaces a name lists the live upstream objects in `retire`, names it no longer renders (an entry that names an object it renders is refused).
 	// A render that has an object of the app's own beside upstream's of a name not listed here is still refused (`violations`).
 	replaces: *[] | list.UniqueItems() & [..."ticker" | "rclone-s3" | "imgproxy"]
 	// The app's cluster part (PRONTO-734): the cluster-scoped objects the app's tenants need (rights, admission policies), which an app's own
@@ -1639,13 +1656,17 @@ import (
 							googleCredentials: gkeEnvironment: true
 						}
 					}
-					// Fixed for every store: no app turns compression off.
-					data: compression: "gzip"
-					wal: compression:  "gzip"
+					// With `gzip` on, fixed for every store: no app picks another compression.
+					if release.backups.gzip {
+						data: compression: "gzip"
+						wal: compression:  "gzip"
+					}
 				}
 				retentionPolicy: release.backups.retention
 				// The API server adds logLevel: info, so it is stated: a store written without it differs from the live one.
-				instanceSidecarConfiguration: {retentionPolicyIntervalSeconds: #BackupsCleaningSeconds, logLevel: "info"}
+				if release.backups.gzip {
+					instanceSidecarConfiguration: {retentionPolicyIntervalSeconds: #BackupsCleaningSeconds, logLevel: "info"}
+				}
 			}
 		}],
 		// The workload identity's credential file of a keyless store, which the Cluster's projected volume carries beside the token.
@@ -1810,7 +1831,7 @@ import (
 			"crudPool \(release.crudPool) x \(total) crud pods (\(r) and \(surge) in a rollout) exceeds three quarters of max_connections (\(_crudMax[0]))"
 		}],
 		// The probes' final numbers (PRONTO-4900): a readiness timeout at or over its period is two probes at once. Refused unless upstream's own probe is so and has not been changed here.
-		[for o in _with if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.readinessProbe != _|_
+		[if release.probes.enabled for o in _with if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.readinessProbe != _|_
 			let mine = [if c.name != _|_ if release.containerProbes[c.name] != _|_ if release.containerProbes[c.name].readiness != _|_ {release.containerProbes[c.name].readiness}, {}][0]
 			let final = (#TuneProbe & {in: c.readinessProbe, def: release.probes.readiness, own: mine, podGrace: 0}).out
 			let upT = [if c.readinessProbe.timeoutSeconds != _|_ {c.readinessProbe.timeoutSeconds}, -1][0]
@@ -1819,7 +1840,14 @@ import (
 			if !(final.timeoutSeconds == upT && final.periodSeconds == upP) {
 			"\(o.metadata.name): container \(c.name)'s readiness timeout \(final.timeoutSeconds) is not below its period \(final.periodSeconds): a slow answer would be two probes at once"
 		}],
-		// containerProbes does something or is refused: a container of the render, a probe it has, one handler.
+		// containerProbes does something or is refused: probes on, a container of the render, a probe it has, one handler.
+		// probes' numbers are read only with probes on: a number set while it is off would be ignored in silence.
+		[if !release.probes.enabled if release.probes.readiness != #ProbesDefault.readiness || release.probes.liveness != #ProbesDefault.liveness {
+			"probes.readiness and probes.liveness tune probes the engine leaves as upstream renders them: set probes.enabled: true"
+		}],
+		[if !release.probes.enabled if len(release.containerProbes) > 0 {
+			"containerProbes tunes probes the engine leaves as upstream renders them: set probes.enabled: true"
+		}],
 		[for n, _ in release.containerProbes if len([for u in _with if u.kind == "Deployment" for uc in u.spec.template.spec.containers if uc.name == n {uc}]) == 0 {
 			"containerProbes names \(n), which is no container of the render's Deployments"
 		}],
@@ -1941,6 +1969,10 @@ import (
 		}],
 		[if publisher for o in _all if !list.Contains(#PublisherKinds, "\(o.apiVersion)/\(o.kind)") {
 			"\(o.kind)/\(o.metadata.name) is not a kind a tenant's publisher writes (#PublisherKinds)"
+		}],
+		// A retire entry that names an object this release renders would delete it after the release applied it (a CronJob of a clock, its only clock).
+		[for r in release.retire for o in _all if o.kind == r.kind && o.metadata.name == r.name {
+			"retire names \(r.kind)/\(r.name), which this release renders: it would delete it after applying it"
 		}],
 		[if publisher for r in release.retire if list.Contains(#TenantNoRetire, r.kind) {
 			"retire names \(r.kind)/\(r.name), which a tenant's publisher may not delete"
@@ -2397,8 +2429,49 @@ import (
 				}]
 			}
 		}],
-		// The clock: one pod that POSTs to the service's path with the service role's token at each tick (PRONTO-3841).
-		[if s.clock != _|_ {
+		// The clock as a CronJob (`clock.deployment` off): a pod that POSTs to the service's path with the service role's token each schedule, as the engine rendered it before PRONTO-3841.
+		[if s.clock != _|_ if !s.clock.deployment {
+			apiVersion: "batch/v1"
+			kind:       "CronJob"
+			metadata:   {name: "\(release.name)-\(n)-clock", namespace: ns, labels: appLabels & {"app.kubernetes.io/component": "\(n)-clock"}}
+			spec: {
+				schedule:                   s.clock.schedule
+				timeZone:                   "Etc/UTC"
+				concurrencyPolicy:          "Forbid"
+				startingDeadlineSeconds:    50
+				successfulJobsHistoryLimit: 1
+				failedJobsHistoryLimit:     3
+				jobTemplate: spec: {
+					backoffLimit:            0
+					activeDeadlineSeconds:   60
+					ttlSecondsAfterFinished: 600
+					template: {
+						// It carries the app's name label, which the services' network policy admits on their ports.
+						metadata: labels: appLabels & {"app.kubernetes.io/component": "\(n)-clock"}
+						spec: {
+							restartPolicy:      "Never"
+							enableServiceLinks: false
+							containers: [{
+								name:  "poke"
+								image: #External[1]
+								env:   [{name: "SERVICE_JWT", valueFrom: secretKeyRef: {name: "\(release.name)-service-token", key: "SERVICE_JWT"}}]
+								// A new pod's address reaches the network policies a few seconds after it starts (k3s's
+								// kube-router refuses it until then): it waits, up to 30s, for the service to take a connection,
+								// then pokes once.
+								command: ["sh", "-c", """
+									u=http://\(n).\(ns).svc.cluster.local:\(s.port)
+									for i in $(seq 10); do [ "$(curl -s -o /dev/null -m 1 -w '%{http_code}' "$u/")" != 000 ] && break; sleep 2; done
+									exec curl -fsS -m 50 -X POST -H "Authorization: Bearer $SERVICE_JWT" "$u$1?caller=k8s-cronjob"
+									""", "clock", s.clock.path]
+								resources: limits: {cpu: "100m", memory: "32Mi"}
+							}]
+						}
+					}
+				}
+			}
+		}],
+		// The clock as a Deployment (`clock.deployment` on): one pod that POSTs to the service's path with the service role's token at each tick (PRONTO-3841).
+		[if s.clock != _|_ if s.clock.deployment {
 			let sched = s.clock.schedule
 			let seconds = [if sched == "* * * * *" {60}, strconv.Atoi(strings.TrimPrefix(strings.Split(sched, " ")[0], "*/")) * 60][0]
 			apiVersion: "apps/v1"
@@ -3138,7 +3211,7 @@ import (
 					}
 					if !production {priorityClassName: release.previewYield.priorityClass}
 					containers: [for c in in.spec.template.spec.containers {
-						for k, v in c if k != "resources" && k != "env" && k != "readinessProbe" && k != "livenessProbe" && (!invoked || k != "lifecycle") {(k): v}
+						for k, v in c if k != "resources" && k != "env" && (!release.probes.enabled || (k != "readinessProbe" && k != "livenessProbe")) && (!invoked || k != "lifecycle") {(k): v}
 						// The app container's readiness and liveness probes (Release.probes, Release.containerProbes), PRONTO-4900.
 						let mine = [if c.name != _|_ if release.containerProbes[c.name] != _|_ {release.containerProbes[c.name]}, {}][0]
 						let ownReady = [if mine.readiness != _|_ {mine.readiness}, {}][0]
@@ -3148,10 +3221,10 @@ import (
 						// other fields stay, its handler goes.
 						let upLiveBase = [if c.livenessProbe != _|_ {{for k, v in c.livenessProbe if !list.Contains(["httpGet", "tcpSocket", "exec", "grpc"], k) {(k): v}}}, {}][0]
 						let liveIn = [if len(addedHandler) > 0 {upLiveBase & addedHandler}, if c.livenessProbe != _|_ {c.livenessProbe}][0]
-						if c.readinessProbe != _|_ {
+						if release.probes.enabled if c.readinessProbe != _|_ {
 							readinessProbe: (#TuneProbe & {in: c.readinessProbe, def: release.probes.readiness, own: ownReady, podGrace: podWait}).out
 						}
-						if liveIn != _|_ {
+						if release.probes.enabled if liveIn != _|_ {
 							livenessProbe: (#TuneProbe & {in: liveIn, def: release.probes.liveness, own: ownLive, liveness: true, podGrace: podWait}).out
 						}
 						if invoked {

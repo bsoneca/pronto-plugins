@@ -313,11 +313,55 @@ def main [say?: path] {
 	let h = (do $hooked bad "touch ran\n")
 	let r = (do $run $h {PATH: ($env.PATH | prepend ($h.d | path join bin))})
 	check "a plan that cannot be written is refused, the hook does not run and no file remains" ($r.code != 0 and ($r.out | str contains "could not be written") and not (($h.d | path join ran) | path exists) and (do $h.left) == 0) --said $r.out
-	let h = (do $hooked slow "touch started\nsleep 30\n")
 	# bash starts the script, not sh: dash (CI's sh) refuses `set -m` without a terminal, so the job would get no process group of its own to signal.
 	let script = 'set -m; "$NU" run.nu & p=$!; i=0; while [ ! -e started ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; kill -TERM -$p; wait $p; echo "status $?"; i=0; while [ -n "$(ls tmp)" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done'
-	let r = (with-env {TMPDIR: ($h.d | path join tmp), NU: $nu.current-exe} { cd $h.d; ^bash -c $script | complete })
-	check "a SIGTERM to the group during the hook leaves no file" (($r.stdout | str contains "status 143") and (($h.d | path join started) | path exists) and (do $h.left) == 0) --said $"($r.stdout)($r.stderr)"
+	let killed = {|h, extra: record = {}|
+		let r = (with-env ({TMPDIR: ($h.d | path join tmp), NU: $nu.current-exe} | merge $extra) { cd $h.d; ^bash -c $script | complete })
+		let began = (($h.d | path join started) | path exists)
+		let kept = (^find ($h.d | path join tmp) -mindepth 1 | lines | each {|n| $n | path relative-to $h.d })
+		let files = (^find ($h.d | path join tmp) -type f | lines | length)
+		{ok: (($r.stdout | str contains "status 143") and $began and ($kept | is-empty)), files: $files, said: $"started: ($began); tmp holds: ($kept | to nuon)\n($r.stdout)($r.stderr)"}
+	}
+	let h = (do $hooked slow "touch started\nsleep 30\n")
+	let k = (do $killed $h)
+	check "a SIGTERM to the group during the hook leaves no file" $k.ok --said $k.said
+	# Before the write: cat stands still, so the signal lands with the private folder made and no plan in it.
+	let h = (do $hooked early "touch ran\n")
+	"#!/bin/sh\ntouch started\nsleep 30\n" | save --force ($h.d | path join bin cat)
+	let k = (do $killed $h {PATH: ($env.PATH | prepend ($h.d | path join bin))})
+	check "a SIGTERM to the group before the plan is written leaves no file, and the hook does not run" ($k.ok and $k.files == 0 and not (($h.d | path join ran) | path exists)) --said $k.said
+	# The reader of the recipe's output is gone before the signal: nu is killed first, then the group is sent SIGTERM. dash then prints
+	# "Terminated" to the closed stderr, and without a PIPE trap the recipe's shell dies of SIGPIPE before its EXIT trap runs (macOS sh prints
+	# nothing there, so only dash shows it).
+	let orphan = r#'set -m; "$NU" run.nu & p=$!; i=0; while [ ! -e started ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; kill -KILL $p; wait $p 2>/dev/null; kill -TERM -$p; i=0; while [ -n "$(ls tmp)" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done'#
+	let orphaned = {|h|
+		with-env {TMPDIR: ($h.d | path join tmp), NU: $nu.current-exe} { cd $h.d; ^bash -c $orphan | complete } | ignore
+		let kept = (^find ($h.d | path join tmp) -mindepth 1 | lines | each {|n| $n | path relative-to $h.d })
+		{ok: (($h.d | path join started | path exists) and ($kept | is-empty)), said: $"started: (($h.d | path join started) | path exists); tmp holds: ($kept | to nuon)"}
+	}
+	let h = (do $hooked orphan "touch started\nsleep 30\n")
+	let k = (do $orphaned $h)
+	check "a SIGTERM to the group after the reader of the output is gone leaves no file" $k.ok --said $k.said
+	# A signal while the clean-up is removing the folder. rm is slowed and writes the marker rmstarted, and the signal waits for it, so a slow runner
+	# cannot pass without testing anything. A recipe whose signal traps only exit (b301a2892) abandons the removal here. Taking the ignore out of the clean-up does not fail a case:
+	# each signal's own trap removes again, so the ignore only keeps rm itself from being killed.
+	let slowed = {|name: string, hook: string, script: string|
+		let h = (do $hooked $name $hook)
+		"#!/bin/sh\ntouch rmstarted\nsleep 1\nexec /bin/rm \"$@\"\n" | save --force ($h.d | path join bin rm)
+		^chmod +x ($h.d | path join bin rm)
+		^rm -f ($h.d | path join bin cat)
+		with-env {TMPDIR: ($h.d | path join tmp), NU: $nu.current-exe, PATH: ($env.PATH | prepend ($h.d | path join bin))} { cd $h.d; ^bash -c $script | complete } | ignore
+		let kept = (^find ($h.d | path join tmp) -mindepth 1 | lines | each {|n| $n | path relative-to $h.d })
+		let began = (($h.d | path join rmstarted) | path exists)
+		{ok: ($began and ($kept | is-empty)), said: $"rm started: ($began); tmp holds: ($kept | to nuon)"}
+	}
+	let wait_rm = 'i=0; while [ ! -e rmstarted ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done'
+	let poll = 'i=0; while [ -n "$(ls tmp)" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done'
+	let launch = 'set -m; "$NU" run.nu & p=$!; i=0; while [ ! -e started ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done'
+	let k = (do $slowed twice "touch started\nsleep 30\n" $"($launch); kill -TERM -$p; ($wait_rm); kill -TERM -$p; wait $p; ($poll)")
+	check "a second SIGTERM while the folder is being removed leaves no file" $k.ok --said $k.said
+	let k = (do $slowed late "touch started\nsleep 2\n" $"($launch); ($wait_rm); kill -TERM -$p; wait $p; ($poll)")
+	check "a SIGTERM while the folder is being removed after the hook has ended leaves no file" $k.ok --said $k.said
 	cd $start
 	rm --recursive --force $root
 }

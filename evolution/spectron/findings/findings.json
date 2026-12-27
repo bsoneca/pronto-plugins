@@ -1,0 +1,302 @@
+{
+    "ir": {
+        "sha256": "398b0c0525892d166f2676a233fd51ac3146e05a3c30003596820a84393394f3"
+    },
+    "name": "findings_audit",
+    "rules": "v1",
+    "coverage": {
+        "findings": "complete"
+    },
+    "machines": {
+        "findings": {
+            "config": {
+                "id": "findings",
+                "initial": "empty",
+                "startIn": [
+                    "empty"
+                ],
+                "states": {
+                    "empty": {
+                        "on": {
+                            "open": [
+                                {
+                                    "target": "opened",
+                                    "guard": "ready",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "refused",
+                                    "actions": []
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "ignore": [
+                                "judge"
+                            ]
+                        }
+                    },
+                    "opened": {
+                        "on": {
+                            "judge": [
+                                {
+                                    "target": "refused",
+                                    "guard": "changed",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "waiting",
+                                    "guard": "missing",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "review",
+                                    "guard": "passes",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "keep",
+                                    "actions": []
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "ignore": [
+                                "open"
+                            ]
+                        }
+                    },
+                    "waiting": {
+                        "on": {
+                            "judge": [
+                                {
+                                    "target": "refused",
+                                    "guard": "changed",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "waiting",
+                                    "guard": "missing",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "review",
+                                    "guard": "passes",
+                                    "actions": []
+                                },
+                                {
+                                    "target": "keep",
+                                    "actions": []
+                                }
+                            ]
+                        },
+                        "meta": {
+                            "ignore": [
+                                "open"
+                            ]
+                        }
+                    },
+                    "review": {
+                        "type": "final"
+                    },
+                    "keep": {
+                        "type": "final"
+                    },
+                    "refused": {
+                        "type": "final"
+                    }
+                }
+            },
+            "setup": {
+                "types": {
+                    "key": "id",
+                    "context": {
+                        "id": "int"
+                    },
+                    "spawnedBy": "outside",
+                    "input": [],
+                    "events": {
+                        "open": {
+                            "tier": "outside",
+                            "payload": {
+                                "frozen": "bool",
+                                "unchanged": "bool",
+                                "reviewer": "bool",
+                                "sized": "bool",
+                                "unused": "bool"
+                            }
+                        },
+                        "judge": {
+                            "tier": "outside",
+                            "payload": {
+                                "unchanged": "bool",
+                                "reviewer": "bool",
+                                "sized": "bool",
+                                "complete": "bool",
+                                "fewer_findings": "bool",
+                                "no_added_p1": "bool",
+                                "no_extra_failures": "bool",
+                                "no_lost_bugs": "bool"
+                            }
+                        }
+                    }
+                },
+                "reads": {},
+                "guards": {
+                    "ready": {
+                        "reads": [],
+                        "spec": {
+                            "all": [
+                                {
+                                    "event": "frozen"
+                                },
+                                {
+                                    "event": "unchanged"
+                                },
+                                {
+                                    "event": "reviewer"
+                                },
+                                {
+                                    "event": "sized"
+                                },
+                                {
+                                    "event": "unused"
+                                }
+                            ]
+                        },
+                        "note": "One frozen finalist, unchanged, with the same reviewer and size, and unused cases."
+                    },
+                    "changed": {
+                        "reads": [],
+                        "spec": {
+                            "anyOf": [
+                                {
+                                    "not": {
+                                        "event": "unchanged"
+                                    }
+                                },
+                                {
+                                    "not": {
+                                        "event": "reviewer"
+                                    }
+                                },
+                                {
+                                    "not": {
+                                        "event": "sized"
+                                    }
+                                }
+                            ]
+                        },
+                        "note": "A changed reviewer, size or judge ends the audit."
+                    },
+                    "missing": {
+                        "reads": [],
+                        "spec": {
+                            "not": {
+                                "event": "complete"
+                            }
+                        },
+                        "note": "Missing evidence waits. It never passes."
+                    },
+                    "passes": {
+                        "reads": [],
+                        "spec": {
+                            "all": [
+                                {
+                                    "event": "unchanged"
+                                },
+                                {
+                                    "event": "reviewer"
+                                },
+                                {
+                                    "event": "sized"
+                                },
+                                {
+                                    "event": "complete"
+                                },
+                                {
+                                    "event": "fewer_findings"
+                                },
+                                {
+                                    "event": "no_added_p1"
+                                },
+                                {
+                                    "event": "no_extra_failures"
+                                },
+                                {
+                                    "event": "no_lost_bugs"
+                                }
+                            ]
+                        },
+                        "note": "Every condition of the pass rule. A confirmed bug loss alone keeps today's instruction."
+                    }
+                },
+                "actions": {}
+            }
+        }
+    },
+    "properties": {
+        "review_final": {
+            "note": "A finalist is judged once.",
+            "stays": {
+                "machine": "findings",
+                "states": [
+                    "review"
+                ]
+            }
+        },
+        "keep_final": {
+            "note": "A finalist that lost is not judged again on the same cases.",
+            "stays": {
+                "machine": "findings",
+                "states": [
+                    "keep"
+                ]
+            }
+        },
+        "refusal_final": {
+            "note": "A refused opening spends nothing, and each is its own row. A refusal after the opening is final.",
+            "stays": {
+                "machine": "findings",
+                "states": [
+                    "refused"
+                ]
+            }
+        },
+        "earned": {
+            "every": {
+                "machine": "findings",
+                "state": "review"
+            },
+            "note": "No review with a changed reviewer, a changed size or a confirmed bug loss.",
+            "tracesTo": {
+                "machine": "findings",
+                "event": "judge",
+                "guard": "passes",
+                "same": "id"
+            }
+        },
+        "checked": {
+            "every": {
+                "machine": "findings",
+                "state": "review"
+            },
+            "note": "No review without an admitted opening.",
+            "tracesTo": {
+                "machine": "findings",
+                "event": "open",
+                "guard": "ready",
+                "same": "id"
+            }
+        }
+    },
+    "bounds": {
+        "instances": 1,
+        "contacts": [],
+        "clock": [
+            0
+        ],
+        "clockMs": 3600000,
+        "values": {}
+    }
+}

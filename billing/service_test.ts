@@ -4,7 +4,7 @@
 import { grantsLoop, grantVerdict, NotReady, service } from "./service.ts";
 import { entitlementClaims } from "./broker/core.ts";
 import { RULES } from "./rules.ts";
-import { signEs256 } from "./shared.ts";
+import { signEs256, tunnelAddressOn } from "./shared.ts";
 
 const eq = (a: unknown, b: unknown, m = "") => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); };
 const ANA = [{ account: "00000000-0000-4000-8000-00000000000a", plan: "analysis", through: "2028-10-28T23:59:59Z" }];
@@ -282,6 +282,15 @@ Deno.test("an entitlement with a trial writes the trial's state; one without wri
   eq(withTrial.calls[1].args, { account: ANA_ID, state: "cancelled", plan: "analysis", amount: 1990, currency: "brl", charges_at: "2027-01-15T08:00:00.000Z", ver: 5 });
   const without = await pushed({});
   eq([without.status, without.calls.map((c) => c.fn)], [204, ["billing_entitle"]], "an entitlement without a trial claim still passes");
+});
+
+Deno.test("the renews claim reaches the database only when true; a notice without it, as an older broker signs it, is taken and says none", async () => {
+  const yes = await pushed({ renews: true });
+  eq([yes.status, yes.calls[0].args.renews], [204, true]);
+  for (const claims of [{ renews: false }, { renews: "true" }, { renews: 1 }, { renews: undefined }]) {
+    const r = await pushed(claims);
+    eq([r.status, "renews" in r.calls[0].args], [204, false], JSON.stringify(claims));
+  }
 });
 
 Deno.test("a malformed trial claim is refused", async () => {
@@ -749,8 +758,8 @@ Deno.test("a configured strict flag that cannot be asked fails a trial request i
 
 Deno.test("GET /billing/route meters an anonymous probe before it reaches flagd or the broker", async () => {
   const t = trialStage();
-  const svc = t.make({ doorFlag: "stripe_door" });
-  const get = () => svc(new Request("https://a.example/billing/route", { headers: { "x-forwarded-for": "9.9.9.9" } }));
+  const svc = t.make({ doorFlag: "stripe_door", tunnelAddress: true });
+  const get = () => svc(new Request("https://a.example/billing/route", { headers: { "cf-connecting-ip": "9.9.9.9" } }));
   const statuses: number[] = [];
   for (let i = 0; i < 31; i++) {
     const r = await get();
@@ -759,6 +768,47 @@ Deno.test("GET /billing/route meters an anonymous probe before it reaches flagd 
   }
   eq([statuses.filter((x) => x === 200).length, statuses.at(-1)], [30, 429], "30 a client a minute, then refused");
   eq([t.doorAsks.length, t.broker.length], [30, 30], "the refused one reached neither flagd nor the broker");
+});
+
+Deno.test("GET /billing/route's limit is keyed on the client address: cf-connecting-ip with the tunnel setting, the last X-Forwarded-For entry without", async () => {
+  const run = (tunnelAddress: boolean | undefined) => {
+    const t = trialStage();
+    const svc = t.make({ doorFlag: "stripe_door", tunnelAddress });
+    const get = async (h: Record<string, string>) => { const r = await svc(new Request("https://a.example/billing/route", { headers: h })); await r.body?.cancel(); return r.status; };
+    return get;
+  };
+  const n = RULES.routeLimits.perClient;
+  const on = await run(true);
+  for (let i = 0; i < n; i++) eq(await on({ "x-forwarded-for": "10.0.0.7", "cf-connecting-ip": "1.1.1.1" }), 200);
+  eq(await on({ "x-forwarded-for": "10.0.0.7", "cf-connecting-ip": "1.1.1.1" }), 429, "one address is at its quota");
+  eq(await on({ "x-forwarded-for": "10.0.0.7", "cf-connecting-ip": "2.2.2.2" }), 200, "another address is not");
+  eq(await on({ "x-forwarded-for": "5.5.5.5", "cf-connecting-ip": "1.1.1.1" }), 429, "X-Forwarded-For does not choose the key");
+  eq(await on({ "cf-connecting-ip": "1.1.1.1, 2.2.2.2" }), 200, "two addresses in one header are no address: the empty key");
+  for (let i = 1; i < n; i++) await on({ "cf-connecting-ip": "not an address" });
+  eq(await on({}), 429, "the empty key is limited too");
+  const off = await run(undefined);
+  for (let i = 0; i < n; i++) eq(await off({ "x-forwarded-for": "9.9.9.9, 10.0.0.7", "cf-connecting-ip": `3.3.3.${i}` }), 200);
+  eq(await off({ "x-forwarded-for": "8.8.8.8, 10.0.0.7", "cf-connecting-ip": "3.3.3.99" }), 429, "without the setting the last X-Forwarded-For entry is the key, whatever cf-connecting-ip says");
+  eq(await off({ "x-forwarded-for": "8.8.8.8, 11.0.0.7" }), 200, "another last entry is another key");
+});
+
+Deno.test("BILLING_TUNNEL_ADDRESS is on only as 1", () => {
+  eq(["1", "true", "0", "", undefined].map(tunnelAddressOn), [true, false, false, false, false]);
+});
+
+Deno.test("GET /billing/route keys an IPv6 visitor on its /64 and an IPv4-mapped one on its IPv4 address", async () => {
+  const t = trialStage();
+  const svc = t.make({ doorFlag: "stripe_door", tunnelAddress: true });
+  const get = async (ip: string) => { const r = await svc(new Request("https://a.example/billing/route", { headers: { "cf-connecting-ip": ip } })); await r.body?.cancel(); return r.status; };
+  const n = RULES.routeLimits.perClient;
+  // Addresses of one /64, written differently, spend one quota; the next /64 has its own.
+  const same = ["2001:db8:1:2::1", "2001:DB8:1:2:ffff:ffff:ffff:ffff", "2001:db8:1:2:0:0:0:7", "2001:db8:1:2::"];
+  for (let i = 0; i < n; i++) eq(await get(same[i % same.length]), 200);
+  eq(await get("2001:db8:1:2:9::9"), 429, "one /64 is one visitor");
+  eq(await get("2001:db8:1:3::1"), 200, "the neighbouring /64 is another");
+  // ::ffff:a.b.c.d is a.b.c.d, in either spelling.
+  for (let i = 0; i < n; i++) eq(await get(i % 2 ? "::ffff:5.6.7.8" : "5.6.7.8"), 200);
+  eq(await get("::ffff:506:708"), 429, "a mapped address is its IPv4 address");
 });
 
 Deno.test("a failed first strict-flag lookup, with a grants error outstanding, is strict: health stays 503; unset stays legacy", async () => {
@@ -781,12 +831,12 @@ Deno.test("a failed first strict-flag lookup, with a grants error outstanding, i
 
 Deno.test("the route meter's window is rules.cue's: a client is let through again once it has passed", async () => {
   const t = trialStage();
-  const svc = t.make({ doorFlag: "stripe_door" });
+  const svc = t.make({ doorFlag: "stripe_door", tunnelAddress: true });
   const now = Date.now;
   let skew = 0;
   Date.now = () => now() + skew;
   try {
-    const get = async () => { const r = await svc(new Request("https://a.example/billing/route", { headers: { "x-forwarded-for": "8.8.8.8" } })); await r.body?.cancel(); return r.status; };
+    const get = async () => { const r = await svc(new Request("https://a.example/billing/route", { headers: { "cf-connecting-ip": "8.8.8.8" } })); await r.body?.cancel(); return r.status; };
     for (let i = 0; i < RULES.routeLimits.perClient; i++) await get();
     eq(await get(), 429, "past the quota");
     skew = RULES.routeLimits.windowMs;

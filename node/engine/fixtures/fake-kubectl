@@ -64,6 +64,16 @@ with open(d + "/calls.jsonl", "a") as f:
         with open(d + "/all_objects.jsonl", "a") as g:
             g.write(json.dumps(objs) + "\n")
 
+# kill_before=<regex>: the release is killed (SIGKILL to the process that ran this call) just before the first call whose line matches, once: its writes so far stand, and nothing
+# after them runs, as when a runner dies. The line is the call's arguments, and for an apply ` <- Kind/name,...`.
+import re
+line = " ".join(args) + ((" <- " + ",".join(f'{o.get("kind")}/{o.get("metadata", {}).get("name")}' for o in objs)) if objs else "")
+if os.path.exists(d + "/kill_before") and not any(a.startswith("--dry-run") for a in args):
+    if re.search(open(d + "/kill_before").read().strip(), line):
+        os.remove(d + "/kill_before")
+        os.kill(os.getppid(), 9)
+        sys.exit(1)
+
 def out(x):
     print(json.dumps(x))
     sys.exit(0)
@@ -90,6 +100,19 @@ def pod_view(fields):
 
 def exists(path):
     return os.path.exists(d + "/" + path)
+
+def counted(marker):
+    # a failure marker: empty or `always` fails every call, a number fails that many calls and then works
+    if not exists(marker):
+        return False
+    left = read(marker)
+    if left in ("", "always"):
+        return True
+    if int(left) > 0:
+        open(d + "/" + marker, "w").write(str(int(left) - 1))
+        return True
+    return False
+
 
 def read(path, default=""):
     try:
@@ -143,6 +166,30 @@ def steal():
         cur["spec"]["holderIdentity"] = "other-host/7/thief"
         server_stamp(cur)
         json.dump(cur, open(lease_path("pronto-release"), "w"))
+
+# lease_steal_before=<regex>: another release takes the namespace just before the first call whose line matches, once (the call itself goes on)
+if os.path.exists(d + "/lease_steal_before") and not any(a.startswith("--dry-run") for a in args) and re.search(open(d + "/lease_steal_before").read().strip(), line):
+    os.remove(d + "/lease_steal_before")
+    steal()
+
+# lease_unreadable_before=<regex>: from the first call whose line matches, every read of the release's Lease fails (lease_get_fail is set), once armed
+if os.path.exists(d + "/lease_unreadable_before") and not any(a.startswith("--dry-run") for a in args) and re.search(open(d + "/lease_unreadable_before").read().strip(), line):
+    os.remove(d + "/lease_unreadable_before")
+    open(d + "/lease_get_fail", "w").write("")
+
+# cronjob_reads_fail_before=<regex>: from that call on every read of a CronJob fails. cronjob_vanishes_before=<regex> / cronjob_suspended_before=<regex>: at the first call whose line matches, the clock's CronJob is gone (a `retire` entry, a hand) or suspended (a hand), once
+for marker, action in (("cronjob_vanishes_before", "vanish"), ("cronjob_suspended_before", "suspend"), ("cronjob_reads_fail_before", "failreads")):
+    if os.path.exists(d + "/" + marker) and not any(a.startswith("--dry-run") for a in args) and re.search(open(d + "/" + marker).read().strip(), line):
+        os.remove(d + "/" + marker)
+        if action == "failreads":
+            open(d + "/fail_cronjob_read_from", "w").write("1")
+            open(d + "/cronjob_reads", "w").write("0")
+        for f in ((os.listdir(d + "/cronjob") if os.path.isdir(d + "/cronjob") else []) if action != "failreads" else []):
+            if action == "vanish":
+                os.remove(d + "/cronjob/" + f)
+            else:
+                st = json.load(open(d + "/cronjob/" + f)); st["suspend"] = True
+                json.dump(st, open(d + "/cronjob/" + f, "w"))
 
 # A step that takes long, as a node under load runs it: `spec` is "<seconds> <delay>", the collector's lock aged by `seconds` (its last renewal
 # moved back, as the time that passed would) after `delay` real seconds, so a test sees the lock run out without waiting out its hold.
@@ -278,6 +325,9 @@ if verb == "scale" and len(args) > 1 and args[1].startswith("deployment/"):
     # fail_scale_up: a scale to 1 or more is refused; the count is the Deployment's replicas afterwards
     n = int(next(a.split("=", 1)[1] for a in args if a.startswith("--replicas=")))
     name = args[1].split("/", 1)[1]
+    # a Deployment that is not there (deleted by a `retire`, a hand or an earlier release) is NotFound, as the API answers
+    if not exists("replicas/" + name) and not exists("revision/" + name):
+        fail(f'Error from server (NotFound): deployments.apps "{name}" not found')
     if n > 0 and exists("fail_scale_up"):
         fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
     # fail_scale_down: a scale to 0 is refused, `always` or for as many calls as the marker holds (a count, then it works)
@@ -287,12 +337,52 @@ if verb == "scale" and len(args) > 1 and args[1].startswith("deployment/"):
             if left != "always":
                 open(d + "/fail_scale_down", "w").write(str(int(left or "1") - 1))
             fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+    # fail_scale_down_after_scale_up: once a pod was scaled up, a scale to 0 is refused (not landed)
+    if n == 0 and exists("fail_scale_down_after_scale_up") and exists("scaled_up"):
+        fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
     os.makedirs(d + "/replicas", exist_ok=True)
     open(d + "/replicas/" + name, "w").write(str(n))
+    # scale_up_unavailable: the pod a scale to 1 or more asks for never becomes available (the Deployment asks for it, the cluster has none to show)
+    if n > 0 and exists("scale_up_unavailable"):
+        os.makedirs(d + "/available", exist_ok=True)
+        open(d + "/available/" + name, "w").write("0")
+    if n > 0:
+        open(d + "/scaled_up", "w").write("")
+    # cronjob_runs_after_scale_up: a CronJob of the Deployment's name runs from the moment the pod is asked for (a hand resumed it, an apply landed late); cronjob_reads_fail_after_scale_up: from then
+    # on every read of a CronJob fails
+    if n > 0 and exists("cronjob_runs_after_scale_up"):
+        os.makedirs(d + "/cronjob", exist_ok=True)
+        open(d + "/cronjob/" + name, "w").write(json.dumps({"suspend": False, "active_polls": 0}))
+    if n > 0 and exists("cronjob_reads_fail_after_scale_up"):
+        open(d + "/fail_cronjob_read_from", "w").write("1")
+        open(d + "/cronjob_reads", "w").write("0")
+    # fail_scale_up_lands: the scale to 1 or more takes effect and the call still reports a failure (a count of calls, or always)
+    if n > 0 and counted("fail_scale_up_lands"):
+        fail("Error from server (Timeout): request did not complete within the allotted timeout")
+    # fail_scale_down_lands: the scale to 0 takes effect and the call still reports a failure (a count of calls, or always)
+    if n == 0 and counted("fail_scale_down_lands"):
+        fail("Error from server (Timeout): request did not complete within the allotted timeout")
+    # lease_steal_on_scale_down: another release takes the namespace right after a pod is scaled to 0
+    if n == 0 and exists("lease_steal_on_scale_down"):
+        steal()
     # lease_steal_on_scale_up: another release takes the namespace right after a pod is scaled up (the handover's next renewal finds it lost)
     if n > 0 and exists("lease_steal_on_scale_up"):
         steal()
     print(f"deployment.apps/{name} scaled")
+    sys.exit(0)
+
+if verb == "delete" and len(args) > 2 and args[1] == "deployment.apps":
+    # a clock's Deployment taken away (the way back, PRONTO-1982); fail_delete_deployment makes it fail as an API error does
+    # lease_steal_on_delete_deployment: another release takes the namespace as the delete is made, and the call fails
+    if exists("lease_steal_on_delete_deployment"):
+        steal()
+        fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+    if exists("fail_delete_deployment"):
+        fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+    for sub in ("replicas", "revision", "generation", "available"):
+        if exists(sub + "/" + args[2]):
+            os.remove(d + "/" + sub + "/" + args[2])
+    print(f'deployment.apps "{args[2]}" deleted')
     sys.exit(0)
 
 if verb == "delete" and len(args) > 2 and args[1] == "cronjob.batch":
@@ -413,6 +503,18 @@ if verb == "apply":
                 fail("Error from server (Forbidden): configmaps \"pronto-release\" is forbidden")
             if kind == "Namespace":
                 open(d + "/namespaces/" + name, "w").write(json.dumps(o.get("metadata", {}).get("labels", {})))
+            # a clock's CronJob (clock.deployment off, PRONTO-1982): cronjob/<name> is its state, {"suspend": bool, "active_polls": n}; an apply sets suspend only when the object says it
+            if kind == "CronJob" and exists("fail_apply_cronjob") and "--dry-run=server" not in args:
+                fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+            if kind == "CronJob":
+                os.makedirs(d + "/cronjob", exist_ok=True)
+                st = json.loads(read("cronjob/" + name) or "{}") if exists("cronjob/" + name) else {"suspend": False, "active_polls": 0}
+                if "suspend" in o.get("spec", {}):
+                    st["suspend"] = bool(o["spec"]["suspend"])
+                open(d + "/cronjob/" + name, "w").write(json.dumps(st))
+                # fail_apply_cronjob_lands: the apply takes effect and the call still reports a failure (a count, or always)
+                if "--dry-run=server" not in args and counted("fail_apply_cronjob_lands"):
+                    fail("Error from server (Timeout): request did not complete within the allotted timeout")
             if kind == "Deployment" and "replicas" in o.get("spec", {}) and read("no_replicas") != name:
                 os.makedirs(d + "/replicas", exist_ok=True)
                 open(d + "/replicas/" + name, "w").write(str(o["spec"]["replicas"]))
@@ -881,6 +983,20 @@ if verb == "get":
         if sel == "app=registry":
             # the registry's pod, found by its Deployment's selector (its hostname is the node's: it runs on the host's network); two_pods: a rollout's second one
             out({"items": [{"metadata": {"name": "registry-x"}, "status": {"phase": "Running"}}] + ([{"metadata": {"name": "registry-y"}, "status": {"phase": "Running"}}] if exists("two_pods") else [])})
+        # a clock's pods, found by its component label `<service>-clock`: one while a Deployment of that component has replicas above 0 (clock_pod_stuck: it never goes)
+        # fail_pods_read: that many reads of a clock's pods fail as an API error does. The finished pod its CronJob's Job keeps (the history limit keeps one) is listed for as long as the CronJob
+        # exists, unless the selector says `!batch.kubernetes.io/job-name`, as the API does: a way back that waits for it never ends.
+        if sel.startswith("app.kubernetes.io/component=") and "-clock" in sel.split(",")[0]:
+            if counted("fail_pods_read"):
+                fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+            comp = sel.split(",")[0].split("=", 1)[1]
+            names = [f for f in (os.listdir(d + "/replicas") if os.path.isdir(d + "/replicas") else []) if f.endswith("-" + comp)]
+            up = exists("clock_pod_stuck") or any(int(read("replicas/" + f, "0")) > 0 for f in names)
+            items = [{"metadata": {"name": comp + "-x"}}] if up else []
+            kept = [f for f in (os.listdir(d + "/cronjob") if os.path.isdir(d + "/cronjob") else []) if f.endswith("-" + comp)]
+            if kept and "!batch.kubernetes.io/job-name" not in sel.split(","):
+                items.append({"metadata": {"name": comp + "-28000-abcde", "labels": {"batch.kubernetes.io/job-name": comp + "-28000"}}})
+            out({"items": items})
         # a quiesced Deployment's pods: one while its replicas are above 0
         if sel.startswith("fake-quiesce="):
             name = sel.split("=", 1)[1]

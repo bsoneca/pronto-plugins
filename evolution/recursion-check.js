@@ -65,6 +65,17 @@ try {
   // The report must show a gain and no loss, incomplete pair or rejection.
   for (const change of [{ verdict: 'keep' }, { verdict: 'inconclusive' }, { gained: [] }, { lost: ['discount'] },
     { incomplete: ['refund'] }, { rejected: ['refund'] }]) refused(setup({ report: { ...REPORT, ...change } }), 'useful');
+  // A verdict on review findings counts when it earned review. One failed condition makes the record invalid.
+  const arms = { baseline: 1, candidate: 0 }, range = { low: -2, high: -1 };
+  const holds = { fewerFindings: true, noAddedP1: true, noExtraFailures: true, noLostBugs: true };
+  const findings = { experiment: 'trial', finalist: DIGEST, baseline: DIGEST, reviewer: DIGEST, verdict: 'review', conditions: holds,
+    apps: { bonk: { changes: 2, ...arms } }, difference: range, addedP1: [], failed: arms, lostBugs: [], fixes: arms, bugDifference: range,
+    bugUses: 1, unrecorded: 0, failureMargin: 0, drop: 0.25, power: 0.8, fixRates: [1, 1], usage: REPORT.usage };
+  assert.equal(gate({ store: setup({ report: findings }), experiment: 'trial', witness: open }).change.improver, 'fixed');
+  refused(setup({ report: findings }), 'live', liveWitness);
+  for (const change of [{ verdict: 'keep' }, { verdict: 'keep', conditions: { ...holds, noLostBugs: false } }, { conditions: { ...holds, noLostBugs: false } },
+    { verdict: 'inconclusive' }, { conditions: undefined }, { conditions: { ...holds, noLostBugs: undefined } },
+    { lostBugs: ['b'] }, { addedP1: ['a/b'] }, { difference: { low: -1, high: 0 } }, { experiment: 'other' }]) refused(setup({ report: { ...findings, ...change } }), 'useful');
   // A cap of zero, negative, not a number, not whole or unsigned.
   for (const change of [{ attempts: 0 }, { tokens: -1 }, { elapsedMs: '5' }, { attempts: NaN }, { tokens: 1.5 }, { elapsedMs: null },
     { attempts: Infinity }, { approvedBy: '' }, { approvedBy: ' \t' }, { experiment: 'other' }, { extra: 1 }]) refused(setup({ cap: { ...CAP, ...change } }), 'cap');

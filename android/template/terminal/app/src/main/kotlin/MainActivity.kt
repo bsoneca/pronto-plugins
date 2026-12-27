@@ -55,7 +55,7 @@ open class MainActivity : AppCompatActivity() {
         val path = ownPath(intent.data) ?: options?.getStringExtra("path") ?: "/"
         val actor = options?.getStringExtra("actor") ?: "me"
 
-        screen = Screen(this, ::gesture, { id, value -> engine?.input(id, value) }, { frames++ })
+        screen = Screen(this, base, ::gesture, { id, value -> engine?.input(id, value) }, { frames++ })
         WindowCompat.setDecorFitsSystemWindows(window, false)
         ViewCompat.setOnApplyWindowInsetsListener(screen.view) { view, insets ->
             val kept = if (fullscreen) WindowInsetsCompat.Type.displayCutout() else WindowInsetsCompat.Type.systemBars()

@@ -48,6 +48,38 @@ export async function stepGate(st: Gated, here: Here, flagOn: (flag: string) => 
   return flipping ? { run: true, flip: true } : { run: true };
 }
 
+// A flag as OFREP answers it (flagd). Off is read from two answers only: a 404 whose JSON body names
+// FLAG_NOT_FOUND (the node lacks the flag), and a 2xx whose reason is DISABLED or whose value is false. DISABLED
+// wins over the value: a disabled flag with value true is off. Otherwise a boolean value is the flag's. Everything else (a 5xx, an HTML 404 from a broken /ofrep, a body that is no
+// JSON, any other status) is a door that did not answer, and throws.
+export function ofrepFlag(status: number, body: any): boolean {
+  const json = body !== null && typeof body === "object";
+  if (ofrepAbsent(status, body)) return false;
+  if (json && status >= 200 && status < 300) {
+    if (body.reason === "DISABLED") return false;
+    if (typeof body.value === "boolean") return body.value;
+  }
+  throw new Error(`${status} ${JSON.stringify(body)}`);
+}
+
+// An answer that says the flag server does not have the flag at all (ofrepFlag reads it as off).
+export const ofrepAbsent = (status: number, body: any): boolean =>
+  body !== null && typeof body === "object" && status === 404 && body.errorCode === "FLAG_NOT_FOUND";
+
+// A flag server that has none of the flags a run asked for is a flag server with no flags loaded: the steps behind those flags
+// are skipped and the run can pass having tested nothing. Said when every flag asked for was not found; one flag missing among
+// others found is a node that lacks it, and the run goes on as before. A run that asked for no flag says nothing. The caller
+// asks it only of a run that skipped a step for an absent flag: a flag only a server has (client: false) is never found by the
+// door, and a run that asks only for it through `unless` skipped nothing.
+// Only a stack at hand fails on it: a plain flag push writes a new flag to production and a release does not, so a release's
+// own production run can find every flag it names not yet pushed, and a release is never held for a feature. Where the run is
+// deployed or on production, the same sentence is a warning (`fail: false`) and the run's verdict and green records stand.
+export function flagsAllAbsent(asked: string[], absent: string[], place: Place): { say: string; fail: boolean } | null {
+  if (!asked.length || !asked.every((f) => absent.includes(f))) return null;
+  const say = `the flag server has none of the ${asked.length} flag${asked.length > 1 ? "s" : ""} this run asked for (${asked.join(", ")}): it answers FLAG_NOT_FOUND for each, so the steps behind them were skipped and what they test was not shown. Load the app's flags into it`;
+  return place === "local" ? { say, fail: true } : { say, fail: false };
+}
+
 // What a read-only production page may send (PRONTO-419): `pass` a read, and a flag's anonymous evaluation (schema.cue's
 // #OfrepEvaluation: a POST to the door's own /ofrep/v1/evaluate/flags/<name>); `refuse` a write to the app's own /auth/ or /crud/, aborted
 // and failing the run, since a page that needs one to show its feature is no read; `abort` any other write (a beacon: analytics, errors, a

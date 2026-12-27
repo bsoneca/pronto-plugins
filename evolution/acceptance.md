@@ -40,3 +40,32 @@
 - REC-3: The decision keeps the fixed process unless the editable one wins the whole run and the same start, the latter with at least two independent repetitions, all won. A tie, a lost fix a gain cannot offset, missing or incomplete evidence, unequal allowances, uncharged inner work or rewrite, unknown usage and overlap between development and audit defects keep it. The fixed process also stays unless the repetitions have distinct string seeds, no defect learned on in one comparison is audited in the other, and each comparison declares its measured noise, which a saving must exceed. Only the work a run declares is checked today: the budgets are not yet taken from the store's reservations.
 - REC-4: Each arm's archive holds branches from its own arm only, and an entry has no field for audit data.
 - REC-5: This builds the gate and the decision only. OpenEvolve does not yet choose which failures GEPA sees, no comparison has run, and the fixtures are synthetic: a result on them checks the contract and never shows that recursion helps.
+
+## Refuse a revision that does less
+
+- KEPT-1: A revision fails when a planted defect that a kept case caught is caught by neither that case nor a new one, whether the case, its driver or a helper changed. A case that already existed is no replacement, and neither is one that fails on the good program. A defect with no place in the revised program is a question.
+- KEPT-2: Edits to the rules, the gate or an unlisted path, a link, a second spelling of a name, a new name outside plain ASCII, and a document or test file that is gone although the merged change kept it each fail. One that moved unchanged within its role, and holds no prompt tag, is a question.
+- KEPT-3: Every other change is one question, new files and generated output included. One answer covers one exact revision of one case with the same hints, and never overrides a refusal.
+- KEPT-4: A tag that only the reviewer's prompt uses fails in any text file that did not hold it, and in a file name.
+
+## Score review findings
+
+- FIND-1: Intervals match values worked out by hand from every possible resample. A gain that one change carries keeps today's instruction. The order of changes does not alter the report. An interval that touches zero is no gain, with any number of runs.
+- FIND-2: A failed revision scores the starting commit's findings plus one. More failures than the margin allows keep today's instruction, whatever the score.
+- FIND-3: A P1 counts only when both reviews of one run call the same defect P1 and no baseline review of that change reports it, even as a P2. In a change with a P1, any finding without a ruling is inconclusive, in either arm, and the report then names no defect. A ruling never carries over to another finding, starting review or experiment.
+- FIND-4: A gap of two fixes in three tries asks for a rerun. Only a second gap is a loss. Many small losses fail on the total, and extra fixes never count against the candidate.
+- FIND-5: A planned case that is absent, a revision without a gate or reviewer and a bug try that could not run are inconclusive.
+- FIND-6: More cases than planned, a changed reviewer, a wrong number of runs, a repeated case, a ruling on an unknown finding and an open record are refused.
+
+## Tune and audit an instruction on findings
+
+- FAUD-1: `evaluate` serves development cases only, with their findings. An audit case, an unknown case, another baseline, a frozen study and a spent cap are refused. An instruction that is too long, hides characters, or names the reviewer, a case or a value from a finding never reaches the engineer and is charged.
+- FAUD-2: The size is the first whose simulated finalist passes the whole rule often enough. If none does, nothing freezes. A pilot without failures still allows for some, the drop in findings is judged on two thirds of the changes and every other condition on all of them. A pilot with a missing case, another reviewer, an unavailable run, fewer than three reservations a case or an unnamed finding beside a P1 is refused.
+- FAUD-3: A changed reviewer, size, finalist, study or judge refuses the opening and spends nothing. After the opening, `judge` closes the audit for good when the study, size, judge or a stored review changed. `record` refuses a result from another reviewer and leaves the audit open.
+- FAUD-4: Development, audit and bug cases share no family. A spent audit family never judges a second finalist, in any study of the store. Bugs may, and the report counts each use. Once frozen, a bug never tunes an instruction or becomes an audit case, and a tuned case never becomes a bug.
+- FAUD-5: Each result is recorded once and only for a planned case. Missing evidence and missing reservations wait. The report counts reserved runs that were never recorded. A stop while writing leaves no half record.
+- FAUD-6: One confirmed bug loss keeps today's instruction, whatever the findings say.
+- FAUD-7: A question to the maintainer shows the finding and the start's findings, never the arm, the run or the priority.
+- FAUD-8: An expired study loses its findings and results and stays shut if the clock goes back. A damaged study does not stop the others from expiring. Its digests, spent families and report stay.
+- FAUD-9: Spectron accepts the recorded openings and verdicts, and rejects a bug loss passed as a review, a changed reviewer admitted and a changed size judged.
+- FAUD-10: The recursion gate reads a findings verdict only when it earned review with every condition met. It still refuses every run, because nothing can prove a live origin.

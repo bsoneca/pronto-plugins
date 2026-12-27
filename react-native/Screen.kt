@@ -47,6 +47,7 @@ class TerminalApplication : Application() {
 // It stands in for the Android template's Screen.kt, whose DivKit draws the same cards.
 class Screen(
     private val activity: AppCompatActivity,
+    base: String,
     private val onGesture: (Uri) -> Unit,
     private val onInput: (String, String) -> Unit,
     private val onDrawn: () -> Unit,
@@ -54,7 +55,7 @@ class Screen(
     private val host = DefaultReactHost.getDefaultReactHost(activity.applicationContext, listOf(MainReactPackage(), TerminalPackage()),
         jsBundleAssetPath = "index.android.bundle", jsRuntimeFactory = null, useDevSupport = false)
     private val surface = host.createSurface(activity, "Pronto", Bundle().apply {
-        putString("base", activity.getString(R.string.pronto_base).trimEnd('/'))
+        putString("base", base)
         putStringArray("fonts", fonts(activity).keys().asSequence().toList().toTypedArray())
     })
     // React lays its own view out whole, so the insets' padding goes on a parent.

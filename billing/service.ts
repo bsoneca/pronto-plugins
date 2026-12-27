@@ -6,7 +6,7 @@
 // the reader's own session is, and the database is written as the service
 // through that gateway, by functions billing_spec's migration made.
 import { brokerKeys, verifyEntitlement } from "./entitlement.ts";
-import { readCapped, Refused } from "./shared.ts";
+import { clientAddress, readCapped, Refused, tunnelAddressOn } from "./shared.ts";
 import { RULES } from "./rules.ts";
 
 export interface Settings {
@@ -15,6 +15,8 @@ export interface Settings {
   /** The broker as readers reach it (its issuer), and as this service does. */
   broker: string;
   brokerInternal?: string;
+  /** Whether the client address is the `cf-connecting-ip` of the node's tunnel (BILLING_TUNNEL_ADDRESS). */
+  tunnelAddress?: boolean;
   /** The REST gateway, and the service's token for it. */
   crud: string;
   serviceJwt: string;
@@ -201,6 +203,8 @@ export function service(s: Settings) {
     }
     const res = await asService("billing_entitle", {
       account: e.account, plan: e.plan, active: e.active, through: new Date(e.through * 1000).toISOString(), manage: e.manage, ver: e.ver,
+      // Only said when true: a database that has not yet taken the migration that adds it still has the function without it.
+      ...(e.renews ? { renews: true } : {}),
     });
     if (!res.ok) throw new Error(`billing_entitle answered ${res.status}: ${brief(await res.text())}`);
     await res.body?.cancel();
@@ -432,7 +436,7 @@ export function service(s: Settings) {
       if (req.method === "GET" && path === "/billing/route") {
         if (s.doorMode !== "always" && !s.doorFlag) return json(404, { error: "not found" });
         // The limiter comes first: an anonymous probe is metered before it reaches flagd or the broker.
-        if (!routeTaken(req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "")) return json(429, { error: "too many requests; try again in a minute" });
+        if (!routeTaken(clientAddress(req, "", s.tunnelAddress))) return json(429, { error: "too many requests; try again in a minute" });
         // A diagnostic, no payment path: a lookup that fails is the usual 502, before the broker is asked.
         const door = await doorOn(undefined, false);
         if (door !== true) return json(404, { error: "not found" });
@@ -509,7 +513,7 @@ if (import.meta.main) {
     return v;
   };
   const billing = service({
-    origin: env("ORIGIN"), broker: env("BILLING_BROKER"), brokerInternal: Deno.env.get("BILLING_BROKER_INTERNAL"),
+    origin: env("ORIGIN"), broker: env("BILLING_BROKER"), brokerInternal: Deno.env.get("BILLING_BROKER_INTERNAL"), tunnelAddress: tunnelAddressOn(Deno.env.get("BILLING_TUNNEL_ADDRESS")),
     crud: env("CRUD_URL"), serviceJwt: env("SERVICE_JWT"), document: env("BILLING_DOCUMENT"), grants: Deno.env.get("BILLING_GRANTS"),
     flags: Deno.env.get("BILLING_FLAGS") || undefined, trialFlag: Deno.env.get("BILLING_TRIAL_FLAG") || undefined,
     doorMode: doorModeFrom(Deno.env.get), doorFlag: Deno.env.get("BILLING_DOOR_FLAG") || undefined, strictFlag: Deno.env.get("BILLING_STRICT_FLAG") || undefined,

@@ -178,7 +178,7 @@ def test_a_clock_schedule_is_an_interval_of_the_hour [] {
 
 def test_a_clocks_loop_posts_once_a_tick_with_the_token_and_the_50_second_limit [] {
 	print "test the clock's loop, run as rendered over a fake curl, POSTs once a tick with the token it reads each time and curl's 50 s limit, and ends on TERM (PRONTO-3841)..."
-	let expr = '(_withServices & {release: services: pulse: {port: 9998, clock: schedule: "*/1 * * * *"}}).named["Deployment/app-pulse-clock"].spec.template.spec.containers[0].command[2]'
+	let expr = '(_withServices & {release: services: pulse: {port: 9998, clock: {deployment: true, schedule: "*/1 * * * *"}}}).named["Deployment/app-pulse-clock"].spec.template.spec.containers[0].command[2]'
 	let r = (cue-in export ./node/engine/tests -e $expr --out text)
 	assert ($r.exit_code == 0) $r.stderr
 	let dir = (mktemp -d | str trim)
@@ -578,7 +578,7 @@ def test_retiring_what_holds_state_is_refused [] {
 }
 
 def test_a_stores_compression_and_cleaning_are_the_engines [] {
-	print "test an app can turn gzip off or change the cleaning interval in no store, and a Google store takes no S3 endpoint..."
+	print "test an app picks no compression and no cleaning interval for any store (gzip is on or off, nothing else), and a Google store takes no S3 endpoint..."
 	for e in [backupsNoGzip backupsOwnInterval backupsGoogleS3 backupsGoogleNoGzip] { assert ((refused $e) | str contains "field not allowed") $e }
 	for e in [backupsBucketUrl backupsBucketShort backupsEmptySecret] { assert ((refused $e) | str contains "backups.") $e }
 	assert ((refused backupsKeylessNoToken) | str contains "token") "a store with no key needs the token"

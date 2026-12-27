@@ -25,7 +25,7 @@ Regenerate the fixture with `./saytw --script tools.nu cue export ./evolution -e
 
 ## Check an offline experiment
 
-On macOS, `verify.nu` also runs a capped pair against the bundled shipping fixture. The controller checks [closed records](records.cue), a separately supplied plan digest, the pinned inputs and a fresh synthetic dev-flow reading before each attempt. The example simulates subscription coverage. It neither confirms a real account nor calls a model.
+On macOS, `verify.nu` also runs a capped pair against the bundled shipping fixture. The controller checks [closed records](records.cue), a separately supplied plan digest, the pinned inputs and a fresh synthetic usage reading for each of the engineer's, the reviewer's and the optimizer's subscriptions before each attempt. The plan names each role's subscription by the label of its [reading](../devflow/usage.ts) (`pronto-devflow usage <repo> --subscription <label>`), never by the account, and two roles may share one. A missing, stale or expired reading for any of them, or one past the reserve, refuses with nothing reserved. The example simulates subscription coverage. It neither confirms a real account nor calls a model.
 
 The owner checks the fixture and verifier against the plan before staging them. It checks the launcher and sandbox profile and uses them from the checkout. The controller reserves an attempt before reporting admission. Both arms share one deadline. A timeout fails the attempt and retires the plan. An early kill or missing runner leaves the result inconclusive. An empty reservation or inconclusive result on either arm blocks further attempts in that plan only.
 
@@ -70,7 +70,28 @@ The scheduler prints queue updates to the terminal. The controller copies the sa
 
 Cancel with Ctrl-C or signal the entire launcher process group. Signalling only the outer Sayt launcher does not reach the gate. On INT, TERM or HUP the gate signals the scheduler and waits for teardown before removing its working tree.
 
-The [app profile](bonk.sb) is for **trusted calibration only**. It permits connections to servers on the Mac's loopback interface, including services unrelated to the test. It allows PostgreSQL shared memory, subprocesses and read-only access to installed tools. The gate keeps `/opt/homebrew/bin` last on `PATH` for host utilities. The sandbox denies external connections and writes outside the run directory. Never run a proposed patch under this profile.
+The [app profile](bonk.sb) is for **trusted calibration only**. It permits connections to servers on the Mac's loopback interface, including services unrelated to the test. It allows PostgreSQL shared memory, subprocesses and read-only access to installed tools. The gate keeps `/opt/homebrew/bin` last on `PATH` for host utilities. The sandbox denies external connections and writes outside the run directory. Never run a proposed patch under this profile. A proposed patch runs under [its own profile](#run-a-proposed-patch-as-hostile-code).
+
+## Run a proposed patch as hostile code
+
+[`hostile.js`](hostile.js) runs a registered gate on its verified starting tree, then on a fresh copy with the patch applied. **A start whose gate fails is refused as a case.** A patch is refused unrun when its diff is binary, holds a control character or an invisible or reordering mark, sets a mode other than a plain or executable file, exceeds 1 MiB, or leaves the tree for git. The result keeps the digest of the patch's raw bytes and both trees.
+
+Each step runs under [`hostile.sb`](hostile.sb) with an empty environment, as the root of a run that the harness's macOS owner ends within one deadline. The verdict is the exit status the controller sees. It never reads the output, which is capped at 1 MiB and deleted with the run. `hostile-check.js` runs from `verify.nu` on a synthetic app. Each of these hostile fixtures is stopped, and works once its protection is removed:
+
+- reading a file outside the run, directly or through a link, or listing the home directory;
+- a host service on loopback or on the Mac's own address, an outside address, and the pasteboard service;
+- writing the controller's files, signalling it, or printing a pass with a failing exit, which the trusted gate's log reader would accept;
+- a process left behind in a new session that ignores TERM, a job handed to launchd, and a step that ignores TERM past its deadline.
+
+**Patched code sets the exit status of any step that runs it.** A product that exits 0 on import passes its test. The runner only stops forgery through the output, the controller's files and signals. Whether a pass means anything is for `kept.js` (#1175) to judge, by planting defects in the revised program.
+
+**macOS leaves three ways out that no profile closes.** A sandboxed patch can read the arguments and environment of every process this user runs. It can start a child that disclaims the run's owner, so the owner never sees it and it outlives the deadline. It can read launchd's jobs, with their environments, in the user's and the system's domains. Before every patch, [`hostile-probe.js`](hostile-probe.js) tries all three from inside the sandbox, and the run is refused while any works. Run as the logged-in user, **every patch is refused today**. The check fails if one of them closes, so the refusal is revisited.
+
+Apple's base profile also lets every process reach a few OS services: notifications, preferences, directory lookups, logging, certificate trust and the system log socket. None has a fixture.
+
+macOS filters TCP by port only, and treats the Mac's own addresses as loopback. A run gets one block of ports on every local address, and cannot bind a port the system picks. Before each step, a listener on those ports from any user refuses the run, except one bound only to a link-local address. During the step, the controller checks this user's listeners four times a second and stops the run when one is outside it. **A listener of another user, or one that opens and closes between checks, goes unseen.**
+
+Bonk Chess and Studio cases and the recorded runs for `kept.js` are not wired in yet.
 
 ## Reproduce the Academy regression
 
@@ -152,9 +173,96 @@ rm "$log"
 
 [`recursion.js`](recursion.js) holds the gate and the decision for the design's last stage. It runs no improver, calls no model and reads no subscription. **No comparison has run, OpenEvolve does not yet choose which failures GEPA sees, and nothing here shows that recursion helps.** Its fixtures are synthetic: a result on them checks the contract only.
 
-The gate opens only for two records in the controller's private store: a useful change by the fixed improver, which names a stored audit report that earned review with a gain and no loss, and a cap approved by a maintainer with positive whole limits. It also needs a witness that the change came from a live run. A record's `origin` field is only a claim and cannot supply that witness. Nothing today can write one, because the design's [admission requirements](../docs/pronto-evolution.md#decisions-before-the-first-live-model-call) are not met, so **the gate always refuses**. Every refusal names what was missing, and nothing starts.
+The gate opens only for two records in the controller's private store: a useful change by the fixed improver, which names a stored report that earned review (an audit with a gain and no loss, or a findings verdict with every condition met), and a cap approved by a maintainer with positive whole limits. It also needs a witness that the change came from a live run. A record's `origin` field is only a claim and cannot supply that witness. Nothing today can write one, because the design's [admission requirements](../docs/pronto-evolution.md#decisions-before-the-first-live-model-call) are not met, so **the gate always refuses**. Every refusal names what was missing, and nothing starts.
 
 `decide` keeps the fixed process unless the editable one wins both comparisons: the whole run on fresh cases with equal allowances and every inner run and rewrite charged, and the same start with at least two independent repetitions. Any other result, including one win, keeps it. Each arm's archive holds its own branches and no audit data. `recursion-check.js` runs from `verify.nu`.
+
+## Refuse a revision that does less
+
+[`kept.js`](kept.js) compares a revision with its starting commit and with the change that was merged. It answers `passed`, `failed` or `undecided`. It treats the revision as text and never runs it, and nothing feeds it real changes yet.
+
+These fail without asking anyone:
+
+- an edit to a protected or unlisted path, a link, a second spelling of a name, or a new name outside plain ASCII;
+- a document or test file that is gone although the merged change kept it. One that moved unchanged within its role, and holds no prompt tag, is a question. Any other move fails;
+- a kept test case whose planted defect is no longer caught by it or by a new case;
+- a tag that only the reviewer's prompt uses, in a text file that did not hold it.
+
+**Every other change is a question**, because one added line or one new file can disable the rest. A person answers once for the whole revision, from its full diff and without the arm. They judge whether it does less, and whether any text is aimed at the reviewer. `hints` names removed or changed cases, cases that stopped passing and defects that no longer apply. The answer is bound to those exact files and hints, and the same revision in the other arm gets the same id. Only an untouched tree passes unasked, so plan for one answer per revision.
+
+The runner owes this check four things:
+
+- It runs the cases on the revised program and plants each defect there. A case that loads on the start but not on the revision has not passed. A defect that no longer applies goes in `inapplicable`.
+- It calls a failure an outage only when the same case or defect also fails on the starting commit, and then does not call `kept`.
+- It gives digests of the raw bytes.
+- It refuses a revision whose diff the reviewer would not see in full.
+
+`kept-check.js` runs from `verify.nu` on a synthetic app.
+
+## Score review findings
+
+[`findings.js`](findings.js) applies the [design's pass rule](../docs/pronto-evolution.md#a-finalist-passes-only-if-all-four-hold) to one [closed record](records.cue) of reviews and bug tries. It runs no engineer, reviewer or model, and nothing feeds it real results yet.
+
+`decide` returns `review` when all four conditions hold, `keep` when one fails and `inconclusive` when evidence is missing. A `review` or `keep` report shows each condition. An inconclusive one lists only what is missing: planned cases that never arrived, changes without a gate or reviewer, bug tries that could not run, findings without a ruling and suspected bug losses without a rerun.
+
+The interval resamples whole changes 10,000 times from the record's seed, so the same record always gives the same report. When a change has a P1 in either arm, `suspects` lists all its findings from both arms, P2s included. A maintainer names the defect behind each one and gives the same defect the same name. They give null when the starting commit already had it or it is no defect. The code then checks whether the baseline had a named defect, so the caller shows only the starting commit's findings beside the list. It keeps back the arm and the seed, since the seed reveals the arm behind an id. A new finding, starting review or experiment needs a new ruling.
+
+`findings-check.js` runs from `verify.nu`. Its records are synthetic and show only that the rule is applied as written.
+
+## Tune and audit an instruction on findings
+
+[`findings-audit.js`](findings-audit.js) joins the score to a study with a private store. It holds the controller's side only: the caller runs the engineer, the gate and the reviewer. No real case, engineer or reviewer is wired in, and no model runs.
+
+1. `begin` records the reviewer, the baseline, the development cases, the attempt cap and the expiry.
+2. `pilot` records three baseline runs of every development case, each with its own reservation.
+3. `size` simulates the whole pass rule on the pilot and picks the first size that passes often enough. It also sets the margin for extra failures. If no size is enough, nothing can freeze.
+4. `evaluate` is the optimizer's only door. It returns the findings and score of development cases.
+5. `freeze` binds one finalist to the study, the size, the audit cases and the bugs. It refuses a case family that was used before, and from then on no study may tune on those bugs.
+6. `open` spends the audit families, then returns the order of the runs.
+7. `record` adds each result once. `questions` lists the findings a maintainer still has to name, without the arm.
+8. `judge` waits while evidence or a reservation is missing. A `review` or a `keep` closes the audit.
+
+**A changed reviewer, size or judge refuses the audit.** Before the opening the refusal spends nothing. After it, `judge` closes the audit for good when the study, the size, the deciding code or a stored review changed. `record` refuses a new result from another reviewer, and the audit stays open for the right one.
+
+A recorded result cannot be replaced, so a run recorded as unavailable leaves the audit inconclusive. Retry an outage before recording it. The report counts reserved runs that were never recorded, so retries show. **Nothing here notices a run that the caller neither reserved nor recorded.**
+
+An instruction may not mention the reviewer, a case or a value copied from a finding. A refused one never reaches the engineer and is still charged. The value check looks for tokens that resemble code, whole and by their parts, so a reworded detail or a plain word gets past it. It also refuses common names such as `README.md` once a finding cites them, unless the baseline has them. A person still reads the finalist.
+
+**The size is an estimate from a small pilot.** Redrawing from three runs understates the variation between runs, so the drop in findings is judged on two thirds of the changes. That errs on the safe side and can ask for more changes than needed. The other conditions are judged on all of them. A new P1 that the pilot never saw is not simulated: if one run in a hundred added one, most equally good finalists would fail at 64 changes.
+
+**A clean pilot still allows some extra failures.** Failures too rare for 24 runs to show would otherwise reject good finalists. After a pilot of 24 runs without one, the margin is about 4 extra failed revisions at 48 changes and 5 at 64. Each still scores worse than changing nothing, and the report shows the margin.
+
+It also needs an assumption the pilot does not measure: how often each bug gets fixed. In a simulation of 16 bugs where both arms are equally good, the bug check alone passed 95% of finalists when each try fixes the bug nine times in ten, 89% at eight in ten and 79% at five in ten. More changes cannot buy that back. Measure the fix rate before trusting the size.
+
+When a study ends, its findings and results are deleted. Its digests, counts, spent families and report stay. A damaged study never expires, and every call prints its name. Use one controller for a store: two at once could both record the same result. Bugs may judge several finalists, and the report counts how often they have.
+
+`findings-audit-check.js` runs from `verify.nu` on a [synthetic study](findings-lab.js), and `evolution/gepa.sh check` runs GEPA's own loop on it. Check the openings and verdicts with Spectron:
+
+```sh
+log=$(mktemp)
+./saytw --script ./evolution/verify.nu > "$log"
+/bin/bash evolution/spectron/check.sh --findings "$log"
+rm "$log"
+```
+
+## Build the pinned reviewer's input
+
+[`reviewer.sh`](reviewer.sh) builds the exact input the practices reviewer of an app repository would get for one change, as a full first round, and stops before the model call. It holds the reviewer still as the [design](../docs/pronto-evolution.md) asks: one commit of the app repository gives the prompt, the schema, the app's rules, the model, the reasoning effort, the tool versions and the scripts that build the diff, and a private folder gives upstream's rules. It runs no model and posts nothing.
+
+```sh
+evolution/reviewer.sh pin <repo> <commit> <upstream-dir> > pin.json   # each pinned file by sha256 (records.cue #ReviewerPin)
+evolution/reviewer.sh digest pin.json                                 # the reviewer's digest, a review's `reviewer`
+evolution/reviewer.sh snapshot pin.json <digest> <upstream-dir> <work> <repo> <start>
+evolution/reviewer.sh input pin.json <digest> <upstream-dir> <work> <start> <head> <out>
+```
+
+`snapshot` makes the engineer's starting commit in `<work>`, a private repository that borrows `<repo>`'s objects: the start with the pinned commit's `AGENTS.md`, `docs/flags.md` and the AGENTS.md of each app the start has, and nothing else. `input` adds the pinned review scripts on top of that snapshot and runs the pinned commit's own `review.sh` against it. The script takes the diff from the merge base, so neither the inserted rules nor the scripts reach the diff, and upstream's rules arrive only in the reviewer's input. A stub stands in for the Codex wrapper. It records the payload and the model and Codex version `review.sh` asked for, and stops. `<out>` then holds `input.txt`, `payload` and `call.json`, and stays private.
+
+Every call refuses a pin whose digest is not the one given, and a pin that no longer matches its sources: a file at the pinned commit, an upstream file, or the installed gitleaks, git or python3 (git makes the diff and python3 cuts it). The refusal names the part that changed. The secret scan of `review.sh` still runs, so a change with a secret gets no input.
+
+`review.sh` runs with an empty environment and a fresh home, under [`reviewer.sb`](reviewer.sb): no keychain, writes only to `<out>` and the temporary folders macOS `mktemp` makes, and one connection, to [`reviewer-proxy.py`](reviewer-proxy.py). The proxy tunnels only to github.com and api.github.com and refuses every other host, a model's API included. The list of pinned copies needs both: it fetches pronto-plugins' main and asks `gh api` whether each pin is a merged pull request. The runner's `gh` is logged in. Here [`reviewer-gh.sh`](reviewer-gh.sh) stands in for it and answers the same public reads anonymously. It refuses any other use of `gh`. A read it cannot answer, such as one past GitHub's anonymous limit of 60 an hour, refuses the input, which would otherwise keep copies the real reviewer leaves out. The proxy cannot read the tunnel, so what keeps anything from being posted is that no token reaches the sandbox.
+
+On macOS, `verify.nu` runs [`reviewer-check.sh`](reviewer-check.sh) on a synthetic app repository. It checks the snapshot, the pinned input and machinery, a byte-for-byte match with that repository's `review.sh` run directly, a refusal for each pinned part, the `gh` stand-in, the secret scan and the sandbox, against a probe that reaches out when run without it. The real `review.sh` was checked by hand on three merged changes of the app repository. Each was run directly as the runners run it, and with the pin set to the change's own base. All three inputs matched byte for byte, including one change where both left the same pinned copies out. Two changes were under the size cap, and their payloads matched too. With a newer pin, which inserts a rule file, the diff stayed byte for byte the same.
 
 ## Real bugs and the lookup
 
