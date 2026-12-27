@@ -159,6 +159,21 @@ function flagOn(name: string): Promise<boolean> {
 }
 
 export type Actor = { key: string; name: string; def: ActorDef; ctx: BrowserContext; page: Page; cdp: CDPSession; auth: string; consoles: string[]; trail: string[]; asked: string[]; blocked: Refused[]; hot: boolean; releases: Map<string, () => void>; data: Record<string, any> };
+// A screen navigation's time (Actor.data.navs: one entry each when it ends; Actor.data.navUnder: the one still under way, its start and address), against the bound the terminal puts on one
+// that is not a document's first (15 s). The report is of a slowed run, on a pass and on a failure: the longest of each page by address, and a navigation under way when the scenario failed.
+type Nav = { path: string; ms: number; first: boolean };
+const NAVIGATION_BOUND_S = 15;
+function navigationReport(actors: Iterable<Actor>, failedAt?: number): string[] {
+  const out: string[] = [];
+  for (const a of actors) {
+    const longest = new Map<string, number>();
+    for (const n of (a.data.navs ?? []) as Nav[]) if (!n.first) longest.set(n.path, Math.max(longest.get(n.path) ?? 0, n.ms));
+    for (const [path, ms] of longest) { const left = NAVIGATION_BOUND_S - ms / 1000; out.push(`navigation ${a.key} ${path}: ${(ms / 1000).toFixed(1)} s, ${left >= 0 ? `${left.toFixed(1)} s under` : `${(-left).toFixed(1)} s over`} the ${NAVIGATION_BOUND_S} s bound`); }
+    const under = a.data.navUnder as { at: number; path: string } | null | undefined;
+    if (under && failedAt !== undefined) { const s = (failedAt - under.at) / 1000; out.push(`navigation ${a.key} ${under.path}: under way for ${s.toFixed(1)} s, ${s >= NAVIGATION_BOUND_S ? "past" : "short of"} the ${NAVIGATION_BOUND_S} s bound`); }
+  }
+  return out;
+}
 export const sleep = (s: number) => new Promise<void>((r) => setTimeout(r, s * 1000));
 // A non-finite number would stringify as null: a value holding one equals nothing.
 const finiteJson = (v: unknown) => { let bad = false; const j = JSON.stringify(v, (_, x) => { if (typeof x === "number" && !Number.isFinite(x)) bad = true; return x; }); return bad ? null : j; };
@@ -375,6 +390,32 @@ export class Run {
     }, new URL(URL_).origin);
     this.flushes.set(page, { flush: watch.flush, key });
     page.on("console", (m) => { a.consoles.push(`${key} ${m.type()}: ${m.text()}`); if (a.consoles.length > 60) a.consoles.shift(); });
+    // How long each screen navigation takes, from the terminal's `data-navigating` on the root to its screen being presented, for a slowed run only (any other page gets no hook). A document's
+    // first load has no bound (initial hydration); a navigation that starts before it has ended replaces it, and so does a later one that starts before the last has ended: each reads its own time. A long one
+    // is no timeout when it follows an in-place sign-up or sign-out (the terminal sets no bound then) or a redirect while the page boots with no served screen. Frames are left out: the top page's attribute is the terminal's.
+    a.data.navUnder = null; // a new tab or a reload starts with nothing under way
+    if (this.slowed) {
+      await page.exposeFunction("__navBegan", (path: string, first: boolean) => { a.data.navUnder = first ? null : { at: Date.now(), path }; });
+      await page.exposeFunction("__navTook", (path: string, ms: number, first: boolean) => { a.data.navUnder = null; ((a.data.navs ??= []) as Nav[]).push({ path, ms: Math.round(ms), first }); });
+      await page.addInitScript(() => {
+        if (window !== window.top) return;
+        const w = window as unknown as { __navBegan?: (p: string, f: boolean) => void; __navTook?: (p: string, m: number, f: boolean) => void };
+        w.__navBegan?.("", true); // a page that loads (a reload) clears what the last one had under way, even if its terminal never starts
+        let first = true, start = -1;
+        const watch = () => {
+          const root = document.documentElement;
+          if (!root) return false;
+          const began = () => { start = performance.now(); w.__navBegan?.(location.pathname, first); };
+          if (root.hasAttribute("data-navigating")) began();
+          new MutationObserver(() => {
+            if (root.hasAttribute("data-navigating")) { if (start >= 0) first = false; began(); } // set again: a record is made even if the value did not change, so it is a new navigation
+            else if (start >= 0) { const ms = performance.now() - start, was = first; start = -1; first = false; w.__navTook?.(location.pathname, ms, was); }
+          }).observe(root, { attributes: true, attributeFilter: ["data-navigating"] });
+          return true;
+        };
+        if (!watch()) { const o = new MutationObserver(() => { if (watch()) o.disconnect(); }); o.observe(document, { childList: true }); }
+      });
+    }
     hooks.tab?.(this, a);
     await cdp.send("WebAuthn.enable");
     a.auth = (await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } })).authenticatorId;
@@ -1115,6 +1156,7 @@ export class Run {
         if (this.refused.length) throw new Error(this.wrote());
         took.push(`  step ${i + 1} at ${((at - t0) / 1000).toFixed(1)}s (${new Date(at).toISOString().slice(11, 23)}) took ${((Date.now() - at) / 1000).toFixed(1)}s: ${JSON.stringify(st).slice(0, 120)}`);
       } catch (e) {
+        const failedAt = Date.now(); // the navigations under way are measured to here, not to when the report has asked every page
         clearInterval(this.beat);
         const { why, ...what } = st;
         // Taken first: the report below asks every page and takes seconds, and the host and its neighbours move meanwhile.
@@ -1125,7 +1167,7 @@ export class Run {
           // Why an action never happened, from Playwright's call log: what covered the element, or how it was
           // not yet clickable (a flake that said only "Timeout" hid its cause, PRONTO-122).
           ...[...new Set((e as Error).message.split("\n").filter((l) => /intercepts pointer events|not visible|not stable|not enabled|detached/.test(l)).map((l) => l.trim()))].slice(-3).map((l) => `  ${l}`),
-          ...(this.slowed || stuck ? [`  ${stuck || "every page answered"}`] : []), ...took.slice(-12)];
+          ...(this.slowed || stuck ? [`  ${stuck || "every page answered"}`] : []), ...took.slice(-12), ...navigationReport(this.actors.values(), failedAt).map((l) => `  ${l}`)];
         // A silent page answers nothing: asked for a picture or its row, it holds the report, and the
         // pass with it, for as long as Chrome keeps it (40 minutes on 2026-11-08, PRONTO-32; for ever
         // once its renderer crashed, PRONTO-738). The report asks it nothing, asks every other page
@@ -1174,6 +1216,7 @@ export class Run {
     // A close Playwright rejected is no close: the scenario fails, named, and is never recorded green.
     if (rejected.length) return `✗ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): every step passed, but ${rejected.join("; ")}`;
     console.log(`✓ ${this.s.id} (${Math.round((Date.now() - t0) / 1000)}s): ${this.s.accepts.join(", ")}${off}`);
+    for (const l of navigationReport(this.actors.values())) console.log(`  ${l}`);
     return null;
   }
   // A silent page's scenario has its contexts closed without waiting on them: closing waits on its
