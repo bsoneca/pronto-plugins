@@ -169,7 +169,7 @@ export function randomPolicy() {
   const ios = exportOf("./ios/export", "files", ["app=emit"])["ios/Tests/Resources/random.json"].text;
   const most = kotlin.match(/const val MOST = (\d+)/)?.[1];
   const bound = swift.match(/bind\("__native_random"[\s\S]*?min\(max\(count, 0\), (\d+)\)/)?.[1];
-  const source = browser.match(/getRandomValues: (\(a\) => \{[\s\S]*?\n  \}),\n\};/)?.[1];
+  const source = browser.match(/getRandomValues: (\(a\) => \{[\s\S]*?\n {2}\}),\n\};/)?.[1];
   const page = (length) => {
     const get = new Function("__native_random", `return (${source});`)((n) => JSON.stringify(Array.from({ length: Math.min(n, random.max) }, () => 7)));
     const filled = new Uint8Array(length);
