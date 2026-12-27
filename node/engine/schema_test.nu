@@ -61,7 +61,17 @@ def main [] {
 	test_the_release_rule_runs_before_upstreams_deployment_rule
 	test_a_tenant_release_writes_only_what_its_publisher_may
 	test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_release
+	test_the_tenant_admission_policies_hold_offline
 	print "\nAll node schema tests passed."
+}
+
+# PRONTO-2126: admission_test.nu with no cluster, which ci runs nowhere else: each rule of the tenant admission policies evaluated offline by the pinned Kyverno CLI against the
+# cases the API-server run holds, a mistake in a rule (an extra parenthesis, a wrong field, an inverted condition) turning it red. It fetches the CLI and the operators' CRDs
+# by version and digest (a cache in ~/.cache), so it needs the network ci has.
+def test_the_tenant_admission_policies_hold_offline [] {
+	print "test the tenant admission policies hold offline, each rule evaluated by the Kyverno CLI against the API-server run's cases (admission_test.nu)..."
+	let r = (do { cd $engine_dir; ^$nu.current-exe ($engine_dir | path join admission_test.nu) } | complete)
+	assert equal $r.exit_code 0 $"admission_test.nu failed:\n($r.stdout | lines | last 12 | str join (char nl))\n($r.stderr | str substring 0..3000)"
 }
 
 def test_release_groups [] {
