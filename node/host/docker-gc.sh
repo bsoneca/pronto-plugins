@@ -50,7 +50,8 @@ docker builder prune -af --max-used-space "${BUILD_CACHE_GB}GB" || failed=1
 
 # Docker's own account of what it holds (images, containers, volumes, build cache), in its decimal units.
 sizes=$(docker system df --format '{{.Size}}')
-used=$(awk '{ u = $1; n = u + 0; sub(/^[0-9.e+]+/, "", u)
+# LC_ALL=C: some awks read "80.7GB" as 80 where the decimal mark is a comma, which would undercount the total.
+used=$(LC_ALL=C awk '{ u = $1; n = u + 0; sub(/^[0-9.e+]+/, "", u)
     f = u == "B" ? 1 : u == "kB" ? 1e3 : u == "MB" ? 1e6 : u == "GB" ? 1e9 : u == "TB" ? 1e12 : 0
     if (f == 0) bad = 1; t += n * f }
   END { if (bad || NR == 0) exit 1; printf "%.0f", t }' <<<"$sizes") || { echo "docker-gc: cannot read Docker's use: $sizes" >&2; exit 1; }
