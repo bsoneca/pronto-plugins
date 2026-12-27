@@ -194,12 +194,15 @@ function timeOf(raw: Uint8Array, e: Tlv): number {
   const m = (e.tag === 0x17 ? /^(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z$/ : /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)Z$/).exec(t);
   if ((e.tag !== 0x17 && e.tag !== 0x18) || !m) throw new Error("der");
   const y = e.tag === 0x17 ? (Number(m[1]) >= 50 ? 1900 : 2000) + Number(m[1]) : Number(m[1]);
-  return Date.UTC(y, Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
+  const [mo, d, h, mi, sec] = m.slice(2).map(Number);
+  // Date.UTC carries a date that does not exist into the next month or day (month 13, 31 April, 29 February of a common year).
+  if (mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate() || h > 23 || mi > 59 || sec > 59) throw new Error("der");
+  return Date.UTC(y, mo - 1, d, h, mi, sec);
 }
 /** A certificate's parts, or a throw when it is not an X.509 DER certificate. */
 function certOf(raw: Uint8Array<ArrayBuffer>): Cert {
   const top = tlv(raw, 0);
-  if (top.end !== raw.length) throw new Error("der");
+  if (top.tag !== 0x30 || top.end !== raw.length) throw new Error("der");
   const [tbs, alg, sig] = children(raw, top);
   if (!tbs || !alg || sig?.tag !== 0x03 || tbs.tag !== 0x30 || alg.tag !== 0x30) throw new Error("der");
   const fields = children(raw, tbs);
@@ -223,13 +226,15 @@ const SIGNATURE_HASH: Record<string, string> = { "2a8648ce3d040302": "SHA-256", 
 const CURVES = [{ namedCurve: "P-256", n: 32 }, { namedCurve: "P-384", n: 48 }] as const;
 
 /** An ECDSA signature in DER (SEQUENCE of two INTEGERs) as the raw r‖s WebCrypto takes, n bytes each. */
-function rawSignature(der: Uint8Array, n: number): Uint8Array<ArrayBuffer> {
-  const [r, s, ...more] = children(der, tlv(der, 0));
-  if (!r || !s || more.length || r.tag !== 0x02 || s.tag !== 0x02) throw new Error("der");
+export function rawSignature(der: Uint8Array, n: number): Uint8Array<ArrayBuffer> {
+  const top = tlv(der, 0);
+  const [r, s, ...more] = children(der, top);
+  if (top.tag !== 0x30 || top.end !== der.length || !r || !s || more.length || r.tag !== 0x02 || s.tag !== 0x02) throw new Error("der");
   const out = new Uint8Array(2 * n);
   for (const [i, e] of [r, s].entries()) {
-    let from = e.start;
-    while (from < e.end - 1 && der[from] === 0) from++;
+    // An INTEGER in DER: not empty, not negative, and a leading zero byte only where the next byte's high bit needs it.
+    if (e.end === e.start || der[e.start] & 0x80 || (e.end - e.start > 1 && der[e.start] === 0 && !(der[e.start + 1] & 0x80))) throw new Error("der");
+    const from = e.start + (der[e.start] === 0 && e.end - e.start > 1 ? 1 : 0);
     if (e.end - from > n) throw new Error("der");
     out.set(der.subarray(from, e.end), i * n + n - (e.end - from));
   }
