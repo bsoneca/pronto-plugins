@@ -9,8 +9,10 @@
 # machine (as the node itself would), with it over ssh and sudo: each read, write and systemctl call is an ssh login of
 # its own (BatchMode, with a connect timeout), none retried, because a failed login gets the Mac banned by the node's
 # CrowdSec. --check changes nothing and exits 1 on any drift.
-# --root <dir> puts every path under it (for the tests; then the owner compared is the user's alone, as a group may come
-# from the folder). Needs `cue` on the PATH, which vets the values against #Host before anything is written.
+# The files belong to root (root's group as the machine names it: root on Linux, wheel on a Mac), here and over --node alike. Without
+# --root and without --node, apply must run as root (--check too), and refuses before it reads or changes anything when it does not.
+# --root <dir> puts every path under it (for the tests; then the owner is the user who runs it, and the user alone is compared, as a
+# group may come from the folder). Needs `cue` on the PATH, which vets the values against #Host before anything is written.
 
 const here = path self | path dirname
 
@@ -248,12 +250,29 @@ export def mode-and-owner-match [meta: string, mode: string, owner: string, root
 	if $root == "" { $meta == $"($mode) ($owner)" } else { ($meta | split row ":" | first) == $"($mode) ($owner | split row ':' | first)" }
 }
 
+# Who the files belong to, as "user:group": root and root's group, as the machine (or the node, through sudo) names it, so the
+# expected owner never depends on who runs this. Under --root (the tests) it is the user who runs it. Run on this machine
+# without --root, as anyone but root, it is an error: the files belong to root, and an apply that is not root would stop half way.
+export def files-owner [node: string, root: string]: nothing -> string {
+	# Each id is asked with && so that one that fails fails the whole question: `echo $(id ...)` alone would say ":" and exit 0.
+	if $root != "" { return (must (sh $node 'u=$(id -un) && g=$(id -gn) && echo "$u:$g"') "asking who the files belong to" | str trim) }
+	let who = (must (sh $node 'u=$(id -u) && n=$(id -un 0) && g=$(id -gn 0) && echo "$u $n:$g"') "asking who the files belong to" | str trim | split row " ")
+	if $node == "" and ($who | first) != "0" {
+		error make {msg: "node-host: without --root or --node, apply changes root's files and must run as root (sudo); nothing was changed"}
+	}
+	$who | last
+}
+
 # Sets what drifted, or with $check only says; returns the drift said.
 export def apply [host: record, --check, --node: string = "", --root: string = ""]: nothing -> list<string> {
 	mut drift = []
 	mut changed = false
-	# Who the files belong to: root on the node (sudo), whoever runs it for --root, as the tests do.
-	let owner = (must (sh $node "echo $(id -un):$(id -gn)") "asking who the files belong to" | str trim)
+	# A root that resolves to / names the real files but would expect the operator as their owner: refused before anything is read.
+	if $root != "" and (if $node == "" { $root | path expand } else { $root | path expand --no-symlink }) == "/" {
+		error make {msg: "node-host: --root resolves to /, the real files, which belong to root: leave --root out"}
+	}
+	# Who the files belong to (asked before anything else): root, or with --root the user who runs it, as the tests do.
+	let owner = (files-owner $node $root)
 	# The values are checked before anything is changed.
 	let files = (render $host)
 	# The folders the files are installed into, put right before any file is written into them: root's (the owner of the files), at
