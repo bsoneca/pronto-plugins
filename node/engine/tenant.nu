@@ -742,7 +742,7 @@ export def check-objects [objects: list, node: record, kinds: list<string>, live
 		# never a Secret that holds a database's superuser password (indirect read of what the workload check below holds back)
 		if ($o.kind? | default "") == "ExternalSecret" {
 			let sources = ($o.spec?.target?.template?.templateFrom? | default [] | each {|t| $t.secret?.name? | default "" } | where {|n| $n != "" })
-			let held = ($sources | where {|n| $n in $guarded_secrets or ($n | str ends-with $"($node.name? | default '')-db-postgres") or ($guarded_suffixes | any {|x| $n | str ends-with $x }) })
+			let held = ($sources | where {|n| $n in $guarded_secrets or ($n | str ends-with $"($node.name? | default '')($tes.dbSecretSuffix)") or ($guarded_suffixes | any {|x| $n | str ends-with $x }) })
 			if ($held | is-not-empty) { $why = ($why | append $"($id) takes the secret\(s\) ($held | str join ', ') as a template source, which hold the postgres superuser's password: a tenant's ExternalSecret never copies them") }
 		}
 		# PRONTO-2146: and one that reads a store (a ClusterSecretStore or a SecretStore, by spec.secretStoreRef, data, extract, find or sourceRef.storeRef) is read by the operator's
@@ -908,7 +908,7 @@ export def check-objects [objects: list, node: record, kinds: list<string>, live
 		# in the instance pod: refused before anything is written. Upstream's release reads it in its Jobs and services (PRONTO-2066): until that moves, an upstream render is refused here.
 		let pod_spec = (match ($o.kind? | default "") { "Deployment" | "Job" => $o.spec?.template?.spec?, "CronJob" => $o.spec?.jobTemplate?.spec?.template?.spec?, _ => null })
 		if $pod_spec != null {
-			let guarded = ($guarded_secrets | append $"($node.name? | default '')-db-postgres" | where {|n| $n != "-db-postgres" })
+			let guarded = ($guarded_secrets | append $"($node.name? | default '')($tes.dbSecretSuffix)" | where {|n| $n != $tes.dbSecretSuffix })
 			let refs = (
 				(($pod_spec.containers? | default []) | append ($pod_spec.initContainers? | default []) | append ($pod_spec.ephemeralContainers? | default []) | each {|c|
 					($c.env? | default [] | each {|e| $e.valueFrom?.secretKeyRef?.name? | default "" }) | append ($c.envFrom? | default [] | each {|e| $e.secretRef?.name? | default "" })
