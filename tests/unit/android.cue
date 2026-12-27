@@ -536,6 +536,28 @@ cases: {
 		]},
 	]}
 
+	"a picture narrowed to fit keeps its shape and leaves room in its row": {suite: "android", steps: [
+		{call: "android.render", args: [#"<figure><img src="a.png" alt="" width="600" height="200"></figure><p class="row"><b>A</b><img src="a.png" alt="" width="600" height="200"></p><figure><img class="tall" src="a.png" alt="" width="600" height="200"></figure><figure><img class="full" src="a.png" alt="" width="600" height="200"></figure><p class="row"><b>A</b><img class="square" src="a.png" alt="" width="600" height="200"></p>"#,
+			"figure, p { margin: 0 } img { max-width: 100%; height: auto; min-width: 0 } .row { display: flex; width: 300px } figure { width: 300px } .tall { height: 50px } .full { width: 100% } .square { aspect-ratio: 1 }"]},
+		{keep: "page"},
+		{get: "items.0.items.0"},
+		{value: "$", holds: {type: "image", width: {type: "fixed", value: 300}, height: {type: "fixed", value: 100}}, why: "height: auto follows the width the picture is drawn at, not its height attribute"},
+		{use: "page"},
+		{get: "items.1.items.0.width", expect: {type: "wrap_content", constrained: false}, why: "a word is not broken to make room for a picture"},
+		{use: "page"},
+		{get: "items.1.items.1"},
+		{value: "$", holds: {width: {type: "wrap_content", constrained: true}, items: [{width: {type: "fixed", value: 300}, height: {type: "fixed", value: 0}}, {type: "image", width: {type: "match_parent"}, aspect: {ratio: 3}}]}, why: "beside other content the picture shrinks further, its size known before it loads"},
+		{use: "page"},
+		{get: "items.2.items.0.height", expect: {type: "fixed", value: 50}, why: "a height the page sets stays"},
+		{use: "page"},
+		{get: "items.3.items.0"},
+		{value: "$", holds: {width: {type: "match_parent"}, height: {type: "wrap_content"}, aspect: {ratio: 3}}, why: "a picture as wide as its box follows it too"},
+		{use: "page"},
+		{get: "items.4.items.1.aspect.ratio", expect: 1, why: "the page's own ratio wins"},
+		{call: "android.render", args: [#"<figure><img src="a.png" alt="" width="600" height="200"></figure>"#, "figure { margin: 0; width: 300px } img { max-width: 100% }"]},
+		{get: "items.0.items.0.height", expect: {type: "fixed", value: 200}, why: "without height: auto the attribute is the height"},
+	]}
+
 	"an hr is a separator; list items carry their markers": {suite: "android", steps: [
 		{call: "android.render", args: [#"<ul><li>One</li><li>Two</li></ul><ol><li>A</li><li>B</li></ol><hr>"#, ""]},
 		{keep: "page"},

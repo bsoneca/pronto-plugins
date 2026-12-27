@@ -119,6 +119,19 @@ def painted(name, checks):
     return at
 
 
+def shapes():
+    """Two 3 by 1 pictures wider than the screen: narrowed to the page's width with their shape kept, the second beside a word."""
+    narrowed, sharing, word = shown('Narrowed'), shown('Sharing'), find('Beside')
+    left, _, right, _ = shown('Fade')
+    for label, b in [('Narrowed', narrowed), ('Sharing', sharing)]:
+        ratio = (b[2] - b[0]) / (b[3] - b[1])
+        assert 2.9 < ratio < 3.1 and abs(b[2] - right) <= 4, f'{label} is {b}, {ratio:.2f} to 1, not 3 to 1 up to {right}'
+        print('ok  ', f'{label} keeps its shape at {b}', flush=True)
+    assert abs(narrowed[0] - left) <= 4, f'Narrowed starts at {narrowed[0]}, not {left}'
+    # "Beside" is one line, wider than it is high; broken over two it is not.
+    assert word and word[2] - word[0] > 1.5 * (word[3] - word[1]) and word[2] <= sharing[0], f'Beside at {word} has no room beside {sharing}'
+
+
 def type_in(label, text):
     tap(shown(label, down=False))
     time.sleep(1.5)
@@ -126,6 +139,9 @@ def type_in(label, text):
 
 
 shell('settings', 'put', 'secure', 'immersive_mode_confirmations', 'confirmed')  # Android's own tip covers a first full screen
+shell('am', 'start', '-S', '-W', '-n', 'dev.pronto.gallery/.MainActivity')
+heard('ready')
+shapes()
 shell('am', 'start', '-S', '-W', '-n', 'dev.pronto.gallery/.MainActivity')
 heard('ready')
 views = shell('dumpsys', 'activity', 'top')

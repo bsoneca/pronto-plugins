@@ -583,12 +583,17 @@ function outerBox(el, st, pctx, C, type, hint) {
   // --- height
   let hpx = null, hMatch = false, hWeight = null;
   const hv = p.height;
+  // With height: auto a picture's height follows the width it is drawn at, not its height attribute.
+  const natural = hv === "auto" && hint && hint.w && hint.h && !p["aspect-ratio"] && (wpx !== null || stretch) ? hint.w / hint.h : null;
   if (hv !== undefined && hv !== "auto") {
     const sz = size(hv, { fs, basis: pctx.contentH, width: C.width, vh: C.vh });
     if (!sz) C.rep("height: " + hv, sel);
     else if (sz.pct === 100) hMatch = true;
     else if (sz.px !== undefined && (sz.pct === undefined || (sz.pct >= 0 && sz.pct < 100))) hpx = borderBox ? sz.px : sz.px + padH;
     else C.rep("height: " + hv, sel);
+  } else if (natural) {
+    if (wpx !== null) hpx = Math.max(0, wpx - padW) / natural + padH;
+    else fields.aspect = { ratio: Math.round(natural * 1000) / 1000 };
   } else if (hint && hint.h !== undefined) hpx = hint.h + (borderBox ? 0 : padH);
   if (kind === "col" && grow > 0 && hpx === null) { hMatch = true; hWeight = grow; }
   let hMin = null, hMax = null;
@@ -1076,6 +1081,10 @@ function containerElement(el, st, pctx, C, kind) {
     else if (reverse && (jc === "flex-end" || jc === "end")) div[row ? "content_alignment_horizontal" : "content_alignment_vertical"] = row ? "left" : "top";
     else if (reverse && !jc) div[row ? "content_alignment_horizontal" : "content_alignment_vertical"] = row ? "right" : "bottom";
     items = childItems(el, st, childCtx, C, true, id);
+    // Beside a picture that shrinks (imageDiv), a single word keeps its width: no browser breaks it to make room.
+    if (row && items.some((d) => d.items?.[0]?.id?.endsWith("_l"))) {
+      for (const d of items) if (d.type === "text" && d.width.type === "wrap_content" && !/\s/.test(d.text.trim())) d.width.constrained = false;
+    }
   } else if (kind === "grid") {
     const template = p["grid-template-columns"] || "";
     let tracks = trackSizes(template, lctx);
@@ -1278,6 +1287,19 @@ function imageDiv(el, st, pctx, C) {
   const alt = attr(el, "alt");
   const acc = interact(div, el, C, "image");
   if (alt && !acc.accessibility.description) acc.accessibility = Object.assign({}, acc.accessibility, { description: lit(alt) });
+  // A row's picture that may shrink (min-width: 0) leaves its siblings their room. DivKit shrinks only a box that wraps
+  // its content, so the picture fills one that an empty line holds at the picture's width, loaded or not.
+  const { width: w, height: h } = div;
+  if (pctx.kind === "row" && !pctx.wrap && hint.w && hint.h && st.p.height === "auto" && w.type === "fixed" && h.type === "fixed" && h.value > 0
+    && !div.aspect && !div.paddings && !st.p["min-height"] && parseFloat(st.p["min-width"]) === 0 && st.p["flex-shrink"] !== "0" && !b.auto.l && !b.auto.r) {
+    const wrap = { type: "container", id: div.id + "_w", orientation: "vertical", width: { type: "wrap_content", constrained: true }, height: { type: "wrap_content" } };
+    for (const k of ["margins", "alignment_horizontal", "alignment_vertical"]) if (div[k]) { wrap[k] = div[k]; delete div[k]; }
+    div.aspect = { ratio: Math.round(w.value / h.value * 1000) / 1000 };
+    div.width = { type: "match_parent" };
+    div.height = { type: "wrap_content" };
+    wrap.items = [{ type: "container", id: div.id + "_l", width: w, height: { type: "fixed", value: 0 }, items: [] }, div];
+    return [wrap];
+  }
   return [acc];
 }
 

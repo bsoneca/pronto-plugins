@@ -41,7 +41,7 @@ export function box(node, parent, over) {
   const style = {
     alignSelf: align[row ? node.alignment_vertical ?? parent?.content_alignment_vertical
       : node.alignment_horizontal ?? parent?.content_alignment_horizontal] ?? 'flex-start',
-    flexShrink: row && isWrap(width) ? 1 : 0,
+    flexShrink: row && isWrap(width) && width.constrained !== false ? 1 : 0,
     aspectRatio: node.aspect?.ratio,
     opacity: node.alpha,
     borderRadius: border?.corner_radius,
