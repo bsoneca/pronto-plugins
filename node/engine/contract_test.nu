@@ -287,6 +287,7 @@ def main [] {
 	print $"Running node contract tests against upstream pronto (pronto-pin)...\n"
 	test_the_pin_is_validated
 	test_only_the_declared_wait_is_undone
+	test_the_doors_environment_is_restored_from_upstreams_render
 	# Stay on one runtime and mecha link until both workers finish. Upstream uses its own
 	# scratch cache and each fixture builds fresh worlds, so neither needs the other's output.
 	let fixtures = (fixture-apps | each {|fx| {||
@@ -336,6 +337,30 @@ def test_only_the_declared_wait_is_undone [] {
 		let rendered = ([$o] | undeclared [])
 		assert error { assert-contract $rendered [$bare] } "a broken engine wait must fail the manifest contract"
 	}
+}
+
+def test_the_doors_environment_is_restored_from_upstreams_render [] {
+	print "test the door's upstream variables are undone by upstream's own names, for a hyphenated service too, and an upstream `env: []` stays..."
+	let door = {|vars|
+		let c = ({name: "caddy", image: "c"} | if $vars == null { $in } else { $in | insert env $vars })
+		{kind: "Deployment", metadata: {name: "app-caddy"}, spec: {template: {spec: {containers: [$c]}}}}
+	}
+	let var = {|n, v = "localhost:3500"| {name: $n, value: $v} }
+	let bind = {name: "PRONTO_DOOR_BIND", value: "0.0.0.0"}
+	let envs = {|d| $d.spec.template.spec.containers.0 | get -o env }
+	# a hyphenated service is added as PRONTO_UPSTREAM_PERF_COLLECTOR
+	let back = (restore-door-upstreams (do $door [(do $var A "a") (do $var PRONTO_UPSTREAM_PERF_COLLECTOR) $bind]) [perf-collector] (do $door [(do $var A "a")]))
+	assert equal (do $envs $back) [(do $var A "a")] "a hyphenated service's variable is the engine's and is taken out"
+	# the names upstream sets are read from its render, whatever they are: one the engine leaves is kept, one a list of fixed names would take for upstream's is the engine's
+	let back = (restore-door-upstreams (do $door [(do $var PRONTO_UPSTREAM_FLAGD) (do $var PRONTO_UPSTREAM_RENDER) $bind]) [flagd render] (do $door [(do $var PRONTO_UPSTREAM_FLAGD)]))
+	assert equal (do $envs $back) [(do $var PRONTO_UPSTREAM_FLAGD)] "upstream's own variable stays and the engine's is taken out, by upstream's render"
+	# the engine's value only: another value is a difference
+	let back = (restore-door-upstreams (do $door [(do $var PRONTO_UPSTREAM_BILLING "x:1") $bind]) [billing] (do $door []))
+	assert equal (do $envs $back) [(do $var PRONTO_UPSTREAM_BILLING "x:1")] "a variable with another value stays"
+	# upstream's `env: []` is kept, and no `env` stays none
+	let engine = (do $door [(do $var PRONTO_UPSTREAM_BILLING) $bind])
+	assert equal (do $envs (restore-door-upstreams $engine [billing] (do $door []))) [] "upstream's empty env is kept"
+	assert equal (do $envs (restore-door-upstreams $engine [billing] (do $door null))) null "upstream with no env has none"
 }
 
 def test_the_pin_is_validated [] {
@@ -448,15 +473,17 @@ def without-yielded-cpu []: record -> record {
 
 # The door's Deployment as upstream renders it: the engine's `PRONTO_UPSTREAM_<NAME>=localhost:3500` for each service of the release
 # (node.cue's #AddUpstreams) and its `PRONTO_DOOR_BIND=0.0.0.0` (PRONTO-669) taken out of the caddy container's environment, only where the value is the engine's.
-def restore-door-upstreams [o: record, own: list]: nothing -> record {
-	# upstream names these seven itself, so the engine adds none of them
-	let upstreams = [CRUD AUTH ELECTRIC TICKER RCLONE_S3 IMGPROXY RENDER] | each {|n| $"PRONTO_UPSTREAM_($n)" }
+# `theirs` is upstream's render of the same Deployment: the engine adds no variable that upstream's caddy environment already names, so those names are upstream's and are read from it; and an
+# upstream caddy with `env: []` keeps it, where it has no `env` the key goes.
+def restore-door-upstreams [o: record, own: list, theirs: any]: nothing -> record {
+	let up = ($theirs | get -o spec.template.spec.containers | default [] | where name == "caddy" | get -o 0 | default {})
+	let upstreams = ($up | get -o env | default [] | each {|e| $e.name })
 	let added = ($own | each {|n| $"PRONTO_UPSTREAM_($n | str uppercase | str replace -a '-' '_')" } | where {|n| $n not-in $upstreams })
 	$o | update spec.template.spec.containers {|x|
 		$x.spec.template.spec.containers | each {|c|
 			if $c.name == "caddy" and ($c | get -o env | is-not-empty) {
 				let kept = ($c.env | where {|e| not (($e.name in $added and ($e | get -o value) == "localhost:3500") or ($e.name == "PRONTO_DOOR_BIND" and ($e | get -o value) == "0.0.0.0")) })
-				if ($kept | is-empty) { $c | reject env } else { $c | update env $kept }
+				if ($kept | is-empty) and ($up | get -o env) == null { $c | reject env } else { $c | update env $kept }
 			} else { $c }
 		}
 	}
@@ -485,7 +512,7 @@ def restore-initdb-wait [o: record]: nothing -> record {
 # The engine's objects, with its declared patches undone and its additions dropped, are upstream's.
 # `rehomed`, where the release is a preview and the App's namespace is its name (upstream before 1.29 names the Node's in the fixtures' App, and the fixtures no longer do): the engine moved upstream's
 # objects from the App's namespace (`from`) to the release's (`to`), keeping every name (node.cue's #Manifests `rehome`), which is undone here as a declared patch, the Namespace's name included.
-def undeclared [own: list, rehomed: record = {}]: list -> list {
+def undeclared [own: list, rehomed: record = {}, upstream: list = []]: list -> list {
 	$in
 		| each {|o|
 			if ($rehomed | is-empty) { $o } else if $o.kind == "Namespace" and $o.metadata.name == $rehomed.to { $o | update metadata.name $rehomed.from } else if ($o.metadata | get -o namespace) == $rehomed.to { $o | update metadata.namespace $rehomed.from } else { $o }
@@ -498,7 +525,7 @@ def undeclared [own: list, rehomed: record = {}]: list -> list {
 				"Namespace" => ($o | update metadata.labels {|x| $x.metadata.labels | reject -o "pronto.dev/release" "pronto.dev/preview" } | if ($in.metadata.labels | is-empty) { $in | reject metadata.labels } else { $in })
 				"Cluster" => ($o | reject -o spec.plugins)
 				# the door's own Dapr configuration is the engine's (declared patch): upstream points it at the shared one
-				"Deployment" if ($o.metadata.name | str ends-with "-caddy") => (restore-door-upstreams (restore-shared-dapr (restore-startup (restore-dapr-probes $o))) $own)
+				"Deployment" if ($o.metadata.name | str ends-with "-caddy") => (restore-door-upstreams (restore-shared-dapr (restore-startup (restore-dapr-probes $o))) $own ($upstream | where {|u| $u.kind == "Deployment" and $u.metadata.name == $o.metadata.name } | get -o 0))
 				# every Deployment in the mesh carries the engine's looser Dapr sidecar probes (declared addition): upstream's leave Dapr's own
 				"Deployment" => (restore-startup (restore-dapr-probes $o))
 				# the initdb Job waits for the database (declared patch): upstream's script runs at once
@@ -607,7 +634,7 @@ def test_objects_change_only_as_declared [fx: record] {
 		let tuned = ($fx.tuned? | default false)
 		# the rc preview's objects are in `<app>-rc`, upstream's in the App's namespace (the App no longer names the Node's)
 		let rehomed = if ($variant | str contains "preview") { {from: $fx.name, to: $"($fx.name)-rc"} } else { {} }
-		let engine = ($both.engine | undeclared ($fx.tuned?.own? | default []) $rehomed)
+		let engine = ($both.engine | undeclared ($fx.tuned?.own? | default []) $rehomed $both.upstream)
 		let upstream = $both.upstream
 		let mine = (if $tuned != false { $engine | without-tunings $fx.name $tuned } else { $engine })
 		let theirs = (if $tuned != false { $upstream | without-tunings $fx.name $tuned } else { $upstream })
