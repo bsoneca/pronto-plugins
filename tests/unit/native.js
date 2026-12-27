@@ -20,6 +20,11 @@ export const exportOf = (pkg, expr, tags) => JSON.parse(cue(["export", pkg, ...(
 const read = (path) => Deno.readTextFileSync(root + path);
 const sorted = (l) => [...l].sort();
 
+/** A host source without its comments, so an old line kept as a comment is not read as live code (`//__HEALTH__`, the marker, is kept). Double-quoted strings are
+ * kept whole; single-quoted and backtick strings and regex literals are not known, so a comment marker inside one would be cut (none of the three host files has one). */
+const code = (t) => t.replace(/"(?:\\.|[^"\\\n])*"|\/\*[\s\S]*?\*\/|\/\/(?!__).*/g, (m) => (m[0] === '"' ? m : ""));
+const hostCode = (path) => code(read(path));
+
 export async function playClips() {
   const g = { URL: class extends URL {}, location: new URL("https://app.invalid/") };
   const calls = [];
@@ -65,7 +70,7 @@ export function battery() {
 /** The bridges the contract names against the ones Android's engine defines: what is missing from Android, and what it adds. */
 export function androidBridges() {
   const contract = Object.keys(exportOf("./native", "bridges"));
-  const have = [...read("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt").matchAll(/qjs\.function\("(__native_\w+)"\)/g)].map((m) => m[1]);
+  const have = [...hostCode("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt").matchAll(/qjs\.function\("(__native_\w+)"\)/g)].map((m) => m[1]);
   return { missing: sorted(contract.filter((n) => !have.includes(n))), extra: sorted(have.filter((n) => !contract.includes(n))) };
 }
 
@@ -73,8 +78,8 @@ export function androidBridges() {
 export function iosBridges() {
   const contract = Object.keys(exportOf("./native", "bridges"));
   const have = [
-    ...read("ios/template/Sources/TerminalEngine.swift").matchAll(/bind\("(__native_\w+)"/g),
-    ...read("ios/template/Sources/Resources/prelude.js").matchAll(/globalThis\.(__native_\w+) =/g),
+    ...hostCode("ios/template/Sources/TerminalEngine.swift").matchAll(/bind\("(__native_\w+)"/g),
+    ...hostCode("ios/template/Sources/Resources/prelude.js").matchAll(/globalThis\.(__native_\w+) =/g),
   ].map((m) => m[1]);
   return { missing: sorted(contract.filter((n) => !have.includes(n))), extra: sorted(have.filter((n) => !contract.includes(n))) };
 }
@@ -95,7 +100,7 @@ function kotlinBody(text, name) {
 }
 
 /** The arguments Android's bridge reads, by position: `a[i] as String` is text, `as Number` an int, `as Boolean` a bool, a trailing `?` is null allowed,
- * and an `a[i]` inside a `${...}` is text. Null (unreadable) when the block's parameter is not `a ->` or `_ ->`, when `a` is used any way but `a[<number>]`,
+ * and an `a[i]` inside a `${...}` is text (a `$a` or `a[i]` inside a string literal is not seen, and an argument that is only logged counts as read; a bare word `a` inside a string fails loudly as unreadable). Null (unreadable) when the block's parameter is not `a ->` or `_ ->`, when `a` is used any way but `a[<number>]`,
  * when a read has no type outside a `${...}`, or when two reads of a position disagree. A position never read is a gap (null) in the list. */
 function kotlinArgs(body) {
   const header = body.match(/^qjs\.function\("\w+"\)\s*\{\s*(a|_)\s*->/);
@@ -139,7 +144,7 @@ function compareArgs(host, name, bridge, got, hostTypes) {
  * the mismatches, each naming the host and the bridge. Kotlin states an argument where it reads `a[i]`, so a bridge that reads fewer or more than the contract is a mismatch. */
 export function androidSignatures() {
   const contract = exportOf("./native", "bridges");
-  const text = read("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
+  const text = hostCode("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
   return Object.entries(contract).flatMap(([name, bridge]) => {
     const body = kotlinBody(text, name);
     return body === null ? [] : compareArgs("android", name, bridge, kotlinArgs(body), kotlinType);
@@ -149,8 +154,8 @@ export function androidSignatures() {
 /** iOS's bridges against the contract the same way: the block's parameter types for Swift's `bind`, the parameter count alone for the prelude's JS functions (JS states no types). */
 export function iosSignatures() {
   const contract = exportOf("./native", "bridges");
-  const swift = read("ios/template/Sources/TerminalEngine.swift");
-  const prelude = read("ios/template/Sources/Resources/prelude.js");
+  const swift = hostCode("ios/template/Sources/TerminalEngine.swift");
+  const prelude = hostCode("ios/template/Sources/Resources/prelude.js");
   return Object.entries(contract).flatMap(([name, bridge]) => {
     if (swift.includes(`bind("${name}"`)) return compareArgs("ios", name, bridge, swiftArgs(swift, name), swiftType);
     if (!new RegExp(`globalThis\\.${name}\\s*=`).test(prelude)) return [];
@@ -223,8 +228,8 @@ export function iosPinsDrift() {
  * and the cases the hosts' own tests loop over (Android's android_cases.json, iOS's open.json) are the contract's. */
 export function openPolicy() {
   const open = exportOf("./native", "open");
-  const kotlin = read("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
-  const swift = read("ios/template/Sources/TerminalEngine.swift");
+  const kotlin = hostCode("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
+  const swift = hostCode("ios/template/Sources/TerminalEngine.swift");
   const lacks = (text) => open.schemes.filter((scheme) => !text.includes(`"${scheme}"`));
   const android = JSON.parse(exportOf("./android/export", "files", ["app=emit"])["android/app/src/test/resources/android_cases.json"].text);
   const ios = exportOf("./ios/export", "files", ["app=emit"])["ios/Tests/Resources/open.json"].text;
@@ -244,8 +249,8 @@ export function openPolicy() {
  * (run here over a bridge that gives what the host would) rather than leave the rest of the array zeros. */
 export function randomPolicy() {
   const random = exportOf("./native", "random");
-  const kotlin = read("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
-  const swift = read("ios/template/Sources/TerminalEngine.swift");
+  const kotlin = hostCode("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
+  const swift = hostCode("ios/template/Sources/TerminalEngine.swift");
   const browser = read("android/template/terminal/browser.js");
   const android = JSON.parse(exportOf("./android/export", "files", ["app=emit"])["android/app/src/test/resources/android_cases.json"].text);
   const ios = exportOf("./ios/export", "files", ["app=emit"])["ios/Tests/Resources/random.json"].text;
