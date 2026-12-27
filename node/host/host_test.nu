@@ -386,7 +386,7 @@ out=$(/usr/bin/stat "$@") || exit $?
 if [ "$3" = "$FOREIGN" ]; then printf "%s\n" "$out" | sed "s/ [^ :]*:/ someone-else:/"; else printf "%s\n" "$out"; fi
 ' | save --raw --force ($bin | path join stat)
 		'#!/bin/sh
-echo "$@" >> "$0.log"
+echo "chown $*" >> "$(dirname "$0")/../order.log"
 ' | save --raw --force ($bin | path join chown)
 		chmod 755 ($bin | path join stat) ($bin | path join chown)
 		with-env {FOREIGN: $f} {
@@ -396,8 +396,30 @@ echo "$@" >> "$0.log"
 			assert str contains ($drift | first) "someone-else"
 			assert equal (apply (defaults) --root $root | length) 1
 		}
-		let asked = (open --raw ($bin | path join chown.log) | str trim)
-		assert equal $asked $"(id -un):(id -gn) ($f)" "apply gives the folder to the owner of the files"
+		let asked = (open --raw ($dir | path join order.log) | str trim)
+		assert equal $asked $"chown (id -un):(id -gn) ($f)" "apply gives the folder to the owner of the files"
+		# One run with a folder wrong in mode and owner and a file that changed: the folder is put right before the file goes into it.
+		# The mv stand-in says the folder's mode at the moment each file is written.
+		'#!/bin/sh
+echo "write $3 $(ls -ld "$(dirname "$3")" | cut -c1-10)" >> "$(dirname "$0")/../order.log"
+exec /bin/mv "$@"
+' | save --raw --force ($bin | path join mv)
+		chmod 755 ($bin | path join mv)
+		"changed\n" | save --raw --force ($f + "/docker-gc.env")
+		chmod 777 $f
+		rm ($dir | path join order.log)
+		with-env {FOREIGN: $f} { apply (defaults) --root $root | ignore }
+		let order = (open --raw ($dir | path join order.log) | lines | where {|l| $l | str contains $f })
+		assert (($order | first) | str starts-with "chown ") "the folder is repaired before any file is written into it"
+		assert equal ($order | get 1) $"write ($f)/docker-gc.env drwxr-xr-x" "the file is written into a folder already at 755"
+		rm ($bin | path join mv)
+		# A missing folder is made at 755 whatever the umask of whoever runs apply, and says nothing of its own.
+		let root2 = ($dir | path join root2)
+		(defaults) | to json | save --raw ($dir | path join host.json)
+		let run = (^bash -c $'umask 002; exec "($nu.current-exe)" "($here | path join host.nu)" apply "($dir | path join host.json)" --root "($root2)"' | complete)
+		assert equal $run.exit_code 0 $run.stderr
+		assert (not ($run.stdout | str contains "has mode and owner")) "a folder made here is not drift"
+		for f in [($root2 + "/etc/pronto") ($root2 + "/usr/local/lib/pronto")] { assert equal (mode-of $f) "755" "made at 755 under umask 002" }
 	}
 	rm -rf $dir
 }

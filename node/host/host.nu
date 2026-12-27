@@ -248,6 +248,25 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 	mut changed = false
 	# Who the files belong to: root on the node (sudo), whoever runs it for --root, as the tests do.
 	let owner = (must (sh $node "echo $(id -un):$(id -gn)") "asking who the files belong to" | str trim)
+	# The folders the files are installed into, put right before any file is written into them: root's (the owner of the files), at
+	# dir_mode. A folder that is not there yet is made here at dir_mode, whatever the umask, and says nothing of its own.
+	for d in $pronto_dirs {
+		let path = $root + $d
+		let meta = (must (sh $node $"if [ -d '($path)' ]; then stat -c '%a %U:%G' '($path)' 2>/dev/null || stat -f '%Lp %Su:%Sg' '($path)'; fi") $"reading the mode of ($path)" | str trim)
+		if $meta == "" {
+			if not $check { must (sh $node $"mkdir -p '($path)' && chmod ($dir_mode) '($path)'") $"making ($path)" | ignore }
+			continue
+		}
+		let have = if $root == "" { $meta } else { $meta | split row ":" | first }
+		let want = if $root == "" { $"($dir_mode) ($owner)" } else { $"($dir_mode) ($owner | split row ':' | first)" }
+		if $have == $want { continue }
+		$drift = ($drift | append $"($path) has mode and owner ($meta), not ($dir_mode) ($owner)")
+		print $"drift: ($path) has mode and owner ($meta), not ($dir_mode) ($owner)"
+		if not $check {
+			must (sh $node $"chmod ($dir_mode) '($path)' && chown '($owner)' '($path)'") $"setting the mode and owner of ($path)" | ignore
+			print $"set ($path) to ($dir_mode) ($owner)"
+		}
+	}
 	for f in (render $host) {
 		let path = $root + $f.path
 		# Absent reads as empty; a failed ssh or sudo is an error, never "absent". The mode and owner are the file's too: a
@@ -269,22 +288,6 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 			must (sh $node $"tmp=; mkdir -p '($dir)' && tmp=$\(mktemp '($tmpl)'\) && { cat > \"$tmp\" && chmod ($f.mode) \"$tmp\" && mv -f \"$tmp\" '($path)'; } || { [ -z \"$tmp\" ] || rm -f \"$tmp\"; exit 1; }" $f.text) $"writing ($path)" | ignore
 			print $"wrote ($path)"
 			$changed = true
-		}
-	}
-	# The folders the files are installed into: root's (the owner of the files), at dir_mode. A folder that is not there yet is made by
-	# the writes above, so it says nothing of its own.
-	for d in $pronto_dirs {
-		let path = $root + $d
-		let meta = (must (sh $node $"if [ -d '($path)' ]; then stat -c '%a %U:%G' '($path)' 2>/dev/null || stat -f '%Lp %Su:%Sg' '($path)'; fi") $"reading the mode of ($path)" | str trim)
-		if $meta == "" { continue }
-		let have = if $root == "" { $meta } else { $meta | split row ":" | first }
-		let want = if $root == "" { $"($dir_mode) ($owner)" } else { $"($dir_mode) ($owner | split row ':' | first)" }
-		if $have == $want { continue }
-		$drift = ($drift | append $"($path) has mode and owner ($meta), not ($dir_mode) ($owner)")
-		print $"drift: ($path) has mode and owner ($meta), not ($dir_mode) ($owner)"
-		if not $check {
-			must (sh $node $"chmod ($dir_mode) '($path)' && chown '($owner)' '($path)'") $"setting the mode and owner of ($path)" | ignore
-			print $"set ($path) to ($dir_mode) ($owner)"
 		}
 	}
 	# The image's cron files the host retires: moved, never deleted, to the same path under the retired folder (mode kept), so that
