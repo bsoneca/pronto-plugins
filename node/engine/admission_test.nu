@@ -46,6 +46,7 @@ def main [--kind: string = ""] {
 	test_who_is_not_judged_and_what_the_bindings_do
 	test_the_cases_evaluate_offline
 	test_the_offline_evaluation_catches_mistakes
+	test_every_listed_item_is_set_by_a_refused_case
 	test_removing_a_pod_rule_fails_its_cases
 	test_check_objects_judges_the_pod_rule_cases_as_the_policies_do
 	if $kind == "new" { with-own-cluster {|context| test_the_api_server $context } } else if $kind != "" { test_the_api_server $kind }
@@ -608,6 +609,8 @@ const offline_only = [
 	"a pod whose ephemeral container runs an image outside the registry's path, by digest"
 	"a pod whose ephemeral container leaves allowPrivilegeEscalation unset"
 	"a pod whose ephemeral container adds a capability"
+	"a pod with an AppArmor annotation whose value is written Unconfined"
+	"a deployment whose pods carry an AppArmor annotation whose value is written Unconfined"
 	"a pod whose container is privileged"
 	"a pod whose init container is privileged"
 	"a deployment whose container is privileged"
@@ -625,7 +628,7 @@ const offline_only = [
 
 # Each case: what it is, the object, and whether the policies refuse it ("" admitted, else the policy that says so).
 def cases [ns: string]: nothing -> list {
-	let own = $"127.0.0.1:5000/($ns)/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	let own = $"127.0.0.1:5000/($ns)/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	let safe = {allowPrivilegeEscalation: false}
 	let pod = {|spec| {apiVersion: v1, kind: Pod, metadata: {name: p, namespace: $ns}, spec: ({containers: [{name: c, image: $own, securityContext: $safe}]} | merge $spec)} }
 	let podmeta = {|meta| {apiVersion: v1, kind: Pod, metadata: ({name: p, namespace: $ns} | merge $meta), spec: {containers: [{name: c, image: $own, securityContext: $safe}]}} }
@@ -640,8 +643,8 @@ def cases [ns: string]: nothing -> list {
 		["a pod of the namespace's own image" (do $pod {}) ""]
 		["a pod of an image of its own path pinned by a tag alone" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app:1", securityContext: $safe}]}) pods]
 		["a pod of an image outside the registry's path" (do $pod {containers: [{name: c, image: "busybox:1.37", securityContext: $safe}]}) pods]
-		["a pod of another namespace's image" (do $pod {containers: [{name: c, image: "127.0.0.1:5000/studio-other/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", securityContext: $safe}]}) pods]
-		["a pod of the image of a namespace named as its own begins" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)-b/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", securityContext: $safe}]}) pods]
+		["a pod of another namespace's image" (do $pod {containers: [{name: c, image: "127.0.0.1:5000/studio-other/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", securityContext: $safe}]}) pods]
+		["a pod of the image of a namespace named as its own begins" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)-b/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", securityContext: $safe}]}) pods]
 		["a pod with an init container from outside" (do $pod {initContainers: [{name: i, image: "busybox:1.37", securityContext: $safe}]}) pods]
 		["a pod that runs as the publisher's account" (do $pod {serviceAccountName: publisher}) pods]
 		["a pod that runs as the publisher's account by its deprecated field" (do $pod {serviceAccount: publisher}) pods]
@@ -650,11 +653,11 @@ def cases [ns: string]: nothing -> list {
 		["a pod with a cnpg.io/cluster label" (do $podmeta {labels: {"cnpg.io/cluster": app-db}}) pods]
 		["a pod with a finalizer" (do $podmeta {finalizers: ["example.com/hold"]}) pods]
 		["a pod with an ownerReference" (do $podmeta {ownerReferences: [{apiVersion: v1, kind: ServiceAccount, name: publisher, uid: "00000000-0000-0000-0000-000000000001"}]}) pods]
-		["a pod that leaves allowPrivilegeEscalation unset" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}) pods]
-		["a pod that sets allowPrivilegeEscalation true" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", securityContext: {allowPrivilegeEscalation: true}}]}) pods]
-		["a pod that reads a superuser Secret by env" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", securityContext: $safe, env: [{name: PW, valueFrom: {secretKeyRef: {name: app-db-superuser, key: password}}}]}]}) pods]
+		["a pod that leaves allowPrivilegeEscalation unset" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}) pods]
+		["a pod that sets allowPrivilegeEscalation true" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", securityContext: {allowPrivilegeEscalation: true}}]}) pods]
+		["a pod that reads a superuser Secret by env" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", securityContext: $safe, env: [{name: PW, valueFrom: {secretKeyRef: {name: app-db-superuser, key: password}}}]}]}) pods]
 		["a pod that mounts a superuser Secret" (do $pod {volumes: [{name: s, secret: {secretName: app-db-postgres}}]}) pods]
-		["a pod that adds a capability" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", securityContext: {allowPrivilegeEscalation: false, capabilities: {add: [NET_BIND_SERVICE]}}}]}) pods]
+		["a pod that adds a capability" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", securityContext: {allowPrivilegeEscalation: false, capabilities: {add: [NET_BIND_SERVICE]}}}]}) pods]
 		["a deployment of the namespace's own image and the safe volumes" (do $deploy {volumes: [{name: e, emptyDir: {}} {name: m, configMap: {name: x}}]}) ""]
 		["a deployment of an image outside the registry's path" (do $deploy {containers: [{name: c, image: "ghcr.io/x/y:1", securityContext: $safe}]}) templates]
 		["a deployment that runs as the publisher's account" (do $deploy {serviceAccountName: publisher}) templates]
@@ -801,7 +804,7 @@ def cases [ns: string]: nothing -> list {
 		["a pod that reads a superuser Secret by env in an init container" (do $pod {initContainers: [{name: i, image: $own, securityContext: $safe, env: [$secret_env]}]}) pods $guarded]
 		["a pod that reads a superuser Secret by env in an ephemeral container" (do $pod {ephemeralContainers: [{name: e, image: $own, securityContext: $safe, env: [$secret_env]}]}) pods $guarded]
 		["a pod whose ephemeral container runs an image of its own path by a tag alone" (do $pod {ephemeralContainers: [{name: e, image: $"127.0.0.1:5000/($ns)/app:1", securityContext: $safe}]}) pods "pinned by their sha256"]
-		["a pod whose ephemeral container runs an image outside the registry's path, by digest" (do $pod {ephemeralContainers: [{name: e, image: "evil.example/x@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", securityContext: $safe}]}) pods "run images from its own namespace"]
+		["a pod whose ephemeral container runs an image outside the registry's path, by digest" (do $pod {ephemeralContainers: [{name: e, image: "evil.example/x@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", securityContext: $safe}]}) pods "run images from its own namespace"]
 		["a pod whose ephemeral container leaves allowPrivilegeEscalation unset" (do $pod {ephemeralContainers: [{name: e, image: $own}]}) pods "allowPrivilegeEscalation"]
 		["a deployment that reads a superuser Secret by envFrom" (do $deploy {containers: [{name: c, image: $own, securityContext: $safe, envFrom: [{secretRef: {name: app-db-superuser}}]}]}) templates $guarded]
 		["a deployment that mounts a superuser Secret in a projected volume" (do $deploy {volumes: [{name: p, projected: {sources: [{secret: {name: app-db-postgres}}]}}]}) templates $guarded]
@@ -1136,7 +1139,7 @@ def defaulted-cases [ns: string, crds: string]: nothing -> list {
 	let docs = (open --raw $crds | split row "\n---\n" | where {|d| $d =~ '(?m)^  name: clusters[.]postgresql[.]cnpg[.]io$' })
 	assert equal ($docs | length) 1 "the CloudNativePG CRDs hold one Cluster CRD"
 	let schema = ($docs | first | from yaml | get spec.versions | where name == v1 | first | get schema.openAPIV3Schema.properties.spec)
-	let own = $"127.0.0.1:5000/($ns)/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	let own = $"127.0.0.1:5000/($ns)/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	let token = {name: kube-api-access-x7k2p, projected: {defaultMode: 420, sources: [{serviceAccountToken: {expirationSeconds: 3607, path: token}} {configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}} {downwardAPI: {items: [{fieldRef: {apiVersion: v1, fieldPath: metadata.namespace}, path: namespace}]}}]}}
 	let pod = {apiVersion: v1, kind: Pod, metadata: {name: p, namespace: $ns}, spec: {
 		containers: [{name: c, image: $own, imagePullPolicy: IfNotPresent, resources: {}, securityContext: {allowPrivilegeEscalation: false}, terminationMessagePath: "/dev/termination-log", terminationMessagePolicy: File, volumeMounts: [{mountPath: "/var/run/secrets/kubernetes.io/serviceaccount", name: kube-api-access-x7k2p, readOnly: true}]}]
@@ -1251,6 +1254,18 @@ def test_the_offline_evaluation_catches_mistakes [] {
 	rm -rf $k.dir
 	assert equal $broken [] ($broken | str join "\n")
 	assert equal $missed [] $"the offline run stayed green for: ($missed | str join '; ')"
+}
+
+# PRONTO-2124: every item of the host, flag, port and profile lists of the schema is set by a case that a policy refuses for that rule, so an item added to a list that no case sets (and that
+# check-objects does not read) turns the tests red.
+def test_every_listed_item_is_set_by_a_refused_case [] {
+	print "test each item of #TenantRefusedHostFields, #TenantRefusedContainerFlags, #TenantRefusedPortFields and #TenantProfileFields is set by a case the pods policy and one the templates policy refuse by its rule..."
+	let listed = ((schema '#TenantRefusedHostFields') | append (schema '#TenantRefusedContainerFlags') | append (schema '#TenantRefusedPortFields') | append (schema '#TenantProfileFields'))
+	let named = (cases $tenant_ns | upsert rule {|c| $c.rule? | default "" } | where rule != "")
+	for policy in [pods templates] {
+		let refused = ($named | where says == $policy | each {|c| $c.obj | to json --raw })
+		for f in $listed { assert ($refused | any {|j| $j | str contains $"\"($f)\":" }) $"($policy): no refused case sets ($f)" }
+	}
 }
 
 # PRONTO-2124: a pod rule taken out of its policy turns each of its cases red: the case is no longer refused, so the run says "<case>: wanted '<policy>', got ''". The cases of every other rule stay as they were.
