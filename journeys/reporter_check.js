@@ -241,6 +241,9 @@ check("an error past the page limit is not read", reads === 0);
 // The message past the scan limit is the marker, whatever the credential in it.
 check("a long message is never read for the credential in it", (await thrown(withStack("key " + "k".repeat(2100) + " ana@example.com", ["f (/a.js:1:2)"]), { detail: true })).message === "<too long>");
 
+const longObject = await thrown({ message: "key " + "k".repeat(2100) + " ana@example.com" }, { ...expanded, rejection: true });
+check("a rejected object with a long message is the marker too", longObject.kind === "rejection" && longObject.message === "<too long>");
+
 // The tag.
 userAgent = "Mozilla/5.0 (iPhone) Instagram 457.0.0.34.70 (iPhone14,5)";
 check("an Instagram user agent is tagged instagram and the agent itself is not sent", (await thrown(withStack("x", ["f (/a.js:1:2)"]), { detail: true })).browser === "instagram" && !JSON.stringify(beacons).includes("iPhone"));
