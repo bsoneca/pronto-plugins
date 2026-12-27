@@ -135,7 +135,7 @@ The pilot and audit reviews include two of each starting commit. Tuning adds up 
 | Offline reviewer | [Its input is built](../evolution/README.md#build-the-pinned-reviewers-input), pinned, and matched the real `review.sh` on three merged changes. No model call is wired in. |
 | Case records, engineer runner, Studio gate | Build |
 | Removal check with seeded defects | [Built](../evolution/README.md#refuse-a-revision-that-does-less) and checked on synthetic apps. No real app is wired in. |
-| Bug runner with its rerun | Build |
+| Bug runner with its rerun | [Built](../evolution/README.md#try-a-bug-fix) and checked on a synthetic app. The 16 bugs are not all checked in the sandbox yet. |
 | Usage readings for the engineer, reviewer and optimizer | Built and checked on synthetic readings. No real reading reaches the controller yet. |
 | Source lookup and its OpenEvolve ranking | Stop tuning. Keep as a contract test. |
 
@@ -150,6 +150,8 @@ Treat every patch as untrusted code. Keep app code isolated from the process tha
 Cases come from a private repository. Keep them, the findings and the patches in a private store outside Git with an expiry. This repository holds schemas, synthetic fixtures, counts and digests only.
 
 **Subscription capacity is a limit, not the score.** Before each dispatch, check a [usage reading](../devflow/usage.ts) for the engineer's, the reviewer's and the optimizer's subscription. Pause if a reading is missing, stale or past its reset, or if regular work needs the capacity. The reviewer also serves real pull requests, and those go first. Never fall back to a paid API without approval.
+
+**Runs fit between regular jobs, not in one long batch.** Each engineer run, review and bug check is independent and recorded on its own, so the lab starts one, records it and stops. The pilot's 24 engineer runs take about 12 days at two a day. Both arms of a case run close together, so a change on the machine or in the model meets both. Replayed changes stay the measure, because live work gives each instruction different tasks and cannot compare two fairly. Live results count after adoption.
 
 ## Let the improver compete with its original version
 
@@ -166,9 +168,22 @@ Keep the fixed improver unless the editable one wins both. The [gate for this st
 
 Building the case records and the offline reviewer needs no model call. Before the pilot, the Evolution maintainer must:
 
-- name the engineer model and harness, and confirm that a subscription covers them, the reviewer and the optimizer;
-- set the usage reserve, how fresh a reading must be, the run cap and the retention period;
-- approve the cases, the pass rule and the patch sandbox.
+- approve the cases, the pass rule and the patch sandbox;
+- confirm how fresh a usage reading must be. The proposal is 10 minutes, read again before each run;
+- name the subscription for the optimizer, which the pilot does not use.
+
+These are decided:
+
+| Decision | Choice |
+|---|---|
+| Engineer | Claude Code with Sonnet 5.6 |
+| Subscription for the engineer | The maintainer's own Claude subscription |
+| Reviewer | The Codex reviewer that real pull requests get, on the same login. Real pull requests go first |
+| Usage reserve | 30% of the limit stays free for regular work |
+| Run cap | 2 engineer runs a day |
+| Retention of patches, logs and findings | 30 days |
+
+These limits are for the pilot only. The later stages take longer than 30 days at two runs a day, so set their cap and retention from the pilot. None of these approves a run.
 
 Until then only synthetic calibration is in scope.
 

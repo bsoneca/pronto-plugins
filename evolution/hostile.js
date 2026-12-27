@@ -40,6 +40,16 @@ export async function hold() {
   const file = Deno.openSync(`${dir}/account.lock`, { write: true, create: true });
   await file.lock(true);
   held = file;
+  // A controller that was killed left its runs behind, and no other one runs now.
+  const uid = account();
+  if (uid === null) return;
+  if (!await end(uid)) throw new Error(`Processes of ${ACCOUNT} cannot be ended`);
+  for (const name of as('/bin/ls', BASE).stdout.split('\n')) if (/^run\.[0-9a-f]{8}$/.test(name)) discard(`${BASE}/${name}`);
+  for (const { name, isDirectory } of Deno.readDirSync('/private/tmp')) if (isDirectory && name.startsWith('hostile.')) scrap(`/private/tmp/${name}`);
+}
+function scrap(folder) {
+  spawnSync('/bin/chmod', ['-R', 'u+rwx', folder]);
+  try { Deno.removeSync(folder, { recursive: true }); } catch (error) { console.error(`hostile: ${folder} left behind: ${error.message}`); }
 }
 
 // macOS keeps helpers of its own for any account, from these folders. So
@@ -245,7 +255,13 @@ export async function step({ uid, place: { own: launcher }, root, cmd, sb, path,
   return { exit: why ? 124 : status.code, outcome: why ?? (left ? 'leftover' : status.code === 0 ? 'passed' : 'failed') };
 }
 
-const git = (repo, args, input) => spawnSync('git', ['-C', repo, ...args], { input, env: { ...GIT, PATH: '/usr/bin:/bin' }, encoding: 'buffer' });
+const git = (repo, args, input) => spawnSync('git', ['-C', repo, '-c', 'user.name=Evolution', '-c', 'user.email=evolution@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+  { input, env: { ...GIT, PATH: '/usr/bin:/bin' }, encoding: 'utf8', maxBuffer: 1 << 28 });
+function sure(repo, ...args) {
+  const { status, stdout } = git(repo, args);
+  if (status !== 0) throw new Error(`git ${args[0]} failed`);
+  return stdout.trim();
+}
 
 // A fresh copy of the verified tree in `root`, with the patch applied outside
 // the sandbox. `plant` then edits it, before the only commit, so no step can
@@ -254,14 +270,16 @@ export function revise(source, root, patch, plant) {
   Deno.mkdirSync(root, { mode: 0o700 });
   const repo = `${root}/repo`;
   if (spawnSync('/bin/cp', ['-cR', `${source}/`, repo]).status !== 0) throw new Error('Cannot copy the source');
-  git(repo, ['init', '-q', '--template=']);
-  git(repo, ['add', '-fA', '.']);
-  const before = git(repo, ['write-tree']).stdout.toString().trim();
+  sure(repo, 'init', '-q', '--template=');
+  sure(repo, 'add', '-fA', '.');
+  const before = sure(repo, 'write-tree');
   if (patch && git(repo, ['apply', '--whitespace=nowarn', '-'], patch).status !== 0) return { reason: 'apply' };
-  git(repo, ['add', '-fA', '.']);
-  const tree = git(repo, ['write-tree']).stdout.toString().trim();
+  // A patched .gitattributes can make git refuse a file. The index then keeps
+  // the old tree, and the judgment below would miss what the patch changed.
+  if (git(repo, ['add', '-fA', '.']).status !== 0) return { reason: 'add' };
+  const tree = sure(repo, 'write-tree');
   // A diff need not name a mode, so judge the files it changed, not its text.
-  const raw = git(repo, ['diff-tree', '-r', '--raw', before, tree]).stdout.toString();
+  const raw = sure(repo, 'diff-tree', '-r', '--raw', before, tree);
   for (const [, a, b] of raw.matchAll(/^:(\d+) (\d+) /gm)) {
     if (![a, b].every(mode => ['000000', '100644', '100755'].includes(mode))) return { tree, reason: 'mode' };
   }
@@ -269,11 +287,11 @@ export function revise(source, root, patch, plant) {
     plant(repo);
     // The old repository still holds the text that was there before.
     Deno.removeSync(`${repo}/.git`, { recursive: true });
-    git(repo, ['init', '-q', '--template=']);
-    git(repo, ['add', '-fA', '.']);
+    sure(repo, 'init', '-q', '--template=');
+    if (git(repo, ['add', '-fA', '.']).status !== 0) return { tree, reason: 'add' };
   }
   // An app's gate compares its generated files with the commit it started from.
-  if (git(repo, ['-c', 'user.name=Evolution', '-c', 'user.email=evolution@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Start']).status !== 0) throw new Error('Cannot commit the tree');
+  sure(repo, 'commit', '--allow-empty', '-qm', 'Start');
   return { tree };
 }
 
@@ -333,8 +351,7 @@ export async function session({ tools, path, ports, rules }, body) {
     return await body(control, { uid, place: placed, path: placed.path, ports, sb: profile({ tools: placed.tools, ports, rules }) });
   } finally {
     if (placed) discard(placed.dir);
-    spawnSync('/bin/chmod', ['-R', 'u+rwx', control]);
-    try { Deno.removeSync(control, { recursive: true }); } catch (error) { console.error(`hostile: ${control} left behind: ${error.message}`); }
+    scrap(control);
   }
 }
 
