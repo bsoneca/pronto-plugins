@@ -76,30 +76,27 @@ It reports:
 Each is one Sentry envelope, a `POST` with `fetch` (`keepalive`, no credentials) to
 `/e/api/<project>/envelope/?sentry_key=<key>&sentry_version=7`. An event carries `platform:
 "javascript"`, `level: "error"`, `environment: "production"`, the `release`, the exception, and
-`request.url`: the page's origin alone, never its path: a path can hold an id or an invite code, and a code can look like a
-word. The rule is the same wherever an address stands (a message, a frame, a failed load), and it is not a list of spellings:
+`request.url`: the page's origin alone, never its path: a path can hold an id or an invite code, and a code can look like a word.
+Wherever an address stands (a message, a frame, a failed load) the rule is the same:
 
-- A path on the page's own origin is sent only when it is known to be safe: a file of the release's list (`#pronto-assets`), a `.js`
-  or `.mjs` file, or a path under a prefix the framework itself fetches data from (`SAFE_PREFIXES` in errors.js: `/electric/`, the sync
-  plane's shapes, from omnishell's data-sync.js; `/auth/`, the auth service, from omnishell's shell.js and identity/host.cue; `/ofrep/`,
-  the flag lookups; and the reporter's own prefix). Any other is `:path`. Another origin's address keeps its path, and loses its query
-  and hash.
-- In a message the page's own query (`:query`), hash (`:hash`) and decoded path are replaced first, wherever the message holds them; an
-  address on our origin is then written with `:path` unless safe (`https://app.test/:path`, `app.test/:path`, `:path`); an address's
-  query and hash are cut, a relative name's `?key=` too. A message is masked, and cut to 1,000 characters last. Text with no address
-  stays as it is, a regular expression written in a message too.
-- A stack frame on our origin keeps its path only for such a safe file (a script keeps its path: the source maps match on it); any
-  other, the page's own address whatever page the visitor is on by then, is the origin alone. A relative name stays as written, never
-  resolved against the page; another origin's script keeps its path, with no extension too.
-- A failed script, link or image is named by the address its element writes: resolved only when absolute or starting with `/`, a
-  relative one as written without its query, none with no `src` or `href` (an image with only a `srcset`).
+- A path on the page's own host (whatever its scheme, user, port or case) is sent only when safe: exactly a file of the release's list
+  (`#pronto-assets`), or letters, digits and `._~/@+-` with no `..`, ending `.js` or `.mjs` or under a path of the framework's own data
+  (`SAFE_PREFIXES` in errors.js: `/electric/`, the sync plane's shapes, from omnishell's data-sync.js; `/auth/`, the auth service, from
+  omnishell's shell.js and identity/host.cue; `/ofrep/`, the flag lookups; and the reporter's own prefix). Any other is `:path`.
+- In a message, any `/` that has a non-space after it and no letter, digit or `<` before it starts a path; it ends at a space, quote,
+  bracket, `<`, `>`, `,`, `;` or `|`, so each address of a list is judged alone (`and/or`, `1 / 2` and `</div>` stay). A token holding
+  `%2F` is `:path`; `\/` is read as `/`. The page's own query, hash and decoded path are masked first (`:query`, `:hash`, `:path`), `?key=`
+  is cut wherever it stands, the message is masked and then cut to 1,000 characters, and a UUID is `:id`.
+- Another host's address keeps its path in a message and in a script or link; an image of another host is its origin alone;
+  `data:` and `blob:` are their scheme alone. A frame's file is never resolved against the page (a relative name stays as written; an
+  `eval at …` file is `<eval>`); a failed script, link or image is named by the address its element writes (none for a `srcset` alone).
 
-What can still reach the operator: a path that is not in the absolute form (`join/x` with no `/` before it) in a message, a safe file's
-own name, another origin's path, and text past 5,000 characters is dropped before it is masked. A failed prefetch (a `<link>`) still
-leaves its own `LoadError` until PRONTO-5224, so a screen can have two records. A message or a frame that now reads differently, and
-an error with no frames (grouped by its message alone), may open a new issue once after this version. The release is a digest of the
-page's own entry map (`#pronto-assets`, which names every file the page loads by content address), so it changes with each
-release and with nothing else; a page served without one says `unknown`.
+What can still reach the operator: `join/x` with no slash before it; text after a space, quote or bracket inside a path; any path under
+a safe prefix or ending `.js`; another host's path in a message. A failed prefetch (a `<link>`) still leaves its own `LoadError` until
+PRONTO-5224, so a screen can have two records. A message or a frame that now reads differently, and an error with no frames (grouped by
+its message alone), may open a new issue once after this version. The release is a digest of the page's own entry map
+(`#pronto-assets`, which names every file the page loads by content address), so it changes with each release and with nothing else; a
+page served without one says `unknown`.
 
 A screen that fails to open, or passes the shell's 15-second limit, is reported too (the Navigation API's `navigateerror`, or, in a
 browser with none, the page's rejection or error event): one event of type `ScreenError`, whose message is `<screen>: <kind>`. The
