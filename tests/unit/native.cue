@@ -73,6 +73,12 @@ cases: {
 		{call: "native.openPolicy", holds: {refusals: 16}, why: "the cases hold the refusals the review named: javascript:, file:, data:, intent:, tel:, sms:, plain http, another app's scheme, no scheme, and the tricks of whitespace and control characters"},
 	]}
 
+	"__native_random gives at most the contract's count on both hosts, and the page's getRandomValues refuses more (PRONTO-2338)": {suite: "native", steps: [
+		{call: "native.randomPolicy", holds: {kotlinMost: true, swiftBound: true, kotlinCalls: true, androidCases: true, iosCases: true}, why: "Kotlin's MOST and Swift's bound are random.max, the Android bridge goes through RandomPolicy.bytes, and the hosts' tests loop over the contract's cases, so the limits cannot drift (CI has no macOS job to run the Swift test)"},
+		{call: "native.randomPolicy", holds: {pageAtMost: {filled: true}}, why: "a page asking for exactly the most gets every byte"},
+		{call: "native.randomPolicy", holds: {pageOverMost: {threw: "QuotaExceededError", filled: false}}, why: "one more is refused as a browser does, and the array is left untouched, not part zeros"},
+	]}
+
 	"iOS's generated files are the golden's": {suite: "native", steps: [
 		{call: "native.golden", args: ["terminal", ["app=emit"], "ios"], expect: [], why: "the default host"},
 		{call: "native.golden", args: ["full", ["app=pass_vault", "label=Keep", "base=https://keep.example", "package=demo", "config=" + json.Marshal({scenarios: ["a.cue"], unlock: "biometric", marketingVersion: "1.2.0", buildNumber: 5, entitlements: {"com.apple.developer.associated-domains": ["webcredentials:keep.example"]}})], "ios"], expect: [], why: "unlocked, versioned, entitled, in an app whose name has an underscore"},

@@ -168,7 +168,7 @@ class TerminalEngine(
         qjs.function("__native_base") { _ -> base }
         qjs.function("__native_start") { _ -> start }
         qjs.function("__native_uuid") { _ -> UUID.randomUUID().toString() }
-        qjs.function("__native_random") { a -> JSONArray(ByteArray((a[0] as Number).toInt()).also(random::nextBytes).map { it.toInt() and 0xff }).toString() }
+        qjs.function("__native_random") { a -> JSONArray(RandomPolicy.bytes((a[0] as Number).toInt(), random).map { it.toInt() and 0xff }).toString() }
         qjs.function("__native_locale") { _ -> Locale.getDefault().toLanguageTag() }
         qjs.function("__native_zone") { _ -> java.util.TimeZone.getDefault().id }
         qjs.function("__native_reload") { _ -> onReload() }
@@ -415,4 +415,11 @@ object OpenPolicy {
         val s = scheme.find(url)?.groupValues?.get(1)?.lowercase() ?: return false
         return s in passed || (!own.isNullOrEmpty() && s == own.lowercase())
     }
+}
+
+/** How many bytes `__native_random` gives (native/bridges.cue `random`): the count the page asks for, held between none and the most, so a page cannot ask for memory the app lacks. */
+object RandomPolicy {
+    const val MOST = 65536
+
+    fun bytes(count: Int, random: java.util.Random): ByteArray = ByteArray(count.coerceIn(0, MOST)).also(random::nextBytes)
 }

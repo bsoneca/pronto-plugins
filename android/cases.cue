@@ -63,6 +63,9 @@ _cases: {
 	// OpenPolicy.allows(url, own) (TerminalEngine.kt): where __native_open may hand an address; the one list is native/bridges.cue's.
 	open: native.open.cases
 
+	// RandomPolicy.bytes(count, random) (TerminalEngine.kt): how many bytes __native_random gives; the one list is native/bridges.cue's.
+	random: native.random.cases
+
 	// Signer.tokens(current, past): the current signer first, then each certificate it rotated from.
 	signer: [
 		{why: "the current signer first, then each it rotated from", current: ["02"], past: ["01"], want: [_sha["02"], _sha["01"]]},

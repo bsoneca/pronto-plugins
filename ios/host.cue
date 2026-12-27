@@ -149,6 +149,8 @@ _weight: 2
 		"ios/Tests/Resources/battery.json": {seed: false, text: json.Marshal(native.battery)}
 		// Where __native_open may hand an address: the cases both hosts hold their code to (native/bridges.cue).
 		"ios/Tests/Resources/open.json": {seed: false, text: json.Marshal(native.open.cases)}
+		// How many bytes __native_random gives, over the cases both hosts hold their code to (native/bridges.cue).
+		"ios/Tests/Resources/random.json": {seed: false, text: json.Marshal(native.random.cases)}
 		for path, tmpl in _template {
 			let filled = strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(tmpl,
 			"__DEVELOPER_DIR__", _developerDir, -1),

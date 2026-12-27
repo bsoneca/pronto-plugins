@@ -156,3 +156,37 @@ export function openPolicy() {
     refusals: open.cases.filter((c) => !c.allowed).length,
   };
 }
+
+/** How many bytes __native_random gives (native/bridges.cue `random`, PRONTO-2338): both hosts' own limit is the contract's `max`, the Android bridge goes through
+ * RandomPolicy.bytes, the cases the hosts' tests loop over (android_cases.json, random.json) are the contract's, and the page's getRandomValues refuses more than `max`
+ * (run here over a bridge that gives what the host would) rather than leave the rest of the array zeros. */
+export function randomPolicy() {
+  const random = exportOf("./native", "random");
+  const kotlin = read("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
+  const swift = read("ios/template/Sources/TerminalEngine.swift");
+  const browser = read("android/template/terminal/browser.js");
+  const android = JSON.parse(exportOf("./android/export", "files", ["app=emit"])["android/app/src/test/resources/android_cases.json"].text);
+  const ios = exportOf("./ios/export", "files", ["app=emit"])["ios/Tests/Resources/random.json"].text;
+  const most = kotlin.match(/const val MOST = (\d+)/)?.[1];
+  const bound = swift.match(/bind\("__native_random"[\s\S]*?min\(max\(count, 0\), (\d+)\)/)?.[1];
+  const source = browser.match(/getRandomValues: (\(a\) => \{[\s\S]*?\n {2}\}),\n\};/)?.[1];
+  const page = (length) => {
+    const get = new Function("__native_random", `return (${source});`)((n) => JSON.stringify(Array.from({ length: Math.min(n, random.max) }, () => 7)));
+    const filled = new Uint8Array(length);
+    try {
+      get(filled);
+      return { filled: filled.every((b) => b === 7) };
+    } catch (e) {
+      return { threw: e.name, filled: filled.some((b) => b !== 0) };
+    }
+  };
+  return {
+    kotlinMost: Number(most) === random.max,
+    swiftBound: Number(bound) === random.max,
+    kotlinCalls: kotlin.includes("JSONArray(RandomPolicy.bytes((a[0] as Number).toInt(), random)"),
+    androidCases: JSON.stringify(android.random) === JSON.stringify(random.cases),
+    iosCases: ios === JSON.stringify(random.cases),
+    pageAtMost: page(random.max),
+    pageOverMost: page(random.max + 1),
+  };
+}

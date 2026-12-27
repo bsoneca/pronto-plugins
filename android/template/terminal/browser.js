@@ -49,7 +49,11 @@ g.performance ??= { now: () => Date.now() - started, mark() {}, measure() {}, ge
 // crypto: the platform's random; subtle is absent, as the interpreter's guards expect of an insecure origin.
 g.crypto ??= {
   randomUUID: () => __native_uuid(),
-  getRandomValues: (a) => { const b = JSON.parse(__native_random(a.byteLength)); new Uint8Array(a.buffer, a.byteOffset, a.byteLength).set(b); return a; },
+  // As a browser's: more than 65536 bytes (native/bridges.cue `random`, which the host stops at) is refused, not left part zeros.
+  getRandomValues: (a) => {
+    if (a.byteLength > 65536) throw Object.assign(new Error(`getRandomValues: ${a.byteLength} bytes is over the 65536 a call may ask for`), { name: "QuotaExceededError" });
+    const b = JSON.parse(__native_random(a.byteLength)); new Uint8Array(a.buffer, a.byteOffset, a.byteLength).set(b); return a;
+  },
 };
 
 // One page: the document the interpreter draws into. The display reads it.
