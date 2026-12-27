@@ -151,6 +151,8 @@ Cases come from a private repository. Keep them, the findings and the patches in
 
 **Subscription capacity is a limit, not the score.** Before each dispatch, check a [usage reading](../devflow/usage.ts) for the engineer's, the reviewer's and the optimizer's subscription. Pause if a reading is missing, stale or past its reset, or if regular work needs the capacity. The reviewer also serves real pull requests, and those go first. Never fall back to a paid API without approval.
 
+**Runs fit between regular jobs, not in one long batch.** Each engineer run, review and bug check is independent and recorded on its own, so the lab starts one, records it and stops. The pilot's 24 engineer runs take about 12 days at two a day. Both arms of a case run close together, so a change on the machine or in the model meets both. Replayed changes stay the measure, because live work gives each instruction different tasks and cannot compare two fairly. Live results count after adoption.
+
 ## Let the improver compete with its original version
 
 Recursion waits until the fixed improver has produced an instruction that passed. Then [OpenEvolve](https://github.com/algorithmicsuperintelligence/openevolve) may vary one function: which development findings GEPA sees. Score that function by the findings its resulting instruction prevents on separate development cases, charging for the entire inner run.
@@ -166,9 +168,22 @@ Keep the fixed improver unless the editable one wins both. The [gate for this st
 
 Building the case records and the offline reviewer needs no model call. Before the pilot, the Evolution maintainer must:
 
-- name the engineer model and harness, and confirm that a subscription covers them, the reviewer and the optimizer;
-- set the usage reserve, how fresh a reading must be, the run cap and the retention period;
-- approve the cases, the pass rule and the patch sandbox.
+- approve the cases, the pass rule and the patch sandbox;
+- confirm how fresh a usage reading must be. The proposal is 10 minutes, read again before each run;
+- name the subscription for the optimizer, which the pilot does not use.
+
+These are decided:
+
+| Decision | Choice |
+|---|---|
+| Engineer | Claude Code with Sonnet 5.6 |
+| Subscription for the engineer | The maintainer's own Claude subscription |
+| Reviewer | The Codex reviewer that real pull requests get, on the same login. Real pull requests go first |
+| Usage reserve | 30% of the limit stays free for regular work |
+| Run cap | 2 engineer runs a day |
+| Retention of patches, logs and findings | 30 days |
+
+None of these approves a run.
 
 Until then only synthetic calibration is in scope.
 

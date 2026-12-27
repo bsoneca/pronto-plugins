@@ -276,10 +276,16 @@ rm "$log"
 [`bugs.js`](bugs.js) turns proposed patches into the tries that the audit records. It lays the bug's private tests over the patched tree, runs them through the [hostile runner](#run-a-proposed-patch-as-hostile-code), and returns `true`, `false` or `null` for each patch.
 
 - **No bug is tried unless its tests fail on the broken commit and pass with the known fix**, in the same session.
-- **The same tests also run with a wrong expectation, and must fail.** A program that ends every test early with a pass fixes nothing. A patch that recognizes the wrong expectation still gets through.
-- A failure counts only when it repeats while the known fix still passes. Otherwise the try is `null`, and the audit waits.
+- **The same tests also run in a control copy with a wrong expectation, and every one must fail there.** A program that ends a test early with a pass fixes nothing. The two copies run in random order, in folders with random names.
+- **Two passes in a row are a pass, and two failures before that a failure.** The broken commit and the known fix are held to the same rule.
+- A failure counts only while the known fix still passes. If it does not, the runner waits 30 seconds and tries the known fix once more. Otherwise the try is `null`.
 - No change, an unreadable patch and one that does not apply are failures. An engineer that gave no answer is `null`.
-- When the finalist fixes a bug at least two times fewer, both arms get three new patches, once.
+- When the finalist fixes a bug at least two times fewer, both arms get three new patches, once. A call that stopped before that goes on from the recorded first result.
+- A result with a `null` is not handed over for recording, because a record is final. Try the same patches again.
+
+**A hostile patch can still win.** One that recognizes the wrong expectation passes, and one that answers each copy at random passes about one time in eight. A person reads a finalist's patches before trusting its fixes.
+
+Bugs are independent, so each can run by itself between other jobs. One copy gets three minutes and one bug four hours. A controller that is killed leaves the private tests in `/private/tmp/hostile.*` and in the account's folder until the next one starts, which removes them.
 
 `bugs-check.js` runs from `verify.nu` on a synthetic app. The real bugs, their tests and the known fixes stay private, and no engineer is wired in to propose patches.
 

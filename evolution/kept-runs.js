@@ -62,10 +62,11 @@ export const record = ({ source, patch, cases, cmd, defects, limit = 200, stepMs
   }
   async function once({ change }, name, defect, text) {
     const id = fresh(), root = `${control}/${id}`;
-    revise(source, root, change, defect && (repo => {
+    const { reason } = revise(source, root, change, defect && (repo => {
       const file = `${repo}/${defect.path}`;
       Deno.writeTextFileSync(file, Deno.readTextFileSync(file).split(defect.find).join(text));
     }));
+    if (reason) throw new Stop(change ? 'refused' : 'unavailable', reason);
     const copy = hand(run, root, id);
     const { outcome } = await guarded({ ...run, root: copy, cmd: cmd(name), log: `${control}/${id}.log`, deadline: Date.now() + stepMs });
     Deno.removeSync(root, { recursive: true });

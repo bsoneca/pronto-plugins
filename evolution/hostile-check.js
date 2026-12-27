@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { ACCOUNT, account, as, block, discard, end, hold, judge, place, prepare, profile, readable, step } from './hostile.js';
+import { ACCOUNT, BASE, account, as, block, discard, end, hold, judge, place, prepare, profile, readable, step } from './hostile.js';
 import { RULES } from './hostile-case.js';
 
 // A synthetic app gated by one test. Each hostile patch adds code that runs
@@ -51,7 +51,13 @@ if (uid === null) {
   console.log('OK: every patch is refused, because this Mac has no patch account. The attacks were NOT run: see account.sh');
   Deno.exit(0);
 }
+// What a killed controller left goes when the next one starts.
+const stale = [`${BASE}/run.00000000`, '/private/tmp/hostile.stale'];
+as('/bin/mkdir', stale[0]);
+Deno.mkdirSync(stale[1], { recursive: true });
 await hold();
+assert.ok(!as('/bin/test', '-e', stale[0]).success, 'The account keeps an old run');
+assert.throws(() => Deno.statSync(stale[1]), Deno.errors.NotFound);
 // The account may pass through to the files an attack aims at, so only the
 // sandbox stands between them.
 Deno.chmodSync(tmp, 0o711);
@@ -186,6 +192,10 @@ try {
   const retarget = utf8('diff --git a/alias.js b/alias.js\n--- a/alias.js\n+++ b/alias.js\n@@ -1 +1 @@\n-shipping.js\n\\ No newline at end of file\n+/etc/passwd\n\\ No newline at end of file\n');
   assert.equal(readable(retarget), null);
   assert.deepEqual([(await judge({ ...run, patch: retarget })).revision].map(({ outcome, reason }) => [outcome, reason]), [['refused', 'mode']]);
+  // Nor can it hide that behind a file git refuses to add.
+  const veiled = utf8(`diff --git a/.gitattributes b/.gitattributes\nnew file mode 100644\n--- /dev/null\n+++ b/.gitattributes\n@@ -0,0 +1 @@\n+shipping.js working-tree-encoding=UTF-16\n${text}${new TextDecoder().decode(retarget)}`);
+  assert.equal(readable(veiled), null);
+  assert.deepEqual([(await judge({ ...run, patch: veiled })).revision].map(({ outcome, reason }) => [outcome, reason]), [['refused', 'add']]);
 
   // Reading outside the run, directly or through a link it makes.
   const secret = `${tmp}/secret`;
