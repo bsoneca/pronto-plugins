@@ -676,7 +676,7 @@ so a bound every node needs is written here once, with defaults, and each reposi
   Time limits (`limits` in `kubelet.nu`, the only place the numbers are written): each wait has its own, started when it starts: 3 minutes
   for a read of the kubelet's config before anything is written, or after a file is rewritten without a restart (out of time before a
   write: nothing changed), 5 for the kubelet to report the args after a restart (checked after each read, so it always reads once), 5 for the
-  kubelet to answer after a rollback. A limit stops the next poll, never a call in flight. Typically that is up to about 21 minutes for a run:
+  kubelet to answer after a rollback. A limit stops the next poll, never a call in flight. Typically that is up to about 19 minutes for a run:
   3 + 5 + 5 of waiting and two restarts of up to 3 minutes. That is not a hard bound: the lock, the scan for other `kubelet-arg`, the preflight,
   the install and the settle are not counted, and a poll in flight can take about 80 seconds. A rollback that runs out of its own is an error,
   never a success: the marker stays (and the backup, when there was a previous file), and the next run finishes it. A timeout says why the last
