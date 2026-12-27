@@ -166,26 +166,30 @@ export def roll-backer [label: string, subject: string, node: string, live: stri
 		let tmp = $"($live).new"
 		let prev = $"($live).prev"
 		let pending = $"($live).pending"
-		let back = (sh $node $"case \"$\(cat '($pending)' 2>/dev/null\)\" in had|rollback-had) k=rollback-had ;; none|rollback-none) k=rollback-none ;; *) echo 'the pending marker holds none of had, none, rollback-had, rollback-none' >&2; exit 1 ;; esac; echo $k >'($pending).tmp' && sync && mv -f '($pending).tmp' '($pending)' && sync && case $k in rollback-had) cp -p '($prev)' '($tmp)' && sync && mv -f '($tmp)' '($live)' && sync ;; rollback-none) rm -f '($live)' && sync ;; esac")
-		if $back.exit_code == 255 { error make {msg: $"($label): ssh failed while putting the previous file back, stopping: ($back.stderr | str trim)"} }
+		let back = (sh $node $"case \"$\(cat '($pending)' 2>/dev/null\)\" in had|rollback-had) k=rollback-had ;; none|rollback-none) k=rollback-none ;; *) echo 'the pending marker holds none of had, none, rollback-had, rollback-none' >&2; exit 1 ;; esac; echo $k >'($pending).tmp' && sync && mv -f '($pending).tmp' '($pending)' && sync && case $k in rollback-had) cp -p '($prev)' '($tmp)' && sync && mv -f '($tmp)' '($live)' && sync ;; rollback-none) rm -f '($live)' && sync ;; esac && echo $k")
+		if $back.exit_code == 255 { error make {msg: $"($label): ssh failed during the rollback, stopping: ($back.stderr | str trim)"} }
 		if $back.exit_code != 0 {
-			print --stderr $"($label): the previous file could not be put back: ($back.stderr | str trim); ($pending) is kept"
+			print --stderr $"($label): the rollback did not finish: ($back.stderr | str trim); ($pending) is kept"
 			return {code: 1}
 		}
+		# The rollback command's only output is the phase it ran: rollback-had (the previous file put back) or rollback-none (the new file
+		# removed, there was no previous file and so no ($prev)).
+		let none = ($back.stdout | lines | any {|l| ($l | str trim) == "rollback-none"})
 		let before = if $poll_anyway { invocation $label $node } else { "" }
 		let restarted = (do $restart)
 		let up = if $restarted or $poll_anyway { do $answers } else { false }
 		# With --poll-anyway a failed restart command settles only when k3s is a new process, as after an install.
 		if $up and ($restarted or (new-process $label $node $before)) {
-			rmust $label (sh $node (settle-script $live)) $"removing ($pending) and ($prev) after the rollback" | ignore
-			print --stderr $"($label): put the previous file back and restarted k3s"
+			rmust $label (sh $node (settle-script $live)) (if $none { $"removing ($pending) after the rollback" } else { $"removing ($pending) and ($prev) after the rollback" }) | ignore
+			print --stderr (if $none { $"($label): the new file was removed \(there was no previous file\) and k3s was restarted" } else { $"($label): put the previous file back and restarted k3s" })
 			return {code: 1}
 		}
 		if $up {
-			print --stderr $"($label): the restart command failed, though k3s answers; whether it loaded the previous file is not known: ($pending) and ($prev) are kept: apply again"
+			print --stderr (if $none { $"($label): the restart command failed, though k3s answers; whether k3s still uses the new file is not known: ($pending) is kept: apply again" } else { $"($label): the restart command failed, though k3s answers; whether it loaded the previous file is not known: ($pending) and ($prev) are kept: apply again" })
 			return {code: 1}
 		}
-		print --stderr $"($label): the previous file is back but k3s did not restart or the ($subject) does not answer; ($pending) and ($prev) are kept: apply again once k3s is up; if ($other_pending) exists too, run ($other_script) first"
+		let left = if $none { $"the new file is removed \(there was no previous file\) but k3s did not restart or the ($subject) does not answer; ($pending) is kept" } else { $"the previous file is back but k3s did not restart or the ($subject) does not answer; ($pending) and ($prev) are kept" }
+		print --stderr $"($label): ($left): apply again once k3s is up; if ($other_pending) exists too, run ($other_script) first"
 		{code: 1}
 	}
 }
