@@ -76,10 +76,16 @@ It reports:
 Each is one Sentry envelope, a `POST` with `fetch` (`keepalive`, no credentials) to
 `/e/api/<project>/envelope/?sentry_key=<key>&sentry_version=7`. An event carries `platform:
 "javascript"`, `level: "error"`, `environment: "production"`, the `release`, the exception, and
-`request.url`: the page's origin and path, never its query or its hash (nor, in a frame, a script
-address's). The release is a digest of the page's own entry map (`#pronto-assets`, which names every
-file the page loads by content address), so it changes with each release and with nothing else; a
-page served without one says `unknown`.
+`request.url`: the page's origin alone, never its path: a path can hold an id or an invite code, and a code can look like a
+word. A stack frame's file address keeps no query or hash, and an id-like segment of it is `:id`. The release is a digest of the
+page's own entry map (`#pronto-assets`, which names every file the page loads by content address), so it changes with each
+release and with nothing else; a page served without one says `unknown`.
+
+A screen that fails to open, or passes the shell's 15-second limit, is reported too (the Navigation API's `navigateerror`, or the
+page's rejection where the browser has none): one event of type `ScreenError`, whose message is `<screen>: <kind>`. The screen is
+one of the page's own (`#pronto-assets`' `screens`), else `unknown`; the kind is `timeout`, `missing` (404 or 410), `server` (5xx),
+`unanswered` or `other`. It holds no message of the error (which carries file addresses and the page's path), no stack and no
+path. A navigation a later click cancelled is no failure and leaves none.
 
 It sends no user, no cookie, no breadcrumb and nothing a reader typed. The door drops the `Cookie`,
 `Authorization` and `Referer` headers and every header that carries the sender's address
@@ -152,7 +158,8 @@ door `GET /e/api/events`, so a scenario can read what a page reported. Turn the 
 ## Tests
 
 - [`tests.cue`](tests.cue): the spec's output, the reporter's guarantees and the host's files, checked with `cue vet`.
-- [`test.nu`](test.nu): the door's route, the generate step, the stand-in (run with deno) and the reporter's stack parsing.
+- [`test.nu`](test.nu): the door's route, the generate step, the stand-in (run with deno), the reporter's stack parsing and its records of a screen that fails to open (a fake Navigation API, with and without).
+- [`test/open_failures.ts`](test/open_failures.ts): the same failures in a real headless Chromium against omnishell's own shell, with and without the Navigation API. It needs a browser and an omnishell checkout, so CI does not run it: `deno run -A errors/test/open_failures.ts <omnishell checkout>/interpreter [nav|nonav]`.
 
 ```sh
 ./saytw --script tools.nu cue vet -c ./errors

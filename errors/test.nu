@@ -165,6 +165,71 @@ def main [] {
 	check "without Array.prototype.at a bundle is still named by its debug ID" ($old.images == [{type: "sourcemap", code_file: "https://h/a.js", debug_id: "id-a"}])
 	check "a path's id-like segments (uuid, number, hex, token, with a file extension or params) are replaced, in a frame's file too, words are kept" ($old.paths == ["/player/:id" "/table/:id" "/game/:id" "/p/:id" "/" "/lobby/online" "/v2/games" "/player/Ana" "/pt-br/player/:id" "/img/avatar/s3://b/:id/:id" "/p/:id" "/room/:id" "/p/:id" "/about" "/privacy"] and $old.bare == ["https://h/player/:id"])
 
+
+	# A screen that fails to open, or passes the 15-second limit, leaves one record (PRONTO-5225): the screen's name when it is one
+	# of the page's own, the kind of failure and the release, with the origin alone as its address, whichever of the Navigation
+	# API's `navigateerror` and the page's rejection sees it, and none for a navigation a later click cancelled.
+	let opens = ^deno eval --no-config '
+		import config from "./shell/config.js";
+		Object.assign(config, { project: 1, key: "test", flag: "", prefix: "/e" });
+		const hex = "ab".repeat(32);
+		const assets = JSON.stringify({ imports: { "/shell/screens/join.html": `/shell/screens/_immutable-${hex}-join.html`, "/shell/screens/join.css": "/shell/screens/join.css" }, screens: { join: [], home: [] } });
+		const sent = [];
+		globalThis.fetch = async (url, init) => { if (String(url).startsWith("/e/")) sent.push(JSON.parse(init.body.split("\n")[2])); return { ok: true, json: async () => ({}) }; };
+		const loaded = (name, listed, withNavigation) => {
+			const handlers = {};
+			globalThis.addEventListener = (type, fn) => { handlers[type] = fn; };
+			globalThis.location = { origin: "https://app.test", pathname: "/join/qzxvwb", href: "https://app.test/join/qzxvwb" };
+			globalThis.document = { documentElement: { dataset: {} }, getElementById: (id) => id === "pronto-assets" && listed ? { textContent: assets } : null };
+			const navigation = withNavigation ? new EventTarget() : undefined;
+			Object.defineProperty(globalThis, "navigation", { configurable: true, value: navigation });
+			return { handlers, navigation };
+		};
+		const run = async (name, error, { listed = true, via = "navigation", twice = false } = {}) => {
+			sent.length = 0;
+			const { handlers, navigation } = loaded(name, listed, via !== "rejection");
+			const { default: mount } = await import(`./shell/errors.js?case=${name}`);
+			mount();
+			while (document.documentElement.dataset.errors !== "on") await new Promise((r) => setTimeout(r, 5));
+			const fail = () => navigation.dispatchEvent(Object.assign(new Event("navigateerror"), { error }));
+			if (via === "navigation") fail();
+			if (via === "rejection" || twice) handlers.unhandledrejection({ reason: error });
+			if (twice) fail();
+			await new Promise((r) => setTimeout(r, 20));
+			return sent.map((e) => [e.exception.values[0].type, e.exception.values[0].value, e.request.url, e.exception.values[0].stacktrace.frames.length]);
+		};
+		const timeout = (screen) => Object.assign(new Error("screen navigation timed out after 15 seconds: join at /join/qzxvwb, loading; 1 region(s) still hydrating: lists?code=eq.wolfpack"), { details: { screen, path: "/join/qzxvwb", phase: "loading", hydrating: ["lists?code=eq.wolfpack"] } });
+		const missing = (status) => Object.assign(new Error(`${status} fetching https://app.test/shell/screens/_immutable-${"ab".repeat(32)}-join.html`), { name: "AssetMissing", url: `https://app.test/shell/screens/_immutable-${"ab".repeat(32)}-join.html`, status });
+		const results = {
+			timeout: await run("timeout", timeout("join")),
+			timeoutBoth: await run("both", timeout("join"), { twice: true }),
+			timeoutRejection: await run("rejection", timeout("join"), { via: "rejection" }),
+			aborted: await run("aborted", new DOMException("Navigation was aborted", "AbortError")),
+			missing: await run("missing", missing(404)),
+			gone: await run("gone", missing(410)),
+			missingRejection: await run("missingRejection", missing(404), { via: "rejection" }),
+			server: await run("server", new Error("503 fetching https://app.test/shell/screens/join.html")),
+			unanswered: await run("unanswered", new Error("nothing answered https://app.test/shell/screens/join.css: Failed to fetch")),
+			other: await run("other", new TypeError("secret detail wolfpack")),
+			unlisted: await run("unlisted", timeout("wolfpack")),
+			noList: await run("noList", timeout("join"), { listed: false }),
+			dataRequest: await run("dataRequest", new Error("nothing answered https://app.test/electric/v1/shape?table=lists: Failed to fetch"), { via: "rejection" }),
+			dataServer: await run("dataServer", new Error("503 fetching https://app.test/electric/v1/shape"), { via: "rejection" }),
+			elsewhere: await run("elsewhere", new Error("boom"), { via: "rejection" }),
+		};
+		console.log(JSON.stringify(results));
+	' | from json
+	let origin = "https://app.test"
+	check "a screen that passes the 15-second limit leaves one record: its name and kind, no message, no path, no filter" ($opens.timeout == [["ScreenError" "join: timeout" $origin 0]])
+	check "the navigation's error and the page's rejection of one failure are one record" (($opens.timeoutBoth == $opens.timeout) and ($opens.timeoutRejection == $opens.timeout))
+	check "a navigation a later click cancelled leaves none" ($opens.aborted == [])
+	check "a missing file (404 or 410) is the kind missing, in the navigation or the rejection" (($opens.missing == [["ScreenError" "join: missing" $origin 0]]) and ($opens.gone == $opens.missing) and ($opens.missingRejection == $opens.missing))
+	check "a server error and an unanswered file are their own kinds" (($opens.server == [["ScreenError" "join: server" $origin 0]]) and ($opens.unanswered == [["ScreenError" "join: unanswered" $origin 0]]))
+	check "any other failure to open is the kind other, with no message or stack, its screen unknown" ($opens.other == [["ScreenError" "unknown: other" $origin 0]])
+	check "a name that is not one of the page's own screens, or a page with no list, is unknown" (($opens.unlisted == [["ScreenError" "unknown: timeout" $origin 0]]) and ($opens.noList == $opens.unlisted))
+	check "every record's address is the page's origin alone" (($opens | values | flatten | each {|r| $r | get 2 } | uniq) == [$origin])
+	check "a failed data request, and any other error, keep their own record" ((($opens.dataRequest | get 0 | first 2) == ["Error" "nothing answered https://app.test/electric/v1/shape?table=lists: Failed to fetch"]) and (($opens.dataServer | get 0 | first 2) == ["Error" "503 fetching https://app.test/electric/v1/shape"]) and (($opens.elsewhere | get 0 | first 2) == ["Error" "boom"]))
+
 	cd -
 	rm --recursive $dir
 

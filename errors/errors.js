@@ -7,8 +7,16 @@
 // envelope, POSTed to the page's own origin (config.prefix: the app's door routes it to GlitchTip,
 // so connect-src stays 'self'). An event holds the error's type, message and stack frames (without
 // their query or hash) with the debug IDs of the bundles they run through (their source maps are
-// GlitchTip's, sent at release, never the page's), the page's path (no query, no hash, an id-like segment as :id) and the release; no user, no cookie
-// (the request omits them), no breadcrumb and nothing a reader typed.
+// GlitchTip's, sent at release, never the page's), the page's origin alone (never its path, which can hold an id or an invite
+// code) and the release; no user, no cookie (the request omits them), no breadcrumb and nothing a reader typed.
+//
+// A screen that fails to open, or passes the shell's 15-second limit, is one more. The shell restores the old screen,
+// draws its banner and throws: inside the Navigation API's handler, where it ends in `navigateerror` with no error or
+// rejection event (a click that supersedes it ends the first in an AbortError, which is no failure), or, in a browser with
+// no Navigation API, as an unhandled rejection. Either way the record is the same and says only which screen (one of the
+// page's own, `#pronto-assets`, else "unknown"), what kind of failure (timeout, missing, server, unanswered, other) and the
+// release: none of the error's message, which carries file addresses, the page's path and a screen's data filters, and no
+// stack.
 //
 // With a flag configured it reports only when config.flag answers true, asked over OFREP on the
 // page's own origin, as every other flag is. What is thrown before the flag answers is held, then
@@ -103,7 +111,7 @@ const event = (type, value, stacktrace) => ({
 	environment: "production",
 	exception: { values: [{ type, value, stacktrace: { frames: stacktrace } }] },
 	debug_meta: { images: debugImages(stacktrace) },
-	request: { url: location.origin + route(location.pathname) },
+	request: { url: location.origin },
 	sdk: { name: "pronto-errors", version: "1" },
 });
 
@@ -124,6 +132,58 @@ const settle = (next) => {
 	held = [];
 };
 
+// The release's own list of files and screens, as the entry writes it (`#pronto-assets`: its address map, and its screens by name).
+const releaseList = () => {
+	try {
+		const list = JSON.parse(document.getElementById("pronto-assets")?.textContent ?? "");
+		return { files: list.imports && typeof list.imports === "object" ? list.imports : {}, screens: list.screens && typeof list.screens === "object" ? list.screens : {} };
+	} catch {
+		return { files: {}, screens: {} };
+	}
+};
+const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+// The address a file's failure names: an AssetMissing carries it, an Unanswered says it first in its message (screen.js fetchText).
+// Read only to look it up in the release's list, never sent.
+const addressOf = (error) => {
+	const address = typeof error?.url === "string" ? error.url : /^(?:nothing answered |\d{3} fetching )(\S+?)(?=: |$)/.exec(String(error?.message ?? ""))?.[1];
+	try {
+		return address === undefined ? undefined : new URL(address, location.href).pathname;
+	} catch {
+		return undefined;
+	}
+};
+// The screen a failure names, only when it is one of the page's own.
+const screenOf = (error) => {
+	const { screens } = releaseList();
+	let name = error?.details?.screen;
+	if (typeof name !== "string") {
+		const file = /\/screens\/([^/]+)\.[a-z0-9]{1,5}$/i.exec(addressOf(error) ?? "")?.[1];
+		name = file?.replace(/^_immutable-[0-9a-f]{64}-/, "");
+	}
+	return typeof name === "string" && own(screens, name) ? name : "unknown";
+};
+const kindOf = (error) => {
+	const message = String(error?.message ?? "");
+	if (typeof error?.details?.phase === "string") return "timeout";
+	if (error?.name === "AssetMissing") return "missing";
+	if (/^5\d\d fetching /.test(message)) return "server";
+	if (/^nothing answered /.test(message)) return "unanswered";
+	return "other";
+};
+// Whether an error that reached the page's error or rejection events is the shell failing to open a screen: its 15-second limit,
+// or a file of the release that is missing, unanswered or failed by the server. A data request throws the same classes (and so the
+// same words), but its address is not one of the release's files, so it stays an error of its own.
+const failedOpen = (error) => {
+	if (!(error instanceof Error)) return false;
+	if (typeof error.details?.phase === "string" && typeof error.details.screen === "string") return true;
+	const kind = kindOf(error);
+	if (kind !== "missing" && kind !== "server" && kind !== "unanswered") return false;
+	const path = addressOf(error);
+	const { files } = releaseList();
+	return path !== undefined && (own(files, path) || Object.values(files).includes(path));
+};
+const reportOpen = (error) => report("ScreenError", `${screenOf(error)}: ${kindOf(error)}`, []);
+
 const failed = new Set(["script", "link", "img"]);
 const onError = (e) => {
 	const target = e.target;
@@ -132,13 +192,20 @@ const onError = (e) => {
 		return;
 	}
 	const error = e.error;
-	if (error instanceof Error) report(words(error.name || "Error"), words(error.message), frames(error.stack));
+	if (failedOpen(error)) reportOpen(error);
+	else if (error instanceof Error) report(words(error.name || "Error"), words(error.message), frames(error.stack));
 	else report("Error", words(e.message), e.filename ? [{ function: "?", filename: bare(e.filename), abs_path: bare(e.filename), lineno: e.lineno, colno: e.colno }] : []);
 };
 const onRejection = (e) => {
 	const reason = e.reason;
-	if (reason instanceof Error) report(words(reason.name || "Error"), words(reason.message), frames(reason.stack));
+	if (failedOpen(reason)) reportOpen(reason);
+	else if (reason instanceof Error) report(words(reason.name || "Error"), words(reason.message), frames(reason.stack));
 	else report("UnhandledRejection", words(reason), []);
+};
+
+// A navigation that ended in failure. One a later click cancelled (AbortError) is the visitor's, not a failure.
+const onNavigateError = (e) => {
+	if (e.error?.name !== "AbortError") reportOpen(e.error);
 };
 
 // The release this page runs: its entry's address map (`#pronto-assets`) names every file the page
@@ -198,6 +265,7 @@ export default function mount() {
 	started = true;
 	addEventListener("error", onError, true);
 	addEventListener("unhandledrejection", onRejection);
+	globalThis.navigation?.addEventListener("navigateerror", onNavigateError);
 	// The journeys reporter sends an error's detail only while this flag (config.detailFlag, its own and
 	// off where the app is released until it is turned on) answers true; pending, off or unnamed, the name
 	// alone. It is asked on its own: a lookup that stalls never holds GlitchTip's reports.
