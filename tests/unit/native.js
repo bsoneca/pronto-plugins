@@ -21,7 +21,9 @@ const read = (path) => Deno.readTextFileSync(root + path);
 const sorted = (l) => [...l].sort();
 
 /** A host source without its comments, so an old line kept as a comment is not read as live code (`//__HEALTH__`, the marker, is kept). Double-quoted strings are
- * kept whole; single-quoted and backtick strings and regex literals are not known, so a comment marker inside one would be cut (none of the three host files has one). */
+ * kept whole, except a string nested in `${...}` or `\(...)` and a triple-quoted string with quotes inside; single-quoted and backtick strings and regex
+ * literals are not known either. A `//` inside any of these cuts the rest of its line, so a wrong argument later on that line is not seen
+ * (none of the three host files has one today). */
 const code = (t) => t.replace(/"(?:\\.|[^"\\\n])*"|\/\*[\s\S]*?\*\/|\/\/(?!__).*/g, (m) => (m[0] === '"' ? m : ""));
 const hostCode = (path) => code(read(path));
 
@@ -100,7 +102,7 @@ function kotlinBody(text, name) {
 }
 
 /** The arguments Android's bridge reads, by position: `a[i] as String` is text, `as Number` an int, `as Boolean` a bool, a trailing `?` is null allowed,
- * and an `a[i]` inside a `${...}` is text (a `$a` or `a[i]` inside a string literal is not seen, and an argument that is only logged counts as read; a bare word `a` inside a string fails loudly as unreadable). Null (unreadable) when the block's parameter is not `a ->` or `_ ->`, when `a` is used any way but `a[<number>]`,
+ * and an `a[i]` inside a `${...}` is text (an `a[i]` inside a string literal is read as if it were code; only `$a` and `$a[i]` are not seen, and an argument that is only logged counts as read; a bare word `a` inside a string fails loudly as unreadable). Null (unreadable) when the block's parameter is not `a ->` or `_ ->`, when `a` is used any way but `a[<number>]`,
  * when a read has no type outside a `${...}`, or when two reads of a position disagree. A position never read is a gap (null) in the list. */
 function kotlinArgs(body) {
   const header = body.match(/^qjs\.function\("\w+"\)\s*\{\s*(a|_)\s*->/);
