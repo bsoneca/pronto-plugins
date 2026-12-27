@@ -296,14 +296,14 @@ cases: "a mark whose id is not one of ours is never patched, and a sweep that fi
 cases: "bare pods of a later revision (the template changed since the attempt) are a new incident, though made inside the cooldown and carrying its annotation": {
 	suite: "daprheal"
 	steps: [
-		{call: "daprheal.run", args: [{pods: [(_bare & {name: "later", ageSec: 1200})], rs: _rs, marks: {"aprende.Deployment.aprende-flagd": 45}, generation: {"aprende/Deployment/aprende-flagd": 9}}], holds: {code: 0, rolled: ["aprende/Deployment/aprende-flagd"]}, why: "the generation is 9, the attempt acknowledged 7: another rollout since. Made 20 minutes ago, inside the attempt's window by the clock: the old rule failed this for ever"},
+		{call: "daprheal.run", args: [{pods: [(_bare & {name: "later", ageSec: 1200})], rs: _rs, marks: {"aprende.Deployment.aprende-flagd": 45}, generation: {"aprende/Deployment/aprende-flagd": 9}, template: {"aprende/Deployment/aprende-flagd": "t2"}}], holds: {code: 0, rolled: ["aprende/Deployment/aprende-flagd"]}, why: "the template is another one than the attempt acknowledged: another rollout since. Made 20 minutes ago, inside the attempt's window by the clock: the old rule failed this for ever"},
 		{pick: ["out"], matches: "template changed since its last attempt"},
-		{call: "daprheal.run", args: [{pods: [(_bare & {name: "later", ageSec: 120})], rs: _rs, marks: {"aprende.Deployment.aprende-flagd": 5}, generation: {"aprende/Deployment/aprende-flagd": 9}}], holds: {code: 0, rolled: []}, why: "the cooldown is the clock's only part: inside it, wait"},
-		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {"aprende.Deployment.aprende-flagd": 5}, attempt: {"aprende/Deployment/aprende-flagd": null}, generation: {"aprende/Deployment/aprende-flagd": 9}}], holds: {code: 0, rolled: []}, why: "a rollback that took the annotation off an acknowledged attempt is not an undelivered request: it is not sent again"},
+		{call: "daprheal.run", args: [{pods: [(_bare & {name: "later", ageSec: 120})], rs: _rs, marks: {"aprende.Deployment.aprende-flagd": 5}, generation: {"aprende/Deployment/aprende-flagd": 9}, template: {"aprende/Deployment/aprende-flagd": "t2"}}], holds: {code: 0, rolled: []}, why: "the cooldown is the clock's only part: inside it, wait"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {"aprende.Deployment.aprende-flagd": 5}, attempt: {"aprende/Deployment/aprende-flagd": null}, generation: {"aprende/Deployment/aprende-flagd": 9}, template: {"aprende/Deployment/aprende-flagd": "t2"}}], holds: {code: 0, rolled: []}, why: "a rollback that took the annotation off an acknowledged attempt is not an undelivered request: it is not sent again"},
 	]
 }
 
-cases: "an attempt that landed but was never acknowledged is acknowledged at the workload's generation, and keeps its time": {
+cases: "an attempt that landed but was never acknowledged is acknowledged at the workload's template, and keeps its time": {
 	suite: "daprheal"
 	steps: [
 		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {"aprende.Deployment.aprende-flagd": 5}, markGeneration: {"aprende.Deployment.aprende-flagd": null}}], holds: {code: 0, rolled: []}},
@@ -363,7 +363,7 @@ cases: "an incident is rolled twice at most: a replacement the roll made, bare w
 		{pick: ["err"], matches: "rolled 2 times for this incident"},
 		{call: "daprheal.run", args: [{pods: [(_bare & {name: "replacement", ageSec: 1200})], rs: _rs, marks: {"aprende.Deployment.aprende-flagd": 45}, markPods: {"aprende.Deployment.aprende-flagd": ["old-pod"]}, markAttempts: {"aprende.Deployment.aprende-flagd": 1}}], holds: {code: 0, rolled: ["aprende/Deployment/aprende-flagd"]}, why: "the first attempt: a second is allowed"},
 		{pick: ["attempts"], expect: [{"aprende.Deployment.aprende-flagd": 2}]},
-		{call: "daprheal.run", args: [{pods: [(_bare & {name: "replacement", ageSec: 1200})], rs: _rs, marks: {"aprende.Deployment.aprende-flagd": 45}, markPods: {"aprende.Deployment.aprende-flagd": ["old-pod"]}, markAttempts: {"aprende.Deployment.aprende-flagd": 2}, generation: {"aprende/Deployment/aprende-flagd": 9}}], holds: {code: 0, rolled: ["aprende/Deployment/aprende-flagd"]}, why: "a later revision starts its own count"},
+		{call: "daprheal.run", args: [{pods: [(_bare & {name: "replacement", ageSec: 1200})], rs: _rs, marks: {"aprende.Deployment.aprende-flagd": 45}, markPods: {"aprende.Deployment.aprende-flagd": ["old-pod"]}, markAttempts: {"aprende.Deployment.aprende-flagd": 2}, generation: {"aprende/Deployment/aprende-flagd": 9}, template: {"aprende/Deployment/aprende-flagd": "t2"}}], holds: {code: 0, rolled: ["aprende/Deployment/aprende-flagd"]}, why: "a later revision starts its own count"},
 		{pick: ["attempts"], expect: [{"aprende.Deployment.aprende-flagd": 1}]},
 	]
 }
@@ -488,4 +488,139 @@ cases: "a failed cross-check blocks the sidecar stop and reports the uncertainty
 	steps: [for guard in [{unavailable: true}, {invalid: true}, {outage: true}, {timeout: true}, {wrong: true}, {wrongUid: true}, {wrongNamespace: true}, {stale: true}] {
 		{call: "daprheal.sweeps", args: [[{ready: true}, {}, guard, {}]], holds: {codes: [0, 0, 1, 0], stops: []}}
 	}]
+}
+
+// PRONTO-2235: a workload's template is what tells a new revision from the roll's own replacements, its uid what tells it from a workload of the
+// same name that was deleted, and a rollout is over when no old pod is left.
+_hw: "aprende.Deployment.aprende-flagd"
+_hwk: "aprende/Deployment/aprende-flagd"
+_sts: "bonk.StatefulSet.bonk-crud"
+_stsk: "bonk/StatefulSet/bonk-crud"
+_stslive: {(_stsk): ["Running|crud,daprd,|StatefulSet@OWN", "Running|crud,daprd,|StatefulSet@OWN"]}
+
+cases: "scaling a workload is no new template: replicas and generation move on, the bare pods the roll covered are still an error, and nothing is restarted": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, generation: {(_hwk): 9}, replicas: {(_hwk): 5}}], holds: {code: 1, rolled: [], marked: [_hw]}, why: "a manual scale or an HPA moves spec.replicas and metadata.generation; the pod template is the one the attempt was made on, so this is not a later revision and not a reason to roll again"},
+		{pick: ["err"], matches: "not rolled again"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, template: {(_hwk): "t2"}}], holds: {code: 1, rolled: []}, why: "a digest that differs while the generation does not (a default field a Kubernetes upgrade added) is no new revision either"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, generation: {(_hwk): 12}, template: {(_hwk): "t2"}}], holds: {code: 0, rolled: [_hwk]}, why: "both moved: a later revision, an attempt of its own"},
+		{pick: ["out"], matches: "template changed since its last attempt"},
+	]
+}
+
+cases: "an acknowledged mark whose attempt annotation is gone from the workload is judged by its template, not sent again": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, attempt: {(_hwk): null}}], holds: {code: 1, rolled: [], ids: {}}, why: "a rollback took the annotation off: the same template, a covered pod still bare: the same error, and no patch"},
+		{pick: ["err"], matches: "not rolled again"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 5}, attempt: {(_hwk): null}}], holds: {code: 0, rolled: [], ids: {}}, why: "inside the cooldown it waits"},
+	]
+}
+
+cases: "the script's own patch is no new template, even when the attempt annotation is rolled back: its attempt count goes up, and the third sweep fails instead of rolling a third time": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, again: [{age: 45, rollback: true, pods: [(_bare & {name: "replacement-1", ageSec: 1200})]}, {age: 45, pods: [(_bare & {name: "replacement-2", ageSec: 1200})]}]}], holds: {code: 1, rolled: [], marked: [_hw]}, why: "the patch writes pronto.dev/dapr-heal-attempt into the template and a rollback takes it off, moving the generation: if the annotation counted, the digest and the generation would both move and the count would start again for ever"},
+		{pick: ["rounds"], expect: [[{code: 0, rolled: [_hwk], attempts: {(_hw): 1}}, {code: 0, rolled: [_hwk], attempts: {(_hw): 2}}, {code: 1, rolled: [], attempts: {(_hw): 2}}]]},
+	]
+}
+
+cases: "a template's identity does not depend on the order its keys come in; a template that cannot be digested rolls nothing and fails the run; a sweep with no jq or cksum fails before it reads a pod": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, templateOrder: "reverse", generation: {(_hwk): 9}}], holds: {code: 1, rolled: []}, why: "the same template served with its keys the other way round is the same template (the generation moved, as in a scale): the covered pod is an error, not a new incident"},
+		{pick: ["err"], matches: "not rolled again"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, noTemplate: [_hwk]}], holds: {code: 1, rolled: [], marked: []}},
+		{pick: ["err"], matches: "could not be digested: not rolled"},
+		{call: "daprheal.run", args: [{pods: [], failJq: true}], holds: {code: 1, rolled: []}, why: "no bare pod at all: the sweep still fails, so a node without jq shows before an outage and not in it"},
+		{pick: ["err"], matches: "jq and cksum are needed"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, failCksum: true}], holds: {code: 1, rolled: [], marked: []}},
+		{pick: ["err"], matches: "jq and cksum are needed"},
+	]
+}
+
+cases: "a patch that lands while its answer cannot be read leaves the attempt unacknowledged, fails the run, and the next sweep acknowledges it without rolling again": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, patchNoTemplate: true, again: [{age: 5, pods: [_bare]}]}], holds: {code: 0, rolled: [], acknowledged: [_hw], attempts: {(_hw): 1}}},
+		{pick: ["rounds"], expect: [[{code: 1, rolled: [_hwk], attempts: {(_hw): 1}}, {code: 0, rolled: [], attempts: {(_hw): 1}}]]},
+	]
+}
+
+cases: "a workload deleted and made again under the same name does not read the old mark": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 5}, markUid: {(_hw): "Deployment/an-earlier-one"}, markPods: {(_hw): ["old-pod"]}}], holds: {code: 0, rolled: [_hwk], ownedMarks: [_hw]}, why: "inside the cooldown of the old workload's roll: the new one is not waited for, and its mark is its own"},
+		{pick: ["out"], matches: "is of an earlier workload of that name"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, markUid: {(_hw): "Deployment/an-earlier-one"}, markPods: {(_hw): ["old-pod"]}, markAttempts: {(_hw): 2}}], holds: {code: 0, rolled: [_hwk]}, why: "the old workload had used its two attempts: the new one starts its own count"},
+		{pick: ["attempts"], expect: [{(_hw): 1}]},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 5}, markUid: {(_hw): "Deployment/an-earlier-one"}, args: ["--dry-run"]}], holds: {code: 0, rolled: [], marked: [_hw], ownedMarks: []}, why: "a dry run says it would drop the mark and drops nothing"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 5}}], holds: {code: 0, rolled: [], ownedMarks: [_hw]}, why: "the same workload's mark is waited for, as before"},
+	]
+}
+
+cases: "a mark written by the version before (a generation, no template or uid) is adopted at the workload's template, with its time and attempt count, and restarts nothing": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, markLegacy: [_hw], markAttempts: {(_hw): 2}, generation: {(_hwk): 9}}], holds: {code: 1, rolled: [], acknowledged: [_hw], ownedMarks: [_hw], markTimes: {(_hw): 45}, attempts: {(_hw): 2}}, why: "the workload was scaled since (generation 9, the mark says 7): the old version would roll it; the adopted mark judges it by its template"},
+		{pick: ["out"], matches: "of an older format: adopted"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 5}, markLegacy: [_hw], generation: {(_hwk): 9}}], holds: {code: 0, rolled: [], acknowledged: [_hw], ownedMarks: [_hw], markTimes: {(_hw): 5}}, why: "inside the cooldown it waits, as it did"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 5}, markLegacy: [_hw], args: ["--dry-run"]}], holds: {code: 0, rolled: [], acknowledged: [], ownedMarks: []}, why: "a dry run adopts nothing"},
+	]
+}
+
+cases: "a rollout is over only when no old pod is left and the pods are available: old ready pods, pods not yet available, a DaemonSet's availability and a StatefulSet's revisions keep the mark": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [], marks: {(_hw): 5}, rollout: {(_hwk): "oldready"}}], holds: {code: 0, marked: [_hw], err: ""}, why: "updated 2 of 2, but 3 pods counted and 3 ready: an old one is still running"},
+		{call: "daprheal.run", args: [{pods: [], marks: {(_hw): 5}, rollout: {(_hwk): "unavailable"}}], holds: {code: 0, marked: [_hw], err: ""}, why: "ready 2 and updated 2, but one is not available yet (minReadySeconds)"},
+		{pick: ["out"], matches: "still rolling out"},
+		{call: "daprheal.run", args: [{pods: [], marks: {"bonk.DaemonSet.bonk-agent": 5}, rollout: {"bonk/DaemonSet/bonk-agent": "dsunavailable"}, live: {"bonk/DaemonSet/bonk-agent": ["Running|agent,daprd,|DaemonSet@OWN", "Running|agent,daprd,|DaemonSet@OWN"]}}], holds: {code: 0, marked: ["bonk.DaemonSet.bonk-agent"]}, why: "two pods updated and ready on two nodes, one not available"},
+		{call: "daprheal.run", args: [{pods: [], marks: {"bonk.DaemonSet.bonk-agent": 5}, rollout: {"bonk/DaemonSet/bonk-agent": "dsok"}, live: {"bonk/DaemonSet/bonk-agent": ["Running|agent,daprd,|DaemonSet@OWN", "Running|agent,daprd,|DaemonSet@OWN"]}}], holds: {code: 0, marked: []}, why: "available: the mark goes"},
+		{call: "daprheal.run", args: [{pods: [], marks: {(_sts): 5}, rollout: {(_stsk): "revisions"}, live: _stslive}], holds: {code: 0, marked: [_sts]}, why: "every pod updated and ready and its own, but a RollingUpdate StatefulSet's current revision is not its update revision yet"},
+		{call: "daprheal.run", args: [{pods: [], marks: {(_sts): 5}, rollout: {(_stsk): "ondelete"}, live: _stslive}], holds: {code: 0, marked: []}, why: "OnDelete: the controller never moves currentRevision, so the revisions are not compared and the mark does not stay for ever"},
+		{call: "daprheal.run", args: [{pods: [], marks: {(_sts): 5}, rollout: {(_stsk): "stsnoavail"}, live: _stslive}], holds: {code: 0, marked: []}, why: "a StatefulSet's availability is not read: a cluster that leaves the field empty does not keep the mark"},
+		{call: "daprheal.run", args: [{pods: [], marks: {(_sts): 5}, live: _stslive}], holds: {code: 0, marked: []}, why: "settled: the mark goes"},
+	]
+}
+
+// What the script itself writes into a mark: its count, its uid, its template and its generation, read back by later sweeps.
+cases: "with every patch answer lost, an incident is still rolled twice at most, and then the run fails": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, patchNoTemplate: true, again: [{age: 45, pods: [(_bare & {name: "replacement-1", ageSec: 1200})]}, {age: 45, pods: [(_bare & {name: "replacement-2", ageSec: 1200})]}, {age: 45, pods: [(_bare & {name: "replacement-3", ageSec: 1200})]}, {age: 45, pods: [(_bare & {name: "replacement-4", ageSec: 1200})]}]}], holds: {code: 1, rolled: []}, why: "each roll's mark stays unacknowledged, and carries its count all the same: the next sweep acknowledges it at the workload's template and counts on from it"},
+		{pick: ["rounds"], expect: [[{code: 1, rolled: [_hwk], attempts: {(_hw): 1}}, {code: 1, rolled: [_hwk], attempts: {(_hw): 2}}, {code: 1, rolled: [], attempts: {(_hw): 2}}, {code: 1, rolled: [], attempts: {(_hw): 2}}, {code: 1, rolled: [], attempts: {(_hw): 2}}]]},
+	]
+}
+
+cases: "a change of the template alone, with no new generation, is no restart after the script's own patch, after a resend, and after the adoption of an old mark": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, again: [{age: 45, template: {(_hwk): "t2"}}]}], holds: {code: 1, rolled: []}, why: "the first acknowledgement holds the generation the patch made, not the one before it"},
+		{pick: ["rounds"], expect: [[{code: 0, rolled: [_hwk], attempts: {(_hw): 1}}, {code: 1, rolled: [], attempts: {(_hw): 1}}]]},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, markGeneration: {(_hw): null}, attempt: {(_hwk): null}, again: [{age: 45, template: {(_hwk): "t2"}}]}], holds: {code: 1, rolled: []}, why: "a resend is acknowledged at the generation its own patch made"},
+		{pick: ["rounds"], expect: [[{code: 0, rolled: [_hwk], attempts: {(_hw): 1}}, {code: 1, rolled: [], attempts: {(_hw): 1}}]]},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 45}, markLegacy: [_hw], generation: {(_hwk): 9}, again: [{age: 1, template: {(_hwk): "t2"}}]}], holds: {code: 1, rolled: []}, why: "an adopted mark holds the generation the workload has, not the old one"},
+		{pick: ["rounds"], expect: [[{code: 1, rolled: [], attempts: {(_hw): 1}}, {code: 1, rolled: [], attempts: {(_hw): 1}}]]},
+	]
+}
+
+cases: "an unacknowledged mark holds its workload's uid and the right count, after a roll and after a resend; a resend whose answer cannot be read fails the run": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, patchNoTemplate: true}], holds: {code: 1, rolled: [_hwk], ownedMarks: [_hw], attempts: {(_hw): 1}, acknowledged: []}, why: "the answer is lost: the mark is the one written before the patch"},
+		{call: "daprheal.run", args: [{pods: [(_bare & {name: "replacement", ageSec: 1200})], rs: _rs, marks: {(_hw): 45}, markPods: {(_hw): ["old-pod"]}, markAttempts: {(_hw): 1}, patchNoTemplate: true}], holds: {code: 1, rolled: [_hwk], ownedMarks: [_hw], attempts: {(_hw): 2}, acknowledged: []}, why: "the second attempt: its count is 2 even before it is acknowledged"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 5}, markGeneration: {(_hw): null}, markAttempts: {(_hw): 2}, attempt: {(_hwk): null}}], holds: {code: 0, rolled: [_hwk], ownedMarks: [_hw], attempts: {(_hw): 2}, acknowledged: [_hw]}, why: "a resend keeps the incident's count and its uid"},
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, marks: {(_hw): 5}, markGeneration: {(_hw): null}, markAttempts: {(_hw): 2}, attempt: {(_hwk): null}, patchNoTemplate: true}], holds: {code: 1, rolled: [_hwk], ownedMarks: [_hw], attempts: {(_hw): 2}, acknowledged: []}, why: "the resend landed and its answer is lost: not clean, not acknowledged"},
+		{pick: ["err"], matches: "was sent again to aprende/Deployment/aprende-flagd, but the answer of the patch could not be read"},
+	]
+}
+
+cases: "a dry run without jq fails like any other sweep": {
+	suite: "daprheal"
+	steps: [
+		{call: "daprheal.run", args: [{pods: [_bare], rs: _rs, failJq: true, args: ["--dry-run"]}], holds: {code: 1, rolled: []}},
+		{pick: ["err"], matches: "jq and cksum are needed"},
+	]
 }
