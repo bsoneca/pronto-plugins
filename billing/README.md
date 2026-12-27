@@ -43,5 +43,5 @@ A notice says whether the plan **renews**: true only when the subscription with 
 Deno tests next to the code: [`service_test.ts`](service_test.ts), [`install_test.ts`](install_test.ts) and [`broker/`](broker) (`core_test.ts`, `broker_test.ts`). [`broker/trial_sandbox.ts`](broker/trial_sandbox.ts) is not run by them: it checks the stand-in's trials against Stripe's sandbox, by an operator with a test key.
 
 ```sh
-deno lint --no-config billing && deno test --no-config --allow-net --allow-read --allow-write --allow-run billing
+deno lint --no-config billing && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing
 ```

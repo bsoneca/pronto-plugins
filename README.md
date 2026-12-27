@@ -903,7 +903,7 @@ its own lists replaced whole and other hosts' rules kept.
 ./saytw --script tools.nu cue vet -c ./identity
 ./saytw --script tools.nu cue vet -c -t package=check -t broker=https://id.example.com ./identity/export
 deno test --no-config --allow-net identity/oidc_test.ts identity/broker
-deno lint --no-config billing && deno test --no-config --allow-net --allow-read --allow-write --allow-run billing
+deno lint --no-config billing && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing
 deno lint --no-config flags && FLAGD=$(mise where http:flagd)/flagd deno test --no-config --allow-read --allow-write --allow-run --allow-env --allow-net flags  # cue on PATH
 deno lint --no-config ads && deno test --no-config --allow-read --allow-write --allow-run ads
 deno test --allow-read --allow-env android/test/host_test.ts

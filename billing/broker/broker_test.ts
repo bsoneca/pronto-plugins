@@ -359,6 +359,8 @@ Deno.test("one broker in two modes: a sandboxed tenant and the sandbox's webhook
   assertEquals(await ask("/appstore/transaction", form(padded, "application/json")), "sandbox", "a transaction over 4,096 bytes");
   assertEquals(await ask("/appstore/transaction", form(JSON.stringify({ tenant: preview }), "text/plain")), "sandbox", "a transaction without a JSON content type");
   assertEquals(await ask("/route", form(JSON.stringify({ tenant: preview }), "text/plain")), "sandbox", "a route probe without a JSON content type");
+  assertEquals(await ask("/route", form("not json", "application/json")), "live", "a route body it can't read goes live, which refuses it");
+  assertEquals(await ask("/appstore/transaction", form("not json", "application/json")), "live", "a transaction body it can't read goes live, which refuses it");
   assertEquals(await ask("/portal", json({ tenant: preview })), "sandbox");
   assertEquals(await ask("/resync", json({ tenant: "https://shop.example.com" })), "live");
   assertEquals(await ask(`/onboarded?tenant=${encodeURIComponent(preview)}`), "sandbox");
@@ -368,7 +370,7 @@ Deno.test("one broker in two modes: a sandboxed tenant and the sandbox's webhook
   const signed = async (secret: string) => ({ method: "POST", body: payload, headers: { "stripe-signature": await signWebhook(secret, payload) } });
   assertEquals(await ask("/stripe", await signed("whsec_sandbox")), "sandbox", "the sandbox's webhook");
   assertEquals(await ask("/stripe", await signed("whsec_live")), "live", "any other signature is the live broker's to judge");
-  assertEquals(seen.length, 19, "every request reached exactly one mode");
+  assertEquals(seen.length, 21, "every request reached exactly one mode");
 });
 
 Deno.test("a plan re-priced keeps every existing subscription at its old price; only new checkouts pay the new one", async () => {
@@ -1478,17 +1480,23 @@ Deno.test("a notice of the other mode ends no trial: a failed first charge and a
 
 // main.ts as started: the real program, with an environment of its own (never the developer's), and what it said.
 function startBroker(env: Record<string, string>) {
-  const listener = Deno.listen({ port: 0, hostname: "127.0.0.1" });
-  const port = (listener.addr as Deno.NetAddr).port;
-  listener.close();
   const child = new Deno.Command(Deno.execPath(), {
-    args: ["run", "--no-config", "-A", new URL("./main.ts", import.meta.url).pathname],
-    clearEnv: true, env: { HOME: Deno.env.get("HOME") ?? "/", PORT: String(port), BROKER_ISSUER: "https://broker.invalid", BROKER_SECRET: "s".repeat(32), ...env },
+    args: ["run", "--no-config", "--no-prompt", "--allow-env", "--allow-read", "--allow-net=127.0.0.1,0.0.0.0", new URL("./main.ts", import.meta.url).pathname],
+    clearEnv: true, env: { HOME: Deno.env.get("HOME") ?? "/", PORT: "0", BROKER_ISSUER: "https://broker.invalid", BROKER_SECRET: "s".repeat(32), ...env },
     stdout: "null", stderr: "piped",
   }).spawn();
   let exit: string | null = null;
   let said = "";
-  const reading = (async () => { for await (const c of child.stderr.pipeThrough(new TextDecoderStream())) said += c; })();
+  // The port is the one the broker was given by the system, said on its stderr once it listens.
+  let listening!: (port: number) => void;
+  const port = new Promise<number>((r) => listening = r);
+  const reading = (async () => {
+    for await (const c of child.stderr.pipeThrough(new TextDecoderStream())) {
+      said += c;
+      const m = /Listening on http:\/\/0\.0\.0\.0:(\d+)\//.exec(said);
+      if (m) listening(Number(m[1]));
+    }
+  })();
   const gone = child.status.then(async (st) => { await reading; exit = `the broker exited with ${st.code}: ${said.trim()}`; });
   const stop = async () => {
     if (exit === null) child.kill();
@@ -1508,22 +1516,15 @@ for (const [how, env] of [
     const b = startBroker({ ...env, STRIPE_WEBHOOK_SECRET: secrets.live, STRIPE_SANDBOX_WEBHOOK_SECRET: secrets.sandbox, BILLING_SANDBOX_TENANTS: "^https://preview\\." });
     const deadline = Date.now() + 10_000;
     try {
-      for (;;) {
-        if (b.exit() !== null) throw new Error(b.exit()!);
-        if (Date.now() > deadline) throw new Error("the broker did not start in 10 seconds");
-        try {
-          await (await fetch(`http://127.0.0.1:${b.port}/health`, { signal: AbortSignal.timeout(1000) })).body?.cancel();
-          break;
-        } catch {
-          await new Promise((r) => setTimeout(r, 100));
-        }
-      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, no) => timer = setTimeout(() => no(new Error("the broker did not start in 10 seconds")), 10_000));
+      const port = await Promise.race([b.port, b.gone.then(() => Promise.reject(new Error(b.exit()!))), timeout]).finally(() => clearTimeout(timer));
       for (const [from, tenant] of [["sandbox", "https://shop.example.com"], ["live", "https://preview.example.com"]] as const) {
         const payload = JSON.stringify({
           id: `evt_wiring_${from}`, type: "customer.subscription.updated", created: 1,
           data: { object: { id: "sub_1", customer: "cus_1", status: "active", metadata: { tenant, account: ANA, plan: "analysis" } } },
         });
-        const res = await fetch(`http://127.0.0.1:${b.port}/stripe`, {
+        const res = await fetch(`http://127.0.0.1:${port}/stripe`, {
           method: "POST", body: payload, headers: { "stripe-signature": await signWebhook(secrets[from], payload) }, signal: AbortSignal.timeout(Math.max(1000, deadline - Date.now())),
         });
         assertEquals([from, res.status, await res.json()], [from, 200, { ignored: "other mode" }]);
