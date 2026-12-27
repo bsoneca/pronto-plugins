@@ -275,7 +275,7 @@ def test_cue_refuses_a_map_missing_a_threshold_and_a_gc_that_does_not_come_first
 
 # Runs apply-kubelet against a fake node. `start`: the node's files before the run ({live, pending, prev, running}, each
 # text or null). `mode`: ok (the kubelet runs the live file after a restart), stuck (it keeps running the old file),
-# noapi (kubectl fails), empty (kubectl answers nothing, exit 0), fulldisk (tee fails halfway), stuckfail (stuck, and the second
+# noapi (kubectl fails), empty (kubectl answers nothing, exit 0), fulldisk (tee fails halfway), firstfail (the first restart fails and the kubelet stays on its old args), stuckfail (stuck, and the second
 # k3s restart fails). Returns what the run did.
 def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: int = -2, --dfi: int = 10, --other: string = "", --dropin: string = "", --unit: string = "", --stale: string = "", --mem: int = 4096, --unreadable, --rmlock, --locked, --regpending, --oldlock, --limits: record = {}, --polls: int = 2, --k: record = {}, --was: record = {}, --k3s: string = "v1.30.4+k3s1", --annotation: string = "", --envs: record = {}]: nothing -> record {
 	let dir = (mktemp --directory --tmpdir node-kubelet-XXXXXX)
@@ -326,7 +326,7 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	do $nshim flock 'exec perl -e "use Fcntl qw(:flock); open(my \$f, qq(>&=), \$ARGV[2]) or exit 1; \$SIG{ALRM}=sub{exit 1}; alarm \$ARGV[1]; flock(\$f, LOCK_EX) or exit 1" -- "$@"'
 	do $nshim k3s 'echo "k3s version $K3S_VERSION (abcdef12)"; echo "go version go1.22"'
 	do $nshim sha256sum 'exec shasum -a 256 "$@"'
-	do $nshim systemctl 'd=$(dirname "$0")/..; [ -n "$FAKE_REMOTE" ] || { echo "$*" >>"$d/local-systemctl.log"; exit 0; }; echo "$*" >>"$d/systemctl.log"; case "$1" in cat) [ "$MODE" != nounit ] || { echo "no such unit" >&2; exit 1; }; cat "$d/unitcat" 2>/dev/null; exit 0;; esac; n=$(grep -c "^restart" "$d/systemctl.log"); if [ "$MODE" = stuckfail ] && [ "$n" -ge 2 ]; then exit 1; fi; [ -e "$KUBELET_LIVE" ] && cp "$KUBELET_LIVE" "$d/running"; true'
+	do $nshim systemctl 'd=$(dirname "$0")/..; [ -n "$FAKE_REMOTE" ] || { echo "$*" >>"$d/local-systemctl.log"; exit 0; }; echo "$*" >>"$d/systemctl.log"; case "$1" in cat) [ "$MODE" != nounit ] || { echo "no such unit" >&2; exit 1; }; cat "$d/unitcat" 2>/dev/null; exit 0;; esac; n=$(grep -c "^restart" "$d/systemctl.log"); if [ "$MODE" = stuckfail ] && [ "$n" -ge 2 ]; then exit 1; fi; if [ "$MODE" = firstfail ] && [ "$n" -eq 1 ]; then echo "restart failed" >&2; exit 1; fi; [ -e "$KUBELET_LIVE" ] && cp "$KUBELET_LIVE" "$d/running"; true'
 	do $nshim tee 'if [ "$MODE" = fulldisk ]; then head -c 12 >"$1"; exit 1; fi; if [ "$MODE" = shorttee ]; then head -c 12 >"$1"; exit 0; fi; exec /usr/bin/tee "$@"'
 	do $nshim sync 'd=$(dirname "$0")/..; n=$(cat "$d/synccount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/synccount"; if [ "$MODE" = syncfail ] && cmp -s "$KUBELET_LIVE" "$d/desired.yaml"; then exit 1; fi; exit 0'
 	do $nshim rm 'if [ "$MODE" = rmfail ]; then case "$*" in *.pending) exit 1;; esac; fi; if [ "$MODE" = prevrmfail ]; then for a in "$@"; do case "$a" in *.prev) echo "rm: I/O error" >&2; exit 1;; esac; done; fi; if [ "$RMFAIL_LOCK" = 1 ]; then case "$*" in *.lock*) echo "rm: Read-only file system" >&2; exit 1;; esac; fi; exec /bin/rm "$@"'
@@ -832,6 +832,15 @@ def test_the_run_has_a_time_limit_and_the_rollback_keeps_its_own [] {
 	let theirs = (scenario noapi {live: (desired), pending: "had\n", prev: "old: file\n"} --limits {wait: 2500ms} --polls 50)
 	assert str contains $theirs.said "this run did not restart k3s"
 	assert str contains $theirs.said "an earlier run's marker"
+	# An earlier marker and a file that differs: this run installs the new file and says so, not that the marker's run did.
+	let both_runs = (scenario stuck {live: "old: file\n", pending: "had\n", prev: "old: file\n"} --limits {wait: 2500ms} --polls 50)
+	assert str contains $both_runs.said "this run installed the new file"
+	assert (not ($both_runs.said | str contains "earlier run's marker")) "the marker is not what installed it"
+	# A restart command that fails is not a restart: the wait and the rollback go on as before, and the message says it failed.
+	let failed = (scenario firstfail {live: "old: file\n"} --limits {wait: 2500ms} --polls 50)
+	assert equal [$failed.code $failed.live $failed.pending $failed.prev] [1 "old: file\n" null null]
+	assert str contains $failed.said "this run's restart command failed"
+	assert (not ($failed.said | str contains "this run restarted k3s"))
 	# The rollback runs out too: an error, never a success, with the previous file back and the marker and backup kept.
 	let both = (scenario stuck {live: "old: file\n"} --limits {wait: 2500ms, rollback: 1sec} --polls 50)
 	assert equal [$both.code $both.live $both.pending $both.prev $both.restarts] [99 "old: file\n" "rollback-had" "old: file\n" 2]
