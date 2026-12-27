@@ -558,6 +558,50 @@ cases: {
 		{get: "items.0.items.0.height", expect: {type: "fixed", value: 200}, why: "without height: auto the attribute is the height"},
 	]}
 
+	"max-height caps a picture whose size is known": {suite: "android", steps: [
+		{call: "android.render", args: [#"""
+			<figure><img src="a.png" alt="" width="600" height="200"></figure>
+			<figure><img class="auto" src="a.png" alt="" width="600" height="200"></figure>
+			<figure><img class="full" src="a.png" alt="" width="600" height="200"></figure>
+			<figure><img class="square" src="a.png" alt="" width="600" height="200"></figure>
+			<figure><img class="roomy" src="a.png" alt="" width="600" height="200"></figure>
+			<figure><img class="least" src="a.png" alt="" width="600" height="200"></figure>
+			<figure><img class="full roomy" src="a.png" alt="" width="600" height="200"></figure>
+			<figure><img class="padded" src="a.png" alt="" width="600" height="200"></figure>
+			<p class="row"><b>A</b><img src="a.png" alt="" width="600" height="200"></p>
+			<p class="row"><b>A</b><img class="auto" src="a.png" alt="" width="600" height="200"></p>
+			"""#,
+			"figure, p { margin: 0; width: 300px } img { max-width: 100%; height: auto; min-width: 0; max-height: 50px } .row { display: flex } .auto { width: auto } .full { width: 100% } .square { aspect-ratio: 1 } .roomy { max-height: 150px } .least { width: auto; min-height: 70px } .full.roomy { width: 100% } .padded { width: auto; box-sizing: content-box; padding: 10px }"]},
+		{keep: "page"},
+		{get: "items.0.items.0"},
+		{value: "$", holds: {width: {type: "fixed", value: 300}, height: {type: "fixed", value: 50}}, why: "the width attribute is a width: only the height is cut"},
+		{use: "page"},
+		{get: "items.1.items.0"},
+		{value: "$", holds: {width: {type: "fixed", value: 150}, height: {type: "fixed", value: 50}}, why: "with width: auto the picture keeps its shape"},
+		{use: "page"},
+		{get: "items.2.items.0"},
+		{pick: ["width.type", "height", "aspect"], expect: ["match_parent", {type: "fixed", value: 50}, null], why: "a ratio would overrule the height"},
+		{use: "page"},
+		{get: "items.3.items.0"},
+		{pick: ["height", "aspect"], expect: [{type: "fixed", value: 50}, null], why: "the page's own ratio is capped too"},
+		{use: "page"},
+		{get: "items.4.items.0.height", expect: {type: "fixed", value: 100}, why: "a cap it does not reach changes nothing"},
+		{use: "page"},
+		{get: "items.5.items.0"},
+		{value: "$", holds: {width: {type: "fixed", value: 210}, height: {type: "fixed", value: 70}}, why: "min-height wins over max-height"},
+		{use: "page"},
+		{get: "items.6.items.0.aspect.ratio", expect: 3, why: "a ratio under the cap stays"},
+		{use: "page"},
+		{get: "items.7.items.0"},
+		{value: "$", holds: {width: {type: "fixed", value: 170}, height: {type: "fixed", value: 70}}, why: "the cap and the shape are the content's, the padding is around them"},
+		{use: "page"},
+		{get: "items.8.items.1.items.1"},
+		{pick: ["width.type", "height", "aspect"], expect: ["match_parent", {type: "fixed", value: 50}, null], why: "DivKit holds a ratio or a cap, not both: narrowed further in its row, the picture keeps the cap"},
+		{use: "page"},
+		{get: "items.9.items.1.items"},
+		{value: "$", holds: [{width: {type: "fixed", value: 150}}, {aspect: {ratio: 3}}]},
+	]}
+
 	"an hr is a separator; list items carry their markers": {suite: "android", steps: [
 		{call: "android.render", args: [#"<ul><li>One</li><li>Two</li></ul><ol><li>A</li><li>B</li></ol><hr>"#, ""]},
 		{keep: "page"},
