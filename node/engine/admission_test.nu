@@ -32,6 +32,7 @@ def main [--kind: string = ""] {
 	test_classes_user_namespaces_and_sidecar_annotations
 	test_volumes_are_an_allow_list
 	test_cnpg_labels_escalation_capabilities_and_metadata
+	test_the_node_namespaces_privilege_ports_and_profiles_are_the_schemas_lists
 	test_services_and_secrets
 	test_an_externalsecret_takes_no_superuser_secret_as_a_template_source
 	test_an_externalsecret_reads_no_store_and_draws_a_password_generator_alone
@@ -45,6 +46,7 @@ def main [--kind: string = ""] {
 	test_who_is_not_judged_and_what_the_bindings_do
 	test_the_cases_evaluate_offline
 	test_the_offline_evaluation_catches_mistakes
+	test_removing_a_pod_rule_fails_its_cases
 	if $kind == "new" { with-own-cluster {|context| test_the_api_server $context } } else if $kind != "" { test_the_api_server $kind }
 	print "\nAll tenant admission tests passed."
 }
@@ -307,6 +309,36 @@ def test_cnpg_labels_escalation_capabilities_and_metadata [] {
 	for f in (schema '#TenantRefusedMetadata') { assert ($template | str contains $"object.spec.template.metadata.($f)") $"the template's ($f)" }
 	let objects = ((policies).objects.spec.validations | first | get expression)
 	for f in (schema '#TenantRefusedMetadata') { assert ($objects | str contains $"!has\(object.metadata.($f)\)") $f }
+}
+
+# The rules of PRONTO-2124, as each says itself: the phrase of its message, and what it reads of the schema.
+def pod-rules []: nothing -> list {
+	[
+		{says: "none of the node's namespaces", items: (schema '#TenantRefusedHostFields')}
+		{says: "securityContext flag of privileged", items: (schema '#TenantRefusedContainerFlags')}
+		{says: "no procMount but", items: [(schema '#TenantProcMount')]}
+		{says: "publish no port on the node", items: (schema '#TenantRefusedPortFields')}
+		{says: "Unconfined seccompProfile", items: [(schema '#TenantRefusedProfileType') "seccompProfile"]}
+		{says: "Unconfined appArmorProfile", items: [(schema '#TenantRefusedProfileType') "appArmorProfile"]}
+		{says: "unconfined AppArmor annotation", items: [(schema '#TenantAppArmorNote.prefix') (schema '#TenantAppArmorNote.unconfined')]}
+	]
+}
+
+def test_the_node_namespaces_privilege_ports_and_profiles_are_the_schemas_lists [] {
+	print "test a pod and a pod template refuse the node's namespaces, a privileged container, a procMount but Default, a hostPort and an Unconfined seccomp or AppArmor profile, in every container list, each rule made from the list tenant.nu's check-objects reads..."
+	assert equal (schema '#TenantProfileFields') [seccompProfile appArmorProfile]
+	for policy in [pods templates] {
+		for r in (pod-rules) {
+			let rule = (one-rule $policy $r.says)
+			for i in $r.items { assert ($rule | str contains $i) $"($policy): ($r.says): ($i)" }
+		}
+		for says in ["securityContext flag of privileged" "no procMount but" "publish no port on the node" "Unconfined seccompProfile" "Unconfined appArmorProfile"] {
+			let rule = (one-rule $policy $says)
+			for list in [containers initContainers ephemeralContainers] { assert ($rule | str contains $"variables.spec.($list).all") $"($policy): ($says): ($list)" }
+		}
+		for says in ["Unconfined seccompProfile" "Unconfined appArmorProfile"] { assert ((one-rule $policy $says) | str contains "variables.spec.securityContext.") $"($policy): ($says): the pod's own" }
+		assert equal (rules $policy "sha256 digest") [$"variables.images.all\(i, i.matches\('(schema '#TenantImageDigest')'\)\)"] "the digest is the schema's"
+	}
 }
 
 def test_services_and_secrets [] {
@@ -574,6 +606,12 @@ const offline_only = [
 	"a pod whose ephemeral container runs an image outside the registry's path, by digest"
 	"a pod whose ephemeral container leaves allowPrivilegeEscalation unset"
 	"a pod whose ephemeral container adds a capability"
+	"a pod whose ephemeral container is privileged"
+	"a pod whose ephemeral container sets an Unconfined seccompProfile"
+	"a pod whose container sets procMount Unmasked"
+	"a pod whose init container sets procMount Unmasked"
+	"a pod whose ephemeral container sets procMount Unmasked"
+	"a deployment whose container sets procMount Unmasked"
 	"a service account token Secret with no service account annotation"
 	"a pod with a runtimeClassName"
 	"a Cluster with an imageCatalogRef"
@@ -700,8 +738,53 @@ def cases [ns: string]: nothing -> list {
 	let guarded = "read no Secret that holds"
 	let es = {|name: string, spec: record| {apiVersion: "external-secrets.io/v1beta1", kind: ExternalSecret, metadata: {name: $name, namespace: $ns}, spec: ({target: {name: $name, creationPolicy: Owner}} | merge $spec)} }
 	let gen = {|spec: record| {apiVersion: "generators.external-secrets.io/v1alpha1", kind: Password, metadata: {name: gen, namespace: $ns}, spec: ({digits: 8, symbols: 0, allowRepeat: true} | merge $spec)} }
+	# PRONTO-2124: the host namespaces, privilege, procMount, hostPort and Unconfined profiles. A container with `sc` as its securityContext (beside allowPrivilegeEscalation: false), and with ports `ports`.
+	let ctr = {|name: string, sc: record, ports: list| {name: $name, image: $own, securityContext: ($safe | merge $sc), ports: $ports} }
+	let ctr_plain = {|name: string, sc: record| {name: $name, image: $own, securityContext: ($safe | merge $sc)} }
+	let ns_rule = "none of the node's namespaces"
+	let priv_rule = "securityContext flag of privileged"
+	let proc_rule = "no procMount but"
+	let port_rule = "publish no port on the node"
+	let seccomp_rule = "Unconfined seccompProfile"
+	let apparmor_rule = "Unconfined appArmorProfile"
+	let note_rule = "unconfined AppArmor annotation"
+	let confined = {seccompProfile: {type: RuntimeDefault}, appArmorProfile: {type: RuntimeDefault}, privileged: false, procMount: Default}
 	let precise = [
 		[what obj says rule];
+		["a pod that sets every refused field to what a tenant may" (do $pod {hostNetwork: false, hostPID: false, hostIPC: false, securityContext: {seccompProfile: {type: RuntimeDefault}, appArmorProfile: {type: RuntimeDefault}}, containers: [(do $ctr c $confined [{containerPort: 80}])], initContainers: [(do $ctr_plain i $confined)]}) "" ""]
+		["a deployment that sets every refused field to what a tenant may" (do $deploy {hostNetwork: false, hostPID: false, hostIPC: false, securityContext: {seccompProfile: {type: RuntimeDefault}, appArmorProfile: {type: RuntimeDefault}}, containers: [(do $ctr c $confined [{containerPort: 80}])], initContainers: [(do $ctr_plain i $confined)]}) "" ""]
+		["a pod with an AppArmor annotation that confines the container" (do $podmeta {annotations: {"container.apparmor.security.beta.kubernetes.io/c": "runtime/default"}}) "" ""]
+		["a pod that shares the node's network" (do $pod {hostNetwork: true}) pods $ns_rule]
+		["a pod that shares the node's process namespace" (do $pod {hostPID: true}) pods $ns_rule]
+		["a pod that shares the node's IPC namespace" (do $pod {hostIPC: true}) pods $ns_rule]
+		["a deployment that shares the node's network" (do $deploy {hostNetwork: true}) templates $ns_rule]
+		["a deployment that shares the node's process namespace" (do $deploy {hostPID: true}) templates $ns_rule]
+		["a deployment that shares the node's IPC namespace" (do $deploy {hostIPC: true}) templates $ns_rule]
+		["a pod whose container is privileged" (do $pod {containers: [(do $ctr_plain c {privileged: true})]}) pods $priv_rule]
+		["a pod whose init container is privileged" (do $pod {initContainers: [(do $ctr_plain i {privileged: true})]}) pods $priv_rule]
+		["a pod whose ephemeral container is privileged" (do $pod {ephemeralContainers: [(do $ctr_plain e {privileged: true})]}) pods $priv_rule]
+		["a deployment whose container is privileged" (do $deploy {containers: [(do $ctr_plain c {privileged: true})]}) templates $priv_rule]
+		["a deployment whose init container is privileged" (do $deploy {initContainers: [(do $ctr_plain i {privileged: true})]}) templates $priv_rule]
+		["a pod whose container sets procMount Unmasked" (do $pod {containers: [(do $ctr_plain c {procMount: Unmasked})]}) pods $proc_rule]
+		["a pod whose init container sets procMount Unmasked" (do $pod {initContainers: [(do $ctr_plain i {procMount: Unmasked})]}) pods $proc_rule]
+		["a pod whose ephemeral container sets procMount Unmasked" (do $pod {ephemeralContainers: [(do $ctr_plain e {procMount: Unmasked})]}) pods $proc_rule]
+		["a deployment whose container sets procMount Unmasked" (do $deploy {containers: [(do $ctr_plain c {procMount: Unmasked})]}) templates $proc_rule]
+		["a pod whose container sets a hostPort" (do $pod {containers: [(do $ctr c {} [{containerPort: 80, hostPort: 8080}])]}) pods $port_rule]
+		["a pod whose init container sets a hostPort" (do $pod {initContainers: [(do $ctr i {} [{containerPort: 80, hostPort: 8080}])]}) pods $port_rule]
+		["a deployment whose container sets a hostPort" (do $deploy {containers: [(do $ctr c {} [{containerPort: 80, hostPort: 8080}])]}) templates $port_rule]
+		["a pod that sets an Unconfined seccompProfile for itself" (do $pod {securityContext: {seccompProfile: {type: Unconfined}}}) pods $seccomp_rule]
+		["a pod whose container sets an Unconfined seccompProfile" (do $pod {containers: [(do $ctr_plain c {seccompProfile: {type: Unconfined}})]}) pods $seccomp_rule]
+		["a pod whose init container sets an Unconfined seccompProfile" (do $pod {initContainers: [(do $ctr_plain i {seccompProfile: {type: Unconfined}})]}) pods $seccomp_rule]
+		["a pod whose ephemeral container sets an Unconfined seccompProfile" (do $pod {ephemeralContainers: [(do $ctr_plain e {seccompProfile: {type: Unconfined}})]}) pods $seccomp_rule]
+		["a deployment that sets an Unconfined seccompProfile for its pods" (do $deploy {securityContext: {seccompProfile: {type: Unconfined}}}) templates $seccomp_rule]
+		["a deployment whose container sets an Unconfined seccompProfile" (do $deploy {containers: [(do $ctr_plain c {seccompProfile: {type: Unconfined}})]}) templates $seccomp_rule]
+		["a pod that sets an Unconfined appArmorProfile for itself" (do $pod {securityContext: {appArmorProfile: {type: Unconfined}}}) pods $apparmor_rule]
+		["a pod whose container sets an Unconfined appArmorProfile" (do $pod {containers: [(do $ctr_plain c {appArmorProfile: {type: Unconfined}})]}) pods $apparmor_rule]
+		["a pod whose init container sets an Unconfined appArmorProfile" (do $pod {initContainers: [(do $ctr_plain i {appArmorProfile: {type: Unconfined}})]}) pods $apparmor_rule]
+		["a deployment that sets an Unconfined appArmorProfile for its pods" (do $deploy {securityContext: {appArmorProfile: {type: Unconfined}}}) templates $apparmor_rule]
+		["a deployment whose container sets an Unconfined appArmorProfile" (do $deploy {containers: [(do $ctr_plain c {appArmorProfile: {type: Unconfined}})]}) templates $apparmor_rule]
+		["a pod with an unconfined AppArmor annotation" (do $podmeta {annotations: {"container.apparmor.security.beta.kubernetes.io/c": "unconfined"}}) pods $note_rule]
+		["a deployment whose pods carry an unconfined AppArmor annotation" (do $deploymeta {annotations: {"container.apparmor.security.beta.kubernetes.io/c": "unconfined"}}) templates $note_rule]
 		["a pod that reads a superuser Secret by envFrom" (do $pod {containers: [{name: c, image: $own, securityContext: $safe, envFrom: [{secretRef: {name: app-db-superuser}}]}]}) pods $guarded]
 		["a pod that mounts a superuser Secret in a projected volume" (do $pod {volumes: [{name: p, projected: {sources: [{secret: {name: app-db-postgres}}]}}]}) pods $guarded]
 		["a pod that reads a superuser Secret by env in an init container" (do $pod {initContainers: [{name: i, image: $own, securityContext: $safe, env: [$secret_env]}]}) pods $guarded]
@@ -1156,6 +1239,30 @@ def test_the_offline_evaluation_catches_mistakes [] {
 	rm -rf $k.dir
 	assert equal $broken [] ($broken | str join "\n")
 	assert equal $missed [] $"the offline run stayed green for: ($missed | str join '; ')"
+}
+
+# PRONTO-2124: a pod rule taken out of its policy turns each of its cases red (the case is no longer refused, nor by that rule), the cases of every other rule staying as they were.
+def test_removing_a_pod_rule_fails_its_cases [] {
+	print "test taking each of the node-namespace, privilege, procMount, hostPort and profile rules out of the pods and templates policies turns every case that names it red..."
+	let objects = (schema $"\(#TenantAdmission & {label: \"($label)\", name: \"($policy_prefix)\"}).objects")
+	let k = (kyverno-cli)
+	let named = (cases $tenant_ns | upsert rule {|c| $c.rule? | default "" } | where rule != "")
+	mut missed = []
+	for policy in [pods templates] {
+		for r in (pod-rules) {
+			let wanted = ($named | where {|c| $c.says == $policy and $c.rule == $r.says })
+			if ($wanted | is-empty) { $missed = ($missed | append $"no case of ($policy) names the rule '($r.says)'"); continue }
+			let without = ($objects | each {|o|
+				if $o.kind == "ValidatingAdmissionPolicy" and $o.metadata.name == $"($policy_prefix)-engine-($policy)" { $o | update spec.validations {|p| $p.spec.validations | where {|v| not ($v.message | str contains $r.says) } } } else { $o }
+			})
+			let got = (try { offline-check $k $without $policy } catch {|e| [$"did not run: ($e.msg | str substring 0..200)"] })
+			for c in $wanted {
+				if not ($got | any {|x| $x | str starts-with $c.what }) { $missed = ($missed | append $"($policy) without '($r.says)': '($c.what)' stayed green") }
+			}
+		}
+	}
+	rm -rf $k.dir
+	assert equal $missed [] ($missed | str join "\n")
 }
 
 # PRONTO-2624: a generator-backed ExternalSecret that exists is refused a change of its labels, annotations or spec; its status, a delete and the controller's own writes pass.

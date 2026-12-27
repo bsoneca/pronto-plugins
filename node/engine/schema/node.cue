@@ -399,6 +399,22 @@ import (
 // The pod fields that give a tenant's pod the node's own namespaces.
 #TenantRefusedHostFields: ["hostNetwork", "hostPID", "hostIPC"]
 
+// What a tenant's containers (and init and ephemeral ones) never set in their securityContext or ports, and the settings of a pod or a container that are no tenant's. One list for each rule,
+// read by tenant.nu's check-objects and by the cluster's admission policies (#TenantAdmission).
+// The securityContext flags a container never sets to true.
+#TenantRefusedContainerFlags: ["privileged"]
+// The only procMount a container may set (an absent one is the default).
+#TenantProcMount: "Default"
+// The fields of a container's ports that take a port of the node.
+#TenantRefusedPortFields: ["hostPort"]
+// The securityContext profiles of a pod and of a container, and the type of each that a tenant never sets.
+#TenantProfileFields: ["seccompProfile", "appArmorProfile"]
+#TenantRefusedProfileType: "Unconfined"
+// The pod annotation prefix that sets a container's AppArmor profile, and the value of it that is no profile (compared without case).
+#TenantAppArmorNote: {prefix: "container.apparmor.security.beta.kubernetes.io/", unconfined: "unconfined"}
+// An image of a tenant is pinned by its sha256 digest: it ends with this (a regular expression).
+#TenantImageDigest: "@sha256:[0-9a-f]{64}$"
+
 // The longest a stopping instance may wait, in seconds (stopDelay and smartShutdownTimeout): a tenant's pod stops in half an hour at most.
 #TenantMaxStopSeconds: 1800
 // PRONTO-2918: the switchoverDelay a multi-instance Cluster renders. CloudNativePG's default (3600 s) is how long a switchover waits for the old primary's fast shutdown;
@@ -527,6 +543,17 @@ import (
 		out: "\(#l).all(c, (!has(c.env) || c.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) || !\((_guarded & {#n: "e.valueFrom.secretKeyRef.name"}).out))) && (!has(c.envFrom) || c.envFrom.all(e, !has(e.secretRef) || !\((_guarded & {#n: "e.secretRef.name"}).out))))"
 	}
 	_volumes: strings.Join([for t in #TenantVolumeTypes {"has(v.\(t))"}], " || ")
+	// A CEL condition `#p` (on a container `c`) held by every container, init and ephemeral ones too. An absent list or securityContext is no error: a field a container does not set is not one it sets.
+	_eachContainer: {
+		#p: string
+		out: "variables.spec.containers.all(c, \(#p)) && (!has(variables.spec.initContainers) || variables.spec.initContainers.all(c, \(#p))) && (!has(variables.spec.ephemeralContainers) || variables.spec.ephemeralContainers.all(c, \(#p)))"
+	}
+	// `c.securityContext.<f>` is absent, or `ok` says it is allowed (`#v` stands for the field).
+	_ctxField: {
+		#f:  string
+		#ok: string
+		out: "(!has(c.securityContext) || !has(c.securityContext.\(#f)) || \(strings.Replace(#ok, "#v", "c.securityContext.\(#f)", -1)))"
+	}
 
 	// Whether a Postgres setting `v` (a string) holds to the bound of its #TenantParameters rule, said in CEL as `parameter-value` reads it (tenant.nu): an integer, a number, a
 	// size in kB (kB, MB, GB, TB), a time in ms (ms, s, min, h, d), or one of a few words.
@@ -571,7 +598,7 @@ import (
 				]
 				validations: [
 					{expression: "variables.images.all(i, i.startsWith('\(registry)/' + request.namespace + '/'))", message: "a tenant's containers run images from its own namespace's path in the node's registry alone"},
-					{expression: "variables.images.all(i, i.matches('@sha256:[0-9a-f]{64}$'))", message: "a tenant's containers run images pinned by their sha256 digest"},
+					{expression: "variables.images.all(i, i.matches('\(#TenantImageDigest)'))", message: "a tenant's containers run images pinned by their sha256 digest"},
 					{expression: "variables.accounts.all(a, !(a in [\(_quoted.accounts)]) && !a.endsWith('\(#TenantAccountSuffix)'))", message: "a tenant's pods never run as the publisher's, the builder's or the provisioner's account, nor as a database's own (<cluster>\(#TenantAccountSuffix))"},
 					{expression: "!has(variables.spec.runtimeClassName) && !has(variables.spec.priorityClassName) && (!has(variables.spec.hostUsers) || variables.spec.hostUsers)", message: "a tenant's pods set no runtime class, no priority class and no user namespace"},
 					{expression: "size(variables.sidecarNotes) == 0", message: "a tenant's pods leave Dapr's sidecar (its image, resources and ports) to the platform"},
@@ -580,6 +607,14 @@ import (
 					{expression: "variables.spec.containers.all(c, has(c.securityContext) && has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation == false) && (!has(variables.spec.initContainers) || variables.spec.initContainers.all(c, has(c.securityContext) && has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation == false)) && (!has(variables.spec.ephemeralContainers) || variables.spec.ephemeralContainers.all(c, has(c.securityContext) && has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation == false))", message: "a tenant's containers say allowPrivilegeEscalation: false"},
 					{expression: "\((_containerSecrets & {#l: "variables.spec.containers"}).out) && (!has(variables.spec.initContainers) || \((_containerSecrets & {#l: "variables.spec.initContainers"}).out)) && (!has(variables.spec.ephemeralContainers) || \((_containerSecrets & {#l: "variables.spec.ephemeralContainers"}).out)) && (!has(variables.spec.volumes) || variables.spec.volumes.all(v, (!has(v.secret) || !\((_guarded & {#n: "v.secret.secretName"}).out)) && (!has(v.projected) || !has(v.projected.sources) || v.projected.sources.all(s, !has(s.secret) || !\((_guarded & {#n: "s.secret.name"}).out)))))", message: "a tenant's pods read no Secret that holds a database's superuser password, by env, envFrom or volume (#TenantGuardedSecretSuffixes)"},
 					{expression: "variables.containerCaps.all(a, size(a) == 0)", message: "a tenant's containers add no capabilities"},
+					{expression: strings.Join([for f in #TenantRefusedHostFields {"(!has(variables.spec.\(f)) || !variables.spec.\(f))"}], " && "), message: "a tenant's pods use none of the node's namespaces (\(strings.Join(#TenantRefusedHostFields, ", ")))"},
+					{expression: (_eachContainer & {#p: strings.Join([for f in #TenantRefusedContainerFlags {(_ctxField & {#f: f, #ok: "!#v"}).out}], " && ")}).out, message: "a tenant's containers set no securityContext flag of \(strings.Join(#TenantRefusedContainerFlags, ", ")) to true"},
+					{expression: (_eachContainer & {#p: (_ctxField & {#f: "procMount", #ok: "#v == '\(#TenantProcMount)'"}).out}).out, message: "a tenant's containers set no procMount but \(#TenantProcMount)"},
+					{expression: (_eachContainer & {#p: "(!has(c.ports) || c.ports.all(p, \(strings.Join([for f in #TenantRefusedPortFields {"!has(p.\(f))"}], " && "))))"}).out, message: "a tenant's containers publish no port on the node (\(strings.Join(#TenantRefusedPortFields, ", ")))"},
+					for f in #TenantProfileFields {
+						{expression: "(!has(variables.spec.securityContext) || !has(variables.spec.securityContext.\(f)) || variables.spec.securityContext.\(f).type != '\(#TenantRefusedProfileType)') && \((_eachContainer & {#p: (_ctxField & {#f: f, #ok: "#v.type != '\(#TenantRefusedProfileType)'"}).out}).out)", message: "a tenant's pods and containers set no \(#TenantRefusedProfileType) \(f)"}
+					},
+					{expression: "(!has(\(#meta).annotations) || \(#meta).annotations.all(k, !k.startsWith('\(#TenantAppArmorNote.prefix)') || \(#meta).annotations[k].lowerAscii() != '\(#TenantAppArmorNote.unconfined)'))", message: "a tenant's pods set no \(#TenantAppArmorNote.unconfined) AppArmor annotation (\(#TenantAppArmorNote.prefix)<container>)"},
 					{expression: strings.Join([for m in #metas {"(\(strings.Join([for f in #TenantRefusedMetadata {"!has(\(m).\(f))"}], " && ")))"}], " && "), message: "a tenant's pods leave \(strings.Join(#TenantRefusedMetadata, " and ")) to the engine"},
 				]
 			}

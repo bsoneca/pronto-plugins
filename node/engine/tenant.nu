@@ -718,6 +718,13 @@ export def check-objects [objects: list, node: record, kinds: list<string>, live
 	let label_prefixes = (schema-export '#TenantRefusedLabelPrefixes')
 	let volume_types = (schema-export '#TenantVolumeTypes')
 	let sidecar_prefixes = (schema-export '#TenantRefusedAnnotationPrefixes')
+	let container_flags = (schema-export '#TenantRefusedContainerFlags')
+	let proc_mount = (schema-export '#TenantProcMount')
+	let port_fields = (schema-export '#TenantRefusedPortFields')
+	let profile_fields = (schema-export '#TenantProfileFields')
+	let profile_type = (schema-export '#TenantRefusedProfileType')
+	let apparmor_note = (schema-export '#TenantAppArmorNote')
+	let image_digest = (schema-export '#TenantImageDigest')
 	# the database operator names a Cluster's service account after the Cluster, and a Cluster is named as its author likes: every Cluster's
 	# name is an account no pod of the release runs as (and the release's own is `<release>-db`, nothing else)
 	let clusters = ($objects | where {|o| ($o.kind? | default "") == "Cluster" } | each {|o| $o.metadata?.name? | default "" } | append $live | uniq)
@@ -938,26 +945,24 @@ export def check-objects [objects: list, node: record, kinds: list<string>, live
 				let other = ($kinds | where {|k| $k not-in $volume_types })
 				if ($other | is-not-empty) { $why = ($why | append $"($id) mounts the volume ($v.name? | default '?') of type ($other | str join ', '), which a tenant's pod may not") }
 			}
-			if ($spec.securityContext?.seccompProfile?.type? | default "") == "Unconfined" { $why = ($why | append $"($id) runs with an Unconfined seccomp profile") }
-			if ($spec.securityContext?.appArmorProfile?.type? | default "") == "Unconfined" { $why = ($why | append $"($id) runs with an Unconfined AppArmor profile") }
+			for f in $profile_fields { if ($spec.securityContext? | default {} | get -o $f | default {} | get -o type) == $profile_type { $why = ($why | append $"($id) sets a ($profile_type) ($f)") } }
 			let notes = ($o.spec?.template?.metadata?.annotations? | default {})
 			# Dapr's sidecar is the platform's: its image, resources and ports are not a tenant's to choose
 			let sidecar = ($notes | columns | where {|k| $sidecar_prefixes | any {|p| $k | str starts-with $p } })
 			if ($sidecar | is-not-empty) { $why = ($why | append $"($id) sets the Dapr sidecar annotation\(s\) ($sidecar | str join ', ')") }
-			if ($notes | transpose k v | any {|a| ($a.k | str starts-with "container.apparmor.security.beta.kubernetes.io/") and (($a.v | into string | str lowercase) == "unconfined") }) { $why = ($why | append $"($id) runs with an unconfined AppArmor profile") }
+			if ($notes | transpose k v | any {|a| ($a.k | str starts-with $apparmor_note.prefix) and (($a.v | into string | str lowercase) == $apparmor_note.unconfined) }) { $why = ($why | append $"($id) runs with an unconfined AppArmor profile") }
 			let containers = (($spec.containers? | default []) | append ($spec.initContainers? | default []) | append ($spec.ephemeralContainers? | default []))
 			for c in $containers {
 				let image = ($c.image? | default "")
-				if not ($image | str starts-with $prefix) { $why = ($why | append $"($id) container ($c.name? | default '?') runs ($image), not an image under ($prefix)") } else if not ($image =~ '@sha256:[0-9a-f]{64}$') { $why = ($why | append $"($id) container ($c.name? | default '?') runs ($image), which is pinned by tag alone: a tenant's image carries its sha256 digest") }
-				if ($c.securityContext?.procMount? | default "Default") != "Default" { $why = ($why | append $"($id) container ($c.name? | default '?') sets procMount ($c.securityContext.procMount)") }
-				if ($c.securityContext?.privileged? | default false) == true { $why = ($why | append $"($id) container ($c.name? | default '?') is privileged") }
+				if not ($image | str starts-with $prefix) { $why = ($why | append $"($id) container ($c.name? | default '?') runs ($image), not an image under ($prefix)") } else if not ($image =~ $image_digest) { $why = ($why | append $"($id) container ($c.name? | default '?') runs ($image), which is pinned by tag alone: a tenant's image carries its sha256 digest") }
+				if ($c.securityContext?.procMount? | default $proc_mount) != $proc_mount { $why = ($why | append $"($id) container ($c.name? | default '?') sets procMount ($c.securityContext.procMount)") }
+				for f in $container_flags { if ($c.securityContext? | default {} | get -o $f | default false) == true { $why = ($why | append $"($id) container ($c.name? | default '?') sets ($f)") } }
 				# Absent is not false: the API server lets a container escalate unless it says it may not. `harden-objects` says so before this runs.
 				let escalation = ($c.securityContext?.allowPrivilegeEscalation? | default null)
 				if $escalation == true { $why = ($why | append $"($id) container ($c.name? | default '?') allows privilege escalation") } else if $escalation != false { $why = ($why | append $"($id) container ($c.name? | default '?') does not set allowPrivilegeEscalation: false") }
 				if ($c.securityContext?.capabilities?.add? | default [] | is-not-empty) { $why = ($why | append $"($id) container ($c.name? | default '?') adds capabilities") }
-				if ($c.ports? | default [] | any {|p| ($p | get -o hostPort | default null) != null }) { $why = ($why | append $"($id) container ($c.name? | default '?') sets a hostPort") }
-				if ($c.securityContext?.seccompProfile?.type? | default "") == "Unconfined" { $why = ($why | append $"($id) container ($c.name? | default '?') runs with an Unconfined seccomp profile") }
-				if ($c.securityContext?.appArmorProfile?.type? | default "") == "Unconfined" { $why = ($why | append $"($id) container ($c.name? | default '?') runs with an Unconfined AppArmor profile") }
+				for f in $port_fields { if ($c.ports? | default [] | any {|p| ($p | get -o $f | default null) != null }) { $why = ($why | append $"($id) container ($c.name? | default '?') sets a ($f)") } }
+				for f in $profile_fields { if ($c.securityContext? | default {} | get -o $f | default {} | get -o type) == $profile_type { $why = ($why | append $"($id) container ($c.name? | default '?') sets a ($profile_type) ($f)") } }
 			}
 		}
 		$why
