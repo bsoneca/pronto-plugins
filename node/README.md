@@ -609,6 +609,7 @@ so a bound every node needs is written here once, with defaults, and each reposi
 
 - `schema/host.cue`: `#Host`, with `dockerGC` (the Docker cleanup's age, tag pattern, build-cache and total caps, schedule) `imageCron` (cron files the node's image ships that this node retires; none by default) and, opt-in, `kubelet`, `daprHeal`, `diskWatch`, `critical`, `registries` and `dapr`.
   A repository unifies `#Host` with its values; CUE refuses a cap at or under the cache, an age under one hour, a pattern with a quote.
+- `host.nu apply` (PRONTO-2102): the installed files and folders belong to root, and root's group as the machine names it (`root` on a Linux node, `wheel` on a Mac), whoever runs it: a file or folder owned by anyone else is drift under `--check`, with `--node` (through sudo) and without it. Without `--node` and `--root` it changes this machine's own `/etc` and `/usr/local`, so it must run as root (`sudo`), `--check` too: run as anyone else it refuses at once, before it reads or changes a path. `--root <dir>` (a staging folder, as the tests use) puts every path under the folder and compares the user who runs it alone, group aside.
 - `docker-gc.sh`: a static script. Each release@k8s bakes its images with the node's dockerd, tags them `localhost:<port>/...` and
   pushes them to the node's registry; nothing removed them until Docker held 200G and the node went down. The timer's job removes tags
   last tagged over `minAgeHours` ago (by reference, never forced, so an image a container uses stays; a tag time it cannot read keeps the image),

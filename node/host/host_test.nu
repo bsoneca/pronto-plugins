@@ -5,7 +5,7 @@
 # systemctl, and docker-gc.sh run by bash against a stand-in docker. Nothing here touches a node.
 
 use std/assert
-use host.nu [render apply system-slice-weight-drift mode-and-owner-match]
+use host.nu [render apply system-slice-weight-drift mode-and-owner-match files-owner]
 
 const here = path self | path dirname
 
@@ -28,6 +28,10 @@ def main [] {
 	test_an_invalid_host_leaves_the_root_untouched
 	test_a_link_or_a_plain_file_at_a_folder_path_is_refused
 	test_the_mode_and_owner_comparison_of_a_node
+	test_the_files_belong_to_root_unless_a_root_folder_stands_in
+	test_apply_by_a_user_who_is_not_root_refuses_before_any_read_or_write
+	test_a_failed_id_is_an_error_and_a_root_that_is_slash_is_refused
+	test_apply_to_a_node_expects_root_as_the_owner_of_every_file_and_folder
 	test_a_hand_edited_host_cannot_carry_a_quote_into_the_files
 	test_an_invalid_reference_pattern_is_refused
 	test_a_failed_job_makes_apply_exit_non_zero
@@ -568,6 +572,49 @@ def test_the_mode_and_owner_comparison_of_a_node [] {
 	assert (not (mode-and-owner-match "755 someone:root" "755" "root:root" "")) "a wrong user"
 	assert (mode-and-owner-match "755 bruno:staff" "755" "bruno:wheel" "/r") "under --root the group may differ"
 	assert (not (mode-and-owner-match "755 other:wheel" "755" "bruno:wheel" "/r")) "under --root the user may not"
+	assert (not (mode-and-owner-match "755 operator:staff" "755" "root:root" "")) "a file the operator owns is not root's"
+}
+
+# A stand-in id that answers for a user (uid, name, group), and for root (`id -un 0`, `id -gn 0`) with the root group of the
+# machine it plays; a stand-in sudo that runs its command as root; a stand-in ssh that runs the remote command here.
+def fake-who [dir: string, root_group: string] {
+	mkdir ($dir | path join bin)
+	'#!/bin/sh
+case "$1" in
+	-u) echo "${FAKE_UID:-1000}" ;;
+	-un) if [ -n "$2" ]; then echo root; else echo "${FAKE_USER:-operator}"; fi ;;
+	-gn) if [ -n "$2" ]; then echo "$ROOT_GROUP"; else echo "${FAKE_GROUP:-staff}"; fi ;;
+esac
+' | save --raw --force ($dir | path join bin id)
+	'#!/bin/sh
+FAKE_UID=0 FAKE_USER=root FAKE_GROUP=$ROOT_GROUP exec "$@"
+' | save --raw --force ($dir | path join bin sudo)
+	'#!/bin/sh
+for last; do :; done
+exec sh -c "$last"
+' | save --raw --force ($dir | path join bin ssh)
+	chmod 755 ($dir | path join bin id) ($dir | path join bin sudo) ($dir | path join bin ssh)
+}
+
+def test_the_files_belong_to_root_unless_a_root_folder_stands_in [] {
+	print "test the owner is root's, whoever runs it, locally and with --node; under --root it is the user's; a local apply that is not root is refused..."
+	let dir = (tmp)
+	for group in ["root" "wheel"] {
+		fake-who $dir $group
+		with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')", ROOT_GROUP: $group} {
+			with-env {FAKE_UID: "0", FAKE_USER: "root", FAKE_GROUP: $group} {
+				assert equal (files-owner "" "") $"root:($group)" "run as root, here"
+			}
+			# An operator who is not root: the owner is still root's, over ssh and sudo.
+			assert equal (files-owner "ops@node" "") $"root:($group)" "run by an operator, with --node"
+			let msg = (try { files-owner "" ""; "accepted" } catch {|e| $e.msg })
+			assert str contains $msg "must run as root"
+			assert str contains $msg "nothing was changed"
+			# A staging folder: the user who runs it.
+			assert equal (files-owner "" "/stage") "operator:staff" "--root, here"
+		}
+	}
+	rm -rf $dir
 }
 
 def test_a_hand_edited_host_cannot_carry_a_quote_into_the_files [] {
@@ -1581,5 +1628,119 @@ def test_a_link_is_never_retired_and_a_retired_copy_is_never_overwritten [] {
 		apply (with-cron ["/etc/cron.hourly/free"]) --root $root | ignore
 		assert (($root + "/etc/cron.hourly/odd" | path type) == "symlink") "the link is restored"
 	}
+	rm -rf $dir
+}
+
+# A stand-in bash (first in PATH) that answers only the question of who runs it, logs every other script it is given in $BASH_LOG
+# and exits 1 without running it, so even a broken apply cannot reach the real /etc or systemd. Returns the log's path.
+def fake-bash-that-logs [dir: string]: nothing -> string {
+	fake-who $dir "root"
+	let log = ($dir | path join bash.log)
+	"" | save --raw --force $log
+	'#!/bin/sh
+case "$2" in
+	*"id -u"*) exec /bin/bash "$@" ;;
+	*) printf "%s\n" "$2" >> "$BASH_LOG"; exit 1 ;;
+esac
+' | save --raw --force ($dir | path join bin bash)
+	chmod 755 ($dir | path join bin bash)
+	$log
+}
+
+# apply itself, here, without --root or --node, run by a user who is not root, with --check and without: it refuses, and not one
+# script reaches the shell.
+def test_apply_by_a_user_who_is_not_root_refuses_before_any_read_or_write [] {
+	print "test apply here, not as root, refuses with and without --check before it reads or writes a path..."
+	let dir = (tmp)
+	let log = (fake-bash-that-logs $dir)
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')", BASH_LOG: $log, ROOT_GROUP: "root"} {
+		for check in [true false] {
+			let msg = (try { if $check { apply (defaults) --check } else { apply (defaults) }; "accepted" } catch {|e| $e.msg })
+			assert str contains $msg "must run as root" $"check ($check): ($msg)"
+		}
+	}
+	assert equal (open --raw $log) "" "no script was run after the refusal"
+	rm -rf $dir
+}
+
+def test_a_failed_id_is_an_error_and_a_root_that_is_slash_is_refused [] {
+	print "test an id that fails is an error, not an owner of ':'; a --root that resolves to / is refused before anything is read..."
+	let dir = (tmp)
+	let log = (fake-bash-that-logs $dir)
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')", BASH_LOG: $log, ROOT_GROUP: "root"} {
+		for root in ["/stage" ""] {
+			'#!/bin/sh
+exit 1
+' | save --raw --force ($dir | path join bin id)
+			let msg = (try { files-owner "" $root | ignore; "accepted" } catch {|e| $e.msg })
+			assert str contains $msg "asking who the files belong to failed" $"root ($root): ($msg)"
+		}
+		fake-who $dir "root"
+		for root in ["/" "//" "/."] {
+			for check in [true false] {
+				let msg = (try { if $check { apply (defaults) --check --root $root } else { apply (defaults) --root $root }; "accepted" } catch {|e| $e.msg })
+				assert str contains $msg "resolves to /" $"root ($root): ($msg)"
+			}
+		}
+	}
+	assert equal (open --raw $log) "" "nothing was read or written for a root of /"
+	rm -rf $dir
+}
+
+# A node as apply meets it with --node and no --root, every path put into $dir/root: a stand-in ssh that rewrites /etc/, /usr/local/,
+# /var/lib/ and /sys/fs there and refuses (exit 1, logged) any script that still holds another real path, with a stand-in sudo, id,
+# stat (the mode is real; the owner is root's unless $dir/owners says another), chown (which writes there) and systemctl.
+def fake-node [dir: string] {
+	fake-who $dir "root"
+	fake-systemctl $dir
+	mkdir ($dir | path join owners)
+	'#!/bin/sh
+for last; do :; done
+q=$(printf "\\047")
+s=$(printf "%s" "$last" | sed -e "s|/etc/|$NODE_FS/etc/|g" -e "s|/usr/local/|$NODE_FS/usr/local/|g" -e "s|/var/lib/|$NODE_FS/var/lib/|g" -e "s|/sys/fs|$NODE_FS/sys/fs|g")
+if printf "%s" "$s" | sed "s|$NODE_FS/[^ $q\"]*||g" | grep -Eq "/(etc|usr|var|sys)/"; then printf "%s\n" "$s" >> "$REAL_LOG"; echo "a real path" >&2; exit 1; fi
+exec sh -c "$s"
+' | save --raw --force ($dir | path join bin ssh)
+	'#!/bin/sh
+case "$1" in -c | -f) p="$3" ;; *) exit 1 ;; esac
+mode=$(/usr/bin/stat -c %a "$p" 2>/dev/null || /usr/bin/stat -f %Lp "$p") || exit 1
+k=$(printf "%s" "$p" | tr / _)
+if [ -f "$OWNERS_DIR/$k" ]; then o=$(cat "$OWNERS_DIR/$k"); else o="root:$ROOT_GROUP"; fi
+echo "$mode $o"
+' | save --raw --force ($dir | path join bin stat)
+	'#!/bin/sh
+printf "%s" "$1" > "$OWNERS_DIR/$(printf "%s" "$2" | tr / _)"
+' | save --raw --force ($dir | path join bin chown)
+	chmod 755 ($dir | path join bin ssh) ($dir | path join bin stat) ($dir | path join bin chown)
+	"" | save --raw --force ($dir | path join real-path.log)
+}
+
+def test_apply_to_a_node_expects_root_as_the_owner_of_every_file_and_folder [] {
+	print "test apply --node (no --root), run by an operator: a clean second run, and a file or folder of the operator's or of another group is drift..."
+	let dir = (tmp)
+	fake-node $dir
+	let fs = ($dir | path join root)
+	let owners = ($dir | path join owners)
+	let key = {|p: string| $owners | path join ($p | str replace --all "/" "_") }
+	let files = [($fs + "/etc/pronto/docker-gc.env") ($fs + "/usr/local/lib/pronto/docker-gc.sh")]
+	let folders = [($fs + "/etc/pronto") ($fs + "/usr/local/lib/pronto")]
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')", NODE_FS: $fs, REAL_LOG: ($dir | path join real-path.log), OWNERS_DIR: $owners, ROOT_GROUP: "root"} {
+		let first = (apply (defaults) --node "ops@node")
+		assert equal ($first | length) 5
+		assert equal (apply (defaults) --check --node "ops@node") [] "a clean second run finds no drift"
+		for p in ($files ++ $folders) {
+			for who in ["operator:staff" "root:other" "operator:root"] {
+				$who | save --raw --force (do $key $p)
+				let drift = (apply (defaults) --check --node "ops@node")
+				assert equal ($drift | length) 1 $"($p) as ($who)"
+				assert str contains ($drift | first) ($p | str replace $fs "") "the node's own path"
+				assert str contains ($drift | first) $who
+				assert str contains ($drift | first) "root:root" "names root as the expected owner"
+				rm -f (do $key $p)
+			}
+		}
+		assert equal (apply (defaults) --check --node "ops@node") [] "and clean again"
+	}
+	assert equal (open --raw ($dir | path join real-path.log)) "" "no script held a real path"
 	rm -rf $dir
 }
