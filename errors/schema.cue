@@ -108,7 +108,7 @@ import "strings"
 						actors: eli: {name: "Eli", expectPageErrors: ["scenario-throw-{run}"]}
 						steps: [
 							{by: "eli", open: "/?probe={run}", flag: E.flag},
-							{by: "eli", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, matches: "\"id\"", sent: "\"release\":\"[0-9a-f]{12}\".*\"request\":\\{\"url\":\"https?://[^\"?#]+\"\\}", when: {throw: "scenario-throw-{run}"}}, why: "the uncaught error is one envelope to the door's own address, carrying its release and the page's origin alone", flag: E.flag},
+							{by: "eli", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, matches: "\"id\"", sent: "\"release\":\"[0-9a-f]{12}\".*\"request\":\\{\"url\":\"https?://[^/\"?#]+\"\\}", when: {throw: "scenario-throw-{run}"}}, why: "the uncaught error is one envelope to the door's own address, carrying its release and the page's origin alone", flag: E.flag},
 							{http: {path: "\(E.prefix)/api/events", anon: true, expect: {status: 200, has: ["scenario-throw-{run}", "\"type\":\"Error\"", "\"platform\":\"javascript\"", "\"level\":\"error\""], lacks: ["probe={run}", "\"user\"", "\"release\":\"unknown\""]}}, poll: true, why: "what the stand-in kept: the error's type and message, no query of the page's address, no user", flag: E.flag},
 							{by: "eli", never: E._upstreamHost, why: "no address of another host was asked for: the reports go to the page's own origin", flag: E.flag},
 						]
@@ -136,7 +136,7 @@ import "strings"
 						actors: eli: {name: "Eli", expectPageErrors: ["scenario-throw-{run}"]}
 						steps: [
 							{by: "eli", open: "/?probe={run}"},
-							{by: "eli", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, matches: "\"id\"", sent: "\(noUUID).*\"release\":\"[0-9a-f]{12}\".*\(redacted).*\"request\":\\{\"url\":\"https?://[^\"?#]+\"\\}", when: {throw: "scenario-throw-{run}"}}, why: "the envelope carries the redacted error, its release and the page's origin alone"},
+							{by: "eli", response: {to: "\(E.prefix)/api/\(E.project)/envelope/", method: "POST", status: 200, matches: "\"id\"", sent: "\(noUUID).*\"release\":\"[0-9a-f]{12}\".*\(redacted).*\"request\":\\{\"url\":\"https?://[^/\"?#]+\"\\}", when: {throw: "scenario-throw-{run}"}}, why: "the envelope carries the redacted error, its release and the page's origin alone"},
 							{http: {path: "\(E.prefix)/api/events", anon: true, expect: {status: 200, has: [redacted, "\"type\":\"Error\"", "\"platform\":\"javascript\"", "\"level\":\"error\""], lacks: ["{run}", "\"user\"", "\"release\":\"unknown\""]}}, poll: true, why: "the stand-in kept the redacted message, no raw run UUID and no user"},
 							{by: "eli", never: E._upstreamHost, why: "no address of another host was asked for: the reports go to the page's own origin"},
 						]

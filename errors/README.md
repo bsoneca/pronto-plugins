@@ -63,7 +63,7 @@ as a tester (`scenarios.tester` names the actor); a flip lists it and does not r
 
 A page reports to its own origin, never to GlitchTip's domain: the app's door routes
 `/e/api/<project>/envelope/` to GlitchTip's ingest, so `connect-src` stays `'self'`. The reporter
-(`shell/hatches/errors/errors.js`, a host-DOM hatch on every screen) is ours, about 150 lines and
+(`shell/hatches/errors/errors.js`, a host-DOM hatch on every screen) is ours, with
 no SDK, so it needs no script from another host and runs under the page's Trusted Types.
 
 It reports:
@@ -77,15 +77,40 @@ Each is one Sentry envelope, a `POST` with `fetch` (`keepalive`, no credentials)
 `/e/api/<project>/envelope/?sentry_key=<key>&sentry_version=7`. An event carries `platform:
 "javascript"`, `level: "error"`, `environment: "production"`, the `release`, the exception, and
 `request.url`: the page's origin alone, never its path: a path can hold an id or an invite code, and a code can look like a
-word. A stack frame's script address keeps its path (the source maps match on it) without query or hash, and an id-like segment of it is `:id`; a frame whose address has no file extension is a page, and is its origin alone. In a message, the page's own path is `:path` (not a longer path, nor `/learn.html` on `/learn`) and an address loses its query and hash. The release is a digest of the
+word. The rule is the same wherever an address stands (a message, a frame, a failed load), and it is not a list of spellings:
+
+- A path on the page's own origin is sent only when it is known to be safe: a file of the release's list (`#pronto-assets`), a `.js`
+  or `.mjs` file, or a path under a prefix the framework itself fetches data from (`SAFE_PREFIXES` in errors.js: `/electric/`, the sync
+  plane's shapes, from omnishell's data-sync.js; `/auth/`, the auth service, from omnishell's shell.js and identity/host.cue; `/ofrep/`,
+  the flag lookups; and the reporter's own prefix). Any other is `:path`. Another origin's address keeps its path, and loses its query
+  and hash.
+- In a message the page's own query (`:query`), hash (`:hash`) and decoded path are replaced first, wherever the message holds them; an
+  address on our origin is then written with `:path` unless safe (`https://app.test/:path`, `app.test/:path`, `:path`); an address's
+  query and hash are cut, a relative name's `?key=` too. A message is masked, and cut to 1,000 characters last. Text with no address
+  stays as it is, a regular expression written in a message too.
+- A stack frame on our origin keeps its path only for such a safe file (a script keeps its path: the source maps match on it); any
+  other, the page's own address whatever page the visitor is on by then, is the origin alone. A relative name stays as written, never
+  resolved against the page; another origin's script keeps its path, with no extension too.
+- A failed script, link or image is named by the address its element writes: resolved only when absolute or starting with `/`, a
+  relative one as written without its query, none with no `src` or `href` (an image with only a `srcset`).
+
+What can still reach the operator: a path that is not in the absolute form (`join/x` with no `/` before it) in a message, a safe file's
+own name, another origin's path, and text past 5,000 characters is dropped before it is masked. A failed prefetch (a `<link>`) still
+leaves its own `LoadError` until PRONTO-5224, so a screen can have two records. A message or a frame that now reads differently, and
+an error with no frames (grouped by its message alone), may open a new issue once after this version. The release is a digest of the
 page's own entry map (`#pronto-assets`, which names every file the page loads by content address), so it changes with each
 release and with nothing else; a page served without one says `unknown`.
 
-A screen that fails to open, or passes the shell's 15-second limit, is reported too (the Navigation API's `navigateerror`, or the
-page's rejection where the browser has none): one event of type `ScreenError`, whose message is `<screen>: <kind>`. The screen is
-one of the page's own (`#pronto-assets`' `screens`), else `unknown`; the kind is `timeout`, `missing` (404 or 410), `server` (5xx),
-`unanswered` or `other`. It holds no message of the error (which carries file addresses and the page's path), no stack and no
-path. A navigation a later click cancelled is no failure and leaves none.
+A screen that fails to open, or passes the shell's 15-second limit, is reported too (the Navigation API's `navigateerror`, or, in a
+browser with none, the page's rejection or error event): one event of type `ScreenError`, whose message is `<screen>: <kind>`. The
+screen is one of the page's own (`#pronto-assets`' `screens`), else `unknown`; the kind is `timeout`, `missing` (404 or 410), `server`
+(5xx), `unanswered` or `other`. With no Navigation API only a failure the reporter can tell from its words is a `ScreenError`: the
+15-second limit, and a file of the release that nothing answered, or answered `NNN fetching` (a 403 is the kind `other`). Any other
+failure to open there (a screen's own program error) cannot be told from any other error, and is reported as that error, with its masked
+message. The 15-second limit names the screen the shell holds as `current` when it fires (shell.js `timedOut()`): the new one once it is staged,
+but the one on show while the shell still waits to leave it (its writes, the destination's catalogue), and the address's own only when
+neither is held, so a `timeout` can name the screen being left. A record holds no message of the
+error, no stack and no path. A navigation a later click cancelled is no failure and leaves none.
 
 It sends no user, no cookie, no breadcrumb and nothing a reader typed. The door drops the `Cookie`,
 `Authorization` and `Referer` headers and every header that carries the sender's address

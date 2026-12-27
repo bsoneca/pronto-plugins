@@ -18,10 +18,17 @@
 // release: none of the error's message, which carries file addresses, the page's path and a screen's data filters, and no
 // stack.
 //
-// What a message or an address can still carry: a failed image with a relative address on a page with no <base> takes the page's path
-// (Bonk's shell has `<base href="/shell/">`, so there it does not); an error message that spells the page's path in another way
-// (decoded, or with a prefix of its own) is not recognised; an address in a message keeps its path. Everything else of the path is
-// cut: the request address, the page's own path in a message (":path"), a frame whose address is a page (the origin), a query or hash.
+// The page's path never leaves, by a rule and not by a list of spellings: a path on the page's own origin, in a message, a frame or an
+// address, is sent only when it is known to be safe (a file of the release's list, a .js or .mjs file, or a path under a prefix the
+// framework fetches data from: safePath), and is ":path" otherwise; the page's own query, hash and decoded path are masked first
+// wherever a message holds them; another origin's address keeps its path and loses its query and hash. A frame's file is never
+// resolved against the page. A failed image or link is named by the address its element writes (resolved only when absolute or
+// "/"-rooted, a relative one as written, none with no src or href). A message is masked before it is cut to 1,000 characters.
+// What remains: another spelling of a path that is not on this origin's absolute form (a relative "join/x", a path with no "/" before
+// it) is not recognised; a regular expression written in a message (/a?b/) is left as it is; a safe file's own name and an address
+// on another origin are sent; text past 5,000 characters is dropped before masking. A failed prefetch still leaves its own LoadError
+// until PRONTO-5224, so a screen can have two records. A message or frame that now reads differently, and an error with no frames
+// (grouped by its message alone), may open a new issue once after this version.
 //
 // With a flag configured it reports only when config.flag answers true, asked over OFREP on the
 // page's own origin, as every other flag is. What is thrown before the flag answers is held, then
@@ -52,23 +59,72 @@ const scrub = (segment) => {
 	return ID_CORE.test(segment.split(";")[0].replace(/\.[a-z0-9]{1,5}$/i, "")) ? ":id" : segment;
 };
 export const route = (pathname) => String(pathname).split("/").map(scrub).join("/");
+// What of an address a report may carry. The page's own origin is the one whose paths can hold an id or an invite code, so a path on it
+// is sent only when it is known to be safe: a file of the release's own list (`#pronto-assets`), a .js or .mjs file, or a path under a
+// prefix the framework itself fetches data from, each taken from its code:
+//   /electric/  the sync plane's shapes (omnishell data-sync.js: `/electric/v1/shape`, `/electric/v1/live`)
+//   /auth/      the auth service (omnishell shell.js `${cfg.auth.service}/...`; identity/host.cue: service "/auth")
+//   /ofrep/     the flag lookups (this file's askFlag; the flags plugin's OFREP route)
+// and this reporter's own prefix (config.prefix). Another origin's address keeps its path, and loses its query and hash.
+const SAFE_PREFIXES = ["/electric/", "/auth/", "/ofrep/"];
+const safePath = (path) => {
+	if (/\.m?js$/i.test(path) || SAFE_PREFIXES.some((prefix) => path.startsWith(prefix)) || path.startsWith(`${config.prefix}/`)) return true;
+	const { files } = releaseList();
+	return own(files, path) || Object.values(files).includes(path);
+};
+
 // A UUID inside a message (an error that names a game) is ":id" too, so one issue is not made for each. Not for a debug ID, a UUID GlitchTip needs.
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-// An address in a message loses its query and hash (a data request's filters, a short code in them), as a frame's does.
-const ADDRESS_QUERY = /((?:https?:\/\/[^\s"'`<>?#]*)|(?:\/[^\s"'`<>?#]*))[?#]([^\s"'`<>]*)/g;
-const cutQuery = (message) => message.replace(ADDRESS_QUERY, (_, address, rest) => address + (/[:;,.]$/.test(rest) ? rest.slice(-1) : ""));
-// The page's own path, where a message names it whole (the shell's "no route for /path"), is ":path", the page's address with it. Not a
-// longer path, nor a file that only starts the same ("/learn.html" on /learn); not "/".
-const ownPath = (message) => {
-	const path = location.pathname;
-	if (path === "/") return message;
-	const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const ends = "(?![\\w%~/-]|\\.\\w)";
-	return message
-		.replace(new RegExp(location.origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + escaped + ends, "g"), `${location.origin}/:path`)
-		.replace(new RegExp(`(^|[^\\w%~./-])${escaped}${ends}`, "g"), "$1:path");
+const MAX_INPUT = 5000;
+// Where an address may start in a message, and what it may hold: no space or bracket; a quote only inside it ("O'Brien"), so a quoted
+// address does not take its closing quote.
+const START = "(^|[\\s\"'`(\\[{<=,;])";
+const CHARS = "(?:[^\\s\"'`<>)\\]}]|'(?=[\\w%~.-]))*";
+const TRAILING = /[:;,.!?']+$/;
+const ABSOLUTE = new RegExp(`${START}(https?://${CHARS})`, "gi");
+const PATH = new RegExp(`${START}(/(?!/)${CHARS})`, "g");
+const RELATIVE_QUERY = new RegExp(`${START}([\\w.~%/-]+)\\?[\\w.~%-]+=${CHARS}`, "g");
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// An address with its trailing punctuation set aside: [address, punctuation].
+const split = (token) => {
+	const tail = TRAILING.exec(token)?.[0] ?? "";
+	return [token.slice(0, token.length - tail.length), tail];
 };
-const words = (value) => ownPath(cutQuery(text(value))).replace(UUID, ":id");
+// The path of an address on this page's origin, as it may be sent.
+const ownAddress = (path) => (path === "" || path === "/" ? path : safePath(path) ? path : ":path");
+// A regular expression written in a message (/a?b/) is not an address: it keeps its words, so two such errors stay two.
+const regexLiteral = (word) => /^\/(?:[^/\\]|\\.)+\/[a-z]*$/.test(word) && /[?*+()[\]|^$\\]/.test(word.slice(1, word.lastIndexOf("/")));
+const words = (value) => {
+	let message = String(value ?? "").slice(0, MAX_INPUT);
+	const here = globalThis.location;
+	if (here) {
+		// What the page's own address spells, as it stands in a message: its query and its hash, and its path decoded (a space, "é"), which no
+		// token of an address can hold whole. Its path as written is any other own path below.
+		const decoded = (() => { try { return decodeURIComponent(here.pathname); } catch { return here.pathname; } })();
+		const spelled = [[here.search, ":query"], [here.hash, ":hash"]];
+		if (decoded !== here.pathname) spelled.push([here.origin + decoded, here.origin + "/:path"], [decoded, ":path"]);
+		for (const [needle, label] of spelled) {
+			if (needle.length > 1) message = message.split(needle).join(label);
+		}
+		message = message.replace(ABSOLUTE, (_, start, token) => {
+			const [address, tail] = split(token);
+			const [, origin, path] = /^(https?:\/\/[^/?#]*)([^?#]*)/i.exec(address);
+			return start + origin + (origin.toLowerCase() === here.origin.toLowerCase() ? (path === "" || path === "/" ? path : safePath(path) ? path : "/:path") : path) + tail;
+		});
+		if (here.host) {
+			message = message.replace(new RegExp(`${START}(${escaped(here.host)})(/${CHARS})`, "gi"), (_, start, host, token) => {
+				const [address, tail] = split(token);
+				return start + host + (safePath(address.split(/[?#]/)[0]) ? address.split(/[?#]/)[0] : "/:path") + tail;
+			});
+		}
+	}
+	message = message.replace(PATH, (whole, start, token, offset, all) => {
+		if (regexLiteral(all.slice(offset + start.length).split(/\s/, 1)[0])) return whole;
+		const [address, tail] = split(token);
+		return start + ownAddress(address.split(/[?#]/)[0]) + tail;
+	});
+	return message.replace(RELATIVE_QUERY, "$1$2").replace(UUID, ":id").slice(0, MAX_TEXT);
+};
 
 // An address without its query or hash, where a token or an ad's parameters may be, and without an id in its path (a file's, a frame's).
 const bare = (address) => {
@@ -84,14 +140,17 @@ const bare = (address) => {
 // and Safari's ("fn@file:1:2"), the oldest call first as Sentry reads them.
 const CHROME = /^\s*at (?:async )?(?:(.+?) \()?(.+?):(\d+):(\d+)\)?\s*$/;
 const GECKO = /^\s*(.*?)@(.+?):(\d+):(\d+)\s*$/;
-// A frame whose address has no file extension is a page, not a script: the origin alone, whatever page the visitor is on by then.
+// A frame's file as written, never resolved against the page: on this origin a path stays only if it is safe (a script or a file of the
+// release), else the origin alone (the page's own address, whatever page the visitor is on by then); another origin's script keeps its
+// path, with no extension too (https://js.stripe.com/v3/); a relative name stays as written.
 const frameAddress = (address) => {
-	try {
-		const url = new URL(address, globalThis.location?.href);
-		return url.origin !== "null" && !/\.[A-Za-z0-9]{1,8}$/.test(url.pathname) ? url.origin : bare(address);
-	} catch {
-		return bare(address);
-	}
+	const written = String(address ?? "");
+	const absolute = /^https?:\/\/[^/?#]*/i.exec(written);
+	if (absolute === null && !written.startsWith("/")) return route(written.split(/[?#]/)[0].slice(0, MAX_TEXT));
+	const origin = absolute === null ? globalThis.location?.origin ?? "" : absolute[0];
+	const path = written.slice(absolute === null ? 0 : origin.length).split(/[?#]/)[0];
+	const ours = globalThis.location !== undefined && origin.toLowerCase() === location.origin.toLowerCase();
+	return origin + (ours && !safePath(path) ? "" : route(path));
 };
 export const frames = (stack) => {
 	const out = [];
@@ -204,8 +263,7 @@ const kindOf = (error) => {
 const failedOpen = (error) => {
 	if (!(error instanceof Error)) return false;
 	if (typeof error.details?.phase === "string" && typeof error.details.screen === "string") return true;
-	const kind = kindOf(error);
-	if (kind !== "missing" && kind !== "server" && kind !== "unanswered") return false;
+	if (error.name !== "AssetMissing" && !/^(?:nothing answered |\d{3} fetching )/.test(String(error.message))) return false;
 	const path = addressOf(error);
 	const { files } = releaseList();
 	return path !== undefined && (own(files, path) || Object.values(files).includes(path));
@@ -216,7 +274,11 @@ const failed = new Set(["script", "link", "img"]);
 const onError = (e) => {
 	const target = e.target;
 	if (target && target !== globalThis && failed.has(target.localName)) {
-		report("LoadError", `Failed to load ${target.localName} ${bare(target.src || target.href)}`, []);
+		// The address as the element writes it: resolved only when it is absolute or starts with "/", else kept as written without its query;
+		// none when it has no src or href (an img with a srcset alone).
+		const written = target.getAttribute?.(target.localName === "link" ? "href" : "src") ?? "";
+		const address = written === "" ? "" : /^https?:\/\//i.test(written) || written.startsWith("/") ? bare(written) : route(text(written).split(/[?#]/)[0]);
+		report("LoadError", `Failed to load ${target.localName}${address === "" ? "" : ` ${address}`}`, []);
 		return;
 	}
 	const error = e.error;

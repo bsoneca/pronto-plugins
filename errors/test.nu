@@ -163,7 +163,7 @@ def main [] {
 	$script | save --force parse.js
 	let old = ^deno run --no-config --allow-read parse.js | from json
 	check "without Array.prototype.at a bundle is still named by its debug ID" ($old.images == [{type: "sourcemap", code_file: "https://h/a.js", debug_id: "id-a"}])
-	check "a path's id-like segments (uuid, number, hex, token, with a file extension or params) are replaced, in a frame's file too, words are kept" ($old.paths == ["/player/:id" "/table/:id" "/game/:id" "/p/:id" "/" "/lobby/online" "/v2/games" "/player/Ana" "/pt-br/player/:id" "/img/avatar/s3://b/:id/:id" "/p/:id" "/room/:id" "/p/:id" "/about" "/privacy"] and $old.bare == ["https://h"])
+	check "a path's id-like segments (uuid, number, hex, token, with a file extension or params) are replaced, in a frame's file too, words are kept" ($old.paths == ["/player/:id" "/table/:id" "/game/:id" "/p/:id" "/" "/lobby/online" "/v2/games" "/player/Ana" "/pt-br/player/:id" "/img/avatar/s3://b/:id/:id" "/p/:id" "/room/:id" "/p/:id" "/about" "/privacy"] and $old.bare == ["https://h/player/:id"])
 
 
 	# A screen that fails to open, or passes the 15-second limit, leaves one record (PRONTO-5225): the screen's name when it is one
@@ -176,26 +176,28 @@ def main [] {
 		const assets = JSON.stringify({ imports: { "/shell/screens/join.html": `/shell/screens/_immutable-${hex}-join.html`, "/shell/screens/join.css": "/shell/screens/join.css" }, screens: { join: [], home: [] } });
 		const sent = [];
 		globalThis.fetch = async (url, init) => { if (String(url).startsWith("/e/")) sent.push(JSON.parse(init.body.split("\n")[2])); return { ok: true, json: async () => ({}) }; };
-		const loaded = (name, listed, withNavigation, pathname) => {
+		const loaded = (name, listed, withNavigation, pathname, search, hash) => {
 			const handlers = {};
 			globalThis.addEventListener = (type, fn) => { handlers[type] = fn; };
-			globalThis.location = { origin: "https://app.test", pathname, href: "https://app.test" + pathname };
+			globalThis.location = { origin: "https://app.test", host: "app.test", pathname, search, hash, href: "https://app.test" + pathname + search + hash };
 			globalThis.document = { documentElement: { dataset: {} }, getElementById: (id) => id === "pronto-assets" && listed ? { textContent: assets } : null };
 			const navigation = withNavigation ? new EventTarget() : undefined;
 			Object.defineProperty(globalThis, "navigation", { configurable: true, value: navigation });
 			return { handlers, navigation };
 		};
-		const run = async (name, error, { listed = true, via = "navigation", twice = false, pathname = "/join/qzxvwb" } = {}) => {
+		const run = async (name, error, { listed = true, via = "navigation", twice = false, pathname = "/join/qzxvwb", search = "", hash = "", event, out } = {}) => {
 			sent.length = 0;
-			const { handlers, navigation } = loaded(name, listed, via !== "rejection", pathname);
+			const { handlers, navigation } = loaded(name, listed, via === "navigation", pathname, search, hash);
 			const { default: mount } = await import(`./shell/errors.js?case=${name}`);
 			mount();
 			while (document.documentElement.dataset.errors !== "on") await new Promise((r) => setTimeout(r, 5));
 			const fail = () => navigation.dispatchEvent(Object.assign(new Event("navigateerror"), { error }));
 			if (via === "navigation") fail();
+			if (via === "error") handlers.error(event ?? { error });
 			if (via === "rejection" || twice) handlers.unhandledrejection({ reason: error });
 			if (twice) fail();
 			await new Promise((r) => setTimeout(r, 20));
+			if (out === "frames") return sent.map((e) => e.exception.values[0].stacktrace.frames.map((f) => f.filename));
 			return sent.map((e) => [e.exception.values[0].type, e.exception.values[0].value, e.request.url, e.exception.values[0].stacktrace.frames.length]);
 		};
 		const timeout = (screen) => Object.assign(new Error("screen navigation timed out after 15 seconds: join at /join/qzxvwb, loading; 1 region(s) still hydrating: lists?code=eq.wolfpack"), { details: { screen, path: "/join/qzxvwb", phase: "loading", hydrating: ["lists?code=eq.wolfpack"] } });
@@ -218,10 +220,32 @@ def main [] {
 			elsewhere: await run("elsewhere", new Error("boom"), { via: "rejection" }),
 			noRoute: await run("noRoute", new Error("no route for /join/qzxvwb"), { via: "rejection" }),
 			noRouteUrl: await run("noRouteUrl", new Error("no route for https://app.test/join/qzxvwb?x=1, then /join/qzxvwb."), { via: "rejection" }),
-			longer: await run("longer", new Error("see /learn.html, /learn/x, /learned and /a/learn"), { via: "rejection", pathname: "/learn" }),
+			longer: await run("longer", new Error("see /learn.html, /learn/x, /learned, /a/learn, /learn.js, /electric/v1/shape?code=x and /shell/screens/join.html"), { via: "rejection", pathname: "/learn" }),
 			whole: await run("whole", new Error("no route for /learn"), { via: "rejection", pathname: "/learn" }),
 			root: await run("root", new Error("no route for /"), { via: "rejection", pathname: "/" }),
 			query: await run("query", new Error("nothing answered https://app.test/electric/v1/shape?table=lists&code=qzxvwb#h: Failed to fetch"), { via: "rejection" }),
+			decoded: await run("decoded", new Error("no route for /join/José"), { via: "rejection", pathname: "/join/Jos%C3%A9" }),
+			slashAdded: await run("slashAdded", new Error("no route for /join/wolfpack/"), { via: "rejection", pathname: "/join/wolfpack" }),
+			slashPage: await run("slashPage", new Error("no route for /join/wolfpack"), { via: "rejection", pathname: "/join/wolfpack/" }),
+			absoluteFile: await run("absoluteFile", new Error("asked https://app.test/join/wolfpack/state.json and app.test/join/wolfpack"), { via: "rejection", pathname: "/join/wolfpack" }),
+			left: await run("left", new Error("left /join/wolfpack, opening /join/other"), { via: "rejection", pathname: "/elsewhere" }),
+			split: await run("split", new Error("x ".repeat(495) + "/join/wolfpack/x"), { via: "rejection", pathname: "/elsewhere" }),
+			search: await run("search", new Error("no route for /p?invite=x at #y"), { via: "rejection", pathname: "/p", search: "?invite=x", hash: "#y" }),
+			relativeQuery: await run("relativeQuery", new Error("lists?code=eq.x failed, then board.js?v=2 and (lists?a=1) end"), { via: "rejection" }),
+			apostrophe: await run("apostrophe", new Error("nothing answered https://other.test/x?name=O\u0027Brien&code=wolfpack: failed"), { via: "rejection" }),
+			httpQuery: await run("httpQuery", new Error("nothing answered http://other.test/x?code=wolfpack#h: failed"), { via: "rejection" }),
+			plain: await run("plain", new Error("and/or? Choose one (https://h.test/x?y=1) and /a?b/ vs /a?c/ ok"), { via: "rejection" }),
+			stripe: await run("stripe", new Error("script https://js.stripe.com/v3/?x=1 failed"), { via: "rejection" }),
+			viaError: await run("viaError", new Error("no route for /join/qzxvwb"), { via: "error" }),
+			viaErrorPlain: await run("viaErrorPlain", undefined, { via: "error", event: { message: "x /join/qzxvwb", filename: "https://app.test/join/qzxvwb", lineno: 1, colno: 2 } }),
+			viaErrorFrames: await run("viaErrorFrames", undefined, { via: "error", event: { message: "x", filename: "https://app.test/join/qzxvwb", lineno: 1, colno: 2 }, out: "frames" }),
+			viaErrorScreen: await run("viaErrorScreen", missing(404), { via: "error" }),
+			forbidden: await run("forbidden", new Error("403 fetching https://app.test/shell/screens/join.html"), { via: "rejection" }),
+			frames: await run("frames", Object.assign(new Error("boom"), { stack: "Error: boom\n    at f (https://app.test/join/qzxvwb:1:2)\n    at g (https://app.test/shell/bundle.js:3:4)\n    at h (https://app.test/u/ana.maria:5:6)\n    at board.js:7:8\n    at k (https://js.stripe.com/v3/:9:1)\n    at m (https://app.test/shell/screens/join.html:2:2)" }), { via: "rejection", out: "frames" }),
+			imgSrcset: await run("imgSrcset", undefined, { via: "error", event: { target: { localName: "img", getAttribute: () => null } } }),
+			imgRelative: await run("imgRelative", undefined, { via: "error", event: { target: { localName: "img", getAttribute: (n) => n === "src" ? "x.png?code=wolfpack" : null } } }),
+			imgRooted: await run("imgRooted", undefined, { via: "error", event: { target: { localName: "img", getAttribute: (n) => n === "src" ? "/img/a.png?code=wolfpack" : null } } }),
+			linkOther: await run("linkOther", undefined, { via: "error", event: { target: { localName: "link", getAttribute: (n) => n === "href" ? "https://other.test/s.css?v=1" : null } } }),
 			queryRelative: await run("queryRelative", new Error("503 fetching /electric/v1/shape?code=qzxvwb"), { via: "rejection" }),
 		};
 		console.log(JSON.stringify(results));
@@ -234,8 +258,15 @@ def main [] {
 	check "a server error and an unanswered file are their own kinds" (($opens.server == [["ScreenError" "join: server" $origin 0]]) and ($opens.unanswered == [["ScreenError" "join: unanswered" $origin 0]]))
 	check "any other failure to open is the kind other, with no message or stack, its screen unknown" ($opens.other == [["ScreenError" "unknown: other" $origin 0]])
 	check "a name that is not one of the page's own screens, or a page with no list, is unknown" (($opens.unlisted == [["ScreenError" "unknown: timeout" $origin 0]]) and ($opens.noList == $opens.unlisted))
-	check "every record's address is the page's origin alone" (($opens | values | flatten | each {|r| $r | get 2 } | uniq) == [$origin])
-	check "an error that names the page's own path whole has it as :path, a longer path or a file that only starts the same is kept, and / is kept" ((($opens.noRoute | get 0 | get 1) == "no route for :path") and (($opens.noRouteUrl | get 0 | get 1) == "no route for https://app.test/:path, then :path.") and (($opens.longer | get 0 | get 1) == "see /learn.html, /learn/x, /learned and /a/learn") and (($opens.whole | get 0 | get 1) == "no route for :path") and (($opens.root | get 0 | get 1) == "no route for /"))
+	check "every record's address is the page's origin alone" (($opens | reject viaErrorFrames frames | values | flatten | each {|r| $r | get 2 } | uniq) == [$origin])
+	check "an error that names the page's own path whole has it as :path, a path on our own origin that is not safe is :path whatever it starts with, a script, a framework data path and a file of the release are kept, and / is kept" ((($opens.noRoute | get 0 | get 1) == "no route for :path") and (($opens.noRouteUrl | get 0 | get 1) == "no route for https://app.test/:path, then :path.") and (($opens.longer | get 0 | get 1) == "see :path, :path, :path, :path, /learn.js, /electric/v1/shape and /shell/screens/join.html") and (($opens.whole | get 0 | get 1) == "no route for :path") and (($opens.root | get 0 | get 1) == "no route for /"))
+	check "the page's own path, however it is spelled, is :path: decoded, with a slash added or missing, in an address, without a scheme, a page left or being opened, split by the cut" ((($opens.decoded | get 0 | get 1) == "no route for :path") and (($opens.slashAdded | get 0 | get 1) == "no route for :path") and (($opens.slashPage | get 0 | get 1) == "no route for :path") and (($opens.absoluteFile | get 0 | get 1) == "asked https://app.test/:path and app.test/:path") and (($opens.left | get 0 | get 1) == "left :path, opening :path") and (not (($opens.split | get 0 | get 1) | str contains "wolf")) and ((($opens.split | get 0 | get 1) | str length) <= 1000))
+	check "the page's own query and hash are masked where a message holds them" (($opens.search | get 0 | get 1) == "no route for :path at :hash")
+	check "a query is cut off a relative name and after an apostrophe, and a message with no address is left alone, regular expressions too" ((($opens.relativeQuery | get 0 | get 1) == "lists failed, then board.js and (lists) end") and (($opens.apostrophe | get 0 | get 1) == "nothing answered https://other.test/x: failed") and (($opens.httpQuery | get 0 | get 1) == "nothing answered http://other.test/x: failed") and (($opens.plain | get 0 | get 1) == "and/or? Choose one (https://h.test/x) and /a?b/ vs /a?c/ ok") and (($opens.stripe | get 0 | get 1) == "script https://js.stripe.com/v3/ failed"))
+	check "an error of the error event takes the same masks, a plain message with a filename too" ((($opens.viaError | get 0 | get 1) == "no route for :path") and (($opens.viaErrorPlain | get 0 | get 1) == "x :path") and ($opens.viaErrorFrames == [["https://app.test"]]) and ($opens.viaErrorScreen == [["ScreenError" "join: missing" $origin 0]]))
+	check "a 403 on a file of the release is a screen that failed to open, of the kind other" ($opens.forbidden == [["ScreenError" "join: other" $origin 0]])
+	check "a frame on our origin keeps its path only for a script or a file of the release, a relative name stays as written, another origin's script keeps its path" ($opens.frames == [["https://app.test/shell/screens/join.html" "https://js.stripe.com/v3/" "board.js" "https://app.test" "https://app.test/shell/bundle.js" "https://app.test"]])
+	check "a failed image or link is named by the address its element writes: none, as written without its query, rooted, or another origin's" ((($opens.imgSrcset | get 0 | get 1) == "Failed to load img") and (($opens.imgRelative | get 0 | get 1) == "Failed to load img x.png") and (($opens.imgRooted | get 0 | get 1) == "Failed to load img https://app.test/img/a.png") and (($opens.linkOther | get 0 | get 1) == "Failed to load link https://other.test/s.css"))
 	check "an address in a message loses its query and hash" ((($opens.query | get 0 | get 1) == "nothing answered https://app.test/electric/v1/shape: Failed to fetch") and (($opens.queryRelative | get 0 | get 1) == "503 fetching /electric/v1/shape"))
 	check "a failed data request, and any other error, keep their own record" ((($opens.dataRequest | get 0 | first 2) == ["Error" "nothing answered https://app.test/electric/v1/shape: Failed to fetch"]) and (($opens.dataServer | get 0 | first 2) == ["Error" "503 fetching https://app.test/electric/v1/shape"]) and (($opens.elsewhere | get 0 | first 2) == ["Error" "boom"]))
 
@@ -256,11 +287,11 @@ def main [] {
 	let matches = ^deno eval --no-config '
 		const sent = new RegExp(Deno.args[0], "s");
 		const id = crypto.randomUUID();
-		const body = (value, extra = {}) => "{}\n{}\n" + JSON.stringify({release: "abcdef123456", value, ...extra, request: {url: "https://example.com/"}});
+		const body = (value, extra = {}, url = "https://example.com") => "{}\n{}\n" + JSON.stringify({release: "abcdef123456", value, ...extra, request: {url}});
 		const clean = "scenario-throw-:id";
-		console.log(JSON.stringify([body(clean, {debug_id: id}), body("unrelated"), body("scenario-throw-" + id), body(clean, {leak: id})].map(s => sent.test(s))));
+		console.log(JSON.stringify([body(clean, {debug_id: id}), body("unrelated"), body("scenario-throw-" + id), body(clean, {leak: id}), body(clean, {}, "https://example.com/join/x")].map(s => sent.test(s))));
 	' $steps.1.response.sent | from json
-	check "the POST matches only the redacted error, allowing source map IDs" ($matches == [true false false false])
+	check "the POST matches only the redacted error with the origin alone as its address, allowing source map IDs" ($matches == [true false false false false])
 	check "the stand-in must keep the redacted message and no run UUID" ('"value":"scenario-throw-:id"' in $steps.2.http.expect.has and '{run}' in $steps.2.http.expect.lacks)
 
 	# The schema's rules, each by a spec that breaks it.
