@@ -5,7 +5,7 @@
 # systemctl, and docker-gc.sh run by bash against a stand-in docker. Nothing here touches a node.
 
 use std/assert
-use host.nu [render apply system-slice-weight-drift]
+use host.nu [render apply system-slice-weight-drift mode-and-owner-match]
 
 const here = path self | path dirname
 
@@ -24,6 +24,10 @@ def main [] {
 	test_a_login_that_fails_is_an_error_not_an_answer
 	test_the_settings_are_written_before_the_script
 	test_a_world_writable_or_foreign_file_is_drift
+	test_the_folders_the_files_go_into_are_checked_too
+	test_an_invalid_host_leaves_the_root_untouched
+	test_a_link_or_a_plain_file_at_a_folder_path_is_refused
+	test_the_mode_and_owner_comparison_of_a_node
 	test_a_hand_edited_host_cannot_carry_a_quote_into_the_files
 	test_an_invalid_reference_pattern_is_refused
 	test_a_failed_job_makes_apply_exit_non_zero
@@ -344,6 +348,193 @@ def test_a_world_writable_or_foreign_file_is_drift [] {
 		assert equal (apply (defaults) --check --root $root) []
 	}
 	rm -rf $dir
+}
+
+def mode-of [path: string]: nothing -> string {
+	let r = (do { ^stat -c '%a' $path } | complete)
+	if $r.exit_code == 0 { $r.stdout | str trim } else { ^stat -f '%Lp' $path | str trim }
+}
+
+def test_the_folders_the_files_go_into_are_checked_too [] {
+	print "test the folders under /etc/pronto and /usr/local/lib/pronto are drift for a wrong mode or owner, apply sets them to 755 and the owner, and a right one or a missing one says nothing of its own..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	let bin = ($dir | path join bin)
+	let folders = [($root + "/etc/pronto") ($root + "/usr/local/lib/pronto")]
+	let said = {|drift: list<string>, f: string| $drift | where {|d| $d | str starts-with $"($f) has mode and owner" } }
+	with-env {PATH: $"($bin):($env.PATH | str join ':')"} {
+		# Missing: the files are the drift; the folder says nothing of its own, and apply makes it.
+		let before = (apply (defaults) --check --root $root)
+		for f in $folders { assert equal (do $said $before $f) [] "a missing folder is the files' drift" }
+		apply (defaults) --root $root | ignore
+		# Correct: nothing.
+		assert equal (apply (defaults) --check --root $root) [] "folders at 755 and the owner are not drift"
+		# A wrong mode, in either folder.
+		for f in $folders {
+			chmod 777 $f
+			let drift = (apply (defaults) --check --root $root)
+			assert equal ($drift | length) 1
+			assert equal (do $said $drift $f | length) 1
+			assert str contains ($drift | first) "not 755"
+			assert equal (mode-of $f) "777" "--check changes nothing"
+			assert equal (apply (defaults) --root $root | length) 1
+			assert equal (mode-of $f) "755" "apply puts the mode right"
+			assert equal (apply (defaults) --check --root $root) []
+		}
+		# A folder with the setgid bit, under a chmod that keeps it for a plain 755 (as GNU chmod does), is put right and clean on the next check.
+		# So is a folder made under a setgid parent, which a mkdir stand-in gives the parent's bit (as Linux does).
+		'#!/bin/sh
+case "$1" in [0-7][0-7][0-7]) if [ -d "$2" ] && [ -g "$2" ]; then /bin/chmod "$1" "$2" && exec /bin/chmod g+s "$2"; fi ;; esac
+exec /bin/chmod "$@"
+' | save --raw --force ($bin | path join chmod)
+		'#!/bin/sh
+for last; do :; done
+[ -d "$last" ] && exit 0
+/bin/mkdir "$@" || exit $?
+if [ -g "$(dirname "$last")" ]; then /bin/chmod g+s "$last"; fi
+exit 0
+' | save --raw --force ($bin | path join mkdir)
+		# BSD stat leaves the setgid bit out of %Lp, which GNU stat's %a keeps: a stat that reads like GNU's, so that the bit is seen here as on a node.
+		'#!/bin/sh
+out=$(/usr/bin/stat "$@" 2>/dev/null) && { printf "%s\n" "$out"; exit 0; }
+[ "$1" = -c ] || exec /usr/bin/stat "$@"
+/usr/bin/stat -f "$(echo "$2" | sed "s/%a/%Mp%Lp/;s/%U/%Su/;s/%G/%Sg/")" "$3" | sed "s/^0*\([0-7]\)/\1/"
+' | save --raw --force ($bin | path join stat)
+		# A chown that leaves the bits alone (the real one may clear them, which hides a chmod that keeps them).
+		'#!/bin/sh
+exit 0
+' | save --raw --force ($bin | path join chown)
+		chmod 755 ($bin | path join chmod) ($bin | path join mkdir) ($bin | path join stat) ($bin | path join chown)
+		for f in $folders {
+			chmod 2755 $f
+			assert equal (mode-of $f) "2755"
+			assert equal (apply (defaults) --check --root $root | length) 1
+			assert equal (apply (defaults) --root $root | length) 1
+			assert equal (mode-of $f) "755" "the special bits are cleared"
+			assert equal (apply (defaults) --check --root $root) [] "and the next check is clean"
+		}
+		let root4 = ($dir | path join root4)
+		mkdir ($root4 + "/etc") ($root4 + "/usr/local/lib")
+		chmod 2755 ($root4 + "/etc") ($root4 + "/usr/local/lib")
+		apply (defaults) --root $root4 | ignore
+		for f in [($root4 + "/etc/pronto") ($root4 + "/usr/local/lib/pronto")] { assert equal (mode-of $f) "755" "made under a setgid parent, at 755" }
+		assert equal (apply (defaults) --check --root $root4) []
+		rm ($bin | path join chmod) ($bin | path join mkdir) ($bin | path join stat) ($bin | path join chown)
+		# A wrong owner: a stat that reads one folder as another user's, and a chown that says what it was asked.
+		'#!/bin/sh
+out=$(/usr/bin/stat "$@") || exit $?
+if [ "$3" = "$FOREIGN" ]; then printf "%s\n" "$out" | sed "s/ [^ :]*:/ someone-else:/"; else printf "%s\n" "$out"; fi
+' | save --raw --force ($bin | path join stat)
+		'#!/bin/sh
+echo "chown $*" >> "$(dirname "$0")/../order.log"
+' | save --raw --force ($bin | path join chown)
+		chmod 755 ($bin | path join stat) ($bin | path join chown)
+		for f in $folders {
+			rm -f ($dir | path join order.log)
+			with-env {FOREIGN: $f} {
+				let drift = (apply (defaults) --check --root $root)
+				assert equal ($drift | length) 1
+				assert equal (do $said $drift $f | length) 1
+				assert str contains ($drift | first) "someone-else"
+				assert equal (apply (defaults) --root $root | length) 1
+			}
+			let asked = (open --raw ($dir | path join order.log) | str trim)
+			assert equal $asked $"chown (id -un):(id -gn) ($f)" "apply gives the folder to the owner of the files"
+		}
+		let f = ($folders | first)
+		# One run with a folder wrong in mode and owner and a file that changed: the folder is put right before the file goes into it.
+		# The mv stand-in says the folder's mode at the moment each file is written.
+		'#!/bin/sh
+echo "write $3 $(ls -ld "$(dirname "$3")" | cut -c1-10)" >> "$(dirname "$0")/../order.log"
+exec /bin/mv "$@"
+' | save --raw --force ($bin | path join mv)
+		chmod 755 ($bin | path join mv)
+		"changed\n" | save --raw --force ($f + "/docker-gc.env")
+		chmod 777 $f
+		rm ($dir | path join order.log)
+		with-env {FOREIGN: $f} { apply (defaults) --root $root | ignore }
+		let order = (open --raw ($dir | path join order.log) | lines | where {|l| $l | str contains $f })
+		assert (($order | first) | str starts-with "chown ") "the folder is repaired before any file is written into it"
+		assert equal ($order | get 1) $"write ($f)/docker-gc.env drwxr-xr-x" "the file is written into a folder already at 755"
+		rm ($bin | path join mv)
+		# A chown that fails is an error, and the mode is not touched after it.
+		'#!/bin/sh
+echo "chown: not permitted" >&2
+exit 1
+' | save --raw --force ($bin | path join chown)
+		chmod 777 $f
+		let msg = (with-env {FOREIGN: $f} { try { apply (defaults) --root $root; "no error" } catch {|e| $e.msg } })
+		assert str contains $msg "setting the mode and owner of"
+		assert equal (mode-of $f) "777" "the mode is left alone when the owner could not be set"
+		chmod 755 $f
+		rm ($bin | path join stat) ($bin | path join chown)
+		# A job whose last run failed is run again after a folder is put right, with no systemd reload.
+		let root3 = ($dir | path join root3)
+		apply (defaults) --root $root3 | ignore
+		chmod 777 ($root3 + "/etc/pronto")
+		"" | save --raw ($dir | path join failed)
+		"" | save --raw --force ($dir | path join systemctl.log)
+		(defaults) | to json | save --raw --force ($dir | path join host.json)
+		let again = (^$nu.current-exe ($here | path join host.nu) apply ($dir | path join host.json) --root $root3 | complete)
+		assert str contains $again.stdout "running pronto-docker-gc.service again"
+		let calls = (open --raw ($dir | path join systemctl.log))
+		assert str contains $calls "start pronto-docker-gc.service"
+		assert (not ($calls | str contains "daemon-reload")) "a folder repair adds no reload"
+		# A missing folder is made at 755 whatever the umask of whoever runs apply, and says nothing of its own.
+		let root2 = ($dir | path join root2)
+		let run = (^bash -c $'umask 002; exec "($nu.current-exe)" "($here | path join host.nu)" apply "($dir | path join host.json)" --root "($root2)"' | complete)
+		assert equal $run.exit_code 0 $run.stderr
+		assert (not ($run.stdout | str contains "has mode and owner")) "a folder made here is not drift"
+		for f in [($root2 + "/etc/pronto") ($root2 + "/usr/local/lib/pronto")] { assert equal (mode-of $f) "755" "made at 755 under umask 002" }
+	}
+	rm -rf $dir
+}
+
+def test_an_invalid_host_leaves_the_root_untouched [] {
+	print "test a host #Host refuses is refused before any folder or file is made..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		let msg = (try { apply {dockerGC: ((defaults).dockerGC | merge {capGB: 10})} --root $root; "no error" } catch {|e| $e.msg })
+		assert str contains $msg "is not what #Host allows"
+		assert (not ($root | path exists)) "nothing was made"
+	}
+	rm -rf $dir
+}
+
+def test_a_link_or_a_plain_file_at_a_folder_path_is_refused [] {
+	print "test a symbolic link or a plain file where a folder should be is an error, for --check too, and nothing is changed..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	for case in [{kind: "link", want: "is a symbolic link, not a folder"} {kind: "file", want: "is not a folder"}] {
+		let root = ($dir | path join $case.kind)
+		let elsewhere = ($dir | path join $"elsewhere-($case.kind)")
+		mkdir ($root + "/etc") ($root + "/usr/local/lib") $elsewhere
+		chmod 700 $elsewhere
+		if $case.kind == "link" { ^ln -s $elsewhere ($root + "/etc/pronto") } else { "x" | save --raw ($root + "/etc/pronto") }
+		with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+			for check in [true false] {
+				let msg = (try { if $check { apply (defaults) --check --root $root } else { apply (defaults) --root $root }; "no error" } catch {|e| $e.msg })
+				assert str contains $msg $case.want $"($case.kind), check ($check)"
+			}
+		}
+		assert equal (mode-of $elsewhere) "700" "the link's target is not touched"
+		assert (not (($root + "/usr/local/lib/pronto") | path exists)) "the other folder is not made"
+		assert (not (($root + "/etc/systemd") | path exists)) "no file is written"
+	}
+	rm -rf $dir
+}
+
+def test_the_mode_and_owner_comparison_of_a_node [] {
+	print "test the comparison a real node uses (root \"\"): the mode and the whole owner, group included; under --root the user alone..."
+	assert (mode-and-owner-match "755 root:root" "755" "root:root" "")
+	assert (not (mode-and-owner-match "755 root:wheel" "755" "root:root" "")) "a wrong group"
+	assert (not (mode-and-owner-match "775 root:root" "755" "root:root" "")) "a wrong mode"
+	assert (not (mode-and-owner-match "755 someone:root" "755" "root:root" "")) "a wrong user"
+	assert (mode-and-owner-match "755 bruno:staff" "755" "bruno:wheel" "/r") "under --root the group may differ"
+	assert (not (mode-and-owner-match "755 other:wheel" "755" "bruno:wheel" "/r")) "under --root the user may not"
 }
 
 def test_a_hand_edited_host_cannot_carry_a_quote_into_the_files [] {
@@ -957,6 +1148,7 @@ def test_a_file_is_created_with_its_mode_not_widened_then_narrowed [] {
 	fake-systemctl $dir
 	'#!/bin/bash
 d=$(dirname "$0")/..
+[ -d "$2" ] && exit 0
 echo "$(stat -c %a "$2" 2>/dev/null || stat -f %Lp "$2")" >>"$d/new-modes"
 ' | save --force --raw ($dir | path join bin chmod)
 	/bin/chmod 755 ($dir | path join bin chmod)

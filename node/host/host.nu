@@ -27,6 +27,10 @@ const heal_timer = "/etc/systemd/system/pronto-dapr-heal.timer"
 const heal_unit = "pronto-dapr-heal.timer"
 const heal_service_unit = "pronto-dapr-heal.service"
 
+# The folders the files above are installed into, and the mode they are kept at (the files' own modes are set in render).
+const dir_mode = "755"
+const pronto_dirs = [($gc_env | path dirname), ($gc_script | path dirname)]
+
 export const critical_note = "not set by apply"
 
 # Where a retired image cron file is kept (apply never deletes it): the same path under this folder.
@@ -238,22 +242,56 @@ def slice-weight-drift [node: string, root: string, want: int]: nothing -> list<
 	] | where {|x| $x != "" }
 }
 
+# Whether a file or folder's `stat` ("<mode> <user>:<group>") is the mode and owner it should have. Under --root (the tests) the
+# group may come from the folder, so the user alone is compared.
+export def mode-and-owner-match [meta: string, mode: string, owner: string, root: string]: nothing -> bool {
+	if $root == "" { $meta == $"($mode) ($owner)" } else { ($meta | split row ":" | first) == $"($mode) ($owner | split row ':' | first)" }
+}
+
 # Sets what drifted, or with $check only says; returns the drift said.
 export def apply [host: record, --check, --node: string = "", --root: string = ""]: nothing -> list<string> {
 	mut drift = []
 	mut changed = false
 	# Who the files belong to: root on the node (sudo), whoever runs it for --root, as the tests do.
 	let owner = (must (sh $node "echo $(id -un):$(id -gn)") "asking who the files belong to" | str trim)
-	for f in (render $host) {
+	# The values are checked before anything is changed.
+	let files = (render $host)
+	# The folders the files are installed into, put right before any file is written into them: root's (the owner of the files), at
+	# dir_mode. A folder that is not there yet is made here at dir_mode, whatever the umask, and says nothing of its own. A link or a
+	# plain file at the path is refused first (--check says so too), before any folder is changed. The owner is set first and the
+	# mode after it, written 00755 so that a setgid or setuid bit on the folder is cleared (GNU chmod keeps it for a plain 755).
+	mut kinds = []
+	for d in $pronto_dirs {
+		let path = $root + $d
+		let kind = (must (sh $node $"if [ -L '($path)' ]; then echo link; elif [ -d '($path)' ]; then echo folder; elif [ -e '($path)' ]; then echo other; fi") $"looking at ($path)" | str trim)
+		if $kind == "link" { error make {msg: $"node-host: ($path) is a symbolic link, not a folder"} }
+		if $kind == "other" { error make {msg: $"node-host: ($path) is not a folder"} }
+		$kinds = ($kinds | append $kind)
+	}
+	mut folder_fixed = false
+	for i in 0..<($pronto_dirs | length) {
+		let path = $root + ($pronto_dirs | get $i)
+		if ($kinds | get $i) == "" {
+			if not $check { must (sh $node $"mkdir -p '($path)' && chown '($owner)' '($path)' && chmod 00($dir_mode) '($path)'") $"making ($path)" | ignore }
+			continue
+		}
+		let meta = (must (sh $node $"stat -c '%a %U:%G' '($path)' 2>/dev/null || stat -f '%Lp %Su:%Sg' '($path)'") $"reading the mode of ($path)" | str trim)
+		if (mode-and-owner-match $meta $dir_mode $owner $root) { continue }
+		$drift = ($drift | append $"($path) has mode and owner ($meta), not ($dir_mode) ($owner)")
+		print $"drift: ($path) has mode and owner ($meta), not ($dir_mode) ($owner)"
+		if not $check {
+			must (sh $node $"chown '($owner)' '($path)' && chmod 00($dir_mode) '($path)'") $"setting the mode and owner of ($path)" | ignore
+			print $"set ($path) to ($dir_mode) ($owner)"
+			$folder_fixed = true
+		}
+	}
+	for f in $files {
 		let path = $root + $f.path
 		# Absent reads as empty; a failed ssh or sudo is an error, never "absent". The mode and owner are the file's too: a
 		# 0666 settings file, or one a user owns, is drift (the script sources it as root).
 		let now = (must (sh $node $"if [ -e '($path)' ]; then cat '($path)'; fi") $"reading ($path)")
 		let meta = (must (sh $node $"if [ -e '($path)' ]; then stat -c '%a %U:%G' '($path)' 2>/dev/null || stat -f '%Lp %Su:%Sg' '($path)'; fi") $"reading the mode of ($path)" | str trim)
-		# Under --root (the tests) the group may come from the folder: the user alone is compared.
-		let have = if $root == "" { $meta } else { $meta | split row ":" | first }
-		let want = if $root == "" { $"($f.mode) ($owner)" } else { $"($f.mode) ($owner | split row ':' | first)" }
-		if $now == $f.text and $have == $want { continue }
+		if $now == $f.text and (mode-and-owner-match $meta $f.mode $owner $root) { continue }
 		let what = if $now == $f.text { $"has mode and owner ($meta), not ($f.mode) ($owner)" } else { "differs" }
 		$drift = ($drift | append $"($path) ($what)")
 		print $"drift: ($path) ($what)"
@@ -427,8 +465,8 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 		if $failed.exit_code == 255 { error make {msg: $"node-host: asking whether ($service) failed: ($failed.stderr | str trim)"} }
 		if $failed.exit_code == 0 {
 			print $"drift: ($service) failed its last run"
-			if $changed {
-				# The files it failed on are set right: run it again (a oneshot, under a timeout) and ask again, so a repair is not
+			if $changed or $folder_fixed {
+				# The files or folders it failed on are set right: run it again (a oneshot, under a timeout) and ask again, so a repair is not
 				# reported as a failure.
 				print $"running ($service) again"
 				let started = (sh $node $"timeout 600 systemctl start ($service)")
