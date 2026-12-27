@@ -514,15 +514,18 @@ def test_a_link_or_a_plain_file_at_a_folder_path_is_refused [] {
 	print "test a symbolic link or a plain file where a folder should be is an error, for --check too, and nothing is changed..."
 	let dir = (tmp)
 	fake-systemctl $dir
-	# The bad path is /etc/pronto, or /usr/local/lib/pronto with /etc/pronto a folder at 777 that must be left at 777.
+	# The bad path is /etc/pronto, or /usr/local/lib/pronto with /etc/pronto a folder at 777 that must be left at 777, or missing and still missing.
 	for case in [
 		{kind: "link", bad: "/etc/pronto", want: "is a symbolic link, not a folder"}
 		{kind: "file", bad: "/etc/pronto", want: "is not a folder"}
 		{kind: "link-late", bad: "/usr/local/lib/pronto", want: "is a symbolic link, not a folder"}
 		{kind: "file-late", bad: "/usr/local/lib/pronto", want: "is not a folder"}
+		{kind: "link-bare", bad: "/usr/local/lib/pronto", want: "is a symbolic link, not a folder"}
+		{kind: "file-bare", bad: "/usr/local/lib/pronto", want: "is not a folder"}
 	] {
 		let root = ($dir | path join $case.kind)
-		let late = ($case.bad != "/etc/pronto")
+		let late = ($case.kind | str ends-with "-late")
+		let bare = ($case.kind | str ends-with "-bare")
 		let elsewhere = ($dir | path join $"elsewhere-($case.kind)")
 		mkdir ($root + "/etc") ($root + "/usr/local/lib") $elsewhere
 		chmod 700 $elsewhere
@@ -537,6 +540,8 @@ def test_a_link_or_a_plain_file_at_a_folder_path_is_refused [] {
 		assert equal (mode-of $elsewhere) "700" "the link's target is not touched"
 		if $late {
 			assert equal (mode-of ($root + "/etc/pronto")) "777" "the other folder is not repaired before the refusal"
+		} else if $bare {
+			assert (not (($root + "/etc/pronto") | path exists)) "the other folder is not made before the refusal"
 		} else {
 			assert (not (($root + "/usr/local/lib/pronto") | path exists)) "the other folder is not made"
 		}
