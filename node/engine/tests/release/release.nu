@@ -369,7 +369,7 @@ def test_scratch_files_go_under_the_runners_temp_folder [] {
 	assert ($f | str starts-with $d) $f
 	assert equal (with-env {RUNNER_TEMP: null} { scratch temp-dir }) $nu.temp-dir
 	assert equal (with-env {RUNNER_TEMP: ""} { scratch temp-dir }) $nu.temp-dir
-	# the folder goes into `sh -c`: a relative path, a quote, a backtick or a newline is refused, not used
+	# the folder is put into command text (buildx's `type=oci,dest=...`): a relative path, a quote, a backtick or a newline is refused, not used
 	for bad in ["relative/dir" "/tmp/it's" "/tmp/a\"b" "/tmp/a`b" "/tmp/a\nb"] {
 		let r = (try { with-env {RUNNER_TEMP: $bad} { scratch temp-dir } | to json --raw } catch {|e| $e.msg })
 		assert ($r | str contains "RUNNER_TEMP must be an absolute path") $"($bad | to json --raw): ($r)"

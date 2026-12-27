@@ -160,6 +160,11 @@ clockPathSubshell:      schema.#Release & _base & {services: pulse: {port: 8688,
 clockPathBacktick:      schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x`id`"}}
 clockPathSpace:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x y"}}
 clockPathQuery:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x?a=b"}}
+clockPathDot:           schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/."}} // PRONTO-2304: no . or .. segment
+clockPathDotDotFirst:   schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/../x"}}
+clockPathDotDotLast:    schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/a/.."}}
+clockPathDotMiddle:     schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/a/./b"}}
+clockPathsOk: [for p in ["/poke", "/a.b", "/..a", "/a/b.c/..d", "/"] {(schema.#Release & _base & {services: pulse: {port: 8688, clock: path: p}}).services.pulse.clock.path}]
 clockScheduleDaily:     schema.#Release & _base & {services: pulse: {port: 8688, clock: schedule: "0 3 * * *"}} // PRONTO-3841: an interval of the hour only
 clockScheduleSeven:     schema.#Release & _base & {services: pulse: {port: 8688, clock: schedule: "*/7 * * * *"}}
 clockScheduleWeekdays:  schema.#Release & _base & {services: pulse: {port: 8688, clock: schedule: "* * * * 1-5"}}

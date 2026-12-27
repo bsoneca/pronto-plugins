@@ -307,6 +307,7 @@ groups: {
 		"test_ssh_that_is_not_user_at_host_never_runs",
 		"test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again",
 		"test_a_tunnel_that_dies_mid_release_is_named",
+		"test_the_background_commands_take_their_values_as_arguments",
 	]
 	"image-release": cases: [
 		"test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry",

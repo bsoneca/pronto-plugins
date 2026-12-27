@@ -599,15 +599,17 @@ if verb == "port-forward":
     if exists("port_forward_fail"):
         fail("error: unable to forward port because pod is not running")
     import signal, time
-    open(d + "/portforward.pid", "w").write(str(os.getpid()))
     open(d + "/portforward.args", "w").write(" ".join(args))
+    open(d + "/portforward.argv", "w").write("\n".join(args))
     def stop(*_):
         try:
             os.remove(d + "/portforward.pid")
         except FileNotFoundError:
             pass
         sys.exit(0)
+    # the handler first: a kill that lands before the pid is written leaves no pid file
     signal.signal(signal.SIGTERM, stop)
+    open(d + "/portforward.pid", "w").write(str(os.getpid()))
     time.sleep(60)
     stop()
 

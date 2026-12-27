@@ -82,6 +82,7 @@ d="$(dirname "$0")/.."
 #!/bin/sh
 d="$(dirname "$0")/.."
 echo "$*" >> "$d/ssh.log"
+printf '%s\n' "$@" > "$d/ssh.argv"
 if [ -f "$d/ssh_denied" ]; then echo "user@node: Permission denied (publickey)." >&2; exit 255; fi
 echo $$ > "$d/ssh.pid"
 [ ! -f "$d/ssh_noise" ] || echo "setsockopt TCP_NODELAY: Operation not supported on socket" >&2
