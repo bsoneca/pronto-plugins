@@ -31,6 +31,9 @@ const ERROR_TEXT = 200;
 // and a cut can never leave part of a credential. The collector (journeys/schema.cue) reads the same limit.
 const MESSAGE_SCAN = 2000;
 const TOO_LONG = "<too long>";
+// Half an emoji (a cut inside one, or text that came so) is refused by the collector's JSON parser, and the whole beacon
+// with it: every string leaves with each half replaced by U+FFFD, a pair kept. Not toWellFormed, which older browsers lack.
+const whole = (text) => text.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, (c) => (c.length === 2 ? c : "\uFFFD"));
 // The frames of an error's stack that leave the page, and their total length.
 const STACK_FRAMES = 5;
 const STACK_TEXT = 600;
@@ -64,7 +67,7 @@ const flush = () => {
 	clearTimeout(timer);
 	timer = undefined;
 	if (queue.length === 0) return;
-	const body = JSON.stringify(queue);
+	const body = JSON.stringify(queue, (_key, value) => (typeof value === "string" ? whole(value) : value));
 	queue = [];
 	try {
 		// A string, not a Blob: a Blob's body can be dropped when the document
