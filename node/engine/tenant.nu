@@ -945,7 +945,7 @@ export def check-objects [objects: list, node: record, kinds: list<string>, live
 				let other = ($kinds | where {|k| $k not-in $volume_types })
 				if ($other | is-not-empty) { $why = ($why | append $"($id) mounts the volume ($v.name? | default '?') of type ($other | str join ', '), which a tenant's pod may not") }
 			}
-			for f in $profile_fields { if ($spec.securityContext? | default {} | get -o $f | default {} | get -o type) == $profile_type { $why = ($why | append $"($id) sets a ($profile_type) ($f)") } }
+			for f in $profile_fields { if ($spec.securityContext? | default {} | get -o $f | default {} | get -o type) == $profile_type { $why = ($why | append $"($id) sets an ($profile_type) ($f)") } }
 			let notes = ($o.spec?.template?.metadata?.annotations? | default {})
 			# Dapr's sidecar is the platform's: its image, resources and ports are not a tenant's to choose
 			let sidecar = ($notes | columns | where {|k| $sidecar_prefixes | any {|p| $k | str starts-with $p } })
@@ -962,7 +962,7 @@ export def check-objects [objects: list, node: record, kinds: list<string>, live
 				if $escalation == true { $why = ($why | append $"($id) container ($c.name? | default '?') allows privilege escalation") } else if $escalation != false { $why = ($why | append $"($id) container ($c.name? | default '?') does not set allowPrivilegeEscalation: false") }
 				if ($c.securityContext?.capabilities?.add? | default [] | is-not-empty) { $why = ($why | append $"($id) container ($c.name? | default '?') adds capabilities") }
 				for f in $port_fields { if ($c.ports? | default [] | any {|p| ($p | get -o $f | default null) != null }) { $why = ($why | append $"($id) container ($c.name? | default '?') sets a ($f)") } }
-				for f in $profile_fields { if ($c.securityContext? | default {} | get -o $f | default {} | get -o type) == $profile_type { $why = ($why | append $"($id) container ($c.name? | default '?') sets a ($profile_type) ($f)") } }
+				for f in $profile_fields { if ($c.securityContext? | default {} | get -o $f | default {} | get -o type) == $profile_type { $why = ($why | append $"($id) container ($c.name? | default '?') sets an ($profile_type) ($f)") } }
 			}
 		}
 		$why

@@ -47,6 +47,7 @@ def main [--kind: string = ""] {
 	test_the_cases_evaluate_offline
 	test_the_offline_evaluation_catches_mistakes
 	test_removing_a_pod_rule_fails_its_cases
+	test_check_objects_judges_the_pod_rule_cases_as_the_policies_do
 	if $kind == "new" { with-own-cluster {|context| test_the_api_server $context } } else if $kind != "" { test_the_api_server $kind }
 	print "\nAll tenant admission tests passed."
 }
@@ -321,6 +322,7 @@ def pod-rules []: nothing -> list {
 		{says: "Unconfined seccompProfile", items: [(schema '#TenantRefusedProfileType') "seccompProfile"]}
 		{says: "Unconfined appArmorProfile", items: [(schema '#TenantRefusedProfileType') "appArmorProfile"]}
 		{says: "unconfined AppArmor annotation", items: [(schema '#TenantAppArmorNote.prefix') (schema '#TenantAppArmorNote.unconfined')]}
+		{says: "pinned by their sha256", items: [(schema '#TenantImageDigest')]}
 	]
 }
 
@@ -606,6 +608,10 @@ const offline_only = [
 	"a pod whose ephemeral container runs an image outside the registry's path, by digest"
 	"a pod whose ephemeral container leaves allowPrivilegeEscalation unset"
 	"a pod whose ephemeral container adds a capability"
+	"a pod whose container is privileged"
+	"a pod whose init container is privileged"
+	"a deployment whose container is privileged"
+	"a deployment whose init container is privileged"
 	"a pod whose ephemeral container is privileged"
 	"a pod whose ephemeral container sets an Unconfined seccompProfile"
 	"a pod whose container sets procMount Unmasked"
@@ -783,6 +789,11 @@ def cases [ns: string]: nothing -> list {
 		["a pod whose init container sets an Unconfined appArmorProfile" (do $pod {initContainers: [(do $ctr_plain i {appArmorProfile: {type: Unconfined}})]}) pods $apparmor_rule]
 		["a deployment that sets an Unconfined appArmorProfile for its pods" (do $deploy {securityContext: {appArmorProfile: {type: Unconfined}}}) templates $apparmor_rule]
 		["a deployment whose container sets an Unconfined appArmorProfile" (do $deploy {containers: [(do $ctr_plain c {appArmorProfile: {type: Unconfined}})]}) templates $apparmor_rule]
+		["a pod whose image's digest has 63 characters" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app@sha256:(('a' | fill -c 'a' -w 63))", securityContext: $safe}]}) pods "pinned by their sha256"]
+		["a pod whose image's digest has 65 characters" (do $pod {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app@sha256:(('a' | fill -c 'a' -w 65))", securityContext: $safe}]}) pods "pinned by their sha256"]
+		["a deployment whose image's digest has 63 characters" (do $deploy {containers: [{name: c, image: $"127.0.0.1:5000/($ns)/app@sha256:(('a' | fill -c 'a' -w 63))", securityContext: $safe}]}) templates "pinned by their sha256"]
+		["a pod with an AppArmor annotation whose value is written Unconfined" (do $podmeta {annotations: {"container.apparmor.security.beta.kubernetes.io/c": "Unconfined"}}) pods $note_rule]
+		["a deployment whose pods carry an AppArmor annotation whose value is written Unconfined" (do $deploymeta {annotations: {"container.apparmor.security.beta.kubernetes.io/c": "Unconfined"}}) templates $note_rule]
 		["a pod with an unconfined AppArmor annotation" (do $podmeta {annotations: {"container.apparmor.security.beta.kubernetes.io/c": "unconfined"}}) pods $note_rule]
 		["a deployment whose pods carry an unconfined AppArmor annotation" (do $deploymeta {annotations: {"container.apparmor.security.beta.kubernetes.io/c": "unconfined"}}) templates $note_rule]
 		["a pod that reads a superuser Secret by envFrom" (do $pod {containers: [{name: c, image: $own, securityContext: $safe, envFrom: [{secretRef: {name: app-db-superuser}}]}]}) pods $guarded]
@@ -1152,11 +1163,12 @@ def rule-error [rule: record]: nothing -> string {
 # judgement lost), a rule no case is refused by or admitted by. `only`: just that policy and the cases of its kinds (a mutation's proof need no more).
 # The policies see the object as written, where the server fills in the CRD's defaults first and a pod's service account volume before them: the cases judged are as written, but for
 # `defaulted-cases`, which are the Cluster with every CRD default and a pod as stored. A default or an injected field no case of those two carries is not judged.
-def offline-check [kyverno: record, objects: list, only: string = ""]: nothing -> list<string> {
+# `change`: a closure that edits each case of the tenant's namespace before it is judged (a case turned into another, to see the run notice).
+def offline-check [kyverno: record, objects: list, only: string = "", change?: closure]: nothing -> list<string> {
 	let policies = ($objects | where kind == "ValidatingAdmissionPolicy")
 	let policies = if $only == "" { $policies } else { $policies | where {|p| $p.metadata.name == $"($policy_prefix)-engine-($only)" } }
 	let rules = (offline-rules $policies)
-	let mine = (cases $tenant_ns | where {|c| not ($c.says | str starts-with "crd:") } | append (defaulted-cases $tenant_ns $kyverno.crds) | each {|c| $c | upsert rule ($c.rule? | default "") | insert judged true })
+	let mine = (cases $tenant_ns | where {|c| not ($c.says | str starts-with "crd:") } | append (defaulted-cases $tenant_ns $kyverno.crds) | each {|c| let c = ($c | upsert rule ($c.rule? | default "") | insert judged true); if $change == null { $c } else { do $change $c } })
 	let plain = (cases $plain_ns | where {|c| $c.says != "" and not ($c.says | str starts-with "crd:") } | each {|c| $c | upsert rule ($c.rule? | default "") | insert judged false })
 	let all = ($mine | append $plain | where {|c| ($policies | any {|p| policy-takes $p $c.obj }) })
 	let ran = (offline-run $kyverno $rules $all)
@@ -1241,28 +1253,50 @@ def test_the_offline_evaluation_catches_mistakes [] {
 	assert equal $missed [] $"the offline run stayed green for: ($missed | str join '; ')"
 }
 
-# PRONTO-2124: a pod rule taken out of its policy turns each of its cases red (the case is no longer refused, nor by that rule), the cases of every other rule staying as they were.
+# PRONTO-2124: a pod rule taken out of its policy turns each of its cases red: the case is no longer refused, so the run says "<case>: wanted '<policy>', got ''". The cases of every other rule stay as they were.
+# The line is the one a case turned into an admitted object gives (the first check below, a privileged container made unprivileged), so a run that is red for another reason does not pass.
 def test_removing_a_pod_rule_fails_its_cases [] {
-	print "test taking each of the node-namespace, privilege, procMount, hostPort and profile rules out of the pods and templates policies turns every case that names it red..."
+	print "test taking each of the node-namespace, privilege, procMount, hostPort, profile and digest rules out of the pods and templates policies turns every case that names it red, as a refused case made admitted does..."
 	let objects = (schema $"\(#TenantAdmission & {label: \"($label)\", name: \"($policy_prefix)\"}).objects")
 	let k = (kyverno-cli)
 	let named = (cases $tenant_ns | upsert rule {|c| $c.rule? | default "" } | where rule != "")
+	let red = {|policy: string, what: string| $"($what): wanted '($policy)', got ''" }
 	mut missed = []
+	let unprivileged = (try { offline-check $k $objects pods {|c| if $c.what == "a pod whose container is privileged" { $c | update obj.spec.containers.0.securityContext.privileged false } else { $c } } } catch {|e| [$"did not run: ($e.msg | str substring 0..200)"] })
+	if (do $red pods "a pod whose container is privileged") not-in $unprivileged { $missed = ($missed | append $"a privileged container made unprivileged gave ($unprivileged | to json), not the line '(do $red pods 'a pod whose container is privileged')'") }
 	for policy in [pods templates] {
 		for r in (pod-rules) {
-			let wanted = ($named | where {|c| $c.says == $policy and $c.rule == $r.says })
+			let wanted = ($named | where {|c| $c.says == $policy and ($c.rule | str contains $r.says) })
 			if ($wanted | is-empty) { $missed = ($missed | append $"no case of ($policy) names the rule '($r.says)'"); continue }
 			let without = ($objects | each {|o|
 				if $o.kind == "ValidatingAdmissionPolicy" and $o.metadata.name == $"($policy_prefix)-engine-($policy)" { $o | update spec.validations {|p| $p.spec.validations | where {|v| not ($v.message | str contains $r.says) } } } else { $o }
 			})
 			let got = (try { offline-check $k $without $policy } catch {|e| [$"did not run: ($e.msg | str substring 0..200)"] })
 			for c in $wanted {
-				if not ($got | any {|x| $x | str starts-with $c.what }) { $missed = ($missed | append $"($policy) without '($r.says)': '($c.what)' stayed green") }
+				if (do $red $policy $c.what) not-in $got { $missed = ($missed | append $"($policy) without '($r.says)': '($c.what)' did not turn red as it should") }
 			}
 		}
 	}
 	rm -rf $k.dir
 	assert equal $missed [] ($missed | str join "\n")
+}
+
+# PRONTO-2124: tenant.nu's check-objects and the policies judge the pod-rule cases the same way. Each case is made a Deployment (a pod's spec and metadata are its template's), and all go through
+# check-objects in one call; a case it refuses is one the policies refuse, and one it admits is admitted by them. So a list of the schema that check-objects stops reading, or reads another way, is a case it admits
+# that the policies refuse.
+def test_check_objects_judges_the_pod_rule_cases_as_the_policies_do [] {
+	print "test check-objects, given each pod-rule case as a Deployment in one call, refuses the cases the policies refuse and admits the others..."
+	let phrases = (pod-rules | get says)
+	let rows = (cases $tenant_ns | upsert rule {|c| $c.rule? | default "" } | where {|c| ($c.says in ["" pods templates]) and (($phrases | any {|p| $c.rule | str contains $p }) or ($c.rule == "" and (($c.what | str contains "sets every refused field") or ($c.what | str contains "that confines")))) } | enumerate | each {|c|
+		let o = $c.item.obj
+		let d = if $o.kind == Pod { {apiVersion: apps/v1, kind: Deployment, metadata: {name: $"c($c.index)", namespace: $tenant_ns}, spec: {selector: {matchLabels: {a: d}}, template: {metadata: ({labels: {a: d}} | merge ($o.metadata | reject name namespace)), spec: $o.spec}}} } else { $o | update metadata.name $"c($c.index)" }
+		{what: $c.item.what, name: $"c($c.index)", says: $c.item.says, obj: $d}
+	})
+	assert (($rows | length) >= 40) $"only ($rows | length) cases"
+	let verdict = (try { tenant check-objects ($rows | get obj) {namespace: $tenant_ns, name: app} [apps/v1/Deployment]; "" } catch {|e| $e.msg })
+	let refused = ($rows | where {|c| $verdict | str contains $"Deployment/($c.name) " })
+	let wrong = ($rows | where {|c| ($c.says != "") != ($c.name in ($refused | get name)) } | get what)
+	assert equal $wrong [] $"check-objects and the policies judge these differently: ($wrong | str join '; ')\n($verdict)"
 }
 
 # PRONTO-2624: a generator-backed ExternalSecret that exists is refused a change of its labels, annotations or spec; its status, a delete and the controller's own writes pass.
