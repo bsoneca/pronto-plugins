@@ -90,18 +90,26 @@ const swiftType = { string: "String", json: "String", int: "Int", bool: "Bool" }
 function kotlinBody(text, name) {
   const start = text.indexOf(`qjs.function("${name}")`);
   if (start < 0) return null;
-  const rest = text.slice(start + 1);
-  const end = rest.search(/qjs\.function\(|\/\/__|\n {4}\}\n/);
-  return rest.slice(0, end < 0 ? undefined : end);
+  const end = text.slice(start + 1).search(/qjs\.function\(|\/\/__|\n {4}\}\n/);
+  return text.slice(start, end < 0 ? undefined : start + 1 + end);
 }
 
 /** The arguments Android's bridge reads, by position: `a[i] as String` is text, `as Number` an int, `as Boolean` a bool, a trailing `?` is null allowed,
- * and an `a[i]` inside a `${...}` is text. A position it never reads, or reads with no type, is null: the bridge does not state it. */
+ * and an `a[i]` inside a `${...}` is text. Null (unreadable) when the block's parameter is not `a ->` or `_ ->`, when `a` is used any way but `a[<number>]`,
+ * when a read has no type outside a `${...}`, or when two reads of a position disagree. A position never read is a gap (null) in the list. */
 function kotlinArgs(body) {
+  const header = body.match(/^qjs\.function\("\w+"\)\s*\{\s*(a|_)\s*->/);
+  if (!header) return null;
+  const rest = body.slice(header[0].length);
+  if (/(?<![\w.$])a\b(?!\[\d+\])/.test(rest)) return null;
   const seen = [];
-  for (const m of body.matchAll(/(\$\{)?(?<![\w.])a\[(\d+)\](?: as (\w+)(\?)?)?/g)) {
+  for (const m of rest.matchAll(/(\$\{)?(?<![\w.$])a\[(\d+)\](?: as (\w+)(\?)?)?/g)) {
     const [, template, index, type, nullable] = m;
-    seen[Number(index)] ??= type ? { type, nullable: !!nullable } : template ? { type: "String", nullable: false } : null;
+    if (!type && !template) return null;
+    const read = type ? { type, nullable: !!nullable } : { type: "String", nullable: false };
+    const before = seen[Number(index)];
+    if (before && (before.type !== read.type || before.nullable !== read.nullable)) return null;
+    seen[Number(index)] = read;
   }
   return Array.from(seen, (a) => a ?? null);
 }
@@ -145,10 +153,11 @@ export function iosSignatures() {
   const prelude = read("ios/template/Sources/Resources/prelude.js");
   return Object.entries(contract).flatMap(([name, bridge]) => {
     if (swift.includes(`bind("${name}"`)) return compareArgs("ios", name, bridge, swiftArgs(swift, name), swiftType);
-    const js = prelude.match(new RegExp(`globalThis\\.${name} = \\(([^)]*)\\) =>`));
-    if (!js) return [];
-    const count = js[1].split(",").filter((p) => p.trim()).length;
-    return count === bridge.args.length ? [] : [`ios ${name}: has ${count} arguments, the contract says ${contractArgs(bridge)}`];
+    if (!new RegExp(`globalThis\\.${name}\\s*=`).test(prelude)) return [];
+    const js = prelude.match(new RegExp(`globalThis\\.${name}\\s*=\\s*\\(([^()]*)\\)\\s*=>`));
+    const params = js ? js[1].split(",").map((p) => p.trim()).filter(Boolean) : null;
+    if (params === null || !params.every((p) => /^[A-Za-z_$][\w$]*$/.test(p))) return [`ios ${name}: has arguments this check cannot read, the contract says ${contractArgs(bridge)}`];
+    return params.length === bridge.args.length ? [] : [`ios ${name}: has ${params.length} arguments, the contract says ${contractArgs(bridge)}`];
   });
 }
 
