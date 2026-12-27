@@ -20,12 +20,15 @@
 //
 // A path on the page's own host can hold an id or an invite code, so wherever an address stands (a message, a frame, a failed load) it is
 // sent only when safe: exactly a file of the release's list (`#pronto-assets`), or letters, digits and "._~/@+-" with no "..", ending
-// .js or .mjs or under a path the framework's data uses (SAFE_PREFIXES); else ":path". The page's own query, hash and decoded path are
-// masked first; "?key=" is cut wherever it stands; a message is masked, then cut to 1,000 characters. Another host's address keeps its
-// path in a message and in a script, but an image of another host is its origin alone. data: and blob: are their scheme alone.
-// Limits: "join/x" with no slash before it; text after a space, quote or bracket inside a path; any path under a safe prefix or ending
-// in .js; another host's path in a message. A failed prefetch still leaves its own LoadError until PRONTO-5224, so a screen can have two
-// records. A message or frame that now reads differently, and an error with no frames, may open a new issue once after this version.
+// .js or .mjs or under a path the framework's data uses (SAFE_PREFIXES); else ":path". In a message an address starts at a "/" with a
+// non-space after it and no letter or digit before it, ends only at a space, a quote or "<" ">", and is judged whole: its query and hash
+// go, a list of our addresses is one ":path", another host keeps its path up to a "," ";" or "|". Then bare "?key=" and "%2F" tokens go,
+// and the page's own decoded path, query and hash with the rest of their address. Masked first, cut to 1,000 characters last. An image
+// of another host is its origin alone; data: and blob: are their scheme.
+// Limits: "join/x" with no slash before it, "join?x", backslash paths, a host with a trailing dot, double encoding ("%252F"), the hash
+// of a page already left; text after a space or quote inside a path; any path under a safe prefix or ending in .js; another host's path.
+// A failed prefetch still leaves its own LoadError until PRONTO-5224, so a screen can have two records. A message or frame that now reads
+// differently, and an error with no frames, may open a new issue once after this version.
 //
 // With a flag configured it reports only when config.flag answers true, asked over OFREP on the
 // page's own origin, as every other flag is. What is thrown before the flag answers is held, then
@@ -95,83 +98,104 @@ const safePath = (path, { files } = releaseList()) => {
 	if (path.includes("..") || !/^[A-Za-z0-9._~/@+-]+$/.test(path)) return false;
 	return /\.m?js$/i.test(path) || SAFE_PREFIXES.some((prefix) => path.startsWith(prefix)) || path.startsWith(`${config.prefix}/`);
 };
-// A path (no query, no hash) as it may be sent: itself when safe, else `unsafe`. A trailing ":line:column" and punctuation are not asked about.
+// A path (no query, no hash) as it may be sent: itself when safe, else `unsafe`. A trailing ":line:column" is not asked about.
 const ownPath = (path, unsafe, list) => {
 	if (path === "" || path === "/") return path;
-	const core = path.replace(/[:;.!?]+$/, "");
-	return safePath(core.replace(/(:\d+){1,2}$/, ""), list) ? path : unsafe + path.slice(core.length);
+	return safePath(path.replace(/(:\d+){1,2}$/, ""), list) ? path : unsafe;
 };
 const hostOf = (authority) => authority.replace(/^.*@/, "").replace(/:\d*$/, "").toLowerCase();
 const ownHost = () => hostOf(toText(globalThis.location?.host));
-const ADDRESS_END = "\\s\"'`“”‘’()[\\]{}<>,;|";
-const ENDS = new RegExp(`[${ADDRESS_END}]`);
-const PERCENT_SLASH = new RegExp(`[^${ADDRESS_END}]*%2[Ff][^${ADDRESS_END}]*`, "g");
-const QUERY = new RegExp(`\\?[\\w.~%-]*=[^${ADDRESS_END}]*`, "g");
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// An address ends at a space, a quote or "<" ">": nothing else, since a data request holds raw commas, brackets and "|". The closing
+// punctuation at its very end is set aside and kept.
+const STOP = "\\s\"'`“”‘’<>";
+const ENDS = new RegExp(`[${STOP}]`);
+const CLOSING = /[:.,;!)\]}]+$/;
+const QUERY = new RegExp(`\\?[\\w.~%[\\]-]+=[^${STOP}]*`, "g");
+const PERCENT_SLASH = new RegExp(`[^${STOP}]*%2[Ff][^${STOP}]*`, "g");
+const DATA = /(^|[^A-Za-z0-9])data:[^\s"'`“”‘’<>]*/gi;
 // A UUID inside a message (an error that names a game) is ":id" too, so one issue is not made for each. Not for a debug ID, a UUID GlitchTip needs.
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const MAX_INPUT = 5000;
-// The page's own query, hash and decoded path become `label` where no letter, digit, "_", "%" or "-" follows ("#1" is not "#130").
-const replaceWhole = (message, needle, label) => {
+const apart = (text) => {
+	const tail = CLOSING.exec(text)?.[0] ?? "";
+	return [text.slice(0, text.length - tail.length), tail];
+};
+// A text of the page's own (its decoded path, query or hash) found in a message, with no letter or digit after it ("#1" is not "#130"),
+// is `label`, and so is everything up to the end of its address.
+const dropFrom = (message, needle, label) => {
 	if (needle.length < 2) return message;
 	let out = "";
 	let from = 0;
 	for (let at = message.indexOf(needle); at !== -1; at = message.indexOf(needle, from)) {
-		const next = message[at + needle.length] ?? "";
-		out += message.slice(from, at) + (/[A-Za-z0-9_%-]/.test(next) ? needle : label);
-		from = at + needle.length;
+		const after = at + needle.length;
+		const code = message.codePointAt(after);
+		if (code !== undefined && /[\p{L}\p{N}]/u.test(String.fromCodePoint(code))) {
+			out += message.slice(from, after);
+			from = after;
+			continue;
+		}
+		let end = after;
+		while (end < message.length && !ENDS.test(message[end])) end++;
+		out += message.slice(from, at) + label + apart(message.slice(at, end))[1];
+		from = end;
 	}
 	return out + message.slice(from);
 };
-// The text of a message with no address of the page's in it. Any "/" that has a non-space after it and no letter, digit or "<" before it
-// starts a path (an address with a scheme or starting "//" has a host: ours, when its host is ours whatever its scheme, user, port or case),
-// which ends at a space, quote, bracket, "<", ">", "," ";" or "|", so each address of a list is judged alone. "and/or", "1 / 2", "</div>"
-// stay. A token holding %2F is ":path". "?key=" is cut wherever it stands. Masked first, cut to 1,000 characters last.
+// One address, judged once: its query and hash are gone. On our host a path is sent only when safe (a "," ";" "|" or bracket makes it
+// not, so a list of our addresses is one ":path"); another host keeps its path up to the first "," ";" or "|".
+const address = (body, list, mine) => {
+	const path = body.split(/[?#]/, 1)[0];
+	if (body.startsWith("//")) {
+		const rest = body.slice(2);
+		const stop = rest.search(/[/?#,;|]/);
+		const authority = (stop === -1 ? rest : rest.slice(0, stop)).replace(/^.*@/, "");
+		const found = stop === -1 || rest[stop] !== "/" ? "" : rest.slice(stop).split(/[?#]/, 1)[0];
+		if (hostOf(authority) === mine && mine !== "") return "//" + authority + ownPath(found, "/:path", list);
+		if (/[.:[]/.test(authority) || authority === "localhost") return "//" + authority + found.split(/[,;|]/, 1)[0];
+	}
+	return ownPath(path, ":path", list);
+};
+const addresses = (message) => {
+	const list = releaseList();
+	const mine = ownHost();
+	// Our host written with no scheme, and maybe a port (app.test:8443/join/x), is read as an address with a host.
+	if (mine !== "") message = message.replace(new RegExp(`(^|[^A-Za-z0-9.@/-])(${escaped(mine)}(?::\\d+)?)(?=/)`, "gi"), "$1//$2");
+	let out = "";
+	for (let i = 0; i < message.length;) {
+		const next = message[i + 1] ?? "";
+		const before = message[i - 1] ?? "";
+		// A "/" starts an address when a non-space follows and no letter or digit precedes ("and/or", "1 / 2"); "<" before it exempts only
+		// a closing tag ("</div>"), not "</join/x>".
+		const closingTag = before === "<" && /^\/[A-Za-z][\w:-]*>/.test(message.slice(i, i + 40));
+		if (message[i] !== "/" || next === "" || /\s/.test(next) || /[A-Za-z0-9]/.test(before) || closingTag) {
+			out += message[i++];
+			continue;
+		}
+		let end = i;
+		while (end < message.length && !ENDS.test(message[end])) end++;
+		const [body, tail] = apart(message.slice(i, end));
+		i = end;
+		out += address(body, list, mine) + tail;
+	}
+	return out;
+};
+// A message with no address of the page's in it, in this order: data: URLs are their scheme; the page's decoded path (it can hold
+// spaces); every address; a bare "?key=…"; a "%2F" token; the page's own query and hash. Masked first, cut to 1,000 characters last.
 const words = (value) => {
-	let message = toText(value).slice(0, MAX_INPUT).replace(/\\\//g, "/");
+	let message = toText(value).slice(0, MAX_INPUT).replace(/\\\//g, "/").replace(DATA, "$1data:");
 	const here = globalThis.location;
 	if (here) {
 		let decoded = toText(here.pathname);
 		try {
 			decoded = decodeURIComponent(decoded);
 		} catch { /* a path that is not valid UTF-8 as written */ }
-		message = replaceWhole(replaceWhole(message, toText(here.search), ":query"), toText(here.hash), ":hash");
-		if (decoded !== here.pathname) message = replaceWhole(message, decoded, ":path");
+		if (decoded !== here.pathname) message = dropFrom(message, decoded, ":path");
 	}
-	if (/%2f/i.test(message)) message = message.replace(PERCENT_SLASH, ":path");
-	const list = releaseList();
-	const mine = ownHost();
-	// Our host written with no scheme (app.test/join/x) is read as an address with a host.
-	if (mine !== "") message = message.replace(new RegExp(`(^|[^A-Za-z0-9.@/-])(${mine.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})(?=/)`, "gi"), "$1//$2");
-	let out = "";
-	for (let i = 0; i < message.length;) {
-		const next = message[i + 1] ?? "";
-		if (message[i] !== "/" || next === "" || /\s/.test(next) || /[A-Za-z0-9<]/.test(message[i - 1] ?? "")) {
-			out += message[i++];
-			continue;
-		}
-		let end = i;
-		while (end < message.length && !ENDS.test(message[end])) end++;
-		const token = message.slice(i, end);
-		i = end;
-		// A query or hash cut off leaves the ":" or "." that closed the address.
-		const closing = /[?#]/.test(token) ? /[:.!]$/.exec(token)?.[0] ?? "" : "";
-		if (token.startsWith("//")) {
-			const rest = token.slice(2);
-			const cut = rest.search(/[/?#]/);
-			const authority = cut === -1 ? rest : rest.slice(0, cut);
-			const path = (cut === -1 ? "" : rest.slice(cut)).split(/[?#]/, 1)[0];
-			if (hostOf(authority) === mine && mine !== "") {
-				out += "//" + authority.replace(/^.*@/, "") + ownPath(path, "/:path", list) + closing;
-				continue;
-			}
-			if (/[.:[]/.test(authority) || authority === "localhost") {
-				out += "//" + authority.replace(/^.*@/, "") + path + closing;
-				continue;
-			}
-		}
-		out += ownPath(token.split(/[?#]/, 1)[0], ":path", list) + closing;
-	}
-	return out.replace(QUERY, "").replace(UUID, ":id").slice(0, MAX_TEXT);
+	message = addresses(message).replace(QUERY, (found) => CLOSING.exec(found)?.[0] ?? "");
+	if (/%2f/i.test(message)) message = message.replace(PERCENT_SLASH, (found) => ":path" + (CLOSING.exec(found)?.[0] ?? ""));
+	if (here) message = dropFrom(dropFrom(message, toText(here.search), ":query"), toText(here.hash), ":hash");
+	return message.replace(UUID, ":id").slice(0, MAX_TEXT);
 };
 
 // The frames of an Error's stack, Chrome's ("    at fn (file:1:2)", "    at file:1:2") or Firefox's
@@ -197,15 +221,17 @@ const frameAddress = (address) => {
 	return `${authority[1] ? `${authority[1]}:` : ""}//${authority[2].replace(/^.*@/, "")}${route(path)}`;
 };
 export const frames = (stack) => {
-	const out = [];
-	for (const line of toText(stack).split("\n")) {
+	// The stack is cut to its newest frames before anything of them is masked.
+	const parsed = [];
+	for (const line of toText(stack).slice(0, 50000).split("\n")) {
 		const m = CHROME.exec(line) ?? GECKO.exec(line);
-		if (m) {
-			const file = frameAddress(m[2]);
-			out.push({ function: words(m[1] || "?"), filename: file, abs_path: file, lineno: Number(m[3]), colno: Number(m[4]) });
-		}
+		if (m) parsed.push(m);
+		if (parsed.length === MAX_FRAMES) break;
 	}
-	return out.reverse().slice(-MAX_FRAMES);
+	return parsed.reverse().map((m) => {
+		const file = frameAddress(m[2]);
+		return { function: words(m[1] || "?"), filename: file, abs_path: file, lineno: Number(m[3]), colno: Number(m[4]) };
+	});
 };
 // What a failed script, link or image names: the address its element writes, never resolved against the page. data: and blob: are their
 // scheme alone. On our host, or relative, only a safe path is sent, else ":path". On another host an image is its origin alone; a script or
@@ -225,7 +251,8 @@ const loadAddress = (target) => {
 		return target.localName === "img" ? origin : origin + route(path);
 	}
 	const sent = ownPath(path, ":path");
-	return sent.startsWith(":path") || (authority === null && !written.startsWith("/")) ? sent : (globalThis.location?.origin ?? "") + sent;
+	if (sent === ":path") return sent;
+	return authority === null && !written.startsWith("/") ? route(sent) : (globalThis.location?.origin ?? "") + route(sent);
 };
 
 // The debug IDs of the bundles a stack runs through, as GlitchTip finds their source maps: each
@@ -237,7 +264,8 @@ export const debugImages = (stacktrace, ids = globalThis._sentryDebugIds) => {
 	for (const [stack, id] of Object.entries(ids ?? {})) {
 		const last = frames(stack);
 		const file = last[last.length - 1]?.abs_path; // not .at(-1): missing before Chrome 92 and Safari 15.4
-		if (file && used.has(file)) images.push({ type: "sourcemap", code_file: file, debug_id: text(id) });
+		// A frame that is only an origin, a scheme or "<eval>" names no bundle.
+		if (file && used.has(file) && !/^<eval>$|^[a-z][a-z0-9+.-]*:(\/\/[^/]*)?$/i.test(file)) images.push({ type: "sourcemap", code_file: file, debug_id: text(id) });
 	}
 	return images;
 };

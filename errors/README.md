@@ -83,16 +83,21 @@ Wherever an address stands (a message, a frame, a failed load) the rule is the s
   (`#pronto-assets`), or letters, digits and `._~/@+-` with no `..`, ending `.js` or `.mjs` or under a path of the framework's own data
   (`SAFE_PREFIXES` in errors.js: `/electric/`, the sync plane's shapes, from omnishell's data-sync.js; `/auth/`, the auth service, from
   omnishell's shell.js and identity/host.cue; `/ofrep/`, the flag lookups; and the reporter's own prefix). Any other is `:path`.
-- In a message, any `/` that has a non-space after it and no letter, digit or `<` before it starts a path; it ends at a space, quote,
-  bracket, `<`, `>`, `,`, `;` or `|`, so each address of a list is judged alone (`and/or`, `1 / 2` and `</div>` stay). A token holding
-  `%2F` is `:path`; `\/` is read as `/`. The page's own query, hash and decoded path are masked first (`:query`, `:hash`, `:path`), `?key=`
-  is cut wherever it stands, the message is masked and then cut to 1,000 characters, and a UUID is `:id`.
-- Another host's address keeps its path in a message and in a script or link; an image of another host is its origin alone;
-  `data:` and `blob:` are their scheme alone. A frame's file is never resolved against the page (a relative name stays as written; an
-  `eval at …` file is `<eval>`); a failed script, link or image is named by the address its element writes (none for a `srcset` alone).
+- In a message, any `/` with a non-space after it and no letter or digit before it starts an address (`and/or`, `1 / 2` and `</div>`
+  stay; `</join/x>` does not). It ends only at a space, a quote or `<` `>`, since a data request holds raw commas and brackets; the
+  punctuation at its very end is kept. It is judged whole: its query and hash go, and a path on our host holding `,` `;` `|` or a bracket
+  is not safe, so a list of our addresses is one `:path`. `\/` is read as `/`; our host with no scheme, even with a port, is read as an
+  address. Then a bare `?key=…` is cut to its end, a `%2F` token is `:path`, and the page's own decoded path, query and hash (`:path`,
+  `:query`, `:hash`, with the rest of their address; not where a letter or digit follows, so `#1` leaves `#130`) are masked. A UUID is
+  `:id`; `data:` keeps its scheme. A message is masked, then cut to 1,000 characters.
+- Another host's address keeps its path in a message (up to the first `,` `;` or `|`) and in a script or link; an image of another host
+  is its origin alone; `data:` and `blob:` are their scheme alone. A frame's file is never resolved against the page (a relative name
+  stays as written; an `eval at …` file is `<eval>`); a failed script, link or image is named by the address its element writes (none for
+  a `srcset` alone). A debug ID is skipped for a frame that is only an origin, a scheme or `<eval>`.
 
-What can still reach the operator: `join/x` with no slash before it; text after a space, quote or bracket inside a path; any path under
-a safe prefix or ending `.js`; another host's path in a message. A failed prefetch (a `<link>`) still leaves its own `LoadError` until
+What can still reach the operator: `join/x` with no slash before it, `join?x`, backslash paths, a host with a trailing dot, double encoding
+(`%252F`), the hash of a page already left; text after a space or quote inside a path; any path under a safe prefix or ending `.js`;
+another host's path in a message. A failed prefetch (a `<link>`) still leaves its own `LoadError` until
 PRONTO-5224, so a screen can have two records. A message or a frame that now reads differently, and an error with no frames (grouped by
 its message alone), may open a new issue once after this version. The release is a digest of the page's own entry map
 (`#pronto-assets`, which names every file the page loads by content address), so it changes with each release and with nothing else; a

@@ -218,8 +218,8 @@ def main [] {
 			[P, "HTTPS://APP.TEST/join/wolfpack", "HTTPS://APP.TEST/:path"],
 			[P, "%2Fjoin%2Fwolfpack", ":path"],
 			[P, "/join%2Fwolfpack", ":path"],
-			[P, "/electric/v1/shape,/join/wolfpack", "/electric/v1/shape,:path"],
-			[P, "/join/wolfpack,/shell/bundle.js", ":path,/shell/bundle.js"],
+			[P, "/electric/v1/shape,/join/wolfpack", ":path"],
+			[P, "/join/wolfpack,/shell/bundle.js", ":path"],
 			[P, "/electric/../join/wolfpack", ":path"],
 			[P, "/wolfpack?next=/", ":path"],
 			[P, "//join/wolfpack", ":path"],
@@ -232,6 +232,25 @@ def main [] {
 			[P, "/electric/v1/shape /auth/session /ofrep/v1/evaluate /e/api/1/envelope/ /x/b.mjs", "/electric/v1/shape /auth/session /ofrep/v1/evaluate /e/api/1/envelope/ /x/b.mjs"],
 			[P, "https://js.stripe.com/v3/?x=1 failed", "https://js.stripe.com/v3/ failed"],
 			[P, "asked app.test/join/wolfpack", "asked //app.test/:path"],
+			[P, "503 GET https://app.test/crud/move?select=*&order=ply.asc,at.asc&table_id=eq.wolfpack: upstream down", "503 GET https://app.test/:path: upstream down"],
+			[P, "crud/lists?select=id,name&code=eq.wolfpack", "crud/lists"],
+			[P, "/join/a,wolfpack", ":path"],
+			[P, "https://other.test/x?a=1;code=wolfpack", "https://other.test/x"],
+			[P, "https://other.test/x,https://app.test/join/wolfpack", "https://other.test/x"],
+			[P, "https://other.test/x#code=wolfpack", "https://other.test/x"],
+			[P, "/x?filter[code]=wolfpack", ":path"],
+			[P, "(https://app.test/join/wolfpack)", "(https://app.test/:path)"],
+			[P, "x </div> and </join/wolfpack>", "x </div> and <:path>"],
+			[P, "asked app.test:8443/join/wolfpack", "asked //app.test:8443/:path"],
+			[P, "failed data:image/png;base64,AAAA more", "failed data: more"],
+			[P, "/auth/%2e%2e/join/x", ":path"],
+			[P, "a ??= b and lists?filter[code]=wolfpack ok", "a ??= b and lists ok"],
+			[P, "x ".repeat(495) + "3f2b8c1e-5a4d-4e7b-9c60-1d2e3f4a5b6c", "x ".repeat(495) + ":id"],
+			["/u/Jos%C3%A9", "no route for /u/José/wolfpack", "no route for :path"],
+			["/u/%E5%B1%B1", "at /u/山田太郎", "at :path"],
+			["/p", "retry ?lang=pt&code=x now", "retry  now", { search: "?lang=pt" }],
+			["/p", "at ?wolfpack&x end", "at :query end", { search: "?wolfpack" }],
+			["/p", "at #room-wolfpack end", "at :hash end", { hash: "#room" }],
 			["/%", "no route for /%", "no route for :path"],
 			["/join/Jos%C3%A9", "no route for /join/José", "no route for :path"],
 			["/elsewhere", "left /join/wolfpack, opening /join/other", "left :path, opening :path"],
@@ -248,8 +267,60 @@ def main [] {
 			}
 			return bad;
 		};
+		// What is thrown before the flag answers is held, then sent.
+		const heldCase = await (async () => {
+			sent.length = 0;
+			const { handlers } = loaded("held", true, false, "/p", "", "");
+			config.flag = "tracking";
+			const realFetch = globalThis.fetch;
+			globalThis.fetch = async (url, init) => {
+				if (String(url).startsWith("/ofrep/")) {
+					await new Promise((r) => setTimeout(r, 60));
+					return { ok: true, status: 200, json: async () => ({ value: true }) };
+				}
+				return realFetch(url, init);
+			};
+			const { default: mount } = await import("./shell/errors.js?case=held");
+			mount();
+			handlers.unhandledrejection({ reason: new Error("thrown before the flag answers") });
+			const before = sent.length;
+			while (document.documentElement.dataset.errors !== "on") await new Promise((r) => setTimeout(r, 5));
+			await new Promise((r) => setTimeout(r, 30));
+			const result = [before, sent.map((e) => e.exception.values[0].value)];
+			globalThis.fetch = realFetch;
+			config.flag = "";
+			return result;
+		})();
+		// The list of the release is read again when the list of the page changes.
+		const refreshed = await (async () => {
+			sent.length = 0;
+			const { handlers } = loaded("refresh", true, false, "/p", "", "");
+			let list = JSON.stringify({ imports: { "/a/b.png": "/a/b.png" }, screens: {} });
+			globalThis.document.getElementById = (id) => id === "pronto-assets" ? { textContent: list } : null;
+			const { default: mount } = await import("./shell/errors.js?case=refresh");
+			mount();
+			while (document.documentElement.dataset.errors !== "on") await new Promise((r) => setTimeout(r, 5));
+			handlers.unhandledrejection({ reason: new Error("see /a/b.png") });
+			list = JSON.stringify({ imports: {}, screens: {} });
+			handlers.unhandledrejection({ reason: new Error("see /a/b.png again") });
+			await new Promise((r) => setTimeout(r, 20));
+			return sent.map((e) => e.exception.values[0].value);
+		})();
+		// A debug ID names the bundle of the newest frame, never an origin, a scheme or an eval.
+		const images = await (async () => {
+			loaded("images", true, false, "/p", "", "");
+			const { debugImages, frames: framesOf } = await import("./shell/errors.js?case=images");
+			const used = framesOf("Error\n    at https://app.test/shell/a.js:10:5\n    at https://app.test/join/wolfpack:3:3");
+			return debugImages(used, {
+				"Error\n    at https://app.test/shell/a.js:1:1\n    at https://app.test/shell/z.js:2:2": "id-a",
+				"Error\n    at https://app.test:8443/join/wolfpack:3:3": "id-page",
+			});
+		})();
 		const results = {
 			rows: await rowsOf(),
+			heldCase,
+			refreshed,
+			images,
 			timeout: await run("timeout", timeout("join")),
 			timeoutBoth: await run("both", timeout("join"), { twice: true }),
 			timeoutRejection: await run("rejection", timeout("join"), { via: "rejection" }),
@@ -311,6 +382,7 @@ def main [] {
 			imgData: await run("imgData", undefined, { via: "error", event: { target: { localName: "img", getAttribute: (n) => n === "src" ? "data:image/png;base64,AAAA" : null } } }),
 			imgBlob: await run("imgBlob", undefined, { via: "error", event: { target: { localName: "img", getAttribute: (n) => n === "src" ? "blob:https://app.test/join/wolfpack" : null } } }),
 			framesHost: await run("framesHost", Object.assign(new Error("boom"), { stack: "Error: boom\n    at a (https://app.test:8443/join/qzxvwb:1:2)\n    at b (wss://app.test/join/qzxvwb:1:1)\n    at c (https://APP.TEST/shell/bundle.js:3:4)\n    at d (blob:https://app.test/join/wolfpack:5:5)\n    at e (http://user@other.test/p/q.js:6:6)" }), { via: "rejection", out: "frames" }),
+			framesRelativeQuery: await run("framesRelativeQuery", Object.assign(new Error("boom"), { stack: "Error: boom\n    at board.js?code=wolfpack:7:8" }), { via: "rejection", out: "frames" }),
 			framesEval: await run("framesEval", undefined, { via: "error", event: { message: "x", filename: "eval at f (https://app.test/join/qzxvwb:1:2)", lineno: 1, colno: 2 }, out: "frames" }),
 			framesFunction: await run("framesFunction", Object.assign(new Error("boom"), { stack: "Error: boom\n    at /join/wolfpack (https://app.test/shell/bundle.js:1:2)" }), { via: "rejection", out: "functions" }),
 			queryRelative: await run("queryRelative", new Error("503 fetching /electric/v1/shape?code=qzxvwb"), { via: "rejection" }),
@@ -325,7 +397,7 @@ def main [] {
 	check "a server error and an unanswered file are their own kinds" (($opens.server == [["ScreenError" "join: server" $origin 0]]) and ($opens.unanswered == [["ScreenError" "join: unanswered" $origin 0]]))
 	check "any other failure to open is the kind other, with no message or stack, its screen unknown" ($opens.other == [["ScreenError" "unknown: other" $origin 0]])
 	check "a name that is not one of the page's own screens, or a page with no list, is unknown" (($opens.unlisted == [["ScreenError" "unknown: timeout" $origin 0]]) and ($opens.noList == $opens.unlisted))
-	check "every record's address is the page's origin alone" (($opens | reject rows lateReads viaErrorFrames frames framesHost framesEval framesFunction | values | flatten | each {|r| $r | get 2 } | uniq) == [$origin])
+	check "every record's address is the page's origin alone" (($opens | reject rows heldCase refreshed images framesRelativeQuery lateReads viaErrorFrames frames framesHost framesEval framesFunction | values | flatten | each {|r| $r | get 2 } | uniq) == [$origin])
 	check "an error that names the page's own path whole has it as :path, a path on our own origin that is not safe is :path whatever it starts with, a script, a framework data path and a file of the release are kept, and / is kept" ((($opens.noRoute | get 0 | get 1) == "no route for :path") and (($opens.noRouteUrl | get 0 | get 1) == "no route for https://app.test/:path, then :path.") and (($opens.longer | get 0 | get 1) == "see :path, :path, :path, :path, /learn.js, /electric/v1/shape and /shell/screens/join.html") and (($opens.whole | get 0 | get 1) == "no route for :path") and (($opens.root | get 0 | get 1) == "no route for /"))
 	check "the page's own path, however it is spelled, is :path: decoded, with a slash added or missing, in an address, without a scheme, a page left or being opened, split by the cut" ((($opens.decoded | get 0 | get 1) == "no route for :path") and (($opens.slashAdded | get 0 | get 1) == "no route for :path") and (($opens.slashPage | get 0 | get 1) == "no route for :path") and (($opens.absoluteFile | get 0 | get 1) == "asked https://app.test/:path and //app.test/:path") and (($opens.left | get 0 | get 1) == "left :path, opening :path") and (not (($opens.split | get 0 | get 1) | str contains "wolf")) and ((($opens.split | get 0 | get 1) | str length) <= 1000))
 	check "the page's own query and hash are masked where a message holds them" (($opens.search | get 0 | get 1) == "no route for :path at :hash")
@@ -341,6 +413,10 @@ def main [] {
 	check "the error's name is masked, and a 503 or a 502 is a server error, a 403 not" ((($opens.nameMasked | get 0 | first 2) == ["Failure :path" "x"]) and (($opens.nameMaskedError | get 0 | first 2) == ["Failure :path" "x"]) and ($opens.server502 == [["ScreenError" "join: server" $origin 0]]))
 	check "without the Navigation API a file nothing answered is a screen that failed to open" ($opens.unansweredRejection == [["ScreenError" "join: unanswered" $origin 0]])
 	check "a timeout needs the shell's own words, the reporter never throws, and stops at twenty events" ((($opens.notTimeout | get 0 | first 2) == ["Error" "something :path"]) and (($opens.unprintable | get 0 | first 2) == ["UnhandledRejection" "[unprintable]"]) and ($opens.unreadable == []) and (($opens.many | length) == 20) and ($opens.lateReads == 0))
+	check "what is thrown before the flag answers is held, then sent" ($opens.heldCase == [0 ["thrown before the flag answers"]])
+	check "the release's list is read again when the page's list changes" ($opens.refreshed == ["see /a/b.png" "see :path again"])
+	check "a debug ID names the newest frame's bundle, not an origin" ($opens.images == [{type: "sourcemap", code_file: "https://app.test/shell/a.js", debug_id: "id-a"}])
+	check "a relative frame keeps no query" ($opens.framesRelativeQuery == [["board.js"]])
 	check "an address in a message loses its query and hash" ((($opens.query | get 0 | get 1) == "nothing answered https://app.test/electric/v1/shape: Failed to fetch") and (($opens.queryRelative | get 0 | get 1) == "503 fetching /electric/v1/shape"))
 	check "a failed data request, and any other error, keep their own record" ((($opens.dataRequest | get 0 | first 2) == ["Error" "nothing answered https://app.test/electric/v1/shape: Failed to fetch"]) and (($opens.dataServer | get 0 | first 2) == ["Error" "503 fetching https://app.test/electric/v1/shape"]) and (($opens.elsewhere | get 0 | first 2) == ["Error" "boom"]))
 
