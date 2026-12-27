@@ -1394,8 +1394,8 @@ for (const from of ["live", "sandbox"] as const) {
         return [r.status, await r.json()];
       };
       const logged: string[] = [];
-      const { error, warn } = console;
-      console.error = console.warn = (...a: unknown[]) => { logged.push(a.join(" ")); };
+      const { error, warn, log } = console;
+      console.error = console.warn = console.log = (...a: unknown[]) => { logged.push(a.join(" ")); };
       try {
         const right = from === sellsIn(tenant);
         const steps: [string, string, () => void][] = [
@@ -1416,7 +1416,10 @@ for (const from of ["live", "sandbox"] as const) {
             assertEquals([got.length, s.sent.length], [before, asked], `${what}: nothing pushed, nothing asked of Stripe`);
           }
         }
-        if (right) return;
+        if (right) {
+          assertEquals(logged, steps.map(([, type]) => `billing: a ${from}-mode notice (${type}) delivered`), "one line a delivered notice: its mode and type alone");
+          return;
+        }
         assertEquals(s.sent.slice(start).filter((c) => c.method !== "GET"), [], "no Stripe write");
         assertEquals(logged.some((l) => l.includes(`${from}-mode`) && l.includes("set aside")), true, "the log names the mode it came from and that it was set aside");
         for (const secret of [tenant, ANA, sub.customer as string, SANDBOX_SECRET, s.fake.webhookSecret]) assertEquals(logged.some((l) => l.includes(secret)), false, "no tenant, account, customer or secret in the log");
@@ -1427,6 +1430,7 @@ for (const from of ["live", "sandbox"] as const) {
       } finally {
         console.error = error;
         console.warn = warn;
+        console.log = log;
       }
     });
   }

@@ -694,6 +694,7 @@ export async function broker(p: {
       }
       if (!(await finished(event.id, claimToken))) return json(409, { error: "claim lost", event: event.id });
       kept = true;
+      console.log(`billing: a ${mode}-mode notice (${event.type}) delivered`);
       return json(200, { delivered: event.id });
     };
     let response: Response, failure: { error: unknown } | null = null;
@@ -977,7 +978,7 @@ if (import.meta.main) {
     // Through the door, the sandbox's key is the airlock's too, behind its door stripe-sandbox.
     if (doorAsked && sandboxTenants && !sandboxKey) throw new Error("STRIPE_DOOR_ASKED with a sandbox needs STRIPE_SANDBOX_SECRET_KEY too: the sandbox's calls go straight to Stripe while the flag is off");
     if (door && sandboxKey && !doorAsked) throw new Error("STRIPE_DOOR and STRIPE_SANDBOX_SECRET_KEY: the airlock holds the sandbox's key too");
-    if (sandboxKey || (door && sandboxTenants)) {
+    if (hasSandbox) {
       const sandboxWebhookSecret = env("STRIPE_SANDBOX_WEBHOOK_SECRET");
       if (!sandboxWebhookSecret || !sandboxTenants) throw new Error("a sandbox (STRIPE_SANDBOX_SECRET_KEY, or BILLING_SANDBOX_TENANTS through the door) needs STRIPE_SANDBOX_WEBHOOK_SECRET and BILLING_SANDBOX_TENANTS");
       const sandbox = await broker({ ...settings, stripe: client(sandboxKey, `${door}/door/stripe-sandbox`), webhookSecret: sandboxWebhookSecret, mode: "sandbox", sandboxed });
