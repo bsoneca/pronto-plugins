@@ -105,7 +105,7 @@ brawl-chess's. To change the harness: change `files/` here and merge; then in pr
 to that merge and run `bin/pronto-harness` on every app, in one pull request.
 
 A slowed pass (`SLOW`) reports each page's longest in-page screen navigation against the terminal's 15 s bound, after a
-passed scenario and in a failed one's report (`navigation <actor> <path>: 3.6 s, 11.4 s under the 15 s bound`), and a
+passed scenario and in the report of a scenario that failed at a step (`navigation <actor> <path>: 3.6 s, 11.4 s under the 15 s bound`), and a
 navigation still under way when the scenario failed (`under way for N s`). A document's first load has no bound and is
 left out; a navigation that starts before the last has ended replaces it and reads its own time. A value close to or over
 15 s may be a timeout; after an in-place sign-up or sign-out, or a redirect while the page boots with no served screen, the terminal sets no

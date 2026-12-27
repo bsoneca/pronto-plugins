@@ -170,7 +170,8 @@ function navigationReport(actors: Iterable<Actor>, failedAt?: number): string[] 
     for (const n of (a.data.navs ?? []) as Nav[]) if (!n.first) longest.set(n.path, Math.max(longest.get(n.path) ?? 0, n.ms));
     for (const [path, ms] of longest) { const left = NAVIGATION_BOUND_S - ms / 1000; out.push(`navigation ${a.key} ${path}: ${(ms / 1000).toFixed(1)} s, ${left >= 0 ? `${left.toFixed(1)} s under` : `${(-left).toFixed(1)} s over`} the ${NAVIGATION_BOUND_S} s bound`); }
     const under = a.data.navUnder as { at: number; path: string } | null | undefined;
-    if (under && failedAt !== undefined) { const s = (failedAt - under.at) / 1000; out.push(`navigation ${a.key} ${under.path}: under way for ${s.toFixed(1)} s, ${s >= NAVIGATION_BOUND_S ? "past" : "short of"} the ${NAVIGATION_BOUND_S} s bound`); }
+    if (under && failedAt !== undefined && under.at <= failedAt && !a.page.isClosed()) { // one that began after the failure, or on a page that has closed, is not under way at it
+      const s = (failedAt - under.at) / 1000; out.push(`navigation ${a.key} ${under.path}: under way for ${s.toFixed(1)} s, ${s >= NAVIGATION_BOUND_S ? "past" : "short of"} the ${NAVIGATION_BOUND_S} s bound`); }
   }
   return out;
 }
