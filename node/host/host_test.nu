@@ -24,6 +24,7 @@ def main [] {
 	test_a_login_that_fails_is_an_error_not_an_answer
 	test_the_settings_are_written_before_the_script
 	test_a_world_writable_or_foreign_file_is_drift
+	test_the_folders_the_files_go_into_are_checked_too
 	test_a_hand_edited_host_cannot_carry_a_quote_into_the_files
 	test_an_invalid_reference_pattern_is_refused
 	test_a_failed_job_makes_apply_exit_non_zero
@@ -342,6 +343,61 @@ def test_a_world_writable_or_foreign_file_is_drift [] {
 		assert str contains ($drift | first) "docker-gc.env has mode and owner"
 		apply (defaults) --root $root | ignore
 		assert equal (apply (defaults) --check --root $root) []
+	}
+	rm -rf $dir
+}
+
+def mode-of [path: string]: nothing -> string {
+	let r = (do { ^stat -c '%a' $path } | complete)
+	if $r.exit_code == 0 { $r.stdout | str trim } else { ^stat -f '%Lp' $path | str trim }
+}
+
+def test_the_folders_the_files_go_into_are_checked_too [] {
+	print "test the folders under /etc/pronto and /usr/local/lib/pronto are drift for a wrong mode or owner, apply sets them to 755 and the owner, and a right one or a missing one says nothing of its own..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = ($dir | path join root)
+	let bin = ($dir | path join bin)
+	let folders = [($root + "/etc/pronto") ($root + "/usr/local/lib/pronto")]
+	let said = {|drift: list<string>, f: string| $drift | where {|d| $d | str starts-with $"($f) has mode and owner" } }
+	with-env {PATH: $"($bin):($env.PATH | str join ':')"} {
+		# Missing: the files are the drift; the folder says nothing of its own, and apply makes it.
+		let before = (apply (defaults) --check --root $root)
+		for f in $folders { assert equal (do $said $before $f) [] "a missing folder is the files' drift" }
+		apply (defaults) --root $root | ignore
+		# Correct: nothing.
+		assert equal (apply (defaults) --check --root $root) [] "folders at 755 and the owner are not drift"
+		# A wrong mode, in either folder.
+		for f in $folders {
+			chmod 777 $f
+			let drift = (apply (defaults) --check --root $root)
+			assert equal ($drift | length) 1
+			assert equal (do $said $drift $f | length) 1
+			assert str contains ($drift | first) "not 755"
+			assert equal (mode-of $f) "777" "--check changes nothing"
+			assert equal (apply (defaults) --root $root | length) 1
+			assert equal (mode-of $f) "755" "apply puts the mode right"
+			assert equal (apply (defaults) --check --root $root) []
+		}
+		# A wrong owner: a stat that reads one folder as another user's, and a chown that says what it was asked.
+		let f = ($folders | first)
+		'#!/bin/sh
+out=$(/usr/bin/stat "$@") || exit $?
+if [ "$3" = "$FOREIGN" ]; then printf "%s\n" "$out" | sed "s/ [^ :]*:/ someone-else:/"; else printf "%s\n" "$out"; fi
+' | save --raw --force ($bin | path join stat)
+		'#!/bin/sh
+echo "$@" >> "$0.log"
+' | save --raw --force ($bin | path join chown)
+		chmod 755 ($bin | path join stat) ($bin | path join chown)
+		with-env {FOREIGN: $f} {
+			let drift = (apply (defaults) --check --root $root)
+			assert equal ($drift | length) 1
+			assert equal (do $said $drift $f | length) 1
+			assert str contains ($drift | first) "someone-else"
+			assert equal (apply (defaults) --root $root | length) 1
+		}
+		let asked = (open --raw ($bin | path join chown.log) | str trim)
+		assert equal $asked $"(id -un):(id -gn) ($f)" "apply gives the folder to the owner of the files"
 	}
 	rm -rf $dir
 }

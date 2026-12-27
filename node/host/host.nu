@@ -27,6 +27,10 @@ const heal_timer = "/etc/systemd/system/pronto-dapr-heal.timer"
 const heal_unit = "pronto-dapr-heal.timer"
 const heal_service_unit = "pronto-dapr-heal.service"
 
+# The folders the files above are installed into, and the mode they are kept at (the files' own modes are set in render).
+const dir_mode = "755"
+const pronto_dirs = [($gc_env | path dirname), ($gc_script | path dirname)]
+
 export const critical_note = "not set by apply"
 
 # Where a retired image cron file is kept (apply never deletes it): the same path under this folder.
@@ -265,6 +269,22 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 			must (sh $node $"tmp=; mkdir -p '($dir)' && tmp=$\(mktemp '($tmpl)'\) && { cat > \"$tmp\" && chmod ($f.mode) \"$tmp\" && mv -f \"$tmp\" '($path)'; } || { [ -z \"$tmp\" ] || rm -f \"$tmp\"; exit 1; }" $f.text) $"writing ($path)" | ignore
 			print $"wrote ($path)"
 			$changed = true
+		}
+	}
+	# The folders the files are installed into: root's (the owner of the files), at dir_mode. A folder that is not there yet is made by
+	# the writes above, so it says nothing of its own.
+	for d in $pronto_dirs {
+		let path = $root + $d
+		let meta = (must (sh $node $"if [ -d '($path)' ]; then stat -c '%a %U:%G' '($path)' 2>/dev/null || stat -f '%Lp %Su:%Sg' '($path)'; fi") $"reading the mode of ($path)" | str trim)
+		if $meta == "" { continue }
+		let have = if $root == "" { $meta } else { $meta | split row ":" | first }
+		let want = if $root == "" { $"($dir_mode) ($owner)" } else { $"($dir_mode) ($owner | split row ':' | first)" }
+		if $have == $want { continue }
+		$drift = ($drift | append $"($path) has mode and owner ($meta), not ($dir_mode) ($owner)")
+		print $"drift: ($path) has mode and owner ($meta), not ($dir_mode) ($owner)"
+		if not $check {
+			must (sh $node $"chmod ($dir_mode) '($path)' && chown '($owner)' '($path)'") $"setting the mode and owner of ($path)" | ignore
+			print $"set ($path) to ($dir_mode) ($owner)"
 		}
 	}
 	# The image's cron files the host retires: moved, never deleted, to the same path under the retired folder (mode kept), so that
