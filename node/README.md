@@ -437,7 +437,7 @@ node's registry pod, the registry's lease and the Envoy Gateway data plane.
   the images are built on the tenants' buildkitd as OCI archives (`output=type=oci`, nothing pushed), and pushed with `crane push` by the push
   identity through a port-forward to the registry pod, then read back (`lost-images`). A lost image fails the release: a tenant's release cannot
   restart the registry. The registry's lease and the door check run as the push identity too.
-- **What is written.** Only kinds in `#PublisherKinds`, the subset of `#Served` the publisher's Role covers, all in the namespace: no Namespace and
+- **What is written.** Only kinds in `#PublisherKinds`, the subset of `#Served` the publisher's Role grants (`#PublisherRole` makes the Role's rules from the same table, `#PublisherResources`: one table, so a kind added to it reaches the generated Role; Studio's own Role stays a separate list until it adopts `#PublisherRole`, so a live Role does not change with the table until then; what a publisher only reads and its Lease are stated beside it), all in the namespace: no Namespace and
   no NetworkPolicy of upstream's (the provisioner's own isolate it), no quota, LimitRange or egress policy (`tenant.quota` and friends are
   ignored), no backups, no CronJob, no database base image. A service with `jail`, `google`, `egress` or `clock`, a blob plane, a metrics
   export, a Gateway that is not 80/HTTP, an image outside the tenant's path and an origin that is not the host are refused (schema `violations`).

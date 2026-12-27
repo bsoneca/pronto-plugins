@@ -26,6 +26,7 @@ def main [--kind: string = ""] {
 	test_no_policy_is_named_as_one_of_studios_own
 	test_every_expression_is_balanced
 	test_every_policy_matches_tenant_namespaces_only
+	test_the_publisher_role_is_the_table
 	test_the_images_are_the_namespaces_own
 	test_the_accounts_are_the_engines_reserved_ones_and_the_databases
 	test_classes_user_namespaces_and_sidecar_annotations
@@ -137,16 +138,9 @@ def test_every_expression_is_balanced [] {
 	assert equal (balanced "a == ')'") "" "a bracket inside a string is no bracket"
 }
 
-def test_every_policy_matches_tenant_namespaces_only [] {
-	print "test every policy matches a namespace with the tenant label and no other..."
-	let all = (policies)
-	assert equal ($all | columns | sort) [clusters externalsecrets objects passwords pods secrets services statefulsets templates]
-	for name in ($all | columns) {
-		let sel = ($all | get $name).spec.matchConstraints.namespaceSelector.matchExpressions
-		assert equal $sel [{key: $label, operator: "Exists"}] $name
-	}
-	# the kinds a publisher writes, written out here as a reference of the test's own: a kind added to or changed in #PublisherResources fails until this list says so too
-	let expected = [
+# The kinds a publisher writes, as [apiVersion/kind, API group, resource]: this file's own reference of #PublisherResources, which every test of the table is held to.
+def expected-kinds []: nothing -> list {
+	[
 		["v1/Service" "" services] ["v1/ConfigMap" "" configmaps] ["v1/Secret" "" secrets] ["v1/ServiceAccount" "" serviceaccounts]
 		["apps/v1/Deployment" apps deployments] ["batch/v1/Job" batch jobs]
 		["gateway.networking.k8s.io/v1/Gateway" gateway.networking.k8s.io gateways] ["gateway.networking.k8s.io/v1/HTTPRoute" gateway.networking.k8s.io httproutes]
@@ -155,6 +149,18 @@ def test_every_policy_matches_tenant_namespaces_only [] {
 		["dapr.io/v1alpha1/Configuration" dapr.io configurations] ["dapr.io/v1alpha1/Resiliency" dapr.io resiliencies]
 		["gateway.envoyproxy.io/v1alpha1/BackendTrafficPolicy" gateway.envoyproxy.io backendtrafficpolicies]
 	]
+}
+
+def test_every_policy_matches_tenant_namespaces_only [] {
+	print "test every policy matches a namespace with the tenant label and no other..."
+	let all = (policies)
+	assert equal ($all | columns | sort) [clusters externalsecrets objects passwords pods secrets services statefulsets templates]
+	for name in ($all | columns) {
+		let sel = ($all | get $name).spec.matchConstraints.namespaceSelector.matchExpressions
+		assert equal $sel [{key: $label, operator: "Exists"}] $name
+	}
+	# the kinds a publisher writes, written out here as a reference of the test's own (expected-kinds): a kind added to or changed in #PublisherResources fails until this list says so too
+	let expected = (expected-kinds)
 	assert equal (schema '#PublisherResources') ($expected | each {|r| {($r.0): {group: $r.1, resource: $r.2}} } | reduce --fold {} {|r, acc| $acc | merge $r }) "#PublisherResources is the table of the kinds a publisher writes"
 	assert equal (schema '#PublisherKinds') ($expected | each {|r| $r.0 }) "#PublisherKinds is its keys, in order"
 	let matched = ($all.objects.spec.matchConstraints.resourceRules | each {|r| [$r.apiGroups.0 $r.resources.0] })
@@ -162,6 +168,76 @@ def test_every_policy_matches_tenant_namespaces_only [] {
 	let pods = $all.pods.spec.matchConstraints.resourceRules.0.resources
 	assert equal $pods [pods pods/ephemeralcontainers] "a pod's ephemeral containers are an update of their own subresource"
 	assert equal $all.templates.spec.matchConstraints.resourceRules.0.resources [deployments replicasets statefulsets]
+}
+
+# `expr` of the schema with its node.cue edited by `edit` (a closure from the file's text to the new text), in a scratch copy.
+def schema-edited [expr: string, edit: closure]: nothing -> any {
+	let dir = (mktemp -d)
+	try {
+		cp ($engine_dir | path join schema node.cue) ($dir | path join node.cue)
+		open --raw ($dir | path join node.cue) | do $edit $in | save --force ($dir | path join node.cue)
+		let r = (do { cd $dir; ^cue export --out json -e $expr node.cue } | complete)
+		rm -rf $dir
+		assert equal $r.exit_code 0 $r.stderr
+		$r.stdout | from json
+	} catch {|e| rm -rf $dir; error make {msg: $e.msg} }
+}
+
+# The [group, resource] pairs of rules, each with the verbs it grants, one row for each.
+def pairs [rules: list]: nothing -> list {
+	$rules | each {|r| $r.resources | each {|x| {group: $r.apiGroups.0, resource: $x, verbs: $r.verbs, names: ($r.resourceNames? | default [])} } } | flatten
+}
+
+def test_the_publisher_role_is_the_table [] {
+	print "test the publisher's Role is made of #PublisherResources, no more and no fewer, with the verbs written once, and an Ingress or a claim cannot come back..."
+	let write = ["get" "list" "watch" "create" "update" "patch" "delete"]
+	let read = ["get" "list" "watch"]
+	let names = ["a-auth-secrets" "a-service-token" "a-oidc"]
+	let role = (schema $"\(#PublisherRole & {appSecretNames: ($names | to json --raw)}\)")
+	let kinds = (expected-kinds | each {|r| {group: $r.1, resource: $r.2} })
+	# both ways: the rules that write are the table's kinds and nothing else, each with the whole verb set
+	let all = (pairs $role.rules)
+	let written = ($all | where verbs == $write | each {|p| {group: $p.group, resource: $p.resource} })
+	assert equal ($written | sort-by group resource) ($kinds | sort-by group resource) "the kinds the Role writes are the table's"
+	# the verbs: what is not written is read, with the three verbs of a read, and the Lease by its own two rules; no wildcard, no verb of another power
+	let others = ($all | where verbs != $write)
+	assert equal ($others | where group == "" or group == apps | each {|p| {group: $p.group, resource: $p.resource, verbs: $p.verbs} } | sort-by resource) [
+		{group: "", resource: pods, verbs: $read} {group: "", resource: "pods/log", verbs: $read} {group: apps, resource: replicasets, verbs: $read}
+	] "pods, their logs and ReplicaSets are read and never written"
+	assert equal ($others | where group == "coordination.k8s.io" | select resource verbs names) [
+		{resource: leases, verbs: [create], names: []} {resource: leases, verbs: [get update patch delete], names: ["pronto-release"]}
+	] "a Lease is created, and read, replaced, renewed and deleted by the release's name alone"
+	assert equal ($others | length) 5 "nothing else is granted"
+	for v in ($role.rules | get verbs | flatten | uniq) { assert ($v in $write) $"a verb of no use to a release: ($v)" }
+	assert ("*" not-in ($role.rules | get resources | flatten)) "no wildcard resource"
+	# one API group in each rule, and never "*": the first group is all `pairs` reads
+	for rules in [$role.rules $role.appRules] {
+		for r in $rules { assert ((($r.apiGroups | length) == 1) and ($r.apiGroups.0 != "*")) $"a rule of one named group: ($r.apiGroups | to json --raw)" }
+	}
+	# no name, no rule: a Secrets rule with no resourceNames is every Secret, so an empty list of names is refused
+	let empty = (cue-in export --out json -e '(#PublisherRole & {appSecretNames: []}).appRules' node.cue)
+	assert ($empty.exit_code != 0) "appSecretNames: [] must be refused: a rule with no names is every Secret"
+	# what the engine's list does not have stays out, in the games' Role and the apps'
+	for rules in [$role.rules $role.appRules] {
+		let resources = ($rules | get resources | flatten)
+		for gone in [ingresses persistentvolumeclaims statefulsets networkpolicies cronjobs daemonsets namespaces roles rolebindings events "deployments/scale"] {
+			assert ($gone not-in $resources) $"($gone) is a kind the engine does not write"
+		}
+		assert ("networking.k8s.io" not-in ($rules | get apiGroups | flatten)) "no networking.k8s.io"
+	}
+	# a tenant's release deletes what it retires (and rolls back) with the Role's own verbs: every kind it may retire is a kind the Role writes
+	let retirable = ((schema '#RetireKinds') | columns | where {|k| $k not-in (schema '#TenantNoRetire') })
+	let kind_names = (expected-kinds | each {|r| $r.0 | split row "/" | last })
+	assert ($retirable | all {|k| $k in $kind_names }) $"a tenant may retire a kind the Role does not write: ($retirable | where {|k| $k not-in $kind_names } | str join ', ')"
+	# the apps' Role: the games' without Secrets' verbs, then a create, and a get, update, patch and delete by the three names
+	let app = (pairs $role.appRules)
+	let secrets = ($app | where resource == secrets | select verbs names)
+	assert equal $secrets [{verbs: [create], names: []} {verbs: [get update patch delete], names: $names}] "an app's publisher creates Secrets and reads, replaces and deletes the three the release writes: no list, no watch"
+	assert equal ($app | where resource != secrets | select group resource verbs names) ($all | where resource != secrets | select group resource verbs names) "the apps' Role is the games' but for Secrets"
+	# a kind added to the table reaches both Roles with no second edit, and the objects policy too
+	let more = (schema-edited '(#PublisherRole & {appSecretNames: ["x"]})' {|t| $t | str replace '"v1/Service": ' '"example.io/v1/Widget": {group: "example.io", resource: "widgets"}, "v1/Service": ' })
+	assert ($more.rules | any {|r| $r.apiGroups == ["example.io"] and $r.resources == [widgets] and $r.verbs == $write }) "a kind added to #PublisherResources is in the games' Role"
+	assert ($more.appRules | any {|r| $r.apiGroups == ["example.io"] and $r.resources == [widgets] and $r.verbs == $write }) "and in the apps'"
 }
 
 def test_the_images_are_the_namespaces_own [] {
