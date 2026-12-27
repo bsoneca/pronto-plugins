@@ -25,4 +25,23 @@ assert error { metal manifests --domain errors.example.com --backup s3://bucket/
 # The metrics' scrape reaches the database, which archiver and backup alerts read.
 let np = ($docs | where kind == NetworkPolicy and metadata.name == errors-db | first)
 assert (($np.spec.ingress | where {|r| ($r.ports | get port) == [9187] } | length) == 1) "the metrics' scrape reaches the database"
+
+# GlitchTip ignores a variable it does not read, and a retired one too: version 7 ignores the retired
+# retention names and falls back to its 90 days. So every variable metal.nu gives it is one the pinned
+# version reads. glitchtip_env.json lists them for one version (regenerate it with glitchtip_env.nu when
+# the image tag changes), and a list made for another version fails here rather than passing.
+let gt = (open ($env.FILE_PWD | path join glitchtip_env.json))
+let pod = ($docs | where kind == Deployment and metadata.name == glitchtip | first).spec.template.spec
+let containers = ($pod.containers ++ ($pod.initContainers? | default []))
+assert ($containers | all {|c| ($c.envFrom? | default []) | is-empty }) "metal.nu names each variable; envFrom would hide some from this check"
+let pinned = ($containers.0.image | parse --regex "glitchtip/glitchtip:(?<version>[0-9][^@]*)@sha256:" | get version.0)
+assert equal $gt.version $pinned "errors/test/glitchtip_env.json is for another GlitchTip than the one metal.nu pins: run errors/test/glitchtip_env.nu"
+assert (($gt.known | length) > 100) "the list of variables GlitchTip reads is empty"
+let given = ($containers | get env | flatten | get name | uniq)
+let retired = ($given | where {|n| $n in $gt.retired })
+assert ($retired | is-empty) $"metal.nu gives GlitchTip ($pinned) variables it retired, so it ignores them: ($retired | str join ', ')"
+let unknown = ($given | where {|n| $n not-in $gt.known })
+assert ($unknown | is-empty) $"metal.nu gives GlitchTip ($pinned) variables it does not read: ($unknown | str join ', ')"
+assert equal ($containers.0.env | where name == GLITCHTIP_EVENT_RETENTION_DAYS | get value) ["30"] "error events are kept 30 days"
+
 print "errors metal_test: ok"
