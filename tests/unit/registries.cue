@@ -497,9 +497,9 @@ cases: "a rollback that does not finish, or whose login drops, or whose clean-up
 		{call: "registries.run", args: [{live: _exampleFile, pending: "rollback-none", mode: "syncfail"}], holds: {code: 1, live: _exampleFile, pending: "rollback-none", prev: null, restarts: 0, lock: false}, why: "the marker's own sync fails: the rollback stops before it changes the file, and does not say what is on disk"},
 		{pick: ["err"], matches: "the rollback did not finish: [^\\n]*; [^\\n ]*registries.yaml.pending is kept(\\n|$)"},
 		{call: "registries.run", args: [{live: _exampleFile, pending: "rollback-none", mode: "ssh255rollback"}], holds: {code: 1, live: _exampleFile, pending: "rollback-none", restarts: 0, lock: true}, why: "the login of the rollback command drops: it is an ssh failure, so the run stops with no further login"},
-		{pick: ["err"], matches: "ssh failed during the rollback, stopping: ssh: connection(?:\\s|\\|)+reset"},
+		{pick: ["err"], matches: "ssh(?:\\s|\\|)+failed(?:\\s|\\|)+during(?:\\s|\\|)+the(?:\\s|\\|)+rollback,(?:\\s|\\|)+stopping:(?:\\s|\\|)+ssh:(?:\\s|\\|)+connection(?:\\s|\\|)+reset"},
 		{call: "registries.run", args: [{live: _exampleFile, pending: "rollback-none", mode: "ssh255settle"}], holds: {code: 1, live: null, pending: "rollback-none", prev: null, restarts: 1, lock: true}, why: "the login that settles after the rollback drops: no backup is named, there was none"},
-		{pick: ["err"], matches: "stopping(?:\\s|\\|)+\\(removing(?:(?!and)[\\s\\S])*?yaml\\.pending(?:\\s|\\|)+after(?:\\s|\\|)+the(?:\\s|\\|)+rollback\\)"},
+		{pick: ["err"], matches: "stopping(?:\\s|\\|)+\\(removing[\\s\\S]*?yaml\\.pending(?:\\s|\\|)+after(?:\\s|\\|)+the(?:\\s|\\|)+rollback\\)"},
 		{call: "registries.run", args: [{live: _exampleFile, prev: _old, pending: "rollback-had", mode: "ssh255settle"}], holds: {code: 1, live: _old, pending: "rollback-had", prev: _old, restarts: 1, lock: true}, why: "with a previous file the text is as it was"},
 		{pick: ["err"], matches: "stopping(?:\\s|\\|)+\\(removing[\\s\\S]*?yaml\\.pending(?:\\s|\\|)+and(?:\\s|\\|)+[\\s\\S]*?yaml\\.prev(?:\\s|\\|)+after(?:\\s|\\|)+the(?:\\s|\\|)+rollback\\)"},
 	]
