@@ -36,7 +36,7 @@
   "android/sign-release.sh": "7c72db2a2fd7691ef52e980d301ab7b4d58cfa9d0b68cc61ecced70ae053d3fd",
   "android/terminal/audio.js": "229b12cf90924c45a9116a1e1295705632023de71820962988d39372ab046bdc",
   "android/terminal/bound.js": "2c85354d66399311b8e18a59db15a871b03cfe085c26ddf949e863042db37643",
-  "android/terminal/browser.js": "68d5ea0e5ce2dba2ad0bde563d0590e1f4e1f395068d9eaf20a8abb717c8a1ad",
+  "android/terminal/browser.js": "3b491b4ca45f8a1da003c7f772658634b8cdd096d7c25f1c7650e45850d44700",
   "android/terminal/bundle.ts": "beaa2759640d3f2bc2506da5e93265f580fa86645aeed818120aca707dfb99dc",
   "android/terminal/compile.js": "c38b74cba25419a9953039787c885797e919272fd2ba7c83ad7017518d819302",
   "android/terminal/css.js": "9cce4d52f734b7c9a1715895af1b4b96e73335c4c512a66a726ff27dea84bf60",
@@ -46,6 +46,8 @@
   "android/terminal/main.js": "dd651597e9b3c637f60d8883346a5edb9c58785dca87e81e9932872647e72d7b",
   "android/terminal/passkeys.js": "dabebe04cfb8c83c9a7dfc49ed73c08ad7bdbf713d6428baa71ade42291ca3d2",
   "android/terminal/scenarios.ts": "ec3f9be3a7d75038fb9ab5fec367ad0252c290b96b3cae81ab7108754fca12fc",
+  "android/terminal/selectors.js": "7b7f5b42daa4b4233430ef822753eff748187c2f213561e58b8cd8548675335c",
+  "android/terminal/sort.js": "a910cd060b686f9fa8608becf4195d67907a399520be39298761e602d7b117bc",
   "android/terminal/trust.ts": "726d4312e50825bef5d65f01a84dccc55439f14826123e2b57a6a882284efb14",
   "pronto/layout.ts": "ed565d0e062f8ac330372ecaa41955c2bae5d7f68b637443dd628d61506601c2"
 }
