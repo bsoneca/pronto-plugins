@@ -1133,8 +1133,8 @@ export def decrypt-secrets [file: string, namespace: string, --without: list<str
 }
 
 # The file the app's secrets are in, or null. A preview reads its own `secrets.<preview>.enc.yaml` and nothing else (PRONTO-2271):
-# it refuses any `Node.secrets` (production's setting), a preview whose own file is production's (`--preview metal`) or the one production's
-# `Node.secrets` names, and a file that is a link (out of the app's folder or inside it), all before sops runs. A guard against accidents:
+# it refuses any `Node.secrets` (production's setting), a preview whose own file is production's (`--preview metal`) or the file production reads
+# (`Node.secrets`, or its default, even through a link), and a file that is a link (out of the app's folder or inside it), all before sops runs. A guard against accidents:
 # one age key decrypts every file.
 def secrets-file [app_info: record, node: record]: nothing -> any {
 	let app_dir = $app_info.dir
@@ -1150,10 +1150,11 @@ def secrets-file [app_info: record, node: record]: nothing -> any {
 	if $own == "secrets.metal.enc.yaml" {
 		error make {msg: $"the preview ($preview) would read ($own), production's SOPS file: name the preview otherwise"}
 	}
-	# An app sets Node.secrets for production alone, so the preview's own render never shows it: production's is read here.
-	let production = (render node-config $app_info.cue_path "" | get -o secrets | default "")
-	if ($production | is-not-empty) and (($app_dir | path join $production | path expand) == ($app_dir | path join $own | path expand)) {
-		error make {msg: $"the preview ($preview) would read ($own), the file production's Node.secrets names: name the preview otherwise"}
+	# An app sets Node.secrets for production alone, so the preview's own render never shows it: production's is read here, with its default
+	# (the file production reads), and both paths are expanded so `./x` and a link to the preview's file are the same file.
+	let production = (try { render node-config $app_info.cue_path "" | get -o secrets | default "secrets.metal.enc.yaml" } catch {|e| error make {msg: $"reading production's Node.secrets for the preview ($preview): ($e.msg)"} })
+	if ($app_dir | path join $production | path expand) == ($app_dir | path join $own | path expand) {
+		error make {msg: $"the preview ($preview) would read ($own), the file production reads: name the preview otherwise"}
 	}
 	let f = ($app_dir | path join $own)
 	if not ($f | path exists) { return null }
