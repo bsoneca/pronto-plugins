@@ -208,12 +208,9 @@ import (
 	}
 }
 
-// The kinds a tenant's publisher may write, as `apiVersion/kind`: the subset of `operators.served` that Studio's publisher Role
-// covers (apps/studio/spec/tenants.cue `rules`). A kind outside it makes a tenant's release refuse before anything is written.
-#PublisherKinds: ["v1/Service", "v1/ConfigMap", "v1/Secret", "v1/ServiceAccount", "apps/v1/Deployment", "batch/v1/Job",
-	"gateway.networking.k8s.io/v1/Gateway", "gateway.networking.k8s.io/v1/HTTPRoute", "postgresql.cnpg.io/v1/Cluster",
-	"external-secrets.io/v1beta1/ExternalSecret", "generators.external-secrets.io/v1alpha1/Password",
-	"dapr.io/v1alpha1/Configuration", "dapr.io/v1alpha1/Resiliency", "gateway.envoyproxy.io/v1alpha1/BackendTrafficPolicy"]
+// The kinds a tenant's publisher may write, as `apiVersion/kind`, in the order of #PublisherResources: the subset of `operators.served` that
+// Studio's publisher Role covers (apps/studio/spec/tenants.cue `rules`). A kind outside it makes a tenant's release refuse before anything is written.
+#PublisherKinds: [for k, _ in #PublisherResources {k}]
 
 // The OIDC issuers a tenant's release may name (every `OIDC_*_ISSUER` and `*_INTERNAL` of its auth settings), each as the exact origin: the
 // release registers its clients at the issuer from Studio's builder pod, which reaches the node's API and its pods, so a tenant's own
@@ -311,9 +308,9 @@ import (
 #TenantRefusedDatabases: ["postgres", "template0", "template1"]
 
 // The suffixes of the Secrets that hold a database's postgres superuser password (`<cluster>-superuser`, `<app>-db-postgres`): no tenant workload reads them, and no
-// ExternalSecret of a tenant takes one as a template source (templateFrom), which would copy the password into a Secret a workload may read. tenant.nu's check-objects holds the
-// exact names (a legacy Cluster's own superuserSecret too); the admission policy, which cannot read the namespace's Clusters, holds the suffixes.
-#TenantGuardedSecretSuffixes: ["-superuser", "-db-postgres"]
+// ExternalSecret of a tenant takes one as a template source (templateFrom), which would copy the password into a Secret a workload may read. tenant.nu's check-objects holds these suffixes
+// and the exact names a Cluster gives (its superuserSecret, a legacy one too); the admission policy, which cannot read the namespace's Clusters, holds the suffixes alone.
+#TenantGuardedSecretSuffixes: ["-superuser", #TenantExternalSecret.dbSecretSuffix]
 
 // What a tenant's ExternalSecret may be (PRONTO-2146): a Password generator's value renamed into the release's own Secret, as upstream's `<app>-db-postgres` and the engine's
 // database.logins write it, and nothing that reads a store. An ExternalSecret that names a store (`secretStoreRef`, `data[].remoteRef`, `dataFrom[].extract|find`, `sourceRef.storeRef`)
@@ -402,9 +399,8 @@ import (
 	storage: ["resizeInUseVolumes"]
 }
 
-// Each kind a tenant's publisher writes (#PublisherKinds), as the API group and resource an admission rule matches: one row per kind, no more and no fewer.
+// Each kind a tenant's publisher writes, as the API group and resource an admission rule matches: the one table #PublisherKinds is read from.
 #PublisherResources: {
-	for k in #PublisherKinds {(k): {group: string, resource: string}}
 	"v1/Service":                                                  {group: "", resource: "services"}
 	"v1/ConfigMap":                                                {group: "", resource: "configmaps"}
 	"v1/Secret":                                                   {group: "", resource: "secrets"}
@@ -2836,7 +2832,7 @@ import (
 	in:      _
 	release: #Release
 	let own = "\(release.name)-db-app"
-	let superuser = "\(release.name)-db-postgres"
+	let superuser = "\(release.name)\(#TenantExternalSecret.dbSecretSuffix)"
 	let url = "://postgres:$(PGPASSWORD)@"
 	let login = {
 		c: _

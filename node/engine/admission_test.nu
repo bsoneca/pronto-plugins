@@ -145,9 +145,20 @@ def test_every_policy_matches_tenant_namespaces_only [] {
 		let sel = ($all | get $name).spec.matchConstraints.namespaceSelector.matchExpressions
 		assert equal $sel [{key: $label, operator: "Exists"}] $name
 	}
-	let kinds = (schema '#PublisherKinds')
-	let matched = ($all.objects.spec.matchConstraints.resourceRules | each {|r| $"($r.apiGroups.0)/($r.resources.0)" })
-	assert equal ($matched | length) ($kinds | length) "the objects policy has one rule for each kind a publisher writes (#PublisherResources)"
+	# the kinds a publisher writes, written out here as a reference of the test's own: a kind added to or changed in #PublisherResources fails until this list says so too
+	let expected = [
+		["v1/Service" "" services] ["v1/ConfigMap" "" configmaps] ["v1/Secret" "" secrets] ["v1/ServiceAccount" "" serviceaccounts]
+		["apps/v1/Deployment" apps deployments] ["batch/v1/Job" batch jobs]
+		["gateway.networking.k8s.io/v1/Gateway" gateway.networking.k8s.io gateways] ["gateway.networking.k8s.io/v1/HTTPRoute" gateway.networking.k8s.io httproutes]
+		["postgresql.cnpg.io/v1/Cluster" postgresql.cnpg.io clusters] ["external-secrets.io/v1beta1/ExternalSecret" external-secrets.io externalsecrets]
+		["generators.external-secrets.io/v1alpha1/Password" generators.external-secrets.io passwords]
+		["dapr.io/v1alpha1/Configuration" dapr.io configurations] ["dapr.io/v1alpha1/Resiliency" dapr.io resiliencies]
+		["gateway.envoyproxy.io/v1alpha1/BackendTrafficPolicy" gateway.envoyproxy.io backendtrafficpolicies]
+	]
+	assert equal (schema '#PublisherResources') ($expected | each {|r| {($r.0): {group: $r.1, resource: $r.2}} } | reduce --fold {} {|r, acc| $acc | merge $r }) "#PublisherResources is the table of the kinds a publisher writes"
+	assert equal (schema '#PublisherKinds') ($expected | each {|r| $r.0 }) "#PublisherKinds is its keys, in order"
+	let matched = ($all.objects.spec.matchConstraints.resourceRules | each {|r| [$r.apiGroups.0 $r.resources.0] })
+	assert equal $matched ($expected | each {|r| [$r.1 $r.2] }) "the objects policy has one rule for each kind a publisher writes (#PublisherResources)"
 	let pods = $all.pods.spec.matchConstraints.resourceRules.0.resources
 	assert equal $pods [pods pods/ephemeralcontainers] "a pod's ephemeral containers are an update of their own subresource"
 	assert equal $all.templates.spec.matchConstraints.resourceRules.0.resources [deployments replicasets statefulsets]
