@@ -1760,10 +1760,10 @@ def test_a_failed_lease_renewal_is_a_warning_and_the_record_starts_unknown [] {
 	assert (has $r.stderr "kubectl patch lease") $"($r.stdout)($r.stderr)"
 	assert (not ((calls $w) | any {|c| $c | str contains "Deployment/" })) "nothing was applied"
 	assert (not ((docker-calls $w) | any {|c| $c | str starts-with "buildx bake" })) "and nothing was built"
-	# after the release is applied it is a warning: the third renewal fails, and the release is live all the same
+	# after the release is applied it is a warning: the fifth renewal fails, and the release is live all the same
 	rm -rf $w.dir
 	let w = (sandbox)
-	"3" | save -f ($w.state | path join lease_patch_fail_from)
+	"5" | save -f ($w.state | path join lease_patch_fail_from)
 	let late = (in-world $w $release_nu --app $w.app)
 	assert (released $late) $"($late.stdout)($late.stderr)"
 	assert (has $late.stderr "warning: the registry lease") $late.stderr
@@ -2037,30 +2037,30 @@ def test_a_lease_that_stays_does_not_turn_a_live_release_into_a_failure [] {
 }
 
 def test_a_renewal_that_fails_after_the_push_applies_nothing [] {
-	print "test the second strict renewal (after the push) failing, retried, stops the release with nothing applied..."
+	print "test the renewal after the push failing, retried, stops the release with nothing applied..."
 	let w = (sandbox)
-	"2" | save -f ($w.state | path join lease_patch_fail_from)
+	"4" | save -f ($w.state | path join lease_patch_fail_from)
 	let r = (in-world $w $release_nu --app $w.app)
 	assert ($r.exit_code != 0) "the release stops"
 	assert (has $r.stderr "kubectl patch lease") $r.stderr
 	assert (has $r.stderr "trying again") $"it was retried: ($r.stderr)"
-	assert equal ((calls $w) | where {|c| $c | str starts-with "patch lease" } | length) 4 "the first renewal, then three attempts of the second"
+	assert equal ((calls $w) | where {|c| $c | str starts-with "patch lease" } | length) 6 "the renewals before the release, before the batch and as the bake ends, then three attempts of the one after the push"
 	assert ((docker-calls $w) | any {|c| $c | str starts-with "buildx bake" }) "the images were pushed"
 	assert (not ((calls $w) | any {|c| $c | str contains "Deployment/" })) "and nothing was applied"
 	# a NotFound is not retried: the lease is gone
 	rm -rf $w.dir
 	let v = (sandbox)
-	"2" | save -f ($v.state | path join lease_patch_notfound_from)
+	"4" | save -f ($v.state | path join lease_patch_notfound_from)
 	let nf = (in-world $v $release_nu --app $v.app)
 	assert ($nf.exit_code != 0) "the release stops"
 	assert (has $nf.stderr "NotFound") $nf.stderr
 	assert (not (has $nf.stderr "trying again")) $"no retry after NotFound: ($nf.stderr)"
-	assert equal ((calls $v) | where {|c| $c | str starts-with "patch lease" } | length) 2 "one patch per renewal, no retry"
+	assert equal ((calls $v) | where {|c| $c | str starts-with "patch lease" } | length) 4 "one patch per renewal, no retry"
 	assert (not ((calls $v) | any {|c| $c | str contains "Deployment/" })) "and nothing was applied"
 	rm -rf $v.dir
 	# one blip of the second renewal: retried, and the release goes through
 	let o = (sandbox)
-	"2" | save -f ($o.state | path join lease_patch_fail_once)
+	"4" | save -f ($o.state | path join lease_patch_fail_once)
 	let ok = (in-world $o $release_nu --app $o.app)
 	assert (released $ok) $"($ok.stdout)\n($ok.stderr)"
 	assert (has $ok.stdout "[SUCCESS] Released aprende") $ok.stdout

@@ -33,6 +33,6 @@ releaseGroups: {
 		{path: "tests/helpers/database.nu", groups: ["database", "database-rollout", "cross-machine"]},
 		{path: "tests/helpers/namespace.nu", groups: ["database-rollout", "lease-rollout"]},
 		{path: "tests/helpers/registry.nu", groups: ["cross-machine", "registry"]},
-		{path: "tests/helpers/seed-lease.nu", groups: ["cross-machine", "registry", "image-release"]},
+		{path: "tests/helpers/seed-lease.nu", groups: ["cross-machine", "registry", "image-release", "push"]},
 	]
 }
