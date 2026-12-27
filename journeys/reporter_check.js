@@ -164,16 +164,47 @@ check("a scrubbed file name keeps its ending", trickyLines[3] === "m (/d/<email>
 const lone = await thrown(withStack("x", ["n (https://x.example/e/ana@example.com\uD800/app.js:1:2)", "o (https://x.example/ok/app.js:3:4)"]), { detail: true });
 check("a lone surrogate in a scrubbed segment does not lose the beacon or the address", lone !== undefined && !lone.stack.includes("ana") && lone.stack.split("\n").length === 2 && lone.stack.endsWith("o (/ok/app.js:3:4)"));
 
-// A cut in the middle of an emoji leaves half of it, which the collector's JSON parser refuses, and the whole beacon with it:
-// the message (200), the frame (200) and the stack (600) are cut, each is sent whole or with the half replaced.
+// Half an emoji, from a cut or from the text itself, is refused by the collector's JSON parser, and the whole beacon with it:
+// every string leaves whole, each half replaced by U+FFFD, a pair kept. The cases read exact text, not only well-formedness.
 const wholeText = (text) => typeof text === "string" && text.isWellFormed();
-const emojis = "\u{1F600}".repeat(150);
+const grin = "\u{1F600}";
+const emojis = grin.repeat(150);
 const cutMessage = await thrown(withStack(`x${emojis}`, ["f (/a.js:1:2)"]), { detail: true });
-check("a message cut inside an emoji is sent whole, the half replaced", wholeText(cutMessage?.message) && cutMessage.message === `x${"\u{1F600}".repeat(99)}\uFFFD`);
-const cutFrames = await thrown(withStack("m", [1, 2, 3].map((n) => `f (/x${emojis}${n}/a.js:${n}:2)`)), { detail: true });
-check("a frame and a stack cut inside an emoji are sent whole", wholeText(cutFrames?.frame) && wholeText(cutFrames?.stack) && cutFrames.stack.length <= 600);
+check("a message cut inside an emoji is sent whole, the half replaced", cutMessage?.message === `x${grin.repeat(99)}\uFFFD`);
+// The same cut with the browser's own toWellFormed gone: the fix does not lean on it.
+const { isWellFormed, toWellFormed } = String.prototype;
+delete String.prototype.isWellFormed;
+delete String.prototype.toWellFormed;
+const noNative = await thrown(withStack(`x${emojis}`, ["f (/a.js:1:2)"]), { detail: true });
+String.prototype.isWellFormed = isWellFormed;
+String.prototype.toWellFormed = toWellFormed;
+check("the cut message is repaired without toWellFormed", noNative?.message === `x${grin.repeat(99)}\uFFFD`);
+const fromCode = String.fromCharCode;
+const halves = ["a", fromCode(0xDE00), "b ", fromCode(0xDE00), fromCode(0xD83D), " c", fromCode(0xD83D), grin].join("");
+const given = await thrown(withStack(halves, ["f (/a.js:1:2)"]), { detail: true });
+check("halves already in a message are replaced one by one, a pair kept", given?.message === `a\uFFFDb \uFFFD\uFFFD c\uFFFD${grin}`);
 const evenCut = await thrown(withStack(emojis, ["f (/a.js:1:2)"]), { detail: true });
-check("a message cut between two emojis is sent as it was", evenCut.message === "\u{1F600}".repeat(100));
+check("a message cut between two emojis is sent as it was", evenCut.message === grin.repeat(100));
+// A frame cut at 200 and a stack cut at 600 inside an emoji: five frames of 123 units (the digits of the path are hidden),
+// so the stack's cut falls 91 units into the fifth, between the halves of the 46th emoji.
+const stackFrame = (n) => `f (/<number>/${grin.repeat(50)}/a.js:${n}:2)`;
+const cutFrames = await thrown(withStack("m", [1, 2, 3, 4, 5].map((n) => `f (/1234/${grin.repeat(50)}/a.js:${n}:2)`)), { detail: true });
+check("a frame no cut splits is sent as it was", cutFrames?.frame === stackFrame(1));
+check("a stack cut inside an emoji ends in the replacement", cutFrames?.stack === `${[1, 2, 3, 4].map(stackFrame).join("\n")}\nf (/<number>/${grin.repeat(45)}\uFFFD`);
+const longFrame = await thrown(withStack("m", [`f (/x${emojis}/a.js:1:2)`]), { detail: true });
+check("a frame cut inside an emoji is sent whole, the half replaced", longFrame?.frame === `f (/x${grin.repeat(97)}\uFFFD` && longFrame.stack === longFrame.frame);
+// The error's name, with the detail off and on.
+const named = (detail) => thrown(Object.assign(new Error("m"), { name: `E${fromCode(0xD83D)}` }), { detail });
+check("an error name holding half an emoji is replaced, detail off", (await named(false))?.name === "E\uFFFD");
+check("an error name holding half an emoji is replaced, detail on", (await named(true))?.name === "E\uFFFD");
+// A batch an older page left in sessionStorage goes out repaired too.
+const keptBatch = JSON.stringify([{ t: 1, session: "s", type: "screen", screen: `b${fromCode(0xDE00)}`, state: "ready" }]);
+const storage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: (key) => (key === "pronto-journeys.unsent" ? keptBatch : null), setItem() {}, removeItem() {} } });
+beacons.length = 0;
+await load();
+Object.defineProperty(globalThis, "sessionStorage", storage);
+check("a kept batch is repaired when it is sent", beacons.length === 1 && beacons[0].screen === "b\uFFFD");
 
 // A valid emoji and an address in one segment: the name is escaped whole, not discarded.
 const emoji = await thrown(withStack("x", ["p (https://x.example/f/\u{1F600}ana@example.com/app.js:1:2)"]), { detail: true });
