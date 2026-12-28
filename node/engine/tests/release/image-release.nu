@@ -32,6 +32,11 @@ def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	assert equal ($docker | where {|l| $l | str starts-with "buildx rm node-" } | length) 2
 	assert (not ((open --raw ($w.dir | path join docker_config) | str trim) | path exists)) "the release's docker config is gone"
 	assert (has $r.stdout "[SUCCESS] Released aprende")
+	# the build's builder was made with the ID the engine keeps for the app, put back after the build
+	let ids = ($w.dir | path join builder-home upload-ids)
+	let prod_id = (open --raw ($w.dir | path join buildx_node_id) | str trim)
+	assert ($prod_id =~ '^[0-9a-f]{16}$') $"the build's builder has a node ID: ($prod_id)"
+	assert equal (ls $ids | get name | each {|f| open --raw $f | str trim }) [$prod_id] "one ID is kept, the one the build used"
 	# no listener behind the registry's forward: the prune fails, the release is live all the same, and the command says so
 	# with its own status (3), after the tunnel is closed
 	assert equal $r.exit_code 3 $r.stderr
@@ -42,7 +47,19 @@ def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	assert (released $p) $"($p.stdout)\n($p.stderr)"
 	let pbake = (docker-calls $w | where {|l| $l | str starts-with "buildx bake" } | last)
 	assert (has $pbake "--set crud.tags=127.0.0.1:5000/aprende-crud:rc")
-	rm -rf $w.dir
+	# a preview has an ID of its own, and production's is as it was
+	let preview_id = (open --raw ($w.dir | path join buildx_node_id) | str trim)
+	assert ($preview_id =~ '^[0-9a-f]{16}$' and $preview_id != $prod_id) $"the preview's ID ($preview_id) is not production's ($prod_id)"
+	assert equal (ls $ids | get name | each {|f| open --raw $f | str trim } | sort) ([$prod_id $preview_id] | sort) "production's ID and the preview's are both kept"
+	# another app, with the engine's folder as it is now: its own ID, and neither of the first app's is used or touched
+	let other = (sandbox --fixture game)
+	mkdir ($other.dir | path join builder-home)
+	^cp -R $ids ($other.dir | path join builder-home upload-ids)
+	in-world $other $release_nu --app $other.app | ignore
+	let other_id = (open --raw ($other.dir | path join buildx_node_id) | str trim)
+	assert ($other_id =~ '^[0-9a-f]{16}$' and $other_id not-in [$prod_id $preview_id]) $"the second app's ID ($other_id) is neither production's nor the preview's"
+	assert equal (ls ($other.dir | path join builder-home upload-ids) | get name | each {|f| open --raw $f | str trim } | sort) ([$prod_id $preview_id $other_id] | sort) "the first app's two IDs are kept as they were beside the second's"
+	rm -rf $w.dir $other.dir
 }
 
 def test_the_build_context_is_the_tree_git_sees [] {
@@ -540,5 +557,27 @@ def test_build_include_stages_the_ignored_files_it_names [] {
 	$"($base)\nNode: build: include: [\"../x\"]\n" | save -f $cue
 	let o = (in-world $w $release_nu --app $w.app --check --build)
 	assert ($o.exit_code != 0) "an escaping path fails the schema"
+	rm -rf $w.dir
+}
+
+def test_a_staging_that_cannot_set_the_files_times_lends_and_makes_no_upload_id [] {
+	print "test a build whose staged files could not all be given their times (a file named with a leading quote) is lent no stored ID and makes none, and the next build with times is lent the one that was kept..."
+	let w = (sandbox)
+	let ids = ($w.dir | path join builder-home upload-ids)
+	let good = (in-world $w $release_nu --app $w.app --check --build)
+	assert equal $good.exit_code 0 $"($good.stdout)\n($good.stderr)"
+	let kept = (open --raw (ls $ids | get name | first) | str trim)
+	rm -f ($w.dir | path join buildx_node_id)
+	"x" | save -f ($w.app | path join '"quoted.txt')
+	let odd = (in-world $w $release_nu --app $w.app --check --build)
+	assert equal $odd.exit_code 0 $"($odd.stdout)\n($odd.stderr)"
+	assert (open --raw ($w.dir | path join bake_tree) | str contains '"quoted.txt') "the file was staged"
+	assert (has $odd.stderr "no stored upload identity") $odd.stderr
+	assert (not ($w.dir | path join buildx_node_id | path exists)) "the builder was made with no ID in its config"
+	assert equal (ls $ids | get name | each {|f| open --raw $f | str trim }) [$kept] "the stored ID was not taken, replaced or added to"
+	rm -f ($w.app | path join '"quoted.txt')
+	let again = (in-world $w $release_nu --app $w.app --check --build)
+	assert equal $again.exit_code 0 $"($again.stdout)\n($again.stderr)"
+	assert equal (open --raw ($w.dir | path join buildx_node_id) | str trim) $kept "with times again, the kept ID is lent"
 	rm -rf $w.dir
 }

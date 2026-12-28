@@ -125,7 +125,7 @@ case "$*" in
       printf 'services:\n  database:\n    build:\n      context: %s\n      dockerfile: Dockerfile.database\n      target: database\n      additional_contexts:\n        base: docker-image://%s\n' "$PWD" "$ref"
     else echo "services: {}"; fi ;;
   "buildx version") echo "github.com/docker/buildx v0 fake" ;;
-  "buildx create "*) if [ -f "$d/create_exists" ]; then touch "$d/builder_made"; echo "ERROR: existing instance for pronto-node-build but no append mode" >&2; exit 1; fi; echo "$DOCKER_CONFIG" > "$d/docker_config"; touch "$d/builder_made" ;;
+  "buildx create "*) if [ -f "$d/create_exists" ]; then touch "$d/builder_made"; echo "ERROR: existing instance for pronto-node-build but no append mode" >&2; exit 1; fi; echo "$DOCKER_CONFIG" > "$d/docker_config"; echo "$BUILDX_CONFIG" > "$d/buildx_config"; ls -A "$BUILDX_CONFIG" > "$d/buildx_config_files" 2>/dev/null; [ ! -f "$BUILDX_CONFIG/.buildNodeID" ] || cp "$BUILDX_CONFIG/.buildNodeID" "$d/buildx_node_id"; name=""; prev=""; for a in "$@"; do [ "$prev" = --name ] && name="$a"; prev="$a"; done; mkdir -p "${BUILDX_CONFIG:-$DOCKER_CONFIG/buildx}/instances" && touch "${BUILDX_CONFIG:-$DOCKER_CONFIG/buildx}/instances/$name"; touch "$d/builder_made" ;;
   "buildx inspect "*) if [ -f "$d/builder_absent" ] && [ ! -f "$d/builder_made" ]; then echo "ERROR: no builder" >&2; exit 1; fi; if [ -f "$d/platform_arm" ]; then echo "Platforms:        linux/arm64"; else echo "Platforms:        linux/amd64, linux/amd64/v2, linux/386"; fi ;;
   "buildx rm "*) ;;
   "buildx bake "*)
@@ -137,11 +137,12 @@ case "$*" in
     cat > "$d/bake_compose"
     find . -type f | sort > "$d/bake_tree"
     if [ -f "$d/bake_fail" ]; then { echo "ERROR: failed to solve"; cat "$d/bake_fail"; } >&2; exit 1; fi
-    meta=""; targets=""; skip=0
+    meta=""; targets=""; skip=0; builder=""
     for a in "$@"; do
       if [ $skip = 1 ]; then
         skip=0
         [ "$prev" = --metadata-file ] && meta="$a"
+        [ "$prev" = --builder ] && builder="$a"
         # a tenant's bake writes each target as an OCI archive (--set <t>.output=type=oci,dest=<file>) and pushes nothing
         case "$prev$a" in --set*.output=type=oci,dest=*) tar -cf "${a#*dest=}" -T /dev/null ;; esac
         continue
@@ -153,6 +154,9 @@ case "$*" in
         *) targets="$targets $a" ;;
       esac
     done
+    # buildx finds the builder in the config folder the bake runs with, as create made it there: a bake whose environment lacks the BUILDX_CONFIG
+    # the builder was made in answers what buildx answers (the remote builders are the `node-` ones; the local one is made by an earlier release)
+    case "$builder" in node-*) [ -e "${BUILDX_CONFIG:-$DOCKER_CONFIG/buildx}/instances/$builder" ] || { echo "ERROR: no builder \"$builder\" found" >&2; exit 1; } ;; esac
     # bake_plan: one word per bake call, in order: lost (buildx's last line says the buildkitd lost the job, after a metadata file written in part),
     # other (the last line is another error that holds the words), step (a step prints that line and the bake fails for the step's own reason), dead (ssh dies, then lost), hang; ok or no word: it builds.
     # With a plan the digests are of the target and the number of the call, to tell which try's they are.

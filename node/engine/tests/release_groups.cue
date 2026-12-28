@@ -25,8 +25,8 @@ releaseGroups: {
 	private:         "tests/release/database.nu"
 	shared:          ["release_test.nu", "release_groups.cue", "release.nu", "push.nu", "fixtures/fake-kubectl", "schema/node.cue", "fixtures/001_roles.sql", "scratch.nu", "tunnel.nu", unknown]
 	dependencies: [
-		{path: "fixtures/game/Dockerfile.database", groups: ["tenant", "tenant-release", "push", "release"]},
-		{path: "fixtures/fake-cue", groups: ["tenant", "tenant-release", "push", "release"]},
+		{path: "fixtures/game/Dockerfile.database", groups: ["tenant", "tenant-release", "push", "release", "image-release"]},
+		{path: "fixtures/fake-cue", groups: ["tenant", "tenant-release", "push", "release", "image-release"]},
 		{path: "host.cue", groups: ["cross-machine"]},
 		{path: "tests/tenant.cue", groups: ["cluster-rollout", "cross-machine", "registry-recovery", "tenant-release"]},
 		{path: "tests/externalsecret/cases.cue", groups: ["tenant", "cluster-rollout", "cross-machine", "registry-recovery", "tenant-release"]},

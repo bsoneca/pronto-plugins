@@ -1078,6 +1078,18 @@ def test_a_tenants_containers_say_allow_privilege_escalation_false [] {
 	rm -rf $w.dir
 }
 
+def test_a_tenants_bake_finds_the_builder_made_in_the_calls_own_buildx_config [] {
+	print "test a tenant's bake, which runs under an explicit environment, is given the BUILDX_CONFIG its builder was made in (buildx finds no builder otherwise), never the caller's..."
+	let w = (tenant-world)
+	let r = (with-env {BUILDX_CONFIG: "/ambient/buildx"} { tenant-release $w })
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let made = (open --raw ($w.dir | path join buildx_config) | str trim)
+	assert ($made != "" and $made != "/ambient/buildx") $"the builder was made in a config folder of the call's own: ($made)"
+	let seen = (open --raw ($w.dir | path join bake_env) | lines | where {|l| $l starts-with "BUILDX_CONFIG=" })
+	assert equal $seen [$"BUILDX_CONFIG=($made)"] "the bake runs with the folder the builder was made in"
+	rm -rf $w.dir
+}
+
 def test_a_tenants_compose_and_bake_see_only_an_allowlisted_environment [] {
 	print "test a tenant's compose resolution and bake run with an explicit environment allowlist: a credential in the caller's environment reaches neither, unless the caller lists it..."
 	let w = (tenant-world)

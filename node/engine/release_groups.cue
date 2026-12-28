@@ -4,7 +4,7 @@ required: ["release_test.nu", "release_groups.cue", "release.nu", "fixtures/fake
 
 // Non-module reads: sandbox copies a whole app; cue export evaluates a
 // package, including tests/tenant.cue's import of tests/externalsecret.
-_game:    ["tenant", "tenant-release", "push", "release"]
+_game:    ["tenant", "tenant-release", "push", "release", "image-release"]
 _package: ["cluster-rollout", "cross-machine", "registry-recovery", "tenant-release"]
 readers: {
 	// Subprocesses import engine code dynamically, beyond Nu's view files, nested modules too.
@@ -247,6 +247,7 @@ groups: {
 		"test_a_release_stopped_before_its_first_write_registers_no_client",
 	]
 	"tenant-release": cases: [
+		"test_a_tenants_bake_finds_the_builder_made_in_the_calls_own_buildx_config",
 		"test_a_tenants_registry_is_the_nodes_and_no_other",
 		"test_a_tenants_images_are_under_the_nodes_registry_and_no_other",
 		"test_a_tenant_migration_the_server_refuses_stops_the_release_before_a_client_is_registered",
@@ -311,6 +312,7 @@ groups: {
 		"test_the_background_commands_take_their_values_as_arguments",
 	]
 	"image-release": cases: [
+		"test_a_staging_that_cannot_set_the_files_times_lends_and_makes_no_upload_id",
 		"test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry",
 		"test_the_build_context_is_the_tree_git_sees",
 		"test_the_door_image_is_built_only_with_the_dapr_guard",
@@ -452,5 +454,15 @@ groups: {
 		"test_a_batch_of_one_target_whose_jobs_were_lost_is_baked_again",
 		"test_a_last_line_that_is_another_error_holding_the_words_is_not_tried_again",
 		"test_each_batch_has_its_own_count_of_tries",
+		"test_an_app_keeps_one_upload_id_that_no_other_app_or_preview_shares",
+		"test_an_upload_id_is_lent_to_one_release_and_put_back_only_when_its_build_ended_well",
+		"test_a_damaged_unwritable_or_missing_upload_id_means_a_full_upload_and_never_a_failed_release",
+		"test_a_release_with_no_home_folder_to_read_still_releases_and_names_no_path",
+		"test_releases_that_start_together_are_each_lent_an_id_of_their_own",
+		"test_what_a_build_returns_decides_whether_its_upload_id_is_put_back",
+		"test_a_tenants_builder_keeps_no_upload_id_and_reads_no_buildx_config_from_the_environment",
+		"test_a_batch_baked_again_after_lost_jobs_gets_another_upload_id",
+		"test_staged_files_get_a_time_made_from_their_content",
+		"test_a_tenants_staged_files_keep_their_own_times_and_a_failure_to_set_times_is_told_and_does_not_fail_the_release",
 	]
 }

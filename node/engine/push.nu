@@ -8,6 +8,9 @@
 # issued), staged in a scratch folder: buildx sends a local context from the client, and the whole folder
 # would carry node_modules and keys into the upload. Images are not reused by source key: an unchanged
 # service is a cache hit in the buildkitd, and a reproducible build pushes the digest it pushed before.
+# The upload itself is incremental (PRONTO-5258): the buildkitd keeps the last context an app uploaded and takes only what differs
+# in size or modification time, under a key made of the staged folder's name (`app` for every app) and an identity (`upload-id`)
+# this engine keeps for each app and preview, and the staged files' times are made from their content (`stage-context`).
 #
 # `build.builder: "local"` (schema/node.cue) builds on the Mac instead: `build-local` bakes each service as an OCI archive on a
 # persistent buildx docker-container builder, before any tunnel is open, and `push-built` pushes the archives with crane through
@@ -223,7 +226,7 @@ export def build-local [app_dir: string, node: record, services: list<string>, t
 	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-build.XXXXXX | str trim | path expand)
 	try {
 		let staged = ($work | path join app)
-		let count = (stage-context $dir $work $staged $node.build.include)
+		let count = (stage-context $dir $work $staged $node.build.include).count
 		verify-door-guard $staged $services
 		let kib = (^du -sk $staged | split row "\t" | first | into int)
 		print $"node: (stamp) build context: ($count) files, ($kib) KiB"
@@ -273,15 +276,100 @@ export def push-built [built: record, node: record, fwd: record, services: list<
 	if $built.base == null { $result } else { $result | insert "database-base" (render database-base-copy $built.base $app $registry) }
 }
 
+# What buildkit keeps of an upload is found by a key made of the source's name, a hint and the session's shared key (buildkit's source/local
+# `snapshot`), and buildx makes that shared key from the context folder's base name (`app`, whatever the app) and a node ID: the contents of
+# `.buildNodeID` in its config folder, which it makes at random when the file is missing. A config folder of the release's own therefore
+# starts every release from nothing. This engine keeps one ID for each app (and one for each of its previews, so that production and a
+# preview never share an upload), in the engine's own folder, and hands a release only that file: the credentials, the builders and the rest
+# of the config stay the release's.
+#
+# An ID is lent to one release at a time. A release TAKES it out of the folder when it starts and puts it back only when its build ended well
+# (`keep-upload-id`): a release that is cut short (the buildkitd killed in the middle of an upload can leave what it saved under the key holding
+# a new file with the old file's content hash) never lends its ID again, the next release starts from a new one and uploads in full, and a
+# release that starts while another holds the ID starts from a new one too. A retried batch changes the ID for the same reason (`rotate-upload-id`).
+const upload_id_form = '^[0-9a-f]{16}$'
+
+# The key an app's upload ID is kept under: the app, and its preview when it is one. A JSON list, so that no app and preview pair spells another's.
+export def upload-key [node: record]: nothing -> string {
+	[$node.name ($node.preview? | default "")] | to json --raw
+}
+
+def fresh-upload-id []: nothing -> string {
+	random uuid | str replace -a "-" "" | str substring 0..<16
+}
+
+# Where the ID of `key` is kept (a name for a person to read, then a hash of the whole key); it reads the environment, so it runs inside a `try`.
+def upload-id-file [key: string]: nothing -> string {
+	let name = ($key | str replace -a -r '[^A-Za-z0-9.-]+' '_' | str substring 0..<40)
+	(local-home) | path join upload-ids $"($name)-($key | hash sha256 | str substring 0..<16)"
+}
+
+# The ID of `key`, taken out of the folder: the stored one when it is whole, else a new one. "" when the folder cannot be used (no HOME, a file
+# in its place, no right to write): the release then has no ID of its own and uploads in full. The take is a rename, so of two releases that
+# start together only one gets the stored ID. Seen on buildkit 0.35.2: after a SIGKILL a file that had fully arrived kept the old content hash, and
+# a Dockerfile that copies that file in a step of its own then shipped the old one, so an ID that went through a kill is never used again.
+export def take-upload-id [key: string]: nothing -> string {
+	try {
+		let file = (upload-id-file $key)
+		mkdir ($file | path dirname)
+		let taken = $"($file).taken.(random chars --length 8)"
+		let moved = (^mv $file $taken | complete)
+		let have = if $moved.exit_code == 0 { try { open --raw $taken | str trim } catch { "" } } else { "" }
+		if $moved.exit_code == 0 { rm -rf $taken }
+		if ($have =~ $upload_id_form) { $have } else { fresh-upload-id }
+	} catch {
+		""
+	}
+}
+
+# `id` stored as the ID of `key`, for the next release. Answers whether it is kept.
+export def keep-upload-id [key: string, id: string]: nothing -> bool {
+	if not ($id =~ $upload_id_form) { return false }
+	try {
+		let file = (upload-id-file $key)
+		mkdir ($file | path dirname)
+		let tmp = $"($file).(random chars --length 8)"
+		$id | save -f $tmp
+		^mv -f $tmp $file
+		(open --raw $file | str trim) == $id
+	} catch {
+		false
+	}
+}
+
+# The release's own ID, changed: before a batch is baked again (its lost jobs may have ended with the buildkitd or the session cut in the middle of an upload).
+def rotate-upload-id [] {
+	let home = ($env.BUILDX_CONFIG? | default "")
+	if $home == "" { return }
+	let file = ($home | path join .buildNodeID)
+	if ($file | path type | default "") == "file" { fresh-upload-id | save -f $file }
+}
+
 # `body` run with a remote builder at the node's buildkitd, given its name: `{|builder| ... }`. The builder
 # and the docker config it lives in belong to this call (`work` holds the config), and go with it.
-export def with-builder [work: string, fwd: record, body: closure]: nothing -> any {
+# With `upload_key` (`upload-key`), buildx's node ID is the one this engine lends for it, so a release uploads what differs from the app's last: it is
+# put back when `body` ends well, and not otherwise. A body must RAISE when its build fails; as a second guard, a body that returns a record whose
+# `exit_code` is not 0 (a `complete` result) is a failed build too: the ID is not put back, and the result is returned as it is, never raised here.
+# Without a key, buildx makes a new ID, and the upload is in full.
+export def with-builder [work: string, fwd: record, body: closure, --upload-key: string = ""]: nothing -> any {
 	let plugin = (buildx-binary)
 	let config = ($work | path join docker)
 	mkdir ($config | path join cli-plugins)
 	^ln -sf $plugin ($config | path join cli-plugins docker-buildx)
 	let builder = $"node-(random chars --length 6 | str lowercase)"
-	with-env {DOCKER_CONFIG: $config} {
+	# buildx's config folder is set here, never left to a BUILDX_CONFIG in the environment: it holds the ID, and nothing else of the user's
+	let buildx_home = ($work | path join buildx)
+	mkdir $buildx_home
+	let id = if $upload_key == "" { "" } else { take-upload-id $upload_key }
+	if $upload_key != "" {
+		if $id == "" {
+			print -e $"node: (stamp) the app's upload identity cannot be read or made: this release sends its build context in full"
+		} else {
+			$id | save -f ($buildx_home | path join .buildNodeID)
+			^chmod 600 ($buildx_home | path join .buildNodeID)
+		}
+	}
+	let result = (with-env {DOCKER_CONFIG: $config, BUILDX_CONFIG: $buildx_home} {
 		let v = (^docker buildx version | complete)
 		if $v.exit_code != 0 { error make {msg: $"docker buildx does not run with ($plugin): ($v.stderr | str trim)"} }
 		print -e $"node: (stamp) buildx ($v.stdout | str trim) at ($plugin)"
@@ -292,18 +380,30 @@ export def with-builder [work: string, fwd: record, body: closure]: nothing -> a
 		} finally {
 			do { ^docker buildx rm $builder } | complete | ignore
 		}
+	})
+	# a result that is a record (bodies also return lists, null, a string) with an exit code that is not 0 is a build that failed without raising
+	let failed = (($result | describe | str starts-with "record") and (($result.exit_code? | default 0) != 0))
+	if $id != "" and not $failed {
+		# the ID the release ended with: a retried batch changed it
+		let ended = (try { open --raw ($buildx_home | path join .buildNodeID) | str trim } catch { "" })
+		if not (keep-upload-id $upload_key $ended) { print -e $"node: (stamp) the app's upload identity could not be kept: the next release sends its build context in full" }
 	}
+	$result
 }
 
 # `with-builder` at a buildkitd's own address (a tenant's build goes to the tenants' sandboxed buildkitd, which no tunnel reaches:
 # the builder pod dials its Service), given `{|builder| ... }`; the builder and its docker config belong to this call.
+# A tenant's build keeps no upload identity: buildx makes a new one in a config folder of this call's own (set here, so no BUILDX_CONFIG in the
+# environment reaches it), and the tenants' buildkitd shares nothing between one build and the next, or between tenants.
 export def with-remote-builder [work: string, address: string, body: closure]: nothing -> any {
 	let plugin = (buildx-binary)
 	let config = ($work | path join docker)
 	mkdir ($config | path join cli-plugins)
 	^ln -sf $plugin ($config | path join cli-plugins docker-buildx)
 	let builder = $"node-(random chars --length 6 | str lowercase)"
-	with-env {DOCKER_CONFIG: $config} {
+	let buildx_home = ($work | path join buildx)
+	mkdir $buildx_home
+	with-env {DOCKER_CONFIG: $config, BUILDX_CONFIG: $buildx_home} {
 		let v = (^docker buildx version | complete)
 		if $v.exit_code != 0 { error make {msg: $"docker buildx does not run with ($plugin): ($v.stderr | str trim)"} }
 		print -e $"node: (stamp) buildx ($v.stdout | str trim) at ($plugin)"
@@ -335,6 +435,21 @@ export def looks-secret [path: string]: nothing -> bool {
 # The app as git sees it, copied under `dest`: every tracked and untracked-but-not-ignored file, none of
 # `.certs/`, none that is listed but gone, no untracked file that looks like a secret (said, not silent), and
 # the ignored files the app's `build.include` names (generated files its Dockerfiles COPY), which must exist.
+#
+# Each file's modification time is then made from its content (`set-content-times`; not in a tenant's build, whose Dockerfiles are the
+# tenant's own and keep the files' times). The buildkitd takes a file already uploaded as unchanged when its size, its mode, its owner, its
+# link target and its time are the same, and never reads its content in that comparison; a checkout, a clone or a generate gives unchanged
+# files new times, which would send them all again, and a changed file of the same size and the same time would be missed. With the time a
+# function of the content, the same content always has the same time, and changed content has another one, except for a clash of two times
+# in about 750 million (practically never, and only for a file of the same size). A link gets its own time, never its target's; folders'
+# times are not compared. Every file of the staged tree gets one, found by walking the tree, so a folder `git ls-files` lists whole (a
+# nested repository, a submodule) is covered too. Answers {count, timed}: `timed` is whether every staged file got its time; when it is not
+# (or in a tenant's build) the release has no stored upload identity, since with the files' own times a changed file could be missed.
+# THE LIMIT: these times are not the files' own. Nothing a browser is served shows them when a Dockerfile makes the served files (the
+# apps' `served-source` stage `install`s them, without -p, so they carry the time of the build), but a generated Dockerfile that COPYs
+# context files straight into a folder its door serves (examples/hello-journeys's caddy image does, with robots.txt, sitemap.xml and its
+# docs) shows these times as Last-Modified and in the ETag, and a time that looks old lets a browser keep the file without asking again.
+# Such an app has to make those files as `served-source` does.
 # Whether `file` (relative to the app) really is under the app's folder: no absolute path, no `..`, and no symlink, in any component, that
 # leads out (its real path is under the real root).
 export def under-root [root: string, file: string]: nothing -> bool {
@@ -363,7 +478,57 @@ export def stage-context [app_dir: string, work: string, dest: string, include: 
 	mkdir $dest
 	# macOS's bsdtar reads -T's list after every -C: one -C only.
 	with-env {COPYFILE_DISABLE: "1"} { ^tar -cf - --null -C $app_dir -T ($work | path join files) | ^tar -xf - -C $dest }
-	$files | length
+	let timed = if $tenant { false } else {
+		let t0 = (date now)
+		try {
+			let set = (set-content-times $dest)
+			print $"node: (stamp) file times set from content: ($set) files in ((date now) - $t0)"
+			true
+		} catch {|e|
+			print -e $"node: (stamp) the staged files keep their own times, so no stored upload identity is used \(a build on the node then sends its whole context; a local build keeps its builder's own ID\): ($e.msg)"
+			false
+		}
+	}
+	{count: ($files | length), timed: $timed}
+}
+
+# Times are whole seconds from 2001-01-01 up to 2025-01-01 UTC: never 0 or 1 (a file server answers no ETag for those) and never in the future.
+const time_floor = 978307200
+const time_span = 757382400
+
+# The time, in seconds since the epoch, of a content's git blob id (hex): its first 32 bits folded into the window above.
+export def content-time [blob: string]: nothing -> int {
+	$time_floor + (($"0x($blob | str substring 0..<8)" | into int) mod $time_span)
+}
+
+# Every file and link under `staged` given the time its content makes. A regular file's content is hashed by one `git hash-object` for all of
+# them (no repository needed, no filters); a link's own time comes from its target's text, and the file it points to is never touched.
+# The times are set by nu itself, with no process for a file. Answers how many it set; an error leaves some of the times as they were.
+export def set-content-times [staged: string]: nothing -> int {
+	let found = (^find $staged "(" -type f -o -type l ")" -print0 | complete)
+	if $found.exit_code != 0 { error make {msg: $"find in the staged folder failed: ($found.stderr | str trim)"} }
+	let prefix = ($staged | str length) + 1
+	let files = ($found.stdout | split row (char nul) | where {|f| $f != "" } | each {|f| $f | str substring $prefix.. })
+	let kinds = ($files | each {|f| {f: $f, kind: ($staged | path join $f | path type)} })
+	let regular = ($kinds | where kind == "file" | get f)
+	let links = ($kinds | where kind == "symlink" | get f)
+	if (($regular | length) + ($links | length)) != ($files | length) { error make {msg: "a staged file is neither a file nor a link"} }
+	# `git hash-object --stdin-paths` takes one path a line, and reads one that starts with a quote as C-quoted
+	if ($regular | any {|f| ($f =~ '[\r\n]') or ($f | str starts-with '"') }) { error make {msg: "a file name holds a line break or starts with a quote"} }
+	let ids = if ($regular | is-empty) { [] } else {
+		let r = (do { cd $staged; $regular | str join (char nl) | ^git hash-object --no-filters --stdin-paths } | complete)
+		if $r.exit_code != 0 { error make {msg: $"git hash-object failed: ($r.stderr | str trim)"} }
+		$r.stdout | lines
+	}
+	if ($ids | length) != ($regular | length) { error make {msg: $"git hash-object answered ($ids | length) ids for ($regular | length) files"} }
+	for e in ($regular | zip $ids) {
+		touch -m -c --timestamp ((content-time $e.1) * 1_000_000_000 | into datetime) ($staged | path join $e.0)
+	}
+	for l in $links {
+		let path = ($staged | path join $l)
+		touch -m -c -s --timestamp ((content-time (^readlink $path | str trim | hash sha256)) * 1_000_000_000 | into datetime) $path
+	}
+	($regular | length) + ($links | length)
 }
 
 # The door's Caddyfile must carry the Dapr guard doorguard splices in (PRONTO-1307): no public prefix may reach a Dapr API
@@ -463,6 +628,7 @@ export def bake-batches [work: string, staged: string, fwd: record, batches: lis
 			}
 			if (lost-jobs $rb.output) and (tunnel alive $fwd.pid) and (tunnel answers $fwd.buildkit) {
 				if $tries >= $bake_tries { error make {msg: $"docker buildx bake on the node's buildkitd lost its build jobs \(no such job\) on every one of its ($tries) tries of batch ($batch.index + 1) of ($batches | length) \(($batch.item | str join ', ')\), though the ssh tunnel is still up:\n($tail)"} }
+				rotate-upload-id
 				print -e $"node: (stamp) batch ($batch.index + 1) of ($batches | length) \(($batch.item | str join ', ')\) lost its build jobs on the buildkitd \(no such job; the ssh tunnel is still up\): baking it again in ($pause), try ($tries + 1) of ($bake_tries)"
 				$lost_tail = ($rb.output | lines | last 40 | str join (char nl))
 				sleep $pause
@@ -484,7 +650,8 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-build.XXXXXX | str trim | path expand)
 	try {
 		let staged = ($work | path join app)
-		let count = (stage-context $dir $work $staged $node.build.include)
+		let ctx = (stage-context $dir $work $staged $node.build.include)
+		let count = $ctx.count
 		verify-door-guard $staged $services
 		let kib = (^du -sk $staged | split row "\t" | first | into int)
 		print $"node: (stamp) build context: ($count) files, ($kib) KiB"
@@ -493,7 +660,7 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 		runtime release-tree $compose.stdout | save -f ($work | path join release.compose.yaml)
 		let meta = ($work | path join meta.json)
 		let sets = ($services | each {|s| ["--set" $"($s).tags=($host)/($app)-($s):($tag)"] } | flatten)
-		with-builder $work $fwd {|builder|
+		with-builder $work $fwd --upload-key (if $ctx.timed { upload-key $node } else { "" }) {|builder|
 			# Bake, then ask the registry for each pushed manifest, config and layer: a registry whose blob descriptor cache outlived a
 			# garbage collection takes a reproducible build's push as already there and writes only links (PRONTO-1868), and the pods'
 			# pull then fails minutes into the rollout. The first miss restarts the registry (an empty cache; `lease` is this release's own,
@@ -545,7 +712,7 @@ export def rebase-paths [text: string, from: string, to: string]: nothing -> str
 # app and writes only under `work`. The live release and `--check` both call it, so what the check approves is what the release builds. Answers {staged, approved_base}.
 export def stage-tenant-build [dir: string, work: string, ns: string, node: record, services: list<string>]: nothing -> record {
 	let staged = ($work | path join app)
-	let count = (stage-context $dir $work $staged $node.build.include --tenant)
+	let count = (stage-context $dir $work $staged $node.build.include --tenant).count
 	verify-door-guard $staged $services
 	print $"node: (stamp) build context: ($count) files"
 	let compose = (render compose-run-tenant $staged --profile "*" config)
@@ -622,7 +789,7 @@ export def tenant-images [app_dir: string, node: record, services: list<string>,
 		let sets = ($services | each {|s| ["--set" $"($s).output=type=oci,dest=($out)/($s).tar" "--set" $"($s).tags="] } | flatten)
 		with-remote-builder $work $node.tenant.buildkit {|builder|
 			with-env {SOURCE_DATE_EPOCH: "0"} {
-				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^env -i ...(render tenant-env) (which docker | first | get path) buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" --set $"*.args.BUILDKIT_CACHE_MOUNT_NS=($ns)" ...$no_remote_cache ...$sets -- ...$services } | complete)
+				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^env -i ...(render tenant-env) $"BUILDX_CONFIG=($env.BUILDX_CONFIG)" (which docker | first | get path) buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" --set $"*.args.BUILDKIT_CACHE_MOUNT_NS=($ns)" ...$no_remote_cache ...$sets -- ...$services } | complete)
 				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the tenants' buildkitd failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))"} }
 			}
 		}
