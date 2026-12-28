@@ -192,6 +192,30 @@ for (const kid of [true, false]) {
   });
 }
 
+Deno.test("a TERM to the wrapper on a machine with no pgrep prints nothing extra and ends", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1" }); // learned small: the next run takes the direct path
+  // A PATH that holds every tool of the system folders except pgrep.
+  await Deno.mkdir(`${dir}/tools`);
+  for (const d of ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]) {
+    for await (const e of Deno.readDir(d)) if (e.name !== "pgrep") await Deno.symlink(`${d}/${e.name}`, `${dir}/tools/${e.name}`).catch(() => {});
+  }
+  await termCue(dir, false);
+  let cue = 0;
+  try {
+    const wrapperRun = new Deno.Command("sh", { args: ["-c", 'exec "$0" vet ./spec 2>"$1"', wrapper, `${dir}/wrapper.err`], cwd: dir, clearEnv: true, stdin: "null", stdout: "null", stderr: "null",
+      env: { PATH: `${runtime}:${dir}/bin:${deno}:${dir}/tools`, HOME: dir, STACK_POOL: `${dir}/pool`, CUE_MIN_FREE_PCT: "0", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: `${dir}/signals.log` } }).spawn();
+    cue = await pidOf(`${dir}/cue.pid`);
+    wrapperRun.kill("SIGTERM");
+    await wrapperRun.status;
+    const err = await Deno.readTextFile(`${dir}/wrapper.err`);
+    assert.ok(!/pgrep|not found/.test(err), err);
+  } finally {
+    if (cue && (await alive(cue))) Deno.kill(cue, "SIGKILL");
+  }
+});
+
 Deno.test("two wrappers on one PATH (a machine's and a runtime's) claim once and reach cue", async () => {
   const dir = await Deno.makeTempDir();
   await fake(dir);

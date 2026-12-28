@@ -414,9 +414,9 @@ if [ "$mem" = 0 ]; then
     if [ -n "$exportpath" ]; then /usr/bin/time -f '%M %e %U %S' -o "$t" "$real" "$@" <&3 >"$out" & else /usr/bin/time -f '%M %e %U %S' -o "$t" "$real" "$@" <&3 & fi
   fi
   pid=$!
-  trap 'kill -0 "$pid" 2>/dev/null && got_sig=TERM; kids=$(pgrep -P "$pid"); [ -z "$kids" ] || kill -TERM $kids 2>/dev/null; kill -TERM "$pid" 2>/dev/null' TERM
-  trap 'kill -0 "$pid" 2>/dev/null && got_sig=INT; kids=$(pgrep -P "$pid"); [ -z "$kids" ] || kill -TERM $kids 2>/dev/null; kill -TERM "$pid" 2>/dev/null' INT
-  trap 'kill -0 "$pid" 2>/dev/null && got_sig=HUP; kids=$(pgrep -P "$pid"); [ -z "$kids" ] || kill -TERM $kids 2>/dev/null; kill -TERM "$pid" 2>/dev/null' HUP
+  trap 'kill -0 "$pid" 2>/dev/null && got_sig=TERM; kids=$(pgrep -P "$pid" 2>/dev/null); [ -z "$kids" ] || kill -TERM $kids 2>/dev/null; kill -TERM "$pid" 2>/dev/null' TERM
+  trap 'kill -0 "$pid" 2>/dev/null && got_sig=INT; kids=$(pgrep -P "$pid" 2>/dev/null); [ -z "$kids" ] || kill -TERM $kids 2>/dev/null; kill -TERM "$pid" 2>/dev/null' INT
+  trap 'kill -0 "$pid" 2>/dev/null && got_sig=HUP; kids=$(pgrep -P "$pid" 2>/dev/null); [ -z "$kids" ] || kill -TERM $kids 2>/dev/null; kill -TERM "$pid" 2>/dev/null' HUP
   wait "$pid"; code=$?
   while kill -0 "$pid" 2>/dev/null; do wait "$pid"; code=$?; done
   # What `time` itself said, in the caller's stderr after cue's own: a SIGKILL of the child is exit 1 plus "command terminated abnormally".
