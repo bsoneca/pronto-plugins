@@ -11,3 +11,9 @@ input, textarea, select { border: 2px solid #336699; border-radius: 6px; padding
 #card { padding: 12px; background-color: #ffffff; border-radius: 0 16px 0 16px; box-shadow: 0 4px 12px #000000; border-top: 0; opacity: 0.9; }
 #scene { height: 120px; }
 #dock { position: fixed; left: 0; right: 0; bottom: 0; height: 40px; background-color: #ff00ff; color: #ffffff; }
+.stops, .stop, .centred { display: flex; flex-direction: column; align-items: center; }
+.middle { margin-block: auto; }
+.column { display: flex; flex-direction: column; }
+.tall { min-height: 200px; }
+.square { width: 160px; aspect-ratio: 1; }
+.grows { flex: 1; }

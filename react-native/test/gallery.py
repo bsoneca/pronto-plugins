@@ -141,6 +141,35 @@ def shapes():
         print('ok  ', f'{label} is capped at {b}', flush=True)
 
 
+def stops():
+    """Automatic margins have no height to share in a column that only wraps its content: the page goes on right below."""
+    middle, below = shown('Middle'), shown('Fade')
+    middle = find('Middle')
+    assert middle and 0 <= below[1] - middle[3] < 60 * density(), f'Fade at {below} does not follow Middle at {middle}'
+    print('ok  ', f'Fade follows Middle at {middle}', flush=True)
+
+
+def columns():
+    """Three words in a column with a height of its own, the middle one with automatic margins: they fill it, evenly spaced."""
+    for name, height in [('Tall', 200), ('Square', 160)]:
+        shown(f'{name} foot')
+        head, middle, foot = (find(f'{name} {part}') for part in ('head', 'middle', 'foot'))
+        assert abs(foot[3] - head[1] - height * density()) <= 4, f'{name} goes from {head} to {foot}, not {height} high'
+        assert abs(middle[1] - head[3] - foot[1] + middle[3]) <= 4, f'{name} middle at {middle} is not halfway from {head} to {foot}'
+        print('ok  ', f'{name} column goes from {head[1]} to {foot[3]}', flush=True)
+
+
+def centred():
+    """Rows as wide as their content, centred: a growing word keeps its width, and a long label breaks inside the page."""
+    left, _, right, _ = shown('Bevel')
+    label = 'A label with more words than fit beside the mark on one line of a phone'
+    shown(label)
+    grows, long = find('Growing'), find(label)
+    assert grows and grows[2] - grows[0] > 1.5 * (grows[3] - grows[1]), f'Growing is squeezed to {grows}'
+    assert left - 4 <= long[0] and long[2] <= right + 4, f'the label at {long} leaves the page, {left} to {right}'
+    print('ok  ', f'Growing is {grows}, the label {long}', flush=True)
+
+
 def type_in(label, text):
     tap(shown(label, down=False))
     time.sleep(1.5)
@@ -151,6 +180,7 @@ shell('settings', 'put', 'secure', 'immersive_mode_confirmations', 'confirmed') 
 shell('am', 'start', '-S', '-W', '-n', 'dev.pronto.gallery/.MainActivity')
 heard('ready')
 shapes()
+stops()
 shell('am', 'start', '-S', '-W', '-n', 'dev.pronto.gallery/.MainActivity')
 heard('ready')
 views = shell('dumpsys', 'activity', 'top')
@@ -164,6 +194,8 @@ if sys.argv[2] == 'divkit':
 assert 'ReactTextView' in views and 'ReactEditText' in views and 'ReactImageView' in views and 'SceneView' in views
 assert 'WebView{' not in views and 'Div2View' not in views
 shot('page')
+columns()
+centred()
 
 type_in('Name', 'augustaadabyron')
 heard('name=augustaadaby')  # maxlength 12

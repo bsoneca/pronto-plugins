@@ -76,12 +76,15 @@ export function box(node, parent, over) {
   }
   if (row) {
     if (width.type === 'match_parent') {
-      Object.assign(style, parent.layout_mode === 'wrap' ? {flexBasis: '100%', flexShrink: 1} : {flexGrow: width.weight ?? 1, flexShrink: 1, flexBasis: 0});
+      // A row as wide as its content has no room to share: a child that grows brings its own width.
+      Object.assign(style, parent.layout_mode === 'wrap' ? {flexBasis: '100%', flexShrink: 1}
+        : {flexGrow: width.weight ?? 1, flexShrink: 1, flexBasis: parent.width?.type === 'wrap_content' ? 'auto' : 0});
     }
     if (height.type === 'match_parent') style.alignSelf = 'stretch';
   } else {
     if (width.type === 'match_parent') style.alignSelf = 'stretch';
-    else if (width.constrained && !width.max_size) style.maxWidth = '100%';
+    // A row, unlike a text, is not held to its parent's width while its content decides its own.
+    else if ((width.constrained ?? node.orientation === 'horizontal') && isWrap(width) && !width.max_size) style.maxWidth = '100%';
     // The free height goes to a weight, or to a full-height child of a parent that has a height to fill.
     if (height.type === 'match_parent' && (height.weight || !isWrap(parent?.height ?? {}))) style.flexGrow = height.weight ?? 1;
   }

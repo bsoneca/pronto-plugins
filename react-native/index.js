@@ -1,6 +1,6 @@
 import React, {createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore} from 'react';
-import {AppRegistry, DeviceEventEmitter, Image, Modal, NativeModules, Pressable, requireNativeComponent, ScrollView,
-  StyleSheet, Text, TextInput, View} from 'react-native';
+import {AppRegistry, DeviceEventEmitter, experimental_LayoutConformance as LayoutConformance, Image, Modal, NativeModules, Pressable,
+  requireNativeComponent, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Commands} from 'react-native/Libraries/Components/TextInput/AndroidTextInputNativeComponent';
 import {align, box, color, flowing, literal, paint, pieces, resize, textStyle} from './card';
 
@@ -202,11 +202,15 @@ function Terminal({base, fonts}) {
     return () => frames.remove();
   }, []);
   useEffect(() => { if (page) terminal.drawn(); }, [page]);
+  // Strict: a box that wraps its content has no free room to share, as in CSS, in height or in width. By default React
+  // Native gives a growing child all the room available, and the page can grow with it.
   return page && <Page.Provider value={page}>
-    <ScrollView contentContainerStyle={{flexGrow: 1}} keyboardShouldPersistTaps="handled"
-      style={{backgroundColor: color(page.root.background?.find(b => b.type === 'solid')?.color)}}>
-      <Card node={page.root} />
-    </ScrollView>
+    <LayoutConformance mode="strict">
+      <ScrollView contentContainerStyle={{flexGrow: 1}} keyboardShouldPersistTaps="handled"
+        style={{backgroundColor: color(page.root.background?.find(b => b.type === 'solid')?.color)}}>
+        <Card node={page.root} />
+      </ScrollView>
+    </LayoutConformance>
   </Page.Provider>;
 }
 
