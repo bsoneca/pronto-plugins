@@ -8,6 +8,7 @@
 # node/README.md either that buildx already installed or the network to fetch it. Uses only made-up files, a registry and a buildkitd it starts
 # on 127.0.0.1, and the registry and buildkit images (pulled by docker). It removes the containers and the images it made.
 set -euo pipefail
+unset BAYT_COMPOSE_OUTPUT   # the proof's default outputs are the compose file's own `docker`; a setting here would change them
 
 here=$(cd "$(dirname "$0")" && pwd)
 PAYLOAD_MB=${PAYLOAD_MB:-16}                          # the size of each of the three made-up files (random, so they do not compress)

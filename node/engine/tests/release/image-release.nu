@@ -5,13 +5,9 @@ source ../helpers/seed-lease.nu
 # A bake's images go to the registry alone: each of `services` has its own `--set <service>.output=type=registry` (the compose project's default
 # `docker` output would also load a tar into the local daemon), no other output is set, and nothing is loaded.
 def only-registry-outputs [bake: string, services: list<string>] {
-	for svc in $services {
-		assert (has $bake $"--set ($svc).output=type=registry") $"($svc) has its registry output, as a --set: ($bake)"
-	}
-	let outputs = ($bake | split row " " | where {|w| $w =~ '\.output=' })
-	assert equal ($outputs | length) ($services | length) $"one output for each service and no other: ($outputs | str join ' ')"
-	assert (not (has $bake "type=docker")) $"no service is exported as a docker image: ($bake)"
-	assert (not ($bake | split row " " | any {|w| $w == "--load" or $w =~ '^load=' })) $"nothing is loaded into the local daemon: ($bake)"
+	let sets = ($bake | split row "--set " | skip 1 | each {|x| $x | split row " " | first } | where {|x| $x =~ '\.(output|load|push)\+?=' })
+	assert equal ($sets | sort) ($services | each {|s| $"($s).output=type=registry" } | sort) $"one registry output per service and nothing else: ($bake)"
+	assert (not ($bake =~ ' --load\b')) $"nothing is loaded into the local daemon: ($bake)"
 }
 
 def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
@@ -203,6 +199,8 @@ def test_check_build_pushes_under_check_and_writes_nothing_to_the_cluster [] {
 	let bakes7 = (docker-calls $seven | where {|l| $l | str starts-with "buildx bake" })
 	assert equal ($bakes7 | length) 2 "two batches"
 	for b in $bakes7 { only-registry-outputs $b [database crud electric auth caddy migrate billing] }
+	assert ($bakes7.0 | str ends-with " database crud electric auth caddy migrate") "the first batch is the six services"
+	assert ($bakes7.1 | str ends-with " billing") "the second batch is the seventh"
 	rm -rf $seven.dir
 }
 
