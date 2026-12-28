@@ -459,7 +459,7 @@ groups: {
 		"test_one_limit_covers_every_try_of_a_batch",
 		"test_only_the_lost_batch_among_several_is_baked_again",
 		"test_a_batch_of_one_target_whose_jobs_were_lost_is_baked_again",
-		"test_every_form_of_buildx_last_line_for_a_lost_job_is_tried_again",
+		"test_every_no_such_job_last_line_of_buildx_is_tried_again",
 		"test_a_last_line_of_the_new_form_that_is_not_a_lost_job_is_not_tried_again",
 		"test_a_last_line_that_is_another_error_holding_the_words_is_not_tried_again",
 		"test_each_batch_has_its_own_count_of_tries",

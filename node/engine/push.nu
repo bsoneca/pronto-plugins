@@ -606,8 +606,12 @@ const bake_batch = 6
 #     `failed to run Build function: `.
 # Another error that holds the words (`failed to solve: ...`, another `forwarding` ending, a call the gateway has not) does not count.
 const lost_job_calls = [ResolveImageConfig ResolveSourceMeta Solve ReadFile Evaluate Ping Return Inputs ReadDir StatFile NewContainer ReleaseContainer ReadFileContainer ReadDirContainer StatFileContainer Warn]
+# buildx may print `View build details: docker-desktop://...` after the error (util/desktop/desktop.go:40, :80-86, with Docker Desktop's build
+# backend on): one such line at the end is dropped before the last line is taken.
 def lost-jobs [output: string]: nothing -> bool {
-	let last = ($output | lines | each {|l| $l | str replace -a (char cr) '' | str trim } | where {|l| $l != "" } | last 1)
+	let all = ($output | lines | each {|l| $l | str replace -a (char cr) '' | str trim } | where {|l| $l != "" })
+	let kept = if ($all | is-not-empty) and ($all | last) =~ '^View build details: docker-desktop://\S+$' { $all | drop 1 } else { $all }
+	let last = ($kept | last 1)
 	let calls = ($lost_job_calls | str join '|')
 	let pattern = ('^ERROR: (target [A-Za-z0-9_.-]+: )?(failed to receive status: rpc error: code = NotFound desc = |(failed to run Build function: )?NotFound: forwarding (' + $calls + '): )no such job [A-Za-z0-9]+$')
 	($last | is-not-empty) and ($last | first) =~ $pattern

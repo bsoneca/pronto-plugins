@@ -158,9 +158,9 @@ case "$*" in
     # the builder was made in answers what buildx answers (the remote builders are the `node-` ones; the local one is made by an earlier release)
     case "$builder" in node-*) [ -e "${BUILDX_CONFIG:-$DOCKER_CONFIG/buildx}/instances/$builder" ] || { echo "ERROR: no builder \"$builder\" found" >&2; exit 1; } ;; esac
     # bake_plan: one word per bake call, in order: lost (buildx's last line says the buildkitd lost the job, after a metadata file written in part: the status stream's form, as of 27 December),
-    # ping (the same, in the form of 28 December: the gateway's Ping), build (the gateway's other calls, which buildkit's client wraps in "failed to run Build function"), other (the last line is another error
+    # ping (the same, in the form of 28 December: the gateway's Ping), buildsolve and buildreturn (the gateway's other calls, which buildkit's client wraps in "failed to run Build function"), pingview (Ping's line, then buildx's build-details line), other (the last line is another error
     # that holds the words), step (a step prints that line and the bake fails for the step's own reason), dead (ssh dies, then lost), hang; ok or no word: it builds.
-    # The refusals, whose last line is not a lost job: pingother (the Ping fails for another reason), pingafter (another error that holds the Ping's words at its end), pingmethod (a call the gateway does not have).
+    # The refusals, whose last line is not a lost job: pingother (the Ping fails for another reason), pingafter (another error that holds the Ping's words at its end), pingmethod (a call the gateway does not have), pingend (the Ping line with more after the job's ID).
     # With a plan the digests are of the target and the number of the call, to tell which try's they are.
     n=$(cat "$d/bake_n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$d/bake_n"
     plan=""; salt=""
@@ -171,7 +171,11 @@ case "$*" in
     pingline="ERROR: ${pfx}NotFound: forwarding Ping: no such job ipth906br7xc1ir155mz1npoy"
     case "$plan" in
       ping) lostline="$pingline"; plan=lost ;;
-      build) lostline="ERROR: ${pfx}failed to run Build function: NotFound: forwarding ResolveImageConfig: no such job ipth906br7xc1ir155mz1npoy"; plan=lost ;;
+      buildsolve) lostline="ERROR: ${pfx}failed to run Build function: NotFound: forwarding Solve: no such job ipth906br7xc1ir155mz1npoy"; plan=lost ;;
+      buildreturn) lostline="ERROR: ${pfx}failed to run Build function: NotFound: forwarding Return: no such job ipth906br7xc1ir155mz1npoy"; plan=lost ;;
+      pingview) lostline="$pingline
+View build details: docker-desktop://dashboard/build/node-x/node-x0/zzzzzzzzzzzzzzzzzzzzzzzzz"; plan=lost ;;
+      pingend) lostline="$pingline: exit code: 2"; plan=lost ;;
       pingother) lostline="ERROR: ${pfx}NotFound: forwarding Ping: context deadline exceeded"; plan=lost ;;
       pingafter) lostline="ERROR: ${pfx}failed to solve: process \"/bin/sh -c make\" did not complete successfully: exit code: 2: NotFound: forwarding Ping: no such job ipth906br7xc1ir155mz1npoy"; plan=lost ;;
       pingmethod) lostline="ERROR: ${pfx}NotFound: forwarding Dial: no such job ipth906br7xc1ir155mz1npoy"; plan=lost ;;
