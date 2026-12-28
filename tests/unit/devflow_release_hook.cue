@@ -33,7 +33,7 @@ cases: {
 			"#14 Merged → Done", "#12 Merged → Live", "#11 Merged → Live", "#5 Live → Done", "#4 Merged → Live", "#2 Merged → Live", "#1 Merged → Done", "#7 no longer waits for a release (#7 released)",
 			"bell: filed #15 Remove flag bell from shop (flip ACME-10 Done 2026-01-01T00:00:00Z)",
 		]}, why: "a flagless fix ends (from Live too), a flagged one and one also in the infra, design or plugins module go Live; one released pull request of two is enough; a flip whose fix came after the release still waits; one merged after the release, one in no module and one in another app's stay, though the release holds their pull requests; four calls at once, never more"},
-		{call: "releasedrun.run", args: [{pages: 5}], holds: {wrote: _all}, why: "the same board in pages of five"},
+		{call: "releasedrun.run", args: [{pages: 5}], holds: {wrote: _all, under120: true}, why: "the same board in pages of five; the step with the most board calls: past 120 the hook's gate makes it wait a real minute, so a larger seed needs larger pages here"},
 	]}
 
 	"a board that is not read whole is not written": {suite: "devflow", steps: [

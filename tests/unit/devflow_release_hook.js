@@ -199,12 +199,13 @@ const plain = (s) => s.replace(/(released |in shop )[0-9a-f]{8}\b/g, '$1<commit>
 
 /** One release told to the board of SEED with `add` more issues. `fail` is a part of the addresses that answer an error (`failPage`: only
  * that page), `pages` the most rows a page holds, `short` how many reads of the app's list say one issue more than they answer, `change` `{n, set}`
- * what someone changes on issue n after the hook decided about it. */
+ * what someone changes on issue n after the hook decided about it. `under120`: the hook made fewer board calls than its gate lets start in a minute, past
+ * which a run waits for a real minute to end. */
 export function run({ add = [], ...spec } = {}) {
   return world(async (hook) => {
     const board = planeOf([...SEED, ...add], spec);
     const said = await hook(board);
-    return { wrote: board.writes.map(plain), said, warned: said.filter((l) => l.includes('WARNING')), most: board.most };
+    return { wrote: board.writes.map(plain), said, warned: said.filter((l) => l.includes('WARNING')), most: board.most, under120: board.calls < 120 };
   });
 }
 
