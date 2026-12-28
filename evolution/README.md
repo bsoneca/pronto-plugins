@@ -108,7 +108,7 @@ It runs generation, the clean-tree check, lint and every unit rule twice, on the
 
 The case's own rules add read access to installed software, and the use of System V shared memory, without which PostgreSQL does not start. After every step, the runner removes the shared memory, semaphores and message queues that are left. Until then a step can use up the Mac's shared memory segments and semaphores, which other PostgreSQL servers also need, or fill the disk. A step cannot write to the tools, the shims or the Git data that a later step uses. It can still change caches and files in the working tree, as in a normal gate.
 
-Studio is not registered yet.
+Studio is not registered: one of its unit cases needs Docker, which a step cannot reach.
 
 Apple's base profile also lets every process reach a few OS services: notifications, preferences, directory lookups, logging, certificate trust and the system log socket. None has a fixture.
 
@@ -231,7 +231,7 @@ These fail without asking anyone:
 
 `decide` returns `review` when all four conditions hold, `keep` when one fails and `inconclusive` when evidence is missing. A `review` or `keep` report shows each condition. An inconclusive one lists only what is missing: planned cases that never arrived, changes without a gate or reviewer, bug tries that could not run, findings without a ruling and suspected bug losses without a rerun.
 
-The interval resamples whole changes 10,000 times from the record's seed, so the same record always gives the same report. When a change has a P1 in either arm, `suspects` lists all its findings from both arms, P2s included. A maintainer names the defect behind each one and gives the same defect the same name. They give null when the starting commit already had it or it is no defect. The code then checks whether the baseline had a named defect, so the caller shows only the starting commit's findings beside the list. It keeps back the arm and the seed, since the seed reveals the arm behind an id. A new finding, starting review or experiment needs a new ruling.
+The interval resamples whole families of linked changes 10,000 times from the record's seed, so the same record always gives the same report. A family counts once, by the mean of its changes, and a complete record with a single family is refused. The arms' means in the report are still per change. The finalist also needs fewer findings in total, or many small families could outvote one large family that lost more. When a change has a P1 in either arm, `suspects` lists all its findings from both arms, P2s included. A maintainer names the defect behind each one and gives the same defect the same name. They give null when the starting commit already had it or it is no defect. The code then checks whether the baseline had a named defect, so the caller shows only the starting commit's findings beside the list. It keeps back the arm and the seed, since the seed reveals the arm behind an id. A new finding, starting review or experiment needs a new ruling.
 
 `findings-check.js` runs from `verify.nu`. Its records are synthetic and show only that the rule is applied as written.
 
@@ -241,9 +241,9 @@ The interval resamples whole changes 10,000 times from the record's seed, so the
 
 1. `begin` records the reviewer, the baseline, the development cases, the attempt cap and the expiry.
 2. `pilot` records three baseline runs of every development case, each with its own reservation.
-3. `size` simulates the whole pass rule on the pilot and picks the first size that passes often enough. It also sets the margin for extra failures. If no size is enough, nothing can freeze.
+3. `size` simulates the whole pass rule on the pilot and picks the first size, in changes and families, that passes often enough. It also sets the margin for extra failures. If no size is enough, nothing can freeze.
 4. `evaluate` is the optimizer's only door. It returns the findings and score of development cases.
-5. `freeze` binds one finalist to the study, the size, the audit cases and the bugs. It refuses a case family that was used before, and from then on no study may tune on those bugs.
+5. `freeze` binds one finalist to the study, the size, the audit cases and the bugs. It refuses fewer families than the size asks for and a case family that was used before, and from then on no study may tune on those bugs.
 6. `open` spends the audit families, then returns the order of the runs.
 7. `record` adds each result once. `questions` lists the findings a maintainer still has to name, without the arm.
 8. `judge` waits while evidence or a reservation is missing. A `review` or a `keep` closes the audit.
@@ -254,7 +254,11 @@ A recorded result cannot be replaced, so a run recorded as unavailable leaves th
 
 An instruction may not mention the reviewer, a case or a value copied from a finding. A refused one never reaches the engineer and is still charged. The value check looks for tokens that resemble code, whole and by their parts, so a reworded detail or a plain word gets past it. It also refuses common names such as `README.md` once a finding cites them, unless the baseline has them. A person still reads the finalist.
 
-**The size is an estimate from a small pilot.** Redrawing from three runs understates the variation between runs, so the drop in findings is judged on two thirds of the changes. That errs on the safe side and can ask for more changes than needed. The other conditions are judged on all of them. A new P1 that the pilot never saw is not simulated: if one run in a hundred added one, most equally good finalists would fail at 64 changes.
+**The size is an estimate from a small pilot.** Redrawing from three runs understates the variation between runs, so the drop in findings is judged on two thirds of the families, each as one change. That errs on the safe side and can ask for more changes than needed. The other conditions are judged on all the changes. The simulation lets linked changes fail independently. If they fail together, the margin for extra failures fits worse: it rejects more good finalists and can let more bad ones through. Nor does it show how often one large family alone keeps the total from falling.
+
+**Approve no size with fewer than 8 families.** The interval is too narrow for fewer: in a simulation of equally good finalists, about 24% passed the drop in findings with two families, 12% with four, 8% with eight and 5% with 48. `size` does not refuse such a size, because it measures only how often a better finalist passes. With two families it also judges the drop on both, not on two thirds.
+
+**The pilot shows only what it saw.** A new P1 that the pilot never saw is not simulated: if one run in a hundred added one, most equally good finalists would fail at 64 changes.
 
 **A clean pilot still allows some extra failures.** Failures too rare for 24 runs to show would otherwise reject good finalists. After a pilot of 24 runs without one, the margin is about 4 extra failed revisions at 48 changes and 5 at 64. Each still scores worse than changing nothing, and the report shows the margin.
 

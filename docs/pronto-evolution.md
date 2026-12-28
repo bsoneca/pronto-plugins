@@ -51,7 +51,7 @@ The reviewer is a model, so the same change can get different findings twice. Th
 - The pinned reviewer reads every starting commit again. The recorded findings came from 11 versions of the rules, so they select cases but never count as scores.
 - The baseline runs three times on the pilot cases before any tuning. That gives the variation between runs of the same instruction.
 
-Compare arms change by change. The uncertainty is a 90% interval for the mean difference, found by resampling whole changes, because repeated runs of one change are not independent. Fix the code that computes it before the pilot.
+Compare arms change by change. The uncertainty is a 90% interval for the mean difference, found by resampling whole groups of linked changes, because neither repeated runs of one change nor changes that build on each other are independent. A group counts once, by the mean of its changes. Fix the code that computes it before the pilot.
 
 About one change in six had a clean first review. Include some of them, so an instruction that provokes needless edits loses.
 
@@ -88,13 +88,15 @@ GEPA never learns the result of this check, only the maintainer does. That lets 
 
 GEPA learns from development cases only. It may read their findings, because it cannot improve wording from a bare score. It never sees audit cases, private tests or audit scores.
 
-Group cases by issue so follow-ups and stacked changes stay together. Leave out any change that fixed one of the 16 bugs. Bonk Chess supplies over half of the changes with findings. Take development cases from there, and audit on later Bonk Chess changes plus Studio changes, which GEPA never sees. Report the two apps separately.
+Group linked changes, so follow-ups and stacked changes stay together. Two changes are linked when one names the other or its issue, and a chain of links makes one group. Leave out any change that fixed one of the 16 bugs. Bonk Chess supplies over half of the changes with findings. Take development cases from there, and audit on later Bonk Chess changes, which GEPA never sees.
+
+**The audit covers Bonk Chess only.** One Studio unit case needs Docker, which the patch sandbox does not have, and a smaller gate is not a substitute. A pass therefore says nothing about other apps. Live results after adoption cover those.
 
 Freeze one finalist before opening the audit. Retire the audit cases afterward, even if the finalist loses.
 
 ## A finalist passes only if all four hold
 
-1. It has fewer findings on the audit, and the whole 90% interval of the difference is below zero.
+1. It has fewer findings in total on the audit, and the whole 90% interval of the difference is below zero.
 2. It adds no confirmed P1. A P1 is confirmed when both reviews report it, neither the starting commit nor any baseline run has it, and a maintainer agrees without seeing the arm.
 3. It has no more failed revisions than the baseline, beyond the variation measured in the pilot.
 4. It has no confirmed loss among the bugs, and its total fixes are not clearly lower.
@@ -102,6 +104,8 @@ Freeze one finalist before opening the audit. Retire the audit cases afterward, 
 Anything else keeps today's instruction, and an incomplete audit is inconclusive. A pass earns human review only. The report also gives patch size, time and usage, which explain a result and never decide it.
 
 Size the audit from the pilot so that a true drop of 25% passes all four conditions at least four times in five, and freeze that size before opening it. Early simulations with assumed variation put it nearer 48 to 64 changes than 16. A smaller gain may be missed, and that is acceptable.
+
+**Those must be groups, not only changes.** The pilot cannot show how alike linked changes are, so the size treats a group as one change. More changes from the same group add runs and little certainty, so prefer changes that nothing links. Never approve a size with fewer than 8 groups: with so few, chance alone passes too many finalists that are no better.
 
 A pilot this small also cannot show rare events, such as a new P1 in one run of a hundred, so treat the size as an estimate. For the same reason, a pilot without failures still allows about 4 extra failed revisions at 48 changes and 5 at 64. The maintainer approves that margin with the size.
 
@@ -133,7 +137,7 @@ The pilot and audit reviews include two of each starting commit. Tuning adds up 
 | Recursion gate | Reads a findings report. Its comparison of two improvers still scores fixes only. |
 | Bonk Chess gate | [Judges a patch](../evolution/README.md#judge-a-patch-to-bonk-chess) to one pinned commit, inside the patch sandbox. Other commits need their own case. |
 | Offline reviewer | [Its input is built](../evolution/README.md#build-the-pinned-reviewers-input), pinned, and matched the real `review.sh` on three merged changes. No model call is wired in. |
-| Case records, engineer runner, Studio gate | Build |
+| Case records, engineer runner | Build |
 | Removal check with seeded defects | [Built](../evolution/README.md#refuse-a-revision-that-does-less) and checked on synthetic apps. No real app is wired in. |
 | Bug runner with its rerun | [Built](../evolution/README.md#try-a-bug-fix) and checked on a synthetic app. The 16 bugs are not all checked in the sandbox yet. |
 | Usage readings for the engineer, reviewer and optimizer | Built and checked on synthetic readings. No real reading reaches the controller yet. |
@@ -169,7 +173,6 @@ Keep the fixed improver unless the editable one wins both. The [gate for this st
 Building the case records and the offline reviewer needs no model call. Before the pilot, the Evolution maintainer must:
 
 - approve the cases, the pass rule and the patch sandbox;
-- confirm how fresh a usage reading must be. The proposal is 10 minutes, read again before each run;
 - name the subscription for the optimizer, which the pilot does not use.
 
 These are decided:
@@ -180,6 +183,7 @@ These are decided:
 | Subscription for the engineer | The maintainer's own Claude subscription |
 | Reviewer | The Codex reviewer that real pull requests get, on the same login. Real pull requests go first |
 | Usage reserve | 30% of the limit stays free for regular work |
+| Age of a usage reading | At most 10 minutes, read again before each run |
 | Run cap | 2 engineer runs a day |
 | Retention of patches, logs and findings | 30 days |
 
