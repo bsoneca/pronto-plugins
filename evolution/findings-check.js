@@ -10,7 +10,7 @@ const p2 = n => reading(...Array(n).fill('P2'));
 const pair = (a, b = a) => [p2(a), p2(b)];
 const passed = (...reviews) => ({ outcome: 'passed', reviews });
 const FAILED = { outcome: 'failed' }, GONE = { outcome: 'unavailable' };
-const change = (id, before, after, more = {}) => ({ id, app: 'bonk', start: pair(4),
+const change = (id, before, after, more = {}) => ({ id, app: 'bonk', family: id, start: pair(4),
   baseline: Array(2).fill(passed(...pair(before))), candidate: Array(2).fill(passed(...pair(after))), ...more });
 const YES = [true, true, true], NO = [false, false, false], ONE = [true, false, false], TWO = [true, true, false];
 const bug = (id, baseline = YES, candidate = YES, rerun) => ({ id, baseline, candidate, ...(rerun && { rerun }) });
@@ -54,6 +54,33 @@ const thirds = [[[2, 3, 4], [1, 1, 2]], [[5, 2, 3], [2, 2, 4]], [[0, 1, 2], [3, 
 const edge = verdict(thirds, { runs: 3 });
 assert.equal(edge.difference.high, 0);
 only(edge, 'fewerFindings');
+
+// A family counts once, by its mean: -1.5 for the pair and -1/3 for the three.
+const linked = (family, ...pairs) => pairs.map(([before, after], i) => change(`${family}-${i}`, before, after, { family }));
+const weighted = verdict([...linked('p', [3, 2], [3, 1]), ...linked('q', [2, 2], [2, 2], [2, 1])]);
+assert.deepEqual([weighted.families, weighted.difference], [2, { low: -1.5, high: -1 / 3 }]);
+// Six linked wins are one win, so they do not outweigh one loss. Unlinked, they do.
+const wins = Array(6).fill([3, 1]), against = change('z', 1, 2);
+only(verdict([...linked('p', ...wins), against]), 'fewerFindings');
+assert.equal(verdict([...linked('p', ...wins).map(own => ({ ...own, family: own.id })), against]).verdict, 'review');
+assert.throws(() => verdict(linked('p', ...wins)), /Fewer than two families/);
+// While a planned change is still to come, one family only waits.
+assert.deepEqual(verdict(linked('p', ...wins), { planned: { changes: 7, bugs: 2 } }).missing.absent, { changes: 1, bugs: 0 });
+// Thirty small wins outvote one family of 18 that loses more than they save: 78 findings a review become 84.
+// With 15 in that family the totals tie, which is not fewer. With 14 they are.
+const small = Array.from({ length: 30 }, (_, i) => change(`s-${i}`, 2, 1));
+for (const [length, ok] of [[18, false], [15, false], [14, true]]) {
+  const outvoted = verdict([...small, ...linked('p', ...Array(length).fill([1, 3]))]);
+  assert.ok(outvoted.difference.high < 0);
+  if (ok) assert.equal(outvoted.verdict, 'review');
+  else only(outvoted, 'fewerFindings');
+}
+// Family means with fifths, sixths and quarters: the upper end is exactly zero, and rounding must not move it.
+const touching = [[1, -2], [0, 1, -1, -2, 2, -2], [-3], [-1, -3, -1, -1], [0, 1, 1]].flatMap((differences, i) => differences.map((difference, j) =>
+  change(`t${i}-${j}`, 0, 0, { family: `t${i}`, baseline: [passed(p2(3), p2(0))], candidate: [passed(p2(3 + difference), p2(0))] })));
+const touch = verdict(touching, { runs: 1, seed: 'b'.repeat(64) });
+assert.equal(touch.difference.high, 0);
+only(touch, 'fewerFindings');
 
 // No gain, a gain that one change carries, and a loss all keep today's instruction.
 only(verdict([change('a', 2, 2), change('b', 1, 1)]), 'fewerFindings');
@@ -171,7 +198,7 @@ for (const [changes, more, reason] of [
   [[{ ...WIN[0], baseline: [passed(...pair(3))] }, WIN[1]], {}, /Wrong number of runs/],
   [WIN, { planned: { changes: 2, bugs: 2 } }, /More cases than planned/],
   [WIN, { planned: { changes: 3, bugs: 1 } }, /More cases than planned/],
-  [[WIN[0], WIN[0]], {}, /Repeated case/],
+  [[WIN[0], WIN[0], WIN[1]], {}, /Repeated case/],
   [WIN, { bugs: [bug('one'), bug('one')] }, /Repeated case/],
   [WIN, { rulings: { [sha('nobody')]: null } }, /unknown finding/],
   [[{ ...WIN[0], candidate: [{ outcome: 'passed' }, passed(...pair(1))] }, WIN[1]], {}, /Invalid Findings/],

@@ -69,7 +69,7 @@ try {
   const arms = { baseline: 1, candidate: 0 }, range = { low: -2, high: -1 };
   const holds = { fewerFindings: true, noAddedP1: true, noExtraFailures: true, noLostBugs: true };
   const findings = { experiment: 'trial', finalist: DIGEST, baseline: DIGEST, reviewer: DIGEST, verdict: 'review', conditions: holds,
-    apps: { bonk: { changes: 2, ...arms } }, difference: range, addedP1: [], failed: arms, lostBugs: [], fixes: arms, bugDifference: range,
+    apps: { bonk: { changes: 2, ...arms } }, families: 2, difference: range, addedP1: [], failed: arms, lostBugs: [], fixes: arms, bugDifference: range,
     bugUses: 1, unrecorded: 0, failureMargin: 0, drop: 0.25, power: 0.8, fixRates: [1, 1], usage: REPORT.usage };
   assert.equal(gate({ store: setup({ report: findings }), experiment: 'trial', witness: open }).change.improver, 'fixed');
   refused(setup({ report: findings }), 'live', liveWitness);

@@ -21,7 +21,7 @@ export function stream(seed) {
   };
 }
 
-// The 90% interval of the mean, resampling whole changes or whole bugs. Whole
+// The 90% interval of the mean, resampling whole families or whole bugs. Whole
 // numbers in keep the sign of each sum exact, so an interval that touches zero stays there.
 export function interval(differences, seed) {
   const next = stream(seed), means = new Float64Array(RESAMPLES);
@@ -69,8 +69,12 @@ function lost(bugs) {
     confirmed: suspected.filter(bug => bug.rerun && gap(bug.rerun)).map(({ id }) => id) };
 }
 
+export const families = changes => [...new Set(changes.map(({ family }) => family))].sort();
+
 export function decide(record) {
   validate('Findings', record);
+  // One family alone has no spread, so any gain would look certain. A change still to come may bring another.
+  if (record.changes.length >= record.planned.changes && families(record.changes).length < 2) throw new Error('Fewer than two families');
   return weigh(record);
 }
 
@@ -99,7 +103,7 @@ export function weigh(record) {
     return { experiment: record.experiment, missing, verdict: 'inconclusive' };
   }
 
-  const scored = changes.map(change => ({ app: change.app,
+  const scored = changes.map(change => ({ app: change.app, family: change.family,
     ...Object.fromEntries(ARMS.map(arm => [arm, change[arm].reduce((sum, revision) => sum + score(change.start, revision), 0)])) }));
   // Findings per change and review.
   const each = value => value / (2 * record.runs);
@@ -107,16 +111,22 @@ export function weigh(record) {
     const own = scored.filter(row => row.app === app);
     return [app, { changes: own.length, ...Object.fromEntries(ARMS.map(arm => [arm, each(mean(own.map(row => row[arm])))])) }];
   }));
-  const total = interval(scored.map(row => row.candidate - row.baseline), record.seed);
-  const difference = { low: each(total.low), high: each(total.high) };
+  // Linked changes tend to win or lose together, so a family counts once, by its mean.
+  // The product of the sizes keeps those means whole.
+  const groups = families(scored).map(family => scored.filter(row => row.family === family));
+  const whole = [...new Set(groups.map(own => own.length))].reduce((product, length) => product * length, 1);
+  const total = interval(groups.map(own => own.reduce((sum, row) => sum + row.candidate - row.baseline, 0) * (whole / own.length)), record.seed);
+  const difference = { low: each(total.low / whole), high: each(total.high / whole) };
   const bugDifference = interval(bugs.map(bug => count(bug.candidate) - count(bug.baseline)), record.seed);
+  // Many small families can win while one large family loses more findings than they save.
+  const sum = arm => scored.reduce((sum, row) => sum + row[arm], 0);
   const conditions = {
-    fewerFindings: difference.high < 0,
+    fewerFindings: difference.high < 0 && sum('candidate') < sum('baseline'),
     noAddedP1: !p1.confirmed.length,
     noExtraFailures: failed.candidate <= failed.baseline + record.failureMargin,
     noLostBugs: !losses.confirmed.length && bugDifference.high >= 0,
   };
-  return { experiment: record.experiment, conditions, apps, difference, addedP1: p1.confirmed, failed,
+  return { experiment: record.experiment, conditions, apps, families: groups.length, difference, addedP1: p1.confirmed, failed,
     lostBugs: losses.confirmed, fixes, bugDifference,
     verdict: Object.values(conditions).every(Boolean) ? 'review' : 'keep' };
 }

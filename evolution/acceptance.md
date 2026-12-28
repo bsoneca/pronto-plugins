@@ -50,7 +50,7 @@
 
 ## Score review findings
 
-- FIND-1: Intervals match values worked out by hand from every possible resample. A gain that one change carries keeps today's instruction. The order of changes does not alter the report. An interval that touches zero is no gain, with any number of runs.
+- FIND-1: Intervals match values worked out by hand from every possible resample. A gain that one change, or one family of linked changes, carries keeps today's instruction. So do more findings in total, or a tie. A complete record with a single family is refused. The order of changes does not alter the report. An interval that touches zero is no gain, with any number of runs.
 - FIND-2: A failed revision scores the starting commit's findings plus one. More failures than the margin allows keep today's instruction, whatever the score.
 - FIND-3: A P1 counts only when both reviews of one run call the same defect P1 and no baseline review of that change reports it, even as a P2. In a change with a P1, any finding without a ruling is inconclusive, in either arm, and the report then names no defect. A ruling never carries over to another finding, starting review or experiment.
 - FIND-4: A gap of two fixes in three tries asks for a rerun. Only a second gap is a loss. Many small losses fail on the total, and extra fixes never count against the candidate.
@@ -60,7 +60,7 @@
 ## Tune and audit an instruction on findings
 
 - FAUD-1: `evaluate` serves development cases only, with their findings. An audit case, an unknown case, another baseline, a frozen study and a spent cap are refused. An instruction that is too long, hides characters, or names the reviewer, a case or a value from a finding never reaches the engineer and is charged.
-- FAUD-2: The size is the first whose simulated finalist passes the whole rule often enough. If none does, nothing freezes. A pilot without failures still allows for some, the drop in findings is judged on two thirds of the changes and every other condition on all of them. A pilot with a missing case, another reviewer, an unavailable run, fewer than three reservations a case or an unnamed finding beside a P1 is refused.
+- FAUD-2: The size is the first whose simulated finalist passes the whole rule often enough. If none does, nothing freezes. A pilot without failures still allows for some, the drop in findings is judged on two thirds of the families and every other condition on all the changes. Fewer families than the size asks for never freeze or open. A pilot with a missing case, another reviewer, an unavailable run, fewer than three reservations a case or an unnamed finding beside a P1 is refused.
 - FAUD-3: A changed reviewer, size, finalist, study or judge refuses the opening and spends nothing. After the opening, `judge` closes the audit for good when the study, size, judge or a stored review changed. `record` refuses a result from another reviewer and leaves the audit open.
 - FAUD-4: Development, audit and bug cases share no family. A spent audit family never judges a second finalist, in any study of the store. Bugs may, and the report counts each use. Once frozen, a bug never tunes an instruction or becomes an audit case, and a tuned case never becomes a bug.
 - FAUD-5: Each result is recorded once and only for a planned case. Missing evidence and missing reservations wait. The report counts reserved runs that were never recorded. A stop while writing leaves no half record.

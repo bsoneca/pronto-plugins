@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { bugFamily, developedFamily, exists, reserve, schedule, sha, sources, spent, spentFamily, version } from './audit.js';
 import { digest, privateEntry, privateStore, validate } from './experiment.js';
-import { score, stream, suspects, weigh } from './findings.js';
+import { families as familiesIn, score, stream, suspects, weigh } from './findings.js';
 
 // Tune one instruction on development findings, then judge one finalist on changes it
 // never saw (docs/pronto-evolution.md). The controller's side only: whoever calls it
@@ -187,7 +187,7 @@ function simulated(next, record, study, { count, drop, fixRates, failureMargin }
       const { outcome, reviews } = pick(next, whole);
       return { outcome, reviews: reviews.map(reading => ({ ...reading, findings: reading.findings.filter(() => next() < kept) })) };
     });
-    return { id: `c${i}`, app: 'pilot', start: source.start, baseline: draw(1), candidate: draw(1 - drop) };
+    return { id: `c${i}`, app: 'pilot', family: `c${i}`, start: source.start, baseline: draw(1), candidate: draw(1 - drop) };
   });
   const bugs = fixRates.map((rate, i) => {
     const arms = () => Object.fromEntries(ARMS.map(arm => [arm, Array.from({ length: 3 }, () => next() < rate)]));
@@ -202,28 +202,31 @@ const failures = change => arm => change[arm].filter(({ outcome }) => outcome ==
 // The smallest size, of those tried in order, whose simulated finalist passes the whole
 // rule often enough. The margin is the 95% point of extra failures between two sets of
 // runs of the same instruction. Redrawing from three runs shows only two thirds of the
-// variation between runs, so the findings are judged on two thirds of the changes. The
-// other conditions get harder with more changes, so they are judged on all of them. A
-// size of null stops the study.
+// variation between runs, so the findings are judged on two thirds of the families, and
+// never on one, which has no spread. The pilot cannot show how alike linked changes are,
+// so a family counts as one change there.
+// The other conditions get harder with more changes, so they are judged on all of them.
+// A size of null stops the study.
 export function size(store, experiment, { sizes, fixRates, drop = 0.25, power = 0.8, trials = 1000 }, now) {
   const study = live(store, experiment, now), record = read(store, `${experiment}.pilot`);
   if (!record) throw new Error('No pilot');
-  if (!sizes.length || sizes.some((n, i) => !Number.isSafeInteger(n) || n < 2 || (i && n <= sizes[i - 1]))) throw new Error('Invalid sizes');
+  if (!sizes.length || sizes.some(({ changes, families }, i) => ![changes, families].every(Number.isSafeInteger) || families < 2 || changes < families ||
+    (i && (changes < sizes[i - 1].changes || families < sizes[i - 1].families || changes + families === sizes[i - 1].changes + sizes[i - 1].families)))) throw new Error('Invalid sizes');
   const result = { experiment, pilot: digest(record), drop, power, trials, fixRates, tried: [], chosen: null };
   validate('Size', result);
-  for (const count of sizes) {
-    const next = stream(digest([study.seed, count]));
+  for (const { changes: count, families } of sizes) {
+    const next = stream(digest([study.seed, count, families]));
     const extra = Array.from({ length: trials }, () => simulated(next, record, study, { count, drop: 0, fixRates: [], failureMargin: 0 }).changes
       .reduce((sum, change) => sum + failures(change)('candidate') - failures(change)('baseline'), 0)).sort((a, b) => a - b);
     const failureMargin = Math.max(0, extra[Math.ceil(trials * 0.95) - 1]);
     const conditions = (changes, rates) => weigh(simulated(next, record, study, { count: changes, drop, fixRates: rates, failureMargin })).conditions;
     let passed = 0;
     for (let i = 0; i < trials; i++) {
-      const { fewerFindings } = conditions(Math.floor(count * 2 / 3), []);
+      const { fewerFindings } = conditions(Math.max(2, Math.floor(families * 2 / 3)), []);
       passed += Object.values({ ...conditions(count, fixRates), fewerFindings }).every(Boolean);
     }
-    result.tried.push({ changes: count, failureMargin, passed: passed / trials });
-    if (passed / trials >= power) { result.chosen = { changes: count, failureMargin }; break; }
+    result.tried.push({ changes: count, families, failureMargin, passed: passed / trials });
+    if (passed / trials >= power) { result.chosen = { changes: count, families, failureMargin }; break; }
   }
   validate('Size', result);
   write(store, `${experiment}.size`, result);
@@ -237,11 +240,12 @@ const pin = () => digest([PINNED.map(name => sha(Deno.readFileSync(`${sources.di
 export function freeze(store, experiment, { finalist, baseline, changes, bugs }, now) {
   const study = live(store, experiment, now), sized = read(store, `${experiment}.size`);
   if (!sized?.chosen) throw new Error('No audit size was found');
+  validate('Size', sized);
   if (sized.pilot !== digest(read(store, `${experiment}.pilot`))) throw new Error('Pilot changed since it was sized');
   const refused = wording(store, study, finalist, baseline);
   if (refused.length) throw new Error(`Finalist refused: ${refused.join(', ')}`);
   if (finalist === baseline) throw new Error('Finalist is the baseline');
-  if (changes.length !== sized.chosen.changes || bugs.length !== sized.fixRates.length) throw new Error('Cases differ from the chosen size');
+  if (changes.length !== sized.chosen.changes || familiesIn(changes).length < sized.chosen.families || bugs.length !== sized.fixRates.length) throw new Error('Cases differ from the chosen size');
   const groups = [study.development, changes, bugs];
   const families = groups.map(units => new Set(units.map(({ family }) => family)));
   if (!unique(groups.flat()) || families.some((own, i) => families.some((other, j) => i < j && [...own].some(family => other.has(family))))) {
@@ -268,12 +272,11 @@ function checked(store, experiment, study) {
     unchanged: valid && record.experiment === experiment && record.pinned === pin() && digest(study) === record.study &&
       JSON.stringify(record.charged) === JSON.stringify(spent(store, experiment, 'development').total),
     fits: valid && !!sized?.chosen && digest(sized) === record.size && record.changes.length === sized.chosen.changes &&
-      record.bugs.length === sized.fixRates.length };
+      familiesIn(record.changes).length >= sized.chosen.families && record.bugs.length === sized.fixRates.length };
 }
 const key = family => parseInt(sha(bytes(family)).slice(0, 7), 16);
 const rows = (trace, families, from, to, event, payload) =>
   families.forEach(family => trace({ machine: 'findings', key: key(family), from, to, at: 0, event, payload }));
-const familiesOf = record => [...new Set(record.changes.map(({ family }) => family))].sort();
 
 // `reviewer` is the digest of the reviewer that would run now. Every family is spent
 // before anything runs, so a loss, an error or a kill leaves the cases used. Returns the
@@ -281,7 +284,7 @@ const familiesOf = record => [...new Set(record.changes.map(({ family }) => fami
 export function open({ store, experiment, finalist, reviewer, trace = () => {}, now }) {
   const study = live(store, experiment, now);
   const { record, unchanged, fits } = checked(store, experiment, study);
-  const families = record ? familiesOf(record) : ['none'];
+  const families = record ? familiesIn(record.changes) : ['none'];
   const conditions = { frozen: !!record, unchanged: unchanged && sha(bytes(finalist)) === record.finalist,
     reviewer: reviewer === study.reviewer, sized: fits, unused: !!record && !used(store, record.changes) };
   const failed = Object.keys(conditions).filter(name => !conditions[name]);
@@ -317,7 +320,8 @@ function results(store, experiment, study, record, sized) {
   const reruns = Object.fromEntries(evidence(store, experiment, 'rerun'));
   return { experiment, reviewer: study.reviewer, seed: study.seed, runs: study.runs, failureMargin: sized.chosen.failureMargin,
     planned: { changes: record.changes.length, bugs: record.bugs.length },
-    changes: evidence(store, experiment, 'change').map(([, change]) => change),
+    // The app and the family are the frozen ones.
+    changes: evidence(store, experiment, 'change').map(([id, change]) => ({ ...change, ...record.changes.find(unit => unit.id === id) })),
     bugs: evidence(store, experiment, 'bug').map(([id, bug]) => ({ ...bug, ...(reruns[id] && { rerun: reruns[id] }) })),
     rulings: Object.fromEntries(evidence(store, experiment, 'ruling').map(([id, { defect }]) => [id, defect])) };
 }
@@ -337,8 +341,8 @@ export function record(store, experiment, kind, id, value, now) {
     if (![start, ...ARMS.map(arm => both[arm])].every(Array.isArray)) throw new Error('Incomplete change');
     if (!sameReviewer(study, value)) throw new Error('Reviewer changed');
     if (ARMS.some(arm => both[arm].length !== study.runs)) throw new Error('Wrong number of runs');
-    entry = { id, app: trial.changes.find(unit => unit.id === id).app, ...stored(store, experiment, { start, ...arms(both) }) };
-    validate('Change', entry);
+    entry = stored(store, experiment, { start, ...arms(both) });
+    validate('Change', { ...entry, ...trial.changes.find(unit => unit.id === id) });
   } else if (kind === 'bug' || kind === 'rerun') {
     planned(trial.bugs);
     if (kind === 'rerun' && !exists(join(store, `${experiment}.bug.${id}`))) throw new Error('Rerun before the first tries');
@@ -370,7 +374,7 @@ export function judge({ store, experiment, trace = () => {}, now }) {
   const all = trial && sized?.chosen ? results(store, experiment, study, trial, sized) : null;
   const bound = { unchanged, reviewer: !!all && all.changes.every(change => sameReviewer(study, change)), sized: fits };
   const end = (to, { fewerFindings = false, noAddedP1 = false, noExtraFailures = false, noLostBugs = false } = {}) =>
-    rows(trace, trial ? familiesOf(trial) : ['none'], from, to, 'judge', { ...bound, complete: ['review', 'keep'].includes(to),
+    rows(trace, trial ? familiesIn(trial.changes) : ['none'], from, to, 'judge', { ...bound, complete: ['review', 'keep'].includes(to),
       fewer_findings: fewerFindings, no_added_p1: noAddedP1, no_extra_failures: noExtraFailures, no_lost_bugs: noLostBugs });
   const failed = Object.keys(bound).filter(name => !bound[name]);
   if (failed.length) {

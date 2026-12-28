@@ -150,6 +150,7 @@ package evolution
 #Change: {
 	id!:        #ID
 	app!:       #ID
+	family!:    #ID
 	start!:     #Pair
 	baseline!:  [#Revision, ...#Revision]
 	candidate!: [#Revision, ...#Revision]
@@ -179,7 +180,8 @@ package evolution
 	rulings!: [#Digest]: #ID | null
 }
 
-// One case of the findings study. family groups an issue with its follow-ups.
+// One case of the findings study. Changes share a family when one names the other
+// or its issue, directly or through a chain of such links.
 #Unit: {id!: #ID, app!: #ID, family!: #ID}
 
 // What the maintainer fixes before the pilot. baseline is the digest of the current
@@ -205,7 +207,7 @@ package evolution
 	rulings!: [#Digest]: #ID | null
 }
 
-// How many changes the audit needs, from simulating the whole pass rule on the pilot.
+// How many changes, in how many families, the audit needs, from simulating the whole pass rule on the pilot.
 // fixRates is an assumption: the pilot does not run the bugs.
 #Size: {
 	experiment!: #ID
@@ -214,9 +216,9 @@ package evolution
 	power!:      number & >0 & <1
 	trials!:     #Limit
 	fixRates!: [number & >=0 & <=1, number & >=0 & <=1, ...number & >=0 & <=1]
-	tried!: [...{changes!: #Limit, failureMargin!: uint, passed!: number & >=0 & <=1}]
+	tried!: [...{changes!: #Limit, families!: #Limit, failureMargin!: uint, passed!: number & >=0 & <=1}]
 	// null: no size tried was enough, so nothing freezes.
-	chosen!: null | {changes!: #Limit, failureMargin!: uint}
+	chosen!: null | {changes!: #Limit, families!: #Limit, failureMargin!: uint}
 }
 
 // One finalist, bound to what it will be judged against.
@@ -249,6 +251,7 @@ package evolution
 	#Range: {low!: number, high!: number}
 	#Arms: {baseline!: number, candidate!: number}
 	apps!: [#ID]: {changes!: #Limit, #Arms}
+	families!:      #Limit
 	difference!:    #Range
 	addedP1!: [...string]
 	failed!:        #Arms
