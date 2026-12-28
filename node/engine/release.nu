@@ -2002,18 +2002,9 @@ def renew-lease [node: record, lease: string, --before-live] {
 	if $lease == "" { return }
 	if $before_live {
 		# Nothing is live yet: a lease that cannot be renewed would let a collector take this release for dead mid-push, so it stops
-		# here. A blip of the API is not the lease's end: three attempts, a second and two apart, and none after a NotFound (the
-		# lease is gone: a retry cannot bring it back).
-		mut last = ""
-		for attempt in 1..3 {
-			let r = (try { registry lease-renew $node.build $lease; null } catch {|e| $e.msg | default "unknown error" })
-			if $r == null { return }
-			$last = $r
-			if ($r =~ "NotFound") or $attempt == 3 { break }
-			print -e $"node: (stamp) the registry lease ($lease) was not renewed \(attempt ($attempt) of 3\), trying again: ($r)"
-			sleep ($attempt * 1sec)
-		}
-		error make {msg: $last}
+		# here, after the tries registry.nu's `lease-renew-tries` makes.
+		registry lease-renew-tries $node.build $lease
+		return
 	}
 	try { registry lease-renew $node.build $lease } catch {|e| print -e $"node: (stamp) warning: the registry lease ($lease) was not renewed: ($e.msg)" }
 }
@@ -2940,7 +2931,7 @@ def tenant-preflight [app_info: record, node: record, push_kubeconfig: string, -
 	}
 	let building = ((not $check) or $build)
 	# tar: `--check` stages the app too, to read its database stage (push.nu stage-context).
-	require-tools (["kubectl" "tar"] | append (if $building { ["docker" "crane"] } else { [] }))
+	require-tools (["kubectl" "tar"] | append (if $building { ["docker" "crane" "bash"] } else { [] }))
 	tenant check-namespace $node
 	if $building {
 		tenant check-push-rights $node $push_kubeconfig --door=(not $check)
@@ -3037,7 +3028,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 			if $database_base != null { $placeholders | insert "database-base" {tag: $database_base.major, digest: $database_base.digest} } else { $placeholders }
 		} else {
 			print $"node: (stamp) building ($services | str join ', ') for ($app_info.name) on the tenants' buildkitd"
-			push tenant-images $app_info.dir $node $services (if $check { "check" } else { "release" }) $push_kubeconfig
+			push tenant-images $app_info.dir $node $services (if $check { "check" } else { "release" }) $push_kubeconfig $lease
 		}
 		if $lease != "" { tenant with-push $push_kubeconfig { renew-lease $node $lease --before-live } }
 		release-app $app_info $node $meta $compose $facts [] $pushed --check=$check --tenant --push-kubeconfig $push_kubeconfig

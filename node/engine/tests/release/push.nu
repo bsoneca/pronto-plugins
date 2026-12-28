@@ -1,5 +1,6 @@
 source ../../release_test.nu
 source ../helpers/flow.nu
+source ../helpers/seed-lease.nu
 
 def test_the_buildx_nearest_the_front_of_the_path_wins [] {
 	print "test the pinned buildx (the first folder on the PATH) is taken over a Homebrew one named docker-buildx..."
@@ -143,22 +144,28 @@ def test_a_tenants_build_targets_are_names_and_buildx_may_be_dockers_own [] {
 
 # bake-batches over the fake docker and a fake tunnel, in a nu of its own (so the log lines it prints are caught): `plan` is one word per bake call
 # (see the fake docker's bake_plan). Answers {w, r: the record bake-batches answered, or {err: the error's message}, stderr, elapsed}.
-def lost-world [plan: list<string>, batches: list<list<string>>, limit: duration = 60sec, pause: duration = 1sec, --vars: record = {}]: nothing -> record {
+# With `--lease` ({holder, ago}: who holds the release's registry lease in the fake cluster ("": nobody, it does not exist), and how many seconds since it was renewed) the renewal bake-batches
+# runs before each try is the engine's own, over that lease; `--state` writes the fake kubectl's marker files (lease_patch_fail_from and the like).
+def lost-world [plan: list<string>, batches: list<list<string>>, limit: duration = 60sec, pause: duration = 1sec, --vars: record = {}, --lease: record = {}, --state: record = {}]: nothing -> record {
 	let w = (sandbox)
+	let lease_name = "registry-lease-aprende-abcdef"
+	if ($lease | is-not-empty) and $lease.holder != "" { seed-lease $w $lease_name $lease.holder $lease.ago --labelled --duration ($lease.duration? | default 3600) }
+	for f in ($state | transpose k v) { $f.v | save -f ($w.state | path join $f.k) }
+	let renew = if ($lease | is-empty) { "{|| null}" } else { $"{|| registry lease-renew-tries {registry: {namespace: 'pronto-registry'}} '($lease_name)'}" }
 	$plan | str join "\n" | save -f ($w.dir | path join bake_plan)
 	let work = ($w.dir | path join work)
 	mkdir ($work | path join app)
 	"services: {}\n" | save -f ($work | path join release.compose.yaml)
-	let body = $"use ($engine_dir | path join push.nu); use ($engine_dir | path join tunnel.nu); $env.GCP_T0 = \(date now\)
+	let body = $"use ($engine_dir | path join push.nu); use ($engine_dir | path join tunnel.nu); use ($engine_dir | path join registry.nu); $env.GCP_T0 = \(date now\)
 let r = try {
 	tunnel with-tunnel {ssh: 'deploy@node.example', remotePort: 6443} {buildkit: {port: 1234}, registry: {port: 5000}} {|fwd|
 		let argv = {|part batch| [docker buildx bake -f - --push --metadata-file $part ...$batch] }
-		push bake-batches '($work)' '($work | path join app)' $fwd ($batches | to nuon) $argv ($limit) ($pause)
+		push bake-batches '($work)' '($work | path join app)' $fwd ($batches | to nuon) $argv ($limit) ($pause) ($renew)
 	}
 } catch {|e| {err: $e.msg} }
 print \($r | to json --raw\)"
 	let t0 = (date now)
-	let run = (with-env ({PATH: ([($w.dir | path join bin)] | append $env.PATH)} | merge $vars) { ^$nu.current-exe --no-config-file -c $body | complete })
+	let run = (with-env ({PATH: ([($w.dir | path join bin)] | append $env.PATH), FAKE_DIR: $w.state} | merge $vars) { ^$nu.current-exe --no-config-file -c $body | complete })
 	assert equal $run.exit_code 0 $run.stderr
 	{w: $w, r: ($run.stdout | lines | last | from json), stderr: $run.stderr, elapsed: ((date now) - $t0)}
 }
@@ -571,4 +578,150 @@ def test_a_tenants_staged_files_keep_their_own_times_and_a_failure_to_set_times_
 		rm -f ($app | path join $name)
 	}
 	rm -rf $root
+}
+
+def lease-patches [w: record]: nothing -> int { calls $w | where {|c| $c | str starts-with "patch lease registry-lease-" } | length }
+
+def lease-holder [w: record]: nothing -> string { open --raw ($w.state | path join lease registry-lease-aprende-abcdef) | from json | get spec.holderIdentity }
+
+def test_the_registry_lease_is_renewed_before_every_batch_and_every_retry [] {
+	print "test the release's registry lease is renewed before each batch and before each baked-again try, once each, over a lease its release holds..."
+	let me = "registry-lease-aprende-abcdef"
+	# three batches, the second lost once: four tries, so four renewals
+	let o = (lost-world [ok lost ok ok] [[a] [b] [c]] --lease {holder: $me, ago: 10})
+	assert ($o.r.err? == null) ($o.r | to json)
+	assert equal (bakes $o.w) 4 "four tries"
+	assert equal (lease-patches $o.w) 4 "one renewal before each of them"
+	# the order: a renewal that fails stops the release before the build it comes before, so each build had its renewal first
+	rm -rf $o.w.dir
+	let batch = (lost-world [ok ok ok] [[a] [b] [c]] --lease {holder: $me, ago: 10} --state {lease_patch_fail_from: "3"})
+	assert equal (bakes $batch.w) 2 "the third batch is not built when its renewal fails"
+	assert (has $batch.r.err "the registry lease could not be renewed before try 1 of batch 3 of 3 (c), so nothing more is built") $batch.r.err
+	assert (has $batch.r.err "kubectl patch lease registry-lease-aprende-abcdef") $batch.r.err
+	rm -rf $batch.w.dir
+	let retry = (lost-world [lost ok] [[a]] --lease {holder: $me, ago: 10} --state {lease_patch_fail_from: "2"})
+	assert equal (bakes $retry.w) 1 "the second try is not made when its renewal fails"
+	assert (has $retry.r.err "before try 2 of batch 1 of 1 (a), so nothing more is built") $retry.r.err
+	assert (not (has $retry.stderr "ssh tunnel answers")) "the retry is the renewal's to refuse"
+	rm -rf $retry.w.dir
+}
+
+def test_a_lease_that_cannot_be_renewed_fails_the_release_before_the_next_build_and_says_why [] {
+	print "test a renewal the API refuses (the first one included) builds nothing more and names the refusal, a conflict says another changed the lease..."
+	let me = "registry-lease-aprende-abcdef"
+	let down = (lost-world [ok] [[a]] --lease {holder: $me, ago: 10} --state {lease_patch_fail: ""})
+	assert equal (bakes $down.w) 0 "nothing is built when the first renewal fails"
+	assert (has $down.r.err "ServiceUnavailable") $down.r.err
+	assert (has $down.r.err "before try 1 of batch 1 of 1 (a)") $down.r.err
+	rm -rf $down.w.dir
+	let changed = (lost-world [ok ok] [[a] [b]] --lease {holder: $me, ago: 10} --state {lease_patch_conflict_from: "2"})
+	assert equal (bakes $changed.w) 1 "the second batch is not built"
+	assert (has $changed.r.err "changed between its read and its renewal") $changed.r.err
+	assert equal (lease-patches $changed.w) 4 "the first batch's, then three tries that each met a conflict"
+	rm -rf $changed.w.dir
+}
+
+def test_a_lease_another_holder_took_is_never_taken_back_by_a_renewal [] {
+	print "test a lease held by another, or past its hold, or deleted, is not written by a renewal: nothing is built and its holder and age are what they were..."
+	let me = "registry-lease-aprende-abcdef"
+	let taken = (lost-world [ok] [[a]] --lease {holder: "registry-lease-other-zzzzzz", ago: 10})
+	assert equal (bakes $taken.w) 0 "no build under a lease another holds"
+	assert (has $taken.r.err "is held by another now (registry-lease-other-zzzzzz), so it is not renewed: this release no longer holds the registry") $taken.r.err
+	assert equal (lease-patches $taken.w) 0 "no write"
+	assert equal (lease-holder $taken.w) "registry-lease-other-zzzzzz" "its holder is still the other's"
+	rm -rf $taken.w.dir
+	# a hold that ran out is open to a collector, which ignores the lease: renewing it would only make it look held
+	let late = (lost-world [ok] [[a]] --lease {holder: $me, ago: 3590})
+	assert equal (bakes $late.w) 0 "no build on a hold that is out"
+	assert (has $late.r.err "its hold of 3600 s is out or within 30 s of it, so it is not renewed: a collection may have begun since, and this release no longer holds the registry") $late.r.err
+	assert equal (lease-patches $late.w) 0 "no write"
+	rm -rf $late.w.dir
+	# deleted between the read and the patch of the second renewal, or never there: a renewal does not make it again
+	let gone = (lost-world [ok ok] [[a] [b]] --lease {holder: $me, ago: 10} --state {lease_patch_notfound_from: "2"})
+	assert equal (bakes $gone.w) 1 "the second batch is not built"
+	assert (has $gone.r.err "NotFound") $gone.r.err
+	assert (not (($gone.w.state | path join lease registry-lease-aprende-abcdef) | path exists)) "a deleted lease is not made again"
+	rm -rf $gone.w.dir
+	let absent = (lost-world [ok] [[a]] --lease {holder: "", ago: 0})
+	assert equal (bakes $absent.w) 0 "no build without a lease"
+	assert (has $absent.r.err "the registry lease registry-lease-aprende-abcdef no longer exists") $absent.r.err
+	assert (not (($absent.w.state | path join lease registry-lease-aprende-abcdef) | path exists)) "a renewal does not make the lease"
+	rm -rf $absent.w.dir
+}
+
+def test_a_batch_and_the_renewals_margin_fit_inside_the_registry_lease [] {
+	print "test the limit of one batch, the longest a renewal takes and the margin within which a renewal is refused are shorter than the registry lease's hold, and a 59 minute batch is not..."
+	let r = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join push.nu) bake_limit; use ($engine_dir | path join registry.nu) batch-fits; {now: \(batch-fits $bake_limit\), fifty_eight: \(batch-fits 58min\), fifty_nine: \(batch-fits 59min\)} | to json --raw" | complete)
+	assert equal $r.exit_code 0 $r.stderr
+	assert equal ($r.stdout | from json) {now: true, fifty_eight: true, fifty_nine: false} "a batch that runs to its limit must end inside the hold with the renewal's worst case and its margin to spare"
+}
+
+def test_a_passing_api_error_in_a_batchs_renewal_is_tried_again_and_a_lost_lease_is_not [] {
+	print "test one failed renewal before a batch is tried again and the release goes on, and a lease another holds stops it at once with no second try..."
+	let me = "registry-lease-aprende-abcdef"
+	let blip = (lost-world [ok ok] [[a] [b]] --lease {holder: $me, ago: 10} --state {lease_patch_fail_once: "1"})
+	assert ($blip.r.err? == null) ($blip.r | to json)
+	assert equal (bakes $blip.w) 2 "both batches are built"
+	assert equal (lease-patches $blip.w) 3 "the first renewal twice (one failed), the second batch's once"
+	assert (has $blip.stderr "was not renewed (attempt 1 of 3), trying again") $blip.stderr
+	rm -rf $blip.w.dir
+	let taken = (lost-world [ok] [[a]] --lease {holder: "registry-lease-other-zzzzzz", ago: 10})
+	assert equal (bakes $taken.w) 0 "no build"
+	assert equal (lease-patches $taken.w) 0 "no write"
+	assert (not (has $taken.stderr "trying again")) $taken.stderr
+	rm -rf $taken.w.dir
+}
+
+def test_a_renewal_whose_own_late_patch_lands_between_its_read_and_its_patch_is_tried_again [] {
+	print "test a patch that times out at the client and lands late makes the next try's patch a Conflict, which is tried again and goes through, as the release still holds the lease..."
+	let me = "registry-lease-aprende-abcdef"
+	let o = (lost-world [ok] [[a]] --lease {holder: $me, ago: 10} --state {lease_patch_timeout_once: ""})
+	assert ($o.r.err? == null) ($o.r | to json)
+	assert equal (bakes $o.w) 1 "the batch is built"
+	assert equal (lease-patches $o.w) 3 "the one that timed out, the conflict, the one that went through"
+	assert (has $o.stderr "attempt 2 of 3") $o.stderr
+	rm -rf $o.w.dir
+}
+
+def test_a_renewal_is_made_against_the_version_it_read_and_a_failed_read_is_not_a_renewal [] {
+	print "test a lease that changes between the read and the patch is never written over, and a lease that cannot be read fails after three tries with no patch and no bake..."
+	let me = "registry-lease-aprende-abcdef"
+	# the version moves after every read: a patch with no version would go through, one with the version read is a Conflict each time
+	let moved = (lost-world [ok] [[a]] --lease {holder: $me, ago: 10} --state {lease_bump_after_get: "99"})
+	assert equal (bakes $moved.w) 0 "nothing is built over a lease that kept changing"
+	assert equal (lease-patches $moved.w) 3 "three tries, each refused by the server"
+	assert (has $moved.r.err "changed between its read and its renewal") $moved.r.err
+	rm -rf $moved.w.dir
+	let down = (lost-world [ok] [[a]] --lease {holder: $me, ago: 10} --state {lease_get_fail_registry: ""})
+	assert equal (bakes $down.w) 0 "a lease that cannot be read is not a renewed one"
+	assert equal (lease-patches $down.w) 0 "nothing is written"
+	assert equal (calls $down.w | where {|c| $c | str starts-with "get lease registry-lease-" } | length) 3 "three reads"
+	assert (has $down.r.err "ServiceUnavailable") $down.r.err
+	rm -rf $down.w.dir
+}
+
+def test_a_renewal_that_comes_back_after_the_hold_it_renewed_is_lost_and_not_tried_again [] {
+	print "test a patch that lands after the previous hold ended is a lost lease: one try, nothing built..."
+	let me = "registry-lease-aprende-abcdef"
+	# a hold of 20 s (margin 10 s), renewed 5 s ago: the read passes, the patch lands 16 s later, past the hold's end
+	let o = (lost-world [ok] [[a]] --lease {holder: $me, ago: 5, duration: 20} --state {lease_patch_slow_release: "16"})
+	assert equal (bakes $o.w) 0 "no build"
+	assert equal (lease-patches $o.w) 1 "no second try"
+	assert (has $o.r.err "was renewed after its previous hold of 20 s had ended") $o.r.err
+	assert (has $o.r.err "no longer holds the registry") $o.r.err
+	assert (not (has $o.stderr "trying again")) $o.stderr
+	rm -rf $o.w.dir
+}
+
+def test_a_patch_that_fails_near_the_end_of_the_hold_may_still_land_and_is_a_lost_lease [] {
+	print "test a patch that fails at the client within the margin of the hold's end is a lost lease, not tried again: it may land after the hold, when a collection may have begun..."
+	let me = "registry-lease-aprende-abcdef"
+	# a hold of 100 s (margin 30 s), renewed 55 s ago: the read passes, the patch fails 16 s later with 29 s of the hold left
+	let o = (lost-world [ok] [[a]] --lease {holder: $me, ago: 55, duration: 100} --state {lease_patch_fail: "", lease_patch_slow_release: "16"})
+	assert equal (bakes $o.w) 0 "no build"
+	assert equal (lease-patches $o.w) 1 "no second try"
+	assert (has $o.r.err "so the patch may still land after it") $o.r.err
+	assert (has $o.r.err "this release no longer holds the registry") $o.r.err
+	assert (not (has $o.stderr "trying again")) $o.stderr
+	rm -rf $o.w.dir
 }

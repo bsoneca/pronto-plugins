@@ -9,7 +9,7 @@ use build.nu [stamp]
 const lock_name = "registry-gc-lock"
 const lease_label = "pronto.dev/registry-lease"
 # How long a release's lease holds before it is taken for a dead release's: far past any release.
-const hold_seconds = 3600
+export const hold_seconds = 3600
 # How long the collector's lock holds without a renewal before it is taken for a dead collector's. A whole prune (the
 # cluster read, the keep tags, the garbage collection of a 20G registry and its restart) took several minutes on the node,
 # and the collector renews the lock between its phases, so ten minutes is a margin over the whole of it, while
@@ -18,7 +18,7 @@ const hold_seconds = 3600
 const lock_hold_seconds = 600
 # A renewal is refused this close to the end of the lock's hold: a release that reads the lock at the hold's end must not slip in
 # between the collector's read and its patch.
-const renew_margin = 30
+export const renew_margin = 30
 # The in-pod watchdog stops the garbage collection once the collector's last confirmed renewal is this old: under the lock's hold
 # (600 s) less the margin, the renewal's own latency and the watchdog's poll, so it ends before a release can be admitted.
 const gc_deadline_seconds = 500
@@ -250,8 +250,9 @@ def with-lock [build: record, body: closure, --holder: string = ""]: nothing -> 
 }
 
 # Leases and the lock are coordination.k8s.io Leases of the registry's namespace: the holder's name in
-# `spec.holderIdentity`, its last renewal in `spec.renewTime` (written by the engine's clock; every engine runs on the same
-# Mac, so one clock), which is what a lease's or the lock's age is read from, and the API server's `resourceVersion`, which a
+# `spec.holderIdentity`, its last renewal in `spec.renewTime` (written by the writer's own clock, and read against the
+# reader's: the engines, on a Mac or a Linux runner or builder pod, agree to within seconds. The 30 s renewal margin is the allowance for their difference before a patch
+# and for a patch that fails; a patch that succeeds is accepted up to the full hold), which is what a lease's or the lock's age is read from, and the API server's `resourceVersion`, which a
 # takeover of a stale lock is made against.
 
 export def micro-now []: nothing -> string { micro-at (date now) }
@@ -401,22 +402,81 @@ export def lease-acquire [build: record, app: string, namespace: string, --wait:
 	if $made.exit_code != 0 { error make {msg: $"taking the registry lease ($name) failed: ($made.stderr | str trim)"} }
 	mut waited = 0
 	loop {
-		let lock = (try { lease-get $ns $lock_name } catch {|e| lease-release $build $name; error make {msg: $e.msg} })
-		if $lock == null or (lease-age $lock) >= (lease-hold $lock) { if $waited > 0 { lease-renew $build $name }; break }
+		let lock = (try { lease-get $ns $lock_name } catch {|e| release-and-fail $build $name $e.msg })
+		if $lock == null or (lease-age $lock) >= (lease-hold $lock) { if $waited > 0 { renew-or-release $build $name }; break }
 		if $waited >= $wait {
-			lease-release $build $name
-			error make {msg: $"the node's registry is being collected and still was after ($wait) s: retry the release"}
+			release-and-fail $build $name $"the node's registry is being collected and still was after ($wait) s: retry the release"
 		}
 		sleep 5sec
 		$waited += 5
-		if ($waited mod 60) == 0 { lease-renew $build $name }
+		if ($waited mod 60) == 0 { renew-or-release $build $name }
 	}
 	$name
 }
 
-# The lease renewed: after the push and after each long phase, so a release that outlives the hour is not taken for dead.
+# The release's lease renewed while it waits; a failure that goes on deletes it first, as the wait's other failures do: a lease left behind blocks the collection for its whole hold.
+def renew-or-release [build: record, name: string] {
+	try { lease-renew-tries $build $name } catch {|e| release-and-fail $build $name $e.msg }
+}
+
+# The lease deleted and the error `why` raised; a delete that fails too is said beside it, never in its place.
+def release-and-fail [build: record, name: string, why: string] {
+	let gone = (try { lease-release $build $name; null } catch {|e| $e.msg })
+	error make {msg: (if $gone == null { $why } else { $"($why); the registry lease ($name) was not deleted either: ($gone)" })}
+}
+
+# The longest a renewal can take between writing its renewTime and answering: `kubectl patch` makes two requests of up to 20 s each. What a batch starts with is the hold
+# less this, and a renewal is refused within `renew_margin` of the hold's end.
+export const renew_worst = 40
+
+# Whether a batch that runs `limit` still ends inside the hold, with the renewal before it at its worst and the margin of the next one left.
+export def batch-fits [limit: duration]: nothing -> bool {
+	(($limit / 1sec) + $renew_worst + $renew_margin) < $hold_seconds
+}
+
+# The lease renewed: before each batch of the build and each retry of one, after the push and after each long phase, so a release that outlives
+# the hour is not taken for dead. Only a lease that is still this release's is renewed, against the resourceVersion just read: one that is gone, that
+# another holder has taken, or whose hold has run out (a collector may have been admitted since: it ignores a lease past its hold) is never
+# written again, as a renewal would only make it look held, and the release stops with the reason. A read that fails is an error too; the caller
+# decides whether that is a warning.
 export def lease-renew [build: record, name: string] {
-	kubectl-out patch lease $name -n $build.registry.namespace --type merge -p ({spec: {renewTime: (micro-now)}} | to json --raw) | ignore
+	let ns = $build.registry.namespace
+	let l = (lease-get $ns $name)
+	if $l == null { error make {msg: $"the registry lease ($name) no longer exists \(deleted, or never made\), so it is not renewed: this release no longer holds the registry"} }
+	let holder = ($l | get -o spec.holderIdentity)
+	if $holder != $name { error make {msg: $"the registry lease ($name) is held by another now \(($holder | default 'no holder')\), so it is not renewed: this release no longer holds the registry"} }
+	let hold = (lease-hold $l)
+	let margin = ([$renew_margin ($hold // 2)] | math min)
+	if (lease-age $l) >= ($hold - $margin) { error make {msg: $"the registry lease ($name) was last renewed (lease-age $l) s ago and its hold of ($hold) s is out or within ($margin) s of it, so it is not renewed: a collection may have begun since, and this release no longer holds the registry"} }
+	let patch = {metadata: {resourceVersion: $l.metadata.resourceVersion}, spec: {renewTime: (micro-now)}}
+	# The hold the read lease had ends here: a renewal that comes back after it (kubectl patch makes two requests of 20 s each, more than the margin)
+	# may have been admitted over by a collector, so it counts as lost and is not tried again.
+	let deadline = (lease-deadline $l)
+	let r = (^kubectl patch lease $name -n $ns --type merge -p ($patch | to json --raw) --request-timeout=20s | complete)
+	# A patch that failed this late may still land: sent before the hold's end, it can reach the server after it, when a collector may have been admitted, and a
+	# next try would read it as fresh and renew it. Within the margin of the hold's end a failed patch is a lost lease, not tried again.
+	if $r.exit_code != 0 and (date now) >= ($deadline - ($margin * 1sec)) { error make {msg: $"the registry lease ($name) was not renewed and its hold of ($hold) s is out or within ($margin) s of it, so the patch may still land after it: a collection may have begun, and this release no longer holds the registry: ($r.stderr | str trim)"} }
+	# A conflict is not a lost lease: this release's own earlier patch, timed out at the client, may have landed after the read. The next try reads the lease
+	# again, and refuses it if it is really another's.
+	if $r.exit_code != 0 and ($r.stderr =~ "Conflict") { error make {msg: $"the registry lease ($name) changed between its read and its renewal: ($r.stderr | str trim)"} }
+	if $r.exit_code != 0 { error make {msg: $"kubectl patch lease ($name): ($r.stderr | str trim)"} }
+	if (date now) >= $deadline { error make {msg: $"the registry lease ($name) was renewed after its previous hold of ($hold) s had ended, so a collection may have begun: this release no longer holds the registry"} }
+}
+
+# The lease renewed where a failure stops the release (before a batch is built, before anything is live): a blip of the API is not the lease's end, so
+# three attempts, a second and two apart. None after a NotFound or a lease that is no longer this release's (gone, another's, or past its hold:
+# `lease-renew` says "no longer holds the registry"; a retry cannot bring it back, and nothing is written). Fails with the last attempt's error.
+export def lease-renew-tries [build: record, name: string] {
+	mut last = ""
+	for attempt in 1..3 {
+		let r = (try { lease-renew $build $name; null } catch {|e| $e.msg | default "unknown error" })
+		if $r == null { return }
+		$last = $r
+		if ($r =~ "NotFound|no longer holds the registry") or $attempt == 3 { break }
+		print -e $"node: (stamp) the registry lease ($name) was not renewed \(attempt ($attempt) of 3\), trying again: ($r)"
+		sleep ($attempt * 1sec)
+	}
+	error make {msg: $last}
 }
 
 # The release's own lease deleted, by name.
