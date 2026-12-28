@@ -34,7 +34,7 @@ say() { printf '\n== %s\n' "$*"; }
 cleanup() {
   [ -n "$proxy_pid" ] && kill "$proxy_pid" 2>/dev/null || true
   docker buildx rm -f "$builder" >/dev/null 2>&1 || true
-  docker rm -f "$bk" "$reg" >/dev/null 2>&1 || true
+  docker rm -fv "$bk" "$reg" >/dev/null 2>&1 || true
   docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -E "^127\.0\.0\.1:$REG_PORT/probe-" | xargs -r docker image rm >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -73,7 +73,7 @@ TOML
 # A fresh registry and a fresh buildkitd (an empty layer cache), behind the counting proxy.
 fresh_stack() {
   docker buildx rm -f "$builder" >/dev/null 2>&1 || true
-  docker rm -f "$bk" "$reg" >/dev/null 2>&1 || true
+  docker rm -fv "$bk" "$reg" >/dev/null 2>&1 || true
   docker run -d --name "$reg" -p "127.0.0.1:$REG_PORT:5000" "$REGISTRY_IMAGE" >/dev/null
   docker run -d --name "$bk" --privileged --network host -v "$work/buildkitd.toml:/etc/buildkit/buildkitd.toml:ro" \
     "$BUILDKIT_IMAGE" --addr "tcp://127.0.0.1:$BK_PORT" >/dev/null
@@ -112,7 +112,10 @@ bake() { # <phase> <mode> <tag> <counts file>
 
 snapshot() { # <phase> <tag> <counts file>
   local phase=$1 tag=$2 counts=$3 loaded=no
-  docker image inspect "127.0.0.1:$REG_PORT/probe-web:$tag" >/dev/null 2>&1 && loaded=yes
+  local svc
+  for svc in web api; do
+    docker image inspect "127.0.0.1:$REG_PORT/probe-$svc:$tag" >/dev/null 2>&1 && loaded=yes
+  done
   python3 "$here/report.py" snapshot --registry "http://127.0.0.1:$REG_PORT" --services web,api --tag "$tag" --phase "$phase" \
     --meta "$work/meta-$phase.json" --counts "$counts" --local "$loaded" --out "$work/snap-$phase.json"
 }

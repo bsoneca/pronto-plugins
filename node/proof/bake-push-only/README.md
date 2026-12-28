@@ -37,7 +37,7 @@ It removes its containers and images when it ends.
 - The repositories the registry holds: only the two services, not the dependency target.
 
 Exit 0 (`PASS`) when, between `before-1` and both `after-` phases, every one of those digests is equal; the metadata digest is the one the registry
-serves in every phase; the client received at least 0.8 times the images' compressed size less after the change; nothing is loaded locally; and only the
+serves in every phase; in each of the two `after-` phases the client received at least 0.8 times the images' compressed size less than in `before-1`; nothing is loaded locally; and only the
 services were pushed. Exit 1 when one of those fails. Exit 2 when `before-1` and `before-2` differ: the build is then not reproducible on that machine
 and a difference between before and after would prove nothing about the change.
 

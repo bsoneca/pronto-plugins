@@ -66,8 +66,9 @@ def compare(files):
         print(f"  {p['phase']:<11} {mb(p['to_client'])}   sent {mb(p['to_server'])}   loaded into the local docker: {'yes' if p['loaded_locally'] else 'no'}")
     size = sum(b1["services"][s]["compressed_bytes"] for s in services)
     print(f"  the two images' compressed sizes (manifest config + layers): {mb(size)}")
-    saved = b1["to_client"] - ac["to_client"]
-    print(f"  received before minus received after (cold): {mb(saved)}")
+    saved = {p["phase"]: b1["to_client"] - p["to_client"] for p in (ac, aw)}
+    for name, n in saved.items():
+        print(f"  received before minus received after ({name}): {mb(n)}")
 
     print("\ndigests")
     print(f"  {'service':<8}{'phase':<12}{'bake metadata (what the engine reads)':<72}{'registry serves'}")
@@ -91,8 +92,9 @@ def compare(files):
         print("\nINCONCLUSIVE:\n  " + "\n  ".join(inconclusive))
         return 2
 
-    if saved < 0.8 * size:
-        failures.append(f"the client received {mb(saved).strip()} less after the change; the tar should account for about the images' compressed size ({mb(size).strip()})")
+    for name, n in saved.items():
+        if n < 0.8 * size:
+            failures.append(f"{name}: the client received {mb(n).strip()} less than in before-1; the tar should account for about the images' compressed size ({mb(size).strip()})")
     if any(p["loaded_locally"] for p in (ac, aw)):
         failures.append("an image was loaded into the local docker after the change")
     if not (b1["loaded_locally"] and b2["loaded_locally"]):
