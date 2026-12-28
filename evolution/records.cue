@@ -216,9 +216,11 @@ package evolution
 	power!:      number & >0 & <1
 	trials!:     #Limit
 	fixRates!: [number & >=0 & <=1, number & >=0 & <=1, ...number & >=0 & <=1]
-	tried!: [...{changes!: #Limit, families!: #Limit, failureMargin!: uint, passed!: number & >=0 & <=1}]
+	// The interval is too narrow for fewer than 8 families.
+	#Families: #Limit & >=8
+	tried!: [...{changes!: #Limit, families!: #Families, failureMargin!: uint, passed!: number & >=0 & <=1}]
 	// null: no size tried was enough, so nothing freezes.
-	chosen!: null | {changes!: #Limit, families!: #Limit, failureMargin!: uint}
+	chosen!: null | {changes!: #Limit, families!: #Families, failureMargin!: uint}
 }
 
 // One finalist, bound to what it will be judged against.

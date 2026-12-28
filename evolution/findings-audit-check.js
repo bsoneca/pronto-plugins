@@ -20,14 +20,17 @@ const p1 = text => ({ priority: 'P1', text });
 const each = n => ({ changes: n, families: n });
 const passed = (...texts) => ({ outcome: 'passed', reviews: reviews(...texts) });
 
-// A tuned study with a size of two changes in two families, unless shape says otherwise. fields may change the frozen cases.
-function setup(fields = {}, store = temp(), shape = each(2)) {
+// A tuned study with a size of eight changes in eight families, unless shape says otherwise. fields may change the
+// frozen cases. Unlinked changes fill up the size.
+function setup(fields = {}, store = temp(), shape = each(8)) {
   const experiment = `study-${++count}`;
   prepare(store, experiment);
   const sized = size(store, experiment, { sizes: [shape], fixRates: [1, 1], drop: 0.99, power: 0.01, trials: 20 });
   assert.equal(sized.chosen.changes, shape.changes);
   const unit = (id, app) => ({ id, app, family: `${experiment}-${id}` });
   const cases = { finalist: FINALIST, baseline: BASELINE, changes: [unit('one', 'bonk'), unit('two', 'studio')], bugs: [unit('bug-a', 'bonk'), unit('bug-b', 'bonk')], ...fields };
+  const more = Array.from({ length: shape.changes - cases.changes.length }, (_, i) => ({ id: `${experiment}-more-${i}`, app: 'bonk', family: `${experiment}-more-${i}` }));
+  cases.changes = [...cases.changes, ...more];
   return { store, experiment, cases };
 }
 const frozen = (...args) => { const s = setup(...args); freeze(s.store, s.experiment, s.cases); return s; };
@@ -109,11 +112,11 @@ try {
   // The size is the first whose simulated finalist passes the whole rule often enough.
   // Every pilot change has the same findings in every run, so a finalist that drops
   // almost all of them passes, and one that drops almost none does not.
-  const sizing = (options, text) => { const store = temp(); prepare(store, 'size'); return size(store, 'size', { sizes: [each(4), each(8)], fixRates: Array(4).fill(1), trials: 40, ...options, ...text }); };
+  const sizing = (options, text) => { const store = temp(); prepare(store, 'size'); return size(store, 'size', { sizes: [each(8), each(16)], fixRates: Array(4).fill(1), trials: 40, ...options, ...text }); };
   const easy = sizing({ drop: 0.9 });
-  // No pilot run of 12 failed, so each run is taken to fail 1 time in 14. Of 8 runs an arm, at most
-  // one extra failure has chance 93.5% and at most two 99.1%, so the 95% point is two.
-  assert.deepEqual([easy.chosen, easy.tried.length], [{ changes: 4, families: 4, failureMargin: 2 }, 1]);
+  // No pilot run of 12 failed, so each run is taken to fail 1 time in 14. Of 16 runs an arm, at most
+  // one extra failure has chance 85.9% and at most two 95.9%, so the 95% point is two.
+  assert.deepEqual([easy.chosen, easy.tried.length], [{ changes: 8, families: 8, failureMargin: 2 }, 1]);
   assert.deepEqual(sizing({ drop: 0.9 }), easy);
   const hard = sizing({ drop: 0.001 });
   assert.deepEqual([hard.chosen, hard.tried.length], [null, 2]);
@@ -121,13 +124,14 @@ try {
   const tossed = sizing({ drop: 0.9, trials: 400, power: 0.95, fixRates: Array(16).fill(0.5) });
   assert.equal(tossed.chosen, null);
   assert.ok(tossed.tried.every(({ passed }) => passed < 0.9 && passed > 0.6), JSON.stringify(tossed.tried));
-  assert.throws(() => sizing({ sizes: [each(8), each(4)] }), /Invalid sizes/);
-  for (const sizes of [[{ changes: 4, families: 1 }], [{ changes: 2, families: 3 }], [each(4), each(4)], [{ changes: 8, families: 4 }, { changes: 9, families: 3 }]]) {
+  assert.throws(() => sizing({ sizes: [each(16), each(8)] }), /Invalid sizes/);
+  // Seven families are too few, however many changes they hold.
+  for (const sizes of [[each(7)], [{ changes: 48, families: 7 }], [{ changes: 8, families: 9 }], [each(8), each(8)], [{ changes: 16, families: 9 }, { changes: 17, families: 8 }]]) {
     assert.throws(() => sizing({ sizes }), /Invalid sizes/);
   }
-  // Three changes are judged on two, since three runs understate the noise, and two are never judged on one.
-  // Half the pilot is clean, and a clean change shows no gain. Two pass only when neither is clean, about
-  // one time in four. One alone, or three with at most one clean, would pass half the time.
+  // Eight changes are judged on five, since three runs understate the noise. Half the pilot is clean, and a
+  // clean change shows no gain. The interval stays below zero with at most two clean of five, half the time.
+  // All eight would allow five clean, 86% of the time. Failed runs take a little off both.
   const halved = temp();
   prepare(halved, 'size');
   edit({ store: halved, experiment: 'size' }, 'pilot', value => ({ ...value, changes: value.changes.map((own, i) => i % 2 ? own :
@@ -137,13 +141,14 @@ try {
     Deno.removeSync(`${halved}/size.size`);
     return passed;
   };
-  // Twenty-four changes in two families say no more about the findings than two changes do.
-  const few = [each(2), each(3), { changes: 24, families: 2 }].map(chanceOf), apart = chanceOf(each(24));
-  assert.ok(few.every(share => share > 0.15 && share < 0.35) && apart > 0.6, `${few} ${apart}`);
-  // Every change can fail, linked or not. Of 48 runs an arm, extra failures vary by 2.5, so the 95% point is
-  // about 4. Of the 4 runs an arm of two changes, it would be 1.
-  const { failureMargin } = sizing({ sizes: [{ changes: 24, families: 2 }], trials: 400 }).tried[0];
-  assert.ok(failureMargin >= 3 && failureMargin <= 5, String(failureMargin));
+  // Twenty-four changes in eight families say no more about the findings than eight changes do.
+  const few = [each(8), { changes: 24, families: 8 }].map(chanceOf), apart = chanceOf(each(24));
+  assert.ok(few.every(share => share > 0.35 && share < 0.6) && apart > 0.75, `${few} ${apart}`);
+  // Every change can fail, linked or not. Of 96 runs an arm, at most five extra failures have
+  // chance 93.9% and at most six 96.6%, so the 95% point is about 6. Of the 16 runs an arm of eight changes,
+  // it would be 2 or 3.
+  const { failureMargin } = sizing({ sizes: [{ changes: 48, families: 8 }], trials: 400 }).tried[0];
+  assert.ok(failureMargin >= 5 && failureMargin <= 7, String(failureMargin));
   // A named P1 that both reviews of some runs share shows up as an added one by chance. Without a name it cannot.
   const risky = (defect, shape = each(12)) => {
     const store = temp(), both = { outcome: 'passed', reviews: Array(2).fill({ reviewer: REVIEWER, findings: [p1('leak'), p1('gap')] }) };
@@ -156,9 +161,9 @@ try {
   // By hand, each change adds one with chance 13.4%, so all 12 stay clean 18% of the time. Two thirds of them, as for the findings, would be 32%.
   const [chance, unnamed] = [risky('leak'), risky(null)];
   assert.ok(chance < 0.25 && unnamed > chance + 0.2, `${chance} ${unnamed}`);
-  // Each change can add one, linked or not. In two families all 12 count, not two, which would stay clean 75% of the time.
-  const [linkedChance, linkedUnnamed] = ['leak', null].map(defect => risky(defect, { changes: 12, families: 2 }));
-  assert.ok(linkedChance < linkedUnnamed * 0.5, `${linkedChance} ${linkedUnnamed}`);
+  // Each change can add one, linked or not. In eight families all 24 count and stay clean 3% of the time. Eight would 32%.
+  const [linkedChance, linkedUnnamed] = ['leak', null].map(defect => risky(defect, { changes: 24, families: 8 }));
+  assert.ok(linkedChance < linkedUnnamed * 0.15, `${linkedChance} ${linkedUnnamed}`);
   // A pilot whose runs sometimes fail widens the margin.
   const shaky = temp();
   prepare(shaky, 'size');
@@ -170,22 +175,24 @@ try {
   Deno.removeSync(`${without.store}/${without.experiment}.size`);
   assert.throws(() => freeze(without.store, without.experiment, without.cases), /No audit size/);
   const ready = setup(), attempt = fields => () => freeze(ready.store, ready.experiment, { ...ready.cases, ...fields });
-  const [one, two] = ready.cases.changes, third = { id: 'three', app: 'bonk', family: 'three' };
-  assert.throws(attempt({ changes: [one, two, third] }), /chosen size/);
+  const [one, two, ...rest] = ready.cases.changes, third = { id: 'three', app: 'bonk', family: 'three' };
+  assert.throws(attempt({ changes: [one, two, ...rest, third] }), /chosen size/);
   assert.throws(attempt({ bugs: [...ready.cases.bugs, third] }), /chosen size/);
-  assert.throws(attempt({ changes: [one, { ...two, family: one.family }] }), /chosen size/);
-  assert.throws(attempt({ changes: [one, { ...two, family: ready.cases.bugs[0].family }] }), /overlap/);
-  assert.throws(attempt({ changes: [one, { ...two, family: `${ready.experiment}-alpha` }] }), /overlap/);
-  assert.throws(attempt({ changes: [one, { ...two, id: one.id }] }), /overlap/);
+  assert.throws(attempt({ changes: [one, { ...two, family: one.family }, ...rest] }), /chosen size/);
+  assert.throws(attempt({ changes: [one, { ...two, family: ready.cases.bugs[0].family }, ...rest] }), /overlap/);
+  assert.throws(attempt({ changes: [one, { ...two, family: `${ready.experiment}-alpha` }, ...rest] }), /overlap/);
+  assert.throws(attempt({ changes: [one, { ...two, id: one.id }, ...rest] }), /overlap/);
   assert.throws(attempt({ finalist: BASELINE }), /is the baseline/);
   assert.throws(attempt({ finalist: 'Check loadUnits first.' }), /Finalist refused: value/);
   const undo = edit(ready, 'pilot', value => ({ ...value, rulings: { [sha('z')]: null } }));
   assert.throws(attempt({}), /Pilot changed/);
   undo();
-  // A size from before families were counted asks for none, so it is refused.
-  const dated = edit(ready, 'size', ({ chosen: { families, ...chosen }, ...value }) => ({ ...value, chosen }));
-  assert.throws(attempt({}), /Invalid Size/);
-  dated();
+  // A stored size without families, or with fewer than eight, is refused.
+  for (const families of [undefined, 7]) {
+    const restore = edit(ready, 'size', value => ({ ...value, chosen: { ...value.chosen, families } }));
+    assert.throws(attempt({}), /Invalid Size/);
+    restore();
+  }
   attempt({})();
   assert.throws(attempt({}), /Finalist already frozen/);
   assert.throws(() => evaluate({ store: ready.store, experiment: ready.experiment, instruction: FINALIST, baseline: BASELINE, ids: ['alpha'], run: engineer }), /already frozen/);
@@ -228,7 +235,7 @@ try {
   assert.throws(() => start(s), /^Error: Audit refused: unused$/);
 
   // Results wait until all are in, and none can be replaced.
-  assert.deepEqual(verdict(s).missing.absent, { changes: ['one', 'two'], bugs: ['bug-a', 'bug-b'] });
+  assert.deepEqual(verdict(s).missing.absent, { changes: s.cases.changes.map(({ id }) => id), bugs: ['bug-a', 'bug-b'] });
   const moved = { ...WIN, candidate: [passed('x'), { outcome: 'passed', reviews: [reading('x'), other] }] };
   assert.throws(() => put(s, 'change', 'one', moved), /Reviewer changed/);
   assert.throws(() => put(s, 'change', 'one', { ...WIN, candidate: [passed('x')] }), /Wrong number of runs/);
@@ -247,9 +254,10 @@ try {
   reserve(s.store, s.experiment, 'audit').settle(usage);
   const report = verdict(s);
   assert.equal(report.verdict, 'review');
-  assert.deepEqual(report.apps, { bonk: { changes: 1, baseline: 2, candidate: 1 }, studio: { changes: 1, baseline: 2, candidate: 1 } });
-  assert.equal(report.families, 2);
-  assert.deepEqual([report.bugUses, report.usage.attempts, report.usage.unknown, report.unrecorded, report.drop, report.failureMargin], [1, 12 + 21, 0, 1, 0.99, JSON.parse(Deno.readTextFileSync(`${s.store}/${s.experiment}.size`)).chosen.failureMargin]);
+  assert.deepEqual(report.apps, { bonk: { changes: 7, baseline: 2, candidate: 1 }, studio: { changes: 1, baseline: 2, candidate: 1 } });
+  assert.equal(report.families, 8);
+  // 12 pilot runs, 4 for each of 8 changes, 6 for each of 2 bugs, and the one never recorded.
+  assert.deepEqual([report.bugUses, report.usage.attempts, report.usage.unknown, report.unrecorded, report.drop, report.failureMargin], [1, 12 + 45, 0, 1, 0.99, JSON.parse(Deno.readTextFileSync(`${s.store}/${s.experiment}.size`)).chosen.failureMargin]);
   assert.throws(() => verdict(s), /Audit is closed/);
   assert.throws(() => put(s, 'change', 'one', WIN), /Audit is closed/);
   // The report and the frozen record carry no finding and no instruction.
@@ -338,14 +346,14 @@ try {
   assert.deepEqual(expire(torn.store, Date.now() + 7200000), ['a-broken']);
   assert.ok(!names(torn.store).some(name => /finding|pilot|~/.test(name)));
 
-  // The family frozen with a change reaches the score, whatever its result says: three changes, two families.
-  // More families than the size asks for are welcome.
-  for (const [groups, expected] of [[['x', 'x', 'y'], 2], [['x', 'y', 'z'], 3]]) {
-    const linked = opened({ changes: groups.map((family, i) => ({ id: `linked-${i}`, app: 'bonk', family: `linked-${expected}-${family}` })) }, temp(), { changes: 3, families: 2 });
+  // The family frozen with a change reaches the score, whatever its result says: two linked changes and
+  // seven others are eight families. More families than the size asks for are welcome.
+  for (const [groups, expected] of [[['x', 'x', 'y'], 8], [['x', 'y', 'z'], 9]]) {
+    const linked = opened({ changes: groups.map((family, i) => ({ id: `linked-${i}`, app: 'bonk', family: `linked-${expected}-${family}` })) }, temp(), { changes: 9, families: 8 });
     fill(linked);
     edit(linked, 'change.linked-0', value => ({ ...value, app: 'studio', family: 'elsewhere' }));
     const { families, apps } = verdict(linked);
-    assert.deepEqual([families, apps.bonk.changes], [expected, 3]);
+    assert.deepEqual([families, apps.bonk.changes], [expected, 9]);
   }
 
   // Any id is a valid name.
@@ -361,11 +369,11 @@ try {
   assert.ok(!left.some(name => /finding|pilot|change|bug|ruling/.test(name)), left.join());
   for (const kind of ['report', 'frozen', 'study', 'size', 'expired']) assert.ok(left.includes(`${s.experiment}.${kind}`), kind);
   assert.ok(s.cases.changes.every(({ family }) => names(s.store).includes(`${family}.spent`)));
-  assert.throws(() => size(s.store, s.experiment, { sizes: [each(2)], fixRates: [1, 1] }), /Study expired/);
+  assert.throws(() => size(s.store, s.experiment, { sizes: [each(8)], fixRates: [1, 1] }), /Study expired/);
   const early = frozen();
   assert.throws(() => start(early, { now: end }), /Study expired/);
   assert.throws(() => start(early), /Study expired/);
-  assert.throws(() => size(early.store, 'nobody', { sizes: [each(2)], fixRates: [1, 1] }), /Unknown study/);
+  assert.throws(() => size(early.store, 'nobody', { sizes: [each(8)], fixRates: [1, 1] }), /Unknown study/);
   assert.equal(digest(rows.map(({ machine }) => machine).filter(machine => machine !== 'findings')), digest([]));
   console.log('OK: findings study, size, frozen finalist, one opening, evidence written once, bug loss and expiry');
 } finally {

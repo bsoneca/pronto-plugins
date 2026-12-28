@@ -256,7 +256,7 @@ An instruction may not mention the reviewer, a case or a value copied from a fin
 
 **The size is an estimate from a small pilot.** Redrawing from three runs understates the variation between runs, so the drop in findings is judged on two thirds of the families, each as one change. That errs on the safe side and can ask for more changes than needed. The other conditions are judged on all the changes. The simulation lets linked changes fail independently. If they fail together, the margin for extra failures fits worse: it rejects more good finalists and can let more bad ones through. Nor does it show how often one large family alone keeps the total from falling.
 
-**Approve no size with fewer than 8 families.** The interval is too narrow for fewer: in a simulation of equally good finalists, about 24% passed the drop in findings with two families, 12% with four, 8% with eight and 5% with 48. `size` does not refuse such a size, because it measures only how often a better finalist passes. With two families it also judges the drop on both, not on two thirds.
+**`size` and `freeze` refuse fewer than 8 families.** The interval is too narrow for fewer: in a simulation of equally good finalists, about 24% passed the drop in findings with two families, 12% with four, 8% with eight and 5% with 48. The simulated power cannot show this, because it measures only how often a better finalist passes.
 
 **The pilot shows only what it saw.** A new P1 that the pilot never saw is not simulated: if one run in a hundred added one, most equally good finalists would fail at 64 changes.
 
