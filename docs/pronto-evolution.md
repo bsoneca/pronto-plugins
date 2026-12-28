@@ -88,7 +88,9 @@ GEPA never learns the result of this check, only the maintainer does. That lets 
 
 GEPA learns from development cases only. It may read their findings, because it cannot improve wording from a bare score. It never sees audit cases, private tests or audit scores.
 
-Group cases by issue so follow-ups and stacked changes stay together. Leave out any change that fixed one of the 16 bugs. Bonk Chess supplies over half of the changes with findings. Take development cases from there, and audit on later Bonk Chess changes plus Studio changes, which GEPA never sees. Report the two apps separately.
+Group cases by issue so follow-ups and stacked changes stay together. Leave out any change that fixed one of the 16 bugs. Bonk Chess supplies over half of the changes with findings. Take development cases from there, and audit on later Bonk Chess changes, which GEPA never sees.
+
+**The audit covers Bonk Chess only.** One Studio unit case needs Docker, which the patch sandbox does not have, and a smaller gate is not a substitute. A pass therefore says nothing about other apps. Live results after adoption cover those.
 
 Freeze one finalist before opening the audit. Retire the audit cases afterward, even if the finalist loses.
 
@@ -133,7 +135,7 @@ The pilot and audit reviews include two of each starting commit. Tuning adds up 
 | Recursion gate | Reads a findings report. Its comparison of two improvers still scores fixes only. |
 | Bonk Chess gate | [Judges a patch](../evolution/README.md#judge-a-patch-to-bonk-chess) to one pinned commit, inside the patch sandbox. Other commits need their own case. |
 | Offline reviewer | [Its input is built](../evolution/README.md#build-the-pinned-reviewers-input), pinned, and matched the real `review.sh` on three merged changes. No model call is wired in. |
-| Case records, engineer runner, Studio gate | Build |
+| Case records, engineer runner | Build |
 | Removal check with seeded defects | [Built](../evolution/README.md#refuse-a-revision-that-does-less) and checked on synthetic apps. No real app is wired in. |
 | Bug runner with its rerun | [Built](../evolution/README.md#try-a-bug-fix) and checked on a synthetic app. The 16 bugs are not all checked in the sandbox yet. |
 | Usage readings for the engineer, reviewer and optimizer | Built and checked on synthetic readings. No real reading reaches the controller yet. |

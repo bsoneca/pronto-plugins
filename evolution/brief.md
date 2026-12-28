@@ -26,7 +26,7 @@ The lookup had [no starting file on any of 16 real bugs](real-cases.md), so its 
 2. Run the pinned reviewer offline. Refuse a change to anything the design pins, and post nothing.
 3. Score finding counts per change, with the checks that reject a revision for doing less.
 4. Add the lost-bug check, with its rerun, over the 16 bugs.
-5. Prepare any registered commit of Bonk Chess and Studio, and run untrusted patches under a stricter profile than the Bonk gate's.
+5. Prepare any registered commit of Bonk Chess, and run untrusted patches under a stricter profile than the Bonk gate's.
 6. Read usage for the engineer, reviewer and optimizer separately.
 
 None of these calls a model. Their tests use synthetic findings.
