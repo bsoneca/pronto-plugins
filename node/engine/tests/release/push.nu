@@ -250,8 +250,8 @@ def test_a_batch_of_one_target_whose_jobs_were_lost_is_baked_again [] {
 }
 
 def test_every_no_such_job_last_line_of_buildx_is_tried_again [] {
-	print "test the lost-job last lines of 27 and 28 December (the status stream's, the gateway's Ping with and without buildx's build-details line after it, the build function's Solve and Return), for one target and for several, are each baked again..."
-	for form in [lost ping pingview buildsolve buildreturn] {
+	print "test the lost-job last lines (the status stream's, the gateway's Ping with and without buildx's build-details line after it, the build function's ResolveImageConfig, Solve and Return), for one target and for several, are each baked again..."
+	for form in [lost ping pingview buildsolve buildreturn buildresolve] {
 		for batch in [[a] [a b]] {
 			let o = (lost-world [$form ok] [$batch])
 			assert ($o.r.err? == null) $"($form) of ($batch | length): ($o.r | to json)"
@@ -264,8 +264,8 @@ def test_every_no_such_job_last_line_of_buildx_is_tried_again [] {
 }
 
 def test_a_last_line_of_the_new_form_that_is_not_a_lost_job_is_not_tried_again [] {
-	print "test a bake whose last line is a gateway error of another ending, another error that holds the lost-job words at its end, a call the gateway does not have, or more text after the job's ID, fails at once..."
-	for form in [pingother pingafter pingmethod pingend] {
+	print "test a bake whose last line is a gateway error of another ending, another error that holds the lost-job words at its end, a call the gateway does not have, more text after the job's ID, a step's prefix before it, or another line after it, fails at once..."
+	for form in [pingother pingafter pingmethod pingend pingstep pingtail pingviewother] {
 		for batch in [[a] [a b]] {
 			let o = (lost-world [$form ok] [$batch])
 			assert equal (bakes $o.w) 1 $"($form) of ($batch | length) targets is baked once"
@@ -274,6 +274,15 @@ def test_a_last_line_of_the_new_form_that_is_not_a_lost_job_is_not_tried_again [
 			rm -rf $o.w.dir
 		}
 	}
+}
+
+def test_a_lost_job_line_after_a_process_ended_by_term_is_not_tried_again [] {
+	print "test a bake that ends with exit code 143 (TERM) on a lost-job last line fails at once, with one bake..."
+	let o = (lost-world [term ok] [[a b]])
+	assert equal (bakes $o.w) 1
+	assert (has $o.r.err "docker buildx bake on the node's buildkitd failed:") $o.r.err
+	assert (not (has $o.stderr "baking it again")) $o.stderr
+	rm -rf $o.w.dir
 }
 
 def test_a_last_line_that_is_another_error_holding_the_words_is_not_tried_again [] {

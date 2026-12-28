@@ -157,36 +157,44 @@ case "$*" in
     # buildx finds the builder in the config folder the bake runs with, as create made it there: a bake whose environment lacks the BUILDX_CONFIG
     # the builder was made in answers what buildx answers (the remote builders are the `node-` ones; the local one is made by an earlier release)
     case "$builder" in node-*) [ -e "${BUILDX_CONFIG:-$DOCKER_CONFIG/buildx}/instances/$builder" ] || { echo "ERROR: no builder \"$builder\" found" >&2; exit 1; } ;; esac
-    # bake_plan: one word per bake call, in order: lost (buildx's last line says the buildkitd lost the job, after a metadata file written in part: the status stream's form, as of 27 December),
-    # ping (the same, in the form of 28 December: the gateway's Ping), buildsolve and buildreturn (the gateway's other calls, which buildkit's client wraps in "failed to run Build function"), pingview (Ping's line, then buildx's build-details line), other (the last line is another error
+    # bake_plan: one word per bake call, in order: lost (buildx's last line says the buildkitd lost the job, after a metadata file written in part: the status stream's form),
+    # ping (the same, in the gateway's Ping form), buildsolve and buildreturn (the gateway's other calls, which buildkit's client wraps in "failed to run Build function"), pingview (Ping's line, then buildx's build-details line), other (the last line is another error
     # that holds the words), step (a step prints that line and the bake fails for the step's own reason), dead (ssh dies, then lost), hang; ok or no word: it builds.
-    # The refusals, whose last line is not a lost job: pingother (the Ping fails for another reason), pingafter (another error that holds the Ping's words at its end), pingmethod (a call the gateway does not have), pingend (the Ping line with more after the job's ID).
+    # The refusals, whose last line is not a lost job: pingother (the Ping fails for another reason), pingafter (another error that holds the Ping's words at its end), pingmethod (a call the gateway does not have), pingend (the Ping line with more after the job's ID), pingstep (the Ping line behind a step's `#9 3.1 ` prefix), pingtail (the Ping line, then another last line), pingviewother (the Ping line, then a build-details line of another kind of address), term (a lost-job last line, but the process is ended with TERM: exit 143), buildresolve (ResolveImageConfig).
     # With a plan the digests are of the target and the number of the call, to tell which try's they are.
     n=$(cat "$d/bake_n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$d/bake_n"
     plan=""; salt=""
     if [ -f "$d/bake_plan" ]; then plan=$(sed -n "${n}p" "$d/bake_plan"); salt=$n; fi
     # buildx names the target only when the bake has more than one
     if [ "$(echo $targets | wc -w)" -gt 1 ]; then pfx="target crud: "; spfx="target auth: "; else pfx=""; spfx=""; fi
-    lostline="ERROR: ${spfx}failed to receive status: rpc error: code = NotFound desc = no such job ccmi564vmaw9niamjw4kogkme"
-    pingline="ERROR: ${pfx}NotFound: forwarding Ping: no such job ipth906br7xc1ir155mz1npoy"
+    lostline="ERROR: ${spfx}failed to receive status: rpc error: code = NotFound desc = no such job a1b2c3d4e5f6g7h8i9j0k1l2m"
+    pingline="ERROR: ${pfx}NotFound: forwarding Ping: no such job z9y8x7w6v5u4t3s2r1q0p9o8n"
     case "$plan" in
       ping) lostline="$pingline"; plan=lost ;;
-      buildsolve) lostline="ERROR: ${pfx}failed to run Build function: NotFound: forwarding Solve: no such job ipth906br7xc1ir155mz1npoy"; plan=lost ;;
-      buildreturn) lostline="ERROR: ${pfx}failed to run Build function: NotFound: forwarding Return: no such job ipth906br7xc1ir155mz1npoy"; plan=lost ;;
+      buildsolve) lostline="ERROR: ${pfx}failed to run Build function: NotFound: forwarding Solve: no such job z9y8x7w6v5u4t3s2r1q0p9o8n"; plan=lost ;;
+      buildreturn) lostline="ERROR: ${pfx}failed to run Build function: NotFound: forwarding Return: no such job z9y8x7w6v5u4t3s2r1q0p9o8n"; plan=lost ;;
       pingview) lostline="$pingline
 View build details: docker-desktop://dashboard/build/node-x/node-x0/zzzzzzzzzzzzzzzzzzzzzzzzz"; plan=lost ;;
       pingend) lostline="$pingline: exit code: 2"; plan=lost ;;
+      buildresolve) lostline="ERROR: ${pfx}failed to run Build function: NotFound: forwarding ResolveImageConfig: no such job z9y8x7w6v5u4t3s2r1q0p9o8n"; plan=lost ;;
+      pingstep) lostline="#9 3.1 $pingline"; plan=lost ;;
+      pingtail) lostline="$pingline
+some other trailing line"; plan=lost ;;
+      pingviewother) lostline="$pingline
+View build details: https://example.invalid/build/zzzzzzzzzzzzzzzzzzzzzzzzz"; plan=lost ;;
+      term) lostline="$pingline" ;;
       pingother) lostline="ERROR: ${pfx}NotFound: forwarding Ping: context deadline exceeded"; plan=lost ;;
-      pingafter) lostline="ERROR: ${pfx}failed to solve: process \"/bin/sh -c make\" did not complete successfully: exit code: 2: NotFound: forwarding Ping: no such job ipth906br7xc1ir155mz1npoy"; plan=lost ;;
-      pingmethod) lostline="ERROR: ${pfx}NotFound: forwarding Dial: no such job ipth906br7xc1ir155mz1npoy"; plan=lost ;;
+      pingafter) lostline="ERROR: ${pfx}failed to solve: process \"/bin/sh -c make\" did not complete successfully: exit code: 2: NotFound: forwarding Ping: no such job z9y8x7w6v5u4t3s2r1q0p9o8n"; plan=lost ;;
+      pingmethod) lostline="ERROR: ${pfx}NotFound: forwarding Dial: no such job z9y8x7w6v5u4t3s2r1q0p9o8n"; plan=lost ;;
     esac
     case "$plan" in
-      lost|dead|hang) [ -z "$meta" ] || printf '{"%s":{"containerimage.dig' "${targets# }" > "$meta" ;;
+      lost|dead|hang|term) [ -z "$meta" ] || printf '{"%s":{"containerimage.dig' "${targets# }" > "$meta" ;;
     esac
     case "$plan" in
       lost) echo "#6 0.5 resolving" >&2; echo "$lostline" >&2; exit 1 ;;
       dead) kill "$(cat "$d/ssh.pid")"; sleep 0.5; echo "$lostline" >&2; exit 1 ;;
       hang) sleep 60; exit 1 ;;
+      term) echo "#6 0.5 resolving" >&2; echo "$lostline" >&2; exit 143 ;;
       other) echo "#9 ERROR: process did not complete successfully: exit code: 1" >&2; echo "ERROR: failed to solve: no such job k3x9w0q" >&2; exit 1 ;;
       step) echo "$lostline" >&2; echo "#9 3.1 rpc error: code = NotFound desc = no such job k3x9w0q" >&2; echo "#9 ERROR: process \"/bin/sh -c make\" did not complete successfully: exit code: 2" >&2; echo "ERROR: failed to solve: process \"/bin/sh -c make\" did not complete successfully: exit code: 2" >&2; exit 1 ;;
     esac
