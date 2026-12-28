@@ -263,12 +263,16 @@ def test_each_batch_has_its_own_count_of_tries [] {
 # records that folder, what it held and the node ID in it. `home` is the engine's folder (PRONTO_NODE_BUILD_HOME); `extra` the environment on top of the sandbox's;
 # `unset` the variables taken out of it. Inside the body `seen` answers the node ID of the config it runs with. Answers {id: what the fake docker saw in the config
 # (null: no ID), config, files, out: the child's stdout, stderr, exit_code}.
-def builder-run [w: record, home: string, call: string, extra: record = {}, unset: list<string> = [], start: any = null]: nothing -> record {
-	for f in [buildx_config buildx_config_files buildx_node_id] { rm -f ($w.dir | path join $f) }
+def builder-run [w: record, home: string, call: string, extra: record = {}, unset: list<string> = [], barrier: any = null]: nothing -> record {
+	# parallel runs share these record files and nothing reads them: workers deleting the same path at once fail
+	if $barrier == null { for f in [buildx_config buildx_config_files buildx_node_id] { rm -f ($w.dir | path join $f) } }
 	let work = (mktemp -d | str trim | path expand)
-	# `start`: a moment the child waits for, so that several of them take what is stored at the same instant
-	let wait = if $start == null { "" } else { $"let t = \(($start | into int) | into datetime\); while \(\(date now\) < $t\) { };" }
-	let script = ("use " + ($engine_dir | path join push.nu) + "; " + $wait + " def seen [] { try { open --raw ($env.BUILDX_CONFIG | path join .buildNodeID) | str trim } catch { '' } }; " + ($call | str replace -a '$work' $work))
+	# `barrier` ({dir, n, i}): the child can `mark <name>` and `wait-for <name>`: it leaves a marker and waits (60 s at most, then fails saying so) until `n` children have left theirs. The wait spins, with no sleep: a polling pause would spread the children out by its own length, and the race this test is about is a few milliseconds wide.
+	# With them, several children take what is stored at one instant whatever the machine's speed, with no clock and no sleep in the test.
+	let helpers = "def mark [name: string] { ^touch ($env.BARRIER_DIR | path join $\"($name)-($env.BARRIER_I)\") }; def wait-for [name: string] { let t = ((date now) + 60sec); loop { if (glob ($env.BARRIER_DIR | path join $\"($name)-*\") | length) >= ($env.BARRIER_N | into int) { break }; if (date now) > $t { error make {msg: $\"barrier ($name): not all of the ($env.BARRIER_N) releases arrived within 60 s\"} }} }; "
+	let wait = if $barrier == null { "" } else { "mark ready; wait-for ready; " }
+	let extra = if $barrier == null { $extra } else { $extra | merge {BARRIER_DIR: $barrier.dir, BARRIER_N: ($barrier.n | into string), BARRIER_I: ($barrier.i | into string)} }
+	let script = ("use " + ($engine_dir | path join push.nu) + "; " + $helpers + $wait + "def seen [] { try { open --raw ($env.BUILDX_CONFIG | path join .buildNodeID) | str trim } catch { '' } }; " + ($call | str replace -a '$work' $work))
 	let path = ([($w.dir | path join bin)] | append $env.PATH)
 	let unsets = ($unset | each {|n| ["-u" $n] } | flatten)
 	let r = (with-env ({PATH: $path, PRONTO_NODE_BUILD_HOME: $home} | merge $extra) { ^env ...$unsets $nu.current-exe --no-config-file -c $script | complete })
@@ -400,14 +404,31 @@ def test_releases_that_start_together_are_each_lent_an_id_of_their_own [] {
 	print "test several releases of one app that take the stored ID at the same instant are lent IDs that all differ (a copy then a delete would lend it twice), and the ID that stays is one of theirs..."
 	let w = (sandbox)
 	let home = ($w.dir | path join id-home)
-	let stored = (builder-run $w $home (node-call mines) | get id)
-	assert equal (stored-ids $home) [$stored] "an ID is stored to compete for"
-	let start = ((date now) + 3sec)
-	let ran = (1..8 | par-each {|_| builder-run $w $home (node-call mines "" "print (seen); sleep 2sec") {} [] $start })
+	let key = "(push upload-key {name: 'mines', preview: ''})"
+	# The race is a few milliseconds wide, so one round can miss a version that copies the ID and then deletes it. Ten rounds of sixteen children, each of which takes the ID
+	# the moment all sixteen are ready (a barrier that spins: no clock, no sleep, no setup between the barrier and the take), after the round's own stored ID was put there.
+	for round in 1..10 {
+		let stored = $"000000000000000($round - 1 | into string | str substring 0..<1)"
+		let put = (builder-run $w $home $"print \(push keep-upload-id ($key) '($stored)'\)")
+		assert equal $put.exit_code 0 $put.stderr
+		let bar = ($w.dir | path join $"take-($round)")
+		mkdir $bar
+		let ran = (1..16 | par-each --threads 16 {|i| builder-run $w $home $"print \(push take-upload-id ($key)\)" {} [] {dir: $bar, n: 16, i: $i} })
+		for r in $ran { assert equal $r.exit_code 0 $r.stderr }
+		let used = ($ran | each {|r| ids-of $r | first })
+		assert equal ($used | uniq | length) 16 $"round ($round): no two releases were lent one ID: ($used | to json --raw)"
+		assert equal ($used | where {|i| $i == $stored } | length) 1 $"round ($round): one of them was lent the stored one"
+		assert equal (stored-ids $home) [] $"round ($round): the ID is out of the folder while it is lent"
+	}
+	# and through with-builder: each holds its ID until all eight hold theirs, then puts it back; one ID stays, which the next release is lent
+	let first = (builder-run $w $home (node-call mines))
+	let bar = ($w.dir | path join barrier)
+	mkdir $bar
+	let ran = (1..8 | par-each --threads 8 {|i| builder-run $w $home (node-call mines "" "print (seen); mark held; wait-for held") {} [] {dir: $bar, n: 8, i: $i} })
 	for r in $ran { assert equal $r.exit_code 0 $r.stderr }
 	let used = ($ran | each {|r| ids-of $r | first })
 	assert equal ($used | uniq | length) 8 $"no two releases used one ID: ($used | to json --raw)"
-	assert equal ($used | where {|i| $i == $stored } | length) 1 "and one of them was lent the stored one"
+	assert equal ($used | where {|i| $i == $first.id } | length) 1 "and one of them was lent the stored one"
 	let kept = (stored-ids $home)
 	assert equal ($kept | length) 1
 	assert ($kept.0 in $used) "what stayed is one of theirs"
