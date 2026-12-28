@@ -133,6 +133,65 @@ Deno.test("a signal to the wrapper reaches cue on the direct path", async () => 
   assertMatch(await Deno.readTextFile(`${dir}/signals`), /got TERM/, "cue would run on, orphaned, unbudgeted");
 });
 
+// A stand-in cue that notes its own pid and, with `kid`, starts one child of its own and stops it on a TERM, as a cue that runs a helper would.
+const termCue = async (dir: string, kid: boolean) => {
+  await Deno.mkdir(`${dir}/bin`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/bin/cue`, kid
+    ? `#!/bin/sh\necho $$ > "${dir}/cue.pid"\nsleep 60 &\nkid=$!\necho $kid > "${dir}/kid.pid"\ntrap 'kill $kid; exit 143' TERM\nwait\n`
+    : `#!/bin/sh\necho $$ > "${dir}/cue.pid"\nexec sleep 60\n`);
+  await Deno.chmod(`${dir}/bin/cue`, 0o755);
+};
+const alive = async (pid: number) => {
+  const o = await new Deno.Command("ps", { args: ["-p", String(pid), "-o", "stat="], stdout: "piped", stderr: "null" }).output();
+  const stat = new TextDecoder().decode(o.stdout).trim();
+  return stat !== "" && !stat.startsWith("Z");
+};
+const pidOf = async (file: string) => {
+  for (let i = 0; i < 100; i++) {
+    const n = parseInt(await Deno.readTextFile(file).catch(() => ""));
+    if (n > 0) return n;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`no pid in ${file}`);
+};
+
+for (const kid of [true, false]) {
+  Deno.test(`a TERM to the wrapper ends the cue it started${kid ? " and that cue's child" : " that has no child"}, and no other cue`, async () => {
+    const dir = await Deno.makeTempDir();
+    await fake(dir);
+    await run(dir, ["vet", "./spec"], { CUE_UNKNOWN_GB: "1" }); // learned small: the next run takes the direct path
+    // An unrelated cue, started here and stopped here by its recorded pid.
+    await Deno.mkdir(`${dir}/other`);
+    await Deno.writeTextFile(`${dir}/other/cue`, `#!/bin/sh\necho $$ > "${dir}/other.pid"\nexec sleep 60\n`);
+    await Deno.chmod(`${dir}/other/cue`, 0o755);
+    const other = new Deno.Command(`${dir}/other/cue`, { clearEnv: true, stdin: "null", stdout: "null", stderr: "null", env: { PATH: "/usr/bin:/bin" } }).spawn();
+    const started: number[] = [];
+    try {
+      await termCue(dir, kid);
+      // stderr goes to a file: a cue that is not stopped would hold a pipe open and hang the test instead of failing it.
+      const wrapperRun = new Deno.Command("sh", { args: ["-c", 'exec "$0" vet ./spec 2>"$1"', wrapper, `${dir}/wrapper.err`], cwd: dir, clearEnv: true, stdin: "null", stdout: "null", stderr: "null",
+        env: { PATH: `${runtime}:${dir}/bin:${deno}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, STACK_POOL: `${dir}/pool`, CUE_MIN_FREE_PCT: "0", CUE_GUARD_LOG: `${dir}/none.log`, CUE_SIGNAL_LOG: `${dir}/signals.log` } }).spawn();
+      const cue = await pidOf(`${dir}/cue.pid`);
+      started.push(cue);
+      const child = kid ? await pidOf(`${dir}/kid.pid`) : 0;
+      if (kid) started.push(child);
+      const otherPid = await pidOf(`${dir}/other.pid`);
+      wrapperRun.kill("SIGTERM");
+      await wrapperRun.status;
+      for (let i = 0; i < 50 && ((await alive(cue)) || (kid && (await alive(child)))); i++) await new Promise((r) => setTimeout(r, 100));
+      assertEquals(await alive(cue), false, "the cue the wrapper started is still running");
+      if (kid) assertEquals(await alive(child), false, "its child is still running");
+      assertEquals(await alive(otherPid), true, "an unrelated cue was stopped");
+      const err = await Deno.readTextFile(`${dir}/wrapper.err`);
+      assertEquals(err.includes("usage"), false, err);
+    } finally {
+      for (const pid of started) if (await alive(pid)) Deno.kill(pid, "SIGKILL");
+      other.kill("SIGKILL");
+      await other.status;
+    }
+  });
+}
+
 Deno.test("two wrappers on one PATH (a machine's and a runtime's) claim once and reach cue", async () => {
   const dir = await Deno.makeTempDir();
   await fake(dir);
