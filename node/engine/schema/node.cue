@@ -273,14 +273,15 @@ import (
 // (`FROM bonitao/mecha-database:<version>@sha256:...` plus COPYs of the app's SQL, which render.nu's database-base reads). A tenant builds its own database image from its
 // own Dockerfile, so running that image in the operator-created instance pod would run tenant code there; the Cluster runs the engine's approved base instead, copied into
 // the tenant's own registry path (`<registry>/<namespace>/<app>-database-base:<major>`), and the full tenant image stays with the schema and migration Jobs. `major` is the
-// base's PG_MAJOR (`crane config` at the time it is added: 18 for mecha-database 0.36.1, 0.36.2, 0.37.0, 0.44.0 and 0.78.0). One entry for each mecha database the validated runtimes generate: pronto 1.17 and 1.18
-// name 0.36.1, pronto 1.19 names 0.36.2 and pronto 1.21 names 0.37.0 and pronto 1.28 names 0.44.0 and pronto 1.62 names 0.78.0 (those of 1.29 to 1.54 are not listed: Studio's toolchain builds a tenant on 1.21.1), so a pin move that adds a runtime adds its mecha digest here in the same change, and keeps the previous runtime's (N and N-1).
+// base's PG_MAJOR (`crane config` at the time it is added: 18 for mecha-database 0.36.1, 0.36.2, 0.37.0, 0.44.0, 0.78.0 and 0.83.0). One entry for each mecha database the validated runtimes generate: pronto 1.17 and 1.18
+// name 0.36.1, pronto 1.19 names 0.36.2 and pronto 1.21 names 0.37.0 and pronto 1.28 names 0.44.0 and pronto 1.62 names 0.78.0 and pronto 1.66 names 0.83.0 (those of 1.29 to 1.54 are not listed: Studio's toolchain builds a tenant on 1.21.1), so a pin move that adds a runtime adds its mecha digest here in the same change, and keeps the previous runtime's (N and N-1).
 #TenantDatabaseImages: [...{name: string, ref: "\(name)@\(digest)", digest: =~"^sha256:[0-9a-f]{64}$", major: =~"^[0-9]+$"}] & [
 	{name: "bonitao/mecha-database:0.36.1", digest: "sha256:5d6f9f38a065c1c001656b4e667f875145a3179c92af0bd07f6f414c75788598", major: "18"},
 	{name: "bonitao/mecha-database:0.36.2", digest: "sha256:85aa9cd6aa1124570b33e2138fd7f505ea0189592bb7de8f9dcb14c1e3101f58", major: "18"},
 	{name: "bonitao/mecha-database:0.37.0", digest: "sha256:40a92d385259c82108de4c56d819b3846eedc6047f135e6d20add650468c42e5", major: "18"},
 	{name: "bonitao/mecha-database:0.44.0", digest: "sha256:7c92f9ae1fbf77fd540c7dfe440e65f23e91df8be49db7fe8006f02dd765b9c6", major: "18"},
 	{name: "bonitao/mecha-database:0.78.0", digest: "sha256:1decf240bd1b85eedda05e075d4bb98a31f9d92aed5c771be92527eebcfc4108", major: "18"},
+	{name: "bonitao/mecha-database:0.83.0", digest: "sha256:2c4564274224644c5d9651e6fd0a4aa851e1767eebc01cdaacd1db4b9af9f752", major: "18"},
 ]
 
 // The fields a tenant's Cluster may carry (PRONTO-740, Codex): what upstream renders and the engine patches, and nothing else, since a Cluster field is how tenant code or an
@@ -3070,6 +3071,7 @@ import (
 // Job's own image, environment and mounts waits, up to two minutes (30 tries of up to 2 s connect and 2 s sleep), until the database is accepting connections (`pg_isready`, at the DATABASE_URL the entrypoint will use where set,
 // else the PG* variables), so the entrypoint is never touched and its own errors, an authentication failure among them, still come from it; a database that never answers fails the
 // Job as before, and an image without `pg_isready`, or parameters it cannot use (exit 3), fails it at once, saying so. It runs after #TuneDatabaseLogin (see #Tune), so a tenant's init container carries the owner's login.
+// Upstream's own Jobs carry a `wait-database` of their own from 1.66 (pg_isready on the database Service, up to two minutes): that one stands, since a pod with two init containers of one name is refused.
 // The command has no `$(` (the kubelet expands `$(NAME)` in a command), and contract_test.nu holds this exact shape as the declared patch.
 #TuneJobWait: {
 	in: _
@@ -3082,12 +3084,13 @@ import (
 				spec: {
 					for k, v in in.spec.template.spec if k != "initContainers" {(k): v}
 					let main = in.spec.template.spec.containers[0]
-					initContainers: list.Concat([[{
+					let given = [if in.spec.template.spec.initContainers != _|_ {in.spec.template.spec.initContainers}, []][0]
+					initContainers: list.Concat([[if !list.Contains([for c in given {c.name}], "wait-database") {
 						name:  "wait-database"
 						image: main.image
 						for k in ["imagePullPolicy", "env", "envFrom", "volumeMounts", "securityContext"] if main[k] != _|_ {(k): main[k]}
 						command: ["sh", "-c", "command -v pg_isready >/dev/null || { echo 'pg_isready is not in this image: the wait for the database cannot run' >&2; exit 1; }; i=0; while [ \"$i\" -lt 30 ]; do pg_isready -d \"${DATABASE_URL:-}\" -t 2; r=$?; [ \"$r\" -eq 0 ] && exit 0; [ \"$r\" -eq 3 ] && { echo 'pg_isready was given parameters it cannot use (the DATABASE_URL?): no wait can run' >&2; exit 1; }; i=`expr $i + 1`; sleep 2; done; echo 'the database took no connection in two minutes' >&2; exit 1"]
-					}], [if in.spec.template.spec.initContainers != _|_ for c in in.spec.template.spec.initContainers {c}]])
+					}], given])
 				}
 			}
 		}

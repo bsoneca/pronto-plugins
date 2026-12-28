@@ -424,6 +424,25 @@ Deno.test("caddy runs the guard's route before every prefix's proxy, and the che
   assert(late.dotted! > late.proxy!, `a dot-segment rule after the proxies is seen: ${JSON.stringify(late)}`);
 });
 
+Deno.test("the guard goes into (app), not into a snippet above it that a released door leaves out", () => {
+  const dev = "(sources-development) {\n  handle /pronto/source {\n    reverse_proxy source:8080\n  }\n}\n\n(sources-release) {\n}\n\n";
+  assertEquals(guarded(dev + caddy), dev + guarded(caddy));
+  // a guard an earlier copy put into that snippet moves to (app)
+  const misplaced = dev.replace("  handle /pronto/source {", [BEGIN, ...BLOCK, END, "  handle /pronto/source {"].join("\n")) + caddy;
+  assertEquals(guarded(misplaced), dev + guarded(caddy));
+  // (app) without a handle is refused, whatever the snippets around it hold
+  const none = "(app) {\n  encode gzip\n}\n\n(late) {\n  handle /x {\n    respond 200\n  }\n}\n\n:8080 {\n  import app\n}\n";
+  assertThrows(() => guarded(dev + none), Error, "no top-level `handle");
+  // an (app) line the splice does not read fails; it never falls back to the snippet above
+  for (const line of ["(app) { # the door", "  (app) {", "(door) {"]) {
+    assertThrows(() => guarded(dev + caddy.replace("(app) {", line)), Error, "no `(app) {` line", line);
+  }
+  // the search ends with (app), however its closing brace is followed
+  for (const end of ["} ", "}\r"]) {
+    assertThrows(() => guarded(dev + none.replace("(app) {\n  encode gzip\n}", `(app) {\n  encode gzip\n${end}`)), Error, "no top-level `handle", JSON.stringify(end));
+  }
+});
+
 // PRONTO-1462 review: a cut never reaches a line outside the block's own two ends, and the line it names is the file's as given.
 Deno.test("a begin with no end before a whole block later is refused, not cut through the lines between", () => {
   const lines = withOld().split("\n");

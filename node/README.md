@@ -341,7 +341,7 @@ No public prefix reaches a Dapr API path at all (PRONTO-1307). The door's `/img`
 the rest to the sidecar with a `dapr-app-id`, so `/img/v1.0/metadata` was a 500 from Dapr where the app runs no imgproxy. The
 [doorguard](../doorguard/README.md) plugin splices a block into the app's `docker/Caddyfile` at generate time that answers 404 for
 `/(crud|img|blobs|electric)/v1.0…` and `/v1.0-alpha1…` before any handler. The build only verifies it: a `docker/Caddyfile` without the
-block fails the build (`verify-door-guard` in `push.nu`), naming the plugin. The door check asks `/img` and `/blobs` (and
+block, or with it only in a snippet a released door does not import (pronto 1.66's `(sources-development)`), fails the build (`verify-door-guard` in `push.nu`), naming the plugin. The door check asks `/img` and `/blobs` (and
 `-alpha1`) and fails on anything but the door's own 404, a 5xx included. The Caddyfile is read where pronto's writer put it, `docker/Caddyfile` or, from
 pronto 1.34, `.pronto/docker/Caddyfile` (`layout.nu`); an app that builds a door and has neither fails the build, closed (it passed unchecked before).
 
