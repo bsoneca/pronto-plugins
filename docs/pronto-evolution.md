@@ -105,7 +105,7 @@ Anything else keeps today's instruction, and an incomplete audit is inconclusive
 
 Size the audit from the pilot so that a true drop of 25% passes all four conditions at least four times in five, and freeze that size before opening it. Early simulations with assumed variation put it nearer 48 to 64 changes than 16. A smaller gain may be missed, and that is acceptable.
 
-**Those must be groups, not only changes.** The pilot cannot show how alike linked changes are, so the size treats a group as one change. More changes from the same group add runs and little certainty, so prefer changes that nothing links. Never approve a size with fewer than 8 groups: with so few, chance alone passes too many finalists that are no better.
+**Those must be groups, not only changes.** The pilot cannot show how alike linked changes are, so the size treats a group as one change. More changes from the same group add runs and little certainty, so prefer changes that nothing links. The code refuses a size with fewer than 8 groups: with so few, chance alone passes too many finalists that are no better.
 
 A pilot this small also cannot show rare events, such as a new P1 in one run of a hundred, so treat the size as an estimate. For the same reason, a pilot without failures still allows about 4 extra failed revisions at 48 changes and 5 at 64. The maintainer approves that margin with the size.
 

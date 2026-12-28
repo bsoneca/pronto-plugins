@@ -202,15 +202,15 @@ const failures = change => arm => change[arm].filter(({ outcome }) => outcome ==
 // The smallest size, of those tried in order, whose simulated finalist passes the whole
 // rule often enough. The margin is the 95% point of extra failures between two sets of
 // runs of the same instruction. Redrawing from three runs shows only two thirds of the
-// variation between runs, so the findings are judged on two thirds of the families, and
-// never on one, which has no spread. The pilot cannot show how alike linked changes are,
-// so a family counts as one change there.
+// variation between runs, so the findings are judged on two thirds of the families. The
+// pilot cannot show how alike linked changes are, so a family counts as one change there.
 // The other conditions get harder with more changes, so they are judged on all of them.
-// A size of null stops the study.
+// Fewer than 8 families are refused: the interval would pass too many finalists that are
+// no better. A size of null stops the study.
 export function size(store, experiment, { sizes, fixRates, drop = 0.25, power = 0.8, trials = 1000 }, now) {
   const study = live(store, experiment, now), record = read(store, `${experiment}.pilot`);
   if (!record) throw new Error('No pilot');
-  if (!sizes.length || sizes.some(({ changes, families }, i) => ![changes, families].every(Number.isSafeInteger) || families < 2 || changes < families ||
+  if (!sizes.length || sizes.some(({ changes, families }, i) => ![changes, families].every(Number.isSafeInteger) || families < 8 || changes < families ||
     (i && (changes < sizes[i - 1].changes || families < sizes[i - 1].families || changes + families === sizes[i - 1].changes + sizes[i - 1].families)))) throw new Error('Invalid sizes');
   const result = { experiment, pilot: digest(record), drop, power, trials, fixRates, tried: [], chosen: null };
   validate('Size', result);
@@ -222,7 +222,7 @@ export function size(store, experiment, { sizes, fixRates, drop = 0.25, power = 
     const conditions = (changes, rates) => weigh(simulated(next, record, study, { count: changes, drop, fixRates: rates, failureMargin })).conditions;
     let passed = 0;
     for (let i = 0; i < trials; i++) {
-      const { fewerFindings } = conditions(Math.max(2, Math.floor(families * 2 / 3)), []);
+      const { fewerFindings } = conditions(Math.floor(families * 2 / 3), []);
       passed += Object.values({ ...conditions(count, fixRates), fewerFindings }).every(Boolean);
     }
     result.tried.push({ changes: count, families, failureMargin, passed: passed / trials });
