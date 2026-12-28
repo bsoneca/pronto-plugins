@@ -2,7 +2,7 @@
 // uses from a small made-up board in memory, `gh` is a script on PATH that knows each pull request's merge commit, and the checkout is a
 // temporary git repository. What comes back is what the hook wrote, what it said, and the board it left.
 import { tellReleased } from '../../devflow/hook.ts';
-import { gateOf } from '../../devflow/released.ts';
+import { gated, gateOf } from '../../devflow/released.ts';
 import { Plane } from '../../devflow/plane.ts';
 
 const STATES = ['Backlog', 'Refine', 'Ready', 'Implementing', 'Review', 'Merged', 'Live', 'Done', 'Cancelled'];
@@ -29,6 +29,10 @@ const SEED = [
   { n: 8, state: 'Merged', prs: [8], modules: [] },
   { n: 9, state: 'Merged', prs: [9], modules: ['other'] },
   { n: 10, state: 'Done', name: 'Flip bell on in shop', completed: '2026-01-01T00:00:00Z' },
+  { n: 11, state: 'Merged', prs: [1], modules: ['shop', 'plugins'] },
+  { n: 12, state: 'Merged', prs: [1], modules: ['shop', 'design'] },
+  { n: 13, state: 'Implementing', prs: [11], name: 'Flip wick on in shop', labels: ['waits-release'] },
+  { n: 14, state: 'Merged', prs: [10, 1] },
 ];
 
 /** The fake Plane. `spec` is a case's (see `run`). */
@@ -39,8 +43,10 @@ function planeOf(seed, spec) {
   const issues = seed.map((i) => ({
     id: `i${i.n}`, sequence_id: i.n, name: i.name ?? `Issue ${i.n}`, state: i.state, labels: i.labels ?? [], completed_at: i.completed ?? null, updated_at: tick(),
     description_html: `<p>text</p>${i.flag ? `<p>Flag: ${i.flag}</p>` : ''}`,
-    modules: i.modules ?? ['shop'], links: (i.prs ?? []).map(pr), comments: (i.comments ?? []).map((html) => ({ html, at: tick() })), moves: [{ to: i.state, at: tick() }],
+    modules: i.modules ?? ['shop'], links: (i.prs ?? []).map(pr), comments: (i.comments ?? []).map((html) => ({ html, at: tick() })), moves: i.moves ?? [{ to: i.state, at: tick() }],
   }));
+  // Comments made since the issue came to its state, as a stopped run leaves one.
+  seed.forEach((i, x) => issues[x].comments.push(...(i.late ?? []).map((html) => ({ html, at: tick() }))));
   const board = { issues, writes: [], left: Infinity, most: 0, calls: 0 };
   let flying = 0;
   const row = ({ modules: _m, links: _l, comments: _c, moves: _v, ...i }) => i;
@@ -117,6 +123,37 @@ const git = async (dir, ...args) => {
   return new TextDecoder().decode(r.stdout).trim();
 };
 
+/** Follows what the hook starts, on `plane` and as child processes, and answers how to wait for its end: a read that fails ends the hook while the
+ * others still run, and they use the checkout, `gh` and the slots' folder. */
+function followed(plane) {
+  const open = new Set();
+  const follow = (p) => {
+    open.add(p);
+    const end = () => open.delete(p);
+    p.then(end, end);
+    return p;
+  };
+  const call = plane.call;
+  plane.call = (...a) => follow(call.apply(plane, a));
+  const Command = Deno.Command;
+  Deno.Command = class extends Command {
+    spawn() {
+      const child = super.spawn();
+      const output = child.output.bind(child);
+      child.output = () => follow(output());
+      return child;
+    }
+  };
+  return async () => {
+    // One that ends may start the next, within a turn of the event loop.
+    do {
+      await Promise.allSettled([...open]);
+      await new Promise((ok) => setTimeout(ok, 0));
+    } while (open.size);
+    Deno.Command = Command;
+  };
+}
+
 /** Runs `use(hook)` with the checkout, `gh` and the environment made; `hook(board, later)` tells `board` of the release (`later`: of the next one, which
  * holds the same pull requests) and answers what was said. */
 async function world(use) {
@@ -142,7 +179,10 @@ async function world(use) {
       const said = [];
       globalThis.fetch = board.fetch;
       console.log = (l) => said.push(String(l));
-      await tellReleased(dir, 'shop', later ? next : held, { board: new Plane('https://plane.test', 'acme', 'tok'), project: 'p' }, FLOW, new Date('2026-12-01T00:00:00Z')).catch((e) => said.push(`stopped: ${e.message}`));
+      const plane = new Plane('https://plane.test', 'acme', 'tok');
+      const ended = followed(plane);
+      await tellReleased(dir, 'shop', later ? next : held, { board: plane, project: 'p' }, FLOW, new Date('2026-12-01T00:00:00Z')).catch((e) => said.push(`stopped: ${e.message}`));
+      await ended();
       console.log = keep.log;
       return said;
     });
@@ -193,18 +233,20 @@ export function stopped() {
   });
 }
 
-/** `calls` calls through one gate of `atOnce` and `perMinute`, on a clock only the gate's own waits move: the most that ran together, and when each began (s). */
+/** `calls` calls through one gate of `atOnce` and `perMinute` (the hook's own when a case gives none), as a board's (`gated`) or not (`counted` false), on a clock only the gate's own waits move: the most that ran together, and when each began (s). */
 export async function gate({ calls, atOnce, perMinute, counted = true }) {
   let t = 0;
   const g = gateOf(atOnce, perMinute, () => t, (ms) => (t = Math.max(t, t + ms), Promise.resolve()));
   let now = 0;
   let most = 0;
   const began = [];
-  await Promise.all(Array.from({ length: calls }, () => g(async () => {
+  const read = async () => {
     began.push(t / 1000);
     most = Math.max(most, ++now);
     await new Promise((ok) => setTimeout(ok, 1));
     now--;
-  }, counted)));
+  };
+  const board = gated({ read }, g);
+  await Promise.all(Array.from({ length: calls }, () => counted ? board.read() : g(read)));
   return { most, began };
 }

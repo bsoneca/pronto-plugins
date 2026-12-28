@@ -391,10 +391,10 @@ async function readAgain({ b, flow, board }: Run, { issue, modules }: AppIssue, 
   return { now, comments };
 }
 
-/** Whether a run that was stopped before its write left its comment: one that starts so (the commit after it may differ), made since
+/** Whether a run that was stopped before its write left its comment: one that starts so (up to the space after the app's name; the commit may differ), made since
  * the issue came to the state it is in. A board that cannot say when that was answers no. */
 async function said({ b }: Run, issue: Issue, comments: { html: string; at: string }[], start: string): Promise<boolean> {
-  const text = (h: string) => h.replace(/\s+/g, "");
+  const text = (h: string) => h.replace(/\s+/g, " ");
   const mine = comments.filter((c) => text(c.html).includes(text(`<p>${start}`)));
   if (!mine.length || !b.board.stateMoves) return false;
   const since = Math.max(0, ...(await b.board.stateMoves(b.project, issue.id)).filter((m) => m.to === issue.state).map((m) => Date.parse(m.at)));
@@ -422,9 +422,11 @@ async function released(run: Run, now: Date) {
     const from = s.name(issue.state);
     const next = nameOf(flow.roles, to({ issue, modules })!);
     const start = `${esc(from)} → ${esc(next)}: ${esc(app)} released `;
-    const again = await readAgain(run, { issue, modules }, prs).catch((e) => (console.log(`devflow: WARNING: #${issue.sequence_id} not moved: ${(e as Error).message.split("\n")[0]}`), null));
-    if (!again) continue;
-    if (!(await said(run, issue, again.comments, start))) await b.board.comment(b.project, issue.id, `<p>${start}${esc(commit.slice(0, 8))}</p>`);
+    // An issue that cannot be read again, or whose history cannot, waits for the next release and does not stop the others.
+    const told = await readAgain(run, { issue, modules }, prs).then((again) => said(run, issue, again.comments, start))
+      .catch((e) => (console.log(`devflow: WARNING: #${issue.sequence_id} not moved: ${(e as Error).message.split("\n")[0]}`), null));
+    if (told === null) continue;
+    if (!told) await b.board.comment(b.project, issue.id, `<p>${start}${esc(commit.slice(0, 8))}</p>`);
     await b.board.moveIssue(b.project, issue.id, s.id(next));
     // What fileRemovals reads of it, as the board has it now.
     Object.assign(issue, { state: s.id(next), completed_at: now.toISOString() });
