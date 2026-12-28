@@ -102,12 +102,18 @@ export function bound(caddyfile: string): string {
   return out.join("\n");
 }
 
-/** The Caddyfile with the guard before its first top-level `handle`, and the comments that
- * belong to it; an earlier guard is taken out first. */
+/** The Caddyfile with the guard before the first top-level `handle` of the `(app)` snippet every site imports (of the file, where it
+ * has no such snippet), and the comments that belong to it; an earlier guard is taken out first. A handle in another snippet is no
+ * anchor, and fails: pronto 1.66 writes `(sources-development)` above `(app)`, and a guard in it is missing from a released door. */
 export function guarded(caddyfile: string): string {
   const lines = bound(without(caddyfile.split("\n")).join("\n")).split("\n");
-  const at = lines.findIndex((l) => /^\s*handle (\/|@)/.test(l));
+  const app = lines.findIndex((l) => /^\(app\)\s*\{\s*$/.test(l));
+  const close = app < 0 ? lines.length : lines.findIndex((l, i) => i > app && /^\}\s*$/.test(l));
+  if (close < 0) throw new Error("doorguard: docker/Caddyfile's `(app)` snippet has no closing `}` at the start of a line, so the Dapr guard's place in it is unknown");
+  const at = lines.findIndex((l, i) => i > app && i < close && /^\s*handle (\/|@)/.test(l));
   if (at < 0) throw new Error("doorguard: docker/Caddyfile has no top-level `handle /…` or `handle @…` to place the Dapr guard before");
+  const opener = app < 0 ? lines.slice(0, at).findLast((l) => isSite(l) || /^\s*\([^)]*\)\s*\{/.test(l)) : undefined;
+  if (opener?.trim().startsWith("(")) throw new Error(`doorguard: docker/Caddyfile has no \`(app) {\` line, and its first handle is in the snippet \`${opener.trim()}\`, which a released door may not import: write the door's snippet as \`(app) {\` at the start of a line`);
   let start = at;
   while (start > 0 && /^\s*#/.test(lines[start - 1]) && !lines[start - 1].endsWith(":end")) start--;
   return [...lines.slice(0, start), BEGIN, ...BLOCK, END, ...lines.slice(start)].join("\n");

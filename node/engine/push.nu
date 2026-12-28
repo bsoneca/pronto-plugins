@@ -575,11 +575,18 @@ export def verify-door-guard [staged: string, services: list<string>] {
 	# (`bind {$LAN:127.0.0.1}`), or none, answers 127.0.0.1 or every interface there and not what the variable says.
 	for run in [{set: null, ok: '^((tcp|udp)/)?(127\.0\.0\.1|\[::1\]):[0-9]+(-[0-9]+)?$', what: "unset"}, {set: "127.0.0.2", ok: '^((tcp|udp)/)?127\.0\.0\.2:[0-9]+(-[0-9]+)?$', what: "127.0.0.2"}] {
 		let assign = (if $run.set == null { [] } else { [$"PRONTO_DOOR_BIND=($run.set)"] })
-		let adapted = (^env -u PRONTO_DOOR_BIND ...$fill ...$assign caddy adapt --config $file --adapter caddyfile | complete)
+		let adapted = (^env -u PRONTO_DOOR_BIND -u PRONTO_FILE_MODE ...$fill ...$assign caddy adapt --config $file --adapter caddyfile | complete)
 		if $adapted.exit_code != 0 {
 			error make {msg: $"caddy cannot adapt docker/Caddyfile \(PRONTO-669\), so the door's listeners are unknown; doorguard writes sites as `address {` at the start of a line: ($adapted.stderr | lines | last 3 | str join ' ')"}
 		}
-		let listens = ($adapted.stdout | from json | get -o apps.http.servers | default {} | values | each {|v| $v.listen? | default [] } | flatten)
+		let servers = ($adapted.stdout | from json | get -o apps.http.servers | default {} | values)
+		# The guard's text can sit in a snippet a released door does not import (pronto 1.66's `(sources-development)`, chosen by PRONTO_FILE_MODE, whose
+		# default is release): every server that proxies must hold the guard's matcher in the config a release runs.
+		let open_doors = ($servers | where {|v| let j = ($v | to json --raw); ($j | str contains '"handler":"reverse_proxy"') and not ($j | str contains '"name":"daprapi"') })
+		if ($open_doors | is-not-empty) {
+			error make {msg: ("docker/Caddyfile has the Dapr guard (PRONTO-1307) where a released door does not run it: the door on " + ($open_doors | each {|v| $v.listen? | default [] } | flatten | str join ", ") + " proxies without it. Refresh the doorguard plugin (`bin/pronto-doorguard <app-dir>`, then the app's generate) and commit the Caddyfile it writes")}
+		}
+		let listens = ($servers | each {|v| $v.listen? | default [] } | flatten)
 		let wide = ($listens | where {|a| not ($a =~ $run.ok) })
 		if ($listens | is-empty) or ($wide | is-not-empty) {
 			error make {msg: ("docker/Caddyfile's door listens beyond what PRONTO_DOOR_BIND says (" + $run.what + ") (PRONTO-669): " + (if ($listens | is-empty) { "it has no listener" } else { $wide | str join ", " }) + ". Refresh the doorguard plugin (`bin/pronto-doorguard <app-dir>`, then the app's generate) and commit the Caddyfile it writes; a site doorguard cannot read (indented, or `bind` set by hand) is written as `address {` at the start of a line.")}

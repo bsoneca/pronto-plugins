@@ -321,6 +321,10 @@ def test_only_the_declared_wait_is_undone [] {
 	assert equal $r.exit_code 0 $"test_only_the_declared_wait_is_undone: ($r.stderr)"
 	let rendered = ($r.stdout | from json)
 	assert equal (restore-job-wait $rendered) $upstream "the wait comes first and the upstream init container stays"
+	let own_wait = (do $job [{name: "wait-database", image: "d@sha256:2"}])
+	let kept = (^cue export ($engine_dir | path join schema node.cue) -e ('(#TuneJobWait & {in: ' + ($own_wait | to json --raw) + '}).out') | complete)
+	assert equal $kept.exit_code 0 $"a Job with upstream's own wait: ($kept.stderr)"
+	assert equal ($kept.stdout | from json) $own_wait "upstream's own wait-database (1.66 on) stands alone: a pod with two init containers of one name is refused"
 	let wait = $rendered.spec.template.spec.initContainers.0
 	assert equal (restore-job-wait $bare) $bare "no init containers: returned as it is"
 	assert equal (restore-job-wait (do $job [$wait])) $bare "the declared wait is taken out, and the key with it"
@@ -725,6 +729,8 @@ def test_data_and_order_match_upstreams_main [fx: record] {
 		assert equal $mine.App.migrate.env.PRONTO_DEPLOYMENT "k8s"
 		$upstream_data | update App.migrate.env.PRONTO_DEPLOYMENT "k8s"
 	} else { $upstream_data }
+	# 1.66 on, upstream states an empty image.pullSecret, its schema's default: the engine names none
+	let upstream_data = if ($upstream_data | get -o App.image.pullSecret) == "" { $upstream_data | reject App.image.pullSecret } else { $upstream_data }
 	assert-contract $mine $upstream_data $"($fx.name): "
 	# 3. order, but for the engine's own Namespace and record
 	let want = (writes $up)

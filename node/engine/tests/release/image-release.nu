@@ -119,6 +119,25 @@ def test_the_door_image_is_built_only_with_the_dapr_guard [] {
 	($guard + $":{$PORT:8080} {\n($bind)  import app\n}\n\nhttps://localhost:{$CADDY_DOOR_PORT:8443} {\n($bind)  import app\n}\n") | save -f ($w.app | path join docker Caddyfile)
 	let bound = (in-world $w $release_nu --app $w.app --check --build)
 	assert equal $bound.exit_code 0 $"($bound.stdout)\n($bound.stderr)"
+	# A guard in the snippet only a development door imports (pronto 1.66 writes one above `(app)`) is missing from the released door: the build
+	# refuses it, and takes the same file with the guard in `(app)`
+	let matcher = '  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar
+  @daprapi path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\.0(-alpha1)?(/|$)
+  handle @daprapi {
+    respond 404
+  }
+'
+	let door = {|dev: string, app: string|
+		"(sources-development) {\n" + $dev + "  handle /source {\n    reverse_proxy source:8080\n  }\n}\n\n(sources-release) {\n}\n\n(app) {\n" + $app + "  import sources-{$PRONTO_FILE_MODE:release}\n  handle /img/* {\n    reverse_proxy img:8080\n  }\n}\n\n:{$PORT:8080} {\n" + $bind + "  import app\n}\n"
+	}
+	do $door $matcher "" | save -f ($w.app | path join docker Caddyfile)
+	let unrun = (in-world $w $release_nu --app $w.app --check --build)
+	assert ($unrun.exit_code != 0) "a guard only a development door runs fails the build"
+	assert (has $unrun.stderr "where a released door does not run it") $unrun.stderr
+	assert (has $unrun.stderr "doorguard") $unrun.stderr
+	do $door "" $matcher | save -f ($w.app | path join docker Caddyfile)
+	let run = (in-world $w $release_nu --app $w.app --check --build)
+	assert equal $run.exit_code 0 $"($run.stdout)\n($run.stderr)"
 	# PRONTO-916: a guard whose pattern is case-sensitive is the bypass: the build refuses it, naming the refresh
 	"(app) {\n  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar\n  @daprapi path_regexp daprapi ^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)\n  handle @daprapi {\n    respond 404\n  }\n  handle /img/* {\n    respond 200\n  }\n}\n" | save -f ($w.app | path join docker Caddyfile)
 	let stale = (in-world $w $release_nu --app $w.app --check --build)

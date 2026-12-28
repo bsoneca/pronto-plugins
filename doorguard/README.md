@@ -46,7 +46,7 @@ bin/pronto-doorguard <app-dir>   # writes pronto/doorguard.cue and doorguard/gua
 
 Then run the app's `generate` and commit the Caddyfile. The step (`doorguard-route`, priority 5,
 after pronto's writer and the API's route) splices a `# doorguard:begin` … `# doorguard:end` block
-before the first top-level `handle` of docker/Caddyfile (and the comments above it). It is
+before the first top-level `handle` of docker/Caddyfile's `(app)` snippet (and the comments above it). It is
 idempotent, replaces a block whose content differs (an older, case-sensitive guard an adopter carries is
 rewritten by the next `generate`, after `bin/pronto-doorguard <app-dir>` has refreshed `doorguard/guard.ts`),
 and fails where the Caddyfile has no such `handle`. It cuts only between a block's own begin and end lines (or, for a legacy block,
