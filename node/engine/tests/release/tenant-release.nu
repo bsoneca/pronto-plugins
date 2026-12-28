@@ -1194,3 +1194,46 @@ def test_a_tenants_images_are_under_the_nodes_registry_and_no_other [] {
 	}
 	rm -rf $w.dir
 }
+
+def test_a_tenants_push_renews_the_lease_as_the_push_identity_before_it_pushes [] {
+	print "test a tenant's build renews the registry lease between its bake and its push, as the push identity: a renewal refused there, tried three times, leaves nothing pushed..."
+	let w = (tenant-world)
+	# the first renewal is the one before the build, the second the one between the bake and the push
+	"2" | save -f ($w.state | path join lease_patch_fail_from)
+	let r = (tenant-release $w)
+	assert ($r.exit_code != 0) "the release stops"
+	assert (has $r.stderr "kubectl patch lease") $r.stderr
+	let pushed = if ($w.dir | path join crane.log | path exists) { open --raw ($w.dir | path join crane.log) | lines | where {|l| $l | str starts-with "push " } } else { [] }
+	assert equal ($pushed | length) 0 "nothing was pushed"
+	let renewals = (calls-by $w ($w.pusher | path basename) | where {|c| $c | str starts-with "patch lease registry-lease-" })
+	assert equal ($renewals | length) 4 "the push identity's renewal before the build, then the three tries of the one before the push"
+	rm -rf $w.dir
+}
+
+def test_a_tenants_database_base_is_not_copied_when_the_renewal_before_it_is_refused [] {
+	print "test a tenant's build renews the lease before it copies the database base: a renewal refused there leaves the six images pushed and the base uncopied..."
+	let w = (tenant-world)
+	# the renewal before the build, then one before each of the six archives, then the one before the base copy
+	"8" | save -f ($w.state | path join lease_patch_fail_from)
+	let r = (tenant-release $w)
+	assert ($r.exit_code != 0) "the release stops"
+	assert (has $r.stderr "kubectl patch lease") $r.stderr
+	let crane = (open --raw ($w.dir | path join crane.log))
+	assert equal ($crane | lines | where {|l| $l | str starts-with "push " } | length) 6 "every image was pushed"
+	assert (not ($crane | str contains "copy --insecure")) "the base was not copied"
+	rm -rf $w.dir
+}
+
+def test_a_tenants_bake_that_fails_says_so_and_names_the_failed_step [] {
+	print "test a tenant's bake that fails (run under its limit) fails the release saying so, with the failed step's lines, and pushes nothing..."
+	let w = (tenant-world)
+	"#7 0.4 getaddrinfo ENOTFOUND jsr.io\n#7 ERROR: process did not complete successfully: exit code: 255\n" | save -f ($w.dir | path join bake_fail)
+	let r = (tenant-release $w)
+	assert ($r.exit_code != 0) "the release stops"
+	assert (has $r.stderr "docker buildx bake on the tenants' buildkitd failed") $r.stderr
+	assert (has $r.stderr "the failed step, #7") $r.stderr
+	assert (has $r.stderr "getaddrinfo ENOTFOUND jsr.io") $r.stderr
+	assert (not (has $r.stderr "did not finish in")) "the limit did not do it"
+	assert (not ($w.dir | path join crane.log | path exists)) "nothing was pushed"
+	rm -rf $w.dir
+}

@@ -581,3 +581,34 @@ def test_a_staging_that_cannot_set_the_files_times_lends_and_makes_no_upload_id 
 	assert equal (open --raw ($w.dir | path join buildx_node_id) | str trim) $kept "with times again, the kept ID is lent"
 	rm -rf $w.dir
 }
+
+def test_a_local_push_renews_the_lease_before_each_archive_and_the_base_copy [] {
+	print "test a local build's push renews the registry lease before every archive it pushes, so a renewal refused after the first one stops it with the rest unpushed..."
+	let w = (sandbox)
+	local-builder $w
+	# the first renewal is the one before the push, the second the one before the first archive, the third is refused
+	"3" | save -f ($w.state | path join lease_patch_fail_from)
+	let r = (in-world $w $release_nu --app $w.app)
+	assert ($r.exit_code != 0) "the release stops"
+	assert (has $r.stderr "kubectl patch lease") $r.stderr
+	let pushes = (open --raw ($w.dir | path join crane.log) | lines | where {|l| $l | str starts-with "push " })
+	assert equal ($pushes | length) 1 "one archive was pushed, not all six"
+	rm -rf $w.dir
+}
+
+def test_a_local_push_renews_the_lease_before_it_copies_the_database_base [] {
+	print "test a local build whose database stage sits on a pinned base renews the lease before it copies that base: a renewal refused there leaves the six images pushed and the base uncopied..."
+	let w = (sandbox)
+	local-builder $w
+	# the staged app has a database stage that only copies SQL onto a base pinned by digest (the fake compose answers it, as for a tenant's)
+	cp (release-input fixtures/game/Dockerfile.database) ($w.app | path join Dockerfile.database)
+	# the renewal before the push, then one before each of the six archives, then the one before the base copy
+	"8" | save -f ($w.state | path join lease_patch_fail_from)
+	let r = (in-world $w $release_nu --app $w.app)
+	assert ($r.exit_code != 0) $"($r.stdout)\n($r.stderr)"
+	assert (has $r.stderr "kubectl patch lease") $r.stderr
+	let crane = (open --raw ($w.dir | path join crane.log))
+	assert equal ($crane | lines | where {|l| $l | str starts-with "push " } | length) 6 "every image was pushed"
+	assert (not ($crane | str contains "copy --insecure")) "the base was not copied"
+	rm -rf $w.dir
+}

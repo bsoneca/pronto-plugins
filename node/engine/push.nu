@@ -60,10 +60,11 @@ def buildx-hint [output: string]: nothing -> string {
 
 # Each service's OCI archive (`<out>/<svc>.tar`, what a bake with `output=type=oci` wrote) extracted and pushed with crane to
 # `<registry>/<repo>:<tag>`. Answers [{svc, repo, digest}], the digest being the one crane reports for what it pushed.
-def push-archives [out: string, registry: string, items: list, tag: string]: nothing -> list {
+def push-archives [out: string, registry: string, items: list, tag: string, renew: closure]: nothing -> list {
 	# a loop, not `each`: an error raised in a closure reaches the caller as "Eval block failed", without its message
 	mut pushed = []
 	for i in $items {
+		do $renew
 		let layout = ($out | path join $i.svc)
 		mkdir $layout
 		^tar -xf ($out | path join $"($i.svc).tar") -C $layout
@@ -91,7 +92,9 @@ const no_remote_cache = ["--set" "*.cache-from=" "--set" "*.cache-to="]
 
 # How long one batch of the node's bake may run. A frontend that starts and never speaks has no timer in the builder, and a release job has none
 # either, so without this a stuck bake holds the release for as long as the job lives.
-const bake_limit = 60min
+# 55 minutes, not 60: the registry lease holds 3600 s and a renewal is refused within 30 s of its end, so a batch that ran to 60 minutes would push its images
+# and then fail at the next renewal. The limit and that margin must fit inside the lease, with room for the renewal before the try (a case holds it).
+export const bake_limit = 55min
 
 # Runs `bash -c` of this on a command, as `bounded <seconds> <flag file> <command...>`: the command in a process group of its own (job control), its stdin
 # and both of its outputs as they come, then one last line, `@@bounded <exit code> <1 when the limit stopped it>`. After the limit the group
@@ -261,9 +264,11 @@ export def discard-local [built: any] {
 export def push-built [built: record, node: record, fwd: record, services: list<string>, tag: string, lease: string = ""]: nothing -> record {
 	let app = $node.name
 	let registry = $"127.0.0.1:($fwd.registry)"
+	# the release's lease renewed before each archive and before the base copy: a push of many images can outlive the hold (nothing when there is no lease)
+	let renew = {|| if $lease != "" { registry lease-renew-tries $node.build $lease } }
 	mut result = {}
 	for attempt in 1..2 {
-		let pushed = (push-archives $built.out $registry ($services | each {|s| {svc: $s, repo: $"($app)-($s)"} }) $tag)
+		let pushed = (push-archives $built.out $registry ($services | each {|s| {svc: $s, repo: $"($app)-($s)"} }) $tag $renew)
 		let lost = (registry lost-images $registry ($pushed | each {|p| {repo: $p.repo, digest: $p.digest} }))
 		if ($lost | is-empty) { $result = (built-record $pushed $registry $tag); break }
 		let names = ($lost | each {|i| $"($i.repo)@($i.digest)" } | str join ", ")
@@ -273,6 +278,7 @@ export def push-built [built: record, node: record, fwd: record, services: list<
 		if $why != "" { error make {msg: $"registry lost ($names): ($why)"} }
 	}
 	# The primary runs the database's base where the stage only copies files onto it (PRONTO-615).
+	if $built.base != null { do $renew }
 	if $built.base == null { $result } else { $result | insert "database-base" (render database-base-copy $built.base $app $registry) }
 }
 
@@ -603,7 +609,10 @@ const bake_retry_pause = 30sec
 # say, and a second try over it is useless). `limit` is the one clock of all of a batch's tries and pauses. A batch's metadata file is read only
 # after the try that wrote it succeeded; a batch already built is not baked again. Answers {merged: the digests of all batches, output: the lines
 # of the batches built and of the failed try}, or fails with the error `images` has always given.
-export def bake-batches [work: string, staged: string, fwd: record, batches: list<list<string>>, argv: closure, limit: duration, pause: duration]: nothing -> record {
+# `renew` (a closure) renews the release's registry lease and is run before every try: the first of each batch and each one after a pause, so a
+# batch begins on a hold of its own and a retry never runs on what the batches before it left. A release that cannot renew it (the lease is gone, another
+# holds it, or its hold ran out: registry.nu's `lease-renew-tries`: three attempts for an API error, none for a lease lost) fails here, before another build, and says why.
+export def bake-batches [work: string, staged: string, fwd: record, batches: list<list<string>>, argv: closure, limit: duration, pause: duration, renew: closure]: nothing -> record {
 	mut merged = {}
 	mut output = ""
 	for batch in ($batches | enumerate) {
@@ -614,6 +623,8 @@ export def bake-batches [work: string, staged: string, fwd: record, batches: lis
 		loop {
 			$tries += 1
 			rm -f $part
+			let try_number = $tries
+			try { do $renew } catch {|e| error make {msg: $"the registry lease could not be renewed before try ($try_number) of batch ($batch.index + 1) of ($batches | length) \(($batch.item | str join ', ')\), so nothing more is built: ($e.msg)"} }
 			let left = ($deadline - (date now))
 			let rb = if $left < 2sec { {exit_code: 1, timed_out: true, output: ""} } else {
 				do { cd $staged; run-bounded $left (open --raw ($work | path join release.compose.yaml)) (do $argv $part $batch.item) }
@@ -672,7 +683,9 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 				# to 50 s and ended in an http2 PROTOCOL_ERROR that cancelled every job ("no such job", 2026-12-10, twice). The batches' metadata are merged
 				# into `meta`, as one bake would have written it.
 				let argv = {|part batch| [docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$no_remote_cache ...$sets ...$batch] }
-				let built = (bake-batches $work $staged $fwd ($services | chunks $bake_batch) $argv $bake_limit $bake_retry_pause)
+				let built = (bake-batches $work $staged $fwd ($services | chunks $bake_batch) $argv $bake_limit $bake_retry_pause {|| if $lease != "" { registry lease-renew-tries $node.build $lease } })
+				# the hold renewed again as the bake ends, so the check of what was pushed, a restart and the base copy start on a fresh one
+				if $lease != "" { registry lease-renew-tries $node.build $lease }
 				let r = {stdout: $built.output, stderr: ""}
 				let merged = $built.merged
 				$merged | to json | save -f $meta
@@ -771,7 +784,7 @@ export def tenant-database-base [app_dir: string, node: record, services: list<s
 # port-forward to the registry pod, to `<registry>/<namespace>/<app>-<service>:<tag>`. An untrusted Dockerfile never reaches the operator's
 # buildkitd, which has no sandbox and could overwrite any image in the registry. A lost image after the push is an error: a tenant's
 # release cannot restart the registry. Answers {<svc>: {tag, digest}}, the database's tag being its Postgres major.
-export def tenant-images [app_dir: string, node: record, services: list<string>, tag: string, push_kubeconfig: string]: nothing -> record {
+export def tenant-images [app_dir: string, node: record, services: list<string>, tag: string, push_kubeconfig: string, lease: string = ""]: nothing -> record {
 	let app = $node.name
 	let ns = $node.namespace
 	# a service is a build target and a path under the staging folder: a name, never an option or a path (a Node a release.cue exports itself
@@ -789,15 +802,21 @@ export def tenant-images [app_dir: string, node: record, services: list<string>,
 		let sets = ($services | each {|s| ["--set" $"($s).output=type=oci,dest=($out)/($s).tar" "--set" $"($s).tags="] } | flatten)
 		with-remote-builder $work $node.tenant.buildkit {|builder|
 			with-env {SOURCE_DATE_EPOCH: "0"} {
-				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^env -i ...(render tenant-env) $"BUILDX_CONFIG=($env.BUILDX_CONFIG)" (which docker | first | get path) buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" --set $"*.args.BUILDKIT_CACHE_MOUNT_NS=($ns)" ...$no_remote_cache ...$sets -- ...$services } | complete)
-				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the tenants' buildkitd failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))"} }
+				let argv = [env -i ...(render tenant-env) $"BUILDX_CONFIG=($env.BUILDX_CONFIG)" (which docker | first | get path) buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" --set $"*.args.BUILDKIT_CACHE_MOUNT_NS=($ns)" ...$no_remote_cache ...$sets -- ...$services]
+				let r = (do { cd $staged; run-bounded $bake_limit (open --raw ($work | path join release.compose.yaml)) $argv })
+				let tail = ($r.output | lines | last 40 | str join (char nl))
+				if $r.timed_out { error make {msg: $"docker buildx bake on the tenants' buildkitd did not finish in ($bake_limit) and was stopped, with everything it had started: run the release again.\n($tail)"} }
+				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the tenants' buildkitd failed:\n($tail)(failed-step $r.output)"} }
 			}
 		}
 		let pushed = (tenant with-registry-forward $push_kubeconfig {|port|
 			let registry = $"127.0.0.1:($port)"
-			let built = (push-archives $out $registry ($services | each {|svc| {svc: $svc, repo: $"($ns)/($app)-($svc)"} }) $tag)
+			# as the push identity (this runs inside the forward's): before each archive, since the bake may have taken most of the hold, and before the base copy
+			let renew = {|| if $lease != "" { registry lease-renew-tries $node.build $lease } }
+			let built = (push-archives $out $registry ($services | each {|svc| {svc: $svc, repo: $"($ns)/($app)-($svc)"} }) $tag $renew)
 			# The approved base, the engine's own ref, copied to the tenant's path under its Postgres major, and read back at the digest the engine approved.
 			let base_pushed = if $approved_base == null { null } else {
+				do $renew
 				let repo = $"($ns)/($app)-database-base"
 				let copy = (^crane copy --insecure $approved_base.ref $"($registry)/($repo):($approved_base.major)" | complete)
 				if $copy.exit_code != 0 { error make {msg: $"crane copy ($approved_base.ref) to the node's registry: ($copy.stderr | str trim)"} }

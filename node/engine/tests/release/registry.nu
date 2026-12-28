@@ -1023,3 +1023,42 @@ def test_the_registry_restarts_after_its_collection_when_it_caches_blobs [] {
 	assert (not ((calls $w) | any {|c| ($c | str contains "garbage-collect") or ($c | str starts-with "rollout") })) "an open upload stops the collection"
 	rm -rf $w.dir
 }
+
+def test_a_release_that_cannot_renew_its_lease_while_it_waits_for_a_collection_deletes_it [] {
+	print "test a lease whose renewal fails while it waits out a collection is tried three times and deleted before the error goes on, not left to block the collection..."
+	let w = (sandbox)
+	let build = "{registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}"
+	let use = $"use ($engine_dir | path join registry.nu); let build = ($build);"
+	# a collector's lock of a 7 s hold: still held at the first look, past its hold at the second, so the wait ends with a renewal
+	seed-lease $w registry-gc-lock collector-other 0 --duration 7
+	"" | save -f ($w.state | path join lease_patch_fail)
+	let r = (in-world $w -c $"($use) registry lease-acquire $build aprende aprende")
+	assert ($r.exit_code != 0) "the wait fails"
+	assert (has $r.stderr "ServiceUnavailable") $r.stderr
+	assert equal ((calls $w) | where {|c| $c | str starts-with "patch lease registry-lease-" } | length) 3 "three tries"
+	assert equal (ls ($w.state | path join lease) | get name | path basename | where {|n| $n | str starts-with "registry-lease-" }) [] "its own lease is not left behind"
+	rm -rf $w.dir
+	# a delete that fails too is said beside the renewal's error, not in place of it
+	let v = (sandbox)
+	seed-lease $v registry-gc-lock collector-other 0 --duration 7
+	"" | save -f ($v.state | path join lease_patch_fail)
+	"" | save -f ($v.state | path join lease_delete_fail)
+	let q = (in-world $v -c $"($use) registry lease-acquire $build aprende aprende")
+	assert ($q.exit_code != 0) "the wait fails"
+	assert (has $q.stderr "ServiceUnavailable") $"the renewal's error is kept: ($q.stderr)"
+	assert (has $q.stderr "was not deleted either") $q.stderr
+	assert (has $q.stderr "Forbidden") $q.stderr
+	rm -rf $v.dir
+}
+
+def test_a_release_whose_read_of_the_collection_lock_fails_deletes_its_lease [] {
+	print "test a lease whose read of the collection lock fails is deleted before the read's error goes on, so none is left behind..."
+	let w = (sandbox)
+	let build = "{registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry', collect: 'on'}}"
+	"" | save -f ($w.state | path join read_fail_cluster)
+	let r = (in-world $w -c $"use ($engine_dir | path join registry.nu); let build = ($build); registry lease-acquire $build aprende aprende")
+	assert ($r.exit_code != 0) "the wait fails"
+	assert (has $r.stderr "TLS handshake timeout") $r.stderr
+	assert equal (ls ($w.state | path join lease) | get name | path basename | where {|n| $n | str starts-with "registry-lease-" }) [] "its own lease is not left behind"
+	rm -rf $w.dir
+}
