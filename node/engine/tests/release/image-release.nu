@@ -21,6 +21,11 @@ def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	for svc in [database crud electric auth caddy migrate] {
 		assert (has $bake.0 $"--set ($svc).tags=127.0.0.1:5000/aprende-($svc):release") $"($svc) is tagged as the node names it"
 	}
+	# the images only go to the registry: each service's one output is the registry (the compose project's default `docker` output would also load a tar
+	# into the local daemon), and no `*.output` pushes a target a service only builds from
+	let outputs = ($bake.0 | split row " " | where {|w| $w =~ '\.output=' })
+	assert equal ($outputs | sort) ([database crud electric auth caddy migrate] | each {|svc| $"($svc).output=type=registry" } | sort) "one registry output per service and nothing else"
+	assert (not (has $bake.0 "type=docker")) "no service loads its image into the local daemon"
 	# the buildkitd's own cache, not a registry's: bake is told to empty the lists the compose project names (PRONTO-740), and names no source
 	assert (has $bake.0 "--set *.cache-from= --set *.cache-to=") "the project's cache-from and cache-to are emptied"
 	assert (not ($bake.0 =~ 'cache-(from|to)=\S')) "the buildkitd's own cache, not the registry's"

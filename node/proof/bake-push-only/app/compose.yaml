@@ -1,0 +1,29 @@
+# A made-up app: two services built on one dependency target, as the engine's compose projects are. Each service's output is the
+# project's default (`type=docker` unless BAYT_COMPOSE_OUTPUT says otherwise), as the generated compose files of the apps set it;
+# the dependency target is `cacheonly`, as `bake --print` shows the apps' dependency targets.
+name: bakeproof
+services:
+  base:
+    build:
+      context: .
+      dockerfile: Dockerfile.base
+      x-bake:
+        output: type=cacheonly
+  web:
+    image: probe-web
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      additional_contexts:
+        base: service:base
+      x-bake:
+        output: type=${BAYT_COMPOSE_OUTPUT:-docker}
+  api:
+    image: probe-api
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+      additional_contexts:
+        base: service:base
+      x-bake:
+        output: type=${BAYT_COMPOSE_OUTPUT:-docker}
