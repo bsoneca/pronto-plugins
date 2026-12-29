@@ -41,7 +41,7 @@ The first check compares the APK to the web fixture. The second checks the nativ
 sh "$REPO/react-native/test/gallery.sh" "$(mktemp -d)/gallery" "$OMNISHELL"
 ```
 
-A last argument `divkit` builds the same page on the default host, without the React bundle, and checks that its packaged pictures are drawn.
+A last argument `divkit` builds the same page on the default host, without the React bundle, and checks its layout and that its packaged pictures are drawn.
 
 ## Scope
 

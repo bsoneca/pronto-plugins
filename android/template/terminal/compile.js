@@ -1228,11 +1228,13 @@ function containerElement(el, st, pctx, C, kind) {
   if (before) items.unshift(anonText({ text: before, ranges: [] }, st, childCtx, C, id + "_b"));
   if (after) items.push(anonText({ text: after, ranges: [] }, st, childCtx, C, id + "_a"));
 
-  if (kind === "flex") items = autoMarginSpacers(el, items, childCtx.kind === "row", C, id);
   if (reverse) items.reverse();
+  if (kind === "flex") items = autoMarginSpacers(el, items, childCtx.kind === "row", C, id);
   if (!items.length && !b.visible) return [];
   div.items = items;
-  if (kind === "flex" && div.orientation === "vertical" && div.height.min_size) fillColumn(div);
+  // A layer pinned at its top and bottom has a height of its own.
+  const pinned = C.pinned.has(el) && fixedLayer(st, C).v.both;
+  if (kind === "flex" && div.orientation === "vertical" && div.height.min_size && !pinned) fillColumn(div);
   return [interact(div, el, C, "container")];
 }
 
@@ -1242,7 +1244,24 @@ function containerElement(el, st, pctx, C, kind) {
 function fillColumn(div) {
   const items = div.items;
   const child = items[0];
-  if (items.length === 1 && child.height?.weight && child.orientation === "vertical") {
+  const spacer = (d) => d.height?.weight && d.id?.startsWith(div.id + "_s");
+  if (items.some(spacer)) {
+    // A height that is measured again as an exact one is shared among weights, and content taller than it must not be spaced apart.
+    if (div.height.max_size || div.aspect) return;
+    // Automatic margins: what stands between them moves as one, and the free height is shared among those groups.
+    // An empty group stands for a margin at an edge. Gaps are only between items, so they are margins here.
+    // A group does not clip, or it would cut the shadows of its items.
+    const gap = div.item_spacing || 0;
+    const groups = [[]];
+    for (const d of items) if (spacer(d)) groups.push([]); else groups.at(-1).push(d);
+    const first = groups.findIndex((g) => g.length);
+    div.items = groups.map((g, i) => ({
+      type: "container", orientation: "vertical", width: { type: "match_parent" }, height: { type: "wrap_content" }, item_spacing: gap, clip_to_bounds: false,
+      ...(gap && g.length && i > first && { margins: { top: gap } }), items: g,
+    }));
+    delete div.item_spacing;
+    div.content_alignment_vertical = "space-between";
+  } else if (items.length === 1 && child.height?.weight && child.orientation === "vertical") {
     const inset = (p) => (p?.top || 0) + (p?.bottom || 0);
     const value = div.height.min_size.value - inset(div.paddings) - inset(child.margins);
     if (value <= 0) return;
@@ -1278,7 +1297,8 @@ function autoMarginSpacers(el, items, row, C, parentId) {
   const spacer = (key) => ({ type: "container", id: parentId + "_s" + key, width: row ? { type: "match_parent", weight: 1 } : { type: "wrap_content" }, height: row ? { type: "wrap_content" } : { type: "match_parent", weight: 1 }, items: [] });
   let k = 0;
   for (const d of items) {
-    const n = byId.get(d.id);
+    // A child with a border or a bevel lies in a wrapper (decorate, bevel).
+    const n = byId.get(d.id?.replace(/_[wb]$/, ""));
     if (n) {
       const p = C.style(n).p;
       // Flex growth takes the free space first. A spacer would compete with

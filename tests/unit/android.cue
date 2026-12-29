@@ -25,6 +25,25 @@ cases: {
 		{value: "$", holds: {height: {type: "wrap_content", min_size: {value: 748}}, content_alignment_vertical: "space-between", items: [{item_spacing: 16, items: [{text: "title"}, {text: "body", height: {type: "wrap_content"}}]}, {text: "next"}]}},
 	]}
 
+	"automatic margins share the free height of a column with a minimum": {suite: "android", steps: [
+		{call: "android.render", args: ["<div><b>a</b><b>b</b><b class=\"m\">c</b><b>d</b></div>", "div { display:flex; flex-direction:column; justify-content:center; gap:8px; min-height:200px } .m { margin-block:auto }"]},
+		{get: "items.0"},
+		{value: "$", holds: {height: {type: "wrap_content", min_size: {value: 200}}, content_alignment_vertical: "space-between", items: [
+			{item_spacing: 8, clip_to_bounds: false, items: [{text: "a"}, {text: "b"}]},
+			{margins: {top: 8}, height: {type: "wrap_content"}, items: [{text: "c"}]},
+			{margins: {top: 8}, items: [{text: "d"}]},
+		]}, why: "DivKit shares no height among weights under a minimum, so it spaces the groups between the margins"},
+		{pick: ["item_spacing", "items.length"], expect: [null, 3], why: "the gap is not counted twice"},
+		{call: "android.render", args: ["<div><b>a</b></div>", "div { display:flex; flex-direction:column; gap:8px; min-height:200px } b { margin-block:auto }"]},
+		{pick: ["items.0.items.length", "items.0.items.0.items.length", "items.0.items.1.items.0.text", "items.0.items.1.margins", "items.0.items.2.items.length"], expect: [3, 0, "a", null, 0], why: "an only child stands halfway, between two empty groups"},
+		{call: "android.render", args: ["<div><b>a</b><b>b</b></div>", "div { display:flex; flex-direction:row-reverse } b:first-child { margin-right:auto }"]},
+		{pick: ["items.0.items.0.text", "items.0.items.1.text", "items.0.items.2.width.weight"], expect: ["b", "a", 1], why: "in a reversed row a right margin is still on the right"},
+		{call: "android.render", args: ["<div><b>a</b></div>", "div { display:flex; flex-direction:column; min-height:100px; max-height:200px } b { height:240px; margin-block:auto }"]},
+		{pick: ["items.0.content_alignment_vertical", "items.0.items.length", "items.0.items.1.text"], expect: [null, 3, "a"], why: "spacing apart content taller than a capped column would draw it over itself"},
+		{call: "android.render", args: ["<div><b>a</b><p>b</p></div>", "div { display:flex; flex-direction:column; min-height:200px } p { margin:auto 0 0; border-top:1px solid #000 }"]},
+		{pick: ["items.0.items.length", "items.0.items.1.items.0.items.0.type", "items.0.items.1.items.0.items.1.text"], expect: [2, "separator", "b"], why: "a child with a border keeps its automatic margin"},
+	]}
+
 	"a packaged fallback font and tiled stripes follow the sheet": {suite: "android", steps: [
 		{call: "android.render", args: ["<p>hello</p>", "p { font-family: Missing, 'Round Face', sans-serif; background-image: linear-gradient(#aaa 1px, transparent 1px); background-size: 24px 20px }", {fonts: ["round face"], height: 50}]},
 		{pick: ["items.0.font_family", "items.0.background.0.color_map.4.position", "items.0.background.0.color_map.11.position", "whats"], expect: ["round face", 0.4, 1, []]},
