@@ -93,8 +93,10 @@ setups: [Name=string]: #Setup & {name: Name}
 	// The `pr` accounts by login, which their default port base is ranked by; and their bases, none shared.
 	_prLogins: list.SortStrings([for l, a in accounts if a.role == "pr" {l}])
 	_portBasesOnce: true & list.UniqueItems([for _, a in accounts if a.role == "pr" {a.portBase}])
-	// The loopback ports a `pr` runner's hook probes, which must refuse a connection (PRONTO-1093): what the applier listens on that a pull request's code must not reach (Ollama,
-	// adb). The hook cannot tell a closed port from a rule that is not loaded unless something listens, so these are the services that do; the packet filter is what keeps the rest out.
+	// The loopback ports a `pr` runner's hook also probes, which must refuse a connection (PRONTO-1093): what the applier listens on that a pull request's code must not reach (Ollama, adb, the
+	// tunnel). The hook proves the filter itself with listeners of its own (host.cue): one on `probeOutside`, outside every account's range, which its own connection must not reach, and one at the end of
+	// the account's range, which it must.
+	probeOutside: *49151 | (#Port & >48999)
 	probePorts: *[11434, 5037] | [#Port, ...#Port]
 	// The packet filter anchor that holds the `pr` accounts' rules (host.cue's `pf`) and the file it loads from. macOS's /etc/pf.conf evaluates only `anchor "com.apple/*"`, so an
 	// anchor of another name would load and never match; the file's name is ours.

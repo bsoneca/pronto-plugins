@@ -587,8 +587,22 @@ function pfCommands(plan, ctx) {
   ];
 }
 
+/**
+ * The packet filter taken off, for `remove`: its rules name accounts by login, so once the setup's runners are gone the filter goes too, rather than stay for a boot that fails
+ * on a login the machine no longer has (an unknown login fails the whole anchor). The anchor is flushed, the daemon unloaded, both files removed; pf itself stays enabled.
+ */
+function pfRemoveCommands(plan) {
+  const { rules, daemon, anchor } = plan.pf;
+  return [
+    { ...macRoot('launchctl', 'bootout', `system/${daemon.label}`), tolerate: true },
+    { ...macRoot('pfctl', '-a', anchor, '-F', 'rules'), tolerate: true },
+    macRoot('rm', '-f', daemon.path, rules.path),
+  ];
+}
+
 export function stepCommands(plan, name, step, ctx) {
   if (step === 'pf') return pfCommands(plan, ctx);
+  if (step === 'pf-remove') return pfRemoveCommands(plan);
   if (plan.service === 'systemd') return linuxCommands(plan, name, step, ctx);
   const r = plan.host[name];
   const root = macRoot;

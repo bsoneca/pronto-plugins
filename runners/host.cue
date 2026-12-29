@@ -198,11 +198,14 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					mode:  "644"
 					text: strings.Join([
 						"# Generated from the setup (pronto-plugins runners/host.cue), root:wheel 644: do not edit. Loaded into the anchor \(setup.pf.anchor) by \(setup.pf.label) (PRONTO-1093).",
-						"# A pr account connects to loopback and to this machine's own address only on its own ports; its other connections there are refused.",
+						"# A pr account opens TCP connections to loopback and to this machine's own address only on its own ports, and sends no UDP there outside them; the rest is refused.",
 						for l in _prUsers {
 							strings.Join([
 								"pass out quick proto { tcp udp } from any \(pf._to) port \(_prSet[l].portBase):\(_prSet[l].portBase+_prSet[l].portSlots*100-1) user \(l)",
-								"block return out quick proto { tcp udp } from any \(pf._to) user \(l)",
+								// New TCP connections only: a stack's own reply (its SYN-ACK from a port of its range to the client's ephemeral port) goes out of lo0 too, and must pass. A pass for source
+								// ports of the range would let a job choose its source port and reach any listener, so UDP, which has no handshake, is blocked outright.
+								"block return out quick proto tcp from any \(pf._to) flags S/SA user \(l)",
+								"block return out quick proto udp from any \(pf._to) user \(l)",
 							], "\n")
 						},
 						"",
@@ -371,7 +374,26 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					"    \(strings.Join(setup.forbiddenGroups, "|"))) fail \"in group $g\";;",
 					"  esac",
 					"done",
-					// Its code must not reach what the owner listens on (the packet filter's, host.cue's `pf`): a port that answers refuses the job. (A port nothing listens on proves nothing, so these are the services that do.)
+					// The filter is proven on every job, whoever is listening: the hook opens a listener of its own on a port outside the account's range (it must be refused when the hook connects to it) and one at the end
+					// of the range (it must be accepted: the filter must not break the account's own stacks). A listener that cannot be opened refuses the job; both are stopped by their pids on exit.
+					"probe_pids=",
+					"trap '[ -z \"$probe_pids\" ] || kill $probe_pids 2>/dev/null || true' EXIT",
+					"listen() {",
+					"  /usr/bin/nc -l 127.0.0.1 \"$1\" >/dev/null 2>&1 </dev/null &",
+					"  pid=$!",
+					"  probe_pids=\"$probe_pids $pid\"",
+					"  i=0",
+					"  while ! /usr/sbin/lsof -nP -a -p \"$pid\" -iTCP:\"$1\" -sTCP:LISTEN >/dev/null 2>&1; do",
+					"    i=$((i+1))",
+					"    [ $i -lt 20 ] || fail \"cannot open a listener on 127.0.0.1:$1 (PRONTO-1093)\"",
+					"    /bin/sleep 0.1",
+					"  done",
+					"}",
+					"listen \(setup.probeOutside)",
+					"listen \(setup.accounts[r.user].portBase+setup.accounts[r.user].portSlots*100-1)",
+					"/usr/bin/nc -z -G 1 127.0.0.1 \(setup.probeOutside) >/dev/null 2>&1 && fail \"loopback filter not loaded (PRONTO-1093): a connection to the account's own listener on 127.0.0.1:\(setup.probeOutside) was not refused\"",
+					"/usr/bin/nc -z -G 1 127.0.0.1 \(setup.accounts[r.user].portBase+setup.accounts[r.user].portSlots*100-1) >/dev/null 2>&1 || fail \"own range blocked (PRONTO-1093): a connection to the account's own listener on 127.0.0.1:\(setup.accounts[r.user].portBase+setup.accounts[r.user].portSlots*100-1) was refused\"",
+					// Its code must not reach what the owner listens on (the packet filter's, host.cue's `pf`): a port that answers refuses the job. (Extra to the listeners above: these are the services the owner really runs.)
 					"for p in \(strings.Join([for p in setup.probePorts {"\(p)"}], " ")); do",
 					"  /usr/bin/nc -z -G 1 127.0.0.1 \"$p\" >/dev/null 2>&1 && fail \"loopback reachable (PRONTO-1093): port $p\"",
 					"done",

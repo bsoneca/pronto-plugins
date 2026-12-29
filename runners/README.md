@@ -175,15 +175,27 @@ jobs:
     of one, and the bases never repeat): its daemon gets them as `STACK_PORT_BASE` and `STACK_SLOTS` (pronto's
     `tests/slot.ts`), so its stacks listen there. The plan's `pf` is a root-owned anchor file (`pf.file`,
     `/etc/pf.anchors/com.bsoneca.pronto-runners`) with, for each such account, a `pass out quick` to
-    loopback and the machine's own address on its ports and a `block return out quick` to the rest of them,
+    loopback and the machine's own address on its ports, a `block return out quick proto tcp ... flags S/SA`
+    (new connections only: a stack's own reply, its SYN-ACK from a port of its range to the client's
+    ephemeral port, also leaves lo0 and must pass) and a `block return out quick proto udp` to the rest of them,
     matched by the connecting socket's `user`: no rule names another account, so the applier's traffic is
-    untouched. A LaunchDaemon (`pf.label`) loads it at boot with `pfctl -E -a <anchor> -f <file>`. The anchor is
+    untouched. Passing traffic by source port instead would let a job pick its source port and reach Ollama.
+    So UDP replies on loopback outside the range stay blocked: no pr stack may need them (nothing in this
+    repository opens a UDP socket; the apps' stacks are pronto's to check). A LaunchDaemon (`pf.label`) loads it at boot with `pfctl -E -a <anchor> -f <file>`. The anchor is
     `com.apple/250.pronto-runners` (`pf.anchor`) because /etc/pf.conf, which macOS rewrites and `apply` never
     edits, evaluates only `anchor "com.apple/*"`; an anchor of another name loads and matches nothing. `apply`
     writes both files as root:wheel 644, parses the rules (`pfctl -n`) and starts the daemon, after every `pr`
     account exists and before any daemon of one starts. UDP to DNS and mDNS goes through the system's own
     socket (root's), which no rule matches. A pull request's job that needs a listener of the applier's on
-    loopback now fails; the probe makes it loud. `remove` leaves the filter: unload it as below.
+    loopback now fails; the probe makes it loud. The rules name accounts by login, and an unknown login fails the
+    whole anchor: so `apply` writes them again whenever the setup's `pr` accounts change (it compares the file with
+    the plan's), and `remove` takes the filter off with the runners (anchor flushed, daemon unloaded, files removed;
+    pf stays enabled). If a runner's daemon starts at boot before the filter is loaded, its hook refuses the job.
+  - **the hook proves the filter on every job**, whoever is listening: it opens a listener on 127.0.0.1 of its
+    own outside the account's range (`probeOutside`, 49151) and one at the end of the range, checks with `lsof`
+    that each is listening (else it refuses the job), requires its own connection to the first to be refused
+    (`loopback filter not loaded`) and to the second to succeed (`own range blocked`: the filter must not break
+    the account's stacks), and stops both by pid. `probePorts` are checked as well.
   - a `role: "trusted"` account runs what the runner `admits`: workflow files (at a ref, on
     events). Its hook refuses a `pull_request*` event, anything but a listed (workflow at its ref,
     event) pair of the runner's repository, and a home that is not mode 700. A trusted runner with
@@ -241,7 +253,7 @@ Nothing above was loaded on a machine. After the first `pr` account is applied (
 ```sh
 sudo pfctl -s info | head -1                              # Status: Enabled
 sudo pfctl -sr | grep 'anchor "com.apple/\*"'             # the main ruleset evaluates the anchor
-sudo pfctl -a com.apple/250.pronto-runners -sr            # per account: pass out quick ... port <base>:<base+999> user = <uid>, then block return out quick ... user = <uid>
+sudo pfctl -a com.apple/250.pronto-runners -sr            # per account: pass out quick ... port <base>:<base+portSlots*100-1> user = <uid>, then block return out quick ... user = <uid>
 nc -z -G 1 127.0.0.1 11434; echo $?                       # as the applier: 0 (Ollama answers), and Claude, local stacks keep working
 sudo -u <pr> nc -z -G 1 127.0.0.1 11434; echo $?          # 1, at once (block return); the same for 5037 and 2222
 sudo -u <pr> nc -z -G 1 "$(ipconfig getifaddr en0)" 11434; echo $?   # 1: the machine's own address too
@@ -249,11 +261,14 @@ python3 -m http.server <base-1> --bind 127.0.0.1 & echo $!   # the applier's lis
 sudo -u <pr> nc -z -G 1 127.0.0.1 <base-1>; echo $?       # 1
 kill <that pid>
 sudo -u <pr> python3 -m http.server <base> --bind 127.0.0.1 & echo $!   # its own range; note the pid
-sudo -u <pr> nc -z -G 1 127.0.0.1 <base>; echo $?         # 0
+sudo -u <pr> nc -z -G 1 127.0.0.1 <base>; echo $?         # 0: its own listener answers its own client (the reply, SYN-ACK to an ephemeral port, is not blocked)
+nc -z -G 1 127.0.0.1 <base>; echo $?                      # as the applier: 0, a connection to the pr account's listener works
+sudo -u <pr> nc -z -G 1 -p <base+5> 127.0.0.1 11434; echo $?   # 1: a source port inside its range does not let it through to Ollama
+kill <that pid>
 sudo launchctl print system/com.bsoneca.pronto-runners.pf | grep -E 'state|last exit'   # after a reboot: last exit code = 0, and the rules above are loaded again
 ```
 
-A `ci-light` job then passes its hook. To take the filter off: `sudo pfctl -a com.apple/250.pronto-runners -F rules`, `sudo launchctl bootout system/com.bsoneca.pronto-runners.pf`, and remove `/Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist` and `/etc/pf.anchors/com.bsoneca.pronto-runners` (pf stays enabled: `sudo pfctl -d` turns it off, which also stops macOS's own anchors).
+A `ci-light` job then passes its hook, which runs the same checks on every job (a filter that is not loaded, or one that blocks the account's own range, refuses it). To take the filter off: `sudo pfctl -a com.apple/250.pronto-runners -F rules`, `sudo launchctl bootout system/com.bsoneca.pronto-runners.pf`, and remove `/Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist` and `/etc/pf.anchors/com.bsoneca.pronto-runners` (pf stays enabled: `sudo pfctl -d` turns it off, which also stops macOS's own anchors).
 
 ## On Linux: a trusted runner
 

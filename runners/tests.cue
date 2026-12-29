@@ -108,8 +108,24 @@ setups: {
 			"own": repo: "shop"
 		}
 	}
+	// The same setup after ci-pr-b's runner and account are taken out of it: the rules name the two that are left, and nobody else (an account the machine no longer has fails the whole anchor).
+	"check-pf-removed": {
+		cluster: host: {}
+		github: owner: "acme"
+		accounts: {
+			"ci-pr-a": {role: "pr", portBase: 41000}
+			"ci-pr-c": {role: "pr", portBase: 47000, portSlots: 3}
+			bruno: {role: "owner", existing: true, group: "staff"}
+		}
+		prEnv: STACK_POOL: "/tmp/pronto-stacks-{user}"
+		hostRunners: {
+			"pr-a": {repo: "shop", user: "ci-pr-a"}
+			"pr-c": {repo: "shop", user: "ci-pr-c"}
+		}
+	}
 	"check-host": {
 		cluster: host: {}
+		github: owner: "acme"
 		github: owner: "acme"
 		hostRunners: {
 			"shop-mac": repo: "shop"
@@ -266,11 +282,14 @@ pf: {
 } & {
 	rules: [
 		"pass out quick proto { tcp udp } \(_pfTo) port 41000:41999 user ci-pr-a",
-		"block return out quick proto { tcp udp } \(_pfTo) user ci-pr-a",
+		"block return out quick proto tcp \(_pfTo) flags S/SA user ci-pr-a",
+		"block return out quick proto udp \(_pfTo) user ci-pr-a",
 		"pass out quick proto { tcp udp } \(_pfTo) port 42000:42999 user ci-pr-b",
-		"block return out quick proto { tcp udp } \(_pfTo) user ci-pr-b",
+		"block return out quick proto tcp \(_pfTo) flags S/SA user ci-pr-b",
+		"block return out quick proto udp \(_pfTo) user ci-pr-b",
 		"pass out quick proto { tcp udp } \(_pfTo) port 47000:47299 user ci-pr-c",
-		"block return out quick proto { tcp udp } \(_pfTo) user ci-pr-c",
+		"block return out quick proto tcp \(_pfTo) flags S/SA user ci-pr-c",
+		"block return out quick proto udp \(_pfTo) user ci-pr-c",
 	]
 	names: false
 	hooks: [true, true, true]
@@ -286,3 +305,11 @@ pf: {
 }
 // A setup with no pr account has no filter at all: the applier's own runners are not touched by it.
 pfNone: {real: plans["bsoneca-mac"].pf == _|_, trusted: plans["check-linux"].pf == _|_} & {real: true, trusted: true}
+
+// With one of the three taken out, the rules and the plan's accounts name the other two only.
+_pfLess: plans["check-pf-removed"]
+pfRemoved: {
+	accounts: _pfLess.pf.accounts
+	names:    strings.Contains(_pfLess.pf.rules.text, "ci-pr-b")
+	lines:    len([for l in strings.Split(_pfLess.pf.rules.text, "\n") if l != "" && !strings.HasPrefix(l, "#") {l}])
+} & {accounts: ["ci-pr-a", "ci-pr-c"], names: false, lines: 6}

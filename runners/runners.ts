@@ -400,7 +400,7 @@ if (plan.host) {
     // Where sudo needs a password the apply stops before anything runs, with the whole sequence, in order.
     const asRoot = todo.filter(needsSudo);
     if (asRoot.length && !(await sudoOk())) {
-      say(`${asRoot.map((s) => s.name ?? "the packet filter").filter((n, i, a) => a.indexOf(n) === i).join(", ")}: an account's runner is the system's: sudo asks for a password here.`);
+      say(`${asRoot.map((s) => s.do === "pf" ? "the packet filter" : s.name).filter((n, i, a) => a.indexOf(n) === i).join(", ")}: an account's runner is the system's: sudo asks for a password here.`);
       const made = new Set<string>();
       const printRestart = new Set<string>();
       console.log("  Run these as an administrator, in this order (apply drains and unregisters the old runner itself, once it can run sudo -n):");
@@ -586,6 +586,11 @@ if (plan.host) {
       say(`${name}: ${r.user ? `daemon as ${r.user}` : plan.service} ${state}; GitHub: ${gh.ok && gh.out ? gh.out : "not registered"}`);
     }
   } else if (verb === "remove") {
+    // The packet filter names the accounts by login: with the runners gone it goes too (an unknown login at the next boot would fail the whole anchor).
+    if (plan.pf && await sudoOk()) {
+      say("the packet filter taken off: its anchor flushed, its daemon unloaded, its files removed");
+      await exec(stepCommands(plan, "@pf", "pf-remove", {}));
+    } else if (plan.pf) say("the packet filter stays (sudo asks for a password): " + stepCommands(plan, "@pf", "pf-remove", {}).map(shell).join("; "));
     for (const [name, r] of Object.entries(runners)) {
       await svcOf(r).remove(r.service);
       if (r.user) {
