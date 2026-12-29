@@ -5,8 +5,10 @@ import android.content.res.Configuration
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
 import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -22,7 +24,9 @@ import com.facebook.react.soloader.OpenSourceMergedSoMapping
 import com.facebook.react.uimanager.SimpleViewManager
 import com.facebook.react.uimanager.ThemedReactContext
 import com.facebook.react.uimanager.annotations.ReactProp
+import com.facebook.react.views.scroll.ReactScrollView
 import com.facebook.soloader.SoLoader
+import kotlin.math.roundToInt
 import org.json.JSONObject
 
 private fun fonts(context: android.content.Context) =
@@ -60,6 +64,10 @@ class Screen(
     })
     // React lays its own view out whole, so the insets' padding goes on a parent.
     val view = FrameLayout(activity).apply { addView(requireNotNull(surface.view)) }
+    val scrollY get() = view.findViewWithTag<View>("pronto-page")?.scrollY ?: 0
+    // The number of the page's last scroll request met.
+    var scrollMet = 0
+        private set
     private var card = ""
 
     init {
@@ -89,7 +97,21 @@ class Screen(
         if (card.isNotEmpty()) host.currentReactContext?.emitDeviceEvent("prontoFrame", card)
     }
 
-    fun drawn() = onDrawn()
+    // The page asks for a place by number; a redraw with the same number leaves the reader where they are.
+    fun drawn(request: Int, y: Int) {
+        if (request == scrollMet) return onDrawn()
+        // Once the new page is mounted and laid out, and before it is seen: React Native runs a scroll command from
+        // JavaScript ahead of the mount of the same frame, on the page before.
+        OneShotPreDrawListener.add(view) {
+            view.findViewWithTag<ReactScrollView>("pronto-page")?.run {
+                abortAnimation()
+                scrollTo(0, (y * activity.resources.displayMetrics.density).roundToInt())
+            }
+            scrollMet = request
+            onDrawn()
+        }
+        view.invalidate()
+    }
     fun gesture(url: String) = onGesture(Uri.parse(url))
 
     fun input(variable: String, value: String) = onInput(variable.removePrefix("v_"), value)
@@ -110,7 +132,7 @@ class TerminalModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     override fun getName() = "ProntoTerminal"
     private fun screen(act: (Screen?) -> Unit) = reactApplicationContext.runOnUiQueueThread { act(Screen.current) }
     @ReactMethod fun ready() = screen { it?.send() }
-    @ReactMethod fun drawn() = screen { it?.drawn() }
+    @ReactMethod fun drawn(request: Double, y: Double) = screen { it?.drawn(request.toInt(), y.toInt()) }
     @ReactMethod fun gesture(url: String) = screen { it?.gesture(url) }
     @ReactMethod fun input(variable: String, value: String) = screen { it?.input(variable, value) }
 }

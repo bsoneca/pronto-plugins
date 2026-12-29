@@ -1,6 +1,6 @@
 // The page, drawn: on any DOM change the document compiles to a DivKit card and
 // goes to the host; a native gesture comes back as the DOM event it is on the web.
-import { dispatchGesture } from "./browser.js";
+import { dispatchGesture, scroll } from "./browser.js";
 import { compile, elementOf, idOf } from "./compile.js";
 
 // The sheets are the web's: the stylesheets the app's shell/index.html links, in its order, then
@@ -32,6 +32,8 @@ const readSheets = () => {
 let heard = 0;
 let waiting = false;
 let lastCard = "";
+// The last scroll the page asked for, not where the reader is since: that alone must not make a new card.
+let asked = { y: 0, n: 0 };
 const draw = () => {
   waiting = false;
   const live = [...document.querySelectorAll('link[rel~="stylesheet"], style')]
@@ -42,6 +44,7 @@ const draw = () => {
   if (fullscreen) card.pronto_display = "fullscreen";
   // A card is older than what a person typed since; the host tells by how many inputs the page had heard (Fields.kt).
   card.pronto_heard = heard;
+  card.pronto_scroll = { y: asked.y, n: asked.n };
   const json = JSON.stringify(card);
   for (const u of unsupported) reported.has(u) || (reported.add(u), console.warn("unsupported on Android:", u));
   if (json !== lastCard) { lastCard = json; __native_emit(json); }
@@ -105,6 +108,8 @@ globalThis.__domClick = (selector) => {
 };
 
 export async function startDisplay() {
+  scroll.moved = () => { asked = { y: scroll.y, n: scroll.n }; soon(); };
+  scroll.moved();
   await readSheets();
   new MutationObserver(soon).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
   soon();

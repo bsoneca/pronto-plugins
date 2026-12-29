@@ -6,6 +6,7 @@ import android.net.Uri
 import android.view.View
 import android.widget.ImageView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.OneShotPreDrawListener
 import androidx.core.widget.NestedScrollView
 import com.bumptech.glide.Glide
 import com.bumptech.glide.request.RequestOptions
@@ -31,6 +32,7 @@ import com.yandex.div.json.expressions.ExpressionResolver
 import com.yandex.div2.DivAction
 import com.yandex.div2.DivCustom
 import com.yandex.div2.DivData
+import kotlin.math.roundToInt
 import org.json.JSONObject
 
 // The page's cards, drawn by DivKit. Everything of the host that knows the renderer is here: MainActivity owns the
@@ -47,6 +49,10 @@ class Screen(
 ) {
     // The scrolling page, padded by MainActivity to keep the insets clear.
     val view: NestedScrollView
+    val scrollY get() = view.scrollY
+    // The number of the page's last scroll request met.
+    var scrollMet = 0
+        private set
     private val divView: Div2View
     // A field's variable lives here, not in a card: a redraw is a new card, and DivKit's reused
     // input keeps typing into the variable it was first bound to. So that variable is one that
@@ -85,6 +91,8 @@ class Screen(
     fun show(card: JSONObject) {
         val heard = card.optInt("pronto_heard")
         card.remove("pronto_heard")
+        val scroll = card.optJSONObject("pronto_scroll")
+        card.remove("pronto_scroll")
         val values = card.optJSONArray("variables")
         card.remove("variables")
         for (i in 0 until (values?.length() ?: 0)) {
@@ -104,6 +112,16 @@ class Screen(
             }
         }
         divView.setData(DivData(DivParsingEnvironment(ParsingErrorLogger.LOG), card), DivDataTag("screen"))
+        val request = scroll?.optInt("n") ?: scrollMet
+        if (request != scrollMet) {
+            // Once the new page is laid out, and before it is seen.
+            OneShotPreDrawListener.add(view) {
+                view.fling(0) // one still under way would carry the new page on
+                view.scrollTo(0, (scroll!!.optInt("y") * activity.resources.displayMetrics.density).roundToInt())
+                scrollMet = request
+            }
+            view.invalidate()
+        }
         onDrawn()
     }
 }
