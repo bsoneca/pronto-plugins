@@ -597,13 +597,31 @@ export def verify-door-guard [staged: string, services: list<string>] {
 # How many targets one bake builds at once (see `images`).
 const bake_batch = 6
 
-# The final line buildx prints when the buildkitd no longer knows a job of this build ("no such job"): the connection to it was
+# The final line buildx prints when the buildkitd no longer knows a job of this build ("no such job <id>"): the connection to it was
 # disturbed and it dropped the build's jobs, though it did not restart. Taken from the last line of the output and nowhere else,
 # for a build step can print the same words (a step's lines all start with `#<n>`). `target <t>: ` is there only when the bake has more
-# than one target.
+# than one target (buildx build/build.go:767 and :1053).
+# The words come from one error, buildkit v0.35.2's UnknownJobError (solver/errdefs/jobs.go:17-18, code NotFound), made in two places, and a line
+# ends on it in two forms (buildx v0.39.1 and buildkit v0.35.2 both; the first of each is a line seen in a release):
+#   - The status stream: Solver.Status (solver/llbsolver/solver.go:483, via solver/jobs.go:799) cannot find the job, and the client's
+#     Recv of that stream (client/solve.go:406, "failed to receive status") prints the raw gRPC error, `rpc error: code = NotFound desc = `
+#     (a stream's error is not converted back: util/grpcerrors/intercept.go:48-54 converts only the opening of one).
+#   - The gateway: GatewayForwarder.lookupForwarder (control/gateway/gateway.go:46) cannot find the build, and every call it forwards
+#     wraps that as `forwarding <call>` (gateway.go:56-189: 16 unary calls; ExecProcess, a stream, is left out). A unary call's error is converted back (intercept.go:40-46) into
+#     `NotFound: <message>` (util/grpcerrors/grpcerrors.go:272-275). buildx's first gateway call is Ping, whose error client/build.go:49-52
+#     returns as it is; the errors of the calls after it come out of the build function, which client/build.go:60 wraps in
+#     `failed to run Build function: `.
+# Another error that holds the words (`failed to solve: ...`, another `forwarding` ending, a call the gateway has not) does not count.
+const lost_job_calls = [ResolveImageConfig ResolveSourceMeta Solve ReadFile Evaluate Ping Return Inputs ReadDir StatFile NewContainer ReleaseContainer ReadFileContainer ReadDirContainer StatFileContainer Warn]
+# buildx may print `View build details: docker-desktop://...` after the error (util/desktop/desktop.go:40, :80-86, with Docker Desktop's build
+# backend on): one such line at the end is dropped before the last line is taken.
 def lost-jobs [output: string]: nothing -> bool {
-	let last = ($output | lines | each {|l| $l | str replace -a (char cr) '' | str trim } | where {|l| $l != "" } | last 1)
-	($last | is-not-empty) and ($last | first) =~ '^ERROR: (target [A-Za-z0-9_.-]+: )?failed to receive status: rpc error: code = NotFound desc = no such job [A-Za-z0-9]+$'
+	let all = ($output | lines | each {|l| $l | str replace -a (char cr) '' | str trim } | where {|l| $l != "" })
+	let kept = if ($all | is-not-empty) and ($all | last) =~ '^View build details: docker-desktop://\S+$' { $all | drop 1 } else { $all }
+	let last = ($kept | last 1)
+	let calls = ($lost_job_calls | str join '|')
+	let pattern = ('^ERROR: (target [A-Za-z0-9_.-]+: )?(failed to receive status: rpc error: code = NotFound desc = |(failed to run Build function: )?NotFound: forwarding (' + $calls + '): )no such job [A-Za-z0-9]+$')
+	($last | is-not-empty) and ($last | first) =~ $pattern
 }
 
 # How many times one batch is baked at most when the buildkitd loses its jobs, and how long it waits between two tries.
@@ -644,7 +662,7 @@ export def bake-batches [work: string, staged: string, fwd: record, batches: lis
 				$output = $text
 				break
 			}
-			if (lost-jobs $rb.output) and (tunnel alive $fwd.pid) and (tunnel answers $fwd.buildkit) {
+			if $rb.exit_code == 1 and (lost-jobs $rb.output) and (tunnel alive $fwd.pid) and (tunnel answers $fwd.buildkit) {
 				if $tries >= $bake_tries { error make {msg: $"docker buildx bake on the node's buildkitd lost its build jobs \(no such job\) on every one of its ($tries) tries of batch ($batch.index + 1) of ($batches | length) \(($batch.item | str join ', ')\), though the ssh tunnel is still up:\n($tail)"} }
 				rotate-upload-id
 				print -e $"node: (stamp) batch ($batch.index + 1) of ($batches | length) \(($batch.item | str join ', ')\) lost its build jobs on the buildkitd \(no such job; the ssh tunnel is still up\): baking it again in ($pause), try ($tries + 1) of ($bake_tries)"
