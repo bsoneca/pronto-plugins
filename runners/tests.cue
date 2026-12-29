@@ -126,7 +126,6 @@ setups: {
 	"check-host": {
 		cluster: host: {}
 		github: owner: "acme"
-		github: owner: "acme"
 		hostRunners: {
 			"shop-mac": repo: "shop"
 			"web-mac": {repo: "web", labels: ["web-mac", "xcode"], nice: 0}
@@ -279,6 +278,9 @@ pf: {
 	daemon: {path: _pf.pf.daemon.path, owner: _pf.pf.daemon.owner, mode: _pf.pf.daemon.mode, args: _pf.pf.daemon.plist.ProgramArguments}
 	env:      _pfEnv
 	accounts: _pf.pf.accounts
+	// Each account's own port outside its range, for its hook's listener: no two the same, all above every range and below the ephemeral ports.
+	outside: {for l in ["ci-pr-a", "ci-pr-b", "ci-pr-c"] {(l): _pf.setup.accounts[l].outsidePort}}
+	hookOutside: [for n, l in {"pr-a": "ci-pr-a", "pr-b": "ci-pr-b", "pr-c": "ci-pr-c"} {strings.Contains(_pf.host[n].hook.text, "listen \(_pf.setup.accounts[l].outsidePort)\n")}]
 } & {
 	rules: [
 		"pass out quick proto { tcp udp } \(_pfTo) port 41000:41999 user ci-pr-a",
@@ -302,6 +304,8 @@ pf: {
 	}
 	env: {"pr-a": {base: "41000", slots: "10"}, "pr-b": {base: "42000", slots: "10"}, "pr-c": {base: "47000", slots: "3"}}
 	accounts: ["ci-pr-a", "ci-pr-b", "ci-pr-c"]
+	outside: {"ci-pr-a": 49000, "ci-pr-b": 49001, "ci-pr-c": 49006}
+	hookOutside: [true, true, true]
 }
 // A setup with no pr account has no filter at all: the applier's own runners are not touched by it.
 pfNone: {real: plans["bsoneca-mac"].pf == _|_, trusted: plans["check-linux"].pf == _|_} & {real: true, trusted: true}

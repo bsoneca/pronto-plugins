@@ -588,12 +588,16 @@ function pfCommands(plan, ctx) {
 }
 
 /**
- * The packet filter taken off, for `remove`: its rules name accounts by login, so once the setup's runners are gone the filter goes too, rather than stay for a boot that fails
- * on a login the machine no longer has (an unknown login fails the whole anchor). The anchor is flushed, the daemon unloaded, both files removed; pf itself stays enabled.
+ * What `remove` does as root when the setup has a packet filter, in this order: every `pr` runner's daemon and processes gone (the `remove-daemon` step: its account quiesced, and
+ * checked to have nothing left, which fails the command and so stops everything after it), and only then the filter taken off: the anchor flushed, its daemon unloaded, both files
+ * removed (pf itself stays enabled). A job that is running, or starts, while a runner is still there keeps the filter; one that cannot be stopped leaves it on. The filter names
+ * accounts by login, so it does not stay once the runners are gone (an unknown login would fail the whole anchor at the next boot).
  */
-function pfRemoveCommands(plan) {
+export function removeCommands(plan) {
   const { rules, daemon, anchor } = plan.pf;
+  const prRunners = Object.keys(plan.host).sort().filter((n) => plan.pf.accounts.includes(plan.host[n].user));
   return [
+    ...prRunners.flatMap((n) => stepCommands(plan, n, 'remove-daemon', {})),
     { ...macRoot('launchctl', 'bootout', `system/${daemon.label}`), tolerate: true },
     { ...macRoot('pfctl', '-a', anchor, '-F', 'rules'), tolerate: true },
     macRoot('rm', '-f', daemon.path, rules.path),
@@ -602,7 +606,6 @@ function pfRemoveCommands(plan) {
 
 export function stepCommands(plan, name, step, ctx) {
   if (step === 'pf') return pfCommands(plan, ctx);
-  if (step === 'pf-remove') return pfRemoveCommands(plan);
   if (plan.service === 'systemd') return linuxCommands(plan, name, step, ctx);
   const r = plan.host[name];
   const root = macRoot;

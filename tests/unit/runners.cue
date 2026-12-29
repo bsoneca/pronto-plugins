@@ -846,15 +846,33 @@ cases: {
 		{call: "runners.hostSteps", args: [_rnPf, _rnPfSeen & {"pr-a": {daemon: false}, "pr-b": {account: false, installed: false, registration: "none", locked: false, hook: false, tools: false, daemon: false}, "@pf": current: false}]},
 		{map: {pick: ["do", "name"]}, expect: [["account", "pr-b"], ["pf", "@pf"], ["daemon", "pr-a"], ["install-as", "pr-b"], ["register-as", "pr-b"], ["lock", "pr-b"], ["hook", "pr-b"], ["daemon", "pr-b"]]},
 	]}
-	"remove takes the filter off: the daemon unloaded, the anchor flushed, both files removed, as root": {suite: "runners", steps: [
-		{call: "runners.stepCommands", args: [_rnAcc, "@pf", "pf-remove", {}]},
+	"remove stops every pr runner's daemon and its processes, checked, and only then takes the filter off": {suite: "runners", steps: [
+		{call: "runners.removeCommands", args: [_rnPf]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "rm"},
-		{get: "0", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/com.bsoneca.pronto-runners.pf || true"},
+		{get: "length", expect: 30, why: "three runners' remove-daemon steps (nine commands each), then the filter's three"},
 		{use: "rm"},
-		{get: "1", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /sbin/pfctl -a com.apple/250.pronto-runners -F rules || true"},
+		{get: "0", matches: "launchctl bootout system/actions\\.runner\\.acme-shop\\.pr-a \\|\\| true$"},
 		{use: "rm"},
-		{get: "2", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/rm -f /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist /etc/pf.anchors/com.bsoneca.pronto-runners"},
+		{get: "8", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/rm -f /Library/LaunchDaemons/actions.runner.acme-shop.pr-a.plist"},
+		{use: "rm"},
+		{get: "26", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/rm -f /Library/LaunchDaemons/actions.runner.acme-shop.pr-c.plist"},
+		{use: "rm"},
+		{get: "27", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/com.bsoneca.pronto-runners.pf || true"},
+		{use: "rm"},
+		{get: "28", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /sbin/pfctl -a com.apple/250.pronto-runners -F rules || true"},
+		{use: "rm"},
+		{get: "29", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/rm -f /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist /etc/pf.anchors/com.bsoneca.pronto-runners"},
+	]}
+	"a pr runner whose processes cannot be stopped fails the commands before the filter's, so the filter stays": {suite: "runners", steps: [
+		{call: "runners.removeCommands", args: [_rnPf]},
+		{map: {call: "runners.shell", args: ["$"]}},
+		{keep: "rm"},
+		{get: "5", matches: "^(?!.*\\|\\| true$)", why: "the reap of the account's processes fails the command when one is left"},
+		{use: "rm"},
+		{get: "6", matches: "^(?!.*\\|\\| true$)", why: "the check that its daemon is gone is not tolerated"},
+		{use: "rm"},
+		{get: "7", matches: "^(?!.*\\|\\| true$)", why: "nor the check that its account has no process left"},
 	]}
 	"with one of three pr accounts taken out of the setup the filter is written again, naming the two left, and an apply that read the old one writes it": {suite: "runners", steps: [
 		{call: "probe.includes", args: [rn.plans["check-pf-removed"].pf.rules.text, "ci-pr-b"], expect: false},
@@ -1302,7 +1320,7 @@ _rnRefused: {
 // The probe's paths and groups pointed at a scratch folder (nothing there, unwritable, unreadable) and a group
 // nobody is in, and a `security` that finds nothing: a clean account.
 // The nc the probe runs, as a machine with the filter loaded has it: a listener (-l) stays up, a connection (-z -G 1 127.0.0.1 <port>, the port the fifth word) is refused on the ports listed and accepted on the rest.
-_rnNc: {_r: *"11434|5037|49151" | string, out: "if [ \"$1\" = -l ]; then exec sleep 20; fi; case \"$5\" in \(_r)) exit 1;; esac; exit 0"}
+_rnNc: {_r: *"11434|5037|49000" | string, out: "if [ \"$1\" = -l ]; then exec sleep 20; fi; case \"$5\" in \(_r)) exit 1;; esac; exit 0"}
 _rnPr: {user: "@me", bin: {security: *"exit 44" | string, nc: *(_rnNc & {}).out | string, lsof: *"exit 0" | string}, files: {...}, env: {...}, sub: {
 	// Nothing on this machine answers on the probe ports unless a case says so: its own nc stands in for the real one.
 	"/usr/bin/nc":                                "nc"
@@ -1330,11 +1348,11 @@ _rnFaults: {
 	"a token-like variable": {run: {env: MY_API_TOKEN: "x"}, said: "MY_API_TOKEN looks like a token$"}
 	"a secret-like variable": {run: {env: DEPLOY_SECRET: "x"}, said: "DEPLOY_SECRET looks like a token$"}
 	// nc's arguments are -z -G 1 127.0.0.1 <port>: the stub answers (exits 0, a connection) on one port.
-	"a loopback port that answers (Ollama's)": {run: {bin: nc: (_rnNc & {_r: "5037|49151"}).out}, said: "loopback reachable \\(PRONTO-1093\\): port 11434$"}
-	"a loopback port that answers (adb's)": {run: {bin: nc: (_rnNc & {_r: "11434|49151"}).out}, said: "loopback reachable \\(PRONTO-1093\\): port 5037$"}
-	"a filter that is not loaded, though no service of the owner's answers": {run: {bin: nc: (_rnNc & {_r: "none"}).out}, said: "loopback filter not loaded \\(PRONTO-1093\\): a connection to the account's own listener on 127\\.0\\.0\\.1:49151 was not refused$"}
-	"a filter that blocks the account's own range": {run: {bin: nc: (_rnNc & {_r: "11434|5037|49151|41999"}).out}, said: "own range blocked \\(PRONTO-1093\\): a connection to the account's own listener on 127\\.0\\.0\\.1:41999 was refused$"}
-	"a listener that cannot be opened": {run: {bin: lsof: "exit 1"}, said: "cannot open a listener on 127\\.0\\.0\\.1:49151 \\(PRONTO-1093\\)$"}
+	"a loopback port that answers (Ollama's)": {run: {bin: nc: (_rnNc & {_r: "5037|49000"}).out}, said: "loopback reachable \\(PRONTO-1093\\): port 11434$"}
+	"a loopback port that answers (adb's)": {run: {bin: nc: (_rnNc & {_r: "11434|49000"}).out}, said: "loopback reachable \\(PRONTO-1093\\): port 5037$"}
+	"a filter that is not loaded, though no service of the owner's answers": {run: {bin: nc: (_rnNc & {_r: "none"}).out}, said: "loopback filter not loaded \\(PRONTO-1093\\): a connection to the account's own listener on 127\\.0\\.0\\.1:49000 was not refused$"}
+	"a filter that blocks the account's own range": {run: {bin: nc: (_rnNc & {_r: "11434|5037|49000|41999"}).out}, said: "own range blocked \\(PRONTO-1093\\): a connection to the account's own listener on 127\\.0\\.0\\.1:41999 was refused$"}
+	"a listener that cannot be opened": {run: {bin: lsof: "exit 1"}, said: "cannot open a listener on 127\\.0\\.0\\.1:49000 \\(PRONTO-1093\\)$"}
 	"a forbidden group": {run: {sub: "admin|studio": "@group|nosuchg2"}, said: "in group "}
 	"another account's home that can be listed": {run: {files: "no1/x": ""}, said: "can list "}
 	"the applier's own home that can be listed": {run: {files: "no2/x": ""}, said: "can list "}

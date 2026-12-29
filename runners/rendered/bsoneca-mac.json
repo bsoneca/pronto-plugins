@@ -1667,7 +1667,6 @@
       "STACK_HOLD_POOLS": "/tmp/pronto-stacks:501,/Library/pronto-pools/pronto-cd-1:521,/Library/pronto-pools/pronto-cd-2:522",
       "STACK_POOL": "/tmp/pronto-stacks-{user}"
     },
-    "probeOutside": 49151,
     "probePorts": [
       11434,
       5037,

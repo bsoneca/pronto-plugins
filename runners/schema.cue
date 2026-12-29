@@ -70,10 +70,14 @@ setups: [Name=string]: #Setup & {name: Name}
 		if role == "pr" {
 			portBase: #PortBase & (*(41000 + 1000*[for i, l in _prLogins if l == Login {i}][0]) | int)
 			portSlots: *10 | (int & >=1 & <=10)
+			// The port of the listener its hook opens outside its range, which its own connection must not reach: 49000 and up by its base, above every range (to 48999) and below the host's
+			// ephemeral ports (49152), one account's own, so hooks that run at the same time do not compete for one.
+			outsidePort: 49000 + div(portBase-41000, 1000)
 		}
 		if role != "pr" {
-			portBase?:  _|_
-			portSlots?: _|_
+			portBase?:    _|_
+			portSlots?:   _|_
+			outsidePort?: _|_
 		}
 
 		// Linux: the account keeps a systemd user manager with no login (loginctl enable-linger), which what its jobs run in the user's session needs, such as rootless podman's socket
@@ -94,9 +98,8 @@ setups: [Name=string]: #Setup & {name: Name}
 	_prLogins: list.SortStrings([for l, a in accounts if a.role == "pr" {l}])
 	_portBasesOnce: true & list.UniqueItems([for _, a in accounts if a.role == "pr" {a.portBase}])
 	// The loopback ports a `pr` runner's hook also probes, which must refuse a connection (PRONTO-1093): what the applier listens on that a pull request's code must not reach (Ollama, adb, the
-	// tunnel). The hook proves the filter itself with listeners of its own (host.cue): one on `probeOutside`, outside every account's range, which its own connection must not reach, and one at the end of
-	// the account's range, which it must.
-	probeOutside: *49151 | (#Port & >48999)
+	// tunnel). The hook proves the filter itself with listeners of its own (host.cue): one on the account's `outsidePort`, which its own connection must not reach, and one at the end of
+	// the account's range, which it must (the last port of the last slot: slot.ts gives a stack at most 100 ports from its slot's first, the door first, and an app's file may not name more).
 	probePorts: *[11434, 5037] | [#Port, ...#Port]
 	// The packet filter anchor that holds the `pr` accounts' rules (host.cue's `pf`) and the file it loads from. macOS's /etc/pf.conf evaluates only `anchor "com.apple/*"`, so an
 	// anchor of another name would load and never match; the file's name is ours.

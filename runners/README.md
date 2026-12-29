@@ -181,7 +181,9 @@ jobs:
     matched by the connecting socket's `user`: no rule names another account, so the applier's traffic is
     untouched. Passing traffic by source port instead would let a job pick its source port and reach Ollama.
     So UDP replies on loopback outside the range stay blocked: no pr stack may need them (nothing in this
-    repository opens a UDP socket; the apps' stacks are pronto's to check). A LaunchDaemon (`pf.label`) loads it at boot with `pfctl -E -a <anchor> -f <file>`. The anchor is
+    repository opens a UDP socket. In the seven apps the one UDP on loopback is Caddy's HTTP/3 on a stack's door (its
+    `Alt-Svc: h3` header): a client's datagram to the door passes, the door's reply is blocked, and a browser falls back to
+    TCP, which it does for any broken QUIC; nothing else listens on or sends UDP there, and DNS and mDNS go through root's socket). A LaunchDaemon (`pf.label`) loads it at boot with `pfctl -E -a <anchor> -f <file>`. The anchor is
     `com.apple/250.pronto-runners` (`pf.anchor`) because /etc/pf.conf, which macOS rewrites and `apply` never
     edits, evaluates only `anchor "com.apple/*"`; an anchor of another name loads and matches nothing. `apply`
     writes both files as root:wheel 644, parses the rules (`pfctl -n`) and starts the daemon, after every `pr`
@@ -189,10 +191,12 @@ jobs:
     socket (root's), which no rule matches. A pull request's job that needs a listener of the applier's on
     loopback now fails; the probe makes it loud. The rules name accounts by login, and an unknown login fails the
     whole anchor: so `apply` writes them again whenever the setup's `pr` accounts change (it compares the file with
-    the plan's), and `remove` takes the filter off with the runners (anchor flushed, daemon unloaded, files removed;
-    pf stays enabled). If a runner's daemon starts at boot before the filter is loaded, its hook refuses the job.
+    the plan's), and `remove` takes the filter off last, once every `pr` runner's daemon and processes are checked gone (anchor flushed,
+    daemon unloaded, files removed; pf stays enabled), and leaves it on if one cannot be stopped. If a runner's daemon starts at boot before the filter is loaded, its hook refuses the job.
   - **the hook proves the filter on every job**, whoever is listening: it opens a listener on 127.0.0.1 of its
-    own outside the account's range (`probeOutside`, 49151) and one at the end of the range, checks with `lsof`
+    own outside the account's range (its own `outsidePort`, 49000 and up by its base) and one at the end of the range (the last port of the last slot: pronto's `tests/slot.ts` gives a stack ports from its slot's first,
+    the door, up, one each for its `_PORT` variables and literals, and refuses an app of more than 100, so offset 99 is
+    free; the largest of the seven names 30 `_PORT` variables, plus its literals), checks with `lsof`
     that each is listening (else it refuses the job), requires its own connection to the first to be refused
     (`loopback filter not loaded`) and to the second to succeed (`own range blocked`: the filter must not break
     the account's stacks), and stops both by pid. `probePorts` are checked as well.

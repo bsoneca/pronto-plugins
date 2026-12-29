@@ -389,9 +389,9 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					"    /bin/sleep 0.1",
 					"  done",
 					"}",
-					"listen \(setup.probeOutside)",
+					"listen \(setup.accounts[r.user].outsidePort)",
 					"listen \(setup.accounts[r.user].portBase+setup.accounts[r.user].portSlots*100-1)",
-					"/usr/bin/nc -z -G 1 127.0.0.1 \(setup.probeOutside) >/dev/null 2>&1 && fail \"loopback filter not loaded (PRONTO-1093): a connection to the account's own listener on 127.0.0.1:\(setup.probeOutside) was not refused\"",
+					"/usr/bin/nc -z -G 1 127.0.0.1 \(setup.accounts[r.user].outsidePort) >/dev/null 2>&1 && fail \"loopback filter not loaded (PRONTO-1093): a connection to the account's own listener on 127.0.0.1:\(setup.accounts[r.user].outsidePort) was not refused\"",
 					"/usr/bin/nc -z -G 1 127.0.0.1 \(setup.accounts[r.user].portBase+setup.accounts[r.user].portSlots*100-1) >/dev/null 2>&1 || fail \"own range blocked (PRONTO-1093): a connection to the account's own listener on 127.0.0.1:\(setup.accounts[r.user].portBase+setup.accounts[r.user].portSlots*100-1) was refused\"",
 					// Its code must not reach what the owner listens on (the packet filter's, host.cue's `pf`): a port that answers refuses the job. (Extra to the listeners above: these are the services the owner really runs.)
 					"for p in \(strings.Join([for p in setup.probePorts {"\(p)"}], " ")); do",

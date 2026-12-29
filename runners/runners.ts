@@ -9,7 +9,7 @@
 // What it applies is plans[<setup>] (host.cue) of setups[<setup>] (setups.cue), never a value of its
 // own; what to do, given what it finds, is plan.js's. Every kubectl and helm call names the plan's
 // context, never the current one. Applying again changes only what differs.
-import { absoluteTool, allocateUids, configCommand, gatedByBusy, hostSteps, inspectAccount, needsSudo, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
+import { absoluteTool, allocateUids, configCommand, gatedByBusy, hostSteps, inspectAccount, needsSudo, removeCommands, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
 
 const root = Deno.realPathSync(new URL("..", import.meta.url).pathname);
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -586,11 +586,16 @@ if (plan.host) {
       say(`${name}: ${r.user ? `daemon as ${r.user}` : plan.service} ${state}; GitHub: ${gh.ok && gh.out ? gh.out : "not registered"}`);
     }
   } else if (verb === "remove") {
-    // The packet filter names the accounts by login: with the runners gone it goes too (an unknown login at the next boot would fail the whole anchor).
-    if (plan.pf && await sudoOk()) {
-      say("the packet filter taken off: its anchor flushed, its daemon unloaded, its files removed");
-      await exec(stepCommands(plan, "@pf", "pf-remove", {}));
-    } else if (plan.pf) say("the packet filter stays (sudo asks for a password): " + stepCommands(plan, "@pf", "pf-remove", {}).map(shell).join("; "));
+    // The packet filter comes off last: after every pr runner's daemon and processes are gone, and not at all if one cannot be stopped (plan.js's removeCommands; exec stops at the first failure).
+    if (plan.pf) {
+      if (!(await sudoOk())) {
+        say("the packet filter and the pr runners are root's: sudo asks for a password here. Run these as an administrator, in this order, then remove again:");
+        for (const c of removeCommands(plan)) console.log(`  ${shell(c)}`);
+        Deno.exit(3);
+      }
+      await exec(removeCommands(plan));
+      say("the pr runners' daemons stopped, then the packet filter taken off: its anchor flushed, its daemon unloaded, its files removed");
+    }
     for (const [name, r] of Object.entries(runners)) {
       await svcOf(r).remove(r.service);
       if (r.user) {
