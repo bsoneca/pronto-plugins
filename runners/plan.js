@@ -64,7 +64,22 @@ export function hostSteps(plan, seen) {
     if (hook) out.push({ do: 'hook', name });
     if (!s.agent || hook || s.registration !== 'current') out.push({ do: 'agent', name });
   }
-  return daemonsLast(plan, out);
+  return withPf(plan, seen, daemonsLast(plan, out));
+}
+
+/**
+ * A Mac's packet filter for its `pr` accounts (`plan.pf`, host.cue): one `pf` step, after every `pr` account exists (its rules name them by login, and a login
+ * the machine does not know fails the whole anchor) and before any daemon starts, so no job of such an account runs before its rules are loaded. Only when the
+ * anchor file, the LaunchDaemon and the daemon's registration are not already the plan's (`seen['@pf']`, which runners.ts reads).
+ * @param {any} plan
+ * @param {any} seen
+ * @param {{do: string, name: string}[]} steps
+ * @returns {{do: string, name: string}[]}
+ */
+function withPf(plan, seen, steps) {
+  if (!plan.pf || seen['@pf']?.current) return steps;
+  const makes = (st) => st.do === 'account' && plan.pf.accounts.includes(plan.host[st.name]?.user);
+  return [...steps.filter(makes), { do: 'pf', name: '@pf' }, ...steps.filter((st) => !makes(st))];
 }
 
 /**
@@ -144,7 +159,7 @@ function accountSteps(r, name, s) {
 }
 
 /** The steps that act as root or as a runner's account: all of an account's but `drain` and `unregister-old`, the applier's own. */
-export const needsSudo = (step) => ['account', 'install-as', 'unregister-as', 'unlock', 'register-as', 'lock', 'tools', 'hook', 'daemon', 'remove-daemon'].includes(step.do);
+export const needsSudo = (step) => ['pf', 'account', 'install-as', 'unregister-as', 'unlock', 'register-as', 'lock', 'tools', 'hook', 'daemon', 'remove-daemon'].includes(step.do);
 
 /** Whether a step cuts a runner's job if it is running one: it waits for `busy: false` again right before it acts. */
 const busyGated = ['unregister', 'agent', 'unregister-old', 'unregister-as', 'unlock', 'daemon', 'remove-daemon'];
@@ -364,7 +379,7 @@ const ENV = '/usr/bin/env';
 /** The system's own copy of each tool root runs (an unknown bare name is a mistake, not a lookup). */
 const TOOLS = {
   install: '/usr/bin/install', mv: '/bin/mv', chown: '/usr/sbin/chown', chmod: '/bin/chmod', find: '/usr/bin/find', dscl: '/usr/bin/dscl', launchctl: '/bin/launchctl',
-  crontab: '/usr/bin/crontab', rm: '/bin/rm', chflags: '/usr/bin/chflags', env: ENV, sh: '/bin/sh',
+  crontab: '/usr/bin/crontab', rm: '/bin/rm', chflags: '/usr/bin/chflags', env: ENV, sh: '/bin/sh', pfctl: '/sbin/pfctl',
 };
 /** The same on Ubuntu, where chown is in /usr/bin. */
 const LINUX_TOOLS = {
@@ -543,12 +558,40 @@ function linuxCommands(plan, name, step, ctx) {
   return [];
 }
 
+// Everything that runs as root names its sudo, its env and its tool by absolute path, under a cleared environment with the system's PATH: a `sudo`, `shasum` or `install` in a
+// folder the applier (and so a pull request's job) can write must not decide what root runs. Inside the scripts, bare tool names resolve on that PATH alone.
+const macRoot = (tool, ...argv) => ({ argv: [SUDO, '-n', ENV, '-i', `PATH=${SYSTEM_PATH}`, absoluteTool(tool), ...argv] });
+/** A staged file made root's at `dest`: checked as staged, installed beside, checked as installed, then moved into place. */
+const macPut = (sha, staged, dest, mode, extra = () => []) => [
+  macRoot('/bin/sh', '-c', CHECK, sha, staged),
+  macRoot('install', '-m', mode, '-o', 'root', '-g', 'wheel', staged, `${dest}.new`),
+  macRoot('/bin/sh', '-c', `printf "%s  %s\\n" "$0" "$1" | shasum -a 256 -c - >/dev/null || { rm -f "$1"; exit 1; }`, sha, `${dest}.new`),
+  ...extra(`${dest}.new`),
+  macRoot('mv', '-f', `${dest}.new`, dest),
+];
+
+/**
+ * The packet filter's step (`plan.pf`): its rules and the LaunchDaemon that loads them at boot, as the plan renders them (staged as `rules` and `plist`), both root:wheel 644; the rules
+ * parsed without loading (pfctl -n) before the daemon is started, and loaded now by the daemon's own command, so what boots is what is tested.
+ */
+function pfCommands(plan, ctx) {
+  const { rules, daemon, anchor } = plan.pf;
+  const dir = (p) => p.replace(/\/[^/]*$/, '');
+  return [
+    macRoot('install', '-d', '-m', '755', '-o', 'root', '-g', 'wheel', dir(rules.path)),
+    ...macPut(rules.sha256, `${ctx.stage}/rules`, rules.path, rules.mode),
+    ...macPut(daemon.sha256, `${ctx.stage}/plist`, daemon.path, daemon.mode),
+    macRoot('pfctl', '-n', '-a', anchor, '-f', rules.path),
+    { ...macRoot('launchctl', 'bootout', `system/${daemon.label}`), tolerate: true },
+    macRoot('launchctl', 'bootstrap', 'system', daemon.path),
+  ];
+}
+
 export function stepCommands(plan, name, step, ctx) {
+  if (step === 'pf') return pfCommands(plan, ctx);
   if (plan.service === 'systemd') return linuxCommands(plan, name, step, ctx);
   const r = plan.host[name];
-  // Everything that runs as root names its sudo, its env and its tool by absolute path, under a cleared environment with the system's PATH: a `sudo`, `shasum` or `install` in a
-  // folder the applier (and so a pull request's job) can write must not decide what root runs. Inside the scripts, bare tool names resolve on that PATH alone.
-  const root = (tool, ...argv) => ({ argv: [SUDO, '-n', ENV, '-i', `PATH=${SYSTEM_PATH}`, absoluteTool(tool), ...argv] });
+  const root = macRoot;
   const as = (...argv) => ({ argv: [SUDO, '-n', '-u', r.user, '-H', ...argv.map((a, i) => (i === 0 ? absoluteTool(a) : a))] });
   const dirOf = (p) => p.replace(/\/[^/]*$/, '');
   const sh = (dir, script, ...argv) => as('env', `PATH=${CONFIG_PATH}`, '/bin/sh', '-c', `cd "$0" && ${script}`, dir, ...argv);
@@ -569,13 +612,7 @@ export function stepCommands(plan, name, step, ctx) {
   const manifest = `${dirOf(r.dir)}/tree.mtree`;
   // The account's, again, before it is asked to act as a registered runner: its daemon out, nothing of it running, no service of its.
   const still = () => [bootout(), root('/bin/sh', '-c', REAP, r.user), root('/bin/sh', '-c', GONE, r.service.label), root('/bin/sh', '-c', GONE_USER, r.user)];
-  const put = (sha, staged, dest, mode, extra = () => []) => [
-    root('/bin/sh', '-c', CHECK, sha, staged),
-    root('install', '-m', mode, '-o', 'root', '-g', 'wheel', staged, `${dest}.new`),
-    root('/bin/sh', '-c', `printf "%s  %s\\n" "$0" "$1" | shasum -a 256 -c - >/dev/null || { rm -f "$1"; exit 1; }`, sha, `${dest}.new`),
-    ...extra(`${dest}.new`),
-    root('mv', '-f', `${dest}.new`, dest),
-  ];
+  const put = macPut;
   const keep = `${r.dir}/${r.work}`;
   // What is in the folder but the two the account writes.
   const rest = [r.dir, '-mindepth', '1', '-maxdepth', '1', '!', '-name', r.work, '!', '-name', '_diag', '-exec'];

@@ -164,8 +164,26 @@ jobs:
     fails the job unless it is that account, in none of `forbiddenGroups`, cannot list any other
     account's home, finds no gh, gcloud, git or ssh credentials and no keychain item for github.com,
     cannot write `protectedPaths` (what other accounts execute) and has no token-like variable in
-    its environment. Its `env` defaults to its own slot pool (`STACK_POOL=/tmp/pronto-stacks-<user>`,
-    reading holds through `STACK_HOLD_POOLS`, a `path:uid` list).
+    its environment, and unless a connection to each of the setup's `probePorts` on 127.0.0.1 (the
+    services the applier listens on: Ollama, adb, the IAP tunnel) is refused (`loopback reachable
+    (PRONTO-1093)`). Its `env` defaults to its own slot pool (`STACK_POOL=/tmp/pronto-stacks-<user>`,
+    reading holds through `STACK_HOLD_POOLS`, a `path:uid` list) and to its own loopback ports, next.
+  - **a `pr` account's loopback is its own ports.** Another account's processes share the machine's
+    loopback, so the applier's services (and local stacks, flagd, tunnels) would answer a pull
+    request's code. Each `pr` account has `portSlots` (10) slots of 100 ports from `portBase` (41000, 42000,
+    ... by its place among the `pr` accounts by login; pin `portBase` before adding an account that sorts ahead
+    of one, and the bases never repeat): its daemon gets them as `STACK_PORT_BASE` and `STACK_SLOTS` (pronto's
+    `tests/slot.ts`), so its stacks listen there. The plan's `pf` is a root-owned anchor file (`pf.file`,
+    `/etc/pf.anchors/com.bsoneca.pronto-runners`) with, for each such account, a `pass out quick` to
+    loopback and the machine's own address on its ports and a `block return out quick` to the rest of them,
+    matched by the connecting socket's `user`: no rule names another account, so the applier's traffic is
+    untouched. A LaunchDaemon (`pf.label`) loads it at boot with `pfctl -E -a <anchor> -f <file>`. The anchor is
+    `com.apple/250.pronto-runners` (`pf.anchor`) because /etc/pf.conf, which macOS rewrites and `apply` never
+    edits, evaluates only `anchor "com.apple/*"`; an anchor of another name loads and matches nothing. `apply`
+    writes both files as root:wheel 644, parses the rules (`pfctl -n`) and starts the daemon, after every `pr`
+    account exists and before any daemon of one starts. UDP to DNS and mDNS goes through the system's own
+    socket (root's), which no rule matches. A pull request's job that needs a listener of the applier's on
+    loopback now fails; the probe makes it loud. `remove` leaves the filter: unload it as below.
   - a `role: "trusted"` account runs what the runner `admits`: workflow files (at a ref, on
     events). Its hook refuses a `pull_request*` event, anything but a listed (workflow at its ref,
     event) pair of the runner's repository, and a home that is not mode 700. A trusted runner with
@@ -215,6 +233,27 @@ jobs:
   a job left waiting for 24 hours.
 - **Its own profile.** A Colima setup gets a profile of its own (`arc`), so the `default` VM someone
   uses for Docker is left alone. `colima delete -p arc` removes everything `apply` made.
+
+### Proving the packet filter (not proven here: the owner decides)
+
+Nothing above was loaded on a machine. After the first `pr` account is applied (`<pr>` its login, `<base>` its `portBase`), as an administrator:
+
+```sh
+sudo pfctl -s info | head -1                              # Status: Enabled
+sudo pfctl -sr | grep 'anchor "com.apple/\*"'             # the main ruleset evaluates the anchor
+sudo pfctl -a com.apple/250.pronto-runners -sr            # per account: pass out quick ... port <base>:<base+999> user = <uid>, then block return out quick ... user = <uid>
+nc -z -G 1 127.0.0.1 11434; echo $?                       # as the applier: 0 (Ollama answers), and Claude, local stacks keep working
+sudo -u <pr> nc -z -G 1 127.0.0.1 11434; echo $?          # 1, at once (block return); the same for 5037 and 2222
+sudo -u <pr> nc -z -G 1 "$(ipconfig getifaddr en0)" 11434; echo $?   # 1: the machine's own address too
+python3 -m http.server <base-1> --bind 127.0.0.1 & echo $!   # the applier's listener just below its range; note the pid
+sudo -u <pr> nc -z -G 1 127.0.0.1 <base-1>; echo $?       # 1
+kill <that pid>
+sudo -u <pr> python3 -m http.server <base> --bind 127.0.0.1 & echo $!   # its own range; note the pid
+sudo -u <pr> nc -z -G 1 127.0.0.1 <base>; echo $?         # 0
+sudo launchctl print system/com.bsoneca.pronto-runners.pf | grep -E 'state|last exit'   # after a reboot: last exit code = 0, and the rules above are loaded again
+```
+
+A `ci-light` job then passes its hook. To take the filter off: `sudo pfctl -a com.apple/250.pronto-runners -F rules`, `sudo launchctl bootout system/com.bsoneca.pronto-runners.pf`, and remove `/Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist` and `/etc/pf.anchors/com.bsoneca.pronto-runners` (pf stays enabled: `sudo pfctl -d` turns it off, which also stops macOS's own anchors).
 
 ## On Linux: a trusted runner
 

@@ -88,6 +88,26 @@ setups: {
 			"shop-own": repo: "shop"
 		}
 	}
+	// Three `pr` accounts on a Mac, and the applier's own (an `owner`): the packet filter keeps each pr account's code to its own loopback ports (PRONTO-1093). The first two take the
+	// ports their place in the list gives them, the third is pinned and has fewer slots.
+	"check-pf": {
+		cluster: host: {}
+		github: owner: "acme"
+		accounts: {
+			"ci-pr-a": role: "pr"
+			"ci-pr-b": role: "pr"
+			"ci-pr-c": {role: "pr", portBase: 47000, portSlots: 3}
+			bruno: {role: "owner", existing: true, group: "staff"}
+		}
+		probePorts: [11434, 5037, 9999]
+		prEnv: STACK_POOL: "/tmp/pronto-stacks-{user}"
+		hostRunners: {
+			"pr-a": {repo: "shop", user: "ci-pr-a"}
+			"pr-b": {repo: "shop", user: "ci-pr-b"}
+			"pr-c": {repo: "shop", user: "ci-pr-c"}
+			"own": repo: "shop"
+		}
+	}
 	"check-host": {
 		cluster: host: {}
 		github: owner: "acme"
@@ -224,3 +244,45 @@ linuxUnit: _lx.service.unit & """
 	"""
 // A Mac's runner says so to GitHub, as before.
 macRunsOn: _host.runsOn & ["self-hosted", "macOS", "ARM64"]
+
+// A Mac's pr accounts each get a pass rule for their own ports and a block rule for the rest of loopback and the machine's own address, in an anchor macOS evaluates (com.apple/*), loaded
+// at boot by a LaunchDaemon: the ranges are disjoint, no rule names the applier's account, the probe ports are in each pr hook, and the stacks are told the ports the rules allow.
+_pf: plans["check-pf"]
+_pfRules: [for l in strings.Split(_pf.pf.rules.text, "\n") if l != "" && !strings.HasPrefix(l, "#") {l}]
+_pfTo: "from any to { 127.0.0.0/8 ::1 (self) }"
+_pfEnv: {for n in ["pr-a", "pr-b", "pr-c"] {(n): {base: _pf.host[n].service.plist.EnvironmentVariables.STACK_PORT_BASE, slots: _pf.host[n].service.plist.EnvironmentVariables.STACK_SLOTS}}}
+pf: {
+	rules: _pfRules
+	// The applier's account, and the account no runner uses, are in no rule.
+	names: strings.Contains(_pf.pf.rules.text, "bruno") || strings.Contains(_pf.pf.rules.text, "ci-pr-d")
+	hooks: [for n in ["pr-a", "pr-b", "pr-c"] {strings.Contains(_pf.host[n].hook.text, "for p in 11434 5037 9999; do\n  /usr/bin/nc -z -G 1 127.0.0.1 \"$p\"")}]
+	// The applier's own runner has no probe: it has no pr account.
+	ownHook: _pf.host["own"].hook == _|_
+	anchor:  _pf.pf.anchor
+	file: {path: _pf.pf.rules.path, owner: _pf.pf.rules.owner, mode: _pf.pf.rules.mode}
+	daemon: {path: _pf.pf.daemon.path, owner: _pf.pf.daemon.owner, mode: _pf.pf.daemon.mode, args: _pf.pf.daemon.plist.ProgramArguments}
+	env:      _pfEnv
+	accounts: _pf.pf.accounts
+} & {
+	rules: [
+		"pass out quick proto { tcp udp } \(_pfTo) port 41000:41999 user ci-pr-a",
+		"block return out quick proto { tcp udp } \(_pfTo) user ci-pr-a",
+		"pass out quick proto { tcp udp } \(_pfTo) port 42000:42999 user ci-pr-b",
+		"block return out quick proto { tcp udp } \(_pfTo) user ci-pr-b",
+		"pass out quick proto { tcp udp } \(_pfTo) port 47000:47299 user ci-pr-c",
+		"block return out quick proto { tcp udp } \(_pfTo) user ci-pr-c",
+	]
+	names: false
+	hooks: [true, true, true]
+	ownHook: true
+	anchor:  "com.apple/250.pronto-runners"
+	file: {path: "/etc/pf.anchors/com.bsoneca.pronto-runners", owner: "root:wheel", mode: "644"}
+	daemon: {
+		path: "/Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist", owner: "root:wheel", mode: "644"
+		args: ["/sbin/pfctl", "-E", "-a", "com.apple/250.pronto-runners", "-f", "/etc/pf.anchors/com.bsoneca.pronto-runners"]
+	}
+	env: {"pr-a": {base: "41000", slots: "10"}, "pr-b": {base: "42000", slots: "10"}, "pr-c": {base: "47000", slots: "3"}}
+	accounts: ["ci-pr-a", "ci-pr-b", "ci-pr-c"]
+}
+// A setup with no pr account has no filter at all: the applier's own runners are not touched by it.
+pfNone: {real: plans["bsoneca-mac"].pf == _|_, trusted: plans["check-linux"].pf == _|_} & {real: true, trusted: true}

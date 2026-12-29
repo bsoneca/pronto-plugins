@@ -319,6 +319,10 @@ if (plan.host) {
         legacyDaemon: exists(`/Library/LaunchDaemons/${r.service.label}.plist`),
       };
     }
+    // The packet filter for the `pr` accounts (plan.pf): current when its rules file and its LaunchDaemon are the plan's and the daemon is registered.
+    if (plan.pf) {
+      seen["@pf"] = { current: read(plan.pf.rules.path) === plan.pf.rules.text && await daemons.same(plan.pf.daemon) && sudoed && await daemons.loaded(plan.pf.daemon.label) };
+    }
     // A runner in the middle of a job is left alone: unregistering it or restarting its service would
     // cut the job. Its steps wait for the next apply, which says so.
     // The steps that stop an account's processes (plan.js's quiesce), and the accounts they stopped: the other instances of such an account are started again at the end.
@@ -384,15 +388,28 @@ if (plan.host) {
       if (login && plan.accounts?.some((a: { login: string }) => a.login === login)) own[login] = id;
     }
     const uids = plan.accounts ? allocateUids(plan.accounts, await numbers("/Users", "UniqueID"), await numbers("/Groups", "PrimaryGroupID"), 510, own) : {};
-    const commands = async (name: string, step: string) => stepCommands(plan, name, step, { uids, stage: await stage(name) });
+    // The packet filter's two files, as the plan renders them, staged for root to check and install.
+    const stagePf = () => {
+      const dir = `${stageRoot}/@pf`;
+      Deno.mkdirSync(dir, { recursive: true });
+      Deno.writeTextFileSync(`${dir}/rules`, plan.pf.rules.text);
+      Deno.writeTextFileSync(`${dir}/plist`, plan.pf.daemon.xml);
+      return dir;
+    };
+    const commands = async (name: string, step: string) => stepCommands(plan, name, step, { uids, stage: step === "pf" ? stagePf() : await stage(name) });
     // Where sudo needs a password the apply stops before anything runs, with the whole sequence, in order.
     const asRoot = todo.filter(needsSudo);
     if (asRoot.length && !(await sudoOk())) {
-      say(`${asRoot.map((s) => s.name).filter((n, i, a) => a.indexOf(n) === i).join(", ")}: an account's runner is the system's: sudo asks for a password here.`);
+      say(`${asRoot.map((s) => s.name ?? "the packet filter").filter((n, i, a) => a.indexOf(n) === i).join(", ")}: an account's runner is the system's: sudo asks for a password here.`);
       const made = new Set<string>();
       const printRestart = new Set<string>();
       console.log("  Run these as an administrator, in this order (apply drains and unregisters the old runner itself, once it can run sudo -n):");
       for (const step of todo) {
+        if (step.do === "pf") {
+          console.log(`  # the packet filter for ${plan.pf.accounts.join(", ")}: its rules in anchor ${plan.pf.anchor} (/etc/pf.conf is left as it is), loaded at boot by ${plan.pf.daemon.label}`);
+          for (const c of await commands("", "pf")) console.log(`  ${shell(c)}`);
+          continue;
+        }
         const r = runners[step.name];
         if (step.do === "drain") console.log(`  # wait until ${step.name} is idle: gh api ${r.api} --jq '.runners[] | select(.name == "${step.name}") | .busy'`);
         else if (step.do === "unregister-old") {
@@ -424,6 +441,11 @@ if (plan.host) {
     }
 
     for (const step of todo) {
+      if (step.do === "pf") {
+        say(`the packet filter for ${plan.pf.accounts.join(", ")}: rules in anchor ${plan.pf.anchor}, loaded at boot by ${plan.pf.daemon.label}`);
+        await exec(await commands("", "pf"));
+        continue;
+      }
       const r = runners[step.name];
       if (held.has(step.name)) continue;
       // A step that stops an account (every process of it, the other instance's job among them: `sharesAccount`) is held while any runner of that account is busy, as its own is.

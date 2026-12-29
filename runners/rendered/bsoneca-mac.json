@@ -1657,11 +1657,21 @@
     },
     "hostService": "launchd",
     "name": "bsoneca-mac",
+    "pf": {
+      "anchor": "com.apple/250.pronto-runners",
+      "file": "/etc/pf.anchors/com.bsoneca.pronto-runners",
+      "label": "com.bsoneca.pronto-runners.pf"
+    },
     "prEnv": {
       "MISE_SHARED_INSTALL_DIRS": "/Users/Shared/pronto/mise/installs",
       "STACK_HOLD_POOLS": "/tmp/pronto-stacks:501,/Library/pronto-pools/pronto-cd-1:521,/Library/pronto-pools/pronto-cd-2:522",
       "STACK_POOL": "/tmp/pronto-stacks-{user}"
     },
+    "probePorts": [
+      11434,
+      5037,
+      2222
+    ],
     "protectedPaths": [
       "/opt/homebrew/bin",
       "/Users/Shared/pronto/mise",

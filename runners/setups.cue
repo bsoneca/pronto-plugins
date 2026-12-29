@@ -32,6 +32,9 @@ setups: "bsoneca-mac": {
 		binary: "0a46446a5eb024301670cde2fc78025e5489849809bc3597234a9a01b08e18ff"
 	}
 	forbiddenGroups: ["admin", "studio"]
+	// What the owner listens on that a `pr` account's job must not reach (PRONTO-1093): Ollama, adb and the IAP tunnel. Its hook refuses a job while one answers; the packet filter
+	// (host.cue's `pf`, the rules per `pr` account) is what keeps the rest of loopback out. No `pr` account is named here yet, so neither is written until the first is.
+	probePorts: [11434, 5037, 2222]
 	protectedPaths: ["/opt/homebrew/bin", "/Users/Shared/pronto/mise", "/Library/LaunchDaemons"]
 	// A pr account's runner has a slot pool of its own and reads the applier's holds (pronto's
 	// tests/slot.ts), and the shared mise store read-only.

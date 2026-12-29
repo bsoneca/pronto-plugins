@@ -118,5 +118,19 @@ def main [] {
 	check "the applier's own runners may be many" (not (refused $"($acc)hostRunners: {a: {repo: \"r\"}, b: {repo: \"r\"}}"))
 	check "a runner's work folder is a plain name" (refused $"($acc)hostRunners: h: {repo: \"r\", work: \"a b\"}")
 	check "a runner's work folder is not .." (refused $"($acc)hostRunners: h: {repo: \"r\", work: \"..\"}")
+	# A pr account's loopback ports (PRONTO-1093): what the packet filter lets it connect to, and the stacks' range, are one fact.
+	let pr = "cluster: host: {}\naccounts: {a: role: \"pr\", b: role: \"pr\"}\nhostRunners: {x: {repo: \"r\", user: \"a\"}, y: {repo: \"r\", user: \"b\"}}\n"
+	check "pr accounts' ports are fine as they come" (not (refused $pr))
+	check "two pr accounts never share a port base, pinned" (refused $"($pr)accounts: {a: portBase: 44000, b: portBase: 44000}")
+	check "a pinned port base never takes the one another account's place gives it" (refused $"($pr)accounts: b: portBase: 41000")
+	check "a port base is below the applier's own slots (33000 x 80) no more: 41000 at least" (refused $"($pr)accounts: a: portBase: 40000")
+	check "a port base is a multiple of 1000" (refused $"($pr)accounts: a: portBase: 41500")
+	check "a port base ends below the host's ephemeral ports: 48000 at most" (refused $"($pr)accounts: a: portBase: 49000")
+	check "a pr account has no more than 10 slots, so no more than its 1000 ports" (refused $"($pr)accounts: a: portSlots: 11")
+	check "a trusted account has no port base" (refused "cluster: host: {}\naccounts: t: {role: \"trusted\", portBase: 41000}\nhostRunners: {}")
+	let many = (0..8 | each {|i| $"p($i): role: \"pr\""} | str join ", ")
+	check "no more pr accounts than there are ranges (eight)" (refused $"cluster: host: {}\naccounts: {($many)}")
+	check "a hook probes at least one port" (refused $"($pr)probePorts: []")
+	check "a probe port is a port" (refused $"($pr)probePorts: [70000]")
 	check "a created account's group is its own" (refused $"($acc)accounts: other: {role: \"pr\", group: \"staff\"}")
 }

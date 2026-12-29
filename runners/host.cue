@@ -31,6 +31,13 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 	// The accounts the apply creates, and the root-owned files it writes (a runner with a `user`).
 	accounts?: [...{login: string, role: string, home: string, mode: string, hidden: bool, group: string, password: bool, uid?: int}]
 	files?: [...{path: string, owner: string, mode: string, what: string, runner: string}]
+	// A Mac's packet filter for its `pr` accounts (PRONTO-1093): the anchor's rules and the LaunchDaemon that loads them at boot, both root's.
+	pf?: {
+		anchor: string
+		accounts: [...string]
+		rules: {path: string, owner: string, mode: string, text: string, sha256: string}
+		daemon: {label: string, path: string, owner: string, mode: string, plist: {...}, xml: string, sha256: string}
+	}
 	// Where the setup's amd64 images build (schema.cue's amd64), as every runner's jobs read it.
 	env: PRONTO_AMD64: setup.amd64
 
@@ -174,6 +181,68 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 		_files: [for n, r in setup.hostRunners if r.user != "" || len(r.admits) > 0 for f in host[n].files {f & {runner: n}}]
 		if len(_files) > 0 {files: _files}
 
+		// A `pr` account's code shares the machine's loopback with its owner's services (Ollama, adb, a tunnel, local stacks): a separate account is no separate loopback. The packet filter
+		// matches the connecting socket's user, so each `pr` account may connect to loopback and to the machine's own address only on its own stacks' ports (its portBase, portSlots), and
+		// nowhere else on them; its stacks listen there, which nothing else of the machine's does. No rule names an account that is not a runner's `pr`. Loaded under an anchor of
+		// com.apple/*, the only one /etc/pf.conf evaluates, by a LaunchDaemon at boot; /etc/pf.conf is left as macOS has it.
+		_prSet: {for _, r in setup.hostRunners if r.user != "" if setup.accounts[r.user].role == "pr" {(r.user): setup.accounts[r.user]}}
+		_prUsers: list.SortStrings([for l, _ in _prSet {l}])
+		if _os == "macos" && len(_prUsers) > 0 {
+			pf: {
+				anchor:   setup.pf.anchor
+				accounts: _prUsers
+				_to:      "to { 127.0.0.0/8 ::1 (self) }"
+				rules: {
+					path:  setup.pf.file
+					owner: "root:wheel"
+					mode:  "644"
+					text: strings.Join([
+						"# Generated from the setup (pronto-plugins runners/host.cue), root:wheel 644: do not edit. Loaded into the anchor \(setup.pf.anchor) by \(setup.pf.label) (PRONTO-1093).",
+						"# A pr account connects to loopback and to this machine's own address only on its own ports; its other connections there are refused.",
+						for l in _prUsers {
+							strings.Join([
+								"pass out quick proto { tcp udp } from any \(pf._to) port \(_prSet[l].portBase):\(_prSet[l].portBase+_prSet[l].portSlots*100-1) user \(l)",
+								"block return out quick proto { tcp udp } from any \(pf._to) user \(l)",
+							], "\n")
+						},
+						"",
+					], "\n")
+					sha256: hex.Encode(shalib.Sum256(text))
+				}
+				daemon: {
+					label: setup.pf.label
+					path:  "/Library/LaunchDaemons/\(label).plist"
+					owner: "root:wheel"
+					mode:  "644"
+					plist: {
+						Label: label
+						ProgramArguments: ["/sbin/pfctl", "-E", "-a", setup.pf.anchor, "-f", rules.path]
+						RunAtLoad:         true
+						StandardOutPath:   "/var/log/\(label).log"
+						StandardErrorPath: "/var/log/\(label).log"
+					}
+					xml: strings.Join([
+						"<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+						"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
+						"<plist version=\"1.0\">",
+						"<dict>",
+						"\t<key>Label</key><string>\((#Esc & {s: plist.Label}).out)</string>",
+						"\t<key>ProgramArguments</key>",
+						"\t<array>",
+						for a in plist.ProgramArguments {"\t\t<string>\((#Esc & {s: a}).out)</string>"},
+						"\t</array>",
+						"\t<key>RunAtLoad</key><true/>",
+						"\t<key>StandardOutPath</key><string>\((#Esc & {s: plist.StandardOutPath}).out)</string>",
+						"\t<key>StandardErrorPath</key><string>\((#Esc & {s: plist.StandardErrorPath}).out)</string>",
+						"</dict>",
+						"</plist>",
+						"",
+					], "\n")
+					sha256: hex.Encode(shalib.Sum256(xml))
+				}
+			}
+		}
+
 		// Each host runner: its download, what config.sh registers, and its service.
 		host: {for name, r in setup.hostRunners {
 			(name): {
@@ -301,6 +370,10 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					"  case \"$g\" in",
 					"    \(strings.Join(setup.forbiddenGroups, "|"))) fail \"in group $g\";;",
 					"  esac",
+					"done",
+					// Its code must not reach what the owner listens on (the packet filter's, host.cue's `pf`): a port that answers refuses the job. (A port nothing listens on proves nothing, so these are the services that do.)
+					"for p in \(strings.Join([for p in setup.probePorts {"\(p)"}], " ")); do",
+					"  /usr/bin/nc -z -G 1 127.0.0.1 \"$p\" >/dev/null 2>&1 && fail \"loopback reachable (PRONTO-1093): port $p\"",
 					"done",
 					for h in _others {"/bin/ls \"\(h)\" >/dev/null 2>&1 && fail \"can list \(h)\""},
 					"/usr/bin/security find-generic-password -s gh:github.com >/dev/null 2>&1 && fail \"the keychain holds gh:github.com\"",

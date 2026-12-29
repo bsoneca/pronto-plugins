@@ -155,6 +155,8 @@ cases: {
 			STACK_HOLD_POOLS:                "/tmp/pronto-stacks:501"
 			MISE_SHARED_INSTALL_DIRS:        "/Users/Shared/pronto/mise/installs"
 			HOME:                            "/Users/ci-pr"
+			STACK_PORT_BASE:                 "41000"
+			STACK_SLOTS:                     "10"
 		}},
 	]}
 	"a trusted account's PATH has no folder but root's, and its daemon names its admits hook": {suite: "runners", steps: [
@@ -797,6 +799,58 @@ cases: {
 		{use: "daemon"},
 		{get: "7", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootstrap system /Library/LaunchDaemons/actions.runner.acme-shop.shop-pr.plist"},
 	]}
+	// The packet filter (PRONTO-1093): one step, root's, whose files are checked as the daemon's are.
+	"the packet filter's rules and LaunchDaemon are root:wheel 644, checked, installed beside their place and renamed onto it, parsed, then loaded with sudo -n": {suite: "runners", steps: [
+		{call: "runners.stepCommands", args: [_rnAcc, "@pf", "pf", {stage: "/s"}]},
+		{map: {call: "runners.shell", args: ["$"]}},
+		{keep: "pf"},
+		{get: "0", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -d -m 755 -o root -g wheel /etc/pf.anchors"},
+		{use: "pf"},
+		{get: "2", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -m 644 -o root -g wheel /s/rules /etc/pf.anchors/com.bsoneca.pronto-runners.new"},
+		{use: "pf"},
+		{get: "4", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/mv -f /etc/pf.anchors/com.bsoneca.pronto-runners.new /etc/pf.anchors/com.bsoneca.pronto-runners"},
+		{use: "pf"},
+		{get: "6", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -m 644 -o root -g wheel /s/plist /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist.new"},
+		{use: "pf"},
+		{get: "8", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/mv -f /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist.new /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist"},
+		{use: "pf"},
+		{get: "9", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /sbin/pfctl -n -a com.apple/250.pronto-runners -f /etc/pf.anchors/com.bsoneca.pronto-runners"},
+		{use: "pf"},
+		{get: "10", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/com.bsoneca.pronto-runners.pf || true"},
+		{use: "pf"},
+		{get: "11", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootstrap system /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist"},
+		{call: "runners.needsSudo", args: [{do: "pf", name: "@pf"}], expect: true},
+	]}
+	"an edited packet filter rules file or plist fails the check root makes of it, as staged": {suite: "runners", steps: [
+		{call: "runners.stepCommands", args: [_rnAcc, "@pf", "pf", {stage: "/s"}]},
+		{map: {get: "argv"}},
+		{keep: "pf"},
+		{get: "1"},
+		{call: "probe.verifies", args: ["$", _rnAcc.pf.rules.text], expect: 0},
+		{use: "pf"},
+		{get: "1"},
+		{call: "probe.verifies", args: ["$", _rnAcc.pf.rules.text + "pass out quick user ci-pr\n"], expect: 1},
+		{use: "pf"},
+		{get: "5"},
+		{call: "probe.verifies", args: ["$", _rnAcc.pf.daemon.xml], expect: 0},
+		{use: "pf"},
+		{get: "5"},
+		{call: "probe.verifies", args: ["$", _rnAcc.pf.daemon.xml + "<!-- edited -->\n"], expect: 1},
+	]}
+	"the packet filter is loaded once every pr account exists and before any daemon starts, and only when it is not already the plan's": {suite: "runners", steps: [
+		{call: "runners.hostSteps", args: [_rnPf, _rnPfSeen & {"@pf": current: false}]},
+		{map: {pick: ["do", "name"]}, expect: [["pf", "@pf"]]},
+		{call: "runners.hostSteps", args: [_rnPf, _rnPfSeen], expect: []},
+		{call: "runners.hostSteps", args: [_rnPf, {"pr-a": _rnDone, "pr-b": _rnDone, "pr-c": _rnDone, "own": _rnAgent}]},
+		{map: {pick: ["do", "name"]}, expect: [["pf", "@pf"]], why: "an apply that has not read the filter (no sudo) does not take it for current"},
+		{call: "runners.hostSteps", args: [_rnPf, _rnPfSeen & {"pr-a": {daemon: false}, "pr-b": {account: false, installed: false, registration: "none", locked: false, hook: false, tools: false, daemon: false}, "@pf": current: false}]},
+		{map: {pick: ["do", "name"]}, expect: [["account", "pr-b"], ["pf", "@pf"], ["daemon", "pr-a"], ["install-as", "pr-b"], ["register-as", "pr-b"], ["lock", "pr-b"], ["hook", "pr-b"], ["daemon", "pr-b"]]},
+	]}
+	"a setup with no pr account has no packet filter step, and the real setup names none yet": {suite: "runners", steps: [
+		{call: "probe.lacksKeys", args: [rn.plans["bsoneca-mac"], ["pf"]], expect: true},
+		{call: "probe.lacksKeys", args: [rn.plans["check-host"], ["pf"]], expect: true},
+		{call: "runners.hostSteps", args: [rn.plans["check-host"], {"shop-mac": _ready, "web-mac": _ready}], expect: []},
+	]}
 	"an account's tarball is copied to a root-only file, checked there, and only then extracted as the account": {suite: "runners", steps: [
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "install-as", {stage: "/s"}]},
 		{map: {call: "runners.shell", args: ["$"]}},
@@ -1185,12 +1239,15 @@ _rnLxSetup: {
 
 _rnDone: {account: *true | bool, oldRegistered: *false | bool, installed: *true | bool, registration: *"current" | string, hook: *true | bool, tools: *true | bool, locked: *true | bool, daemon: *true | bool}
 _rnAgent: {installed: true, registration: *"current" | string, agent: *true | bool, hook: *true | bool, legacyDaemon: *false | bool}
-_rnRest: {"shop-trusted": _rnDone, "shop-agent": _rnAgent, "shop-own": _rnAgent}
+_rnRest: {"shop-trusted": _rnDone, "shop-agent": _rnAgent, "shop-own": _rnAgent, "@pf": current: *true | bool}
 _rnSeen: _rnRest & {"shop-pr": _rnDone}
 _rnFacts: {sudo: false, account: *true | bool, oldRegistered: *false | bool, hookSame: *true | bool, daemonSame: *true | bool, loaded: false, gh: *{status: "online", labels: ["self-hosted", "macOS", "ARM64", "shop-pr"]} | null | {status: string, labels: [...string]}, found: {runner: null, path: null, labels: null}, installed: false, locked: false, tools: false}
 _rnOtoolOk: "printf \"x:\\n\\t/usr/lib/libSystem.B.dylib (compat)\\n\\t/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation (compat)\\n\""
 _rnTarSha: hex.Encode(sha256.Sum256("TARBALL"))
 _rnAcc:    rn.plans["check-accounts"]
+// Three pr accounts and the applier's own runner (tests.cue's check-pf), everything as planned.
+_rnPf: rn.plans["check-pf"]
+_rnPfSeen: {"pr-a": _rnDone, "pr-b": _rnDone, "pr-c": _rnDone, "own": _rnAgent, "@pf": current: *true | bool}
 // The lock's folder, and the manifest the install recorded beside it, standing in a scratch folder.
 _rnDir: "/Library/Application Support/pronto-runners/shop-pr/runner"
 _rnTree: "/Library/Application Support/pronto-runners/shop-pr/tree.mtree"
@@ -1228,7 +1285,9 @@ _rnRefused: {
 }
 // The probe's paths and groups pointed at a scratch folder (nothing there, unwritable, unreadable) and a group
 // nobody is in, and a `security` that finds nothing: a clean account.
-_rnPr: {user: "@me", bin: {security: *"exit 44" | string}, files: {...}, env: {...}, sub: {
+_rnPr: {user: "@me", bin: {security: *"exit 44" | string, nc: *"exit 1" | string}, files: {...}, env: {...}, sub: {
+	// Nothing on this machine answers on the probe ports unless a case says so: its own nc stands in for the real one.
+	"/usr/bin/nc":                                "nc"
 	"/Users/ci-trusted":                          *"@tmp/no1" | string
 	"/Users/check":                               *"@tmp/no2" | string
 	"/opt/homebrew/bin":                          *"@tmp/p1" | string
@@ -1251,6 +1310,9 @@ _rnFaults: {
 	"a writable hooks folder": {run: {files: "p4/x": ""}, said: "p4 is writable$"}
 	"a token-like variable": {run: {env: MY_API_TOKEN: "x"}, said: "MY_API_TOKEN looks like a token$"}
 	"a secret-like variable": {run: {env: DEPLOY_SECRET: "x"}, said: "DEPLOY_SECRET looks like a token$"}
+	// nc's arguments are -z -G 1 127.0.0.1 <port>: the stub answers (exits 0, a connection) on one port.
+	"a loopback port that answers (Ollama's)": {run: {bin: nc: "[ \"$5\" = 11434 ]"}, said: "loopback reachable \\(PRONTO-1093\\): port 11434$"}
+	"a loopback port that answers (adb's)": {run: {bin: nc: "[ \"$5\" = 5037 ]"}, said: "loopback reachable \\(PRONTO-1093\\): port 5037$"}
 	"a forbidden group": {run: {sub: "admin|studio": "@group|nosuchg2"}, said: "in group "}
 	"another account's home that can be listed": {run: {files: "no1/x": ""}, said: "can list "}
 	"the applier's own home that can be listed": {run: {files: "no2/x": ""}, said: "can list "}
