@@ -40,7 +40,15 @@ _independentDiffs: [
 	["README.md", "bin/pronto-factory", "bin/pronto-evolution", "docs/pronto-evolution.md", "factory/README.md", "evolution/run.nu", "tests/unit/evolution_disk.js", "tests/unit/factory.js", "tests/unit/factory_comparison.cue", "tests/unit/factory_evolution.cue"],
 	["docs/queue-and-ci.md", "harness/files/tests/slot.ts", "machine/README.md", "machine/watchdog.sh", "tests/unit/machine.cue", "tests/unit/machine.js"],
 	["harness/README.md", "harness/files/tests/lint.ts", "tests/unit/harness.cue", "tests/unit/harness.js"],
+	[
+		"tests/unit/android.cue", "tests/unit/android.js", "tests/unit/native.cue", "tests/unit/native.js", "tests/unit/daprheal.cue", "tests/unit/daprheal.js",
+		"react-native/card.js", "react-native/test/gallery/shell/screens/gallery.css",
+	],
 ]
+// Next to the independent files, never in them: a sibling of a listed file, a prefix of a listed tree, and the files of node/ that groups do not read but nobody can list: node/proof would arm its parent folder node, which the groups read.
+_neighbours: ["tests/unit/android_new.cue", "tests/unit/native_new.js", "tests/unit/daprheal_new.cue", "tests/unit/dapr.js", "react-native-new/card.js", "node/proofs/run.sh", "node/proof/registry-collection/proof.ts", "node/host/dapr-heal.sh", "node/README.md"]
+// The selection and the workflow that calls it are inputs of every group, listed by no group and not independent.
+_selection: [".github/scripts/check-shadow.cue", ".github/scripts/check-shadow.js", ".github/workflows/ci.yml"]
 cases: {
 	for action, probe in {
 		reading: {readFile: "bin/pronto-factory", path: "bin/pronto-factory"}
@@ -74,6 +82,28 @@ cases: {
 			_warm & {also: [_releaseEntry, _inventory], summary: "Release input \"\(_inventory)\": read by all groups\n- Release input \"\(_releaseEntry)\": read by all groups"},
 			_warm & {change: "unknown/file", summary: "full run: no group reads these paths and they are not listed as independent: \"unknown/file\""},
 		]], expect: [[_groups, [], 0], for _ in _independentDiffs {[[], ["a", "b", "cross"], 0]}, [_groups, [], 0], [_groups, [], 0]]},
+	]}
+	"files beside the independent ones, and the selection itself, still run every group": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, for f in _neighbours {f}, for f in _selection {f}, "tests/unit/native.js"], [
+			{reuse: true, plan: _plan},
+			_warm & {change: "tests/unit/native.js"},
+			for f in _neighbours {_warm & {change: f, summary: "no group reads these paths and they are not listed as independent: \"\(f)\""}},
+			for f in _selection {_warm & {change: f, summary: "no group reads these paths and they are not listed as independent: \"\(f)\""}},
+		]], expect: [[_groups, [], 0], [[], ["a", "b", "cross"], 0], for _ in _neighbours {[_groups, [], 0]}, for _ in _selection {[_groups, [], 0]}]},
+	]}
+	"a deleted or renamed file is judged by both its old and new path, and a list that cannot be read runs every group": {suite: "harness", steps: [
+		{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, "evolution/run.nu", "tests/unit/native.js", "tests/unit/daprheal.js"], [
+			{reuse: true, plan: _plan},
+			_warm & {moves: [["tests/unit/native.js", null]]},
+			_warm & {moves: [["tests/unit/daprheal.js", "evolution/daprheal.js"]]},
+			_warm & {moves: [["unknown/file", null]], summary: "no group reads these paths and they are not listed as independent: \"unknown/file\""},
+			_warm & {moves: [["unknown/file", "evolution/moved.nu"]], summary: "\"unknown/file\""},
+			_warm & {moves: [["evolution/run.nu", "tests/unit/native_moved.js"]], summary: "\"tests/unit/native_moved.js\""},
+			_warm & {badBase: true, summary: "Release groups: full run: git diff failed"},
+		]], expect: [
+			[_groups, [], 0], [[], ["a", "b", "cross"], 0], [[], ["a", "b", "cross"], 0],
+			for _ in [1, 2, 3, 4] {[_groups, [], 0]},
+		]},
 	]}
 	"release decisions name shared inputs and quote unlisted paths without admitting future siblings": {suite: "harness", steps: [
 		{call: "harness.checkRuns", args: ["engine:release", [for f in _engineFiles {f}, for f in _siblings {f}, _oddPath, for f in _shared {f}], [

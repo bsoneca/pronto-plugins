@@ -46,7 +46,15 @@ export async function checkRuns(name, files, runs) {
         await git("add", ".");
         base = await git("write-tree");
         for (const path of [run.change, ...(run.also ?? [])].filter(Boolean)) await Deno.writeTextFile(`${cwd}/${path}`, "changed");
-        await git("add", ".");
+        // A move is [from, to]: a rename, or a deletion when `to` is null.
+        for (const [from, to] of run.moves ?? []) {
+          if (to === null) await Deno.remove(`${cwd}/${from}`);
+          else {
+            await Deno.mkdir(`${cwd}/${to.slice(0, to.lastIndexOf("/") + 1)}`, { recursive: true });
+            await Deno.rename(`${cwd}/${from}`, `${cwd}/${to}`);
+          }
+        }
+        await git("add", "-A");
         await git("-c", "user.name=fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qam", "head");
       }
       const env = {
@@ -55,7 +63,7 @@ export async function checkRuns(name, files, runs) {
         ImageOS: run.os ?? "ubuntu", ImageVersion: run.image ?? "one", GITHUB_STEP_SUMMARY: `${tmp}/summary-${i}`,
         PLAN: run.invalid ? "{" : JSON.stringify(run.plan ?? []), PLAN_EXIT: String(run.planExit ?? 0),
         GITHUB_EVENT_NAME: run.pr ? "pull_request" : "push", GITHUB_REF: "refs/heads/main",
-        GITHUB_SHA: base ?? "", RELEASE_REUSE: run.reuse && !run.off ? "1" : "0", RELEASE_BASE: base ?? "",
+        GITHUB_SHA: base ?? "", RELEASE_REUSE: run.reuse && !run.off ? "1" : "0", RELEASE_BASE: run.badBase ? "0".repeat(40) : base ?? "",
         UNIT_BASELINE_DIR: run.unverified ? "" : `${tmp}/${run.empty ? "empty" : "baseline"}`,
         FAIL_GROUP: run.failGroup ?? "",
         RELEASE_INPUTS: run.noInputs ? "" : sha(run.runtime ?? "pinned"),
