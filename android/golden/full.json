@@ -43,7 +43,7 @@
   "android/terminal/bound.js": "2c85354d66399311b8e18a59db15a871b03cfe085c26ddf949e863042db37643",
   "android/terminal/browser.js": "3b491b4ca45f8a1da003c7f772658634b8cdd096d7c25f1c7650e45850d44700",
   "android/terminal/bundle.ts": "beaa2759640d3f2bc2506da5e93265f580fa86645aeed818120aca707dfb99dc",
-  "android/terminal/compile.js": "6a5ce9b23395547a7269668c4423e59b2f5c4bb88b31a38f11ef3a3f5db0177b",
+  "android/terminal/compile.js": "6c4b1c65ecb42386436a2588e31085300052ffa650639bc328f368380625e415",
   "android/terminal/css.js": "9cce4d52f734b7c9a1715895af1b4b96e73335c4c512a66a726ff27dea84bf60",
   "android/terminal/display.js": "a082842ec039ecdfa1b77ca95b476bf7ca87a79f21c528049633b94422a5f7cf",
   "android/terminal/emulator.ts": "871864289ecf53a2fa0b3bd32338e5a90e2fc49a1e285d228e836580614cd805",

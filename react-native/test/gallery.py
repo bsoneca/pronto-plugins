@@ -181,6 +181,7 @@ shell('am', 'start', '-S', '-W', '-n', 'dev.pronto.gallery/.MainActivity')
 heard('ready')
 shapes()
 stops()
+columns()
 shell('am', 'start', '-S', '-W', '-n', 'dev.pronto.gallery/.MainActivity')
 heard('ready')
 views = shell('dumpsys', 'activity', 'top')
@@ -194,7 +195,6 @@ if sys.argv[2] == 'divkit':
 assert 'ReactTextView' in views and 'ReactEditText' in views and 'ReactImageView' in views and 'SceneView' in views
 assert 'WebView{' not in views and 'Div2View' not in views
 shot('page')
-columns()
 centred()
 
 type_in('Name', 'augustaadabyron')

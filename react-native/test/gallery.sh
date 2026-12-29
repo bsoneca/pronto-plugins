@@ -3,7 +3,7 @@
 # builds it with the React Native host and checks it on one emulator (ANDROID_SERIAL). Needs `npm run bundle`
 # and the app toolchain on PATH (JDK, Android SDK, Gradle, Deno, cue, python3).
 #   react-native/test/gallery.sh <new-scratch-dir> <omnishell-dir> [divkit]
-# With `divkit` it builds the default Android host, needs no bundle, and checks only that the packaged pictures are drawn.
+# With `divkit` it builds the default Android host, needs no bundle, and checks only the layout and that the packaged pictures are drawn.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 scratch=$1
