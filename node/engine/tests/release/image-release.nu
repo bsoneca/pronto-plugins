@@ -2,6 +2,14 @@ source ../../release_test.nu
 source ../helpers/flow.nu
 source ../helpers/seed-lease.nu
 
+# A bake's images go to the registry alone: each of `services` has its own `--set <service>.output=type=registry` (the compose project's default
+# `docker` output would also load a tar into the local daemon), no other output is set, and nothing is loaded.
+def only-registry-outputs [bake: string, services: list<string>] {
+	let sets = ($bake | split row "--set " | skip 1 | each {|x| $x | split row " " | first } | where {|x| $x =~ '\.(output|load|push)\+?=' })
+	assert equal ($sets | sort) ($services | each {|s| $"($s).output=type=registry" } | sort) $"one registry output per service and nothing else: ($bake)"
+	assert (not ($bake =~ ' --load\b')) $"nothing is loaded into the local daemon: ($bake)"
+}
+
 def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	print "test a release builds through a remote builder on the tunnel's buildkitd socket, tags the node registry's names, reads the database's major, and a failed prune ends it with status 3, the release live..."
 	let w = (sandbox)
@@ -21,6 +29,7 @@ def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	for svc in [database crud electric auth caddy migrate] {
 		assert (has $bake.0 $"--set ($svc).tags=127.0.0.1:5000/aprende-($svc):release") $"($svc) is tagged as the node names it"
 	}
+	only-registry-outputs $bake.0 [database crud electric auth caddy migrate]
 	# the buildkitd's own cache, not a registry's: bake is told to empty the lists the compose project names (PRONTO-740), and names no source
 	assert (has $bake.0 "--set *.cache-from= --set *.cache-to=") "the project's cache-from and cache-to are emptied"
 	assert (not ($bake.0 =~ 'cache-(from|to)=\S')) "the buildkitd's own cache, not the registry's"
@@ -47,6 +56,7 @@ def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	assert (released $p) $"($p.stdout)\n($p.stderr)"
 	let pbake = (docker-calls $w | where {|l| $l | str starts-with "buildx bake" } | last)
 	assert (has $pbake "--set crud.tags=127.0.0.1:5000/aprende-crud:rc")
+	only-registry-outputs $pbake [database crud electric auth caddy migrate]
 	# a preview has an ID of its own, and production's is as it was
 	let preview_id = (open --raw ($w.dir | path join buildx_node_id) | str trim)
 	assert ($preview_id =~ '^[0-9a-f]{16}$' and $preview_id != $prod_id) $"the preview's ID ($preview_id) is not production's ($prod_id)"
@@ -178,7 +188,20 @@ def test_check_build_pushes_under_check_and_writes_nothing_to_the_cluster [] {
 	assert (not ($last | str contains "0000000000000000")) "no placeholder digest"
 	assert (not ((open --raw ($w.dir | path join ssh.log)) | str contains "garbage")) "nothing is pruned by a check"
 	assert (not ((calls $w) | any {|c| $c | str starts-with "exec" })) "a check never runs the registry's garbage collector"
+	only-registry-outputs $bake.0 [database crud electric auth caddy migrate]
 	rm -rf $w.dir
+	# seven services are baked in two batches (six, then one), and every batch's services have their registry output
+	let seven = (sandbox)
+	open ($seven.dir | path join compose.json) | upsert services.billing {} | to json | save -f ($seven.dir | path join compose.json)
+	"\nNode: services: billing: {port: 8695}\n" | save --append ($seven.app | path join release.cue)
+	let r7 = (in-world $seven $release_nu --app $seven.app --check --build)
+	assert equal $r7.exit_code 0 $"($r7.stdout)\n($r7.stderr)"
+	let bakes7 = (docker-calls $seven | where {|l| $l | str starts-with "buildx bake" })
+	assert equal ($bakes7 | length) 2 "two batches"
+	for b in $bakes7 { only-registry-outputs $b [database crud electric auth caddy migrate billing] }
+	assert ($bakes7.0 | str ends-with " database crud electric auth caddy migrate") "the first batch is the six services"
+	assert ($bakes7.1 | str ends-with " billing") "the second batch is the seventh"
+	rm -rf $seven.dir
 }
 
 def test_build_alone_is_refused [] {
@@ -351,6 +374,7 @@ def test_a_pushed_digest_the_registry_lost_restarts_it_and_pushes_again [] {
 	assert (released $r) $"($r.stdout)\n($r.stderr)"
 	assert (has $r.stderr "a stale blob cache") $r.stderr
 	assert equal (bakes $w) 2 "baked again"
+	for b in (docker-calls $w | where {|l| $l | str starts-with "buildx bake" }) { only-registry-outputs $b [database crud electric auth caddy migrate] }
 	assert equal (restarts $w) 1 "restarted once"
 	assert (has $r.stdout "[SUCCESS] Released aprende")
 	# the manifest's URL and Accept header, and the time it is given

@@ -677,7 +677,10 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 		if $compose.exit_code != 0 { error make {msg: $"docker compose config failed in ($dir): ($compose.stderr | str trim)"} }
 		runtime release-tree $compose.stdout | save -f ($work | path join release.compose.yaml)
 		let meta = ($work | path join meta.json)
-		let sets = ($services | each {|s| ["--set" $"($s).tags=($host)/($app)-($s):($tag)"] } | flatten)
+		# Each service's one output is the registry, named per service as its tags are. The compose project's x-bake.output defaults to a `docker`
+		# output, which `--push` would keep and add its own push to: every image would also come down the tunnel as a tar and be loaded into the
+		# local daemon.
+		let sets = ($services | each {|s| ["--set" $"($s).tags=($host)/($app)-($s):($tag)" "--set" $"($s).output=type=registry"] } | flatten)
 		with-builder $work $fwd --upload-key (if $ctx.timed { upload-key $node } else { "" }) {|builder|
 			# Bake, then ask the registry for each pushed manifest, config and layer: a registry whose blob descriptor cache outlived a
 			# garbage collection takes a reproducible build's push as already there and writes only links (PRONTO-1868), and the pods'
