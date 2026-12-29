@@ -159,6 +159,21 @@ def columns():
         print('ok  ', f'{name} column goes from {head[1]} to {foot[3]}', flush=True)
 
 
+def places():
+    """A followed link opens its page at the top, new or seen before; Back returns to where the reader was, further down than the other page goes."""
+    left = shown('Next page')
+    for time_ in ('first', 'second'):
+        tap(find('Next page'))
+        top = until(f'the page opens at its top the {time_} time', lambda: find('Second top'))
+        for _ in range(2):
+            shell('input', 'swipe', 1060, 1700, 1060, 700, 400)
+        time.sleep(1)
+        assert not find('Second top'), f'the page did not scroll from {top}'
+        shell('input', 'keyevent', 'KEYCODE_BACK')
+        back = until('Back returns to the link', lambda: find('Next page'))
+        assert abs(back[1] - left[1]) <= 4, f'Back went to {back}, not {left}'
+
+
 def centred():
     """Rows as wide as their content, centred: a growing word keeps its width, and a long label breaks inside the page."""
     left, _, right, _ = shown('Bevel')
@@ -182,6 +197,7 @@ heard('ready')
 shapes()
 stops()
 columns()
+places()
 shell('am', 'start', '-S', '-W', '-n', 'dev.pronto.gallery/.MainActivity')
 heard('ready')
 views = shell('dumpsys', 'activity', 'top')

@@ -415,15 +415,26 @@ document.addEventListener("click", (ev) => {
 document.visibilityState = "visible";
 document.hasFocus = () => true;
 
+// The host scrolls the page. A request to it is numbered and goes with every card (display.js), as a card may be
+// skipped; the host says where it is before a gesture, and one that has not met the latest request yet is not heard.
+export const scroll = { y: 0, n: 0, moved() {} };
+
 Object.assign(g, { window: g, document, Event, CustomEvent, MutationObserver, HTMLElement, Element, Node, DocumentFragment, HTMLFormElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement });
 Object.defineProperties(g, {
   location: { value: location, configurable: true }, history: { value: history, configurable: true }, navigator: { value: navigator, configurable: true },
   localStorage: { value: storage("local"), configurable: true }, sessionStorage: { value: storage("session"), configurable: true },
-  indexedDB: { value: undefined, configurable: true }, scrollY: { value: 0, configurable: true, writable: true },
+  indexedDB: { value: undefined, configurable: true }, scrollY: { get: () => scroll.y, configurable: true },
   innerWidth: { value: 411, configurable: true, writable: true }, innerHeight: { value: 900, configurable: true, writable: true },
 });
 g.addEventListener = on; g.removeEventListener = off;
-g.scrollTo = () => {};
+g.scrollTo = (x, y) => {
+  const top = typeof x === "object" ? x?.top : y;
+  if (top === undefined) return;
+  scroll.y = Math.max(0, Math.round(Number(top) || 0));
+  scroll.n++;
+  scroll.moved();
+};
+g.__onScroll = (y, n) => { if (n === scroll.n) scroll.y = y; };
 g.open = (v) => { if (v !== undefined && v !== null && String(v) !== "") location.assign(String(v)); return null; };
 g.getComputedStyle = () => ({ getPropertyValue: () => "" });
 g.matchMedia = (q) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Writes the gallery, a plain web page with one element per thing the card can hold, into a scratch app,
 # builds it with the React Native host and checks it on one emulator (ANDROID_SERIAL). Needs `npm run bundle`
-# and the app toolchain on PATH (JDK, Android SDK, Gradle, Deno, cue, python3).
+# and the app toolchain on PATH (JDK, Android SDK, Gradle, Node, Deno, cue, python3).
 #   react-native/test/gallery.sh <new-scratch-dir> <omnishell-dir> [divkit]
 # With `divkit` it builds the default Android host, needs no bundle, and checks only the layout and that the packaged pictures are drawn.
 set -eu
@@ -15,6 +15,10 @@ cp -R "$here/../../android/test/health/reader" "$scratch/web"
 rm -r "$scratch/web/android" "$scratch/web/scenarios" "$scratch/web/shell/screens" "$scratch/web/shell/hatches"
 cp -R "$here/gallery/." "$scratch/web/"
 sed 's/health/gallery/g; s/Health/Gallery/g' "$here/../../android/test/health/reader/shell/shell.json" >"$scratch/web/shell/shell.json"
+# A second page, for what the host does when the page changes.
+node -e 'const fs = require("node:fs"), file = process.argv[1], shell = JSON.parse(fs.readFileSync(file)), [route] = shell.routes;
+shell.routes.push({ ...route, path: "/second", screen: "second", nav: { ...route.nav, strip: false }, hatches: [], files: { ...route.files, html: "shell/screens/second.html", css: "shell/screens/second.css" } });
+fs.writeFileSync(file, JSON.stringify(shell))' "$scratch/web/shell/shell.json"
 sed 's/health/gallery/g' "$here/../../android/test/health/reader/messages/en.json" >"$scratch/web/messages/en.json"
 if [ "$host" = divkit ]; then
   cp -R "$scratch/web" "$scratch/app"

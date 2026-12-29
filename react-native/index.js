@@ -194,19 +194,19 @@ function Terminal({base, fonts}) {
     const frames = DeviceEventEmitter.addListener('prontoFrame', json => {
       const card = JSON.parse(json);
       pageSays(card.variables ?? [], card.pronto_heard);
-      setPage({base, fonts, root: card.states[0].div});
+      setPage({base, fonts, root: card.states[0].div, scroll: card.pronto_scroll});
     });
     fields.clear();
     sent = 0;
     terminal.ready();
     return () => frames.remove();
   }, []);
-  useEffect(() => { if (page) terminal.drawn(); }, [page]);
+  useEffect(() => { if (page) terminal.drawn(page.scroll.n, page.scroll.y); }, [page]);
   // Strict: a box that wraps its content has no free room to share, as in CSS, in height or in width. By default React
   // Native gives a growing child all the room available, and the page can grow with it.
   return page && <Page.Provider value={page}>
     <LayoutConformance mode="strict">
-      <ScrollView contentContainerStyle={{flexGrow: 1}} keyboardShouldPersistTaps="handled"
+      <ScrollView testID="pronto-page" contentContainerStyle={{flexGrow: 1}} keyboardShouldPersistTaps="handled"
         style={{backgroundColor: color(page.root.background?.find(b => b.type === 'solid')?.color)}}>
         <Card node={page.root} />
       </ScrollView>

@@ -17,6 +17,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -55,7 +56,7 @@ open class MainActivity : AppCompatActivity() {
         val path = ownPath(intent.data) ?: options?.getStringExtra("path") ?: "/"
         val actor = options?.getStringExtra("actor") ?: "me"
 
-        screen = Screen(this, base, ::gesture, { id, value -> engine?.input(id, value) }, { frames++ })
+        screen = Screen(this, base, ::gesture, { id, value -> tellScroll(); engine?.input(id, value) }, { frames++ })
         WindowCompat.setDecorFitsSystemWindows(window, false)
         ViewCompat.setOnApplyWindowInsetsListener(screen.view) { view, insets ->
             val kept = if (fullscreen) WindowInsetsCompat.Type.displayCutout() else WindowInsetsCompat.Type.systemBars()
@@ -94,7 +95,7 @@ open class MainActivity : AppCompatActivity() {
         lifecycleScope.launch { started.failure.collect { if (it != null) Log.e("pronto", "the terminal stopped", it) } }
         started.start()
         sendViewport()
-        onBackPressedDispatcher.addCallback(this) { started.back() }
+        onBackPressedDispatcher.addCallback(this) { tellScroll(); started.back() }
         if (scenario) Driver.attach(this, started, screen.view)
     }
 
@@ -152,11 +153,19 @@ open class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val link = intent.data ?: return
-        if (ownPath(link) != null) engine?.link(link.toString())
+        if (ownPath(link) == null) return
+        tellScroll()
+        engine?.link(link.toString())
+    }
+
+    // The page keeps the reader's place when it is left, so it is told before whatever may leave it.
+    private fun tellScroll() {
+        engine?.scrolled((screen.scrollY / resources.displayMetrics.density).roundToInt(), screen.scrollMet)
     }
 
     private fun gesture(url: Uri) {
         val id = url.lastPathSegment ?: return
+        tellScroll()
         when (url.host) {
             "tap" -> engine?.tap("click", id)
             "contextmenu" -> engine?.tap("contextmenu", id)

@@ -363,6 +363,8 @@ class TerminalEngine(
     fun tap(kind: String, id: String) = call("__onTap", JSONObject.quote(kind), JSONObject.quote(id))
     fun input(id: String, value: String) = call("__onInput", JSONObject.quote(id), JSONObject.quote(value))
     fun back() = call("__goBack")
+    // Where the reader is, in dp, and the last of the page's scroll requests the screen met (browser.js).
+    fun scrolled(y: Int, met: Int) = call("__onScroll", "$y", "$met")
     // A link the OS handed the app, back from the system browser (or opened from elsewhere).
     fun link(url: String) = call("__onLink", JSONObject.quote(url))
     // The page's viewport in dp: the width, and the height a page that fills the screen reads (display.js).

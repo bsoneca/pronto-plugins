@@ -86,6 +86,7 @@ callbacks: {
 	"__onTap": {args: ["string", "string"], why: "a tap or a long press on a view (tap or contextmenu, its id)"}
 	"__onInput": {args: ["string", "string"], why: "a field's text changed (its id, its text)"}
 	"__onResize": {args: ["int", "int"], why: "the display's width and height in density-independent pixels"}
+	"__onScroll": {args: ["int", "int"], why: "where the reader is in density-independent pixels, and the number of the last scroll request met; told before a gesture, a field's text, Back and a link"}
 	"__onLink": {args: ["string"], why: "the system opened the app at an address"}
 	"__goBack": {args: [], why: "the system's back"}
 	"__onTimer": {args: ["int"], why: "a timer fired"}
