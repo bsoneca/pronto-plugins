@@ -264,7 +264,6 @@ macRunsOn: _host.runsOn & ["self-hosted", "macOS", "ARM64"]
 // at boot by a LaunchDaemon: the ranges are disjoint, no rule names the applier's account, the probe ports are in each pr hook, and the stacks are told the ports the rules allow.
 _pf: plans["check-pf"]
 _pfRules: [for l in strings.Split(_pf.pf.rules.text, "\n") if l != "" && !strings.HasPrefix(l, "#") {l}]
-_pfTo: "from any to { 127.0.0.0/8 ::1 (self) }"
 _pfEnv: {for n in ["pr-a", "pr-b", "pr-c"] {(n): {base: _pf.host[n].service.plist.EnvironmentVariables.STACK_PORT_BASE, slots: _pf.host[n].service.plist.EnvironmentVariables.STACK_SLOTS}}}
 pf: {
 	rules: _pfRules
@@ -280,18 +279,18 @@ pf: {
 	accounts: _pf.pf.accounts
 	// Each account's own port outside its range, for its hook's listener: no two the same, all above every range and below the ephemeral ports.
 	outside: {for l in ["ci-pr-a", "ci-pr-b", "ci-pr-c"] {(l): _pf.setup.accounts[l].outsidePort}}
-	hookOutside: [for n, l in {"pr-a": "ci-pr-a", "pr-b": "ci-pr-b", "pr-c": "ci-pr-c"} {strings.Contains(_pf.host[n].hook.text, "listen \(_pf.setup.accounts[l].outsidePort)\n")}]
+	hookOutside: [for n, l in {"pr-a": "ci-pr-a", "pr-b": "ci-pr-b", "pr-c": "ci-pr-c"} {strings.Contains(_pf.host[n].hook.text, "listen \"$addr\" \(_pf.setup.accounts[l].outsidePort) \(_pf.setup.accounts[l].outsidePort+1) \(_pf.setup.accounts[l].outsidePort+2) \(_pf.setup.accounts[l].outsidePort+3)\n")}]
 } & {
 	rules: [
-		"pass out quick proto { tcp udp } \(_pfTo) port 41000:41999 user ci-pr-a",
-		"block return out quick proto tcp \(_pfTo) flags S/SA user ci-pr-a",
-		"block return out quick proto udp \(_pfTo) user ci-pr-a",
-		"pass out quick proto { tcp udp } \(_pfTo) port 42000:42999 user ci-pr-b",
-		"block return out quick proto tcp \(_pfTo) flags S/SA user ci-pr-b",
-		"block return out quick proto udp \(_pfTo) user ci-pr-b",
-		"pass out quick proto { tcp udp } \(_pfTo) port 47000:47299 user ci-pr-c",
-		"block return out quick proto tcp \(_pfTo) flags S/SA user ci-pr-c",
-		"block return out quick proto udp \(_pfTo) user ci-pr-c",
+		"pass out quick on lo0 proto { tcp udp } from any to any port 41000:41999 user ci-pr-a",
+		"block return out quick on lo0 proto tcp from any to any flags S/SA user ci-pr-a",
+		"block return out quick on lo0 proto udp from any to any user ci-pr-a",
+		"pass out quick on lo0 proto { tcp udp } from any to any port 42000:42999 user ci-pr-b",
+		"block return out quick on lo0 proto tcp from any to any flags S/SA user ci-pr-b",
+		"block return out quick on lo0 proto udp from any to any user ci-pr-b",
+		"pass out quick on lo0 proto { tcp udp } from any to any port 47000:47299 user ci-pr-c",
+		"block return out quick on lo0 proto tcp from any to any flags S/SA user ci-pr-c",
+		"block return out quick on lo0 proto udp from any to any user ci-pr-c",
 	]
 	names: false
 	hooks: [true, true, true]
@@ -304,7 +303,7 @@ pf: {
 	}
 	env: {"pr-a": {base: "41000", slots: "10"}, "pr-b": {base: "42000", slots: "10"}, "pr-c": {base: "47000", slots: "3"}}
 	accounts: ["ci-pr-a", "ci-pr-b", "ci-pr-c"]
-	outside: {"ci-pr-a": 49000, "ci-pr-b": 49001, "ci-pr-c": 49006}
+	outside: {"ci-pr-a": 49000, "ci-pr-b": 49004, "ci-pr-c": 49024}
 	hookOutside: [true, true, true]
 }
 // A setup with no pr account has no filter at all: the applier's own runners are not touched by it.

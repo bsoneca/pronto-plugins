@@ -70,9 +70,9 @@ setups: [Name=string]: #Setup & {name: Name}
 		if role == "pr" {
 			portBase: #PortBase & (*(41000 + 1000*[for i, l in _prLogins if l == Login {i}][0]) | int)
 			portSlots: *10 | (int & >=1 & <=10)
-			// The port of the listener its hook opens outside its range, which its own connection must not reach: 49000 and up by its base, above every range (to 48999) and below the host's
-			// ephemeral ports (49152), one account's own, so hooks that run at the same time do not compete for one.
-			outsidePort: 49000 + div(portBase-41000, 1000)
+			// The first of the four ports its hook's listeners try outside its range, whose own connection must not reach them: 49000 and up by 4 per base, above every range (to 48999) and below the host's
+			// ephemeral ports (49152), an account's own window, so the hooks of different accounts do not compete for one.
+			outsidePort: 49000 + 4*div(portBase-41000, 1000)
 		}
 		if role != "pr" {
 			portBase?:    _|_

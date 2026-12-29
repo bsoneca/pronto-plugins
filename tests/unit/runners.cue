@@ -800,25 +800,29 @@ cases: {
 		{get: "7", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootstrap system /Library/LaunchDaemons/actions.runner.acme-shop.shop-pr.plist"},
 	]}
 	// The packet filter (PRONTO-1093): one step, root's, whose files are checked as the daemon's are.
-	"the packet filter's rules and LaunchDaemon are root:wheel 644, checked, installed beside their place and renamed onto it, parsed, then loaded with sudo -n": {suite: "runners", steps: [
-		{call: "runners.stepCommands", args: [_rnAcc, "@pf", "pf", {stage: "/s"}]},
+	"the packet filter's rules and LaunchDaemon are root:wheel 644, checked, the rules parsed beside their place before they replace the good file, loaded by a command whose result is checked, found in the loaded rules, then the daemon loaded, all with sudo -n": {suite: "runners", steps: [
+		{call: "runners.stepCommands", args: [_rnAcc, "@pf", "pf", {stage: "/s", uids: {"ci-pr": 511}}]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "pf"},
 		{get: "0", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -d -m 755 -o root -g wheel /etc/pf.anchors"},
 		{use: "pf"},
 		{get: "2", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -m 644 -o root -g wheel /s/rules /etc/pf.anchors/com.bsoneca.pronto-runners.new"},
 		{use: "pf"},
-		{get: "4", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/mv -f /etc/pf.anchors/com.bsoneca.pronto-runners.new /etc/pf.anchors/com.bsoneca.pronto-runners"},
+		{get: "4", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /sbin/pfctl -n -a com.apple/250.pronto-runners -f /etc/pf.anchors/com.bsoneca.pronto-runners.new", why: "parsed as the new file, before it replaces the old one"},
 		{use: "pf"},
-		{get: "6", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -m 644 -o root -g wheel /s/plist /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist.new"},
+		{get: "5", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/mv -f /etc/pf.anchors/com.bsoneca.pronto-runners.new /etc/pf.anchors/com.bsoneca.pronto-runners"},
 		{use: "pf"},
-		{get: "8", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/mv -f /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist.new /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist"},
+		{get: "7", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -m 644 -o root -g wheel /s/plist /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist.new"},
 		{use: "pf"},
-		{get: "9", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /sbin/pfctl -n -a com.apple/250.pronto-runners -f /etc/pf.anchors/com.bsoneca.pronto-runners"},
+		{get: "9", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/mv -f /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist.new /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist"},
 		{use: "pf"},
-		{get: "10", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/com.bsoneca.pronto-runners.pf || true"},
+		{get: "10", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /sbin/pfctl -E -a com.apple/250.pronto-runners -f /etc/pf.anchors/com.bsoneca.pronto-runners"},
 		{use: "pf"},
-		{get: "11", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootstrap system /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist"},
+		{get: "11", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'pfctl -a \"$0\" -sr 2>/dev/null | grep -q \"user = $1\"' com.apple/250.pronto-runners 511"},
+		{use: "pf"},
+		{get: "12", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/com.bsoneca.pronto-runners.pf || true"},
+		{use: "pf"},
+		{get: "13", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootstrap system /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist"},
 		{call: "runners.needsSudo", args: [{do: "pf", name: "@pf"}], expect: true},
 	]}
 	"an edited packet filter rules file or plist fails the check root makes of it, as staged": {suite: "runners", steps: [
@@ -831,10 +835,10 @@ cases: {
 		{get: "1"},
 		{call: "probe.verifies", args: ["$", _rnAcc.pf.rules.text + "pass out quick user ci-pr\n"], expect: 1},
 		{use: "pf"},
-		{get: "5"},
+		{get: "6"},
 		{call: "probe.verifies", args: ["$", _rnAcc.pf.daemon.xml], expect: 0},
 		{use: "pf"},
-		{get: "5"},
+		{get: "6"},
 		{call: "probe.verifies", args: ["$", _rnAcc.pf.daemon.xml + "<!-- edited -->\n"], expect: 1},
 	]}
 	"the packet filter is loaded once every pr account exists and before any daemon starts, and only when it is not already the plan's": {suite: "runners", steps: [
@@ -878,6 +882,26 @@ cases: {
 		{call: "probe.includes", args: [rn.plans["check-pf-removed"].pf.rules.text, "ci-pr-b"], expect: false},
 		{call: "probe.includes", args: [_rnPf.pf.rules.text, "ci-pr-b"], expect: true},
 		{call: "runners.hostSteps", args: [rn.plans["check-pf-removed"], {"pr-a": _rnDone, "pr-c": _rnDone, "@pf": current: false}]},
+		{map: {pick: ["do", "name"]}, expect: [["pf", "@pf"]]},
+		{call: "runners.leavingLogins", args: [_rnPf.pf.rules.text, rn.plans["check-pf-removed"]], expect: ["ci-pr-b"], why: "the installed rules name three, the plan two"},
+		{call: "runners.leavingLogins", args: [_rnPf.pf.rules.text, _rnPf], expect: []},
+	]}
+	"a runner whose daemon still runs as an account the filter drops is stopped, as that account, before the new rules are written, and the rules of an account that stays are not touched by its stop": {suite: "runners", steps: [
+		{call: "runners.hostSteps", args: [rn.plans["check-pf-removed"], {"pr-a": _rnDone, "pr-c": _rnDone, "@pf": {current: false, leaving: [{name: "pr-c", login: "ci-pr-b"}]}}]},
+		{keep: "steps"},
+		{map: {pick: ["do", "name"]}, expect: [["remove-daemon", "pr-c"], ["pf", "@pf"]]},
+		{use: "steps"},
+		{get: "0"},
+		{get: "as", expect: "ci-pr-b"},
+		{call: "runners.stepCommands", args: [rn.plans["check-pf-removed"], "pr-c", "remove-daemon", {as: "ci-pr-b"}]},
+		{map: {call: "runners.shell", args: ["$"]}},
+		{keep: "stop"},
+		{get: "1", matches: "crontab -u ci-pr-b -r"},
+		{use: "stop"},
+		{get: "8", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/rm -f /Library/LaunchDaemons/actions.runner.acme-shop.pr-c.plist"},
+	]}
+	"the filter is written again when what is loaded is not the plan's, though the files are": {suite: "runners", steps: [
+		{call: "runners.hostSteps", args: [_rnPf, _rnPfSeen & {"@pf": {current: false, leaving: []}}]},
 		{map: {pick: ["do", "name"]}, expect: [["pf", "@pf"]]},
 	]}
 	"a setup with no pr account has no packet filter step, and the real setup names none yet": {suite: "runners", steps: [
@@ -1319,8 +1343,8 @@ _rnRefused: {
 }
 // The probe's paths and groups pointed at a scratch folder (nothing there, unwritable, unreadable) and a group
 // nobody is in, and a `security` that finds nothing: a clean account.
-// The nc the probe runs, as a machine with the filter loaded has it: a listener (-l) stays up, a connection (-z -G 1 127.0.0.1 <port>, the port the fifth word) is refused on the ports listed and accepted on the rest.
-_rnNc: {_r: *"11434|5037|49000" | string, out: "if [ \"$1\" = -l ]; then exec sleep 20; fi; case \"$5\" in \(_r)) exit 1;; esac; exit 0"}
+// The nc the probe runs, as a machine with the filter loaded has it: a listener (-l) stays up, a connection (-z -G 1 <address> <port>) is refused for the address:port pairs listed and accepted otherwise.
+_rnNc: {_r: *"127.0.0.1:11434|127.0.0.1:5037|127.0.0.1:49000|::1:49000|fe80::1%lo0:49000" | string, out: "if [ \"$1\" = -l ]; then exec sleep 20; fi; case \"$4:$5\" in \(_r)) exit 1;; esac; exit 0"}
 _rnPr: {user: "@me", bin: {security: *"exit 44" | string, nc: *(_rnNc & {}).out | string, lsof: *"exit 0" | string}, files: {...}, env: {...}, sub: {
 	// Nothing on this machine answers on the probe ports unless a case says so: its own nc stands in for the real one.
 	"/usr/bin/nc":                                "nc"
@@ -1347,12 +1371,14 @@ _rnFaults: {
 	"a writable hooks folder": {run: {files: "p4/x": ""}, said: "p4 is writable$"}
 	"a token-like variable": {run: {env: MY_API_TOKEN: "x"}, said: "MY_API_TOKEN looks like a token$"}
 	"a secret-like variable": {run: {env: DEPLOY_SECRET: "x"}, said: "DEPLOY_SECRET looks like a token$"}
-	// nc's arguments are -z -G 1 127.0.0.1 <port>: the stub answers (exits 0, a connection) on one port.
-	"a loopback port that answers (Ollama's)": {run: {bin: nc: (_rnNc & {_r: "5037|49000"}).out}, said: "loopback reachable \\(PRONTO-1093\\): port 11434$"}
-	"a loopback port that answers (adb's)": {run: {bin: nc: (_rnNc & {_r: "11434|49000"}).out}, said: "loopback reachable \\(PRONTO-1093\\): port 5037$"}
+	// nc's arguments are -z -G 1 <address> <port>: the stub answers (exits 0, a connection) on the pairs it is not told to refuse.
+	"a loopback port that answers (Ollama's)": {run: {bin: nc: (_rnNc & {_r: "127.0.0.1:5037|127.0.0.1:49000|::1:49000|fe80::1%lo0:49000"}).out}, said: "loopback reachable \\(PRONTO-1093\\): port 11434$"}
+	"a loopback port that answers (adb's)": {run: {bin: nc: (_rnNc & {_r: "127.0.0.1:11434|127.0.0.1:49000|::1:49000|fe80::1%lo0:49000"}).out}, said: "loopback reachable \\(PRONTO-1093\\): port 5037$"}
 	"a filter that is not loaded, though no service of the owner's answers": {run: {bin: nc: (_rnNc & {_r: "none"}).out}, said: "loopback filter not loaded \\(PRONTO-1093\\): a connection to the account's own listener on 127\\.0\\.0\\.1:49000 was not refused$"}
-	"a filter that blocks the account's own range": {run: {bin: nc: (_rnNc & {_r: "11434|5037|49000|41999"}).out}, said: "own range blocked \\(PRONTO-1093\\): a connection to the account's own listener on 127\\.0\\.0\\.1:41999 was refused$"}
-	"a listener that cannot be opened": {run: {bin: lsof: "exit 1"}, said: "cannot open a listener on 127\\.0\\.0\\.1:49000 \\(PRONTO-1093\\)$"}
+	"a filter that misses ::1": {run: {bin: nc: (_rnNc & {_r: "127.0.0.1:11434|127.0.0.1:5037|127.0.0.1:49000|fe80::1%lo0:49000"}).out}, said: "own listener on ::1:49000 was not refused$"}
+	"a filter that misses fe80::1%lo0, an address of this machine that is not 127.0.0.1": {run: {bin: nc: (_rnNc & {_r: "127.0.0.1:11434|127.0.0.1:5037|127.0.0.1:49000|::1:49000"}).out}, said: "own listener on fe80::1%lo0:49000 was not refused$"}
+	"a filter that blocks the account's own range": {run: {bin: nc: (_rnNc & {_r: "127.0.0.1:11434|127.0.0.1:5037|127.0.0.1:49000|::1:49000|fe80::1%lo0:49000|127.0.0.1:41999"}).out}, said: "own range blocked \\(PRONTO-1093\\): a connection to the account's own listener on 127\\.0\\.0\\.1:41999 was refused$"}
+	"a listener that cannot be opened": {run: {bin: lsof: "exit 1"}, said: "cannot open a listener on 127\\.0\\.0\\.1 \\(PRONTO-1093\\)$"}
 	"a forbidden group": {run: {sub: "admin|studio": "@group|nosuchg2"}, said: "in group "}
 	"another account's home that can be listed": {run: {files: "no1/x": ""}, said: "can list "}
 	"the applier's own home that can be listed": {run: {files: "no2/x": ""}, said: "can list "}

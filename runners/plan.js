@@ -70,16 +70,26 @@ export function hostSteps(plan, seen) {
 /**
  * A Mac's packet filter for its `pr` accounts (`plan.pf`, host.cue): one `pf` step, after every `pr` account exists (its rules name them by login, and a login
  * the machine does not know fails the whole anchor) and before any daemon starts, so no job of such an account runs before its rules are loaded. Only when the
- * anchor file, the LaunchDaemon and the daemon's registration are not already the plan's (`seen['@pf']`, which runners.ts reads).
+ * rules loaded, their file and the LaunchDaemon are not already the plan's (`seen['@pf'].current`, which runners.ts reads from the machine), or an account the installed rules name is leaving them.
+ * A runner whose daemon still runs as a leaving account (`seen['@pf'].leaving`: `{name, login}`, a runner moved to another account or an account taken out of the setup) is stopped first (`remove-daemon`, `as` that
+ * login), so the new rules never drop an account whose code still runs.
  * @param {any} plan
  * @param {any} seen
- * @param {{do: string, name: string}[]} steps
- * @returns {{do: string, name: string}[]}
+ * @param {{do: string, name: string, as?: string}[]} steps
+ * @returns {{do: string, name: string, as?: string}[]}
  */
 function withPf(plan, seen, steps) {
-  if (!plan.pf || seen['@pf']?.current) return steps;
+  const f = seen['@pf'];
+  if (!plan.pf || (f?.current && !f.leaving?.length)) return steps;
   const makes = (st) => st.do === 'account' && plan.pf.accounts.includes(plan.host[st.name]?.user);
-  return [...steps.filter(makes), { do: 'pf', name: '@pf' }, ...steps.filter((st) => !makes(st))];
+  const leaving = (f?.leaving ?? []).map((l) => ({ do: 'remove-daemon', name: l.name, as: l.login }));
+  return [...steps.filter(makes), ...leaving, { do: 'pf', name: '@pf' }, ...steps.filter((st) => !makes(st))];
+}
+
+/** The logins an installed rules file names (`user <login>`) that the plan's filter no longer does: the accounts that are leaving it. */
+export function leavingLogins(installed, plan) {
+  const named = [...installed.split('\n').filter((l) => !l.startsWith('#')).join('\n').matchAll(/ user ([A-Za-z_][A-Za-z0-9_.-]*)\s*$/gm)].map((m) => m[1]);
+  return [...new Set(named)].filter((l) => !plan.pf.accounts.includes(l)).sort();
 }
 
 /**
@@ -571,17 +581,21 @@ const macPut = (sha, staged, dest, mode, extra = () => []) => [
 ];
 
 /**
- * The packet filter's step (`plan.pf`): its rules and the LaunchDaemon that loads them at boot, as the plan renders them (staged as `rules` and `plist`), both root:wheel 644; the rules
- * parsed without loading (pfctl -n) before the daemon is started, and loaded now by the daemon's own command, so what boots is what is tested.
+ * The packet filter's step (`plan.pf`): its rules and the LaunchDaemon that loads them at boot, as the plan renders them (staged as `rules` and `plist`), both root:wheel 644. The rules are installed
+ * beside their place and parsed there (pfctl -n) before they replace the good file; they are loaded now by the daemon's own command (pfctl -E -a, whose result is checked here, unlike
+ * launchctl's), then each account's uid is looked for in the loaded rules, so a load that did not take fails the step; the daemon loads the same file at boot.
  */
 function pfCommands(plan, ctx) {
   const { rules, daemon, anchor } = plan.pf;
   const dir = (p) => p.replace(/\/[^/]*$/, '');
+  const loaded = plan.pf.accounts.filter((l) => ctx.uids?.[l] !== undefined).map((l) =>
+    macRoot('/bin/sh', '-c', 'pfctl -a "$0" -sr 2>/dev/null | grep -q "user = $1"', anchor, String(ctx.uids[l])));
   return [
     macRoot('install', '-d', '-m', '755', '-o', 'root', '-g', 'wheel', dir(rules.path)),
-    ...macPut(rules.sha256, `${ctx.stage}/rules`, rules.path, rules.mode),
+    ...macPut(rules.sha256, `${ctx.stage}/rules`, rules.path, rules.mode, (p) => [macRoot('pfctl', '-n', '-a', anchor, '-f', p)]),
     ...macPut(daemon.sha256, `${ctx.stage}/plist`, daemon.path, daemon.mode),
-    macRoot('pfctl', '-n', '-a', anchor, '-f', rules.path),
+    macRoot('pfctl', '-E', '-a', anchor, '-f', rules.path),
+    ...loaded,
     { ...macRoot('launchctl', 'bootout', `system/${daemon.label}`), tolerate: true },
     macRoot('launchctl', 'bootstrap', 'system', daemon.path),
   ];
@@ -607,7 +621,8 @@ export function removeCommands(plan) {
 export function stepCommands(plan, name, step, ctx) {
   if (step === 'pf') return pfCommands(plan, ctx);
   if (plan.service === 'systemd') return linuxCommands(plan, name, step, ctx);
-  const r = plan.host[name];
+  // `as`: the account a daemon is stopped as, when it is not the one the plan names (a runner moved off it).
+  const r = ctx.as ? { ...plan.host[name], user: ctx.as } : plan.host[name];
   const root = macRoot;
   const as = (...argv) => ({ argv: [SUDO, '-n', '-u', r.user, '-H', ...argv.map((a, i) => (i === 0 ? absoluteTool(a) : a))] });
   const dirOf = (p) => p.replace(/\/[^/]*$/, '');
