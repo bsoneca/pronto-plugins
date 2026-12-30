@@ -215,6 +215,8 @@ _baytCmds: {for verb, last in {build: "apk", test: "unit-test"} {(verb): {
 }}}
 baytLaunchInstallsIt: strings.Contains(_bayted.surface.rules.launch.android.cmds[4].do, "adb install -r android/app/build/outputs/apk/debug/app-debug.apk") & true
 baytStaysLocal: strings.Count(_bayted.files["android/bayt.cue"].text, "remote: \"none\"") & 2
+// Neither target stores what Gradle made of sources that changed under it.
+baytRefusesChanged: strings.Count(_bayted.files["android/bayt.cue"].text, " || exit 1; \\(_same)\"") & 2
 noBaytNoProject: [for h in [_term, #Host & {app: "emit", mode: "vault", bayt: true}] for p, _ in h.files if p == "android/bayt.cue" {p}] & []
 
 // android.json's renderer: React Native needs the NDK and draws the terminal only; any other name is refused.

@@ -7,6 +7,13 @@ import bayt "github.com/bonisoft3/bayt/core:bayt"
 
 _gradle: "mise x -- gradle --console=plain"
 
+// bayt takes its key before Gradle runs and stores what Gradle made under it after, so a source changed in between
+// would leave its APK, or its pass, under the older source's key. Such a build fails, and nothing is stored. A folder
+// is newer when a file left it; Gradle makes its own folders in this one and in app/.
+_same: #"""
+	changed=$(find . ../shell \( -path ./build -o -path ./app/build -o -path ./app/.cxx -o -path ./.gradle -o -path ./.kotlin -o -path ./.bayt -o -path ./.task \) -prune -o ! -path . ! -path ./app -newer .inputs -print) || exit 1; [ -z "$changed" ] || { echo "changed while Gradle ran, build again: $changed" >&2; exit 1; }
+	"""#
+
 // What Gradle and the bundler write is no input. .inputs is the digest of the bundle and of all else the APK
 // takes from outside this folder (terminal/inputs.ts, run before); a file named in full is read though git ignores it.
 _srcs: {
@@ -26,7 +33,7 @@ project: bayt.#project & {
 			outs: globs: ["app/build/outputs/apk/debug/app-debug.apk"]
 			cmd: builtin: {
 				shell: "sh"
-				do:    "\(_gradle) :app:assembleDebug"
+				do:    "\(_gradle) :app:assembleDebug || exit 1; \(_same)"
 			}
 		}
 		"unit-test": {
@@ -36,7 +43,7 @@ project: bayt.#project & {
 			outs: globs: ["app/build/test-results/testDebugUnitTest/**/*.xml"]
 			cmd: builtin: {
 				shell: "sh"
-				do:    "\(_gradle) :app:testDebugUnitTest"
+				do:    "\(_gradle) :app:testDebugUnitTest || exit 1; \(_same)"
 			}
 		}
 	}

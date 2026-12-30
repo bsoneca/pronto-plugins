@@ -9,6 +9,7 @@ const missing = (e: unknown) => {
   throw e;
 };
 
+const started = new Date();
 const lines: string[] = [];
 async function add(path: string, name = path) {
   const info = await Deno.stat(path).catch(missing);
@@ -30,6 +31,8 @@ for (const [name, value] of Object.entries(env)) {
   if (name.startsWith("ORG_GRADLE_PROJECT_")) lines.push(`property ${name} ${await digest(new TextEncoder().encode(value))}`);
 }
 await Deno.writeTextFile("android/.inputs", lines.sort().join("\n") + "\n");
+// Dated from before the first read: android/bayt.cue refuses a build whose sources are newer than this file.
+await Deno.utime("android/.inputs", started, started);
 
 // bayt's stamp says the inputs are as at the last build, never that the APK is that build's: another Gradle run
 // may have written over it. Without the stamp bayt restores the APK by its key. Its files are made again from
