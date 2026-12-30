@@ -4,6 +4,7 @@
 .line { display: flex; gap: 12px; align-items: center; }
 .long { height: 900px; }
 #terms { scroll-margin-top: 40px; }
+.only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .photo { background-color: #d9d9d9; }
 .photo img { opacity: 0; }
 .photo img[data-shown=load] { opacity: 1; }

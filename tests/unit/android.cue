@@ -4,6 +4,9 @@
 // the views of the page `items`, the form variables `vars`, the unsupported `whats`.
 package unit
 
+// The usual rule for text that only a screen reader is given.
+_only: ".only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }"
+
 cases: {
 	"a URL binding cleared by the shell matches an empty href guard, not an ordinary placeholder": {suite: "android", steps: [
 		{call: "android.render", args: [#"<p><a href="{url}">bound</a></p><p><a href="">empty</a></p><p><a>plain</a></p><p><a href="/page">open</a></p>"#, #"p:has(a[href=""]) { display: none }"#, {emptyHref: true}]},
@@ -874,6 +877,22 @@ cases: {
 		{call: "android.sceneFault", args: [[{tag: "model", key: "m", attrs: {shape: "cube"}, children: [{tag: "model", key: "k", attrs: {shape: "cube"}}]}]], matches: "m: a model has no children"},
 		{call: "android.sceneFault", args: [[{tag: "anim", key: "n", attrs: {target: "a"}}]], matches: "an anim needs a target"},
 		{call: "android.sceneFault", args: [[{tag: "audio", key: "u", attrs: {clip: "x", volume: 2}}]], matches: "volume is 0..1"},
+	]}
+
+	"text only for a screen reader is not drawn, and is said by its line, its button or a view that takes no room": {suite: "android", steps: [
+		{call: "android.render", args: [#"<p><span class="only">Price per month</span><span aria-hidden="true">$ 25</span></p>"#, _only]},
+		{get: "items.0"},
+		{pick: ["text", "accessibility.description"], expect: ["$ 25", "Price per month"]},
+		{call: "android.render", args: [#"<button><i>x</i><span class="only">Close</span></button>"#, _only + " button { display: flex }"]},
+		{get: "items.0"},
+		{pick: ["type", "items.length", "items.0.text", "accessibility.description"], expect: ["container", 1, "x", "x Close"]},
+		{call: "android.render", args: [#"<main><h1 class="only">Orders</h1><p>a</p><p>b</p></main>"#, _only + " main { display: flex; flex-direction: column; gap: 12px; margin: 8px 0 }"]},
+		{get: "items.0"},
+		{pick: ["orientation", "margins", "items.0.items.length", "items.0.item_spacing", "items.0.margins", "items.1.text", "items.1.width", "items.1.text_color", "items.1.accessibility.type"], expect: ["overlap", {top: 8, bottom: 8}, 2, 12, null, "Orders", {type: "fixed", value: 1}, "#00000000", "header"]},
+		{call: "android.render", args: [#"<div><input type="radio" class="only"></div><p style="position:absolute;width:40px">seen</p>"#, _only]},
+		{get: "items"},
+		{map: {pick: ["type", "text"]}},
+		{value: "$", expect: [["container", null], ["text", "seen"]], why: "a control is still drawn, as its label takes no tap here, and so is what is out of the flow at a size that shows"},
 	]}
 
 	"an element's place is its own view or the nearest around it, with its scroll margins, and none when it is not drawn": {suite: "android", steps: [

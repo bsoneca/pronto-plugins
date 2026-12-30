@@ -207,6 +207,12 @@ def parts():
         assert page[0] - 4 <= b[0] and b[2] <= page[2] + 4 and b[3] - b[1] > 1.5 * line, f'{label!r} at {b} does not break inside {page}'
         print('ok  ', f'{start}... breaks into lines at {b}', flush=True)
 
+    # Text for a screen reader is said and not drawn: the price shows once, and the heading is there, too small to see.
+    price = shown('Price per month')
+    assert next(n for n in nodes() if n.get('content-desc') == 'Price per month').get('text') in ('$ 25', '')
+    heading = find('Prices')
+    assert heading and heading[2] - heading[0] <= 8 and heading[3] - heading[1] <= 8, f'the heading for a screen reader is at {heading}'
+    print('ok  ', f'the price at {price} is drawn once, the heading at {heading}', flush=True)
     # A link goes to its heading, 40 px under the window's top by its scroll margin; the page's own call centres the foot.
     frame = lambda bar: list(map(int, re.search(rf'type={bar} frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]', bars).groups()))
     bars = shell('dumpsys', 'window')

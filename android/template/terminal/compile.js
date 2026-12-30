@@ -78,7 +78,9 @@ function newState(document, opts, styler, rules) {
   return {
     document, styler, rules, width: opts.width, vh: opts.height, scheme: opts.scheme, base: document.baseURI || "",
     style: styler.style, seen, vars: [], reports,
-    drawnMemo: new Map(), phrasingMemo: new Map(), tapMemo: new Map(),
+    drawnMemo: new Map(), phrasingMemo: new Map(), tapMemo: new Map(), unseenMemo: new Map(),
+    // the unseen children of each element, which lie over it (hush)
+    hushed: new Map(),
     rep(what, selector) {
       const k = what + "\u0001" + selector;
       if (!reportSeen.has(k)) { reportSeen.add(k); reports.push({ what, selector }); }
@@ -115,6 +117,35 @@ function computeDrawn(el, C) {
   if (p.visibility === "hidden" || p.visibility === "collapse") return false;
   if (NO_PEER[tag]) { C.rep(NO_PEER[tag], desc(el)); return false; }
   return true;
+}
+
+// Whether an element is only for a screen reader: out of the flow, and clipped away or to a single pixel. A control is
+// not: the page may show its label instead, but here only the control itself can be tapped.
+function unseen(el, C) {
+  let v = C.unseenMemo.get(el);
+  if (v !== undefined) return v;
+  const st = C.style(el), p = st.p;
+  v = false;
+  if ((p.position === "absolute" || p.position === "fixed") && !/^(input|select|textarea|button)$/.test(lname(el)) && !el.querySelector("input,select,textarea,button")) {
+    const px = (name) => { const n = length(p[name] || "", { fs: st.fs, width: C.width, vh: C.vh }); return n !== null && n <= 1; };
+    const inset = /^inset\(\s*([\d.]+)%\s*\)$/.exec(p["clip-path"] || "");
+    v = (px("width") && px("height") && /^(hidden|clip)$/.test(p["overflow-x"] || "")) || (!!inset && parseFloat(inset[1]) >= 50);
+  }
+  C.unseenMemo.set(el, v);
+  return v;
+}
+
+// What a screen reader says for these nodes: the text only it is given, and none of what is hidden from it.
+function spoken(nodes, C) {
+  let out = "";
+  for (const n of nodes) {
+    if (n.nodeType === 3) out += n.data;
+    else if (n.nodeType === 1 && drawn(n, C) && attr(n, "aria-hidden") !== "true") {
+      const said = attr(n, "aria-label") || (lname(n) === "img" ? attr(n, "alt") || "" : spoken(n.childNodes, C));
+      out += unseen(n, C) ? " " + said + " " : said;
+    }
+  }
+  return out.replace(/\s+/g, " ").trim();
 }
 
 function layoutKind(st) {
@@ -268,6 +299,7 @@ function pseudoText(el, which, C) {
 function buildRun(nodes, base, C, owner, prefix) {
   let out = prefix || "";
   const ranges = [];
+  let hushed = false;
   const add = (s, st) => {
     s = transform(s, st);
     const ws = st.p["white-space"] || "normal";
@@ -280,6 +312,7 @@ function buildRun(nodes, base, C, owner, prefix) {
     for (const n of list) {
       if (n.nodeType === 3) { add(n.data, st); continue; }
       if (n.nodeType !== 1 || !drawn(n, C)) continue;
+      if (unseen(n, C)) { hushed = true; continue; }
       if (lname(n) === "br") { out = out.replace(/ +$/, "") + "\n"; continue; }
       const cs = C.style(n);
       checkProps(n, cs, C, st);
@@ -301,7 +334,7 @@ function buildRun(nodes, base, C, owner, prefix) {
     r.end = Math.min(r.end, trimmed.length);
     if (r.end > r.start) final.push(r);
   }
-  return { text: trimmed, ranges: final };
+  return { text: trimmed, ranges: final, said: hushed ? spoken(nodes, C) : "" };
 }
 
 // ---------------------------------------------------------------- the box: size, spacing, paint
@@ -748,6 +781,7 @@ function interact(div, el, C, kind, extra) {
 // ---------------------------------------------------------------- unsupported properties
 
 function checkProps(el, st, C, par) {
+  if (unseen(el, C)) return;
   const p = st.p;
   const sel = desc(el);
   const pos = p.position;
@@ -875,6 +909,8 @@ function convert(el, pctx, C) {
           place(layer.h, "x", "width", "left", "right", "alignment_horizontal");
           place(layer.v, "y", "height", "top", "bottom", "alignment_vertical");
           if (Object.keys(mg).length) d.margins = mg;
+          // what lies under its unseen text fills the layer as the wrapper does
+          if (d.id?.endsWith("_u")) for (const k of ["width", "height"]) if (d[k]?.type === "match_parent") d.items[0][k] = { type: "match_parent" };
           placed.push(d);
         }
       } finally {
@@ -890,6 +926,7 @@ function convertAt(el, pctx, C) {
   let out = convertOne(el, pctx, C);
   if (C.edges.size) out = decorate(el, out, C);
   if (C.bevels.size) out = bevel(el, out, C);
+  if (C.hushed.size) out = unhush(el, out, C);
   return out;
 }
 
@@ -946,7 +983,7 @@ function markerOf(el, st) {
 function textElement(el, st, pctx, C, flexish) {
   const run = buildRun(el.childNodes, st, C, el, markerOf(el, st));
   const b = outerBox(el, st, pctx, C, "text");
-  if (run.text === "" && !b.visible) return [];
+  if (run.text === "" && !b.visible) return run.said ? [hushDiv(el, run.said, C)] : [];
   const id = C.reg(el);
   const div = Object.assign({ type: "text", id, text: lit(run.text) }, textProps(st), b.fields);
   if (run.ranges.length) div.ranges = run.ranges.map((r) => Object.assign({}, r));
@@ -960,13 +997,48 @@ function textElement(el, st, pctx, C, flexish) {
       else if (j === "end") div.text_alignment_horizontal = "right";
     }
   } else if (lname(el) === "button" || (lname(el) === "input")) div.text_alignment_vertical = "center";
-  return [interact(div, el, C, "text")];
+  return [interact(div, el, C, "text", run.said ? { description: run.said } : undefined)];
+}
+
+// Text for a screen reader alone: a view of its own, one transparent pixel.
+function hushDiv(el, said, C) {
+  const one = { type: "fixed", value: 1 };
+  return interact({ type: "text", id: C.reg(el), text: lit(said), font_size: 1, max_lines: 1, text_color: "#00000000", width: one, height: one }, el, C, "text");
 }
 
 function anonText(run, st, cctx, _C, id) {
   const div = Object.assign({ type: "text", id, text: lit(run.text), width: cctx.kind === "row" ? { type: "wrap_content" } : { type: "match_parent" }, height: { type: "wrap_content" } }, textProps(st));
   if (run.ranges.length) div.ranges = run.ranges.map((r) => Object.assign({}, r));
+  if (run.said) div.accessibility = { description: lit(run.said), mode: "default" };
   return div;
+}
+
+// The id of the element a view stands for, the view's own or its wrapper's (decorate, bevel, unhush).
+const bareId = (d) => d.id?.replace(/(_[wbu])+$/, "");
+
+// Keeps the text of an unseen child (null: of some within a line) for its parent, or for the element around one with display: contents.
+function hush(parent, said, child, C) {
+  while (layoutKind(C.style(parent)) === "contents" && parent.parentElement) parent = parent.parentElement;
+  if (said) C.hushed.set(parent, [...C.hushed.get(parent) || [], { said, child }]);
+}
+
+// An element's unseen children lie over its corner, where they take no room and no gap; a control says them itself.
+function unhush(el, divs, C) {
+  const kept = C.hushed.get(el);
+  if (!kept || divs.length > 1) return divs;
+  const views = () => kept.map(({ said, child }, i) => child ? hushDiv(child, said, C) : { ...hushDiv(el, said, C), id: idOf(el) + "_h" + i });
+  if (!divs.length) return views();
+  const d = divs[0];
+  if (isTappable(el)) {
+    if (!d.accessibility?.description) d.accessibility = Object.assign({ mode: "merge" }, d.accessibility, { description: lit(spoken(el.childNodes, C)) });
+    return divs;
+  }
+  const wrap = { type: "container", id: d.id + "_u", orientation: "overlap", width: d.width, height: d.height };
+  for (const k of ["margins", "alignment_horizontal", "alignment_vertical"]) if (d[k]) { wrap[k] = d[k]; delete d[k]; }
+  if (d.width?.type === "match_parent") d.width = { type: "match_parent" };
+  if (d.height?.type === "match_parent") d.height = { type: "match_parent" };
+  wrap.items = [d, ...views()];
+  return [wrap];
 }
 
 // The views of an element's children: runs of text and inline elements become text, the rest convert.
@@ -980,12 +1052,14 @@ function childItems(el, st, cctx, C, flexish, parentId) {
     const r = buildRun(run, st, C, null, "");
     run = [];
     if (r.text !== "") out.push(anonText(r, st, cctx, C, parentId + "_t" + k++));
+    else if (r.said) hush(el, r.said, null, C);
   };
   for (const n of el.childNodes) {
     if (n.nodeType === 3) { run.push(n); continue; }
     if (n.nodeType !== 1 || !drawn(n, C)) continue;
     if (!flexish && isPhrasing(n, C) && n !== lone) { run.push(n); continue; }
     flush();
+    if (unseen(n, C)) { hush(el, spoken([n], C), n, C); continue; }
     try { for (const d of convert(n, cctx, C)) out.push(d); } catch (e) { C.rep("compile error: " + (e && e.message), desc(n)); }
   }
   flush();
@@ -1156,6 +1230,7 @@ function containerElement(el, st, pctx, C, kind) {
           continue;
         }
         if (n.nodeType !== 1 || !drawn(n, C)) continue;
+        if (unseen(n, C)) { hush(el, spoken([n], C), n, C); continue; }
         const nst = C.style(n);
         const sp = spanOf(n, nst, cols);
         const start = !row || at + sp > cols ? 0 : at;
@@ -1202,7 +1277,7 @@ function containerElement(el, st, pctx, C, kind) {
       items = childItems(el, st, childCtx, C, true, id);
       for (const n of el.childNodes) {
         if (n.nodeType !== 1 || !drawn(n, C)) continue;
-        const d = items.find((x) => x.id === idOf(n));
+        const d = items.find((x) => bareId(x) === idOf(n));
         const sp = d ? spanOf(n, C.style(n), cols) : 1;
         if (sp > 1) d.column_span = sp;
       }
@@ -1263,12 +1338,14 @@ function fillColumn(div) {
     }));
     delete div.item_spacing;
     div.content_alignment_vertical = "space-between";
-  } else if (items.length === 1 && child.height?.weight && child.orientation === "vertical") {
+  } else if (items.length === 1 && child.height?.weight && (child.id?.endsWith("_u") ? child.items[0] : child).orientation === "vertical") {
     const inset = (p) => (p?.top || 0) + (p?.bottom || 0);
     const value = div.height.min_size.value - inset(div.paddings) - inset(child.margins);
     if (value <= 0) return;
     child.height = { type: "wrap_content", min_size: { value } };
-    fillColumn(child);
+    const inner = child.id?.endsWith("_u") ? child.items[0] : child;
+    inner.height = child.height;
+    fillColumn(inner);
   } else if (items.length >= 2 && !div.content_alignment_vertical && items.at(-2).height?.weight && items.filter((d) => d.height?.weight).length === 1) {
     items.at(-2).height = { type: "wrap_content" };
     div.content_alignment_vertical = "space-between";
@@ -1299,8 +1376,8 @@ function autoMarginSpacers(el, items, row, C, parentId) {
   const spacer = (key) => ({ type: "container", id: parentId + "_s" + key, width: row ? { type: "match_parent", weight: 1 } : { type: "wrap_content" }, height: row ? { type: "wrap_content" } : { type: "match_parent", weight: 1 }, items: [] });
   let k = 0;
   for (const d of items) {
-    // A child with a border or a bevel lies in a wrapper (decorate, bevel).
-    const n = byId.get(d.id?.replace(/_[wb]$/, ""));
+    // A child with a border, a bevel or unseen text lies in a wrapper (decorate, bevel, unhush).
+    const n = byId.get(bareId(d));
     if (n) {
       const p = C.style(n).p;
       // Flex growth takes the free space first. A spacer would compete with
