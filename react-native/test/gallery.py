@@ -203,6 +203,9 @@ def parts():
     dark = sum(max(at(x, y)) < 140 for x in range(0, 1080, 3) for y in range(0, height, 3))
     assert near(at(2, 2), (252, 250, 247), 3) and dark > 20, f'the status bar is {at(2, 2)} with {dark} dark points'
     print('ok   the status bar has the page\'s colour and dark icons', flush=True)
+    # The heading for a screen reader is there, too small to see: at the page's top, so before it scrolls.
+    heading = find('Prices')
+    assert heading and heading[2] - heading[0] <= 8 and heading[3] - heading[1] <= 8, f'the heading for a screen reader is at {heading}'
     # A question opens by its summary, and the one of its name that was open closes.
     tap(find('▸ First question'))
     heard('q1 true, q2 false')
@@ -220,12 +223,16 @@ def parts():
         assert page[0] - 4 <= b[0] and b[2] <= page[2] + 4 and b[3] - b[1] > 1.5 * line, f'{label!r} at {b} does not break inside {page}'
         print('ok  ', f'{start}... breaks into lines at {b}', flush=True)
 
-    # Text for a screen reader is said and not drawn: the price shows once, and the heading is there, too small to see.
+    # A select's text stands in the middle of a box higher than its line.
+    x0, y0, x1, y1 = shown('Size')
+    at = pixels(shot('select'))
+    inked = [y for y in range(y0, y1) if any(max(at(x, y)) < 100 for x in range(x0, x0 + 300))]
+    assert inked and y1 - y0 > 60 * density() and abs(inked[0] + inked[-1] - y0 - y1) <= 8 * density(), f'the text is at {inked[:1]} to {inked[-1:]} in {y0} to {y1}'
+    print('ok   the select has its text in the middle', flush=True)
+    # Text for a screen reader is said and not drawn: the price shows once.
     price = shown('Price per month')
     assert next(n for n in nodes() if n.get('content-desc') == 'Price per month').get('text') in ('$ 25', '')
-    heading = find('Prices')
-    assert heading and heading[2] - heading[0] <= 8 and heading[3] - heading[1] <= 8, f'the heading for a screen reader is at {heading}'
-    print('ok  ', f'the price at {price} is drawn once, the heading at {heading}', flush=True)
+    print('ok  ', f'the price at {price} is drawn once', flush=True)
     # The panel opens at the window's foot over a scrim that dims the page and stays when the page would scroll; its
     # button and the scrim both shut it, and what was typed in it is the page's.
     shown('Filter')

@@ -1681,6 +1681,7 @@ function selectDiv(el, st, pctx, C) {
   if (!options.length) { C.rep("select without options", desc(el)); return []; }
   const { div, id } = fieldBase(el, st, pctx, C, "select", null);
   div.type = "select";
+  div.extensions = [{ id: "pronto-middle" }];
   div.value_variable = "v_" + id;
   div.options = options;
   C.vars.push({ type: "string", name: "v_" + id, value: String(el.value === undefined || el.value === null ? options[0].value : el.value) });

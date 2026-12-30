@@ -4,12 +4,14 @@ import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.children
@@ -25,6 +27,7 @@ import com.yandex.div.core.DivConfiguration
 import com.yandex.div.core.DivCustomContainerViewAdapter
 import com.yandex.div.core.DivViewFacade
 import com.yandex.div.core.expression.variables.DivVariableController
+import com.yandex.div.core.extension.DivExtensionHandler
 import com.yandex.div.core.font.DivVariableTypefaceProvider
 import com.yandex.div.core.images.DivCachedImage
 import com.yandex.div.core.images.DivImageDownloadCallback
@@ -38,6 +41,7 @@ import com.yandex.div.glide.GlideDivImageLoader
 import com.yandex.div.json.ParsingErrorLogger
 import com.yandex.div.json.expressions.ExpressionResolver
 import com.yandex.div2.DivAction
+import com.yandex.div2.DivBase
 import com.yandex.div2.DivCustom
 import com.yandex.div2.DivData
 import kotlin.math.hypot
@@ -86,6 +90,7 @@ class Screen(
                 }
             })
             .divVariableController(variables)
+            .extension(Middle)
             .divCustomContainerViewAdapter(SceneAdapter(activity))
             .actionHandler(object : DivActionHandler() {
                 override fun handleAction(action: DivAction, view: DivViewFacade, resolver: ExpressionResolver): Boolean {
@@ -163,6 +168,15 @@ class Screen(
             override fun onError(e: Throwable?) = answer(0, 0)
         })
     }
+}
+
+// A select's text stands in the middle of its box, as in a browser: a card's select has no field for it.
+private object Middle : DivExtensionHandler {
+    override fun matches(div: DivBase) = div.extensions?.any { it.id == "pronto-middle" } == true
+    override fun bindView(divView: Div2View, expressionResolver: ExpressionResolver, view: View, div: DivBase) {
+        (view as? TextView)?.run { gravity = gravity and Gravity.HORIZONTAL_GRAVITY_MASK or Gravity.CENTER_VERTICAL }
+    }
+    override fun unbindView(divView: Div2View, expressionResolver: ExpressionResolver, view: View, div: DivBase) {}
 }
 
 // Around the layers, which nothing scrolls: a finger that moves on one is no tap, unless what it moves on scrolls.
