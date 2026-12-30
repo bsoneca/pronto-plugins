@@ -9,6 +9,12 @@ const missing = (e: unknown) => {
   throw e;
 };
 
+// One build at a time: gradle.ts holds this lock while it runs.
+const inputs = await Deno.open("android/.inputs", { write: true, create: true });
+const waiting = setTimeout(() => console.error("waiting for the build that runs in android/"), 1000);
+await inputs.lock(true);
+clearTimeout(waiting);
+
 const started = new Date();
 const lines: string[] = [];
 async function add(path: string, name = path) {
@@ -31,7 +37,7 @@ for (const [name, value] of Object.entries(env)) {
   if (name.startsWith("ORG_GRADLE_PROJECT_")) lines.push(`property ${name} ${await digest(new TextEncoder().encode(value))}`);
 }
 await Deno.writeTextFile("android/.inputs", lines.sort().join("\n") + "\n");
-// Dated from before the first read: android/bayt.cue refuses a build whose sources are newer than this file.
+// Dated from before the first read: gradle.ts refuses a build whose sources are newer than this file.
 await Deno.utime("android/.inputs", started, started);
 
 // bayt's stamp says the inputs are as at the last build, never that the APK is that build's: another Gradle run

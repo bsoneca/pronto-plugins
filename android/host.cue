@@ -122,6 +122,7 @@ _terminal: {
 	"terminal/selectors.js":               _ @embed(file="template/terminal/selectors.js", type=text)
 	"terminal/images.js":                  _ @embed(file="template/terminal/images.js", type=text)
 	"terminal/inputs.ts":                  _ @embed(file="template/terminal/inputs.ts", type=text)
+	"terminal/gradle.ts":                  _ @embed(file="template/terminal/gradle.ts", type=text)
 	"bayt.cue":                            _ @embed(file="template/terminal/bayt.cue", type=text)
 	"terminal/sort.js":                    _ @embed(file="template/terminal/sort.js", type=text)
 	"terminal/trust.ts":                   _ @embed(file="template/terminal/trust.ts", type=text)

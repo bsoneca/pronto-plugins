@@ -5,18 +5,8 @@ package android
 
 import bayt "github.com/bonisoft3/bayt/core:bayt"
 
-// A source changed while Gradle runs would leave its APK, or its pass, under the older source's key twice over. bayt
-// takes its key before Gradle and stores what Gradle made after it, so such a build fails and nothing is stored (a
-// folder is newer when a file left it; Gradle makes its own folders in this one and in app/). And Gradle notes a task's
-// inputs before the task reads them, so it would call the changed source's classes up to date for the older one:
-// .gradle/unsure stays after such a build, or one cut short, and the next drops .gradle, where those notes are, so
-// every task runs again. Gradle's own build cache, off by default, would keep such a note too.
-_gradle: {
-	task: string
-	do: #"""
-		[ ! -e .gradle/unsure ] || rm -rf .gradle; mkdir -p .gradle && touch .gradle/unsure || exit 1; mise x -- gradle --console=plain --no-build-cache \#(task); built=$?; changed=$(find . ../shell \( -path ./build -o -path ./app/build -o -path ./app/.cxx -o -path ./.gradle -o -path ./.kotlin -o -path ./.bayt -o -path ./.task \) -prune -o ! -path . ! -path ./app -newer .inputs -print) || exit 1; [ -z "$changed" ] || { echo "changed while Gradle ran, build again: $changed" >&2; exit 1; }; rm .gradle/unsure; exit $built
-		"""#
-}
+// Gradle through terminal/gradle.ts, which fails when a source changed while it ran, so nothing wrong is stored.
+_gradle: "mise x -- deno run -A --no-lock terminal/gradle.ts"
 
 // What Gradle and the bundler write is no input. .inputs is the digest of the bundle and of all else the APK
 // takes from outside this folder (terminal/inputs.ts, run before); a file named in full is read though git ignores it.
@@ -37,7 +27,7 @@ project: bayt.#project & {
 			outs: globs: ["app/build/outputs/apk/debug/app-debug.apk"]
 			cmd: builtin: {
 				shell: "sh"
-				do:    (_gradle & {task: ":app:assembleDebug"}).do
+				do:    "\(_gradle) :app:assembleDebug"
 			}
 		}
 		"unit-test": {
@@ -47,7 +37,7 @@ project: bayt.#project & {
 			outs: globs: ["app/build/test-results/testDebugUnitTest/**/*.xml"]
 			cmd: builtin: {
 				shell: "sh"
-				do:    (_gradle & {task: ":app:testDebugUnitTest"}).do
+				do:    "\(_gradle) :app:testDebugUnitTest"
 			}
 		}
 	}
