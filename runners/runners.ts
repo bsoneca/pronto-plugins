@@ -9,7 +9,7 @@
 // What it applies is plans[<setup>] (host.cue) of setups[<setup>] (setups.cue), never a value of its
 // own; what to do, given what it finds, is plan.js's. Every kubectl and helm call names the plan's
 // context, never the current one. Applying again changes only what differs.
-import { absoluteTool, allocateUids, configCommand, gatedByBusy, daemonSkipped, filterDecision, hostSteps, inspectAccount, leavingLogins, loadedRulesOk, needsSudo, pfHeld, printedStep, removeDecision, sharers, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
+import { absoluteTool, allocateUids, configCommand, gatedByBusy, daemonSkipped, filterDecision, hostSteps, inspectAccount, leavingLogins, loadedRulesOk, pgrepVerdict, needsSudo, pfHeld, printedStep, removeDecision, sharers, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
 
 const root = Deno.realPathSync(new URL("..", import.meta.url).pathname);
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -44,7 +44,7 @@ const run = async (cmd: string, args: readonly string[], input?: string | Uint8A
     await w.close();
   }
   const o = await p.output();
-  return { ok: o.success, out: decode(o.stdout).trim(), err: decode(o.stderr).trim() };
+  return { ok: o.success, code: o.code, out: decode(o.stdout).trim(), err: decode(o.stderr).trim() };
 };
 const must = async (cmd: string, args: readonly string[], input?: string) => {
   const o = await run(cmd, args, input);
@@ -273,8 +273,11 @@ if (plan.host) {
       const o = r.user ? await run("plutil", ["-convert", "json", "-o", "-", r.service.path]) : null;
       daemonUser[name] = o?.ok ? (JSON.parse(o.out).UserName ?? null) : null;
     }
-    const running: Record<string, boolean> = {};
-    for (const l of installed ? leavingLogins(installed, plan) as string[] : []) running[l] = (await run("pgrep", ["-u", l])).ok;
+    const running: Record<string, boolean | string> = {};
+    for (const l of installed ? leavingLogins(installed, plan) as string[] : []) {
+      const o = await run("pgrep", ["-u", l]);
+      running[l] = pgrepVerdict(o.code, (await run("dscl", [".", "-read", `/Users/${l}`, "UniqueID"])).ok);
+    }
     return { installed, daemonUser, running };
   };
 

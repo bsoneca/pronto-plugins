@@ -209,10 +209,10 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 								"block return out quick on lo0 proto tcp from any to any flags S/SA user \(l)",
 								"block return out quick on lo0 proto udp from any to any user \(l)",
 								// A socket can be bound to another interface (nc -b en1 <the en0 address>), and then the connection leaves there and comes back through the LAN, past the lo0 rules: so the
-								// private, CGNAT (VPNs, a VM), link-local and multicast ranges are refused too, and all IPv6 (this Mac's global address is in no private range; a pr job keeps IPv6 only on lo0, in its
+								// private, CGNAT (VPNs, a VM), link-local and multicast ranges are refused too, on every interface but lo0 (on lo0 the three rules above decide everything, and a stack's own reply, its SYN-ACK to an ephemeral port, must not meet these), and all IPv6 (this Mac's global address is in no private range; a pr job keeps IPv6 only on lo0, in its
 								// own ports, which the first rule passes before this one).
-								"block return out quick proto { tcp udp } from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4 255.255.255.255 } user \(l)",
-								"block return out quick inet6 proto { tcp udp } from any to any user \(l)",
+								"block return out quick on ! lo0 proto { tcp udp } from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4 255.255.255.255 } user \(l)",
+								"block return out quick on ! lo0 inet6 proto { tcp udp } from any to any user \(l)",
 							], "\n")
 						},
 						"",
@@ -409,8 +409,10 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					"  listen \"$addr\" \(_out[0]) \(_out[1]) \(_out[2]) \(_out[3])",
 					"  /usr/bin/nc -z -G 1 \"$addr\" \"$got\" >/dev/null 2>&1 && fail \"loopback filter not loaded (PRONTO-1093): a connection to the account's own listener on $addr:$got was not refused\"",
 					"done",
-					"listen 127.0.0.1 \(_in[0]) \(_in[1]) \(_in[2]) \(_in[3])",
-					"/usr/bin/nc -z -G 1 127.0.0.1 \"$got\" >/dev/null 2>&1 || fail \"own range blocked (PRONTO-1093): a connection to the account's own listener on 127.0.0.1:$got was refused\"",
+					"for addr in 127.0.0.1 ::1; do",
+					"  listen \"$addr\" \(_in[0]) \(_in[1]) \(_in[2]) \(_in[3])",
+					"  /usr/bin/nc -z -G 1 \"$addr\" \"$got\" >/dev/null 2>&1 || fail \"own range blocked (PRONTO-1093): a connection to the account's own listener on $addr:$got was refused\"",
+					"done",
 					// Its code must not reach what the owner listens on (the packet filter's, host.cue's `pf`): a port that answers refuses the job. (Extra to the listeners above: these are the services the owner really runs.)
 					"for p in \(strings.Join([for p in setup.probePorts {"\(p)"}], " ")); do",
 					"  /usr/bin/nc -z -G 1 127.0.0.1 \"$p\" >/dev/null 2>&1 && fail \"loopback reachable (PRONTO-1093): port $p\"",

@@ -930,6 +930,17 @@ cases: {
 		{call: "runners.daemonSkipped", args: [_rnPf, {do: "daemon", name: "own"}, true], expect: false, why: "the applier's own runner has no pr account"},
 		{call: "runners.daemonSkipped", args: [_rnPf, {do: "hook", name: "pr-a"}, true], expect: false},
 	]}
+	"pgrep's answer: only exit 0 is a process and only exit 1 is none; a missing account has none; any other failure refuses, apply and remove alike": {suite: "runners", steps: [
+		{call: "runners.pgrepVerdict", args: [0, true], expect: true},
+		{call: "runners.pgrepVerdict", args: [1, true], expect: false},
+		{call: "runners.pgrepVerdict", args: [2, false], expect: false, why: "the account is gone, so nothing runs as it"},
+		{call: "runners.pgrepVerdict", args: [2, true], expect: "unknown"},
+		{call: "runners.pgrepVerdict", args: [127, true], expect: "unknown"},
+		{call: "runners.filterDecision", args: [_rnPfLess, {installed: _rnPf.pf.rules.text, daemonUser: {}, running: {"ci-pr-b": "unknown"}}]},
+		{get: "do", expect: "refuse"},
+		{call: "runners.removeDecision", args: [_rnPfLess, {installed: _rnPf.pf.rules.text, daemonUser: {}, running: {"ci-pr-b": "unknown"}}]},
+		{get: "message", matches: "pgrep could not tell whether ci-pr-b.*nothing was changed by this remove"},
+	]}
 	"the commands printed where sudo asks for a password stop the account the step names, and wait for that runner to be idle": {suite: "runners", steps: [
 		{call: "runners.printedStep", args: [_rnPfLess, {do: "remove-daemon", name: "pr-c", as: "ci-pr-b"}, {}]},
 		{keep: "p"},
@@ -1466,6 +1477,7 @@ _rnFaults: {
 	"a filter that is not loaded, though no service of the owner's answers": {run: {bin: nc: (_rnNc & {_r: "none"}).out}, said: "loopback filter not loaded \\(PRONTO-1093\\): a connection to the account's own listener on 127\\.0\\.0\\.1:49000 was not refused$"}
 	"a filter that misses ::1": {run: {bin: nc: (_rnNc & {_r: "127.0.0.1:11434|127.0.0.1:5037|127.0.0.1:49000|fe80::1%lo0:49000"}).out}, said: "own listener on ::1:49000 was not refused$"}
 	"a filter that misses fe80::1%lo0, an address of this machine that is not 127.0.0.1": {run: {bin: nc: (_rnNc & {_r: "127.0.0.1:11434|127.0.0.1:5037|127.0.0.1:49000|::1:49000"}).out}, said: "own listener on fe80::1%lo0:49000 was not refused$"}
+	"a filter that blocks the account's own range on ::1 only": {run: {bin: nc: (_rnNc & {_r: "127.0.0.1:11434|127.0.0.1:5037|127.0.0.1:49000|::1:49000|fe80::1%lo0:49000|::1:41999"}).out}, said: "own range blocked \\(PRONTO-1093\\): a connection to the account's own listener on ::1:41999 was refused$"}
 	"a filter that blocks the account's own range": {run: {bin: nc: (_rnNc & {_r: "127.0.0.1:11434|127.0.0.1:5037|127.0.0.1:49000|::1:49000|fe80::1%lo0:49000|127.0.0.1:41999"}).out}, said: "own range blocked \\(PRONTO-1093\\): a connection to the account's own listener on 127\\.0\\.0\\.1:41999 was refused$"}
 	"a listener that cannot be opened": {run: {bin: lsof: "exit 1"}, said: "cannot open a listener on 127\\.0\\.0\\.1 \\(PRONTO-1093\\)$"}
 	"a forbidden group": {run: {sub: "admin|studio": "@group|nosuchg2"}, said: "in group "}

@@ -183,10 +183,10 @@ jobs:
     matches nothing on macOS (xnu's pf maps `self` to the pseudo-interface `ALL`, which has no addresses) and is expanded
     once, at load, anyway. But a socket can be bound to another interface (`nc -b en1 <the en0 address> <port>`, no privilege),
     and then the connection leaves on en1 and comes back through the LAN, past those rules: so two rules follow, a
-    `block return out quick proto { tcp udp }` to 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (VPNs, a VM),
-    169.254.0.0/16, 224.0.0.0/4 and 255.255.255.255, and a `block return out quick inet6 proto { tcp udp } from any to any`
+    `block return out quick on ! lo0 proto { tcp udp }` to 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (VPNs, a VM),
+    169.254.0.0/16, 224.0.0.0/4 and 255.255.255.255, and a `block return out quick on ! lo0 inet6 proto { tcp udp } from any to any`
     (this Mac's global IPv6 address is in no private range, so a list of ranges would miss it; a pr job keeps IPv6 only on lo0,
-    in its own ports, which the first rule passes before this one). By reading, nothing a pr job needs is IPv6 only or on the LAN:
+    in its own ports, which the first rule passes). These two apply on every interface but lo0: on lo0 the first three rules decide everything, and a stack's own reply (its SYN-ACK to an ephemeral port, from a port of its range) leaves lo0 too, which a block without `flags S/SA` there would refuse, over ::1 or through the Mac's LAN address. By reading, nothing a pr job needs is IPv6 only or on the LAN:
     the hosts its jobs reach (GitHub, the registries and package CDNs) answer over IPv4 and the refused IPv6 connection fails at
     once so the client falls back; DNS goes through root's resolver socket, which no rule matches; a job that reaches a Colima VM
     or a LAN host (its address is in a private range) fails by design, as one that uses the applier's loopback ports does. Unproven here.
@@ -300,6 +300,7 @@ Nothing above was loaded on a machine. After the first `pr` account is applied (
 17. A leftover process of an old account, through apply and through the printed commands: with a pr account taken out of the setup and a process still running as it, `apply` refuses and changes nothing (the loaded rules are as before); with sudo needing a password, the printed commands stop the account that leaves, wait for its runner to be idle, and the rules are not written before.
 18. `remove` while a leaving account runs refuses and changes nothing.
 19. Two hooks of one account at once, 20 times (two runners of the account started together): both pass, every time.
+21. A pr account's own listener in its range answers the pr account on 127.0.0.1, on ::1 and on the Mac's LAN address (`$(ipconfig getifaddr en0)`), with the rules loaded: `sudo -u <pr> python3 -m http.server <base> --bind ::` (dual-stack) and `nc -z -G 1` to each address returns 0.
 20. Before the first apply, by hand: with the rules written to a file by hand and loaded once with `pfctl -a <anchor> -f`, `pfctl -a <anchor> -sr` prints `user = <uid>` and `port <base>:<end>` exactly as apply looks for them (`plan.js`'s `loadedRulesOk` and the step's own check depend on both strings).
 
 Stop the listeners by the pids noted. To take the filter off: `runners.ts <setup> remove`, or by hand `sudo pfctl -a com.apple/250.pronto-runners -F rules`, `sudo launchctl bootout system/com.bsoneca.pronto-runners.pf`, and remove `/Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist` and `/etc/pf.anchors/com.bsoneca.pronto-runners` (pf stays enabled: `sudo pfctl -d` turns it off, which also stops macOS's own anchors).

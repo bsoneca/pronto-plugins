@@ -101,9 +101,14 @@ export function leavingLogins(installed, plan) {
 export function leavingState(plan, facts) {
   const logins = facts.installed ? leavingLogins(facts.installed, plan) : [];
   const runners = logins.flatMap((login) => Object.keys(plan.host).sort().filter((name) => facts.daemonUser[name] === login).map((name) => ({ name, login })));
-  const running = logins.filter((l) => facts.running[l]);
-  return { logins, runners, running, stray: running.filter((l) => !runners.some((r) => r.login === l)) };
+  const running = logins.filter((l) => facts.running[l] === true);
+  // `unknown`: pgrep failed for a reason other than "no process" (its exit above 1) for an account that exists: it is not taken for "not running".
+  const unknown = logins.filter((l) => facts.running[l] === 'unknown');
+  return { logins, runners, running, unknown, stray: running.filter((l) => !runners.some((r) => r.login === l)) };
 }
+
+/** What pgrep -u said of a login: `code` its exit status, `exists` whether the account is on the machine. Only exit 0 is a process and only exit 1 is none; an account the machine no longer has can have no process run as it (none), and any other failure is `unknown`. */
+export const pgrepVerdict = (code, exists) => (code === 0 ? true : code === 1 ? false : exists === false ? false : 'unknown');
 
 /** What a refusal to drop an account that still runs says: nothing changed, and how to stop it (its daemon's plist too, or it comes back at boot). */
 export const refusal = (logins, verb) =>
@@ -128,6 +133,7 @@ const pfCfg = (plan) => (plan.pf
  */
 export function filterDecision(plan, facts) {
   const st = leavingState(plan, facts);
+  if (st.unknown.length) return { do: 'refuse', message: `pgrep could not tell whether ${st.unknown.join(', ')} has processes: nothing was changed by this apply. Run pgrep -u <login> by hand, fix what it says, then apply again.` };
   if (plan.pf) return st.stray.length ? { do: 'refuse', message: refusal(st.stray, 'apply') } : { do: 'steps', leaving: st.runners };
   if (!facts.installed) return { do: 'none' };
   if (st.running.length) return { do: 'refuse', message: refusal(st.running, 'apply') };
@@ -142,6 +148,7 @@ export function filterDecision(plan, facts) {
  */
 export function removeDecision(plan, facts) {
   const st = leavingState(plan, facts);
+  if (st.unknown.length) return { do: 'refuse', message: `pgrep could not tell whether ${st.unknown.join(', ')} has processes: nothing was changed by this remove. Run pgrep -u <login> by hand, fix what it says, then remove again.` };
   if (st.running.length) return { do: 'refuse', message: refusal(st.running, 'remove') };
   if (!plan.pf) return facts.installed ? { do: 'commands', commands: pfOffCommands(pfCfg(plan)) } : { do: 'none' };
   const prRunners = Object.keys(plan.host).sort().filter((n) => plan.pf.accounts.includes(plan.host[n].user));
