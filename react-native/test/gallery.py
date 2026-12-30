@@ -190,6 +190,13 @@ def parts():
     tap(shown('Parts page'))
     heard('late load true 60x20, lost error true 0x0')
     painted('parts', [('Late', 0.5, 0.5, (255, 200, 0))])
+    # Centred text breaks into lines inside the page, which is 12 px in from each side.
+    page, line = find('parts'), find('parts')[3] - find('parts')[1]
+    for start in ('A long centred', 'A second long', 'A third long'):
+        label = next(n.get('text') for n in nodes() if n.get('text', '').startswith(start))
+        b = find(label)
+        assert page[0] - 4 <= b[0] and b[2] <= page[2] + 4 and b[3] - b[1] > 1.5 * line, f'{label!r} at {b} does not break inside {page}'
+        print('ok  ', f'{start}... breaks into lines at {b}', flush=True)
 
 
 def type_in(label, text):
