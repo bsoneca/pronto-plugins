@@ -91,6 +91,8 @@ function newState(document, opts, styler, rules) {
     bevels: new Map(),
     // position: fixed elements drawn as a layer over the screen (overlays), and the ones being placed there
     overlays: [],
+    // position: sticky elements that the host holds in the window as the page scrolls (stick)
+    sticky: [],
     // the style of each ::before and ::after drawn as a box, by its view's id
     boxes: new Map(),
     depth: new Map(),
@@ -828,7 +830,7 @@ function checkProps(el, st, C, par) {
   const p = st.p;
   const sel = desc(el);
   const pos = p.position;
-  if ((pos === "absolute" || pos === "fixed" || pos === "sticky") && !C.pinned.has(el)) C.rep("position: " + pos, sel);
+  if ((pos === "absolute" || pos === "fixed") && !C.pinned.has(el)) C.rep("position: " + pos, sel);
   if (p.float === "left" || p.float === "right") C.rep("float", sel);
   for (const name of ["transform", "filter", "backdrop-filter", "clip-path", "mix-blend-mode", "text-shadow", "column-count", "columns"]) {
     const v = p[name];
@@ -926,6 +928,21 @@ function fixedLayer(st, C) {
   return h && v && !bad ? { h, v } : null;
 }
 
+// A sticky element's view, and how near the window's top or foot it may come, in dp: the host moves it (Sticky.kt). On a
+// fullscreen page nothing scrolls, so it stands where it is.
+function stick(sel, st, divs, C) {
+  if (st.p.position !== "sticky" || C.fullscreen) return;
+  const at = {};
+  for (const side of ["top", "bottom"]) {
+    const v = st.p[side];
+    if (v === undefined || v === "auto") continue;
+    const n = length(v, { fs: st.fs, basis: C.vh, width: C.width, vh: C.vh });
+    if (n !== null) at[side] = round(n);
+  }
+  if (Object.keys(at).length) for (const d of divs) C.sticky.push({ id: d.id, ...at });
+  else C.rep("position: sticky", sel);
+}
+
 // Whether a layer is put away, as a closed sheet or its scrim is: clear and taking no touch, or moved off by its whole size.
 function away({ p }) {
   if (parseFloat(p.opacity) === 0 && p["pointer-events"] === "none") return true;
@@ -985,7 +1002,9 @@ function convert(el, pctx, C) {
       return [];
     }
   }
-  return convertAt(el, pctx, C);
+  const divs = convertAt(el, pctx, C);
+  if (divs.length) stick(desc(el), C.style(el), divs, C);
+  return divs;
 }
 
 function convertAt(el, pctx, C) {
@@ -1034,7 +1053,10 @@ function boxDiv(el, which, pctx, C) {
   const { fields, visible } = outerBox(C.document.createElement("span"), st, pctx, C, "container");
   const id = idOf(el) + (which === "before" ? "_b" : "_a");
   C.boxes.set(id, st);
-  return visible ? { type: "container", id, orientation: "vertical", items: [], ...fields } : null;
+  if (!visible) return null;
+  const div = { type: "container", id, orientation: "vertical", items: [], ...fields };
+  stick(desc(el) + "::" + which, st, [div], C);
+  return div;
 }
 
 function textOnly(el, flexish, C) {
@@ -1771,7 +1793,7 @@ export function compile(document, opts) {
     if (!dedupe.has(k)) { dedupe.add(k); unsupported.push({ what: r.what, selector: r.selector }); }
   }
   return {
-    card: { log_id: "screen", variables: C.vars, states: [{ state_id: 0, div: root }], ...(layers && { pronto_layers: { log_id: "layers", states: [{ state_id: 0, div: layers }] } }) },
+    card: { log_id: "screen", variables: C.vars, states: [{ state_id: 0, div: root }], ...(C.sticky.length && { pronto_sticky: C.sticky }), ...(layers && { pronto_layers: { log_id: "layers", states: [{ state_id: 0, div: layers }] } }) },
     unsupported,
     place: opts.scrollTo ? placeOf(opts.scrollTo, C) : null,
   };

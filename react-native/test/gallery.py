@@ -251,6 +251,12 @@ def parts():
     top, end = frame('statusBars')[3], frame('navigationBars')[1]
     tap(shown('To the terms'))
     until('the link goes to its heading', lambda: (b := find('The terms')) and abs(b[1] - top - 40 * density()) <= 6)
+    # The bar holds to the window's top over what scrolls under it, and the note to its foot.
+    time.sleep(1)
+    tick, note, at = find('Tick'), find('A note at the foot'), pixels(shot('stuck'))
+    assert tick and note and abs(sum(tick[1::2]) / 2 - top - 26 * density()) <= 4 and abs(end - note[3]) <= 4, f'the bar is at {tick}, the note at {note}'
+    assert near(at(int(60 * density()), sum(tick[1::2]) // 2), amber), 'the bar has lost its logo'
+    print('ok   the bar and the note stay in the window', flush=True)
     shell('input', 'keyevent', 'KEYCODE_BACK')
     tap(shown('To the foot'))
     until('the page scrolls its foot to the middle', lambda: (b := find('The foot')) and abs(b[1] + b[3] - top - end) <= 12)

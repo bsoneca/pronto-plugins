@@ -38,6 +38,7 @@ import com.facebook.soloader.SoLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 private fun fonts(context: android.content.Context) =
@@ -80,6 +81,7 @@ class Screen(
     var scrollMet = 0
         private set
     private var card = ""
+    private val sticky = Sticky(view) { view.findViewWithTag("pronto-page") }
 
     init {
         current = this
@@ -108,8 +110,10 @@ class Screen(
         if (card.isNotEmpty()) host.currentReactContext?.emitDeviceEvent("prontoFrame", card)
     }
 
-    // The page asks for a place by number; a redraw with the same number leaves the reader where they are.
-    fun drawn(scroll: JSONObject) {
+    // A card is mounted: what sticks in it, and the place it asks for by number; a redraw with the same number leaves
+    // the reader where they are.
+    fun drawn(scroll: JSONObject, stuck: JSONArray) {
+        sticky.show(stuck)
         val request = scroll.optInt("n")
         if (request == scrollMet) return onDrawn()
         // Once the new page is mounted and laid out, and before it is seen: React Native runs a scroll command from
@@ -168,7 +172,7 @@ class TerminalModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
         screen?.drawing(url) { if (it != null) answer.resolve(it) else answer.reject("pronto", "the picture was not drawn") }
     }
     @ReactMethod fun ready() = screen { it?.send() }
-    @ReactMethod fun drawn(scroll: String) = screen { it?.drawn(JSONObject(scroll)) }
+    @ReactMethod fun drawn(scroll: String, stuck: String) = screen { it?.drawn(JSONObject(scroll), JSONArray(stuck)) }
     @ReactMethod fun gesture(url: String) = screen { it?.gesture(url) }
     @ReactMethod fun input(variable: String, value: String) = screen { it?.input(variable, value) }
 }

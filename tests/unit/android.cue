@@ -409,6 +409,20 @@ cases: {
 		{call: "android.reported", args: ["$"], expect: ["an SVG background of a box with no fixed size | p.a", "mask | p.b"]},
 	]}
 
+	"a sticky element is drawn in its place, and the host is told how near the window's edge it may come": {suite: "android", steps: [
+		{call: "android.render", args: [#"<header>a</header><p class="foot">b</p><p class="none">c</p>"#, "header { position: sticky; top: 1em } .foot { position: sticky; inset-block-end: 12px } .none { position: sticky } body::before { content: \"\"; display: block; height: 52px; background: #000000; position: sticky; inset-block-start: 0 }"]},
+		{keep: "page"},
+		{pick: ["items.length", "items.1.text", "items.2.text"], expect: [4, "a", "b"]},
+		{use: "page"},
+		{get: "card.pronto_sticky"},
+		{map: {pick: ["top", "bottom"]}},
+		{value: "$", expect: [[16, null], [null, 12], [0, null]]},
+		{use: "page"},
+		{call: "android.reported", args: ["$"], expect: ["position: sticky | p.none"], why: "with no edge to keep to it does not stick"},
+		{call: "android.render", args: ["<header>a</header>", "header { position: sticky; top: 0 }", {fullscreen: true}]},
+		{pick: ["card.pronto_sticky"], expect: [null], why: "a page that is the screen does not scroll"},
+	]}
+
 	"on a page that scrolls the fixed elements are a card of their own, by z-index, without the ones put away": {suite: "android", steps: [
 		{call: "android.render", args: [#"<p>page</p><dialog class="sheet" role="group"><p>filters</p></dialog><div class="scrim"></div><div class="clear"></div><div class="off">off</div>"#, _sheet]},
 		{keep: "page"},
