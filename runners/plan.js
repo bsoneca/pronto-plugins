@@ -86,10 +86,99 @@ function withPf(plan, seen, steps) {
   return [...steps.filter(makes), ...leaving, { do: 'pf', name: '@pf' }, ...steps.filter((st) => !makes(st))];
 }
 
-/** The logins an installed rules file names (`user <login>`) that the plan's filter no longer does: the accounts that are leaving it. */
+/** The logins an installed rules file names (`user <login>`) that the plan's filter no longer does: the accounts that are leaving it (all of them when the plan has no filter). */
 export function leavingLogins(installed, plan) {
   const named = [...installed.split('\n').filter((l) => !l.startsWith('#')).join('\n').matchAll(/ user ([A-Za-z_][A-Za-z0-9_.-]*)\s*$/gm)].map((m) => m[1]);
-  return [...new Set(named)].filter((l) => !plan.pf.accounts.includes(l)).sort();
+  const keep = plan.pf?.accounts ?? [];
+  return [...new Set(named)].filter((l) => !keep.includes(l)).sort();
+}
+
+/**
+ * Who is leaving the packet filter, from what runners.ts read: `facts.installed` (the installed rules file, or null), `facts.daemonUser` (runner name to the login its installed daemon
+ * runs as, or null) and `facts.running` (login to whether it has any process). `runners`: the runners whose daemon still runs as a leaving login; `running`: the leaving logins with a process;
+ * `stray`: those of them no runner of the setup explains (an account taken out of the setup with its runner).
+ */
+export function leavingState(plan, facts) {
+  const logins = facts.installed ? leavingLogins(facts.installed, plan) : [];
+  const runners = logins.flatMap((login) => Object.keys(plan.host).sort().filter((name) => facts.daemonUser[name] === login).map((name) => ({ name, login })));
+  const running = logins.filter((l) => facts.running[l]);
+  return { logins, runners, running, stray: running.filter((l) => !runners.some((r) => r.login === l)) };
+}
+
+/** What a refusal to drop an account that still runs says: nothing changed, and how to stop it (its daemon's plist too, or it comes back at boot). */
+export const refusal = (logins, verb) =>
+  `the packet filter would drop ${logins.join(', ')}, whose processes still run: nothing was changed by this ${verb}. Stop them: sudo launchctl bootout system/<the daemon's label> and sudo rm /Library/LaunchDaemons/<the daemon's label>.plist (or it comes back at boot), then sudo pkill -KILL -u <login> and check that pgrep -u <login> finds nothing; then ${verb} again.`;
+
+/** The filter taken off: its daemon unloaded, the anchor flushed, both files removed. `cfg`: `{anchor, rulesPath, daemonPath, label}`. pf itself stays enabled. */
+export function pfOffCommands(cfg) {
+  return [
+    { ...macRoot('launchctl', 'bootout', `system/${cfg.label}`), tolerate: true },
+    { ...macRoot('pfctl', '-a', cfg.anchor, '-F', 'rules'), tolerate: true },
+    macRoot('rm', '-f', cfg.daemonPath, cfg.rulesPath),
+  ];
+}
+const pfCfg = (plan) => (plan.pf
+  ? { anchor: plan.pf.anchor, rulesPath: plan.pf.rules.path, daemonPath: plan.pf.daemon.path, label: plan.pf.daemon.label }
+  : { anchor: plan.setup.pf.anchor, rulesPath: plan.setup.pf.file, daemonPath: `/Library/LaunchDaemons/${plan.setup.pf.label}.plist`, label: plan.setup.pf.label });
+
+/**
+ * What an apply does about the filter before it plans steps. With `pr` accounts in the plan: `refuse` when an account the installed rules name that the plan no longer does has processes
+ * no runner's daemon of the setup explains (nothing is changed), else `steps` with the runners to stop first (withPf). With none (the last `pr` account left the setup): `off`, the filter taken off,
+ * once none of the accounts it named has a process; `refuse` while one has; `none` when no rules are installed.
+ */
+export function filterDecision(plan, facts) {
+  const st = leavingState(plan, facts);
+  if (plan.pf) return st.stray.length ? { do: 'refuse', message: refusal(st.stray, 'apply') } : { do: 'steps', leaving: st.runners };
+  if (!facts.installed) return { do: 'none' };
+  if (st.running.length) return { do: 'refuse', message: refusal(st.running, 'apply') };
+  return { do: 'off', commands: pfOffCommands(pfCfg(plan)) };
+}
+
+/**
+ * What `remove` does as root about the filter: refuse while an account the installed rules name that the plan no longer does has a process (the same check as apply's, explained or not,
+ * since remove stops only the plan's runners); else every `pr` runner's daemon and processes gone (the `remove-daemon` step: its account quiesced, and checked to have nothing left, which fails the
+ * command and so stops everything after it), and only then the filter off. A job that is running, or starts, while a runner is still there keeps the filter; one that cannot be stopped leaves it
+ * on. The filter names accounts by login, so it does not stay once the runners are gone (an unknown login would fail the whole anchor at the next boot).
+ */
+export function removeDecision(plan, facts) {
+  const st = leavingState(plan, facts);
+  if (st.running.length) return { do: 'refuse', message: refusal(st.running, 'remove') };
+  if (!plan.pf) return facts.installed ? { do: 'commands', commands: pfOffCommands(pfCfg(plan)) } : { do: 'none' };
+  const prRunners = Object.keys(plan.host).sort().filter((n) => plan.pf.accounts.includes(plan.host[n].user));
+  return { do: 'commands', commands: [...prRunners.flatMap((n) => stepCommands(plan, n, 'remove-daemon', {})), ...pfOffCommands(pfCfg(plan))] };
+}
+
+/** The other runners whose jobs a stop of this step's account would kill: those of the account the step stops (its `as`, else its runner's), planned or leaving. */
+export function sharers(plan, step, leaving) {
+  const account = step.as ?? plan.host[step.name].user;
+  return [...new Set([
+    ...Object.keys(plan.host).filter((n) => !step.as && plan.host[n].user === account),
+    ...leaving.filter((l) => l.login === account).map((l) => l.name),
+  ])].filter((n) => n !== step.name).sort();
+}
+
+/** Whether the pf step is left out: a runner that stops an account the filter drops is busy (held). */
+export const pfHeld = (todo, held) => todo.some((x) => x.do === 'remove-daemon' && x.as && [...held].includes(x.name));
+/** Whether a runner's daemon is left unstarted: the filter was skipped, and a pr account's job must not run before its rules are loaded. */
+export const daemonSkipped = (plan, step, pfSkipped) => pfSkipped && step.do === 'daemon' && !!plan.pf?.accounts.includes(plan.host[step.name]?.user);
+
+/** What apply prints for a step when sudo asks for a password: the line that waits for the runner to be idle (for a runner that stops an account) and the commands, with the account it stops. */
+export function printedStep(plan, step, ctx) {
+  if (step.do === 'pf') return { wait: null, commands: stepCommands(plan, '@pf', 'pf', ctx) };
+  const r = plan.host[step.name];
+  const wait = step.do === 'remove-daemon' && step.as ? `wait until ${step.name} is idle: gh api ${r.api} --jq '.runners[] | select(.name == "${step.name}") | .busy'` : null;
+  return { wait, commands: stepCommands(plan, step.name, step.do, { ...ctx, as: step.as }) };
+}
+
+/** Whether the loaded rules (`pfctl -a <anchor> -sr`) carry each account's uid with its port range, and no other range for that uid. `uids`: login to uid. */
+export function loadedRulesOk(plan, out, uids) {
+  return plan.pf.accounts.every((login) => {
+    const uid = uids[login];
+    if (uid === undefined) return false;
+    const { from, to } = plan.pf.ranges[login];
+    const ranges = out.split('\n').filter((l) => l.includes(`user = ${uid}`)).flatMap((l) => [...l.matchAll(/port (\d+):(\d+)/g)].map((m) => [Number(m[1]), Number(m[2])]));
+    return ranges.length > 0 && ranges.every(([a, b]) => a === from && b === to);
+  });
 }
 
 /**
@@ -589,7 +678,7 @@ function pfCommands(plan, ctx) {
   const { rules, daemon, anchor } = plan.pf;
   const dir = (p) => p.replace(/\/[^/]*$/, '');
   const loaded = plan.pf.accounts.filter((l) => ctx.uids?.[l] !== undefined).map((l) =>
-    macRoot('/bin/sh', '-c', 'pfctl -a "$0" -sr 2>/dev/null | grep -q "user = $1"', anchor, String(ctx.uids[l])));
+    macRoot('/bin/sh', '-c', 'pfctl -a "$0" -sr 2>/dev/null | grep "user = $1" | grep -q "port $2:$3"', anchor, String(ctx.uids[l]), String(plan.pf.ranges[l].from), String(plan.pf.ranges[l].to)));
   return [
     macRoot('install', '-d', '-m', '755', '-o', 'root', '-g', 'wheel', dir(rules.path)),
     ...macPut(rules.sha256, `${ctx.stage}/rules`, rules.path, rules.mode, (p) => [macRoot('pfctl', '-n', '-a', anchor, '-f', p)]),
@@ -598,23 +687,6 @@ function pfCommands(plan, ctx) {
     ...loaded,
     { ...macRoot('launchctl', 'bootout', `system/${daemon.label}`), tolerate: true },
     macRoot('launchctl', 'bootstrap', 'system', daemon.path),
-  ];
-}
-
-/**
- * What `remove` does as root when the setup has a packet filter, in this order: every `pr` runner's daemon and processes gone (the `remove-daemon` step: its account quiesced, and
- * checked to have nothing left, which fails the command and so stops everything after it), and only then the filter taken off: the anchor flushed, its daemon unloaded, both files
- * removed (pf itself stays enabled). A job that is running, or starts, while a runner is still there keeps the filter; one that cannot be stopped leaves it on. The filter names
- * accounts by login, so it does not stay once the runners are gone (an unknown login would fail the whole anchor at the next boot).
- */
-export function removeCommands(plan) {
-  const { rules, daemon, anchor } = plan.pf;
-  const prRunners = Object.keys(plan.host).sort().filter((n) => plan.pf.accounts.includes(plan.host[n].user));
-  return [
-    ...prRunners.flatMap((n) => stepCommands(plan, n, 'remove-daemon', {})),
-    { ...macRoot('launchctl', 'bootout', `system/${daemon.label}`), tolerate: true },
-    { ...macRoot('pfctl', '-a', anchor, '-F', 'rules'), tolerate: true },
-    macRoot('rm', '-f', daemon.path, rules.path),
   ];
 }
 

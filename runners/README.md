@@ -170,18 +170,27 @@ jobs:
     reading holds through `STACK_HOLD_POOLS`, a `path:uid` list) and to its own loopback ports, next.
   - **a `pr` account's loopback is its own ports.** Another account's processes share the machine's
     loopback, so the applier's services (and local stacks, flagd, tunnels) would answer a pull
-    request's code. Each `pr` account has `portSlots` (10) slots of 100 ports from `portBase` (41000, 42000,
-    ... by its place among the `pr` accounts by login; pin `portBase` before adding an account that sorts ahead
-    of one, and the bases never repeat): its daemon gets them as `STACK_PORT_BASE` and `STACK_SLOTS` (pronto's
+    request's code. Each `pr` account has `portSlots` (10) slots of 100 ports from `portBase` (41000 to 48000, a
+    multiple of 1000, always written, never defaulted: a default by its place in the list would move the ports of the
+    accounts after one that leaves, under a running job; the bases never repeat): its daemon gets them as `STACK_PORT_BASE` and `STACK_SLOTS` (pronto's
     `tests/slot.ts`), so its stacks listen there. The plan's `pf` is a root-owned anchor file (`pf.file`,
     `/etc/pf.anchors/com.bsoneca.pronto-runners`) with, for each such account, three rules on `lo0`, matched by
     the connecting socket's `user`: a `pass out quick on lo0 proto { tcp udp } ... port <range>`, a
     `block return out quick on lo0 proto tcp ... flags S/SA` (new connections only: a stack's own reply, its SYN-ACK from
     a port of its range to the client's ephemeral port, also leaves lo0 and must pass) and a
-    `block return out quick on lo0 proto udp`. The rules match the interface, not addresses: traffic to this machine's own
+    `block return out quick on lo0 proto udp`. The first three match the interface, not addresses: traffic to this machine's own
     addresses (its LAN address, its global IPv6 address, fe80::1%lo0) is delivered on lo0, and a `(self)` address list
     matches nothing on macOS (xnu's pf maps `self` to the pseudo-interface `ALL`, which has no addresses) and is expanded
-    once, at load, anyway. Passing traffic by source port would let a job pick its source port and reach Ollama, so UDP replies
+    once, at load, anyway. But a socket can be bound to another interface (`nc -b en1 <the en0 address> <port>`, no privilege),
+    and then the connection leaves on en1 and comes back through the LAN, past those rules: so two rules follow, a
+    `block return out quick proto { tcp udp }` to 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (VPNs, a VM),
+    169.254.0.0/16, 224.0.0.0/4 and 255.255.255.255, and a `block return out quick inet6 proto { tcp udp } from any to any`
+    (this Mac's global IPv6 address is in no private range, so a list of ranges would miss it; a pr job keeps IPv6 only on lo0,
+    in its own ports, which the first rule passes before this one). By reading, nothing a pr job needs is IPv6 only or on the LAN:
+    the hosts its jobs reach (GitHub, the registries and package CDNs) answer over IPv4 and the refused IPv6 connection fails at
+    once so the client falls back; DNS goes through root's resolver socket, which no rule matches; a job that reaches a Colima VM
+    or a LAN host (its address is in a private range) fails by design, as one that uses the applier's loopback ports does. Unproven here.
+    Passing traffic by source port would let a job pick its source port and reach Ollama, so UDP replies
     on loopback outside the range stay blocked: no pr stack may need them. Nothing in this repository opens a UDP
     socket. In the seven apps the one UDP on loopback is Caddy's HTTP/3 on a stack's door (its `Alt-Svc: h3` header): a client's
     datagram to the door passes, the door's reply is blocked, and a browser should fall back to TCP as it does for any broken
@@ -199,9 +208,11 @@ jobs:
     on loopback now fails; the probe makes it loud.
   - **the rules name accounts by login**, and an unknown login fails the whole anchor, so they are written again
     whenever the setup's `pr` accounts change. An account the installed rules name that the plan no longer does is leaving:
-    a runner whose daemon still runs as it (a runner moved to another account) is stopped first, as that account, by
+    a runner whose daemon still runs as it (a runner moved to another account, or its account taken out of the setup) is stopped first, as that account, by
     a `remove-daemon` before the rules are written, and left as it is, with the old rules in place, while it runs a job; any
-    other process of it refuses the apply before it changes anything, saying how to stop it. `remove` takes the filter off
+    other process of it refuses the apply before it changes anything, saying how to stop it (remove the daemon's plist too, or it comes back at boot). When the
+    last `pr` account leaves the setup the filter is taken off, once none of its accounts has a process. If the pf step is skipped (a runner of a leaving account is
+    busy), no `pr` runner's daemon starts. `remove` refuses in the same way while a leaving account runs. `remove` takes the filter off
     last, once every `pr` runner's daemon and processes are checked gone (anchor flushed, daemon unloaded, files removed; pf
     stays enabled), and leaves it on if one cannot be stopped. If a runner's daemon starts at boot before the filter is
     loaded, its hook refuses the job.
@@ -215,7 +226,7 @@ jobs:
     the account's stacks). It stops only the pids it started, on exit. `probePorts` are checked as well. Two runners on one
     `pr` account run their hooks at once: in the one test that was made (two `nc` listeners of one user on one port) both
     bound it, and none was made with two users; each hook's check uses a listener it confirmed itself, tries another port when its own does not
-    open, and kills only its own pids, so one hook's cleanup cannot end the other's check. Not proven on a live pf.
+    open, listens with `nc -k -l` so a connection of another hook does not use the listener up, and kills only its own pids, so one hook's cleanup cannot end the other's check. Not proven on a live pf.
   - a `role: "trusted"` account runs what the runner `admits`: workflow files (at a ref, on
     events). Its hook refuses a `pull_request*` event, anything but a listed (workflow at its ref,
     event) pair of the runner's repository, and a home that is not mode 700. A trusted runner with
@@ -283,6 +294,13 @@ Nothing above was loaded on a machine. After the first `pr` account is applied (
 11. A broken file leaves the old rules loaded: apply with an edited rules file in the stage (the `pfctl -n` of the `.new` file fails and the step stops before the `mv`): rules and `/etc/pf.anchors/com.bsoneca.pronto-runners` are as they were.
 12. All of it still holds after a reboot: `sudo launchctl print system/com.bsoneca.pronto-runners.pf | grep -E 'state|last exit'` says last exit code 0, and 1 to 11 repeat (a runner's daemon that starts before the filter has its jobs refused by the hook).
 13. AirDrop, a VPN, a Colima port forward, a local stack and iCloud Private Relay work as before (and Private Relay, Settings, iCloud, shows on).
+14. Bypasses by interface (the two last rules): `sudo -u <pr> nc -z -G 1 -b en0 <the en1 address> 40990` and `nc -b en1 <the en0 address> 40990` (each interface against the other's address), over IPv4 and IPv6, and `-s <the other address>`, all return 1 against the owner's listeners on 0.0.0.0 and ::.
+15. A UDP broadcast to the LAN (`echo x | sudo -u <pr> nc -u -w 1 -b 255.255.255.255 9`, or `nc -u -b <broadcast address>`) leaves no packet on en0 (`sudo tcpdump -ni en0 udp port 9`).
+16. The Mac's own VPN address and a VM's address (Colima's, 192.168.5.x) are refused for the pr account, over a listener of the applier's on each.
+17. A leftover process of an old account, through apply and through the printed commands: with a pr account taken out of the setup and a process still running as it, `apply` refuses and changes nothing (the loaded rules are as before); with sudo needing a password, the printed commands stop the account that leaves, wait for its runner to be idle, and the rules are not written before.
+18. `remove` while a leaving account runs refuses and changes nothing.
+19. Two hooks of one account at once, 20 times (two runners of the account started together): both pass, every time.
+20. Before the first apply, by hand: with the rules written to a file by hand and loaded once with `pfctl -a <anchor> -f`, `pfctl -a <anchor> -sr` prints `user = <uid>` and `port <base>:<end>` exactly as apply looks for them (`plan.js`'s `loadedRulesOk` and the step's own check depend on both strings).
 
 Stop the listeners by the pids noted. To take the filter off: `runners.ts <setup> remove`, or by hand `sudo pfctl -a com.apple/250.pronto-runners -F rules`, `sudo launchctl bootout system/com.bsoneca.pronto-runners.pf`, and remove `/Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist` and `/etc/pf.anchors/com.bsoneca.pronto-runners` (pf stays enabled: `sudo pfctl -d` turns it off, which also stops macOS's own anchors).
 

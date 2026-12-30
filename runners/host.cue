@@ -35,6 +35,8 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 	pf?: {
 		anchor: string
 		accounts: [...string]
+		// Each account's range, as the rules carry it: what apply looks for in the loaded rules.
+		ranges: [string]: {from: int, to: int}
 		rules: {path: string, owner: string, mode: string, text: string, sha256: string}
 		daemon: {label: string, path: string, owner: string, mode: string, plist: {...}, xml: string, sha256: string}
 	}
@@ -191,13 +193,14 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 			pf: {
 				anchor:   setup.pf.anchor
 				accounts: _prUsers
+				ranges: {for l in _prUsers {(l): {from: _prSet[l].portBase, to: _prSet[l].portBase + _prSet[l].portSlots*100 - 1}}}
 				rules: {
 					path:  setup.pf.file
 					owner: "root:wheel"
 					mode:  "644"
 					text: strings.Join([
 						"# Generated from the setup (pronto-plugins runners/host.cue), root:wheel 644: do not edit. Loaded into the anchor \(setup.pf.anchor) by \(setup.pf.label) (PRONTO-1093).",
-						"# A pr account opens TCP connections over lo0 (loopback, and this machine's own addresses, which are delivered on lo0) only to its own ports, and sends no UDP there outside them; the rest is refused.",
+						"# A pr account opens TCP connections over lo0 (loopback, and this machine's own addresses, which are delivered on lo0) only to its own ports and sends no UDP there outside them; it reaches no private, shared-address or link-local range, and no IPv6 but its own ports on lo0, over any interface.",
 						for l in _prUsers {
 							strings.Join([
 								"pass out quick on lo0 proto { tcp udp } from any to any port \(_prSet[l].portBase):\(_prSet[l].portBase+_prSet[l].portSlots*100-1) user \(l)",
@@ -205,6 +208,11 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 								// ports of the range would let a job choose its source port and reach any listener, so UDP, which has no handshake, is blocked outright.
 								"block return out quick on lo0 proto tcp from any to any flags S/SA user \(l)",
 								"block return out quick on lo0 proto udp from any to any user \(l)",
+								// A socket can be bound to another interface (nc -b en1 <the en0 address>), and then the connection leaves there and comes back through the LAN, past the lo0 rules: so the
+								// private, CGNAT (VPNs, a VM), link-local and multicast ranges are refused too, and all IPv6 (this Mac's global address is in no private range; a pr job keeps IPv6 only on lo0, in its
+								// own ports, which the first rule passes before this one).
+								"block return out quick proto { tcp udp } from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4 255.255.255.255 } user \(l)",
+								"block return out quick inet6 proto { tcp udp } from any to any user \(l)",
 							], "\n")
 						},
 						"",
@@ -384,7 +392,7 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					"listen() {",
 					"  addr=$1; shift",
 					"  for p in \"$@\"; do",
-					"    /usr/bin/nc -l \"$addr\" \"$p\" >/dev/null 2>&1 </dev/null &",
+					"    /usr/bin/nc -k -l \"$addr\" \"$p\" >/dev/null 2>&1 </dev/null &",
 					"    pid=$!",
 					"    probe_pids=\"$probe_pids $pid\"",
 					"    i=0",

@@ -5,6 +5,7 @@ import (
 	rn "github.com/bsoneca/pronto-plugins/runners"
 	"crypto/sha256"
 	"encoding/hex"
+	"strings"
 )
 
 _runnersPlan: {
@@ -818,7 +819,7 @@ cases: {
 		{use: "pf"},
 		{get: "10", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /sbin/pfctl -E -a com.apple/250.pronto-runners -f /etc/pf.anchors/com.bsoneca.pronto-runners"},
 		{use: "pf"},
-		{get: "11", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'pfctl -a \"$0\" -sr 2>/dev/null | grep -q \"user = $1\"' com.apple/250.pronto-runners 511"},
+		{get: "11", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'pfctl -a \"$0\" -sr 2>/dev/null | grep \"user = $1\" | grep -q \"port $2:$3\"' com.apple/250.pronto-runners 511 41000 41999"},
 		{use: "pf"},
 		{get: "12", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/com.bsoneca.pronto-runners.pf || true"},
 		{use: "pf"},
@@ -851,14 +852,16 @@ cases: {
 		{map: {pick: ["do", "name"]}, expect: [["account", "pr-b"], ["pf", "@pf"], ["daemon", "pr-a"], ["install-as", "pr-b"], ["register-as", "pr-b"], ["lock", "pr-b"], ["hook", "pr-b"], ["daemon", "pr-b"]]},
 	]}
 	"remove stops every pr runner's daemon and its processes, checked, and only then takes the filter off": {suite: "runners", steps: [
-		{call: "runners.removeCommands", args: [_rnPf]},
+		{call: "runners.removeDecision", args: [_rnPf, {installed: _rnPf.pf.rules.text, daemonUser: {}, running: {}}]},
+		{keep: "d"},
+		{get: "do", expect: "commands"},
+		{use: "d"},
+		{get: "commands"},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "rm"},
 		{get: "length", expect: 30, why: "three runners' remove-daemon steps (nine commands each), then the filter's three"},
 		{use: "rm"},
 		{get: "0", matches: "launchctl bootout system/actions\\.runner\\.acme-shop\\.pr-a \\|\\| true$"},
-		{use: "rm"},
-		{get: "8", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/rm -f /Library/LaunchDaemons/actions.runner.acme-shop.pr-a.plist"},
 		{use: "rm"},
 		{get: "26", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/rm -f /Library/LaunchDaemons/actions.runner.acme-shop.pr-c.plist"},
 		{use: "rm"},
@@ -869,7 +872,8 @@ cases: {
 		{get: "29", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/rm -f /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist /etc/pf.anchors/com.bsoneca.pronto-runners"},
 	]}
 	"a pr runner whose processes cannot be stopped fails the commands before the filter's, so the filter stays": {suite: "runners", steps: [
-		{call: "runners.removeCommands", args: [_rnPf]},
+		{call: "runners.removeDecision", args: [_rnPf, {installed: _rnPf.pf.rules.text, daemonUser: {}, running: {}}]},
+		{get: "commands"},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "rm"},
 		{get: "5", matches: "^(?!.*\\|\\| true$)", why: "the reap of the account's processes fails the command when one is left"},
@@ -877,6 +881,71 @@ cases: {
 		{get: "6", matches: "^(?!.*\\|\\| true$)", why: "the check that its daemon is gone is not tolerated"},
 		{use: "rm"},
 		{get: "7", matches: "^(?!.*\\|\\| true$)", why: "nor the check that its account has no process left"},
+	]}
+	"remove refuses, and changes nothing, while an account the filter names that the setup no longer does still runs; and says to remove the daemon's plist": {suite: "runners", steps: [
+		{call: "runners.removeDecision", args: [_rnPfLess, {installed: _rnPf.pf.rules.text, daemonUser: {"pr-c": "ci-pr-b"}, running: {"ci-pr-b": true}}]},
+		{keep: "d"},
+		{get: "do", expect: "refuse"},
+		{use: "d"},
+		{get: "message", matches: "ci-pr-b.*nothing was changed by this remove.*rm /Library/LaunchDaemons/<the daemon's label>\\.plist.*comes back at boot"},
+		{call: "runners.removeDecision", args: [_rnPfLess, {installed: _rnPf.pf.rules.text, daemonUser: {}, running: {"ci-pr-b": false}}]},
+		{get: "do", expect: "commands", why: "once it has no process, remove goes on"},
+	]}
+	"apply: a leaving account with a process no runner explains refuses, a runner that runs as it is stopped first, and the last pr account leaving takes the filter off once it has no process": {suite: "runners", steps: [
+		{call: "runners.filterDecision", args: [_rnPfLess, {installed: _rnPf.pf.rules.text, daemonUser: {"pr-a": "ci-pr-a", "pr-c": "ci-pr-c"}, running: {"ci-pr-b": true}}]},
+		{keep: "d"},
+		{get: "do", expect: "refuse"},
+		{use: "d"},
+		{get: "message", matches: "comes back at boot"},
+		{call: "runners.filterDecision", args: [_rnPfLess, {installed: _rnPf.pf.rules.text, daemonUser: {"pr-a": "ci-pr-a", "pr-c": "ci-pr-b"}, running: {"ci-pr-b": true}}]},
+		{keep: "d"},
+		{get: "do", expect: "steps"},
+		{use: "d"},
+		{get: "leaving", expect: [{name: "pr-c", login: "ci-pr-b"}]},
+		{call: "runners.filterDecision", args: [_rnPfLess, {installed: _rnPfLess.pf.rules.text, daemonUser: {}, running: {}}]},
+		{get: "leaving", expect: []},
+		{call: "runners.filterDecision", args: [_rnNoPf, {installed: _rnPf.pf.rules.text, daemonUser: {}, running: {"ci-pr-a": true}}]},
+		{get: "do", expect: "refuse", why: "the last pr account left the setup but still has a process"},
+		{call: "runners.filterDecision", args: [_rnNoPf, {installed: _rnPf.pf.rules.text, daemonUser: {}, running: {}}]},
+		{keep: "d"},
+		{get: "do", expect: "off"},
+		{use: "d"},
+		{get: "commands"},
+		{map: {call: "runners.shell", args: ["$"]}},
+		{get: "2", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/rm -f /Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist /etc/pf.anchors/com.bsoneca.pronto-runners"},
+		{call: "runners.filterDecision", args: [_rnNoPf, {installed: null, daemonUser: {}, running: {}}]},
+		{get: "do", expect: "none"},
+	]}
+	"stopping an account waits for the other runners that run as it, by the account the step stops, leaving or planned": {suite: "runners", steps: [
+		{call: "runners.sharers", args: [_rnPfLess, {do: "remove-daemon", name: "pr-c", as: "ci-pr-b"}, [{name: "pr-a", login: "ci-pr-b"}, {name: "pr-c", login: "ci-pr-b"}]], expect: ["pr-a"]},
+		{call: "runners.sharers", args: [_rnPfLess, {do: "remove-daemon", name: "pr-c", as: "ci-pr-b"}, [{name: "pr-c", login: "ci-pr-b"}]], expect: []},
+		{call: "runners.sharers", args: [_rnPfLess, {do: "lock", name: "pr-a"}, []], expect: []},
+	]}
+	"a busy runner that stops a leaving account holds the filter back, and then no pr runner's daemon starts": {suite: "runners", steps: [
+		{call: "runners.pfHeld", args: [[{do: "remove-daemon", name: "pr-c", as: "ci-pr-b"}, {do: "pf", name: "@pf"}], ["pr-c"]], expect: true},
+		{call: "runners.pfHeld", args: [[{do: "remove-daemon", name: "pr-c", as: "ci-pr-b"}, {do: "pf", name: "@pf"}], []], expect: false},
+		{call: "runners.pfHeld", args: [[{do: "remove-daemon", name: "pr-c"}], ["pr-c"]], expect: false, why: "a runner that is only the applier's own again is no account the filter drops"},
+		{call: "runners.daemonSkipped", args: [_rnPf, {do: "daemon", name: "pr-a"}, true], expect: true},
+		{call: "runners.daemonSkipped", args: [_rnPf, {do: "daemon", name: "pr-a"}, false], expect: false},
+		{call: "runners.daemonSkipped", args: [_rnPf, {do: "daemon", name: "own"}, true], expect: false, why: "the applier's own runner has no pr account"},
+		{call: "runners.daemonSkipped", args: [_rnPf, {do: "hook", name: "pr-a"}, true], expect: false},
+	]}
+	"the commands printed where sudo asks for a password stop the account the step names, and wait for that runner to be idle": {suite: "runners", steps: [
+		{call: "runners.printedStep", args: [_rnPfLess, {do: "remove-daemon", name: "pr-c", as: "ci-pr-b"}, {}]},
+		{keep: "p"},
+		{get: "wait", matches: "^wait until pr-c is idle: gh api repos/acme/shop/actions/runners"},
+		{use: "p"},
+		{get: "commands"},
+		{map: {call: "runners.shell", args: ["$"]}},
+		{get: "1", matches: "crontab -u ci-pr-b -r"},
+		{call: "runners.printedStep", args: [_rnPfLess, {do: "pf", name: "@pf"}, {stage: "/s", uids: {}}]},
+		{get: "wait", expect: null},
+	]}
+	"the loaded rules are the plan's when each account's uid carries its range, and only it": {suite: "runners", steps: [
+		{call: "runners.loadedRulesOk", args: [_rnPf, _rnLoaded, {"ci-pr-a": "511", "ci-pr-b": "512", "ci-pr-c": "513"}], expect: true},
+		{call: "runners.loadedRulesOk", args: [_rnPf, strings.Replace(_rnLoaded, "42000:42999", "42000:42500", -1), {"ci-pr-a": "511", "ci-pr-b": "512", "ci-pr-c": "513"}], expect: false, why: "a range that is not the plan's"},
+		{call: "runners.loadedRulesOk", args: [_rnPf, _rnLoaded, {"ci-pr-a": "511", "ci-pr-b": "599", "ci-pr-c": "513"}], expect: false, why: "an account whose uid is not in the rules"},
+		{call: "runners.loadedRulesOk", args: [_rnPf, "", {"ci-pr-a": "511", "ci-pr-b": "512", "ci-pr-c": "513"}], expect: false, why: "a flushed anchor"},
 	]}
 	"with one of three pr accounts taken out of the setup the filter is written again, naming the two left, and an apply that read the old one writes it": {suite: "runners", steps: [
 		{call: "probe.includes", args: [rn.plans["check-pf-removed"].pf.rules.text, "ci-pr-b"], expect: false},
@@ -1072,6 +1141,14 @@ cases: {
 		{keep: "ran"},
 		{get: "code", expect: 0},
 		{call: "probe.runHook", args: [_rnPrHook, _rnPr & {env: {GITHUB_TOKEN: "x", ACTIONS_RUNTIME_TOKEN: "y"}}]},
+		{keep: "ran"},
+		{get: "code", expect: 0},
+	]}
+	"the pr probe's listeners keep listening after a connection (nc -k), so another hook's check does not use one up": {suite: "runners", steps: [
+		{call: "probe.includes", args: [_rnPrHook, "/usr/bin/nc -k -l"], expect: true},
+	]}
+	"the pr probe moves to the next port when the first does not open, as when another hook of its account holds it": {suite: "runners", steps: [
+		{call: "probe.runHook", args: [_rnPrHook, _rnPr & {bin: {lsof: "case \"$*\" in *TCP:49000*|*TCP:41999*) exit 1;; esac; exit 0", nc: (_rnNc & {_r: "127.0.0.1:11434|127.0.0.1:5037|127.0.0.1:49001|::1:49001|fe80::1%lo0:49001"}).out}}]},
 		{keep: "ran"},
 		{get: "code", expect: 0},
 	]}
@@ -1305,6 +1382,18 @@ _rnTarSha: hex.Encode(sha256.Sum256("TARBALL"))
 _rnAcc:    rn.plans["check-accounts"]
 // Three pr accounts and the applier's own runner (tests.cue's check-pf), everything as planned.
 _rnPf: rn.plans["check-pf"]
+_rnPfLess: rn.plans["check-pf-removed"]
+_rnNoPf:   rn.plans["check-host"]
+// The anchor as pfctl -sr prints it (the uids 511 to 513 and the plan's ranges), the three accounts' pass and block rules.
+_rnLoaded: strings.Join([
+	"pass out quick on lo0 proto tcp from any to any port 41000:41999 user = 511 flags S/SA keep state",
+	"block return out quick on lo0 proto tcp from any to any user = 511 flags S/SA",
+	"pass out quick on lo0 proto tcp from any to any port 42000:42999 user = 512 flags S/SA keep state",
+	"block return out quick on lo0 proto tcp from any to any user = 512 flags S/SA",
+	"pass out quick on lo0 proto tcp from any to any port 47000:47299 user = 513 flags S/SA keep state",
+	"block return out quick on lo0 proto tcp from any to any user = 513 flags S/SA",
+	"",
+], "\n")
 _rnPfSeen: {"pr-a": _rnDone, "pr-b": _rnDone, "pr-c": _rnDone, "own": _rnAgent, "@pf": current: *true | bool}
 // The lock's folder, and the manifest the install recorded beside it, standing in a scratch folder.
 _rnDir: "/Library/Application Support/pronto-runners/shop-pr/runner"
@@ -1344,7 +1433,7 @@ _rnRefused: {
 // The probe's paths and groups pointed at a scratch folder (nothing there, unwritable, unreadable) and a group
 // nobody is in, and a `security` that finds nothing: a clean account.
 // The nc the probe runs, as a machine with the filter loaded has it: a listener (-l) stays up, a connection (-z -G 1 <address> <port>) is refused for the address:port pairs listed and accepted otherwise.
-_rnNc: {_r: *"127.0.0.1:11434|127.0.0.1:5037|127.0.0.1:49000|::1:49000|fe80::1%lo0:49000" | string, out: "if [ \"$1\" = -l ]; then exec sleep 20; fi; case \"$4:$5\" in \(_r)) exit 1;; esac; exit 0"}
+_rnNc: {_r: *"127.0.0.1:11434|127.0.0.1:5037|127.0.0.1:49000|::1:49000|fe80::1%lo0:49000" | string, out: "case \"$*\" in *-l*) exec sleep 20;; esac; case \"$4:$5\" in \(_r)) exit 1;; esac; exit 0"}
 _rnPr: {user: "@me", bin: {security: *"exit 44" | string, nc: *(_rnNc & {}).out | string, lsof: *"exit 0" | string}, files: {...}, env: {...}, sub: {
 	// Nothing on this machine answers on the probe ports unless a case says so: its own nc stands in for the real one.
 	"/usr/bin/nc":                                "nc"

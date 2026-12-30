@@ -9,7 +9,7 @@
 // What it applies is plans[<setup>] (host.cue) of setups[<setup>] (setups.cue), never a value of its
 // own; what to do, given what it finds, is plan.js's. Every kubectl and helm call names the plan's
 // context, never the current one. Applying again changes only what differs.
-import { absoluteTool, allocateUids, configCommand, gatedByBusy, hostSteps, inspectAccount, leavingLogins, needsSudo, removeCommands, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
+import { absoluteTool, allocateUids, configCommand, gatedByBusy, daemonSkipped, filterDecision, hostSteps, inspectAccount, leavingLogins, loadedRulesOk, needsSudo, pfHeld, printedStep, removeDecision, sharers, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
 
 const root = Deno.realPathSync(new URL("..", import.meta.url).pathname);
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -264,6 +264,20 @@ if (plan.host) {
     try { return o.ok && o.out ? JSON.parse(o.out) as { status: string; labels: string[] } : null; } catch { return null; }
   };
 
+  // The packet filter (macOS plans). What it names, and who runs: plan.js decides (filterDecision) from these facts. A `pr` account's rules are current when their file and the LaunchDaemon are the plan's
+  // and the rules are loaded, each account's uid with its range (a flush or a failed load leaves the files as they were).
+  const pfFacts = async () => {
+    const installed = (() => { try { return Deno.readTextFileSync(plan.pf ? plan.pf.rules.path : plan.setup.pf.file); } catch { return null; } })();
+    const daemonUser: Record<string, string | null> = {};
+    for (const [name, r] of Object.entries(runners)) {
+      const o = r.user ? await run("plutil", ["-convert", "json", "-o", "-", r.service.path]) : null;
+      daemonUser[name] = o?.ok ? (JSON.parse(o.out).UserName ?? null) : null;
+    }
+    const running: Record<string, boolean> = {};
+    for (const l of installed ? leavingLogins(installed, plan) as string[] : []) running[l] = (await run("pgrep", ["-u", l])).ok;
+    return { installed, daemonUser, running };
+  };
+
   if (verb === "apply") {
     // What config.sh wrote (.runner, with a BOM, and .path), and the labels GitHub holds.
     const read = (p: string) => {
@@ -319,36 +333,36 @@ if (plan.host) {
         legacyDaemon: exists(`/Library/LaunchDaemons/${r.service.label}.plist`),
       };
     }
-    // The packet filter for the `pr` accounts (plan.pf): current when its rules file and its LaunchDaemon are the plan's and the rules are loaded, each account's uid in them (a flush or a
-    // failed load leaves the files as they were). An account the installed rules name that the plan no longer does is leaving: a runner whose daemon still runs as it is stopped first
-    // (plan.js's withPf); any other process of it refuses the apply, before anything changes.
-    if (plan.pf) {
-      const uidOf = async (login: string) => {
-        const o = await run("dscl", [".", "-read", `/Users/${login}`, "UniqueID"]);
-        return o.ok ? o.out.split(/\s+/).pop() : undefined;
-      };
-      const rulesLoaded = sudoed && await (async () => {
-        const o = await run("/usr/bin/sudo", ["-n", "/usr/bin/env", "-i", `PATH=${SYSTEM_PATH}`, "/sbin/pfctl", "-a", plan.pf.anchor, "-sr"]);
-        if (!o.ok) return false;
-        for (const l of plan.pf.accounts as string[]) {
-          const uid = await uidOf(l);
-          if (uid === undefined || !o.out.includes(`user = ${uid}`)) return false;
-        }
-        return true;
-      })();
-      const installed = read(plan.pf.rules.path);
-      const leaving: { name: string; login: string }[] = [];
-      for (const login of installed ? leavingLogins(installed, plan) as string[] : []) {
-        for (const [name, r] of Object.entries(runners)) {
-          const u = r.user ? (await run("plutil", ["-convert", "json", "-o", "-", r.service.path])) : null;
-          if (u?.ok && JSON.parse(u.out).UserName === login) leaving.push({ name, login });
-        }
-        if (!leaving.some((l) => l.login === login) && (await run("pgrep", ["-u", login])).ok) {
-          say(`the packet filter would drop ${login}, whose processes still run and are no runner's daemon of this setup: nothing was changed. Stop them (sudo launchctl bootout system/<its daemon's label>; sudo pkill -KILL -u ${login}, then check pgrep -u ${login} finds none), then apply again.`);
+    let leavingRunners: { name: string; login: string }[] = [];
+    if (!linux && plan.setup?.pf) {
+      const decision = filterDecision(plan, await pfFacts());
+      if (decision.do === "refuse") {
+        say(decision.message!);
+        Deno.exit(3);
+      }
+      if (decision.do === "off") {
+        // The last pr account left the setup: its rules go, once none of its accounts has a process.
+        if (!(await sudoOk())) {
+          say("the packet filter has no account left to name: sudo asks for a password here. Run these as an administrator, then apply again:");
+          for (const c of decision.commands!) console.log(`  ${shell(c)}`);
           Deno.exit(3);
         }
+        say("the packet filter taken off: no pr account is left in the setup");
+        await exec(decision.commands!);
       }
-      seen["@pf"] = { current: read(plan.pf.rules.path) === plan.pf.rules.text && await daemons.same(plan.pf.daemon) && sudoed && await daemons.loaded(plan.pf.daemon.label) && rulesLoaded, leaving };
+      if (decision.do === "steps") leavingRunners = decision.leaving!;
+    }
+    if (plan.pf) {
+      const uids: Record<string, string> = {};
+      for (const l of plan.pf.accounts as string[]) {
+        const o = await run("dscl", [".", "-read", `/Users/${l}`, "UniqueID"]);
+        if (o.ok) uids[l] = o.out.split(/\s+/).pop()!;
+      }
+      const rulesLoaded = sudoed && await (async () => {
+        const o = await run("/usr/bin/sudo", ["-n", "/usr/bin/env", "-i", `PATH=${SYSTEM_PATH}`, "/sbin/pfctl", "-a", plan.pf.anchor, "-sr"]);
+        return o.ok && loadedRulesOk(plan, o.out, uids);
+      })();
+      seen["@pf"] = { current: read(plan.pf.rules.path) === plan.pf.rules.text && await daemons.same(plan.pf.daemon) && sudoed && await daemons.loaded(plan.pf.daemon.label) && rulesLoaded, leaving: leavingRunners };
     }
     // A runner in the middle of a job is left alone: unregistering it or restarting its service would
     // cut the job. Its steps wait for the next apply, which says so.
@@ -432,9 +446,13 @@ if (plan.host) {
       const printRestart = new Set<string>();
       console.log("  Run these as an administrator, in this order (apply drains and unregisters the old runner itself, once it can run sudo -n):");
       for (const step of todo) {
-        if (step.do === "pf") {
-          console.log(`  # the packet filter for ${plan.pf.accounts.join(", ")}: its rules in anchor ${plan.pf.anchor} (/etc/pf.conf is left as it is), loaded at boot by ${plan.pf.daemon.label}`);
-          for (const c of await commands("@pf", "pf")) console.log(`  ${shell(c)}`);
+        if (step.do === "pf" || (step.do === "remove-daemon" && step.as)) {
+          const p = printedStep(plan, step, { uids, stage: step.do === "pf" ? stagePf() : "" });
+          if (step.do === "pf") console.log(`  # the packet filter for ${plan.pf.accounts.join(", ")}: its rules in anchor ${plan.pf.anchor} (/etc/pf.conf is left as it is), loaded at boot by ${plan.pf.daemon.label}`);
+          else console.log(`  # ${step.name}'s daemon runs as ${step.as}, which leaves the packet filter: stop it before the rules are written`);
+          if (step.as) for (const n of sharers(plan, step, leavingRunners)) console.log(`  # wait until ${n} is idle (the next step stops every process of ${step.as}): gh api ${runners[n].api} --jq '.runners[] | select(.name == "${n}") | .busy'`);
+          if (p.wait) console.log(`  # ${p.wait}`);
+          for (const c of p.commands) console.log(`  ${shell(c)}`);
           continue;
         }
         const r = runners[step.name];
@@ -447,9 +465,8 @@ if (plan.host) {
           if (step.do === "account") made.add(r.user!);
           // A step that stops the account stops its other instances' jobs too: wait for them, and start their daemons again below.
           if (r.user && quiescing.includes(step.do)) {
-            for (const [n, x] of Object.entries(runners)) {
-              if (n === step.name || x.user !== r.user) continue;
-              console.log(`  # wait until ${n} is idle (the next step stops every process of ${r.user}): gh api ${x.api} --jq '.runners[] | select(.name == "${n}") | .busy'`);
+            for (const n of sharers(plan, step, leavingRunners)) {
+              console.log(`  # wait until ${n} is idle (the next step stops every process of ${r.user}): gh api ${runners[n].api} --jq '.runners[] | select(.name == "${n}") | .busy'`);
               printRestart.add(n);
             }
           }
@@ -467,26 +484,33 @@ if (plan.host) {
       Deno.exit(3);
     }
 
+    let pfSkipped = false;
     for (const step of todo) {
       if (step.do === "pf") {
-        say(`the packet filter for ${plan.pf.accounts.join(", ")}: rules in anchor ${plan.pf.anchor}, loaded at boot by ${plan.pf.daemon.label}`);
-        // A runner that runs as an account leaving the filter, and is busy, is left as it is: the rules that drop the account are not written while its code may run.
-        if (todo.some((x) => x.do === "remove-daemon" && x.as && held.has(x.name))) {
+        // A runner that runs as an account leaving the filter, and is busy, is left as it is: the rules that drop the account are not written while its code may run, and then no pr runner's
+        // daemon starts either (below), for a job of a pr account must not run before its rules are loaded.
+        if (pfHeld(todo, held)) {
+          pfSkipped = true;
           say("the packet filter is left as it is: an account it drops still runs a job (apply again once it is idle)");
           continue;
         }
+        say(`the packet filter for ${plan.pf.accounts.join(", ")}: rules in anchor ${plan.pf.anchor}, loaded at boot by ${plan.pf.daemon.label}`);
         await exec(await commands("@pf", "pf"));
+        continue;
+      }
+      if (daemonSkipped(plan, step, pfSkipped)) {
+        say(`${step.name}: its daemon is not started: the packet filter was left as it is`);
         continue;
       }
       const r = runners[step.name];
       if (held.has(step.name)) continue;
       // A step that stops an account (every process of it, the other instance's job among them: `sharesAccount`) is held while any runner of that account is busy, as its own is.
-      if (quiescing.includes(step.do) && r.user && await anyBusy(Object.entries(runners).filter(([n, x]) => n !== step.name && x.user === r.user).map(([n]) => n))) {
-        say(`${step.name}: another runner of ${r.user} is running a job; left as it is (apply again once it is idle)`);
+      if (quiescing.includes(step.do) && r.user && await anyBusy(sharers(plan, step, leavingRunners))) {
+        say(`${step.name}: another runner of ${step.as ?? r.user} is running a job; left as it is (apply again once it is idle)`);
         held.add(step.name);
         continue;
       }
-      if (r.user && quiescing.includes(step.do)) for (const [n, x] of Object.entries(runners)) if (n !== step.name && x.user === r.user) needsRestart.add(n);
+      if (r.user && quiescing.includes(step.do)) for (const n of sharers(plan, step, leavingRunners)) needsRestart.add(n);
       if (gatedByBusy(step) && await busy(r, step.name)) {
         say(`${step.name}: running a job; left as it is (apply again once it is idle)`);
         held.add(step.name);
@@ -603,7 +627,7 @@ if (plan.host) {
     // started since is started again, unless it picked up a job meanwhile.
     for (const n of needsRestart) {
       const x = runners[n];
-      if (held.has(n)) continue;
+      if (held.has(n) || (pfSkipped && plan.pf?.accounts.includes(x.user))) continue;
       if (await busy(x, n)) { say(`${n}: running a job after its account was stopped for another runner; its daemon is left as it is (apply again once it is idle)`); continue; }
       say(`${n}: ${daemonKind} ${x.service.label} started again (its account was stopped for another runner)`);
       await exec(await commands(n, "daemon"));
@@ -618,15 +642,23 @@ if (plan.host) {
       say(`${name}: ${r.user ? `daemon as ${r.user}` : plan.service} ${state}; GitHub: ${gh.ok && gh.out ? gh.out : "not registered"}`);
     }
   } else if (verb === "remove") {
-    // The packet filter comes off last: after every pr runner's daemon and processes are gone, and not at all if one cannot be stopped (plan.js's removeCommands; exec stops at the first failure).
-    if (plan.pf) {
-      if (!(await sudoOk())) {
-        say("the packet filter and the pr runners are root's: sudo asks for a password here. Run these as an administrator, in this order, then remove again:");
-        for (const c of removeCommands(plan)) console.log(`  ${shell(c)}`);
+    // The packet filter comes off last: after every pr runner's daemon and processes are gone, and not at all if one cannot be stopped; and not while an account it names that the plan does not still
+    // runs (plan.js's removeDecision; exec stops at the first failure).
+    if (!linux && plan.setup?.pf) {
+      const d = removeDecision(plan, await pfFacts());
+      if (d.do === "refuse") {
+        say(d.message!);
         Deno.exit(3);
       }
-      await exec(removeCommands(plan));
-      say("the pr runners' daemons stopped, then the packet filter taken off: its anchor flushed, its daemon unloaded, its files removed");
+      if (d.do === "commands") {
+        if (!(await sudoOk())) {
+          say("the packet filter and the pr runners are root's: sudo asks for a password here. Run these as an administrator, in this order, then remove again:");
+          for (const c of d.commands!) console.log(`  ${shell(c)}`);
+          Deno.exit(3);
+        }
+        await exec(d.commands!);
+        say("the pr runners' daemons stopped, then the packet filter taken off: its anchor flushed, its daemon unloaded, its files removed");
+      }
     }
     for (const [name, r] of Object.entries(runners)) {
       await svcOf(r).remove(r.service);

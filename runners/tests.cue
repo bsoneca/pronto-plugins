@@ -55,7 +55,7 @@ setups: {
 		hookRoot: "/Library/Application Support/pronto-runners"
 		github: owner: "acme"
 		accounts: {
-			"ci-pr":      role: "pr"
+			"ci-pr":      {role: "pr", portBase: 41000}
 			"ci-trusted": role: "trusted"
 			check: {role: "owner", existing: true, group: "staff"}
 		}
@@ -94,8 +94,8 @@ setups: {
 		cluster: host: {}
 		github: owner: "acme"
 		accounts: {
-			"ci-pr-a": role: "pr"
-			"ci-pr-b": role: "pr"
+			"ci-pr-a": {role: "pr", portBase: 41000}
+			"ci-pr-b": {role: "pr", portBase: 42000}
 			"ci-pr-c": {role: "pr", portBase: 47000, portSlots: 3}
 			bruno: {role: "owner", existing: true, group: "staff"}
 		}
@@ -285,12 +285,18 @@ pf: {
 		"pass out quick on lo0 proto { tcp udp } from any to any port 41000:41999 user ci-pr-a",
 		"block return out quick on lo0 proto tcp from any to any flags S/SA user ci-pr-a",
 		"block return out quick on lo0 proto udp from any to any user ci-pr-a",
+		"block return out quick proto { tcp udp } from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4 255.255.255.255 } user ci-pr-a",
+		"block return out quick inet6 proto { tcp udp } from any to any user ci-pr-a",
 		"pass out quick on lo0 proto { tcp udp } from any to any port 42000:42999 user ci-pr-b",
 		"block return out quick on lo0 proto tcp from any to any flags S/SA user ci-pr-b",
 		"block return out quick on lo0 proto udp from any to any user ci-pr-b",
+		"block return out quick proto { tcp udp } from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4 255.255.255.255 } user ci-pr-b",
+		"block return out quick inet6 proto { tcp udp } from any to any user ci-pr-b",
 		"pass out quick on lo0 proto { tcp udp } from any to any port 47000:47299 user ci-pr-c",
 		"block return out quick on lo0 proto tcp from any to any flags S/SA user ci-pr-c",
 		"block return out quick on lo0 proto udp from any to any user ci-pr-c",
+		"block return out quick proto { tcp udp } from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4 255.255.255.255 } user ci-pr-c",
+		"block return out quick inet6 proto { tcp udp } from any to any user ci-pr-c",
 	]
 	names: false
 	hooks: [true, true, true]
@@ -315,4 +321,4 @@ pfRemoved: {
 	accounts: _pfLess.pf.accounts
 	names:    strings.Contains(_pfLess.pf.rules.text, "ci-pr-b")
 	lines:    len([for l in strings.Split(_pfLess.pf.rules.text, "\n") if l != "" && !strings.HasPrefix(l, "#") {l}])
-} & {accounts: ["ci-pr-a", "ci-pr-c"], names: false, lines: 6}
+} & {accounts: ["ci-pr-a", "ci-pr-c"], names: false, lines: 10}

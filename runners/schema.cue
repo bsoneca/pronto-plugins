@@ -65,10 +65,10 @@ setups: [Name=string]: #Setup & {name: Name}
 		uid?: int & >=510 & <1000
 		// A `pr` account's own loopback ports (PRONTO-1093): `portSlots` slots of 100 ports from `portBase`, its stacks' (pronto's tests/slot.ts, STACK_PORT_BASE and STACK_SLOTS, which the
 		// account's daemon gets from these two). The packet filter (host.cue's `pf`) lets the account connect to loopback only inside them, so what the applier listens on is out of its
-		// reach. Unpinned, the base is 41000 plus 1000 for the account's place among the setup's `pr` accounts by login: a base is pinned (portBase) before an account is added that sorts ahead of it.
+		// reach. The base is always written: a default by the account's place in the list would move the ports of the accounts after one that leaves, under a running job.
 		// 41000 and up, because the applier's own slots are 33000 x 80 (to 40999), and up to 48000, so the 1000 ports end below the host's ephemeral ports (49152).
 		if role == "pr" {
-			portBase: #PortBase & (*(41000 + 1000*[for i, l in _prLogins if l == Login {i}][0]) | int)
+			portBase:  #PortBase
 			portSlots: *10 | (int & >=1 & <=10)
 			// The first of the four ports its hook's listeners try outside its range, whose own connection must not reach them: 49000 and up by 4 per base, above every range (to 48999) and below the host's
 			// ephemeral ports (49152), an account's own window, so the hooks of different accounts do not compete for one.
@@ -94,9 +94,9 @@ setups: [Name=string]: #Setup & {name: Name}
 	// shared tool store, is written in the setup.
 	forbiddenGroups: *["admin"] | [...#Login]
 	protectedPaths:  *["/opt/homebrew/bin", "/Library/LaunchDaemons"] | [...#Path]
-	// The `pr` accounts by login, which their default port base is ranked by; and their bases, none shared.
-	_prLogins: list.SortStrings([for l, a in accounts if a.role == "pr" {l}])
-	_portBasesOnce: true & list.UniqueItems([for _, a in accounts if a.role == "pr" {a.portBase}])
+	// The `pr` accounts' bases, none shared (and so none of their outside ports).
+	_portBasesOnce:    true & list.UniqueItems([for _, a in accounts if a.role == "pr" {a.portBase}])
+	_outsidePortsOnce: true & list.UniqueItems([for _, a in accounts if a.role == "pr" {a.outsidePort}])
 	// The loopback ports a `pr` runner's hook also probes, which must refuse a connection (PRONTO-1093): what the applier listens on that a pull request's code must not reach (Ollama, adb, the
 	// tunnel). The hook proves the filter itself with listeners of its own (host.cue): one on the account's `outsidePort`, which its own connection must not reach, and one at the end of
 	// the account's range, which it must (the last port of the last slot: slot.ts gives a stack at most 100 ports from its slot's first, the door first, and an app's file may not name more).
