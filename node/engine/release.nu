@@ -2101,11 +2101,11 @@ export const db_dump_client = "d=$(mktemp -d \"${TMPDIR:-/tmp}/pronto-dump.XXXXX
 
 # PRONTO-5348: a pod of Electric 1.8.1 whose database login is refused stays Ready (its probe takes any answer from 200 to 399, and Electric answers 202 {"status":"waiting"} until it
 # is connected), so `rollout status` passes while players get no live updates. Step 13a asks Electric itself; pronto's probe is left alone, since a stricter one would take Electric out
-# of its Service at each short database break. The calls are bounded like the evidence's reads (python3 kills a kubectl that hangs; without it kubectl's own --request-timeout is all
-# there is), and a call whose answer is not whole (kubectl exec loses the end of a stream with exit 0, see db_exec_script) is an answer not read.
+# of its Service at each short database break. The calls are bounded like the evidence's reads (python3 kills a kubectl that hangs; only where python3 is really absent is kubectl's
+# own --request-timeout all there is, and `electric-poll` then still refuses an answer that came after the deadline), and a call whose answer is not whole (kubectl exec loses the
+# end of a stream with exit 0, see db_exec_script) is an answer not read. What the pod wrote is never printed: only its length and, for a status, a word Electric itself names.
 def --wrapped electric-kubectl [deadline: datetime, ...args: string]: nothing -> record {
-	let r = (bounded-kubectl $deadline ...$args)
-	if $r.exit_code == 127 { ^kubectl ...$args | complete } else { $r }
+	if (which ($env.PRONTO_EVIDENCE_PYTHON? | default "python3") | is-empty) { ^kubectl ...$args | complete } else { bounded-kubectl $deadline ...$args }
 }
 
 def --wrapped electric-json [deadline: datetime, ...args: string]: nothing -> any {
@@ -2121,14 +2121,14 @@ def electric-ask [pod: string, namespace: string, deadline: datetime]: nothing -
 	let out = $r.stdout
 	let done = $"\n($db_exec_done) 0\n"
 	if not ($out | str ends-with $done) {
-		let n = ($out | lines | where {|l| $l | str starts-with $"($db_exec_done) " } | last 1 | get -o 0 | default "")
-		return {pod: $pod, active: false, said: (if $n == "" { "the answer was not whole (kubectl exec lost its end), so it was not read" } else { $"curl failed in the pod \(($n | str replace $"($db_exec_done) " 'status ')\)" })}
+		let n = ($out | lines | where {|l| $l | str starts-with $"($db_exec_done) " } | last 1 | get -o 0 | default "" | parse --regex '(\d+)' | get -o 0.capture0 | default "")
+		return {pod: $pod, active: false, said: (if $n == "" { "the answer was not whole (kubectl exec lost its end), so it was not read" } else { $"curl failed in the pod \(status ($n)\)" })}
 	}
 	let body = ($out | str substring 0..<(($out | str length) - ($done | str length)))
 	let status = (try { $body | from json | get status } catch { null })
 	if $status == "active" { {pod: $pod, active: true, said: "active"} } else if ($status | describe) == "string" {
-		{pod: $pod, active: false, said: $"status '(mask-message $status | str substring 0..<([($status | str length) 40] | math min))'"}
-	} else { {pod: $pod, active: false, said: $"an answer that is not a status: '(mask-message $body | str substring 0..<([($body | str length) 80] | math min))'"} }
+		{pod: $pod, active: false, said: (if $status in [waiting starting sleeping] { $"status '($status)'" } else { $"a status of ($status | str length) characters that is not one Electric names" })}
+	} else { {pod: $pod, active: false, said: $"an answer of ($body | str length) characters that is not a status"} }
 }
 
 # One poll: {done, fatal, paused, said, pods}. `pods` are the ones not active. A Deployment at 0 replicas has no pod to ask: it passes only where nothing stopped it and nobody
@@ -2139,7 +2139,7 @@ def electric-poll [name: string, namespace: string, app: string, asked: int, dea
 	let d = (electric-json $deadline get deployment $name -n $namespace --request-timeout=20s)
 	if ($d.spec?.replicas? | default 1) == 0 {
 		let held = ($d.metadata?.annotations? | default {} | get -o $quiesced_annotation)
-		if $held != null { return {done: false, fatal: true, paused: false, said: $"it is at 0 replicas and still carries ($quiesced_annotation)=($held): a release stopped it and did not put it back, `release.nu --unquiesce` does", pods: []} }
+		if $held != null { return {done: false, fatal: true, paused: false, said: $"it is at 0 replicas and still carries ($quiesced_annotation)=(if ($held | into string) =~ '^\d{1,6}$' { $held } else { '(not a number)' }): a release stopped it and did not put it back, `release.nu --unquiesce` does", pods: []} }
 		if $asked > 0 { return {done: false, fatal: true, paused: false, said: $"it is at 0 replicas but the render asks for ($asked): something stopped it that this release did not put back", pods: []} }
 		return {done: true, fatal: false, paused: true, said: "0 replicas", pods: []}
 	}
@@ -2147,24 +2147,30 @@ def electric-poll [name: string, namespace: string, app: string, asked: int, dea
 		| where {|p| $p.metadata.deletionTimestamp? == null } | get metadata.name)
 	if ($pods | is-empty) { return {done: false, fatal: false, paused: false, said: "no running pod of it that is not ending", pods: []} }
 	let answers = ($pods | each {|p| electric-ask $p $namespace $deadline })
+	# an answer that arrives after the deadline is not one: a call that was not bounded may have hung until it did
+	if (date now) > $deadline { return {done: false, fatal: false, paused: false, said: "the answers came after the deadline, so they were not taken", pods: $pods} }
 	{done: ($answers | any {|a| $a.active }), fatal: false, paused: false, said: ($answers | each {|a| $"($a.pod): ($a.said)" } | str join "; "), pods: ($answers | where {|a| not $a.active } | get pod)}
 }
 
-# What Electric's log says when it is the login that is refused, for the failure's message: the last lines (masked in a bounded child process, as every app text is, and cut after
-# the masking), and whether the 20 lines read show a refused login. Where evidence is off the log is not read at all, as everywhere.
+# What Electric's log says, for the failure's message: never the text. What an app wrote is not printed (a shape's `where` clause holds the reader's values, which no mask knows), so the
+# last 20 lines go masked to the evidence folder (`evidence-keep`, mode 0600) and the message holds the path and the line count; where that cannot be done it says so and prints none.
+# Whether the lines show a refused login is decided here and only that one fact leaves: the words of the refusal, or its SQLSTATE beside FATAL, pg_code or SQLSTATE.
 def electric-log [pod: string, namespace: string, deadline: datetime, evidence: record]: nothing -> record {
 	if $evidence.keep == "" { return {text: "its log was not read: the evidence is off or this release has nowhere lasting to write", refused: false} }
 	let r = (electric-kubectl $deadline logs $pod -n $namespace -c electric --tail=20 --request-timeout=20s)
 	if $r.exit_code != 0 { return {text: $"its log could not be read: (evidence-why $r)", refused: false} }
 	let lines = ($r.stdout | lines | where {|l| $l | str trim | is-not-empty })
-	let refused = ($lines | any {|l| $l =~ '(?i)not permitted to log in|password authentication failed|\b28000\b|\b28P01\b' })
+	if ($lines | is-empty) { return {text: "its log is empty", refused: false} }
+	let refused = ($lines | any {|l| $l =~ '(?i)not permitted to log in|password authentication failed|\b(?:FATAL|pg_code|SQLSTATE)\b\D{0,12}\b(?:28000|28P01)\b' })
 	let m = (mask-child ($lines | str join "\n") "log" ((date now) + 20sec))
-	if not $m.ok { return {text: $"its log was not shown: ($m.why)", refused: $refused} }
-	{text: $"last log lines: ($m.text | lines | last 5 | each {|l| $l | str substring 0..<([($l | str length) 240] | math min) } | str join ' / ')", refused: $refused}
+	if not $m.ok { return {text: $"its log was not kept: ($m.why), so no log text is printed", refused: $refused} }
+	let name = $"pronto-evidence-($namespace)-($pod)-(date now | format date '%Y%m%dT%H%M%S')-($nu.pid).log"
+	let w = (evidence-keep $evidence.keep $name $m.text 10.0)
+	if $w.ok { {text: $"its last ($lines | length) log lines are in ($evidence.keep | path join $name) \(masked, mode 0600)", refused: $refused} } else { {text: $"its log was not kept \(writing ($evidence.keep) failed: ($w.why)), so no log text is printed", refused: $refused} }
 }
 
 # Step 13a, after the rollouts: Electric answers `active` on /v1/health, for `seconds` at most (polled every 3 s). Otherwise the release fails, naming Electric's last status and the
-# last lines of its log, and the failure path undoes the Deployments and puts the quiesced ones back as it does for a rollout that did not finish: it does not repair a login, which is
+# file its last log lines were kept in, and the failure path undoes the Deployments and puts the quiesced ones back as it does for a rollout that did not finish: it does not repair a login, which is
 # the Cluster's, and the message says so when the log shows one refused. A tenant's release is not asked (its publisher has no known right to exec in a pod, and is not widened). The
 # Lease is renewed before and after; it lasts at least 2 * (5 * waits.rollout) + 300 s (nslease duration-for), so the wait fits in it.
 export def check-electric [app: string, namespace: string, seconds: int, lease: string, evidence: record, deployments: list] {
@@ -2183,12 +2189,12 @@ export def check-electric [app: string, namespace: string, seconds: int, lease: 
 		# a call may start up to the limit and still has its own bound (`evidence_call_seconds`), so the wait ends at the limit, a poll and a sleep at most after it
 		$last = (try { electric-poll $name $namespace $app $asked ($deadline + (evidence-bound PRONTO_EVIDENCE_CALL_SECONDS $evidence_call_seconds) * 1sec) } catch {|e| {done: false, fatal: false, paused: false, said: $"could not be read: (mask-message $e.msg | str substring 0..<([($e.msg | str length) 200] | math min))", pods: []} })
 		if $last.done { break }
-		if $last.fatal { error make {msg: $"($name) is not running: ($last.said)"} }
+		if $last.fatal { error make {msg: (break-commands $"($name) is not running: ($last.said)")} }
 		sleep 3sec
 		if (date now) > $deadline {
 			let log = if ($last.pods | is-empty) { {text: "no pod to read a log of", refused: false} } else { electric-log ($last.pods | first) $namespace ((date now) + 20sec) $evidence }
 			let hint = if $log.refused { "; its log shows a refused database login: the login must be repaired (it is the database Cluster's, which a rollback does not touch), and releasing again alone will not help" } else { "" }
-			error make {msg: $"($name) did not answer active on /v1/health within ($seconds) s \(a pod that is Ready is not enough\): last status: ($last.said); ($log.text)($hint)"}
+			error make {msg: (break-commands $"($name) did not answer active on /v1/health within ($seconds) s \(a pod that is Ready is not enough\): last status: ($last.said); ($log.text)($hint)")}
 		}
 	}
 	let took = (((date now) - $started) / 1sec | math round | into int)

@@ -22,11 +22,12 @@ def electric-release [w: record, rollout: int]: nothing -> record {
 }
 
 # `check-electric` alone: what it prints, how long it took.
-def electric-check [w: record, seconds: int, deployments: string, --tenant, --call-seconds: int = 10, --no-log]: nothing -> record {
+def electric-check [w: record, seconds: int, deployments: string, --tenant, --call-seconds: int = 10, --no-log, --lease: string = "", --python: string = ""]: nothing -> record {
 	let keep = if $no_log { '""' } else { $"'($w.dir | path join evidence)'" }
 	let started = (date now)
-	let r = (with-env {PRONTO_EVIDENCE_CALL_SECONDS: ($call_seconds | into string)} {
-		in-world $w -c (script $w $"check-electric aprende aprende ($seconds) '' {keep: ($keep), tenant: ($tenant)} ($deployments)")
+	let python = if $python == "" { {} } else { {PRONTO_EVIDENCE_PYTHON: $python} }
+	let r = (with-env ({PRONTO_EVIDENCE_CALL_SECONDS: ($call_seconds | into string)} | merge $python) {
+		in-world $w -c (script $w $"check-electric aprende aprende ($seconds) '($lease)' {keep: ($keep), tenant: ($tenant)} ($deployments)")
 	})
 	$r | insert took ((date now) - $started)
 }
@@ -35,24 +36,37 @@ def exec-calls [w: record]: nothing -> list<string> {
 	calls $w | where {|c| ($c | str starts-with "exec ") and ($c | str contains "localhost:3000/v1/health") }
 }
 
-def test_a_release_whose_electric_stays_waiting_fails_naming_its_status_and_log_and_rolls_back [] {
-	print "test a release whose Electric answers waiting until the limit fails with its last status and the last lines of its log, masked, says the login must be repaired, and rolls back..."
+def evidence-files [w: record]: nothing -> list<string> {
+	glob ($w.dir | path join evidence "*")
+}
+
+def test_a_release_whose_electric_stays_waiting_fails_naming_its_status_and_keeps_its_log_in_a_file [] {
+	print "test a release whose Electric answers waiting until the limit fails with its last status and the path of its masked log, never the log's text, says the login must be repaired, and rolls back..."
 	let w = (electric-world)
 	"waiting" | save -f ($w.state | path join electric_health)
+	# the markers are plain values no mask knows: a shape's where clause, and lines a CI runner would read as commands
 	[
-		"12:00:01 [info] starting"
 		"12:00:02 [info] connecting to postgresql://electric:hunter2pass@aprende-db-rw:5432/app"
 		"12:00:03 [error] password=sw0rdfish1 was refused"
+		"12:00:01 [info] Creating new shape for aprende_table with where: reader = 'zq-marker-7731'"
+		"##[error]zq-runner-4410"
+		"::set-output name=x::zq-runner-4411"
 		"12:00:04 [error] FATAL 28000 role \"electric\" is not permitted to log in"
 	] | str join "\n" | save -f ($w.state | path join electric_log)
 	let r = (electric-release $w 4)
 	assert ($r.exit_code != 0) $"the release ended as successful: ($r.stdout)"
+	let all = $"($r.stdout)\n($r.stderr)"
+	for text in [zq-marker-7731 zq-runner-4410 zq-runner-4411 hunter2pass sw0rdfish1 "not permitted"] { assert (not ($all | str contains $text)) $"the output shows ($text): ($all)" }
 	assert (has $r.stderr "aprende-electric did not answer active on /v1/health within 4 s") $r.stderr
 	assert (has $r.stderr "last status: aprende-electric-x: status 'waiting'") $r.stderr
-	assert (has $r.stderr "not permitted to log in") $r.stderr
-	# the error's own source line is printed with it, so the advice is asserted where it follows the log lines
-	assert (has $r.stderr "is not permitted to log in; its log shows a refused database login: the login must be repaired") $r.stderr
-	for secret in [hunter2pass sw0rdfish1] { assert (not (($r.stdout + $r.stderr) | str contains $secret)) $"the output shows ($secret): ($r.stderr)" }
+	assert (has $r.stderr "its last 6 log lines are in") $r.stderr
+	# the error's own source line is printed with it, so the advice is asserted where it follows the path
+	assert (has $r.stderr "(masked, mode 0600); its log shows a refused database login: the login must be repaired") $r.stderr
+	let files = (evidence-files $w)
+	assert equal ($files | length) 1 $"one evidence file: ($files)"
+	let kept = (open --raw ($files | first))
+	assert ($kept | str contains "zq-marker-7731") "the log was read: its marker is in the file"
+	assert (not ($kept | str contains "hunter2pass")) "the file is masked"
 	assert (has $r.stderr "rolled back aprende-crud, aprende-electric, aprende-auth") $r.stderr
 	assert (not ($w.state | path join lease pronto-release | path exists)) "the release's Lease was not deleted"
 	rm -rf $w.dir
@@ -72,8 +86,9 @@ def test_an_electric_that_needs_some_seconds_to_become_active_passes_and_says_ho
 def test_an_answer_that_cannot_be_read_is_never_taken_as_active [] {
 	print "test an answer that is not JSON, one that is cut, a failed exec, a failed read of the pods and of the Deployment each end in a failure that says so, never in a pass..."
 	let cases = [
-		{name: "not JSON", setup: {|w| "<html>bad gateway</html>" | save -f ($w.state | path join electric_health) }, says: "an answer that is not a status: '<html>bad gateway</html>'"}
-		{name: "JSON without a status", setup: {|w| '{"ok":true}' | save -f ($w.state | path join electric_health) }, says: "an answer that is not a status"}
+		{name: "not JSON", setup: {|w| "<html>zz-body-5521</html>" | save -f ($w.state | path join electric_health) }, says: "an answer of 25 characters that is not a status"}
+		{name: "a status Electric does not name", setup: {|w| '{"status":"zz-status-9913"}' | save -f ($w.state | path join electric_health) }, says: "a status of 14 characters that is not one Electric names"}
+		{name: "JSON without a status", setup: {|w| '{"ok":true}' | save -f ($w.state | path join electric_health) }, says: "an answer of 11 characters that is not a status"}
 		{name: "cut", setup: {|w| "always" | save -f ($w.state | path join electric_short) }, says: "the answer was not whole (kubectl exec lost its end), so it was not read"}
 		{name: "exec fails", setup: {|w| "always" | save -f ($w.state | path join electric_exec_fail) }, says: "the read of the pod failed:"}
 		{name: "pods unreadable", setup: {|w| "" | save -f ($w.state | path join electric_pods_fail) }, says: "could not be read: kubectl get pods"}
@@ -86,6 +101,7 @@ def test_an_answer_that_cannot_be_read_is_never_taken_as_active [] {
 		assert ($r.exit_code != 0) $"($c.name): passed: ($r.stdout)"
 		assert (has $r.stderr "did not answer active") $"($c.name): ($r.stderr)"
 		assert (has $r.stderr $c.says) $"($c.name): ($r.stderr)"
+		for m in [zz-body-5521 zz-status-9913] { assert (not ($"($r.stdout)\n($r.stderr)" | str contains $m)) $"($c.name): the answer's text was printed: ($r.stderr)" }
 		rm -rf $w.dir
 	}
 }
@@ -179,12 +195,60 @@ def test_a_failure_that_is_not_a_refused_login_says_only_what_it_saw [] {
 	"12:00:01 [info] waiting for the replication slot" | save -f ($w.state | path join electric_log)
 	let r = (electric-check $w 4 $"[($electric | to nuon)]")
 	assert ($r.exit_code != 0) $r.stdout
-	assert (has $r.stderr "last log lines: 12:00:01 [info] waiting for the replication slot") $r.stderr
-	assert (not (has $r.stderr "replication slot; its log shows")) $r.stderr
+	assert (has $r.stderr "its last 1 log lines are in") $r.stderr
+	assert (not (has $r.stderr "(masked, mode 0600); its log shows")) $r.stderr
+	assert (not (has $r.stderr "replication slot")) "the log's text is not printed"
 	let reads = (calls $w | where {|c| $c | str starts-with "logs " } | length)
 	let off = (electric-check $w 4 $"[($electric | to nuon)]" --no-log)
 	assert ($off.exit_code != 0) $off.stdout
 	assert (has $off.stderr "its log was not read") $off.stderr
 	assert equal (calls $w | where {|c| $c | str starts-with "logs " } | length) $reads "the second run read no log"
+	rm -rf $w.dir
+}
+
+def test_a_refusal_code_counts_only_beside_its_label_and_a_log_that_cannot_be_kept_prints_none [] {
+	print "test 28000 in a line about bytes gives no advice, SQLSTATE 28P01 does, and where the file cannot be written no log text is printed..."
+	let w = (electric-world)
+	"waiting" | save -f ($w.state | path join electric_health)
+	"12:00:01 [info] flushed 28000 bytes zq-marker-6620" | save -f ($w.state | path join electric_log)
+	let bytes = (electric-check $w 4 $"[($electric | to nuon)]")
+	assert ($bytes.exit_code != 0) $bytes.stdout
+	assert (not (has $bytes.stderr "(masked, mode 0600); its log shows")) $bytes.stderr
+	"12:00:01 [error] zq-marker-6621 SQLSTATE 28P01" | save -f ($w.state | path join electric_log)
+	let code = (electric-check $w 4 $"[($electric | to nuon)]")
+	assert (has $code.stderr "(masked, mode 0600); its log shows a refused database login") $code.stderr
+	# a folder that is not one the release can write to: the log is read, nothing is kept, nothing is printed
+	rm -rf ($w.dir | path join evidence)
+	"x" | save -f ($w.dir | path join evidence)
+	let nowhere = (electric-check $w 4 $"[($electric | to nuon)]")
+	assert ($nowhere.exit_code != 0) $nowhere.stdout
+	assert (has $nowhere.stderr "so no log text is printed") $nowhere.stderr
+	assert (not ($"($nowhere.stdout)\n($nowhere.stderr)" | str contains "zq-marker-6621")) "no log text"
+	rm -rf $w.dir
+}
+
+def test_an_answer_that_comes_after_the_deadline_is_not_taken_where_python_is_absent [] {
+	print "test with no python3 (kubectl unbounded) a health answer that arrives after the deadline, though active, is not a pass..."
+	let w = (electric-world)
+	"12" | save -f ($w.state | path join electric_hang)
+	let r = (electric-check $w 4 $"[($electric | to nuon)]" --call-seconds 2 --python /nonexistent/python3)
+	assert ($r.exit_code != 0) $"a late answer passed: ($r.stdout)"
+	assert (has $r.stderr "the answers came after the deadline, so they were not taken") $r.stderr
+	rm -rf $w.dir
+}
+
+def test_the_wait_renews_the_lease_before_and_after [] {
+	print "test the release's Lease is renewed before the wait and after it, by the holder that took it..."
+	let w = (electric-world)
+	mkdir ($w.state | path join lease)
+	let at = ((date now) - 1min | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%S%.6fZ")
+	{apiVersion: "coordination.k8s.io/v1", kind: "Lease", metadata: {name: "pronto-release", namespace: "aprende", resourceVersion: "50", uid: "00000000-0000-0000-0000-000000000050", creationTimestamp: $at}, spec: {holderIdentity: "me/1/abcd", leaseDurationSeconds: 1800, renewTime: $at}}
+		| to json | save -f ($w.state | path join lease pronto-release)
+	let r = (electric-check $w 4 $"[($electric | to nuon)]" --lease "me/1/abcd")
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (calls $w | where {|c| $c | str starts-with "patch lease pronto-release" } | length) 2 "renewed twice"
+	let other = (electric-check $w 4 $"[($electric | to nuon)]" --lease "someone/else")
+	assert ($other.exit_code != 0) $other.stdout
+	assert (has $other.stderr "no longer holds") $other.stderr
 	rm -rf $w.dir
 }
