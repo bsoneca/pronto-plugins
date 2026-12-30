@@ -1,6 +1,6 @@
 {
   ".config/mise/conf.d/android.toml": "71a8a4182ee65fe6b28195e94a79f2cb8d54126ed58afb6b7b4ec8c5ac57d045",
-  ".say.json": "af94d6a6fc82a9247799d72dfb5df38a37dba4eed73300d622c635d52201f2c1 merge",
+  ".say.json": "517d6641c6bbaded8a0c80bac9ce522bd387dcac55899bf47bd831f49f72f4da merge",
   "android/.gitignore": "d010c63b31ab924e9fa34a396c0e27e42bcf398bdd727ab64a7639c7add0dc8c",
   "android/app/build.gradle.kts": "602ec00d9ea2b5ace17956c6dcd7e7b5ada38beb007f30c8bbcdc5b721c8eb2f",
   "android/app/src/main/AndroidManifest.xml": "a535656af9668a594e33d299c19ed184d1bddc369b02fae12e74d2d4d1ca16e0",
@@ -22,6 +22,7 @@
   "android/app/src/test/kotlin/dev/pronto/emit/FillTest.kt": "e793900154dc338d31eee8af10b14f70e0f4f128ed0bd50d307edb90a1e3f964",
   "android/app/src/test/resources/android_cases.json": "a2bc9772008cd0fa2ba7d516cf18fead28828dd379151a0831ea4fc0c70aa318",
   "android/build.gradle.kts": "6749b91704cd87e83f19518decb4b889d6f879c36f2d2a145fe8610f6149074d",
+  "android/device.sh": "803f54903fb726ba5354bada02a43df380e4c263145361fc4e8e660123e0580e",
   "android/gradle.properties": "8b60c3ad6f99f448bda8afb0e7e3b2f9f967624262f2ca123e5e5dcf159f5b46",
   "android/settings.gradle.kts": "06a9d85102fa06463793fa7a655f0fe11153f28e5efce72e657bccba6ca91c6d"
 }

@@ -1,6 +1,6 @@
 {
   ".config/mise/conf.d/android.toml": "71a8a4182ee65fe6b28195e94a79f2cb8d54126ed58afb6b7b4ec8c5ac57d045",
-  ".say.json": "c1921efb45a01731e6c4c8792572b281c204febeda1b9bf3f90ae300c71aead7 merge",
+  ".say.json": "0a2ef302f75504dd4a79a0d8f91b092e6b56ce1114ccae1fc5a941f212dad818 merge",
   "android/.gitignore": "d010c63b31ab924e9fa34a396c0e27e42bcf398bdd727ab64a7639c7add0dc8c",
   "android/android.json": "a7351ba72655cde4c780c8b0fd36fa8e9e538c5ebed914d19ebaf3c87dd55c49 seed",
   "android/app/build.gradle.kts": "784eca7df56c5a1e7c630ca867365937c030c559a8be9a8e2b1e28e2ce7b60fd",
@@ -37,6 +37,7 @@
   "android/app/src/test/kotlin/dev/pronto/emit/UnlockTest.kt": "48e5bebd3f00e7f59eec145c7e830233bad2f9588bc5168c3ef6a83623bef727",
   "android/app/src/test/resources/android_cases.json": "a2bc9772008cd0fa2ba7d516cf18fead28828dd379151a0831ea4fc0c70aa318",
   "android/build.gradle.kts": "6749b91704cd87e83f19518decb4b889d6f879c36f2d2a145fe8610f6149074d",
+  "android/device.sh": "803f54903fb726ba5354bada02a43df380e4c263145361fc4e8e660123e0580e",
   "android/gradle.properties": "8b60c3ad6f99f448bda8afb0e7e3b2f9f967624262f2ca123e5e5dcf159f5b46",
   "android/settings.gradle.kts": "06a9d85102fa06463793fa7a655f0fe11153f28e5efce72e657bccba6ca91c6d",
   "android/sign-release.sh": "7c72db2a2fd7691ef52e980d301ab7b4d58cfa9d0b68cc61ecced70ae053d3fd",
