@@ -44,6 +44,7 @@ import kotlin.math.hypot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 // The page's cards, drawn by DivKit. Everything of the host that knows the renderer is here: MainActivity owns the
@@ -69,6 +70,7 @@ class Screen(
     private val divView: Div2View
     // The page's position: fixed elements, which do not scroll with it. A touch where none of them is goes to the page.
     private val layers: Div2View
+    private val sticky: Sticky
     // A field's variable lives here, not in a card: a redraw is a new card, and DivKit's reused
     // input keeps typing into the variable it was first bound to. So that variable is one that
     // outlives every card, and what a person types reaches the page from it.
@@ -101,6 +103,7 @@ class Screen(
         // variable of the field they were bound to before a redraw.
         page = NestedScrollView(activity).apply { isFillViewport = true; addView(divView) }
         view = FrameLayout(activity).apply { addView(page); addView(Still(activity).apply { addView(layers) }) }
+        sticky = Sticky(page) { page }
     }
 
     // The card names its fields' variables and the page's values; they are this screen's, so a
@@ -128,10 +131,12 @@ class Screen(
                 variables.get(name)?.set(value)
             }
         }
+        val stuck = card.remove("pronto_sticky") as JSONArray?
         val over = card.remove("pronto_layers") as JSONObject?
         layers.visibility = if (over == null) View.GONE else View.VISIBLE
         if (over != null) layers.setData(DivData(DivParsingEnvironment(ParsingErrorLogger.LOG), over), DivDataTag("layers"))
         divView.setData(DivData(DivParsingEnvironment(ParsingErrorLogger.LOG), card), DivDataTag("screen"))
+        sticky.show(stuck)
         val request = scroll?.optInt("n") ?: scrollMet
         if (request != scrollMet) {
             // Once the new page is laid out, and before it is seen.
