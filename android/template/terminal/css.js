@@ -658,6 +658,7 @@ const ALIAS = {};
     ALIAS["margin-" + l] = "margin-" + p;
     ALIAS["padding-" + l] = "padding-" + p;
     ALIAS["inset-" + l] = p;
+    ALIAS["scroll-margin-" + l] = "scroll-margin-" + p;
     for (const k of ["width", "style", "color"]) ALIAS["border-" + l + "-" + k] = "border-" + p + "-" + k;
   }
   const sz = { "block-size": "height", "inline-size": "width", "min-block-size": "min-height", "min-inline-size": "min-width", "max-block-size": "max-height", "max-inline-size": "max-width" };
@@ -680,11 +681,13 @@ const box4 = (v) => {
 const LONG = {
   margin: SIDES.map((s) => "margin-" + s),
   padding: SIDES.map((s) => "padding-" + s),
+  "scroll-margin": SIDES.map((s) => "scroll-margin-" + s), "scroll-margin-block": ["scroll-margin-top", "scroll-margin-bottom"],
   "margin-block": ["margin-top", "margin-bottom"], "margin-inline": ["margin-left", "margin-right"],
   "padding-block": ["padding-top", "padding-bottom"], "padding-inline": ["padding-left", "padding-right"],
   border: [].concat(...SIDES.map((s) => ["width", "style", "color"].map((k) => "border-" + s + "-" + k))),
   "border-radius": CORNERS.map((c) => "border-" + c + "-radius"),
-  background: ["background-color", "background-image"],
+  background: ["background-color", "background-image", "background-position", "background-size"],
+  mask: ["mask-image", "mask-position", "mask-size"],
   font: ["font-style", "font-weight", "font-size", "line-height", "font-family"],
   flex: ["flex-grow", "flex-shrink", "flex-basis"],
   "flex-flow": ["flex-direction", "flex-wrap"],
@@ -715,14 +718,14 @@ function borderSide(tokens) {
 
 function expand(prop, v, set) {
   switch (prop) {
-    case "margin": case "padding": {
+    case "margin": case "padding": case "scroll-margin": {
       const b = box4(splitWs(v));
       SIDES.forEach((s, i) => set(prop + "-" + s, b[i]));
       return;
     }
-    case "margin-block": case "padding-block": {
+    case "margin-block": case "padding-block": case "scroll-margin-block": {
       const t = splitWs(v), b = box4(t);
-      const base = prop.slice(0, prop.indexOf("-"));
+      const base = prop.slice(0, prop.lastIndexOf("-"));
       set(base + "-top", b[0]); set(base + "-bottom", t.length > 1 ? t[1] : t[0]);
       return;
     }
@@ -762,18 +765,28 @@ function expand(prop, v, set) {
       CORNERS.forEach((c, i) => set("border-" + c + "-radius", b[i]));
       return;
     }
-    case "background": {
+    case "background": case "mask": {
       let color = "transparent";
-      const images = [];
+      const images = [], positions = [], sizes = [];
       for (const layer of splitTop(v, ",")) {
+        const place = [];
+        let image = null;
         for (const t of splitWs(layer.trim())) {
-          if (/^(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.test(t) || /^url\(/i.test(t)) images.push(t);
-          else if (t.toLowerCase() === "none") continue;
-          else if (parseColor(t, "#FF000000", false) !== null || /^(?:rgb|rgba|hsl|hsla|oklch|oklab|color-mix|light-dark|color)\(/i.test(t) || t[0] === "#") color = t;
+          if (/^(?:(?:repeating-)?(?:linear|radial|conic)-gradient|url|image-set)\(/i.test(t)) image = t;
+          else if (/^(?:none|(?:no-)?repeat|repeat-[xy]|round|space|scroll|fixed|local|(?:border|padding|content)-box|no-clip|alpha|luminance|match-source|add|subtract|intersect|exclude)$/i.test(t)) continue;
+          else if (prop === "background" && (parseColor(t, "#FF000000", false) !== null || /^(?:rgb|rgba|hsl|hsla|oklch|oklab|color-mix|light-dark|color)\(/i.test(t) || t[0] === "#")) color = t;
+          else place.push(t);
         }
+        if (!image) continue;
+        images.push(image);
+        const [at, sized] = place.join(" ").split("/");
+        positions.push(at.trim() || "0% 0%");
+        sizes.push(sized?.trim() || "auto");
       }
-      set("background-color", color);
-      set("background-image", images.length ? images.join(", ") : "none");
+      if (prop === "background") set("background-color", color);
+      set(prop + "-image", images.length ? images.join(", ") : "none");
+      set(prop + "-position", positions.join(", ") || "0% 0%");
+      set(prop + "-size", sizes.join(", ") || "auto");
       return;
     }
     case "font": {
@@ -1113,7 +1126,7 @@ function fontSize(v, parentFs) {
   return px === null || px < 0 ? parentFs : px;
 }
 
-/** A styler over parsed rules: style(el), pseudo(el, 'before'|'after'|'placeholder'). env: {width, scheme}. */
+/** A styler over parsed rules: style(el), pseudo(el, 'before'|'after'|'placeholder'), box(el, 'before'|'after'). env: {width, scheme}. */
 export function createStyler(rules, env) {
   const memo = new Map();
   const pseudoMemo = new Map();
@@ -1216,8 +1229,12 @@ export function createStyler(rules, env) {
     let s = memo.get(el);
     if (s) return s;
     const par = el.parentElement;
-    const ps = par ? style(par) : ROOT;
-    const items = gather(el);
+    s = computed(gather(el), par ? style(par) : ROOT, el);
+    memo.set(el, s);
+    return s;
+  }
+
+  function computed(items, ps, el) {
     const scope = scopeFor(items, ps);
     const p = Object.create(null);
     for (const k of INHERITED) { const v = ps.p[k]; if (v !== undefined) p[k] = v; }
@@ -1244,9 +1261,21 @@ export function createStyler(rules, env) {
     const family = env.fonts?.size && p["font-family"]
       ? splitTop(p["font-family"], ",").map((f) => f.trim().replace(/^["']|["']$/g, "").toLowerCase()).find((f) => env.fonts.has(f))
       : undefined;
-    s = { p, fs, scope, el, family };
-    memo.set(el, s);
-    return s;
+    return { p, fs, scope, el, family };
+  }
+
+  // The rules of a ::before, ::after or ::placeholder of the element, in the order they apply.
+  const pseudoItems = (el, which) => {
+    const items = [];
+    for (const e of rules.pseudo) if (e.pseudo === which && !e.dead && matches(el, e)) pushItems(items, e);
+    return sorted(items);
+  };
+
+  // The style of a ::before or ::after as an element's, for one drawn as a box, or null when no rule names it.
+  function box(el, which) {
+    if (!rules.pseudo.length) return null;
+    const items = pseudoItems(el, which);
+    return items.length ? computed(items, style(el), el) : null;
   }
 
   // The declarations a ::before, ::after or ::placeholder of the element gets, as {prop: value}, or null.
@@ -1256,15 +1285,9 @@ export function createStyler(rules, env) {
     let byEl = pseudoMemo.get(key);
     if (!byEl) { byEl = new Map(); pseudoMemo.set(key, byEl); }
     if (byEl.has(el)) return byEl.get(el);
-    const items = [];
-    let any = false;
-    for (const e of rules.pseudo) {
-      if (e.pseudo !== which || e.dead) continue;
-      if (matches(el, e)) { pushItems(items, e); any = true; }
-    }
+    const items = pseudoItems(el, which);
     let out = null;
-    if (any) {
-      sorted(items);
+    if (items.length) {
       const scope = style(el).scope;
       out = {};
       for (const it of items) for (const d of it.decls) {
@@ -1276,5 +1299,5 @@ export function createStyler(rules, env) {
     return out;
   }
 
-  return { style, pseudo, reports: rules.reports };
+  return { style, pseudo, box, reports: rules.reports };
 }

@@ -34,7 +34,10 @@ Beyond the basics, four things the app's stylesheets use are drawn, and the rest
 - `@import "x.css";` (or `url(x.css)`) in a sheet's leading run (after comments, `@charset`, `@layer` statements and other imports, as CSS allows) is inlined where it stands by `bundle.ts`, from the file beside the importing sheet or else under `shell/` (omnishell injects a screen's sheet as a style, so on the web its imports are the page's). The rewritten sheet is an asset of the debug, release and rehearsal source sets (`build/generated/terminal-css`), which outrank `main`, whose `../../shell` holds the original. An import of another origin, outside `shell/`, with a media, layer or supports condition, after another rule, repeating a sheet in progress or naming a missing file is still reported.
 - `grid-template-columns` of unequal tracks (`1fr 2fr`, `120px 1fr`, `repeat(2, 1fr) 80px`, `minmax(x, 1fr)`) draws each grid row as a horizontal container of weighted and fixed-width cells (a weight is the cell's width in dp, gaps included). `auto`, `min-content`, `auto-fit` of unequal tracks, a cell spanning fixed and flexible tracks and `display: contents` children are reported.
 - `flex-wrap: wrap`: a child that grows takes a whole line when its `flex-basis` is `100%`, and otherwise its content's width. It does not then grow to fill its line, as it would in a browser.
-- `position: fixed` with an inset on each axis, on a fullscreen page (`<html data-display="fullscreen">`, where the page is the screen), is a layer over the screen: the root becomes an overlap of the page and the layers; `inset: 0` stretches to the whole screen, and an edge pinned (`left: 0; right: 0; bottom: 0`, or `top: 8px; right: 12px`) is aligned there with its insets as margins. On any other page the page scrolls and a layer would scroll with it, so `position: fixed` stays reported; so does one with no inset on an axis, `absolute` and `sticky`.
+- An SVG as a `background-image`, and a `mask` over a `background-color`, are drawn by the host for the box they are in (`Drawn.kt`), with their size and position, so the box needs a width and a height the stylesheet gives or its parent fills. A mask that is a gradient is reported, and so is an SVG on a box as high as its content.
+- An empty `::before` or `::after` (`content: ""`) with a size is a box beside the children: in a flex or grid container, or with `display: block`. One out of the flow is reported.
+- `position: fixed` with an inset on each axis is a layer over the page, by `z-index`: `inset: 0` stretches to the whole screen, and an edge pinned (`left: 0; right: 0; bottom: 0`, or `top: 8px; right: 12px`) is aligned there with its insets as margins. On a page that scrolls, the layers are a card of their own that the host draws over it, so they stay in place. A layer takes the touches on it unless it has `pointer-events: none`, and one with `overflow-y: auto` and a `max-height` scrolls what is higher than it. One put away, with `opacity: 0` and `pointer-events: none` or moved off by its whole size (`translateY(100%)`), is not drawn. One with no inset on an axis is reported, and so is `absolute`.
+- `position: sticky` with a `top` or a `bottom` keeps its distance from that edge of the window as the page scrolls, inside its parent, over what comes after it.
 
 ### Pictures
 
@@ -42,7 +45,7 @@ An `<img>` or a CSS `background-image` under `/shell/` is read from the APK, so 
 
 ### The whole screen
 
-A page requests edge-to-edge display with `<html data-display="fullscreen">`. `MainActivity` hides the system bars and keeps the cutout and keyboard clear. Other pages scroll inside the bars. Both modes resolve viewport units and height media queries against the available space and update on resize. A fullscreen scenario can assert `{fills: {of: selector, within?: 0.1}}` to check that the element spans at least 90% of one screen axis.
+A page requests edge-to-edge display with `<html data-display="fullscreen">`. `MainActivity` hides the system bars and keeps the cutout and keyboard clear. Other pages scroll inside the bars, which take the page's background colour, with dark icons over a light one. Both modes resolve viewport units and height media queries against the available space and update on resize. A fullscreen scenario can assert `{fills: {of: selector, within?: 0.1}}` to check that the element spans at least 90% of one screen axis.
 
 ### The rehearsal build, versions and production (PRONTO-488)
 
@@ -179,6 +182,8 @@ From a bootstrapped pronto app whose four verbs are green:
 ```
 
 `bin/pronto-android` exports [`host.cue`](host.cue)'s files with this repo's pinned CUE and writes them. The mise steps between are in the [root README](../README.md#pronto-android). The [`pronto-android` skill](../skills/pronto-android/SKILL.md) adds or refreshes the host. Use `./saytw build@android` to build without launching.
+
+`launch@android` runs on the one device connected. With several it refuses and lists them; name one with `ANDROID_SERIAL=<serial> ./saytw launch@android`.
 
 ## Tests
 

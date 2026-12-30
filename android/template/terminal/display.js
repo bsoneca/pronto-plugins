@@ -1,6 +1,6 @@
 // The page, drawn: on any DOM change the document compiles to a DivKit card and
 // goes to the host; a native gesture comes back as the DOM event it is on the web.
-import { dispatchGesture, scroll } from "./browser.js";
+import { dispatchGesture, jump, loadImages, scroll } from "./browser.js";
 import { compile, elementOf, idOf } from "./compile.js";
 
 // The sheets are the web's: the stylesheets the app's shell/index.html links, in its order, then
@@ -36,15 +36,18 @@ let lastCard = "";
 let asked = { y: 0, n: 0 };
 const draw = () => {
   waiting = false;
+  loadImages();
   const live = [...document.querySelectorAll('link[rel~="stylesheet"], style')]
     .map((s) => s.localName === "style" ? s.textContent : assetOf(s.getAttribute("href") || "")).filter((s) => s !== null);
   // Both modes use the viewport for CSS lengths. Only fullscreen hides the system bars.
   const fullscreen = document.documentElement?.getAttribute("data-display") === "fullscreen";
-  const { card, unsupported } = compile(document, { sheets: [...sheets, ...live], fonts, width: globalThis.innerWidth, height: globalThis.innerHeight });
+  const { card, unsupported, place } = compile(document, { sheets: [...sheets, ...live], fonts, width: globalThis.innerWidth, height: globalThis.innerHeight, scrollTo: asked.to?.el });
   if (fullscreen) card.pronto_display = "fullscreen";
   // A card is older than what a person typed since; the host tells by how many inputs the page had heard (Fields.kt).
   card.pronto_heard = heard;
-  card.pronto_scroll = { y: asked.y, n: asked.n };
+  // An element's place is read once, on the first card after the request: a later card repeats it, and asks for nothing new.
+  if (asked.to) asked = { y: asked.y, n: asked.n, at: { block: asked.to.block, smooth: asked.to.smooth, ...place } };
+  card.pronto_scroll = { y: asked.y, n: asked.n, ...asked.at };
   const json = JSON.stringify(card);
   for (const u of unsupported) reported.has(u) || (reported.add(u), console.warn("unsupported on Android:", u));
   if (json !== lastCard) { lastCard = json; __native_emit(json); }
@@ -73,9 +76,11 @@ const press = (kind, el) => {
   ev.button = kind === "contextmenu" ? 2 : 0;
   dispatchGesture(el, ev);
   // A link's own action, which no handler took: one to another origin leaves for the system
-  // browser; one of the app's is the shell's (its router took it, or it is a route).
+  // browser; one of the app's is the shell's (its router took it, or it is a route), and one to a place in the page scrolls there.
   const a = type === "click" && !ev.defaultPrevented ? el.closest("a[href]") : null;
-  if (a && !a.hasAttribute("download")) globalThis.__leave(a.getAttribute("href"));
+  const href = a && !a.hasAttribute("download") ? a.getAttribute("href") : null;
+  if (href?.startsWith("#")) jump(href);
+  else if (href !== null) globalThis.__leave(href);
 };
 globalThis.__onTap = (kind, id) => {
   const el = elementOf(id);
@@ -108,7 +113,7 @@ globalThis.__domClick = (selector) => {
 };
 
 export async function startDisplay() {
-  scroll.moved = () => { asked = { y: scroll.y, n: scroll.n }; soon(); };
+  scroll.moved = (to) => { asked = { y: scroll.y, n: scroll.n, to }; soon(); };
   scroll.moved();
   await readSheets();
   new MutationObserver(soon).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });

@@ -3,6 +3,7 @@ package __APPLICATION_ID__
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,6 +13,7 @@ import android.widget.TextView
 import javax.crypto.SecretKey
 import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -41,6 +43,7 @@ open class MainActivity : AppCompatActivity() {
     // bars are then hidden (a swipe shows them for a moment), the page draws into a cutout's short edges, and
     // only the cutout and the keyboard are kept clear. A page that does not ask is drawn inside the bars.
     private var fullscreen = false
+    private var canvas: Int? = null
     // The page's viewport last sent to the terminal, in dp: what the screen leaves it once the insets are clear.
     private var viewport = Pair(0, 0)
 
@@ -89,7 +92,8 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun startTerminal(path: String, actor: String, key: SecretKey?) {
-        val started = TerminalEngine(this, base, "$base$path", actor, { runOnUiThread { recreate() } }, { runOnUiThread { finish() } }, { url -> runOnUiThread { open(url) } }, key)
+        val started = TerminalEngine(this, base, "$base$path", actor, { runOnUiThread { recreate() } }, { runOnUiThread { finish() } }, { url -> runOnUiThread { open(url) } },
+            { url, answer -> runOnUiThread { if (!isDestroyed) screen.image(url, answer) } }, key)
         engine = started
         lifecycleScope.launch { started.tree.collect { if (it.isNotEmpty()) show(JSONObject(it)) } }
         lifecycleScope.launch { started.failure.collect { if (it != null) Log.e("pronto", "the terminal stopped", it) } }
@@ -108,6 +112,18 @@ open class MainActivity : AppCompatActivity() {
         if (now == viewport) return
         viewport = now
         engine?.resize(now.first, now.second)
+    }
+
+    // The page's own colour goes on behind the system bars, whose icons are dark over a light one.
+    private fun canvas(color: Int) {
+        if (color == canvas) return
+        canvas = color
+        screen.view.setBackgroundColor(color)
+        val light = ColorUtils.calculateLuminance(color) > 0.5
+        WindowCompat.getInsetsController(window, window.decorView).run {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
     }
 
     private fun display(full: Boolean) {
@@ -178,6 +194,7 @@ open class MainActivity : AppCompatActivity() {
     private fun show(card: JSONObject) {
         display(card.optString("pronto_display") == "fullscreen")
         card.remove("pronto_display")
+        canvas(Color.parseColor(card.remove("pronto_canvas") as String))
         screen.show(card)
     }
 

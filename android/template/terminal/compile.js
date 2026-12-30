@@ -78,7 +78,9 @@ function newState(document, opts, styler, rules) {
   return {
     document, styler, rules, width: opts.width, vh: opts.height, scheme: opts.scheme, base: document.baseURI || "",
     style: styler.style, seen, vars: [], reports,
-    drawnMemo: new Map(), phrasingMemo: new Map(), tapMemo: new Map(),
+    drawnMemo: new Map(), phrasingMemo: new Map(), tapMemo: new Map(), unseenMemo: new Map(),
+    // the unseen children of each element, which lie over it (hush)
+    hushed: new Map(),
     rep(what, selector) {
       const k = what + "\u0001" + selector;
       if (!reportSeen.has(k)) { reportSeen.add(k); reports.push({ what, selector }); }
@@ -89,6 +91,11 @@ function newState(document, opts, styler, rules) {
     bevels: new Map(),
     // position: fixed elements drawn as a layer over the screen (overlays), and the ones being placed there
     overlays: [],
+    // position: sticky elements that the host holds in the window as the page scrolls (stick)
+    sticky: [],
+    // the style of each ::before and ::after drawn as a box, by its view's id
+    boxes: new Map(),
+    depth: new Map(),
     pinned: new Set(),
     fullscreen: !!opts.fullscreen,
   };
@@ -106,7 +113,6 @@ function computeDrawn(el, C) {
   const tag = lname(el);
   if (SKIP_TAGS.has(tag) || has(el, "hidden")) return false;
   if (tag === "input" && (attr(el, "type") || "").toLowerCase() === "hidden") return false;
-  if (tag === "dialog" && !has(el, "open")) return false;
   if (has(el, "popover") && !has(el, "data-popover-open")) return false;
   const par = el.parentElement;
   if (par && lname(par) === "details" && !has(par, "open") && tag !== "summary") return false;
@@ -115,6 +121,35 @@ function computeDrawn(el, C) {
   if (p.visibility === "hidden" || p.visibility === "collapse") return false;
   if (NO_PEER[tag]) { C.rep(NO_PEER[tag], desc(el)); return false; }
   return true;
+}
+
+// Whether an element is only for a screen reader: out of the flow, and clipped away or to a single pixel. A control is
+// not: the page may show its label instead, but here only the control itself can be tapped.
+function unseen(el, C) {
+  let v = C.unseenMemo.get(el);
+  if (v !== undefined) return v;
+  const st = C.style(el), p = st.p;
+  v = false;
+  if ((p.position === "absolute" || p.position === "fixed") && !/^(input|select|textarea|button)$/.test(lname(el)) && !el.querySelector("input,select,textarea,button")) {
+    const px = (name) => { const n = length(p[name] || "", { fs: st.fs, width: C.width, vh: C.vh }); return n !== null && n <= 1; };
+    const inset = /^inset\(\s*([\d.]+)%\s*\)$/.exec(p["clip-path"] || "");
+    v = (px("width") && px("height") && /^(hidden|clip)$/.test(p["overflow-x"] || "")) || (!!inset && parseFloat(inset[1]) >= 50);
+  }
+  C.unseenMemo.set(el, v);
+  return v;
+}
+
+// What a screen reader says for these nodes: the text only it is given, and none of what is hidden from it.
+function spoken(nodes, C) {
+  let out = "";
+  for (const n of nodes) {
+    if (n.nodeType === 3) out += n.data;
+    else if (n.nodeType === 1 && drawn(n, C) && attr(n, "aria-hidden") !== "true") {
+      const said = attr(n, "aria-label") || (lname(n) === "img" ? attr(n, "alt") || "" : spoken(n.childNodes, C));
+      out += unseen(n, C) ? " " + said + " " : said;
+    }
+  }
+  return out.replace(/\s+/g, " ").trim();
 }
 
 function layoutKind(st) {
@@ -268,6 +303,7 @@ function pseudoText(el, which, C) {
 function buildRun(nodes, base, C, owner, prefix) {
   let out = prefix || "";
   const ranges = [];
+  let hushed = false;
   const add = (s, st) => {
     s = transform(s, st);
     const ws = st.p["white-space"] || "normal";
@@ -280,6 +316,7 @@ function buildRun(nodes, base, C, owner, prefix) {
     for (const n of list) {
       if (n.nodeType === 3) { add(n.data, st); continue; }
       if (n.nodeType !== 1 || !drawn(n, C)) continue;
+      if (unseen(n, C)) { hushed = true; continue; }
       if (lname(n) === "br") { out = out.replace(/ +$/, "") + "\n"; continue; }
       const cs = C.style(n);
       checkProps(n, cs, C, st);
@@ -301,7 +338,7 @@ function buildRun(nodes, base, C, owner, prefix) {
     r.end = Math.min(r.end, trimmed.length);
     if (r.end > r.start) final.push(r);
   }
-  return { text: trimmed, ranges: final };
+  return { text: trimmed, ranges: final, said: hushed ? spoken(nodes, C) : "" };
 }
 
 // ---------------------------------------------------------------- the box: size, spacing, paint
@@ -391,24 +428,65 @@ function gradientOf(str, st, C, el) {
   return { type: "gradient", angle, color_map: stops.map((s) => ({ color: s.color, position: Math.max(0, Math.min(1, s.pos)) })) };
 }
 
-function backgroundOf(el, st, C) {
-  const out = [];
-  const color = colorProp(st, "background-color");
-  if (opaque(color)) out.push({ type: "solid", color });
-  const img = st.p["background-image"];
-  if (img && img !== "none") {
-    const layers = splitTop(img, ",").map((s) => s.trim()).reverse();
-    for (const l of layers) {
-      const u = /^url\(\s*(["']?)([\s\S]*?)\1\s*\)$/i.exec(l);
-      if (u) {
-        const bs = (st.p["background-size"] || "").toLowerCase();
-        out.push({ type: "image", image_url: resolveUrl(u[2], C.base), scale: bs === "cover" ? "fill" : bs === "contain" ? "fit" : "no_scale" });
-      } else {
-        const g = gradientOf(l, st, C, el);
-        if (g) out.push(g);
-      }
-    }
+// The address in a url() or in the first choice of an image-set(), or null.
+function urlOf(image) {
+  const set = /^image-set\(([\s\S]*)\)$/i.exec(image);
+  const first = set ? splitWs(splitTop(set[1], ",")[0].trim())[0] || "" : image;
+  const u = /^url\(\s*(["']?)([\s\S]*?)\1\s*\)$/i.exec(first) || (set && /^(["'])([\s\S]*)\1$/.exec(first));
+  return u ? u[2] : null;
+}
+const isSvg = (url) => /^data:image\/svg/i.test(url) || (!/^data:/i.test(url) && /\.svg$/i.test(url.split(/[?#]/)[0]));
+
+// A picture the host draws for one box (Drawn.kt): an SVG, which no renderer decodes, or a mask's shape in one colour.
+// `at` and `sized` are CSS's position and size; a place is in dp, or with a p the percent of the room left.
+function drawing(src, { w, h }, at, sized, color, lctx) {
+  const words = splitWs(at.toLowerCase());
+  if (words.length === 1) words.push("center");
+  if (/^(top|bottom)$/.test(words[0]) || /^(left|right)$/.test(words[1])) words.reverse();
+  const place = words.map((t) => ({ left: "0p", top: "0p", center: "50p", right: "100p", bottom: "100p" })[t] ?? (/^-?[\d.]+%$/.test(t) ? t.slice(0, -1) + "p" : length(t, lctx)));
+  let sizes = sized.toLowerCase();
+  if (!/^(contain|cover)$/.test(sizes)) {
+    const [a, b = "auto"] = splitWs(sizes);
+    sizes = [[a, w], [b, h]].map(([v, basis]) => v === "auto" ? 0 : length(v, { ...lctx, basis })).join("x");
   }
+  if (words.length !== 2 || place.includes(null) || /null/.test(sizes)) return null;
+  const query = { w: round(w), h: round(h), x: place[0], y: place[1], size: sizes, ...(color && { color }), src };
+  return "pronto-draw://box?" + Object.entries(query).map(([k, v]) => k + "=" + encodeURIComponent(v)).join("&");
+}
+
+// `box` is the element's width and height, where they are known.
+function backgroundOf(el, st, C, box) {
+  const out = [];
+  const p = st.p;
+  const color = colorProp(st, "background-color");
+  const lctx = { fs: st.fs, width: C.width, vh: C.vh };
+  const nth = (name, i) => { const all = splitTop(p[name] || "", ",").map((s) => s.trim()).filter(Boolean); return all.length ? all[i % all.length] : null; };
+  const sized = box && box.w > 0 && box.h > 0;
+  const hasImage = p["background-image"] && p["background-image"] !== "none";
+  if (p["mask-image"] && p["mask-image"] !== "none") {
+    const src = urlOf(p["mask-image"].trim());
+    const url = src !== null && sized && !hasImage && drawing(resolveUrl(src, C.base), box, nth("mask-position", 0) || "0% 0%", nth("mask-size", 0) || "auto", color, lctx);
+    if (url) return opaque(color) ? [{ type: "image", image_url: url, scale: "stretch" }] : [];
+    C.rep("mask", desc(el));
+  }
+  if (hasImage) {
+    // CSS lists the top one first, a card the bottom one
+    splitTop(p["background-image"], ",").map((s) => s.trim()).forEach((l, i) => {
+      const src = urlOf(l);
+      if (src === null) {
+        const g = gradientOf(l, st, C, el);
+        if (g) out.unshift(g);
+        return;
+      }
+      const url = resolveUrl(src, C.base), bs = (nth("background-size", i) || "auto").toLowerCase();
+      if (isSvg(url)) {
+        const drawn = sized && drawing(url, box, nth("background-position", i) || "0% 0%", bs, null, lctx);
+        if (drawn) out.unshift({ type: "image", image_url: drawn, scale: "stretch" });
+        else C.rep("an SVG background of a box with no fixed size", desc(el));
+      } else out.unshift({ type: "image", image_url: url, scale: bs === "cover" ? "fill" : bs === "contain" ? "fit" : "no_scale" });
+    });
+  }
+  if (opaque(color)) out.unshift({ type: "solid", color });
   return out;
 }
 
@@ -574,6 +652,8 @@ function outerBox(el, st, pctx, C, type, hint) {
     if (wrapMin !== null) w.min_size = { value: round(wrapMin) };
     if (wrapMax !== null) { w.max_size = { value: round(wrapMax) }; w.constrained = true; }
     if (kind === "row" && type === "text" && p["flex-shrink"] !== "0" && !wv) w.constrained = true;
+    // Outside a row a box as wide as its content is never wider than its parent, so its text breaks into lines.
+    if (kind !== "row" && (type === "text" || type === "container") && (!wv || wv === "auto" || /^fit-content/i.test(wv)) && p["white-space"] !== "nowrap") w.constrained = true;
     if (type === "image" && /^100%$/.test((p["max-width"] || "").trim())) w.constrained = true;
     fields.width = w;
   }
@@ -620,7 +700,7 @@ function outerBox(el, st, pctx, C, type, hint) {
       capped = false;
     }
   }
-  const background = C.noBg === el ? [] : backgroundOf(el, st, C);
+  const background = C.noBg === el ? [] : backgroundOf(el, st, C, { w: wpx !== null ? wpx : stretch && weight === null ? availW : 0, h: hpx !== null ? hpx : 0 });
   const aself = p["align-self"] && p["align-self"] !== "auto" ? p["align-self"] : null;
   const alignV = crossAlign(kind === "row" ? aself || pctx.ai : kind === "grid" ? aself || pctx.ai : null);
   if (hpx !== null) fields.height = { type: "fixed", value: round(hMin !== null ? Math.max(hpx, hMin) : hpx) };
@@ -746,18 +826,19 @@ function interact(div, el, C, kind, extra) {
 // ---------------------------------------------------------------- unsupported properties
 
 function checkProps(el, st, C, par) {
+  if (unseen(el, C)) return;
   const p = st.p;
   const sel = desc(el);
   const pos = p.position;
-  if ((pos === "absolute" || pos === "fixed" || pos === "sticky") && !C.pinned.has(el)) C.rep("position: " + pos, sel);
+  if ((pos === "absolute" || pos === "fixed") && !C.pinned.has(el)) C.rep("position: " + pos, sel);
   if (p.float === "left" || p.float === "right") C.rep("float", sel);
-  for (const name of ["transform", "filter", "backdrop-filter", "clip-path", "mix-blend-mode", "text-shadow", "column-count", "columns", "mask", "mask-image"]) {
+  for (const name of ["transform", "filter", "backdrop-filter", "clip-path", "mix-blend-mode", "text-shadow", "column-count", "columns"]) {
     const v = p[name];
     if (v !== undefined && v !== "none" && v !== "normal" && v !== "auto") C.rep(name, sel);
   }
   if (p["writing-mode"] && p["writing-mode"] !== "horizontal-tb") C.rep("writing-mode", sel);
   for (const axis of ["overflow-x", "overflow-y"]) {
-    if (p[axis] === "auto" || p[axis] === "scroll") C.rep("overflow: " + p[axis] + " (no inner scrolling)", sel);
+    if ((p[axis] === "auto" || p[axis] === "scroll") && !(C.pinned.has(el) && p["max-height"])) C.rep("overflow: " + p[axis] + " (no inner scrolling)", sel);
   }
   if (p["grid-template-areas"] && p["grid-template-areas"] !== "none") C.rep("grid-template-areas", sel);
   const fstyle = p["font-style"];
@@ -826,8 +907,7 @@ function bevel(el, divs, C) {
 // (and stretched, when its size is auto), the insets a and z in dp. Null for one that is not: no
 // inset on an axis leaves it where it would have stood, and an inset it cannot measure is no inset.
 function fixedLayer(st, C) {
-  // only a fullscreen page is the screen: elsewhere the page scrolls, and a layer drawn with it would scroll too
-  if (st.p.position !== "fixed" || !C.fullscreen) return null;
+  if (st.p.position !== "fixed") return null;
   let bad = false;
   const inset = (name, basis) => {
     const v = st.p[name];
@@ -838,8 +918,8 @@ function fixedLayer(st, C) {
   };
   const axis = (first, last, basis, dim) => {
     const a = inset(first, basis), z = inset(last, basis);
-    const auto = !st.p[dim] || st.p[dim] === "auto";
-    if (a !== null && z !== null) return { from: "start", both: auto, a, z };
+    const auto = !st.p[dim] || st.p[dim] === "auto", full = st.p[dim] === "100%";
+    if (a !== null && z !== null) return { from: "start", both: auto || full, a, z };
     if (a !== null) return { from: "start", both: false, a, z: 0 };
     if (z !== null) return { from: "end", both: false, a: 0, z };
     return null;
@@ -848,19 +928,57 @@ function fixedLayer(st, C) {
   return h && v && !bad ? { h, v } : null;
 }
 
+// A sticky element's view, and how near the window's top or foot it may come, in dp: the host moves it (Sticky.kt). On a
+// fullscreen page nothing scrolls, so it stands where it is.
+function stick(sel, st, divs, C) {
+  if (st.p.position !== "sticky" || C.fullscreen) return;
+  const at = {};
+  for (const side of ["top", "bottom"]) {
+    const v = st.p[side];
+    if (v === undefined || v === "auto") continue;
+    const n = length(v, { fs: st.fs, basis: C.vh, width: C.width, vh: C.vh });
+    if (n !== null) at[side] = round(n);
+  }
+  if (Object.keys(at).length) for (const d of divs) C.sticky.push({ id: d.id, ...at });
+  else C.rep("position: sticky", sel);
+}
+
+// Whether a layer is put away, as a closed sheet or its scrim is: clear and taking no touch, or moved off by its whole size.
+function away({ p }) {
+  if (parseFloat(p.opacity) === 0 && p["pointer-events"] === "none") return true;
+  return [...(p.transform || "").matchAll(/(-?[\d.]+)%/g)].some((m) => /^translate/.test(p.transform) && Math.abs(parseFloat(m[1])) >= 100);
+}
+
+// A layer that scrolls what is higher than it: its own box, holding DivKit's gallery with the content as the one item.
+function scrolling(d) {
+  const { orientation, items, item_spacing, content_alignment_horizontal, content_alignment_vertical, ...box } = d;
+  const item = { type: "container", id: d.id + "_g", width: { type: "match_parent" }, height: { type: "wrap_content" }, orientation, items, item_spacing, content_alignment_horizontal, content_alignment_vertical };
+  for (const k of Object.keys(item)) if (item[k] === undefined) delete item[k];
+  return { ...box, orientation: "vertical", items: [{ type: "gallery", orientation: "vertical", width: { type: "match_parent" }, height: { type: "wrap_content", constrained: true }, items: [item] }] };
+}
+
 function convert(el, pctx, C) {
   if (!C.pinned.has(el) && drawn(el, C)) {
-    const layer = fixedLayer(C.style(el), C);
+    const st = C.style(el);
+    const layer = fixedLayer(st, C);
+    if (layer && away(st)) return [];
     if (layer) {
       C.pinned.add(el);
       // its slot is taken before its children are converted: a fixed element inside it lies over it
       const slot = C.overlays.length;
       C.overlays.push(null);
       const placed = [];
+      const z = parseInt(st.p["z-index"], 10) || 0;
       // the slot is given up (or filled) even when the conversion throws, so no hole is left in the layers
       try {
         const divs = convertAt(el, { kind: "block", avail: C.width, ta: undefined }, C);
-        for (const d of divs) {
+        for (let d of divs) {
+          // It takes every touch on it, so none reaches the page below, and tells the page of a tap as a browser does.
+          if (!d.actions && !/^(input|select)$/.test(d.type) && st.p["pointer-events"] !== "none") {
+            const id = C.reg(el);
+            Object.assign(d, { actions: [{ log_id: id, url: "pronto://tap/" + id }], action_animation: { name: "no_animation", duration: 0 } });
+          }
+          if (d.type === "container" && d.orientation === "vertical" && /^(auto|scroll)$/.test(st.p["overflow-y"] || "") && d.height?.max_size) d = scrolling(d);
           const mg = Object.assign({}, d.margins);
           const place = (ax, side, size, lo, hi, align) => {
             if (ax.both) d[size] = { type: "match_parent" };
@@ -873,6 +991,9 @@ function convert(el, pctx, C) {
           place(layer.h, "x", "width", "left", "right", "alignment_horizontal");
           place(layer.v, "y", "height", "top", "bottom", "alignment_vertical");
           if (Object.keys(mg).length) d.margins = mg;
+          // what lies under its unseen text fills the layer as the wrapper does
+          if (d.id?.endsWith("_u")) for (const k of ["width", "height"]) if (d[k]?.type === "match_parent") d.items[0][k] = { type: "match_parent" };
+          C.depth.set(d, z);
           placed.push(d);
         }
       } finally {
@@ -881,13 +1002,16 @@ function convert(el, pctx, C) {
       return [];
     }
   }
-  return convertAt(el, pctx, C);
+  const divs = convertAt(el, pctx, C);
+  if (divs.length) stick(desc(el), C.style(el), divs, C);
+  return divs;
 }
 
 function convertAt(el, pctx, C) {
   let out = convertOne(el, pctx, C);
   if (C.edges.size) out = decorate(el, out, C);
   if (C.bevels.size) out = bevel(el, out, C);
+  if (C.hushed.size) out = unhush(el, out, C);
   return out;
 }
 
@@ -913,7 +1037,30 @@ function convertOne(el, pctx, C) {
   return containerElement(el, st, pctx, C, kind);
 }
 
+// The style of a ::before or ::after that is a box and no text: empty, with a size, and placed as a child is.
+function boxStyle(el, which, flexish, C) {
+  const st = C.styler.box(el, which);
+  const p = st?.p;
+  if (!p || !/^(["'])\1$/.test((p.content || "").trim()) || p.display === "none" || p.visibility === "hidden") return null;
+  if (!(p.width || p.height) || (!flexish && inlineLevel(st))) return null;
+  if (p.position === "absolute" || p.position === "fixed") { C.rep("position: " + p.position, desc(el) + "::" + which); return null; }
+  return st;
+}
+
+function boxDiv(el, which, pctx, C) {
+  const st = boxStyle(el, which, pctx.kind !== "block", C);
+  if (!st) return null;
+  const { fields, visible } = outerBox(C.document.createElement("span"), st, pctx, C, "container");
+  const id = idOf(el) + (which === "before" ? "_b" : "_a");
+  C.boxes.set(id, st);
+  if (!visible) return null;
+  const div = { type: "container", id, orientation: "vertical", items: [], ...fields };
+  stick(desc(el) + "::" + which, st, [div], C);
+  return div;
+}
+
 function textOnly(el, flexish, C) {
+  if (boxStyle(el, "before", flexish, C) || boxStyle(el, "after", flexish, C)) return false;
   if (!flexish && loneTapChild(el, C)) return false;
   for (const n of el.childNodes) {
     if (n.nodeType !== 1 || !drawn(n, C)) continue;
@@ -944,7 +1091,7 @@ function markerOf(el, st) {
 function textElement(el, st, pctx, C, flexish) {
   const run = buildRun(el.childNodes, st, C, el, markerOf(el, st));
   const b = outerBox(el, st, pctx, C, "text");
-  if (run.text === "" && !b.visible) return [];
+  if (run.text === "" && !b.visible) return run.said ? [hushDiv(el, run.said, C)] : [];
   const id = C.reg(el);
   const div = Object.assign({ type: "text", id, text: lit(run.text) }, textProps(st), b.fields);
   if (run.ranges.length) div.ranges = run.ranges.map((r) => Object.assign({}, r));
@@ -958,13 +1105,48 @@ function textElement(el, st, pctx, C, flexish) {
       else if (j === "end") div.text_alignment_horizontal = "right";
     }
   } else if (lname(el) === "button" || (lname(el) === "input")) div.text_alignment_vertical = "center";
-  return [interact(div, el, C, "text")];
+  return [interact(div, el, C, "text", run.said ? { description: run.said } : undefined)];
+}
+
+// Text for a screen reader alone: a view of its own, one transparent pixel.
+function hushDiv(el, said, C) {
+  const one = { type: "fixed", value: 1 };
+  return interact({ type: "text", id: C.reg(el), text: lit(said), font_size: 1, max_lines: 1, text_color: "#00000000", width: one, height: one }, el, C, "text");
 }
 
 function anonText(run, st, cctx, _C, id) {
   const div = Object.assign({ type: "text", id, text: lit(run.text), width: cctx.kind === "row" ? { type: "wrap_content" } : { type: "match_parent" }, height: { type: "wrap_content" } }, textProps(st));
   if (run.ranges.length) div.ranges = run.ranges.map((r) => Object.assign({}, r));
+  if (run.said) div.accessibility = { description: lit(run.said), mode: "default" };
   return div;
+}
+
+// The id of the element a view stands for, the view's own or its wrapper's (decorate, bevel, unhush).
+const bareId = (d) => d.id?.replace(/(_[wbu])+$/, "");
+
+// Keeps the text of an unseen child (null: of some within a line) for its parent, or for the element around one with display: contents.
+function hush(parent, said, child, C) {
+  while (layoutKind(C.style(parent)) === "contents" && parent.parentElement) parent = parent.parentElement;
+  if (said) C.hushed.set(parent, [...C.hushed.get(parent) || [], { said, child }]);
+}
+
+// An element's unseen children lie over its corner, where they take no room and no gap; a control says them itself.
+function unhush(el, divs, C) {
+  const kept = C.hushed.get(el);
+  if (!kept || divs.length > 1) return divs;
+  const views = () => kept.map(({ said, child }, i) => child ? hushDiv(child, said, C) : { ...hushDiv(el, said, C), id: idOf(el) + "_h" + i });
+  if (!divs.length) return views();
+  const d = divs[0];
+  if (isTappable(el)) {
+    if (!d.accessibility?.description) d.accessibility = Object.assign({ mode: "merge" }, d.accessibility, { description: lit(spoken(el.childNodes, C)) });
+    return divs;
+  }
+  const wrap = { type: "container", id: d.id + "_u", orientation: "overlap", width: d.width, height: d.height };
+  for (const k of ["margins", "alignment_horizontal", "alignment_vertical"]) if (d[k]) { wrap[k] = d[k]; delete d[k]; }
+  if (d.width?.type === "match_parent") d.width = { type: "match_parent" };
+  if (d.height?.type === "match_parent") d.height = { type: "match_parent" };
+  wrap.items = [d, ...views()];
+  return [wrap];
 }
 
 // The views of an element's children: runs of text and inline elements become text, the rest convert.
@@ -978,12 +1160,14 @@ function childItems(el, st, cctx, C, flexish, parentId) {
     const r = buildRun(run, st, C, null, "");
     run = [];
     if (r.text !== "") out.push(anonText(r, st, cctx, C, parentId + "_t" + k++));
+    else if (r.said) hush(el, r.said, null, C);
   };
   for (const n of el.childNodes) {
     if (n.nodeType === 3) { run.push(n); continue; }
     if (n.nodeType !== 1 || !drawn(n, C)) continue;
     if (!flexish && isPhrasing(n, C) && n !== lone) { run.push(n); continue; }
     flush();
+    if (unseen(n, C)) { hush(el, spoken([n], C), n, C); continue; }
     try { for (const d of convert(n, cctx, C)) out.push(d); } catch (e) { C.rep("compile error: " + (e && e.message), desc(n)); }
   }
   flush();
@@ -1082,6 +1266,7 @@ function containerElement(el, st, pctx, C, kind) {
   let items;
   let childCtx;
   let reverse = false;
+  let stacked = false; // a grid of one column
 
   if (kind === "flex") {
     const dir = (p["flex-direction"] || "row").toLowerCase();
@@ -1154,6 +1339,7 @@ function containerElement(el, st, pctx, C, kind) {
           continue;
         }
         if (n.nodeType !== 1 || !drawn(n, C)) continue;
+        if (unseen(n, C)) { hush(el, spoken([n], C), n, C); continue; }
         const nst = C.style(n);
         const sp = spanOf(n, nst, cols);
         const start = !row || at + sp > cols ? 0 : at;
@@ -1188,6 +1374,7 @@ function containerElement(el, st, pctx, C, kind) {
         return line;
       });
     } else if (cols <= 1) {
+      stacked = true;
       childCtx = { kind: "col", g: true, avail: b.contentW, ai: p["justify-items"], ji: p["justify-items"], ta: p["text-align"] };
       div.orientation = "vertical";
       if (rowGap) div.item_spacing = round(rowGap);
@@ -1200,7 +1387,7 @@ function containerElement(el, st, pctx, C, kind) {
       items = childItems(el, st, childCtx, C, true, id);
       for (const n of el.childNodes) {
         if (n.nodeType !== 1 || !drawn(n, C)) continue;
-        const d = items.find((x) => x.id === idOf(n));
+        const d = items.find((x) => bareId(x) === idOf(n));
         const sp = d ? spanOf(n, C.style(n), cols) : 1;
         if (sp > 1) d.column_span = sp;
       }
@@ -1223,10 +1410,19 @@ function containerElement(el, st, pctx, C, kind) {
     collapseMargins(items);
   }
 
-  // ::before and ::after content is a text item before and after the rest
-  const before = pseudoText(el, "before", C), after = pseudoText(el, "after", C);
-  if (before) items.unshift(anonText({ text: before, ranges: [] }, st, childCtx, C, id + "_b"));
-  if (after) items.push(anonText({ text: after, ranges: [] }, st, childCtx, C, id + "_a"));
+  // ::before and ::after are a text or a box before and after the rest
+  const generated = (which, key) => {
+    const text = pseudoText(el, which, C);
+    return text ? anonText({ text, ranges: [] }, st, childCtx, C, id + key) : boxDiv(el, which, childCtx, C);
+  };
+  const before = generated("before", "_b"), after = generated("after", "_a");
+  if (before) items.unshift(before);
+  if (after) items.push(after);
+  if (stacked) {
+    // The row of a grid's only item is as high as the grid, so the item is placed down it as well as across.
+    const down = crossAlign(p["align-content"]) || (items.length === 1 ? crossAlign(p["align-items"]) : null);
+    if (down === "center" || down === "end") div.content_alignment_vertical = down === "end" ? "bottom" : "center";
+  }
 
   if (reverse) items.reverse();
   if (kind === "flex") items = autoMarginSpacers(el, items, childCtx.kind === "row", C, id);
@@ -1261,12 +1457,14 @@ function fillColumn(div) {
     }));
     delete div.item_spacing;
     div.content_alignment_vertical = "space-between";
-  } else if (items.length === 1 && child.height?.weight && child.orientation === "vertical") {
+  } else if (items.length === 1 && child.height?.weight && (child.id?.endsWith("_u") ? child.items[0] : child).orientation === "vertical") {
     const inset = (p) => (p?.top || 0) + (p?.bottom || 0);
     const value = div.height.min_size.value - inset(div.paddings) - inset(child.margins);
     if (value <= 0) return;
     child.height = { type: "wrap_content", min_size: { value } };
-    fillColumn(child);
+    const inner = child.id?.endsWith("_u") ? child.items[0] : child;
+    inner.height = child.height;
+    fillColumn(inner);
   } else if (items.length >= 2 && !div.content_alignment_vertical && items.at(-2).height?.weight && items.filter((d) => d.height?.weight).length === 1) {
     items.at(-2).height = { type: "wrap_content" };
     div.content_alignment_vertical = "space-between";
@@ -1297,10 +1495,10 @@ function autoMarginSpacers(el, items, row, C, parentId) {
   const spacer = (key) => ({ type: "container", id: parentId + "_s" + key, width: row ? { type: "match_parent", weight: 1 } : { type: "wrap_content" }, height: row ? { type: "wrap_content" } : { type: "match_parent", weight: 1 }, items: [] });
   let k = 0;
   for (const d of items) {
-    // A child with a border or a bevel lies in a wrapper (decorate, bevel).
-    const n = byId.get(d.id?.replace(/_[wb]$/, ""));
-    if (n) {
-      const p = C.style(n).p;
+    // A child with a border, a bevel or unseen text lies in a wrapper (decorate, bevel, unhush).
+    const n = byId.get(bareId(d)), st = n ? C.style(n) : C.boxes.get(d.id);
+    if (st) {
+      const p = st.p;
       // Flex growth takes the free space first. A spacer would compete with
       // the growing child for that space and introduce another gap.
       if (d[row ? "width" : "height"]?.weight && parseFloat(p["flex-grow"]) > 0) return items;
@@ -1490,6 +1688,7 @@ function selectDiv(el, st, pctx, C) {
   if (!options.length) { C.rep("select without options", desc(el)); return []; }
   const { div, id } = fieldBase(el, st, pctx, C, "select", null);
   div.type = "select";
+  div.extensions = [{ id: "pronto-middle" }];
   div.value_variable = "v_" + id;
   div.options = options;
   C.vars.push({ type: "string", name: "v_" + id, value: String(el.value === undefined || el.value === null ? options[0].value : el.value) });
@@ -1526,11 +1725,28 @@ function checkDiv(el, st, pctx, C, type) {
   return [interact(div, el, C, "container", { type, checked, description: name })];
 }
 
+// ---------------------------------------------------------------- a place on the page
+
+// Where the page asks to be scrolled to an element: the views it may be found at, its own or else the nearest around it
+// (an element inside a line of text has none), and its scroll margins. An element that is not drawn, or lies over the
+// page, has no place on it.
+function placeOf(el, C) {
+  const ids = [];
+  for (let a = el; a; a = a.parentElement) {
+    if (!drawn(a, C) || C.pinned.has(a)) return { ids: [] };
+    if (C.seen.has(idOf(a))) ids.push(idOf(a));
+  }
+  const st = C.style(el);
+  const margin = (side) => round(length(st.p["scroll-margin-" + side] || "0", { fs: st.fs, width: C.width, vh: C.vh }) || 0);
+  return { ids, top: margin("top"), bottom: margin("bottom") };
+}
+
 // ---------------------------------------------------------------- the entry
 
 /**
  * Compiles a document (HTML elements, computed against the sheets) to a DivKit card.
  * opts: {sheets: string[], width: dp, height?: dp, fonts?: Set<string>, scheme?: "light" | "dark"}.
+ * `scrollTo` is an element the page asks to be scrolled to: `place` then says where it is (placeOf).
  * Scrolling pages also have a viewport for vh lengths and height media queries, not a fixed page height.
  */
 export function compile(document, opts) {
@@ -1544,6 +1760,7 @@ export function compile(document, opts) {
   const fullscreen = !!html && html.getAttribute("data-display") === "fullscreen";
   const C = newState(document, { width, height, scheme, fullscreen }, styler, rules);
   const root = { type: "container", orientation: "vertical", width: { type: "match_parent" }, height: { type: "match_parent" }, items: [] };
+  let layers = null;
   if (html && body) {
     const hs = C.style(html), bs = C.style(body);
     const hasHtmlBg = backgroundOf(html, hs, C).length > 0;
@@ -1562,7 +1779,12 @@ export function compile(document, opts) {
     try { items = convert(body, { kind: "block", avail, ta: undefined }, C); } catch (e) { C.rep("compile error: " + (e && e.message), "body"); }
     for (const d of items) d.width = { type: "match_parent" };
     root.items = items;
-    if (C.overlays.length) {
+    // by z-index, and in the page's order where that is the same
+    C.overlays.sort((a, b) => (C.depth.get(a) || 0) - (C.depth.get(b) || 0));
+    if (C.overlays.length && !C.fullscreen) {
+      // the page scrolls, and its layers do not: the host draws them over it (Screen.kt)
+      layers = { type: "container", orientation: "overlap", width: { type: "match_parent" }, height: { type: "match_parent" }, items: C.overlays };
+    } else if (C.overlays.length) {
       // position: fixed layers lie over the screen, whole: the page keeps the html element's margin and padding in a view of its own
       const page = { type: "container", id: "page", orientation: "vertical", width: { type: "match_parent" }, height: { type: "match_parent" }, items };
       if (root.paddings) { page.paddings = root.paddings; delete root.paddings; }
@@ -1579,7 +1801,8 @@ export function compile(document, opts) {
     if (!dedupe.has(k)) { dedupe.add(k); unsupported.push({ what: r.what, selector: r.selector }); }
   }
   return {
-    card: { log_id: "screen", variables: C.vars, states: [{ state_id: 0, div: root }] },
+    card: { log_id: "screen", variables: C.vars, states: [{ state_id: 0, div: root }], pronto_canvas: root.background?.find((b) => b.type === "solid")?.color || (scheme === "dark" ? "#FF121212" : "#FFFFFFFF"), ...(C.sticky.length && { pronto_sticky: C.sticky }), ...(layers && { pronto_layers: { log_id: "layers", states: [{ state_id: 0, div: layers }] } }) },
     unsupported,
+    place: opts.scrollTo ? placeOf(opts.scrollTo, C) : null,
   };
 }

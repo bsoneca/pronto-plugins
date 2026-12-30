@@ -49,6 +49,11 @@ bridges: {
 		answers: {name: "__onAudio", args: ["int", "string"]}
 		why: "play an asset by id, path, offset and byte count (-1 for the whole file); an empty path stops that id"
 	}
+	"__native_image": {
+		group: "display", args: ["int", "string"]
+		answers: {name: "__onImage", args: ["int", "int", "int"]}
+		why: "load an image by id and address"
+	}
 	"__native_uuid": {group: "crypto", result: "string", why: "a random UUID, as crypto.randomUUID"}
 	"__native_random": {group: "crypto", args: ["int"], result: "json", why: "n random bytes as a JSON list of integers, as crypto.getRandomValues"}
 	"__native_locale": {group: "locale", result: "string", why: "the device's language tag"}
@@ -91,6 +96,7 @@ callbacks: {
 	"__goBack": {args: [], why: "the system's back"}
 	"__onTimer": {args: ["int"], why: "a timer fired"}
 	"__onAudio": {args: ["int", "string"], why: "a clip's id and playback state: playing, ended, stopped or error"}
+	"__onImage": {args: ["int", "int", "int"], why: "an image's id and its own width and height in pixels, 0 by 0 when it could not be loaded"}
 	"__onFetch": {args: ["int", "int", "json", "string"], why: "a response (id, status, headers, body)"}
 	"__onFetchFailed": {args: ["int", "string"], why: "a request failed (id, message)"}
 	"__onPasskey": {args: ["int", "bool", "json"], why: "a ceremony ended (id, whether it worked, the response or the error)"}

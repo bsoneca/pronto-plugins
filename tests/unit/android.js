@@ -7,6 +7,8 @@ import { compile, elementOf, idOf } from "../../android/template/terminal/compil
 import { inlineImports, length, parseColor } from "../../android/template/terminal/css.js";
 import { windowEvents } from "../../android/template/terminal/events.js";
 import { keepSelectors } from "../../android/template/terminal/selectors.js";
+import { installDetails } from "../../android/template/terminal/details.js";
+import { installImages } from "../../android/template/terminal/images.js";
 import { sortOnce } from "../../android/template/terminal/sort.js";
 import { atobOf, b64u, btoaOf, credentialOf, errorOf, optionsToJson, unb64u } from "../../native/passkeys.js";
 
@@ -35,6 +37,88 @@ export function linkTaps() {
   on("click", (e) => e.stopPropagation(), true);
   tap();
   return seen;
+}
+
+/** What device.sh says with these devices connected (`serial state`) and ANDROID_SERIAL set: "ok" or the refusal. */
+export async function device(connected, serial) {
+  const home = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${home}/platform-tools`);
+    const list = ["List of devices attached", ...connected.map((d) => d.replace(" ", "\t")), ""].join("\n");
+    await Deno.writeTextFile(`${home}/platform-tools/adb`, `#!/bin/sh\n[ "$*" = devices ] && cat <<'END'\n${list}\nEND\n`, { mode: 0o755 });
+    const script = new URL("../../android/template/device.sh", import.meta.url).pathname;
+    const { success, stderr } = await new Deno.Command("sh", { args: [script], env: { ANDROID_HOME: home, ANDROID_SERIAL: serial ?? "" } }).output();
+    return success ? "ok" : new TextDecoder().decode(stderr).trim();
+  } finally {
+    await Deno.remove(home, { recursive: true });
+  }
+}
+
+/** The colour each of these sheets gives the page. */
+export const canvases = (sheets, scheme) => sheets.map((css) => render("<p>a</p>", css, { scheme }).card.pronto_canvas);
+
+/** What is asked of the host for each picture drawn for a box, in the page's order. */
+export function pictures(body, css, opts) {
+  const found = [];
+  const look = (d) => {
+    for (const b of d.background ?? []) if (b.image_url?.startsWith("pronto-draw:")) found.push(Object.fromEntries(new URL(b.image_url).searchParams));
+    (d.items ?? []).forEach(look);
+  };
+  look(render(body, css, opts).root);
+  return found;
+}
+
+/** Where the page is told an element is, its views named by their elements' ids. */
+export function place(body, css, selector, opts) {
+  const { document } = pageOf(body);
+  const { place: { ids, ...margins } } = compile(document, { sheets: asSheets(css), width: 411, ...opts, scrollTo: document.querySelector(selector) });
+  return { at: ids.map((id) => elementOf(id).id || elementOf(id).localName), ...margins };
+}
+
+/** Which details are open after each click or change, and the toggles heard: `do` is a selector to click, or a function's name. */
+export async function details(body, steps) {
+  const { document, HTMLElement, Event, CustomEvent, MutationObserver } = pageOf(body);
+  installDetails(document, HTMLElement, Event, MutationObserver);
+  const all = [...document.querySelectorAll("details")], heard = [];
+  for (const el of all) el.addEventListener("toggle", (e) => heard.push(`${el.id} ${e.newState}`));
+  const open = [];
+  for (const step of steps) {
+    const el = document.querySelector(step.replace(/^(twice|prevented) /, ""));
+    if (step.startsWith("twice ")) { el.open = !el.open; el.open = !el.open; } else {
+      if (step.startsWith("prevented ")) el.addEventListener("click", (e) => e.preventDefault(), { once: true });
+      el.dispatchEvent(new CustomEvent("click", { bubbles: true, cancelable: true }));
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    open.push(all.filter((d) => d.open).map((d) => d.id).join(" "));
+  }
+  return { open, heard };
+}
+
+/** The lives of images over a host that answers by hand: what was asked for, and what each image said of itself and heard. */
+export function images() {
+  const { document, HTMLImageElement, Event } = pageOf('<img id="written" src="a.png"><img id="empty">', "https://app.invalid/shell/");
+  const asked = [], heard = [];
+  const { answer, loadOf } = installImages(HTMLImageElement, Event, (id, url) => asked.push({ id, url }), (img, e) => img.dispatchEvent(e));
+  const says = (img) => [img.complete, img.naturalWidth, img.naturalHeight];
+  const hear = (img, name) => { for (const type of ["load", "error"]) img.addEventListener(type, () => heard.push(`${name} ${type}`)); };
+  const written = document.querySelector("#written"), empty = document.querySelector("#empty");
+  hear(written, "written");
+  hear(empty, "empty");
+  loadOf(written);
+  const before = [says(written), says(empty)];
+  answer(asked[0].id, 300, 100);
+  const loaded = says(written);
+  // Another source before the first has answered: only the second is heard. Then the same source again.
+  empty.src = "/shell/b.png";
+  empty.setAttribute("src", "c.png");
+  answer(asked[1].id, 10, 10);
+  const stale = says(empty);
+  answer(asked[2].id, 0, 0);
+  const broken = says(empty);
+  written.src = "a.png";
+  const again = says(written);
+  answer(asked[3].id, 300, 100);
+  return { asked: asked.map((a) => a.url), before, loaded, stale, broken, again, heard };
 }
 
 /** What each selector matches and is closest to, element by element: linkedom's own answers, and those of selectors kept

@@ -25,29 +25,49 @@ function useImage(url) {
   const {base} = useContext(Page);
   const shell = `${base}/shell/`;
   const [missing, setMissing] = useState(null);
+  // A picture the host draws for a box (Drawn.kt) is a file once it has; until then there is none to show.
+  const [drawn, setDrawn] = useState(null);
+  const asked = url.startsWith('pronto-draw:');
+  useEffect(() => {
+    if (!asked) return;
+    let live = true;
+    terminal.drawing(url).then(uri => live && setDrawn(uri), () => {});
+    return () => { live = false; };
+  }, [url]);
+  if (asked) return [drawn, () => {}];
   const shipped = url.startsWith(shell) && missing !== url;
   return [shipped ? 'asset:///' + url.slice(shell.length).replace(/[?#].*/, '') : url, () => shipped && setMissing(url)];
 }
 
 function Backdrop({layer}) {
   const [uri, onError] = useImage(layer.image);
-  return <Image source={{uri}} onError={onError} resizeMode={resize[layer.scale]} style={StyleSheet.absoluteFill} />;
+  return uri && <Image source={{uri}} onError={onError} resizeMode={resize[layer.scale]} style={StyleSheet.absoluteFill} />;
 }
 
 // The element's box: its paint, its gestures and what a screen reader hears. The id is the view's tag,
 // which the scenario driver finds it by.
 function Box({node, style, children}) {
   const {style: painted, layers} = paint(node.background);
+  const {sticky} = useContext(Page);
   const props = {
     testID: node.id, ...spoken(node),
+    // The host moves a sticky view: its children stay in it, where React Native would make them its siblings.
+    collapsable: sticky.some(s => s.id === node.id) ? false : undefined,
     style: [style, painted, layers.length > 0 && {overflow: 'hidden'}],
   };
   const inside = <>
     {layers.map((l, i) => l.image ? <Backdrop key={i} layer={l} /> : <View key={i} style={[StyleSheet.absoluteFill, l]} />)}
     {children}
   </>;
+  // A finger that moved is no tap, also on a layer, which nothing scrolls.
+  const from = useRef(null);
+  const tap = ({nativeEvent: {pageX, pageY}}) => {
+    if (from.current && Math.hypot(pageX - from.current.pageX, pageY - from.current.pageY) >= 10) return;
+    terminal.gesture(node.actions[0].url);
+  };
   if (!node.actions && !node.longtap_actions && !node.press_start_actions) return <View {...props}>{inside}</View>;
-  return <Pressable {...props} onPress={send(node.actions)} onLongPress={send(node.longtap_actions)}
+  return <Pressable {...props} onPress={node.actions && tap} onLongPress={send(node.longtap_actions)}
+    onTouchStart={({nativeEvent}) => { from.current = nativeEvent; }}
     onPressIn={send(node.press_start_actions)} onPressOut={send(node.press_end_actions)}>{inside}</Pressable>;
 }
 
@@ -156,6 +176,7 @@ function Select({node, style}) {
 }
 
 const styles = StyleSheet.create({
+  scrolls: {flexGrow: 0, flexShrink: 1},
   scrim: {flex: 1, justifyContent: 'center', padding: 32, backgroundColor: '#00000080'},
   menu: {flexGrow: 0, borderRadius: 8, backgroundColor: '#ffffff'},
   option: {minHeight: 48, justifyContent: 'center', paddingHorizontal: 16},
@@ -172,6 +193,7 @@ function Card({node, parent, over}) {
     case 'select': return <Select node={node} style={style} />;
     case 'separator': return <View testID={node.id} style={[style, {backgroundColor: color(node.delimiter_style.color)}]} />;
     case 'custom': return <Scene testID={node.id} style={style} scene={JSON.stringify(node.custom_props)} />;
+    case 'gallery': return <ScrollView style={[style, styles.scrolls]} keyboardShouldPersistTaps="handled">{node.items.map(d => child(d, d.id))}</ScrollView>;
     case 'grid': return <Box node={node} style={[style, {flexDirection: 'row', flexWrap: 'wrap'}]}>
       {node.items.map((d, i) => <View key={d.id ?? i} style={{width: `${100 * (d.column_span ?? 1) / node.column_count}%`}}>{child(d, i)}</View>)}
     </Box>;
@@ -194,14 +216,14 @@ function Terminal({base, fonts}) {
     const frames = DeviceEventEmitter.addListener('prontoFrame', json => {
       const card = JSON.parse(json);
       pageSays(card.variables ?? [], card.pronto_heard);
-      setPage({base, fonts, root: card.states[0].div, scroll: card.pronto_scroll});
+      setPage({base, fonts, root: card.states[0].div, layers: card.pronto_layers?.states[0].div, scroll: card.pronto_scroll, sticky: card.pronto_sticky ?? []});
     });
     fields.clear();
     sent = 0;
     terminal.ready();
     return () => frames.remove();
   }, []);
-  useEffect(() => { if (page) terminal.drawn(page.scroll.n, page.scroll.y); }, [page]);
+  useEffect(() => { if (page) terminal.drawn(JSON.stringify(page.scroll), JSON.stringify(page.sticky)); }, [page]);
   // Strict: a box that wraps its content has no free room to share, as in CSS, in height or in width. By default React
   // Native gives a growing child all the room available, and the page can grow with it.
   return page && <Page.Provider value={page}>
@@ -210,6 +232,9 @@ function Terminal({base, fonts}) {
         style={{backgroundColor: color(page.root.background?.find(b => b.type === 'solid')?.color)}}>
         <Card node={page.root} />
       </ScrollView>
+      {page.layers && <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+        {page.layers.items.map(d => <Card key={d.id} node={d} parent={page.layers} over />)}
+      </View>}
     </LayoutConformance>
   </Page.Provider>;
 }

@@ -4,6 +4,17 @@
 // the views of the page `items`, the form variables `vars`, the unsupported `whats`.
 package unit
 
+// The usual rule for text that only a screen reader is given.
+_only: ".only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }"
+
+// A sheet at the foot of the window over a scrim, and two layers put away: one clear, one moved off the window.
+_sheet: """
+	.sheet { display: flex; flex-direction: column; position: fixed; inset: auto 0 0 0; z-index: 20; width: 100%; box-sizing: border-box; margin: 0; border: 0; padding: 20px; max-height: 300px; overflow-y: auto; background: #ffffff }
+	.scrim, .clear { position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .5) }
+	.clear { opacity: 0; pointer-events: none }
+	.off { position: fixed; inset: auto 0 0 0; transform: translateY(100%) }
+	"""
+
 cases: {
 	"a URL binding cleared by the shell matches an empty href guard, not an ordinary placeholder": {suite: "android", steps: [
 		{call: "android.render", args: [#"<p><a href="{url}">bound</a></p><p><a href="">empty</a></p><p><a>plain</a></p><p><a href="/page">open</a></p>"#, #"p:has(a[href=""]) { display: none }"#, {emptyHref: true}]},
@@ -366,7 +377,7 @@ cases: {
 		{call: "android.reported", args: ["$"], expect: ["display: contents inside a weighted grid | div"]},
 	]}
 
-	"on a fullscreen page, position: fixed with every inset is a layer over the screen; one edge pinned is pinned; the rest is reported": {suite: "android", steps: [
+	"on a fullscreen page, position: fixed with every inset is a layer over the screen; one edge pinned is pinned; one with no place is reported": {suite: "android", steps: [
 		{call: "android.render", args: [#"<p>page</p><div class="m"><p>modal</p></div>"#, ".m { position: fixed; inset: 0; background: #000000 }", {fullscreen: true}]},
 		{keep: "page"},
 		{pick: ["root.orientation", "root.items.length", "root.items.0.id", "root.items.0.items.0.items.0.text", "root.items.1.width", "root.items.1.height", "root.items.1.margins", "root.items.1.items.0.text"], expect: ["overlap", 2, "page", "page", {type: "match_parent"}, {type: "match_parent"}, null, "modal"]},
@@ -382,11 +393,70 @@ cases: {
 		{pick: ["root.orientation", "root.items.length"], expect: ["vertical", 1]},
 		{use: "page"},
 		{call: "android.reported", args: ["$"], expect: ["position: fixed | p.n"], why: "no horizontal inset: where it would stand is unknown, so not drawn as a layer"},
-		{call: "android.render", args: [#"<p>page</p><div class="m"><p>modal</p></div>"#, ".m { position: fixed; inset: 0 }"]},
+	]}
+
+	"an SVG background and a mask's shape are pictures drawn for their box, of an element and of a ::before or ::after": {suite: "android", steps: [
+		{call: "android.pictures", args: [#"<header>a</header><i class="icon"></i>"#, ".icon { display: block; width: 24px; height: 20px; color: #112233; background: currentColor; mask: url(tick.svg) center / contain no-repeat } header { height: 52px; box-sizing: border-box; background: image-set(\"/logo.svg\" 1x) no-repeat 16px center / auto 26px, #000000 }", {width: 400, base: "https://app.invalid/shell/"}]},
+		{value: "$", expect: [
+			{w: "384", h: "52", x: "16", y: "50p", size: "0x26", src: "https://app.invalid/logo.svg"},
+			{w: "24", h: "20", x: "50p", y: "50p", size: "contain", color: "#FF112233", src: "https://app.invalid/shell/tick.svg"},
+		]},
+		{call: "android.render", args: [#"<div><details><summary>Q</summary></details></div>"#, "summary { display: flex } summary::after { content: \"\"; margin-left: auto; width: 1em; height: 1em; background: #ff0000; mask: url(\"data:image/svg+xml,%3Csvg/%3E\") right top / 50% 8px }"]},
+		{get: "items.0.items.0.items.0.items"},
+		{map: {pick: ["type", "text", "width.value", "width.weight", "background.0.type"]}},
+		{value: "$", expect: [["text", "Q", null, null, null], ["container", null, null, 1, null], ["container", null, 16, null, "image"]], why: "the automatic margin before the mark takes the free room"},
+		{call: "android.render", args: [#"<p class="a">a</p><p class="b">b</p>"#, ".a { background: url(x.svg) } .b { background: url(x.png) center / contain; mask: linear-gradient(#000, #fff) }"]},
+		{call: "android.reported", args: ["$"], expect: ["an SVG background of a box with no fixed size | p.a", "mask | p.b"]},
+	]}
+
+	"launch@android runs on the device named, or on the only one there is, and refuses to choose": {suite: "android", steps: [
+		{call: "android.device", args: [["emulator-5554 device"]], expect: "ok"},
+		{call: "android.device", args: [["0A1B device", "emulator-5554 device"], "emulator-5554"], expect: "ok"},
+		{call: "android.device", args: [["0A1B unauthorized", "emulator-5554 device"]], expect: "ok", why: "one that is not ready cannot be meant"},
+		{call: "android.device", args: [["0A1B device", "emulator-5554 device"]], expect: "launch@android: several devices are connected. Name one: ANDROID_SERIAL=<serial> ./saytw launch@android\nConnected: 0A1B emulator-5554"},
+		{call: "android.device", args: [["emulator-5554 device"], "emulator-555"], expect: "launch@android: ANDROID_SERIAL is emulator-555, which is not a connected device that is ready.\nConnected: emulator-5554"},
+		{call: "android.device", args: [[]], expect: "launch@android: no device is connected. Start an emulator or connect a phone."},
+	]}
+
+	"the colour behind the system bars is the page's own": {suite: "android", steps: [
+		{call: "android.canvases", args: [["body { background: #fafafa }", "html { background: linear-gradient(red, blue), #102030 } body { background: #ffffff }", ""]]},
+		{value: "$", expect: ["#FFFAFAFA", "#FF102030", "#FFFFFFFF"]},
+		{call: "android.canvases", args: [[":root { color-scheme: light dark }"], "dark"]},
+		{value: "$", expect: ["#FF121212"]},
+	]}
+
+	"a grid's only item is placed down its box as well as across, and several start at its top": {suite: "android", steps: [
+		{call: "android.render", args: [#"<div class="a"><i></i></div><div class="b"><i></i><i></i></div><div class="c"><i></i><i></i></div><div class="d"><i></i></div>"#, "div { display: grid; height: 48px } i { display: block; width: 24px; height: 24px; background: #ff0000 } .a, .b { place-items: center } .c { place-content: center } .d { align-items: end }"]},
+		{get: "items"},
+		{map: {get: "content_alignment_vertical"}},
+		{value: "$", expect: ["center", null, "center", "bottom"]},
+	]}
+
+	"a sticky element is drawn in its place, and the host is told how near the window's edge it may come": {suite: "android", steps: [
+		{call: "android.render", args: [#"<header>a</header><p class="foot">b</p><p class="none">c</p>"#, "header { position: sticky; top: 1em } .foot { position: sticky; inset-block-end: 12px } .none { position: sticky } body::before { content: \"\"; display: block; height: 52px; background: #000000; position: sticky; inset-block-start: 0 }"]},
 		{keep: "page"},
-		{pick: ["root.orientation", "root.items.length"], expect: ["vertical", 1]},
+		{pick: ["items.length", "items.1.text", "items.2.text"], expect: [4, "a", "b"]},
 		{use: "page"},
-		{call: "android.reported", args: ["$"], expect: ["position: fixed | div.m"], why: "a page that is not fullscreen scrolls: a layer drawn with it would scroll too, so it is not drawn"},
+		{get: "card.pronto_sticky"},
+		{map: {pick: ["top", "bottom"]}},
+		{value: "$", expect: [[16, null], [null, 12], [0, null]]},
+		{use: "page"},
+		{call: "android.reported", args: ["$"], expect: ["position: sticky | p.none"], why: "with no edge to keep to it does not stick"},
+		{call: "android.render", args: ["<header>a</header>", "header { position: sticky; top: 0 }", {fullscreen: true}]},
+		{pick: ["card.pronto_sticky"], expect: [null], why: "a page that is the screen does not scroll"},
+	]}
+
+	"on a page that scrolls the fixed elements are a card of their own, by z-index, without the ones put away": {suite: "android", steps: [
+		{call: "android.render", args: [#"<p>page</p><dialog class="sheet" role="group"><p>filters</p></dialog><div class="scrim"></div><div class="clear"></div><div class="off">off</div>"#, _sheet]},
+		{keep: "page"},
+		{pick: ["root.orientation", "root.items.length", "items.length", "items.0.text"], expect: ["vertical", 1, 1, "page"], why: "nothing of a layer is left in the page's flow"},
+		{use: "page"},
+		{get: "card.pronto_layers.states.0.div"},
+		{pick: ["orientation", "items.length", "items.0.height", "items.0.actions.length", "items.1.actions.length", "items.1.items.0.type", "items.1.alignment_vertical", "items.1.width", "items.1.height.max_size.value", "items.1.items.0.items.0.items.0.text"], expect: ["overlap", 2, {type: "match_parent"}, 1, 1, "gallery", "bottom", {type: "match_parent"}, 300, "filters"], why: "the scrim comes later in the page and lies under the sheet; it takes a tap; the sheet scrolls what is higher than it"},
+		{use: "page"},
+		{call: "android.reported", args: ["$"], expect: []},
+		{call: "android.render", args: [#"<p>page</p><dialog><p>shut</p></dialog>"#, ""]},
+		{pick: ["items.length", "card.pronto_layers"], expect: [1, null], why: "a dialog the page does not show itself is hidden until it is open"},
 	]}
 
 	"a fixed element inside a fixed one lies over it": {suite: "android", steps: [
@@ -874,6 +944,60 @@ cases: {
 		{call: "android.sceneFault", args: [[{tag: "model", key: "m", attrs: {shape: "cube"}, children: [{tag: "model", key: "k", attrs: {shape: "cube"}}]}]], matches: "m: a model has no children"},
 		{call: "android.sceneFault", args: [[{tag: "anim", key: "n", attrs: {target: "a"}}]], matches: "an anim needs a target"},
 		{call: "android.sceneFault", args: [[{tag: "audio", key: "u", attrs: {clip: "x", volume: 2}}]], matches: "volume is 0..1"},
+	]}
+
+	"text only for a screen reader is not drawn, and is said by its line, its button or a view that takes no room": {suite: "android", steps: [
+		{call: "android.render", args: [#"<p><span class="only">Price per month</span><span aria-hidden="true">$ 25</span></p>"#, _only]},
+		{get: "items.0"},
+		{pick: ["text", "accessibility.description"], expect: ["$ 25", "Price per month"]},
+		{call: "android.render", args: [#"<button><i>x</i><span class="only">Close</span></button>"#, _only + " button { display: flex }"]},
+		{get: "items.0"},
+		{pick: ["type", "items.length", "items.0.text", "accessibility.description"], expect: ["container", 1, "x", "x Close"]},
+		{call: "android.render", args: [#"<main><h1 class="only">Orders</h1><p>a</p><p>b</p></main>"#, _only + " main { display: flex; flex-direction: column; gap: 12px; margin: 8px 0 }"]},
+		{get: "items.0"},
+		{pick: ["orientation", "margins", "items.0.items.length", "items.0.item_spacing", "items.0.margins", "items.1.text", "items.1.width", "items.1.text_color", "items.1.accessibility.type"], expect: ["overlap", {top: 8, bottom: 8}, 2, 12, null, "Orders", {type: "fixed", value: 1}, "#00000000", "header"]},
+		{call: "android.render", args: [#"<div><input type="radio" class="only"></div><p style="position:absolute;width:40px">seen</p>"#, _only]},
+		{get: "items"},
+		{map: {pick: ["type", "text"]}},
+		{value: "$", expect: [["container", null], ["text", "seen"]], why: "a control is still drawn, as its label takes no tap here, and so is what is out of the flow at a size that shows"},
+	]}
+
+	"an element's place is its own view or the nearest around it, with its scroll margins, and none when it is not drawn": {suite: "android", steps: [
+		{call: "android.place", args: [#"<main id="m"><h2 id="h">a</h2></main>"#, "h2 { scroll-margin-block-start: 3em; font-size: 20px }", "#h"], expect: {at: ["h", "m", "body"], top: 60, bottom: 0}},
+		{call: "android.place", args: [#"<p id="p">a <b id="b">b</b></p>"#, "b { scroll-margin: 4px 0 8px }", "#b"], expect: {at: ["p", "body"], top: 4, bottom: 8}, why: "a word in a line of text has no view of its own"},
+		{call: "android.place", args: [#"<main id="m" hidden><p id="p">a</p></main>"#, "", "#p"], expect: {at: []}},
+	]}
+
+	"a summary opens and closes its details, one of a name at a time, and each change is told once": {suite: "android", steps: [
+		{call: "android.details", args: [#"<details id="a" name="faq"><summary><b>A</b></summary><summary id="late">not its summary</summary></details><details id="b" name="faq"><summary>B <a href="/x">link</a></summary></details><details id="c"><summary>C</summary></details>"#, ["#c summary", "#a b", "#b summary", "#b a", "#late", "prevented #a summary", "twice #a", "#b summary"]]},
+		{value: "$", expect: {
+			open: ["c", "a c", "b c", "b c", "b c", "b c", "b c", "c"]
+			heard: ["c open", "a open", "b open", "a closed", "b closed"]
+		}, why: "c has no name, so it stays open; a link in a summary, a second summary, a prevented click and a change taken back open nothing"},
+	]}
+
+	"text as wide as its content is held to its parent's width, in a centred column, a grid and a centred box": {suite: "android", steps: [
+		{call: "android.render", args: [#"<main><p>a</p><section><p>b</p></section><p class="one">c</p><p class="max">d</p></main>"#, "main { display: flex; flex-direction: column; align-items: center } .one { white-space: nowrap } .max { width: max-content }"]},
+		{get: "items.0.items"},
+		{map: {get: "width"}},
+		{value: "$", expect: [{type: "wrap_content", constrained: true}, {type: "wrap_content", constrained: true}, {type: "wrap_content"}, {type: "wrap_content"}], why: "text that must not break, and a box asked to be as wide as its content, may still pass the edge"},
+		{call: "android.render", args: ["<main><p>a</p></main>", "main { display: grid; justify-items: center }"]},
+		{get: "items.0.items"},
+		{map: {get: "width"}},
+		{value: "$", expect: [{type: "wrap_content", constrained: true}]},
+	]}
+
+	"an image says what became of its source: complete, its own size, and load or error, once for each source set": {suite: "android", steps: [
+		{call: "android.images", args: []},
+		{value: "$", expect: {
+			asked: ["https://app.invalid/shell/a.png", "https://app.invalid/shell/b.png", "https://app.invalid/shell/c.png", "https://app.invalid/shell/a.png"]
+			before: [[false, 0, 0], [true, 0, 0]]
+			loaded: [true, 300, 100]
+			stale: [false, 0, 0]
+			broken: [true, 0, 0]
+			again: [false, 0, 0]
+			heard: ["written load", "empty error", "written load"]
+		}, why: "an image with no source is complete, and an answer for a source replaced since is not the image's"},
 	]}
 
 	"a ticked hatch's input is a pad of held controls, in the binding's order, and each tick gets those held": {suite: "android", steps: [

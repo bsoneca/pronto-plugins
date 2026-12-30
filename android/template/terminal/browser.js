@@ -11,6 +11,8 @@ import { atobOf, btoaOf, optionsToJson, credentialOf, errorOf } from "./passkeys
 import { windowEvents } from "./events.js";
 import { keepSelectors } from "./selectors.js";
 import { installAudio } from "./audio.js";
+import { installDetails } from "./details.js";
+import { installImages } from "./images.js";
 import { sortOnce } from "./sort.js";
 
 const g = globalThis;
@@ -61,13 +63,17 @@ g.crypto ??= {
 
 // One page: the document the interpreter draws into. The display reads it.
 const base = __native_base();
-const { window, document, Event, CustomEvent, MutationObserver, HTMLElement, Element, Node, DocumentFragment, HTMLFormElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLStyleElement } = parseHTML(
+const { window, document, Event, CustomEvent, MutationObserver, HTMLElement, Element, Node, DocumentFragment, HTMLFormElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLStyleElement, HTMLImageElement } = parseHTML(
   `<!doctype html><html lang="en" dir="ltr"><head><base href="${base}/shell/"><title></title></head><body><main id="app"></main></body></html>`,
 );
 keepSelectors(Element);
 const { on, off, fireWindow, dispatchGesture } = windowEvents(g);
 g.__fireWindow = fireWindow;
 export { dispatchGesture };
+const images = typeof __native_image === "function" ? installImages(HTMLImageElement, Event, __native_image, dispatchGesture) : null;
+g.__onImage = (id, width, height) => images?.answer(id, width, height);
+/** Loads the images on the page that are not loading yet. */
+export const loadImages = () => { if (images) for (const img of document.querySelectorAll("img")) images.loadOf(img); };
 
 // The address: a URL the host starts at, moved by history and heard by popstate.
 let here = new URL(__native_start(), base);
@@ -387,8 +393,20 @@ E.togglePopover = function () { if (this.hasAttribute("data-popover-open")) this
 E.showModal = E.show = function () { this.setAttribute("open", ""); };
 E.close = function () { if (this.hasAttribute("open")) { this.removeAttribute("open"); this.dispatchEvent(new Event("close")); } };
 E.getBoundingClientRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 });
-E.scrollIntoView = E.focus = E.blur = function () {};
+E.scrollIntoView = function (how) {
+  const { block = "start", behavior } = typeof how === "object" && how ? how : { block: how === false ? "end" : "start" };
+  scroll.n++;
+  scroll.moved({ el: this, block, smooth: behavior === "smooth" });
+};
+E.focus = E.blur = function () {};
 E.animate = function () { return { finished: Promise.resolve(), cancel() {}, onfinish: null }; };
+// On a click the shell writes a link to a place in the page (#id) out as a whole address, for a document whose <base> is
+// elsewhere, and scrolls there before the link's own handlers run. Here it stays as written, and `jump` follows it after them.
+const A = Object.getPrototypeOf(document.createElement("a")), link = Object.getOwnPropertyDescriptor(A, "href");
+Object.defineProperty(A, "href", { ...link, set(v) {
+  const written = this.getAttribute("href");
+  if (!written?.startsWith("#") || String(v) !== new URL(written, here).href) link.set.call(this, v);
+} });
 if (!("isContentEditable" in E)) Object.defineProperty(E, "isContentEditable", { configurable: true, get() { return this.hasAttribute("contenteditable"); } });
 if (!("parentElement" in E)) Object.defineProperty(E, "parentElement", { configurable: true, get() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; } });
 // A sheet is ready once it is in: the interpreter waits on its load, which only a browser fires.
@@ -399,6 +417,7 @@ if (HTMLStyleElement) {
     return listen.call(this, type, fn, opts);
   };
 }
+installDetails(document, HTMLElement ?? Element, Event, MutationObserver);
 // A click on a submit button submits its form; a link stays with the interpreter.
 document.addEventListener("click", (ev) => {
   if (ev.defaultPrevented) return;
@@ -417,6 +436,7 @@ document.hasFocus = () => true;
 
 // The host scrolls the page. A request to it is numbered and goes with every card (display.js), as a card may be
 // skipped; the host says where it is before a gesture, and one that has not met the latest request yet is not heard.
+// `moved` is given the element a request is for, when it is for one.
 export const scroll = { y: 0, n: 0, moved() {} };
 
 Object.assign(g, { window: g, document, Event, CustomEvent, MutationObserver, HTMLElement, Element, Node, DocumentFragment, HTMLFormElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement });
@@ -433,6 +453,12 @@ g.scrollTo = (x, y) => {
   scroll.y = Math.max(0, Math.round(Number(top) || 0));
   scroll.n++;
   scroll.moved();
+};
+/** Follows a link to a place in the page (#id, or # for its top): the address moves, and the shell, told as a browser tells it, scrolls there. */
+export const jump = (href) => {
+  let id = href.slice(1);
+  try { id = decodeURIComponent(id); } catch { /* named as it is written */ }
+  if (id === "" || id === "top" || document.getElementById(id)) location.assign(href);
 };
 g.__onScroll = (y, n) => { if (n === scroll.n) scroll.y = y; };
 g.open = (v) => { if (v !== undefined && v !== null && String(v) !== "") location.assign(String(v)); return null; };

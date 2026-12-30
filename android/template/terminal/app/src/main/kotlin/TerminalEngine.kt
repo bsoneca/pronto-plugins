@@ -110,6 +110,8 @@ class TerminalEngine(
     private val onExit: () -> Unit,
     // A page of another origin: the host takes it to the system browser.
     private val onOpen: (String) -> Unit,
+    // Loads an image and answers with its width and height, 0 by 0 when it cannot (Screen.kt).
+    private val onImage: (String, (Int, Int) -> Unit) -> Unit,
     // The data key one biometric prompt opened (Unlock.kt), when the app asks for an unlock.
     private val unlocked: SecretKey? = null,
     // The app's own URL scheme, which __native_open may hand on besides https and mailto (OpenPolicy); none by default.
@@ -163,6 +165,11 @@ class TerminalEngine(
         qjs.function("__native_emit") { a -> _tree.value = a[0] as String }
         qjs.function("__native_audio") { a ->
             audio.request((a[0] as Number).toLong(), a[1] as String, (a[2] as Number).toLong(), (a[3] as Number).toLong())
+            null
+        }
+        qjs.function("__native_image") { a ->
+            val id = (a[0] as Number).toLong()
+            onImage(a[1] as String) { width, height -> call("__onImage", "$id", "$width", "$height") }
             null
         }
         qjs.function("__native_base") { _ -> base }

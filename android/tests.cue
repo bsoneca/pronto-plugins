@@ -10,10 +10,14 @@ _t: #Host & {app: "emit", mode: "vault"}
 
 // Every rule answers @android alone, so the web verbs never run it.
 platforms: [for verb in ["setup", "build", "test", "launch"] for _, r in _t.surface.rules[verb] if r.platform == "android" {verb}] & ["setup", "build", "test", "launch"]
-launchInstalls: strings.Contains(_t.surface.rules.launch.android.cmds[1].do, "adb install -r android/app/build/outputs/apk/debug/app-debug.apk") & true
+launchNamesDevice: strings.Contains(_t.surface.rules.launch.android.cmds[0].do, "sh android/device.sh") & true
+launchInstalls: strings.Contains(_t.surface.rules.launch.android.cmds[2].do, "adb install -r android/app/build/outputs/apk/debug/app-debug.apk") & true
 buildsWithMiseGradle: strings.Contains(_t.surface.rules.build.android.cmds[0].do, "run-mise exec -- gradle ") & true
-launchStarts: strings.Contains(_t.surface.rules.launch.android.cmds[2].do, "am start -S -n dev.pronto.emit/.MainActivity") & true
-misePins: strings.Contains(_t.files[".config/mise/conf.d/android.toml"].text, "gradle = \"9.6.0\"") & true
+launchStarts: strings.Contains(_t.surface.rules.launch.android.cmds[3].do, "am start -S -n dev.pronto.emit/.MainActivity") & true
+// Gradle's backend is named, so an app that disables mise's aqua backend installs what its lockfile holds.
+_miseConf: _t.files[".config/mise/conf.d/android.toml"].text
+misePins: strings.Contains(_miseConf, "[tools.\"http:gradle\"]\nversion = \"9.6.0\"\n") & strings.Contains(_miseConf, "bin_path = \"gradle-9.6.0/bin\"") & true
+miseNoBareGradle: strings.Contains(_miseConf, "\ngradle = ") & false
 sayJsonRules: strings.Contains(_t.files[".say.json"].text, "\"platform\": \"android\"") & true
 
 // The Kotlin sources land under the id's package path, filled with it.
@@ -179,7 +183,7 @@ scenarioExtrasOnly: strings.Contains(_activity, "intent.takeIf { debug && scenar
 scenarioDriverOnly: strings.Contains(_activity, "if (scenario) Driver.attach") & true
 scenarioProtected: strings.Contains(_term.files["android/app/src/debug/AndroidManifest.xml"].text, "android:permission=\"android.permission.DUMP\"") & true
 scenarioAbsentFromRelease: strings.Contains(_term.files["android/app/src/main/AndroidManifest.xml"].text, "ScenarioActivity") & false
-scenarioLaunch: strings.Contains(_term.surface.rules.launch.android.cmds[3].do, "dev.pronto.emit/.ScenarioActivity") & true
+scenarioLaunch: strings.Contains(_term.surface.rules.launch.android.cmds[4].do, "dev.pronto.emit/.ScenarioActivity") & true
 versionFromProperties: strings.Contains(_gradleTerm, "findProperty(\"prontoVersionCode\")") & strings.Contains(_gradleTerm, "findProperty(\"prontoVersionName\")") & strings.Contains(_gradleVault, "findProperty(\"prontoVersionCode\")") & strings.Contains(_gradleVault, "findProperty(\"prontoVersionName\")") & true
 
 // Health Connect (Health.kt): asked for in android.json, the terminal gets the bridge, the read permissions of

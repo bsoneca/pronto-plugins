@@ -1,7 +1,6 @@
 package __APPLICATION_ID__
 
 import android.app.Application
-import android.content.res.Configuration
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -9,10 +8,18 @@ import android.view.View
 import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.OneShotPreDrawListener
-import androidx.core.view.WindowCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import com.facebook.common.executors.UiThreadImmediateExecutorService
+import com.facebook.common.references.CloseableReference
+import com.facebook.datasource.BaseDataSubscriber
+import com.facebook.datasource.DataSource
+import com.facebook.drawee.backends.pipeline.Fresco
+import com.facebook.imagepipeline.image.CloseableImage
+import com.facebook.imagepipeline.request.ImageRequest
 import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
@@ -26,7 +33,10 @@ import com.facebook.react.uimanager.ThemedReactContext
 import com.facebook.react.uimanager.annotations.ReactProp
 import com.facebook.react.views.scroll.ReactScrollView
 import com.facebook.soloader.SoLoader
-import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 private fun fonts(context: android.content.Context) =
@@ -51,7 +61,7 @@ class TerminalApplication : Application() {
 // It stands in for the Android template's Screen.kt, whose DivKit draws the same cards.
 class Screen(
     private val activity: AppCompatActivity,
-    base: String,
+    private val base: String,
     private val onGesture: (Uri) -> Unit,
     private val onInput: (String, String) -> Unit,
     private val onDrawn: () -> Unit,
@@ -69,11 +79,10 @@ class Screen(
     var scrollMet = 0
         private set
     private var card = ""
+    private val sticky = Sticky(view) { view.findViewWithTag("pronto-page") }
 
     init {
         current = this
-        val night = activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-        WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars = !night
         surface.start()
         activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onResume(owner: LifecycleOwner) = host.onHostResume(activity)
@@ -97,21 +106,45 @@ class Screen(
         if (card.isNotEmpty()) host.currentReactContext?.emitDeviceEvent("prontoFrame", card)
     }
 
-    // The page asks for a place by number; a redraw with the same number leaves the reader where they are.
-    fun drawn(request: Int, y: Int) {
+    // A card is mounted: what sticks in it, and the place it asks for by number; a redraw with the same number leaves
+    // the reader where they are.
+    fun drawn(scroll: JSONObject, stuck: JSONArray) {
+        sticky.show(stuck)
+        val request = scroll.optInt("n")
         if (request == scrollMet) return onDrawn()
         // Once the new page is mounted and laid out, and before it is seen: React Native runs a scroll command from
         // JavaScript ahead of the mount of the same frame, on the page before.
         OneShotPreDrawListener.add(view) {
             view.findViewWithTag<ReactScrollView>("pronto-page")?.run {
                 abortAnimation()
-                scrollTo(0, (y * activity.resources.displayMetrics.density).roundToInt())
+                val y = Place.of(scroll, this)
+                if (scroll.optBoolean("smooth")) reactSmoothScrollTo(0, y) else scrollTo(0, y)
             }
             scrollMet = request
             onDrawn()
         }
         view.invalidate()
     }
+
+    // An image's own width and height in pixels, 0 by 0 when it cannot be loaded: from the APK when the app ships it
+    // (index.js, useImage), else from its address. React Native's pictures share Fresco's cache with it.
+    fun image(url: String, answer: (Int, Int) -> Unit) {
+        val shipped = shippedAsset(base, url)?.takeIf { runCatching { activity.assets.open(Uri.decode(it)).close() }.isSuccess }
+        val source = ImageRequest.fromUri(if (shipped != null) "asset:///$shipped" else url)
+        Fresco.getImagePipeline().fetchDecodedImage(source, null).subscribe(object : BaseDataSubscriber<CloseableReference<CloseableImage>>() {
+            override fun onNewResultImpl(from: DataSource<CloseableReference<CloseableImage>>) {
+                if (!from.isFinished) return
+                from.result?.use { answer(it.get().width, it.get().height) } ?: answer(0, 0)
+            }
+            override fun onFailureImpl(from: DataSource<CloseableReference<CloseableImage>>) = answer(0, 0)
+        }, UiThreadImmediateExecutorService.getInstance())
+    }
+
+    // The file of a picture drawn for a box (Drawn.kt), or null.
+    fun drawing(url: String, answer: (String?) -> Unit) {
+        activity.lifecycleScope.launch { answer(withContext(Dispatchers.IO) { Drawn.file(activity, base, url) }?.let { Uri.fromFile(it).toString() }) }
+    }
+
     fun gesture(url: String) = onGesture(Uri.parse(url))
 
     fun input(variable: String, value: String) = onInput(variable.removePrefix("v_"), value)
@@ -131,8 +164,11 @@ private class TerminalPackage : ReactPackage {
 class TerminalModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     override fun getName() = "ProntoTerminal"
     private fun screen(act: (Screen?) -> Unit) = reactApplicationContext.runOnUiQueueThread { act(Screen.current) }
+    @ReactMethod fun drawing(url: String, answer: Promise) = screen { screen ->
+        screen?.drawing(url) { if (it != null) answer.resolve(it) else answer.reject("pronto", "the picture was not drawn") }
+    }
     @ReactMethod fun ready() = screen { it?.send() }
-    @ReactMethod fun drawn(request: Double, y: Double) = screen { it?.drawn(request.toInt(), y.toInt()) }
+    @ReactMethod fun drawn(scroll: String, stuck: String) = screen { it?.drawn(JSONObject(scroll), JSONArray(stuck)) }
     @ReactMethod fun gesture(url: String) = screen { it?.gesture(url) }
     @ReactMethod fun input(variable: String, value: String) = screen { it?.input(variable, value) }
 }

@@ -45,6 +45,7 @@ _template: {
 	"app/src/test/kotlin/FillTest.kt":     _ @embed(file="template/app/src/test/kotlin/FillTest.kt", type=text)
 	"app/src/test/kotlin/AskTest.kt":      _ @embed(file="template/app/src/test/kotlin/AskTest.kt", type=text)
 	"app/src/test/kotlin/Cases.kt":        _ @embed(file="template/app/src/test/kotlin/Cases.kt", type=text)
+	"device.sh":                           _ @embed(file="template/device.sh", type=text)
 	"sign-release.sh":                     _ @embed(file="template/sign-release.sh", type=text)
 	// The JVM tests' cases, as data (cases.cue); the Kotlin tests are loops over it.
 	"app/src/test/resources/android_cases.json": json.Indent(json.Marshal(_cases), "", "  ") + "\n"
@@ -66,18 +67,25 @@ _terminal: {
 	"build.gradle.kts":                    _template["build.gradle.kts"]
 	"gradle.properties":                   _template["gradle.properties"]
 	".gitignore":                          _template[".gitignore"]
+	"device.sh":                           _template["device.sh"]
 	"sign-release.sh":                     _template["sign-release.sh"]
 	"app/build.gradle.kts":                _ @embed(file="template/terminal/app/build.gradle.kts", type=text)
 	"app/src/main/AndroidManifest.xml":    _ @embed(file="template/terminal/app/src/main/AndroidManifest.xml", type=text)
 	"app/src/debug/AndroidManifest.xml":   _ @embed(file="template/terminal/app/src/debug/AndroidManifest.xml", type=text)
 	"app/src/main/kotlin/MainActivity.kt": _ @embed(file="template/terminal/app/src/main/kotlin/MainActivity.kt", type=text)
 	"app/src/main/kotlin/Fields.kt":         _ @embed(file="template/terminal/app/src/main/kotlin/Fields.kt", type=text)
+	"app/src/main/kotlin/Drawn.kt":          _ @embed(file="template/terminal/app/src/main/kotlin/Drawn.kt", type=text)
+	"app/src/main/kotlin/Place.kt":          _ @embed(file="template/terminal/app/src/main/kotlin/Place.kt", type=text)
+	"app/src/main/kotlin/Sticky.kt":         _ @embed(file="template/terminal/app/src/main/kotlin/Sticky.kt", type=text)
 	"app/src/main/kotlin/Screen.kt":         _ @embed(file="template/terminal/app/src/main/kotlin/Screen.kt", type=text)
 	"app/src/main/kotlin/TerminalEngine.kt": _ @embed(file="template/terminal/app/src/main/kotlin/TerminalEngine.kt", type=text)
 	"app/src/main/kotlin/AudioClips.kt":     _ @embed(file="template/terminal/app/src/main/kotlin/AudioClips.kt", type=text)
 	"app/src/main/kotlin/SceneView.kt":      _ @embed(file="template/terminal/app/src/main/kotlin/SceneView.kt", type=text)
 	"app/src/main/kotlin/SealedStore.kt":    _ @embed(file="template/terminal/app/src/main/kotlin/SealedStore.kt", type=text)
 	"app/src/main/kotlin/Kv.kt":             _ @embed(file="template/terminal/app/src/main/kotlin/Kv.kt", type=text)
+	"app/src/test/kotlin/DrawnTest.kt":      _ @embed(file="template/terminal/app/src/test/kotlin/DrawnTest.kt", type=text)
+	"app/src/test/kotlin/StickyTest.kt":     _ @embed(file="template/terminal/app/src/test/kotlin/StickyTest.kt", type=text)
+	"app/src/test/kotlin/PlaceTest.kt":      _ @embed(file="template/terminal/app/src/test/kotlin/PlaceTest.kt", type=text)
 	"app/src/test/kotlin/FieldsTest.kt":     _ @embed(file="template/terminal/app/src/test/kotlin/FieldsTest.kt", type=text)
 	"app/src/test/kotlin/SealTest.kt":       _ @embed(file="template/terminal/app/src/test/kotlin/SealTest.kt", type=text)
 	"app/src/main/kotlin/Unlock.kt":         _ @embed(file="template/terminal/app/src/main/kotlin/Unlock.kt", type=text)
@@ -101,6 +109,7 @@ _terminal: {
 	"terminal/bundle.ts":                  strings.Replace(_bundleTs, "../../../common/layout.ts", "../../pronto/layout.ts", 1)
 	"terminal/compile.js":                 _ @embed(file="template/terminal/compile.js", type=text)
 	"terminal/css.js":                     _ @embed(file="template/terminal/css.js", type=text)
+	"terminal/details.js":                 _ @embed(file="template/terminal/details.js", type=text)
 	"terminal/display.js":                 _ @embed(file="template/terminal/display.js", type=text)
 	"terminal/events.js":                  _ @embed(file="template/terminal/events.js", type=text)
 	"terminal/main.js":                    _ @embed(file="template/terminal/main.js", type=text)
@@ -108,6 +117,7 @@ _terminal: {
 	"terminal/scenarios.ts":               _ @embed(file="template/terminal/scenarios.ts", type=text)
 	"terminal/emulator.ts":                _ @embed(file="template/terminal/emulator.ts", type=text)
 	"terminal/selectors.js":               _ @embed(file="template/terminal/selectors.js", type=text)
+	"terminal/images.js":                  _ @embed(file="template/terminal/images.js", type=text)
 	"terminal/sort.js":                    _ @embed(file="template/terminal/sort.js", type=text)
 	"terminal/trust.ts":                   _ @embed(file="template/terminal/trust.ts", type=text)
 }
@@ -306,12 +316,18 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 	surface: {
 		// Merged by mise beside the app's own config. mise's android-sdk sets
 		// ANDROID_HOME to its install, so nothing the build reads is global;
-		// Gradle is mise's too, the version AGP 9.4.1 requires.
+		// Gradle is mise's too, the version AGP 9.4.1 requires. Its backend is named:
+		// a bare `gradle` is aqua's in one mise and another's where the app disables
+		// aqua, and a locked mise refuses a backend the lockfile does not hold.
 		miseConf: """
 			[tools]
 			java = "temurin-21.0.12+8.0.LTS"
 			android-sdk = "23.0"
-			gradle = "9.6.0"
+
+			[tools."http:gradle"]
+			version = "9.6.0"
+			url = "https://services.gradle.org/distributions/gradle-{{ version }}-bin.zip"
+			bin_path = "gradle-9.6.0/bin"
 
 			"""
 		// sayt's loop lowers a platform only on release, so these are the
@@ -336,7 +352,8 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 			}
 			launch: android: {
 				platform: "android"
-				cmds: list.Concat([H._bundle, [
+				// Before the build, so a wrong device costs no wait.
+				cmds: list.Concat([[{do: "\(H._adb) \"sh android/device.sh\""}], H._bundle, [
 					{do: "\(H._gradle) :app:assembleDebug"},
 					{do: "\(H._adb) \"$ANDROID_HOME/platform-tools/adb install -r \(H._apk)\""},
 					{do: "\(H._adb) \"$ANDROID_HOME/platform-tools/adb shell am start -S -n \(H.applicationId)/\(H._startActivity)\(H._startExtras)\""},

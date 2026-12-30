@@ -15,9 +15,11 @@ cp -R "$here/../../android/test/health/reader" "$scratch/web"
 rm -r "$scratch/web/android" "$scratch/web/scenarios" "$scratch/web/shell/screens" "$scratch/web/shell/hatches"
 cp -R "$here/gallery/." "$scratch/web/"
 sed 's/health/gallery/g; s/Health/Gallery/g' "$here/../../android/test/health/reader/shell/shell.json" >"$scratch/web/shell/shell.json"
-# A second page, for what the host does when the page changes.
+# A second page, for what the host does when the page changes, and one of the parts an app's page is made of.
 node -e 'const fs = require("node:fs"), file = process.argv[1], shell = JSON.parse(fs.readFileSync(file)), [route] = shell.routes;
 shell.routes.push({ ...route, path: "/second", screen: "second", nav: { ...route.nav, strip: false }, hatches: [], files: { ...route.files, html: "shell/screens/second.html", css: "shell/screens/second.css" } });
+shell.routes.push({ ...route, path: "/parts", screen: "parts", nav: { ...route.nav, strip: false }, hatches: ["parts"], files: { ...route.files, html: "shell/screens/parts.html", css: "shell/screens/parts.css" } });
+shell.hostDom.parts = { src: "shell/hatches/parts.js", note: "waits for its pictures" };
 fs.writeFileSync(file, JSON.stringify(shell))' "$scratch/web/shell/shell.json"
 sed 's/health/gallery/g' "$here/../../android/test/health/reader/messages/en.json" >"$scratch/web/messages/en.json"
 if [ "$host" = divkit ]; then
