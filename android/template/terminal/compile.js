@@ -574,6 +574,8 @@ function outerBox(el, st, pctx, C, type, hint) {
     if (wrapMin !== null) w.min_size = { value: round(wrapMin) };
     if (wrapMax !== null) { w.max_size = { value: round(wrapMax) }; w.constrained = true; }
     if (kind === "row" && type === "text" && p["flex-shrink"] !== "0" && !wv) w.constrained = true;
+    // Outside a row a box as wide as its content is never wider than its parent, so its text breaks into lines.
+    if (kind !== "row" && (type === "text" || type === "container") && (!wv || wv === "auto" || /^fit-content/i.test(wv)) && p["white-space"] !== "nowrap") w.constrained = true;
     if (type === "image" && /^100%$/.test((p["max-width"] || "").trim())) w.constrained = true;
     fields.width = w;
   }

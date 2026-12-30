@@ -876,6 +876,17 @@ cases: {
 		{call: "android.sceneFault", args: [[{tag: "audio", key: "u", attrs: {clip: "x", volume: 2}}]], matches: "volume is 0..1"},
 	]}
 
+	"text as wide as its content is held to its parent's width, in a centred column, a grid and a centred box": {suite: "android", steps: [
+		{call: "android.render", args: [#"<main><p>a</p><section><p>b</p></section><p class="one">c</p><p class="max">d</p></main>"#, "main { display: flex; flex-direction: column; align-items: center } .one { white-space: nowrap } .max { width: max-content }"]},
+		{get: "items.0.items"},
+		{map: {get: "width"}},
+		{value: "$", expect: [{type: "wrap_content", constrained: true}, {type: "wrap_content", constrained: true}, {type: "wrap_content"}, {type: "wrap_content"}], why: "text that must not break, and a box asked to be as wide as its content, may still pass the edge"},
+		{call: "android.render", args: ["<main><p>a</p></main>", "main { display: grid; justify-items: center }"]},
+		{get: "items.0.items"},
+		{map: {get: "width"}},
+		{value: "$", expect: [{type: "wrap_content", constrained: true}]},
+	]}
+
 	"an image says what became of its source: complete, its own size, and load or error, once for each source set": {suite: "android", steps: [
 		{call: "android.images", args: []},
 		{value: "$", expect: {
