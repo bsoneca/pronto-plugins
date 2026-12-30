@@ -274,12 +274,17 @@ if (plan.host) {
       daemonUser[name] = o?.ok ? (JSON.parse(o.out).UserName ?? null) : null;
     }
     const running: Record<string, boolean | string> = {};
+    const gone: Record<string, boolean> = {};
+    for (const l of [...(installed ? leavingLogins(installed, plan) as string[] : []), ...(plan.pf ? plan.pf.accounts as string[] : [])]) {
+      const d0 = await run("dscl", [".", "-read", `/Users/${l}`, "UniqueID"]);
+      if (dsclExists(d0.ok, `${d0.out} ${d0.err}`) === false) gone[l] = true;
+    }
     for (const l of installed ? leavingLogins(installed, plan) as string[] : []) {
       const o = await run("pgrep", ["-u", l]);
       const d = await run("dscl", [".", "-read", `/Users/${l}`, "UniqueID"]);
       running[l] = pgrepVerdict(o.code, dsclExists(d.ok, `${d.out} ${d.err}`));
     }
-    return { installed, daemonUser, running };
+    return { installed, daemonUser, running, gone };
   };
 
   if (verb === "apply") {
@@ -347,7 +352,7 @@ if (plan.host) {
       if (decision.do === "off") {
         // The last pr account left the setup: its rules go, once none of its accounts has a process.
         if (!(await sudoOk())) {
-          say("the packet filter has no account left to name: sudo asks for a password here. Run these as an administrator, then apply again:");
+          say("the packet filter has no account left to name: sudo asks for a password here (run `sudo -v` first, then apply again, or run these as an administrator, then apply again):");
           for (const c of decision.commands!) console.log(`  ${shell(c)}`);
           Deno.exit(3);
         }
@@ -441,11 +446,11 @@ if (plan.host) {
       Deno.writeTextFileSync(`${dir}/plist`, plan.pf.daemon.xml);
       return dir;
     };
-    const commands = async (name: string, step: string, as?: string) => stepCommands(plan, name, step, { uids, as, stage: step === "pf" ? stagePf() : await stage(name) });
+    const commands = async (name: string, step: string, as?: string, gone?: boolean) => stepCommands(plan, name, step, { uids, as, gone, stage: step === "pf" ? stagePf() : await stage(name) });
     // Where sudo needs a password the apply stops before anything runs, with the whole sequence, in order.
     const asRoot = todo.filter(needsSudo);
     if (asRoot.length && !(await sudoOk())) {
-      say(`${asRoot.map((s) => s.do === "pf" ? "the packet filter" : s.name).filter((n, i, a) => a.indexOf(n) === i).join(", ")}: an account's runner is the system's: sudo asks for a password here.`);
+      say(`${asRoot.map((s) => s.do === "pf" ? "the packet filter" : (s.name as string)).filter((n, i, a) => a.indexOf(n) === i).join(", ")}: an account's runner is the system's: sudo asks for a password here (run \`sudo -v\` first, then apply again).`);
       const made = new Set<string>();
       const printRestart = new Set<string>();
       console.log("  Run these as an administrator, in this order (apply drains and unregisters the old runner itself, once it can run sudo -n):");
@@ -611,7 +616,7 @@ if (plan.host) {
           break;
         case "remove-daemon":
           say(step.as ? `${step.name}: its daemon ${r.service.label} of ${step.as}, which leaves the packet filter, stopped and removed first` : `${step.name}: its daemon ${r.service.label} unloaded and removed: it is the applier's own again`);
-          await exec(await commands(step.name, "remove-daemon", step.as));
+          await exec(await commands(step.name, "remove-daemon", step.as, step.gone));
           break;
         case "unknown":
           say(`${step.name}: its account's folder can't be read without sudo -n, and GitHub does not show it online with its labels: left as it is`);
@@ -631,7 +636,13 @@ if (plan.host) {
     // started since is started again, unless it picked up a job meanwhile.
     for (const n of needsRestart) {
       const x = runners[n];
-      if (held.has(n) || (pfSkipped && plan.pf?.accounts.includes(x.user))) continue;
+      if (held.has(n)) continue;
+      if (pfSkipped && plan.pf?.accounts.includes(x.user)) {
+        // Not started while the filter is skipped; its daemon is unloaded too, so it does not stay half-running, and the next apply starts it.
+        say(`${n}: its daemon is unloaded: the packet filter was left as it is (the next apply starts it)`);
+        await exec(await commands(n, "unload-daemon"));
+        continue;
+      }
       if (await busy(x, n)) { say(`${n}: running a job after its account was stopped for another runner; its daemon is left as it is (apply again once it is idle)`); continue; }
       say(`${n}: ${daemonKind} ${x.service.label} started again (its account was stopped for another runner)`);
       await exec(await commands(n, "daemon"));
@@ -656,7 +667,7 @@ if (plan.host) {
       }
       if (d.do === "commands") {
         if (!(await sudoOk())) {
-          say("the packet filter and the pr runners are root's: sudo asks for a password here. Run these as an administrator, in this order, then remove again:");
+          say("the packet filter and the pr runners are root's: sudo asks for a password here (run `sudo -v` first, then remove again, or run these as an administrator, in this order, then remove again):");
           for (const c of d.commands!) console.log(`  ${shell(c)}`);
           Deno.exit(3);
         }

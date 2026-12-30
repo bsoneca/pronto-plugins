@@ -75,14 +75,14 @@ export function hostSteps(plan, seen) {
  * login), so the new rules never drop an account whose code still runs.
  * @param {any} plan
  * @param {any} seen
- * @param {{do: string, name: string, as?: string}[]} steps
- * @returns {{do: string, name: string, as?: string}[]}
+ * @param {{do: string, name: string, as?: string, gone?: boolean}[]} steps
+ * @returns {{do: string, name: string, as?: string, gone?: boolean}[]}
  */
 function withPf(plan, seen, steps) {
   const f = seen['@pf'];
   if (!plan.pf || (f?.current && !f.leaving?.length)) return steps;
   const makes = (st) => st.do === 'account' && plan.pf.accounts.includes(plan.host[st.name]?.user);
-  const leaving = (f?.leaving ?? []).map((l) => ({ do: 'remove-daemon', name: l.name, as: l.login }));
+  const leaving = (f?.leaving ?? []).map((l) => ({ do: 'remove-daemon', name: l.name, as: l.login, gone: l.gone === true }));
   return [...steps.filter(makes), ...leaving, { do: 'pf', name: '@pf' }, ...steps.filter((st) => !makes(st))];
 }
 
@@ -100,7 +100,7 @@ export function leavingLogins(installed, plan) {
  */
 export function leavingState(plan, facts) {
   const logins = facts.installed ? leavingLogins(facts.installed, plan) : [];
-  const runners = logins.flatMap((login) => Object.keys(plan.host).sort().filter((name) => facts.daemonUser[name] === login).map((name) => ({ name, login })));
+  const runners = logins.flatMap((login) => Object.keys(plan.host).sort().filter((name) => facts.daemonUser[name] === login).map((name) => ({ name, login, gone: facts.gone?.[login] === true })));
   const running = logins.filter((l) => facts.running[l] === true);
   // `unknown`: pgrep failed for a reason other than "no process" (its exit above 1) for an account that exists: it is not taken for "not running".
   const unknown = logins.filter((l) => facts.running[l] === 'unknown');
@@ -162,7 +162,7 @@ export function removeDecision(plan, facts) {
   if (st.running.length) return { do: 'refuse', message: refusal(st.running, 'remove') };
   if (!plan.pf) return facts.installed ? { do: 'commands', commands: pfOffCommands(pfCfg(plan)) } : { do: 'none' };
   const prRunners = Object.keys(plan.host).sort().filter((n) => plan.pf.accounts.includes(plan.host[n].user));
-  return { do: 'commands', commands: [...prRunners.flatMap((n) => stepCommands(plan, n, 'remove-daemon', {})), ...pfOffCommands(pfCfg(plan))] };
+  return { do: 'commands', commands: [...prRunners.flatMap((n) => stepCommands(plan, n, 'remove-daemon', { gone: facts.gone?.[plan.host[n].user] === true })), ...pfOffCommands(pfCfg(plan))] };
 }
 
 /** The other runners whose jobs a stop of this step's account would kill: those of the account the step stops (its `as`, else its runner's), planned or leaving. */
@@ -184,7 +184,7 @@ export function printedStep(plan, step, ctx) {
   if (step.do === 'pf') return { wait: null, commands: stepCommands(plan, '@pf', 'pf', ctx) };
   const r = plan.host[step.name];
   const wait = step.do === 'remove-daemon' && step.as ? `wait until ${step.name} is idle: gh api ${r.api} --jq '.runners[] | select(.name == "${step.name}") | .busy'` : null;
-  return { wait, commands: stepCommands(plan, step.name, step.do, { ...ctx, as: step.as }) };
+  return { wait, commands: stepCommands(plan, step.name, step.do, { ...ctx, as: step.as, gone: step.gone }) };
 }
 
 /** Whether the loaded rules (`pfctl -a <anchor> -sr`) carry each account's uid with its port range, and no other range for that uid. `uids`: login to uid. */
@@ -697,12 +697,13 @@ function pfCommands(plan, ctx) {
   const loaded = plan.pf.accounts.filter((l) => ctx.uids?.[l] !== undefined).map((l) =>
     macRoot('/bin/sh', '-c', 'pfctl -a "$0" -sr 2>/dev/null | grep "user = $1" | grep -q "port $2:$3"', anchor, String(ctx.uids[l]), String(plan.pf.ranges[l].from), String(plan.pf.ranges[l].to)));
   return [
+    // The daemon first: an apply interrupted after this has no daemon loaded, so it is never taken for current (the files and the loaded ranges alone cannot tell a half-loaded filter).
+    { ...macRoot('launchctl', 'bootout', `system/${daemon.label}`), tolerate: true },
     macRoot('install', '-d', '-m', '755', '-o', 'root', '-g', 'wheel', dir(rules.path)),
     ...macPut(rules.sha256, `${ctx.stage}/rules`, rules.path, rules.mode, (p) => [macRoot('pfctl', '-n', '-a', anchor, '-f', p)]),
     ...macPut(daemon.sha256, `${ctx.stage}/plist`, daemon.path, daemon.mode),
     macRoot('pfctl', '-E', '-a', anchor, '-f', rules.path),
     ...loaded,
-    { ...macRoot('launchctl', 'bootout', `system/${daemon.label}`), tolerate: true },
     macRoot('launchctl', 'bootstrap', 'system', daemon.path),
   ];
 }
@@ -845,9 +846,14 @@ export function stepCommands(plan, name, step, ctx) {
         root('launchctl', 'bootstrap', 'system', r.service.path),
       ];
     }
+    // A runner left down on purpose (the filter was skipped): its daemon unloaded, so the next apply starts it.
+    case 'unload-daemon':
+      return [bootout()];
     case 'remove-daemon': {
       // A runner that is the applier's own again: the daemon it was, unloaded and its plist removed.
       const plist = `/Library/LaunchDaemons/${r.service.label}.plist`;
+      // An account the machine does not have (`ctx.gone`: deleted, or planned and never created) has nothing to quiesce, and the commands that do would fail on it every time: the daemon is unloaded and its plist deleted, nothing else.
+      if (ctx.gone) return [bootout(), root('rm', '-f', plist)];
       // Of an account's daemon, its account (when the plan still knows it) is quiesced too.
       return [...(r.user ? quiesce() : [bootout()]), root('rm', '-f', plist)];
     }
