@@ -28,45 +28,38 @@ url = "https://dl.google.com/android/repository/commandlinetools-mac_x86_64-1611
 [tools.android-sdk."platforms.windows-x64"]
 url = "https://dl.google.com/android/repository/commandlinetools-win-16111833_latest.zip"
 
-[[tools.gradle]]
+[[tools."http:gradle"]]
 version = "9.6.0"
-backend = "aqua:gradle/gradle-distributions"
+backend = "http:gradle"
 specifiers = ["9.6.0"]
 
-[tools.gradle."platforms.linux-arm64"]
+[tools."http:gradle"."platforms.linux-arm64"]
 checksum = "sha256:bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01"
-url = "https://github.com/gradle/gradle-distributions/releases/download/v9.6.0/gradle-9.6.0-bin.zip"
-url_api = "https://api.github.com/repos/gradle/gradle-distributions/releases/assets/451669088"
+url = "https://services.gradle.org/distributions/gradle-9.6.0-bin.zip"
 
-[tools.gradle."platforms.linux-arm64-musl"]
+[tools."http:gradle"."platforms.linux-arm64-musl"]
 checksum = "sha256:bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01"
-url = "https://github.com/gradle/gradle-distributions/releases/download/v9.6.0/gradle-9.6.0-bin.zip"
-url_api = "https://api.github.com/repos/gradle/gradle-distributions/releases/assets/451669088"
+url = "https://services.gradle.org/distributions/gradle-9.6.0-bin.zip"
 
-[tools.gradle."platforms.linux-x64"]
+[tools."http:gradle"."platforms.linux-x64"]
 checksum = "sha256:bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01"
-url = "https://github.com/gradle/gradle-distributions/releases/download/v9.6.0/gradle-9.6.0-bin.zip"
-url_api = "https://api.github.com/repos/gradle/gradle-distributions/releases/assets/451669088"
+url = "https://services.gradle.org/distributions/gradle-9.6.0-bin.zip"
 
-[tools.gradle."platforms.linux-x64-musl"]
+[tools."http:gradle"."platforms.linux-x64-musl"]
 checksum = "sha256:bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01"
-url = "https://github.com/gradle/gradle-distributions/releases/download/v9.6.0/gradle-9.6.0-bin.zip"
-url_api = "https://api.github.com/repos/gradle/gradle-distributions/releases/assets/451669088"
+url = "https://services.gradle.org/distributions/gradle-9.6.0-bin.zip"
 
-[tools.gradle."platforms.macos-arm64"]
+[tools."http:gradle"."platforms.macos-arm64"]
 checksum = "sha256:bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01"
-url = "https://github.com/gradle/gradle-distributions/releases/download/v9.6.0/gradle-9.6.0-bin.zip"
-url_api = "https://api.github.com/repos/gradle/gradle-distributions/releases/assets/451669088"
+url = "https://services.gradle.org/distributions/gradle-9.6.0-bin.zip"
 
-[tools.gradle."platforms.macos-x64"]
+[tools."http:gradle"."platforms.macos-x64"]
 checksum = "sha256:bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01"
-url = "https://github.com/gradle/gradle-distributions/releases/download/v9.6.0/gradle-9.6.0-bin.zip"
-url_api = "https://api.github.com/repos/gradle/gradle-distributions/releases/assets/451669088"
+url = "https://services.gradle.org/distributions/gradle-9.6.0-bin.zip"
 
-[tools.gradle."platforms.windows-x64"]
+[tools."http:gradle"."platforms.windows-x64"]
 checksum = "sha256:bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01"
-url = "https://github.com/gradle/gradle-distributions/releases/download/v9.6.0/gradle-9.6.0-bin.zip"
-url_api = "https://api.github.com/repos/gradle/gradle-distributions/releases/assets/451669088"
+url = "https://services.gradle.org/distributions/gradle-9.6.0-bin.zip"
 
 [[tools.java]]
 version = "temurin-21.0.12+8.0.LTS"
