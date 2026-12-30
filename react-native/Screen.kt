@@ -12,6 +12,13 @@ import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import com.facebook.common.executors.UiThreadImmediateExecutorService
+import com.facebook.common.references.CloseableReference
+import com.facebook.datasource.BaseDataSubscriber
+import com.facebook.datasource.DataSource
+import com.facebook.drawee.backends.pipeline.Fresco
+import com.facebook.imagepipeline.image.CloseableImage
+import com.facebook.imagepipeline.request.ImageRequest
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -51,7 +58,7 @@ class TerminalApplication : Application() {
 // It stands in for the Android template's Screen.kt, whose DivKit draws the same cards.
 class Screen(
     private val activity: AppCompatActivity,
-    base: String,
+    private val base: String,
     private val onGesture: (Uri) -> Unit,
     private val onInput: (String, String) -> Unit,
     private val onDrawn: () -> Unit,
@@ -112,6 +119,21 @@ class Screen(
         }
         view.invalidate()
     }
+
+    // An image's own width and height in pixels, 0 by 0 when it cannot be loaded: from the APK when the app ships it
+    // (index.js, useImage), else from its address. React Native's pictures share Fresco's cache with it.
+    fun image(url: String, answer: (Int, Int) -> Unit) {
+        val shipped = shippedAsset(base, url)?.takeIf { runCatching { activity.assets.open(Uri.decode(it)).close() }.isSuccess }
+        val source = ImageRequest.fromUri(if (shipped != null) "asset:///$shipped" else url)
+        Fresco.getImagePipeline().fetchDecodedImage(source, null).subscribe(object : BaseDataSubscriber<CloseableReference<CloseableImage>>() {
+            override fun onNewResultImpl(from: DataSource<CloseableReference<CloseableImage>>) {
+                if (!from.isFinished) return
+                from.result?.use { answer(it.get().width, it.get().height) } ?: answer(0, 0)
+            }
+            override fun onFailureImpl(from: DataSource<CloseableReference<CloseableImage>>) = answer(0, 0)
+        }, UiThreadImmediateExecutorService.getInstance())
+    }
+
     fun gesture(url: String) = onGesture(Uri.parse(url))
 
     fun input(variable: String, value: String) = onInput(variable.removePrefix("v_"), value)

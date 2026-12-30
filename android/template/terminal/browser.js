@@ -11,6 +11,7 @@ import { atobOf, btoaOf, optionsToJson, credentialOf, errorOf } from "./passkeys
 import { windowEvents } from "./events.js";
 import { keepSelectors } from "./selectors.js";
 import { installAudio } from "./audio.js";
+import { installImages } from "./images.js";
 import { sortOnce } from "./sort.js";
 
 const g = globalThis;
@@ -61,13 +62,17 @@ g.crypto ??= {
 
 // One page: the document the interpreter draws into. The display reads it.
 const base = __native_base();
-const { window, document, Event, CustomEvent, MutationObserver, HTMLElement, Element, Node, DocumentFragment, HTMLFormElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLStyleElement } = parseHTML(
+const { window, document, Event, CustomEvent, MutationObserver, HTMLElement, Element, Node, DocumentFragment, HTMLFormElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLStyleElement, HTMLImageElement } = parseHTML(
   `<!doctype html><html lang="en" dir="ltr"><head><base href="${base}/shell/"><title></title></head><body><main id="app"></main></body></html>`,
 );
 keepSelectors(Element);
 const { on, off, fireWindow, dispatchGesture } = windowEvents(g);
 g.__fireWindow = fireWindow;
 export { dispatchGesture };
+const images = typeof __native_image === "function" ? installImages(HTMLImageElement, Event, __native_image, dispatchGesture) : null;
+g.__onImage = (id, width, height) => images?.answer(id, width, height);
+/** Loads the images on the page that are not loading yet. */
+export const loadImages = () => { if (images) for (const img of document.querySelectorAll("img")) images.loadOf(img); };
 
 // The address: a URL the host starts at, moved by history and heard by popstate.
 let here = new URL(__native_start(), base);

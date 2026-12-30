@@ -7,6 +7,7 @@ import { compile, elementOf, idOf } from "../../android/template/terminal/compil
 import { inlineImports, length, parseColor } from "../../android/template/terminal/css.js";
 import { windowEvents } from "../../android/template/terminal/events.js";
 import { keepSelectors } from "../../android/template/terminal/selectors.js";
+import { installImages } from "../../android/template/terminal/images.js";
 import { sortOnce } from "../../android/template/terminal/sort.js";
 import { atobOf, b64u, btoaOf, credentialOf, errorOf, optionsToJson, unb64u } from "../../native/passkeys.js";
 
@@ -35,6 +36,33 @@ export function linkTaps() {
   on("click", (e) => e.stopPropagation(), true);
   tap();
   return seen;
+}
+
+/** The lives of images over a host that answers by hand: what was asked for, and what each image said of itself and heard. */
+export function images() {
+  const { document, HTMLImageElement, Event } = pageOf('<img id="written" src="a.png"><img id="empty">', "https://app.invalid/shell/");
+  const asked = [], heard = [];
+  const { answer, loadOf } = installImages(HTMLImageElement, Event, (id, url) => asked.push({ id, url }), (img, e) => img.dispatchEvent(e));
+  const says = (img) => [img.complete, img.naturalWidth, img.naturalHeight];
+  const hear = (img, name) => { for (const type of ["load", "error"]) img.addEventListener(type, () => heard.push(`${name} ${type}`)); };
+  const written = document.querySelector("#written"), empty = document.querySelector("#empty");
+  hear(written, "written");
+  hear(empty, "empty");
+  loadOf(written);
+  const before = [says(written), says(empty)];
+  answer(asked[0].id, 300, 100);
+  const loaded = says(written);
+  // Another source before the first has answered: only the second is heard. Then the same source again.
+  empty.src = "/shell/b.png";
+  empty.setAttribute("src", "c.png");
+  answer(asked[1].id, 10, 10);
+  const stale = says(empty);
+  answer(asked[2].id, 0, 0);
+  const broken = says(empty);
+  written.src = "a.png";
+  const again = says(written);
+  answer(asked[3].id, 300, 100);
+  return { asked: asked.map((a) => a.url), before, loaded, stale, broken, again, heard };
 }
 
 /** What each selector matches and is closest to, element by element: linkedom's own answers, and those of selectors kept

@@ -51,7 +51,7 @@ cases: {
 	]}
 
 	"iOS defines no bridge outside the contract and lacks network, passkeys and audio": {suite: "native", steps: [
-		{call: "native.iosBridges", expect: {missing: ["__native_answer", "__native_audio", "__native_fetch", "__native_fetch_abort", "__native_passkey", "__native_passkeys"], extra: []}},
+		{call: "native.iosBridges", expect: {missing: ["__native_answer", "__native_audio", "__native_fetch", "__native_fetch_abort", "__native_image", "__native_passkey", "__native_passkeys"], extra: []}},
 	]}
 
 	"iOS's bridges take the arguments the contract names, by count, type and null": {suite: "native", steps: [

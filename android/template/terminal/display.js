@@ -1,6 +1,6 @@
 // The page, drawn: on any DOM change the document compiles to a DivKit card and
 // goes to the host; a native gesture comes back as the DOM event it is on the web.
-import { dispatchGesture, scroll } from "./browser.js";
+import { dispatchGesture, loadImages, scroll } from "./browser.js";
 import { compile, elementOf, idOf } from "./compile.js";
 
 // The sheets are the web's: the stylesheets the app's shell/index.html links, in its order, then
@@ -36,6 +36,7 @@ let lastCard = "";
 let asked = { y: 0, n: 0 };
 const draw = () => {
   waiting = false;
+  loadImages();
   const live = [...document.querySelectorAll('link[rel~="stylesheet"], style')]
     .map((s) => s.localName === "style" ? s.textContent : assetOf(s.getAttribute("href") || "")).filter((s) => s !== null);
   // Both modes use the viewport for CSS lengths. Only fullscreen hides the system bars.

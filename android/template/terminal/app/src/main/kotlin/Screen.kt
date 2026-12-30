@@ -2,6 +2,7 @@ package __APPLICATION_ID__
 
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.view.View
 import android.widget.ImageView
@@ -19,6 +20,7 @@ import com.yandex.div.core.DivCustomContainerViewAdapter
 import com.yandex.div.core.DivViewFacade
 import com.yandex.div.core.expression.variables.DivVariableController
 import com.yandex.div.core.font.DivVariableTypefaceProvider
+import com.yandex.div.core.images.DivCachedImage
 import com.yandex.div.core.images.DivImageDownloadCallback
 import com.yandex.div.core.images.DivImageLoader
 import com.yandex.div.core.images.LoadReference
@@ -53,6 +55,7 @@ class Screen(
     // The number of the page's last scroll request met.
     var scrollMet = 0
         private set
+    private val pictures = Pictures(activity, base)
     private val divView: Div2View
     // A field's variable lives here, not in a card: a redraw is a new card, and DivKit's reused
     // input keeps typing into the variable it was first bound to. So that variable is one that
@@ -62,7 +65,7 @@ class Screen(
 
     init {
         val fonts = activity.assets.open("terminal-fonts.json").bufferedReader().use { JSONObject(it.readText()) }
-        val configuration = DivConfiguration.Builder(Pictures(activity, base))
+        val configuration = DivConfiguration.Builder(pictures)
             .additionalTypefaceProviders(fonts.keys().asSequence().associateWith { family ->
                 object : DivVariableTypefaceProvider(activity) {
                     override val typeface: Typeface by lazy { Typeface.Builder(activity.assets, fonts.getString(family)).build() ?: Typeface.DEFAULT }
@@ -123,6 +126,19 @@ class Screen(
             view.invalidate()
         }
         onDrawn()
+    }
+
+    // An image's own width and height in pixels, 0 by 0 when it cannot be loaded. It asks as the card's picture does,
+    // so Glide loads it once for both.
+    fun image(url: String, answer: (Int, Int) -> Unit) {
+        pictures.loadImage(url, object : DivImageDownloadCallback() {
+            override fun onSuccess(image: DivCachedImage) {
+                val drawable = (image as? DivCachedImage.Drawable)?.drawable
+                val bitmap = (image as? DivCachedImage.Bitmap)?.bitmap ?: (drawable as? BitmapDrawable)?.bitmap
+                answer(bitmap?.width ?: drawable!!.intrinsicWidth, bitmap?.height ?: drawable!!.intrinsicHeight)
+            }
+            override fun onError(e: Throwable?) = answer(0, 0)
+        })
     }
 }
 

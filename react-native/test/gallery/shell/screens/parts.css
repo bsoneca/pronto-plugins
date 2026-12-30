@@ -1,0 +1,4 @@
+.screen { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.photo { background-color: #d9d9d9; }
+.photo img { opacity: 0; }
+.photo img[data-shown=load] { opacity: 1; }
