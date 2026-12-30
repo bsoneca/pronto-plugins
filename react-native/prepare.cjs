@@ -5,7 +5,7 @@ const {execFileSync} = require('node:child_process');
 const [source, output, name = path.basename(source), label = name] = process.argv.slice(2);
 if (!/^[a-z][a-z0-9_-]*$/.test(name)) throw Error('Invalid app name');
 fs.mkdirSync(output);
-for (const file of ['program.cue', 'shell', 'messages', '.pronto/manifest.json', '.pronto/shell', 'android/android.json']) {
+for (const file of ['program.cue', 'shell', 'messages', '.pronto/manifest.json', '.pronto/shell', 'android/android.json', 'android/bridges']) {
   const from = path.join(source, file);
   if (fs.existsSync(from)) fs.cpSync(from, path.join(output, file), {recursive: true});
 }

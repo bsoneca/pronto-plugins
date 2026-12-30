@@ -107,6 +107,7 @@ _terminal: {
 	"app/src/main/assets/prelude.js":      _ @embed(file="template/terminal/app/src/main/assets/prelude.js", type=text)
 	"terminal/bound.js":                   _ @embed(file="template/terminal/bound.js", type=text)
 	"terminal/audio.js":                   _ @embed(file="template/terminal/audio.js", type=text)
+	"terminal/bridges.js":                 _ @embed(file="template/terminal/bridges.js", type=text)
 	"terminal/browser.js":                 _ @embed(file="template/terminal/browser.js", type=text)
 	"terminal/bundle.ts":                  strings.Replace(_bundleTs, "../../../common/layout.ts", "../../pronto/layout.ts", 1)
 	"terminal/compile.js":                 _ @embed(file="template/terminal/compile.js", type=text)
@@ -225,6 +226,19 @@ _healthDependency: """
 
 	"""
 
+// The app's own native code (Bridges.kt), written only for an app that declares one (#Host.bridges).
+_terminalBridges: "app/src/main/kotlin/Bridges.kt": _ @embed(file="template/terminal/app/src/main/kotlin/Bridges.kt", type=text)
+
+// TerminalEngine.kt's bridge to it, in place of its //__BRIDGE__ line.
+_bridgeBridge: """
+	        val bridges = Bridges(context, scope) { id, kind, json -> call("__onBridge", "$id", JSONObject.quote(kind), JSONObject.quote(json.toString())) }
+	        qjs.function("__native_bridge") { a ->
+	            bridges.ask(a[0] as String, JSONObject(a[1] as String), (a[2] as Number).toLong())
+	            null
+	        }
+
+	"""
+
 // The emulator's system image: setup@android installs it and emulator.ts boots it, stated once.
 _image: "system-images;android-36;google_apis;arm64-v8a"
 
@@ -265,6 +279,28 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 	}
 	if health != null {
 		mode: "terminal"
+	}
+	// The app's own native code, by the name its page opens it with (android/android.json's `bridges`, Bridges.kt): a
+	// class in android/bridges/, which a refresh never writes, the permissions asked for as it opens, and the libraries
+	// it needs, each at one version. A repository gives only the groups it is named for, and no other gives those.
+	bridges: [=~"^[a-z][A-Za-z0-9]*$"]: {
+		class: =~"^[A-Z][A-Za-z0-9_]*$"
+		permissions:  *[] | ([...=~"^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$"] & list.UniqueItems())
+		dependencies: *[] | ([...=~"^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:[0-9][A-Za-z0-9_.-]*$"] & list.UniqueItems())
+		repositories: *[] | [...{
+			url: =~"^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$"
+			groups: [_package, ..._package] & list.UniqueItems()
+		}]
+	}
+	if len(bridges) > 0 {
+		mode: "terminal"
+	}
+	_bridged: {
+		on: len(H.bridges) > 0
+		// Two bridges may share a permission, a library or a repository: each is declared once.
+		permissions: {for _, b in H.bridges for p in b.permissions {(p): true}}
+		dependencies: {for _, b in H.bridges for d in b.dependencies {(d): true}}
+		repositories: {for _, b in H.bridges for r in b.repositories {(r.url): {for g in r.groups {(g): true}}}}
 	}
 	_package: =~"^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$"
 	_health: {
@@ -428,10 +464,17 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 		if H.mode == "terminal" && H.package != "" {
 			"android_surface.cue": {seed: false, text: H._surface}
 		}
-		for path, tmpl in [if H.mode == "terminal" {{_terminal, if H.autofill {_terminalFill}, if H._health.on {_terminalHealth}}}, _template][0] if path != "sign-release.sh" || H.release != null if path != "bayt.cue" || H._bayt {
+		for path, tmpl in [if H.mode == "terminal" {{_terminal, if H.autofill {_terminalFill}, if H._health.on {_terminalHealth}, if H._bridged.on {_terminalBridges}}}, _template][0] if path != "sign-release.sh" || H.release != null if path != "bayt.cue" || H._bayt {
 			let source = [if path == "sign-release.sh" && H._sops {_signSops}, tmpl][0]
 			let permissions = strings.Join([for t in H._health.read {"    <uses-permission android:name=\"android.permission.health.\(_healthPermissions[t])\" />\n"}], "")
-			let healthy = strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(source,
+			let bridged = strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(source,
+				"<!--__BRIDGE_PERMISSIONS__-->\n", strings.Join([for p, _ in H._bridged.permissions {"    <uses-permission android:name=\"\(p)\" />\n"}], ""), -1),
+				"//__BRIDGE__\n", [if H._bridged.on {_bridgeBridge}, ""][0], -1),
+				"//__BRIDGES__\n", strings.Join([for n, b in H.bridges {"        \"\(n)\" to Declared(listOf(\(strings.Join([for p in b.permissions {"\"\(p)\""}], ", "))), ::\(b.class)),\n"}], ""), -1),
+				"//__BRIDGE_SOURCES__\n", [if H._bridged.on {"            // The app's own native code (android.json's `bridges`).\n            kotlin.directories.add(\"../bridges\")\n"}, ""][0], -1),
+				"//__BRIDGE_DEPENDENCIES__\n", strings.Join([for d, _ in H._bridged.dependencies {"    implementation(\"\(d)\")\n"}], ""), -1),
+				"//__BRIDGE_REPOSITORIES__\n", strings.Join([for u, gs in H._bridged.repositories {"        exclusiveContent {\n            forRepository { maven(\"\(u)\") }\n            filter {\(strings.Join([for g, _ in gs {" includeGroupAndSubgroups(\"\(g)\")"}], ";")) }\n        }\n"}], ""), -1)
+			let healthy = strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(bridged,
 				"<!--__HEALTH_PERMISSIONS__-->\n", [if H._health.on {permissions + _healthQueries}, ""][0], -1),
 				"<!--__HEALTH__-->\n", [if H._health.on {_healthManifest}, ""][0], -1),
 				"//__HEALTH__\n", [if H._health.on {_healthBridge}, ""][0], -1),

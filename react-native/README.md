@@ -4,7 +4,7 @@ This is an ARM64 Android host for a generated Mecha web app, drawn by React Nati
 
 QuickJS runs the app's pinned Omnishell, DOM and handlers. The Android compiler turns that DOM and CSS into the same card JSON as the default host. Hermes runs React, which turns the card into Fabric views instead of mounting DivKit or a WebView. Gestures and typing return to QuickJS by element ID.
 
-The two hosts differ in one Kotlin file. `bin/pronto-android` writes the default Android project, then [`apply.cjs`](apply.cjs) puts [`Screen.kt`](Screen.kt) in place of the template's DivKit one. The activity, links, full screen, unlock, storage, audio, passkeys, autofill, Health Connect and the scenario driver are the template's own.
+The two hosts differ in one Kotlin file. `bin/pronto-android` writes the default Android project, then [`apply.cjs`](apply.cjs) puts [`Screen.kt`](Screen.kt) in place of the template's DivKit one. The activity, links, full screen, unlock, storage, audio, passkeys, autofill, Health Connect, the bridges to an app's own native code and the scenario driver are the template's own.
 
 ## Build in an app
 

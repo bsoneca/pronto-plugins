@@ -35,6 +35,7 @@ android {
     sourceSets {
         getByName("main") {
             assets.srcDirs("src/main/assets", "../../shell", "build/generated/terminal")
+//__BRIDGE_SOURCES__
         }
         // A stylesheet that @imports another is shipped with the import inlined (bundle.ts): its copy is an asset of
         // the build type, which outranks main, whose ../../shell holds the original (a duplicate inside main is refused).
@@ -109,6 +110,7 @@ dependencies {
     implementation("com.github.bumptech.glide:glide:5.0.7") { exclude(group = "androidx.fragment", module = "fragment") }
     implementation("com.caverock:androidsvg-aar:1.4")
 //__HEALTH_DEPENDENCY__
+//__BRIDGE_DEPENDENCIES__
     testImplementation("junit:junit:4.13.2")
     // The real org.json: the platform's is a stub in a JVM test (AskTest reads and writes JSON).
     testImplementation("org.json:json:20250517")

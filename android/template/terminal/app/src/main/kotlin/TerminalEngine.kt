@@ -213,6 +213,7 @@ class TerminalEngine(
             null
         }
 //__HEALTH__
+//__BRIDGE__
         // The answer of an async question (settled): its promise's value, or why it was rejected.
         qjs.function("__native_answer") { a ->
             val answer = answers.remove((a[0] as Number).toLong())
