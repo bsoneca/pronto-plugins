@@ -107,7 +107,17 @@ export function leavingState(plan, facts) {
   return { logins, runners, running, unknown, stray: running.filter((l) => !runners.some((r) => r.login === l)) };
 }
 
-/** What pgrep -u said of a login: `code` its exit status, `exists` whether the account is on the machine. Only exit 0 is a process and only exit 1 is none; an account the machine no longer has can have no process run as it (none), and any other failure is `unknown`. */
+/**
+ * Whether an account is on the machine, from `dscl . -read /Users/<login> UniqueID`: its success is yes; only its answer that the record is not there (eDSRecordNotFound, DS error -14136) is no;
+ * any other failure (the directory service down, a timeout) is `'unknown'`, never taken for "gone".
+ */
+export const dsclExists = (ok, text) => (ok ? true : /eDSRecordNotFound|-14136/.test(String(text)) ? false : 'unknown');
+
+/**
+ * What pgrep -u said of a login: `code` its exit status, `exists` (dsclExists) whether the account is on the machine. Only exit 0 is a process and only exit 1 is none. Another failure for an account
+ * the machine no longer has counts as none: a process keeps its uid after its account is deleted and would then run without the filter, but an unknown login in the rules would fail the whole anchor,
+ * so the filter is let go. Any other failure, an unknown `exists` too, is `'unknown'`.
+ */
 export const pgrepVerdict = (code, exists) => (code === 0 ? true : code === 1 ? false : exists === false ? false : 'unknown');
 
 /** What a refusal to drop an account that still runs says: nothing changed, and how to stop it (its daemon's plist too, or it comes back at boot). */

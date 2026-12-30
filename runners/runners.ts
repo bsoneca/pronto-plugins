@@ -9,7 +9,7 @@
 // What it applies is plans[<setup>] (host.cue) of setups[<setup>] (setups.cue), never a value of its
 // own; what to do, given what it finds, is plan.js's. Every kubectl and helm call names the plan's
 // context, never the current one. Applying again changes only what differs.
-import { absoluteTool, allocateUids, configCommand, gatedByBusy, daemonSkipped, filterDecision, hostSteps, inspectAccount, leavingLogins, loadedRulesOk, pgrepVerdict, needsSudo, pfHeld, printedStep, removeDecision, sharers, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
+import { absoluteTool, allocateUids, configCommand, gatedByBusy, daemonSkipped, filterDecision, hostSteps, inspectAccount, leavingLogins, dsclExists, loadedRulesOk, pgrepVerdict, needsSudo, pfHeld, printedStep, removeDecision, sharers, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
 
 const root = Deno.realPathSync(new URL("..", import.meta.url).pathname);
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -276,7 +276,8 @@ if (plan.host) {
     const running: Record<string, boolean | string> = {};
     for (const l of installed ? leavingLogins(installed, plan) as string[] : []) {
       const o = await run("pgrep", ["-u", l]);
-      running[l] = pgrepVerdict(o.code, (await run("dscl", [".", "-read", `/Users/${l}`, "UniqueID"])).ok);
+      const d = await run("dscl", [".", "-read", `/Users/${l}`, "UniqueID"]);
+      running[l] = pgrepVerdict(o.code, dsclExists(d.ok, `${d.out} ${d.err}`));
     }
     return { installed, daemonUser, running };
   };

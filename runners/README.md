@@ -279,7 +279,7 @@ jobs:
 
 ### Proving the packet filter (not proven here: the owner decides)
 
-Nothing above was loaded on a machine. After the first `pr` account is applied (`<pr>` its login, `<uid>` its uid, `<base>` its `portBase`, `<end>` the last port of its range), as an administrator, each with its expected result:
+Nothing above was loaded on a machine. `tests/unit/probes.js`'s `pfVerdict` is a MODEL of pf, not pf: it reads the plan's rules in order, takes the first `quick` rule that matches a packet, and the cases in `tests/unit/runners.cue` pass a pr job's own-stack traffic (the SYN, and the SYN-ACK and data back, over 127.0.0.1, ::1 and the LAN address, and a public host on en0) and refuse the rest; the live version is the list below. After the first `pr` account is applied (`<pr>` its login, `<uid>` its uid, `<base>` its `portBase`, `<end>` the last port of its range), as an administrator, each with its expected result:
 
 1. pf is enabled: `sudo pfctl -s info | head -1` says `Status: Enabled`.
 2. The main ruleset evaluates the anchor and nothing earlier passes lo0 first: `sudo pfctl -sr` lists `anchor "com.apple/*" all`, and no `pass quick` on lo0 (or on all interfaces) before it.

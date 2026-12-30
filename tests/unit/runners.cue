@@ -930,12 +930,28 @@ cases: {
 		{call: "runners.daemonSkipped", args: [_rnPf, {do: "daemon", name: "own"}, true], expect: false, why: "the applier's own runner has no pr account"},
 		{call: "runners.daemonSkipped", args: [_rnPf, {do: "hook", name: "pr-a"}, true], expect: false},
 	]}
+	// A MODEL of pf (tests/unit/probes.js pfVerdict), not pf: the plan's rules read in order, the first quick rule that matches decides. Nothing is loaded; the live version is the README's root checks.
+	"the rules let a pr account's job reach its own stack and its SYN-ACK and data go back, over IPv4, IPv6 and the Mac's LAN address, and a public host on en0": {suite: "runners", steps: [
+		for n, p in _pfPass {{call: "probe.pfVerdict", args: [_rnPf.pf.rules.text, p], expect: "pass", why: n}},
+	]}
+	"the rules refuse a pr account's job the owner's ports, another account's range, UDP outside its range, and any LAN, CGNAT or IPv6 address by another interface": {suite: "runners", steps: [
+		for n, p in _pfRefused {{call: "probe.pfVerdict", args: [_rnPf.pf.rules.text, p], expect: "block", why: n}},
+	]}
+	"the same packets from the owner's user are not touched by any rule": {suite: "runners", steps: [
+		for n, p in _pfRefused {{call: "probe.pfVerdict", args: [_rnPf.pf.rules.text, p & {user: "bruno"}], expect: "pass", why: n}},
+		for n, p in _pfPass {{call: "probe.pfVerdict", args: [_rnPf.pf.rules.text, p & {user: "bruno"}], expect: "pass", why: n}},
+	]}
 	"pgrep's answer: only exit 0 is a process and only exit 1 is none; a missing account has none; any other failure refuses, apply and remove alike": {suite: "runners", steps: [
 		{call: "runners.pgrepVerdict", args: [0, true], expect: true},
 		{call: "runners.pgrepVerdict", args: [1, true], expect: false},
 		{call: "runners.pgrepVerdict", args: [2, false], expect: false, why: "the account is gone, so nothing runs as it"},
 		{call: "runners.pgrepVerdict", args: [2, true], expect: "unknown"},
 		{call: "runners.pgrepVerdict", args: [127, true], expect: "unknown"},
+		{call: "runners.pgrepVerdict", args: [2, "unknown"], expect: "unknown", why: "pgrep and dscl both failed: the account is not taken for gone"},
+		{call: "runners.dsclExists", args: [true, ""], expect: true},
+		{call: "runners.dsclExists", args: [false, "<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)"], expect: false},
+		{call: "runners.dsclExists", args: [false, "<dscl_cmd> DS Error: -14009 (eDSServerTimeout)"], expect: "unknown"},
+		{call: "runners.dsclExists", args: [false, ""], expect: "unknown"},
 		{call: "runners.filterDecision", args: [_rnPfLess, {installed: _rnPf.pf.rules.text, daemonUser: {}, running: {"ci-pr-b": "unknown"}}]},
 		{get: "do", expect: "refuse"},
 		{call: "runners.removeDecision", args: [_rnPfLess, {installed: _rnPf.pf.rules.text, daemonUser: {}, running: {"ci-pr-b": "unknown"}}]},
@@ -1405,6 +1421,26 @@ _rnLoaded: strings.Join([
 	"block return out quick on lo0 proto tcp from any to any user = 513 flags S/SA",
 	"",
 ], "\n")
+_pk: {user: *"ci-pr-a" | string, iface: *"lo0" | string, family: *4 | int, proto: *"tcp" | string, dst: string, dport: int, flags: *"S" | string}
+_lan: "192.168.1.20"
+// What the account's own stack sees: the SYN to its port, then the stack's SYN-ACK and data back to the client's ephemeral port, over each address that lo0 delivers.
+_pfPass: {
+	for a, f in {"127.0.0.1": 4, "::1": 6, (_lan): 4} for k, fl in {syn: "S", synack: "SA", data: "A"} {
+		"\(k) over \(a) on lo0": _pk & {dst: a, family: f, flags: fl, dport: [if k == "syn" {41005}, 53211][0]}
+	}
+	"a connection to a public IPv4 address on en0": _pk & {iface: "en0", dst: "140.82.112.3", dport: 443}
+}
+_pfRefused: {
+	"the owner's Ollama on 127.0.0.1": _pk & {dst: "127.0.0.1", dport: 11434}
+	"the owner's Ollama on ::1": _pk & {dst: "::1", family: 6, dport: 11434}
+	"another account's range on 127.0.0.1": _pk & {dst: "127.0.0.1", dport: 42005}
+	"another account's range on ::1": _pk & {dst: "::1", family: 6, dport: 42005}
+	"UDP outside its range on lo0": _pk & {dst: "127.0.0.1", proto: "udp", dport: 5353, flags: ""}
+	"a LAN address on en1": _pk & {iface: "en1", dst: _lan, dport: 11434}
+	"a CGNAT address on en1": _pk & {iface: "en1", dst: "100.64.0.7", dport: 443}
+	"an IPv6 address on en1": _pk & {iface: "en1", dst: "2001:db8::1", family: 6, dport: 443}
+	"the Mac's own LAN address on lo0, outside its range": _pk & {dst: _lan, dport: 11434}
+}
 _rnPfSeen: {"pr-a": _rnDone, "pr-b": _rnDone, "pr-c": _rnDone, "own": _rnAgent, "@pf": current: *true | bool}
 // The lock's folder, and the manifest the install recorded beside it, standing in a scratch folder.
 _rnDir: "/Library/Application Support/pronto-runners/shop-pr/runner"
