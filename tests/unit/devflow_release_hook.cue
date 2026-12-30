@@ -25,15 +25,15 @@ _released: {
 	without: {[string]: true}
 	out: [for k, w in _released if without[k] == _|_ for l in w {l}]
 }
-_all: (#wrote & {without: {}}).out
+_allReleased: (#wrote & {without: {}}).out
 
 cases: {
 	"a release moves only the app's issues it holds, and files the removal due": {suite: "devflow", steps: [
-		{call: "releasedrun.run", args: [{}], holds: {wrote: _all, most: 4, said: [
+		{call: "releasedrun.run", args: [{}], holds: {wrote: _allReleased, most: 4, said: [
 			"#14 Merged → Done", "#12 Merged → Live", "#11 Merged → Live", "#5 Live → Done", "#4 Merged → Live", "#2 Merged → Live", "#1 Merged → Done", "#7 no longer waits for a release (#7 released)",
 			"bell: filed #15 Remove flag bell from shop (flip ACME-10 Done 2026-01-01T00:00:00Z)",
 		]}, why: "a flagless fix ends (from Live too), a flagged one and one also in the infra, design or plugins module go Live; one released pull request of two is enough; a flip whose fix came after the release still waits; one merged after the release, one in no module and one in another app's stay, though the release holds their pull requests; four calls at once, never more"},
-		{call: "releasedrun.run", args: [{pages: 5}], holds: {wrote: _all, under120: true}, why: "the same board in pages of five; the step with the most board calls: past 120 the hook's gate makes it wait a real minute, so a larger seed needs larger pages here"},
+		{call: "releasedrun.run", args: [{pages: 5}], holds: {wrote: _allReleased, under120: true}, why: "the same board in pages of five; the step with the most board calls: past 120 the hook's gate makes it wait a real minute, so a larger seed needs larger pages here"},
 	]}
 
 	"a board that is not read whole is not written": {suite: "devflow", steps: [
@@ -41,7 +41,7 @@ cases: {
 		{call: "releasedrun.run", args: [{fail: "modules/infra/module-issues"}], holds: {wrote: []}, why: "the infra module decides where a flagless issue ends"},
 		{call: "releasedrun.run", args: [{fail: "issues/i3/links"}], holds: {wrote: []}, why: "an issue's links are read before the first write"},
 		{call: "releasedrun.run", args: [{short: 9}], holds: {wrote: []}, why: "Plane says one issue more than it lists, each time"},
-		{call: "releasedrun.run", args: [{short: 1}], holds: {wrote: _all}, why: "once: the list changed while it was read, so it is read again"},
+		{call: "releasedrun.run", args: [{short: 1}], holds: {wrote: _allReleased}, why: "once: the list changed while it was read, so it is read again"},
 	]}
 
 	"an issue that changed since it was read, or cannot be read again, is left for the next release": {suite: "devflow", steps: [
@@ -63,7 +63,7 @@ cases: {
 	"a removal is never filed twice": {suite: "devflow", steps: [
 		{call: "releasedrun.run", args: [{fail: "search"}], holds: {wrote: (#wrote & {without: bell: true}).out}, why: "a search that fails files nothing"},
 		{call: "releasedrun.run", args: [{add: [{n: 15, state: "Cancelled", name: "Remove flag bell from shop"}]}], holds: {wrote: (#wrote & {without: bell: true}).out}, why: "in the app's module, in any state, it was decided already"},
-		{call: "releasedrun.run", args: [{add: [{n: 15, state: "Cancelled", name: "Remove flag bell from shop", modules: []}]}], holds: {wrote: [for l in _all if l != "create Remove flag bell from shop" {l}]}, why: "in no module: finished, not filed again"},
+		{call: "releasedrun.run", args: [{add: [{n: 15, state: "Cancelled", name: "Remove flag bell from shop", modules: []}]}], holds: {wrote: [for l in _allReleased if l != "create Remove flag bell from shop" {l}]}, why: "in no module: finished, not filed again"},
 		{call: "releasedrun.run", args: [{add: [{n: 15, state: "Backlog", name: "Remove flag bell from shop-two", modules: ["other"]}]}], holds: {wrote: [for l in (#wrote & {without: bell: true}).out {l}, for l in (#filed & {n: 16}).out {l}]}, why: "another app's title that holds this one's"},
 	]}
 
