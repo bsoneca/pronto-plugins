@@ -68,10 +68,9 @@ const { window, document, Event, CustomEvent, MutationObserver, HTMLElement, Ele
   `<!doctype html><html lang="en" dir="ltr"><head><base href="${base}/shell/"><title></title></head><body><main id="app"></main></body></html>`,
 );
 keepSelectors(Element);
-const { on, off, fireWindow, dispatchGesture } = windowEvents(g);
+const { on, off, fireWindow } = windowEvents(g, document);
 g.__fireWindow = fireWindow;
-export { dispatchGesture };
-const images = typeof __native_image === "function" ? installImages(HTMLImageElement, Event, __native_image, dispatchGesture) : null;
+const images = typeof __native_image === "function" ? installImages(HTMLImageElement, Event, __native_image) : null;
 g.__onImage = (id, width, height) => images?.answer(id, width, height);
 /** Loads the images on the page that are not loading yet. */
 export const loadImages = () => { if (images) for (const img of document.querySelectorAll("img")) images.loadOf(img); };

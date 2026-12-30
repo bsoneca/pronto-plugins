@@ -20,7 +20,7 @@ const asSheets = (css) => (Array.isArray(css) ? css : css ? [css] : []);
 
 export function linkTaps() {
   const win = pageOf('<a href="/next"><span>next</span></a>');
-  const { on, off, dispatchGesture } = windowEvents(win);
+  const { on, off } = windowEvents(win, win.document);
   const target = win.document.querySelector("span");
   const seen = [];
   const bubble = (e) => seen.push(e.target.localName);
@@ -31,13 +31,65 @@ export function linkTaps() {
   }, { capture: true, once: true });
   target.addEventListener("click", (e) => seen.push(e.defaultPrevented));
   win.document.addEventListener("click", () => seen.push("document"));
-  const tap = () => dispatchGesture(target, new win.CustomEvent("click", { bubbles: true, cancelable: true }));
+  const tap = () => target.dispatchEvent(new win.CustomEvent("click", { bubbles: true, cancelable: true }));
   tap();
   off("click", bubble);
   tap();
   on("click", (e) => e.stopPropagation(), true);
   tap();
   return seen;
+}
+
+/** The listeners a form's submit reaches, in order, on the terminal's DOM; `stopped` stops it on the way down, and
+ * `left` first aborts the signal the page's listeners were added with. */
+export function formSubmit({ stopped = false, left = false, bubbles = true } = {}) {
+  const win = pageOf("<main><form><button>Go</button></form></main>");
+  const { on } = windowEvents(win, win.document);
+  const [main, form] = ["main", "form"].map((s) => win.document.querySelector(s));
+  const seen = [];
+  const page = new AbortController();
+  on("submit", () => seen.push("window, down"), true);
+  on("submit", () => seen.push("window"));
+  form.addEventListener("submit", () => seen.push("form"));
+  form.addEventListener("submit", () => seen.push("form, down"), true);
+  main.addEventListener("submit", () => seen.push("main"), { signal: page.signal });
+  main.addEventListener("submit", (e) => {
+    seen.push("main, down");
+    e.preventDefault();
+    if (stopped) e.stopImmediatePropagation();
+  }, { signal: page.signal, capture: true });
+  if (left) page.abort();
+  const goes = form.dispatchEvent(new win.Event("submit", { bubbles, cancelable: true }));
+  return { seen, goes };
+}
+
+/** What a click on a link reaches when the page also listens through document.defaultView, as a library does. */
+export function viewClicks() {
+  const page = pageOf("<a>Go</a>"), win = {};
+  const { on } = windowEvents(win, page.document);
+  const view = page.document.defaultView, seen = [];
+  const gone = () => seen.push("gone");
+  view.addEventListener("click", gone);
+  view.removeEventListener("click", gone);
+  view.addEventListener("click", () => seen.push("view, down"), true);
+  on("click", (e) => seen.push(e.currentTarget === win ? "window" : "another window"));
+  page.document.querySelector("a").dispatchEvent(new page.CustomEvent("click", { bubbles: true }));
+  return seen;
+}
+
+/** One event sent twice, stopped the first time by a listener that then throws: what is heard, and what is thrown later. */
+export function sentTwice() {
+  const page = pageOf("<main><a>Go</a></main>");
+  windowEvents({}, page.document);
+  const [main, a] = ["main", "a"].map((s) => page.document.querySelector(s));
+  const seen = [], later = [], real = globalThis.setTimeout;
+  a.addEventListener("click", (e) => { e.stopPropagation(); throw new Error("first"); }, { once: true });
+  a.addEventListener("click", () => seen.push("link"));
+  main.addEventListener("click", () => seen.push("main"));
+  const event = new page.CustomEvent("click", { bubbles: true });
+  globalThis.setTimeout = (fn) => { try { fn(); } catch (e) { later.push(e.message); } };
+  try { a.dispatchEvent(event); a.dispatchEvent(event); } finally { globalThis.setTimeout = real; }
+  return { seen, later };
 }
 
 /** What device.sh says with these devices connected (`serial state`) and ANDROID_SERIAL set: "ok" or the refusal. */
@@ -99,7 +151,7 @@ export async function details(body, steps) {
 export function images() {
   const { document, HTMLImageElement, Event } = pageOf('<img id="written" src="a.png"><img id="empty">', "https://app.invalid/shell/");
   const asked = [], heard = [];
-  const { answer, loadOf } = installImages(HTMLImageElement, Event, (id, url) => asked.push({ id, url }), (img, e) => img.dispatchEvent(e));
+  const { answer, loadOf } = installImages(HTMLImageElement, Event, (id, url) => asked.push({ id, url }));
   const says = (img) => [img.complete, img.naturalWidth, img.naturalHeight];
   const hear = (img, name) => { for (const type of ["load", "error"]) img.addEventListener(type, () => heard.push(`${name} ${type}`)); };
   const written = document.querySelector("#written"), empty = document.querySelector("#empty");

@@ -314,6 +314,21 @@ cases: {
 		{call: "android.linkTaps", args: [], expect: ["/next", true, "document", "span", false, "document"]},
 	]}
 
+	"a form's submit goes from the window down to the form and back up, so a page may stop it there, and none whose signal aborted": {suite: "android", steps: [
+		{call: "android.formSubmit", args: [], expect: {seen: ["window, down", "main, down", "form, down", "form", "main", "window"], goes: false}},
+		{call: "android.formSubmit", args: [{stopped: true}], expect: {seen: ["window, down", "main, down"], goes: false}},
+		{call: "android.formSubmit", args: [{left: true}], expect: {seen: ["window, down", "form, down", "form", "window"], goes: true}},
+		{call: "android.formSubmit", args: [{bubbles: false}], expect: {seen: ["window, down", "main, down", "form, down", "form"], goes: false}},
+	]}
+
+	"a page that listens through document.defaultView listens on the window, whose own listeners still hear every event": {suite: "android", steps: [
+		{call: "android.viewClicks", args: [], expect: ["view, down", "window"]},
+	]}
+
+	"a listener that throws keeps the event from no other, and an event stopped once is heard when it is sent again": {suite: "android", steps: [
+		{call: "android.sentTwice", args: [], expect: {seen: ["link", "link", "main"], later: ["first"]}},
+	]}
+
 	"a selector compiled once answers as linkedom does, also after the page changed": {suite: "android", steps: [
 		{call: "android.selectors", args: [
 			#"<div id="a" class="on"><p>1</p><p class="x" lang="pt">2</p><section><p>3</p></section></div><div id="b"><p>4</p><i></i></div>"#,

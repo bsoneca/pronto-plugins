@@ -1,7 +1,7 @@
 // What a browser does for an <img>, which linkedom leaves out: the host loads the picture (`ask`, an id and an
 // address) and answers with its size, or 0 by 0 when it cannot be loaded. The answer sets complete, naturalWidth
 // and naturalHeight, and fires load or error.
-export function installImages(Image, Event, ask, fire) {
+export function installImages(Image, Event, ask) {
   const loads = new WeakMap(); // the latest load of each image
   const waiting = new Map();
   let next = 1;
@@ -22,7 +22,7 @@ export function installImages(Image, Event, ask, fire) {
     waiting.delete(id);
     if (!img || loads.get(img) !== load) return; // the image has another source by now
     Object.assign(load, { done: true, width, height });
-    fire(img, new Event(width ? "load" : "error"));
+    img.dispatchEvent(new Event(width ? "load" : "error"));
   };
   // An image the page wrote as HTML starts here, when it is first drawn or asked about.
   const loadOf = (img) => {
