@@ -192,7 +192,8 @@ def parts():
     painted('parts', [('Late', 0.5, 0.5, (255, 200, 0))])
     # The bar's logo is an SVG background, its icon a mask in the bar's own white, open at the right, and the dot a ::before.
     bar, amber, green = (29, 42, 68), (255, 176, 0), (0, 255, 0)
-    at = painted('bar', [('Tick', 0.25, 0.5, (255, 255, 255)), ('Tick', 0.75, 0.5, bar)])
+    at = painted('bar', [('Tick', 0.25, 0.5, (255, 255, 255)), ('Tick', 0.75, 0.5, bar),
+        ('Badge', 0.5, 0.5, (255, 0, 0)), ('Badge', 0.5, 0.2, (255, 255, 255)), ('Badge', 0.5, 0.8, (255, 255, 255))])
     y = sum(find('Tick')[1::2]) // 2
     row = {x: at(int(x * density()), y) for x in (18, 30, 98, 114, 128)}
     assert all(near(row[x], want) for x, want in zip(row, (bar, amber, amber, bar, green))), f'the bar is {row}'
