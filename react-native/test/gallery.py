@@ -197,6 +197,12 @@ def parts():
     row = {x: at(int(x * density()), y) for x in (18, 30, 98, 114, 128)}
     assert all(near(row[x], want) for x, want in zip(row, (bar, amber, amber, bar, green))), f'the bar is {row}'
     print('ok   the bar has its logo, its icon and its dot', flush=True)
+    # The status bar goes on in the page's colour, and its icons are dark over it.
+    at = pixels(shot('status'))
+    height = int(re.search(r'type=statusBars frame=\[\d+,\d+\]\[\d+,(\d+)\]', shell('dumpsys', 'window')).group(1))
+    dark = sum(max(at(x, y)) < 140 for x in range(0, 1080, 3) for y in range(0, height, 3))
+    assert near(at(2, 2), (252, 250, 247), 3) and dark > 20, f'the status bar is {at(2, 2)} with {dark} dark points'
+    print('ok   the status bar has the page\'s colour and dark icons', flush=True)
     # A question opens by its summary, and the one of its name that was open closes.
     tap(find('▸ First question'))
     heard('q1 true, q2 false')

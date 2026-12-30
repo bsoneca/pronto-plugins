@@ -39,6 +39,9 @@ export function linkTaps() {
   return seen;
 }
 
+/** The colour each of these sheets gives the page. */
+export const canvases = (sheets, scheme) => sheets.map((css) => render("<p>a</p>", css, { scheme }).card.pronto_canvas);
+
 /** What is asked of the host for each picture drawn for a box, in the page's order. */
 export function pictures(body, css, opts) {
   const found = [];

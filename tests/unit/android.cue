@@ -409,6 +409,13 @@ cases: {
 		{call: "android.reported", args: ["$"], expect: ["an SVG background of a box with no fixed size | p.a", "mask | p.b"]},
 	]}
 
+	"the colour behind the system bars is the page's own": {suite: "android", steps: [
+		{call: "android.canvases", args: [["body { background: #fafafa }", "html { background: linear-gradient(red, blue), #102030 } body { background: #ffffff }", ""]]},
+		{value: "$", expect: ["#FFFAFAFA", "#FF102030", "#FFFFFFFF"]},
+		{call: "android.canvases", args: [[":root { color-scheme: light dark }"], "dark"]},
+		{value: "$", expect: ["#FF121212"]},
+	]}
+
 	"a sticky element is drawn in its place, and the host is told how near the window's edge it may come": {suite: "android", steps: [
 		{call: "android.render", args: [#"<header>a</header><p class="foot">b</p><p class="none">c</p>"#, "header { position: sticky; top: 1em } .foot { position: sticky; inset-block-end: 12px } .none { position: sticky } body::before { content: \"\"; display: block; height: 52px; background: #000000; position: sticky; inset-block-start: 0 }"]},
 		{keep: "page"},
