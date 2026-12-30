@@ -425,6 +425,13 @@ cases: {
 		{value: "$", expect: ["#FF121212"]},
 	]}
 
+	"a grid's only item is placed down its box as well as across, and several start at its top": {suite: "android", steps: [
+		{call: "android.render", args: [#"<div class="a"><i></i></div><div class="b"><i></i><i></i></div><div class="c"><i></i><i></i></div><div class="d"><i></i></div>"#, "div { display: grid; height: 48px } i { display: block; width: 24px; height: 24px; background: #ff0000 } .a, .b { place-items: center } .c { place-content: center } .d { align-items: end }"]},
+		{get: "items"},
+		{map: {get: "content_alignment_vertical"}},
+		{value: "$", expect: ["center", null, "center", "bottom"]},
+	]}
+
 	"a sticky element is drawn in its place, and the host is told how near the window's edge it may come": {suite: "android", steps: [
 		{call: "android.render", args: [#"<header>a</header><p class="foot">b</p><p class="none">c</p>"#, "header { position: sticky; top: 1em } .foot { position: sticky; inset-block-end: 12px } .none { position: sticky } body::before { content: \"\"; display: block; height: 52px; background: #000000; position: sticky; inset-block-start: 0 }"]},
 		{keep: "page"},
