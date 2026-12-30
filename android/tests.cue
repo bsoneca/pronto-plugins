@@ -18,7 +18,9 @@ launchStarts: strings.Contains(_t.surface.rules.launch.android.cmds[3].do, "am s
 _miseConf: _t.files[".config/mise/conf.d/android.toml"].text
 misePins: strings.Contains(_miseConf, "[tools.\"http:gradle\"]\nversion = \"9.6.0\"\n") & strings.Contains(_miseConf, "bin_path = \"gradle-9.6.0/bin\"") & true
 miseNoBareGradle: strings.Contains(_miseConf, "\ngradle = ") & false
-sayJsonRules: strings.Contains(_t.files[".say.json"].text, "\"platform\": \"android\"") & true
+// Pronto rewrites .say.json whole, so the rules live in the layer above it.
+sayRules: strings.Contains(_t.files[".say.yml"].text, "\"platform\": \"android\"") & true
+sayJsonIsProntos: [for p, _ in _t.files if p == ".say.json" {p}] & []
 
 // The Kotlin sources land under the id's package path, filled with it.
 _engine: _t.files["android/app/src/main/kotlin/dev/pronto/emit/HostEngine.kt"]
@@ -201,3 +203,23 @@ healthBridged: strings.Contains(_healthy.files["android/app/src/main/kotlin/dev/
 healthDeclared: strings.Contains(_healthy.files["android/app/src/main/kotlin/dev/pronto/emit/Health.kt"].text, "listOf<String>(\"SleepSession\", \"Distance\")") & strings.Contains(_healthy.files["android/app/src/main/kotlin/dev/pronto/emit/Health.kt"].text, "listOf<String>(\"com.example.watch\")") & true
 healthNeedsOrigins: [if (#Host & {app: "emit", health: {read: ["SleepSession"], origins: []}}).health == _|_ {"refused"}, "accepted"][0] & "refused"
 healthUnknownTypeRefused: [if (#Host & {app: "emit", health: {read: ["Nope"], origins: ["com.example.watch"]}}).health == _|_ {"refused"}, "accepted"][0] & "refused"
+
+// An app whose module holds bayt builds and tests through android/bayt.cue's targets, once the web program is
+// bundled and digested; one without it, and a vault, call Gradle and get no bayt.cue.
+_bayted: #Host & {app: "emit", bayt: true}
+_baytCmds: {for verb, last in {build: "apk", test: "unit-test"} {(verb): {
+	let cmds = _bayted.surface.rules[verb].android.cmds
+	bundles: strings.Contains(cmds[0].do, "android/terminal/bundle.ts") & true
+	digests: strings.Contains(cmds[1].do, "android/terminal/inputs.ts") & true
+	runs:    cmds[2].do & "cd android; bayt-task \(last)"
+}}}
+baytLaunchInstallsIt: strings.Contains(_bayted.surface.rules.launch.android.cmds[4].do, "adb install -r android/app/build/outputs/apk/debug/app-debug.apk") & true
+baytStaysLocal: strings.Count(_bayted.files["android/bayt.cue"].text, "remote: \"none\"") & 2
+noBaytNoProject: [for h in [_term, #Host & {app: "emit", mode: "vault", bayt: true}] for p, _ in h.files if p == "android/bayt.cue" {p}] & []
+
+// android.json's renderer: React Native needs the NDK and draws the terminal only; any other name is refused.
+_rn: #Host & {app: "emit", renderer: "react-native"}
+rnSetsUpTheNdk: strings.Contains(_rn.surface.rules.setup."android-sdk".cmds[1].do, "\"ndk;27.1.12297006\" \"cmake;3.22.1\"") & true
+divkitNeedsNoNdk: strings.Contains(_term.surface.rules.setup."android-sdk".cmds[1].do, "ndk;") & false
+rnVaultRefused: [if (#Host & {app: "emit", mode: "vault", renderer: "react-native"}).mode == _|_ {"refused"}, "accepted"][0] & "refused"
+rendererRefused: [if (#Host & {app: "emit", renderer: "webview"}).renderer == _|_ {"refused"}, "accepted"][0] & "refused"

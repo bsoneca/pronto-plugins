@@ -23,5 +23,43 @@ cd "$here"
 package=$(sed -n 's/^package[[:space:]]\{1,\}\([a-z][a-z0-9_]*\)[[:space:]]*$/\1/p' "$app/program.cue" 2>/dev/null | head -n 1)
 config="{}"
 [ -f "$app/android/android.json" ] && config=$(tr -d '\n\t' < "$app/android/android.json")
-./saytw --script tools.nu cue export ./android/export -t "app=$name" -t "label=$label" -t "mode=$mode" -t "base=$base" -t "package=$package" -t "config=$config" -e files --out json > "$files"
+# bayt's targets need its `cache: remote` (0.81).
+bayt=false
+minor=$(tr -d '\n' < "$app/cue.mod/module.cue" 2>/dev/null | sed -n 's/.*bonisoft3\/bayt@v0"[^"]*"v0\.\([0-9]*\)\..*/\1/p') || minor=
+[ "${minor:-0}" -lt 81 ] || bayt=true
+./saytw --script tools.nu cue export ./android/export -t "app=$name" -t "label=$label" -t "mode=$mode" -t "base=$base" -t "package=$package" -t "config=$config" -t "bayt=$bayt" -e files --out json > "$files"
+# The host's rules are written to .say.yml, which sayt unifies with the app's own .say.yaml and .say.toml: a rule two
+# of them name stops every verb there. An app that kept a copy of the host's rules by hand is told which to delete,
+# before anything is written.
+command -v jq >/dev/null || { echo "pronto-android: jq is not on the PATH" >&2; exit 2; }
+if [ -f "$app/.say.yml" ] && ! jq empty "$app/.say.yml" 2>/dev/null; then
+	echo "pronto-android: $app/.say.yml is the app's own YAML, and the host writes that file: move its rules to .say.yaml" >&2
+	exit 2
+fi
+rules=$(jq -c '.[".say.yml"].text | fromjson | [.say | to_entries[] | .key as $verb | .value.rulemap | keys[] | ["say", $verb, "rulemap", .]]' "$files")
+set --
+[ ! -f "$app/.say.yaml" ] || set -- "$@" yaml: "$app/.say.yaml"
+[ ! -f "$app/.say.toml" ] || set -- "$@" toml: "$app/.say.toml"
+if [ $# -gt 0 ]; then
+	own=$(./saytw --script tools.nu cue export "$@" --out json) || { echo "pronto-android: $app's .say.yaml or .say.toml cannot be parsed" >&2; exit 2; }
+	clash=$(printf %s "$own" | jq -r --argjson rules "$rules" '. as $own | [$rules[] | select(. as $p | $own | getpath($p) != null) | join(".")] | join(", ")')
+	[ -z "$clash" ] || { echo "pronto-android: delete these rules from $app/.say.yaml or .say.toml, the host writes them to .say.yml: $clash" >&2; exit 2; }
+fi
+renderer=$(printf %s "$config" | jq -r '.renderer // "divkit"')
+if [ "$renderer" = react-native ]; then
+	command -v npm >/dev/null || { echo "pronto-android: the React Native renderer is bundled with Node 22.11 or newer; npm is not on the PATH" >&2; exit 2; }
+	(cd react-native && { [ node_modules/.package-lock.json -nt package-lock.json ] || npm ci --silent; } && npm run --silent bundle) >&2
+fi
+# An older host wrote its rules to .say.json, which a sayt before 0.52 unifies with .say.yml.
+if [ -f "$app/.say.json" ] && jq -e --argjson rules "$rules" '. as $say | any($rules[]; . as $p | $say | getpath($p) != null)' "$app/.say.json" >/dev/null; then
+	jq --argjson rules "$rules" 'delpaths($rules)' "$app/.say.json" > "$files.say"
+	cat "$files.say" > "$app/.say.json"
+	rm -f "$files.say"
+fi
 ./saytw --script tools.nu nu bin/write.nu "$files" "$app"
+# What only the React Native renderer has, so an app that goes back to DivKit keeps none of it. The bundle says the
+# jni folder is the renderer's, not the app's own.
+if [ -f "$app/android/app/src/main/assets/index.android.bundle" ]; then
+	rm -rf "$app/android/app/src/main/jni" "$app/android/app/src/main/assets/index.android.bundle"
+fi
+[ "$renderer" != react-native ] || node react-native/apply.cjs "$app" "$name"

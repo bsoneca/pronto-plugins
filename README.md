@@ -143,7 +143,7 @@ for the app, with this repo's pinned CUE, and writes them:
 
 | Path in the app | |
 | --- | --- |
-| `.say.json` | `setup`, `build`, `test`, `launch` rules, each answering `@android`; sayt merges it with pronto's `.say.yaml` |
+| `.say.yml` | `setup`, `build`, `test`, `launch` rules, each answering `@android`; sayt reads it over pronto's `.say.json` |
 | `.config/mise/conf.d/android.toml` | Temurin JDK, the SDK's cmdline-tools, Gradle |
 | `android/` | the Gradle project from [`android/template`](android/template), its package `dev.pronto.<name>` |
 | `android/android.json` | app-owned terminal configuration, seeded with an empty scenario list |
@@ -873,6 +873,11 @@ has the contract.
 sayt reads one `.say.json` beside pronto's `.say.yaml`, so every host marks it
 `merge`: [`bin/write.nu`](bin/write.nu) merges a host's rules into the file,
 its own lists replaced whole and other hosts' rules kept.
+
+The Android host writes `.say.yml` instead, because a pronto that owns `.say.json`
+(1.48 and later) rewrites it whole and drops the rules. The file is JSON, merged the
+same way, and sayt unifies it with the app's own `.say.yaml`; `bin/pronto-android`
+stops when both name one rule.
 
 ## Checks
 

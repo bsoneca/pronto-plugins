@@ -15,7 +15,7 @@ This contract covers the default terminal, not arbitrary browser APIs or a stand
 ## What it adds
 
 - `android/`: a Gradle project from [`template/`](template), its package `dev.pronto.<name>`.
-- `.say.json` rules `setup`, `build`, `test` and `launch`, each answering `@android`.
+- `.say.yml` rules `setup`, `build`, `test` and `launch`, each answering `@android`. Pronto's `generate` rewrites `.say.json` and leaves this file alone. An app that kept a copy of these rules in its own `.say.yaml` deletes them there: `pronto-android` names each one and writes nothing until then.
 - `.config/mise/conf.d/android.toml`: Temurin JDK, the SDK's cmdline-tools, Gradle.
 - The bridges [a native terminal](../docs/native-terminal.md) names: sealed **storage** for `device` tables (built: SQLite, every value AES-256/GCM under an AndroidKeyStore key, see below), a **Keystore** key behind one biometric prompt (built for the terminal mode, opt-in: see Biometric unlock below), and an **autofill** service that runs the app's handler over its logins (built for both modes; opt-in in the terminal: see Autofill below).
 - `android/android.json` in terminal mode, seeded with an empty scenario list. The legacy vault mode keeps its own `screen.js` and `autofill.json`.
@@ -182,6 +182,12 @@ From a bootstrapped pronto app whose four verbs are green:
 ```
 
 `bin/pronto-android` exports [`host.cue`](host.cue)'s files with this repo's pinned CUE and writes them. The mise steps between are in the [root README](../README.md#pronto-android). The [`pronto-android` skill](../skills/pronto-android/SKILL.md) adds or refreshes the host. Use `./saytw build@android` to build without launching.
+
+**An unchanged app builds nothing.** Where the app's CUE module holds bayt, `build@android`, `launch@android` and `test@android` go through two bayt targets in `android/bayt.cue`, `apk` and `unit-test`: Gradle runs only when an input changed, and a deleted APK is restored. `android/terminal/inputs.ts` first writes `android/.inputs`, a digest of what the APK takes from outside `android/`: `shell/`, ignored files included, the bundle as just built (so omnishell, bound hatches and the machine's local roots), the tools' versions, the user's Gradle properties and the debug key. The APK holds those roots, so the targets ask bayt for no remote cache; do not set `BAYT_CACHE_REMOTE`, which overrides that. This needs bayt 0.81 or newer; with an older one the rules call Gradle. `integrate@android` and `build@android-release` call Gradle directly.
+
+It is a project of its own on purpose. Added to the app's graph (`build: project: targets`), the same two targets made every export of a large program many times bigger.
+
+**The renderer is a setting.** `"renderer": "react-native"` in `android/android.json` draws the cards with [React Native](../react-native) instead of DivKit, with the same commands. `bin/pronto-android` then needs Node 22.11 or newer to write the bundle into the app; building the app does not. Remove the setting and refresh to go back.
 
 `launch@android` runs on the one device connected. With several it refuses and lists them; name one with `ANDROID_SERIAL=<serial> ./saytw launch@android`.
 

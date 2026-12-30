@@ -233,9 +233,21 @@ jobs:
           grep -q '"$here/secrets.mac.enc.yaml" android-release-signing value' "$app/android/sign-release.sh"
           if grep -q gcloud "$app/android/sign-release.sh"; then exit 1; fi
           grep -q -- '--no-daemon .*"\$@"' "$app/android/sign-release.sh"
-          jq -e '.say.build.rulemap["android-release"].platform == "android-release"' "$app/.say.json"
+          jq -e '.say.build.rulemap["android-release"].platform == "android-release"' "$app/.say.yml"
           printf '{"scenarios": [], "release": {"file": "secrets.mac.enc.yaml", "project": "demo-proj"}}\n' > "$app/android/android.json"
           ! ./bin/pronto-android "$app" demo
+      - name: The Android host's rules leave .say.json, and an app that keeps one by hand is told before anything is written
+        run: |
+          app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
+          printf '{"say": {"build": {"rulemap": {"android": {"do": "old"}, "mine": {"do": "x"}}}}}\n' > "$app/.say.json"
+          printf 'say: {build: {rulemap: {android: {do: "mine"}}}}\n' > "$app/.say.yaml"
+          ! ./bin/pronto-android "$app" demo 2> "$app/err"
+          grep -q 'delete these rules from .*: say.build.rulemap.android$' "$app/err"
+          test ! -e "$app/android"
+          rm "$app/.say.yaml"
+          ./bin/pronto-android "$app" demo
+          jq -e '.say.build.rulemap | keys == ["mine"]' "$app/.say.json"
+          jq -e '.say.build.rulemap.android.platform == "android"' "$app/.say.yml"
       - name: Opt an app into the iOS host, then refresh it keeping the app's own config
         run: |
           app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
