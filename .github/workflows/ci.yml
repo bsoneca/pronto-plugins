@@ -794,7 +794,7 @@ jobs:
         working-directory: examples/hello-android
         run: |
           sayt --script tools.nu mise trust .config/mise/conf.d/android.toml
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install java android-sdk gradle
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install java android-sdk http:gradle
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt setup@android
       - name: Run the Kotlin unit tests
         working-directory: examples/hello-android
@@ -832,7 +832,7 @@ jobs:
         run: |
           sayt --script tools.nu mise trust .mise.toml
           sayt --script tools.nu mise trust .config/mise/conf.d/android.toml
-          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install java android-sdk gradle github:denoland/deno github:FiloSottile/mkcert github:bonisoft3/omnishell
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install java android-sdk http:gradle github:denoland/deno github:FiloSottile/mkcert github:bonisoft3/omnishell
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt setup@android
           sayt build@android
           bash "$GITHUB_WORKSPACE/android/test/portability.sh"

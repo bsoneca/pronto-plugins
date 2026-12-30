@@ -13,7 +13,10 @@ platforms: [for verb in ["setup", "build", "test", "launch"] for _, r in _t.surf
 launchInstalls: strings.Contains(_t.surface.rules.launch.android.cmds[1].do, "adb install -r android/app/build/outputs/apk/debug/app-debug.apk") & true
 buildsWithMiseGradle: strings.Contains(_t.surface.rules.build.android.cmds[0].do, "run-mise exec -- gradle ") & true
 launchStarts: strings.Contains(_t.surface.rules.launch.android.cmds[2].do, "am start -S -n dev.pronto.emit/.MainActivity") & true
-misePins: strings.Contains(_t.files[".config/mise/conf.d/android.toml"].text, "gradle = \"9.6.0\"") & true
+// Gradle's backend is named, so an app that disables mise's aqua backend installs what its lockfile holds.
+_miseConf: _t.files[".config/mise/conf.d/android.toml"].text
+misePins: strings.Contains(_miseConf, "[tools.\"http:gradle\"]\nversion = \"9.6.0\"\n") & strings.Contains(_miseConf, "bin_path = \"gradle-9.6.0/bin\"") & true
+miseNoBareGradle: strings.Contains(_miseConf, "\ngradle = ") & false
 sayJsonRules: strings.Contains(_t.files[".say.json"].text, "\"platform\": \"android\"") & true
 
 // The Kotlin sources land under the id's package path, filled with it.
