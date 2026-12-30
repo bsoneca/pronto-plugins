@@ -519,12 +519,12 @@ if (plan.host) {
         held.add(step.name);
         continue;
       }
-      if (r.user && quiescing.includes(step.do)) for (const n of sharers(plan, step, leavingRunners)) needsRestart.add(n);
       if (gatedByBusy(step) && await busy(r, step.name)) {
         say(`${step.name}: running a job; left as it is (apply again once it is idle)`);
         held.add(step.name);
         continue;
       }
+      if (r.user && quiescing.includes(step.do)) for (const n of sharers(plan, step, leavingRunners)) needsRestart.add(n);
       switch (step.do) {
         case "install": {
           say(`${step.name}: actions/runner into ${r.dir}`);
@@ -637,13 +637,13 @@ if (plan.host) {
     for (const n of needsRestart) {
       const x = runners[n];
       if (held.has(n)) continue;
+      if (await busy(x, n)) { say(`${n}: running a job after its account was stopped for another runner; its daemon is left as it is (apply again once it is idle)`); continue; }
       if (pfSkipped && plan.pf?.accounts.includes(x.user)) {
         // Not started while the filter is skipped; its daemon is unloaded too, so it does not stay half-running, and the next apply starts it.
         say(`${n}: its daemon is unloaded: the packet filter was left as it is (the next apply starts it)`);
         await exec(await commands(n, "unload-daemon"));
         continue;
       }
-      if (await busy(x, n)) { say(`${n}: running a job after its account was stopped for another runner; its daemon is left as it is (apply again once it is idle)`); continue; }
       say(`${n}: ${daemonKind} ${x.service.label} started again (its account was stopped for another runner)`);
       await exec(await commands(n, "daemon"));
     }
