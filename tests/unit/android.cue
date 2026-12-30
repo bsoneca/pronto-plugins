@@ -876,6 +876,12 @@ cases: {
 		{call: "android.sceneFault", args: [[{tag: "audio", key: "u", attrs: {clip: "x", volume: 2}}]], matches: "volume is 0..1"},
 	]}
 
+	"an element's place is its own view or the nearest around it, with its scroll margins, and none when it is not drawn": {suite: "android", steps: [
+		{call: "android.place", args: [#"<main id="m"><h2 id="h">a</h2></main>"#, "h2 { scroll-margin-block-start: 3em; font-size: 20px }", "#h"], expect: {at: ["h", "m", "body"], top: 60, bottom: 0}},
+		{call: "android.place", args: [#"<p id="p">a <b id="b">b</b></p>"#, "b { scroll-margin: 4px 0 8px }", "#b"], expect: {at: ["p", "body"], top: 4, bottom: 8}, why: "a word in a line of text has no view of its own"},
+		{call: "android.place", args: [#"<main id="m" hidden><p id="p">a</p></main>"#, "", "#p"], expect: {at: []}},
+	]}
+
 	"a summary opens and closes its details, one of a name at a time, and each change is told once": {suite: "android", steps: [
 		{call: "android.details", args: [#"<details id="a" name="faq"><summary><b>A</b></summary><summary id="late">not its summary</summary></details><details id="b" name="faq"><summary>B <a href="/x">link</a></summary></details><details id="c"><summary>C</summary></details>"#, ["#c summary", "#a b", "#b summary", "#b a", "#late", "prevented #a summary", "twice #a", "#b summary"]]},
 		{value: "$", expect: {

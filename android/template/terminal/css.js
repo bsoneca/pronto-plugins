@@ -658,6 +658,7 @@ const ALIAS = {};
     ALIAS["margin-" + l] = "margin-" + p;
     ALIAS["padding-" + l] = "padding-" + p;
     ALIAS["inset-" + l] = p;
+    ALIAS["scroll-margin-" + l] = "scroll-margin-" + p;
     for (const k of ["width", "style", "color"]) ALIAS["border-" + l + "-" + k] = "border-" + p + "-" + k;
   }
   const sz = { "block-size": "height", "inline-size": "width", "min-block-size": "min-height", "min-inline-size": "min-width", "max-block-size": "max-height", "max-inline-size": "max-width" };
@@ -680,6 +681,7 @@ const box4 = (v) => {
 const LONG = {
   margin: SIDES.map((s) => "margin-" + s),
   padding: SIDES.map((s) => "padding-" + s),
+  "scroll-margin": SIDES.map((s) => "scroll-margin-" + s), "scroll-margin-block": ["scroll-margin-top", "scroll-margin-bottom"],
   "margin-block": ["margin-top", "margin-bottom"], "margin-inline": ["margin-left", "margin-right"],
   "padding-block": ["padding-top", "padding-bottom"], "padding-inline": ["padding-left", "padding-right"],
   border: [].concat(...SIDES.map((s) => ["width", "style", "color"].map((k) => "border-" + s + "-" + k))),
@@ -715,14 +717,14 @@ function borderSide(tokens) {
 
 function expand(prop, v, set) {
   switch (prop) {
-    case "margin": case "padding": {
+    case "margin": case "padding": case "scroll-margin": {
       const b = box4(splitWs(v));
       SIDES.forEach((s, i) => set(prop + "-" + s, b[i]));
       return;
     }
-    case "margin-block": case "padding-block": {
+    case "margin-block": case "padding-block": case "scroll-margin-block": {
       const t = splitWs(v), b = box4(t);
-      const base = prop.slice(0, prop.indexOf("-"));
+      const base = prop.slice(0, prop.lastIndexOf("-"));
       set(base + "-top", b[0]); set(base + "-bottom", t.length > 1 ? t[1] : t[0]);
       return;
     }
