@@ -876,6 +876,14 @@ cases: {
 		{call: "android.sceneFault", args: [[{tag: "audio", key: "u", attrs: {clip: "x", volume: 2}}]], matches: "volume is 0..1"},
 	]}
 
+	"a summary opens and closes its details, one of a name at a time, and each change is told once": {suite: "android", steps: [
+		{call: "android.details", args: [#"<details id="a" name="faq"><summary><b>A</b></summary><summary id="late">not its summary</summary></details><details id="b" name="faq"><summary>B <a href="/x">link</a></summary></details><details id="c"><summary>C</summary></details>"#, ["#c summary", "#a b", "#b summary", "#b a", "#late", "prevented #a summary", "twice #a", "#b summary"]]},
+		{value: "$", expect: {
+			open: ["c", "a c", "b c", "b c", "b c", "b c", "b c", "c"]
+			heard: ["c open", "a open", "b open", "a closed", "b closed"]
+		}, why: "c has no name, so it stays open; a link in a summary, a second summary, a prevented click and a change taken back open nothing"},
+	]}
+
 	"text as wide as its content is held to its parent's width, in a centred column, a grid and a centred box": {suite: "android", steps: [
 		{call: "android.render", args: [#"<main><p>a</p><section><p>b</p></section><p class="one">c</p><p class="max">d</p></main>"#, "main { display: flex; flex-direction: column; align-items: center } .one { white-space: nowrap } .max { width: max-content }"]},
 		{get: "items.0.items"},

@@ -7,6 +7,7 @@ import { compile, elementOf, idOf } from "../../android/template/terminal/compil
 import { inlineImports, length, parseColor } from "../../android/template/terminal/css.js";
 import { windowEvents } from "../../android/template/terminal/events.js";
 import { keepSelectors } from "../../android/template/terminal/selectors.js";
+import { installDetails } from "../../android/template/terminal/details.js";
 import { installImages } from "../../android/template/terminal/images.js";
 import { sortOnce } from "../../android/template/terminal/sort.js";
 import { atobOf, b64u, btoaOf, credentialOf, errorOf, optionsToJson, unb64u } from "../../native/passkeys.js";
@@ -36,6 +37,25 @@ export function linkTaps() {
   on("click", (e) => e.stopPropagation(), true);
   tap();
   return seen;
+}
+
+/** Which details are open after each click or change, and the toggles heard: `do` is a selector to click, or a function's name. */
+export async function details(body, steps) {
+  const { document, HTMLElement, Event, CustomEvent, MutationObserver } = pageOf(body);
+  installDetails(document, HTMLElement, Event, MutationObserver);
+  const all = [...document.querySelectorAll("details")], heard = [];
+  for (const el of all) el.addEventListener("toggle", (e) => heard.push(`${el.id} ${e.newState}`));
+  const open = [];
+  for (const step of steps) {
+    const el = document.querySelector(step.replace(/^(twice|prevented) /, ""));
+    if (step.startsWith("twice ")) { el.open = !el.open; el.open = !el.open; } else {
+      if (step.startsWith("prevented ")) el.addEventListener("click", (e) => e.preventDefault(), { once: true });
+      el.dispatchEvent(new CustomEvent("click", { bubbles: true, cancelable: true }));
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    open.push(all.filter((d) => d.open).map((d) => d.id).join(" "));
+  }
+  return { open, heard };
 }
 
 /** The lives of images over a host that answers by hand: what was asked for, and what each image said of itself and heard. */

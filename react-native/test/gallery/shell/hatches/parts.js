@@ -1,4 +1,4 @@
-// What an app's own script does with a page: it waits for its pictures before it shows them.
+// What an app's own script does with a page: it waits for its pictures before it shows them, and hears its questions open.
 export default function mount(screen) {
   const at = (id) => screen.querySelector(`#${id}`);
   const names = ["late", "lost"];
@@ -11,5 +11,6 @@ export default function mount(screen) {
     for (const type of ["load", "error"]) img.addEventListener(type, heard, { once: true });
     img.src = name === "late" ? "/shell/img/wide.png" : "/shell/img/none.png";
   }
+  for (const id of ["q1", "q2"]) at(id).addEventListener("toggle", () => { at("log").textContent = `q1 ${at("q1").open}, q2 ${at("q2").open}`; });
   return () => {};
 }
