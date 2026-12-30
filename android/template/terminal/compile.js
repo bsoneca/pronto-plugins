@@ -1266,6 +1266,7 @@ function containerElement(el, st, pctx, C, kind) {
   let items;
   let childCtx;
   let reverse = false;
+  let stacked = false; // a grid of one column
 
   if (kind === "flex") {
     const dir = (p["flex-direction"] || "row").toLowerCase();
@@ -1373,6 +1374,7 @@ function containerElement(el, st, pctx, C, kind) {
         return line;
       });
     } else if (cols <= 1) {
+      stacked = true;
       childCtx = { kind: "col", g: true, avail: b.contentW, ai: p["justify-items"], ji: p["justify-items"], ta: p["text-align"] };
       div.orientation = "vertical";
       if (rowGap) div.item_spacing = round(rowGap);
@@ -1416,6 +1418,11 @@ function containerElement(el, st, pctx, C, kind) {
   const before = generated("before", "_b"), after = generated("after", "_a");
   if (before) items.unshift(before);
   if (after) items.push(after);
+  if (stacked) {
+    // The row of a grid's only item is as high as the grid, so the item is placed down it as well as across.
+    const down = crossAlign(p["align-content"]) || (items.length === 1 ? crossAlign(p["align-items"]) : null);
+    if (down === "center" || down === "end") div.content_alignment_vertical = down === "end" ? "bottom" : "center";
+  }
 
   if (reverse) items.reverse();
   if (kind === "flex") items = autoMarginSpacers(el, items, childCtx.kind === "row", C, id);
