@@ -310,12 +310,18 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 	surface: {
 		// Merged by mise beside the app's own config. mise's android-sdk sets
 		// ANDROID_HOME to its install, so nothing the build reads is global;
-		// Gradle is mise's too, the version AGP 9.4.1 requires.
+		// Gradle is mise's too, the version AGP 9.4.1 requires. Its backend is named:
+		// a bare `gradle` is aqua's in one mise and another's where the app disables
+		// aqua, and a locked mise refuses a backend the lockfile does not hold.
 		miseConf: """
 			[tools]
 			java = "temurin-21.0.12+8.0.LTS"
 			android-sdk = "23.0"
-			gradle = "9.6.0"
+
+			[tools."http:gradle"]
+			version = "9.6.0"
+			url = "https://services.gradle.org/distributions/gradle-{{ version }}-bin.zip"
+			bin_path = "gradle-9.6.0/bin"
 
 			"""
 		// sayt's loop lowers a platform only on release, so these are the
