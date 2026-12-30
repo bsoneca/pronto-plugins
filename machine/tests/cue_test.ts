@@ -361,6 +361,336 @@ Deno.test("an export run at once, outside the pool, is printed from a passing on
   assertEquals((await exp()).stdout, "run 5\n", "a changed input evaluates");
 });
 
+// PRONTO-5357: the key is read before cue runs and again after it, so a file that changes and changes back while cue
+// evaluates has the same key twice, though cue read the changed one. Each case has a fake cue do something to the
+// module in the middle of its run, with the case's own cache folders (never ~/.cache), and checks what is kept.
+const during = async (verb: "export" | "vet", path: "claimed" | "direct", change: string, arg?: string) => {
+  const root = await Deno.makeTempDir();
+  const dir = `${root}/m`;
+  const stores = { CUE_EXPORTED_DIR: `${root}/exported`, CUE_VETTED_DIR: `${root}/vetted` };
+  await Deno.mkdir(`${root}/bin`);
+  await Deno.mkdir(`${dir}/cue.mod`, { recursive: true });
+  await Deno.mkdir(`${dir}/a`);
+  await Deno.writeTextFile(`${dir}/cue.mod/module.cue`, `module: "t.example/m@v0"\nlanguage: version: "v0.16.0"\n`);
+  await Deno.writeTextFile(`${dir}/a/a.cue`, `package a\nx: 1\nz: _ @embed(file="z.json")\nn: _ @embed(file="s1/s2/n.json")\nm: _ @embed(file="s3/s4/m.json")\nk: _ @embed(file="t1/t2/t3/k.json")\n`);
+  await Deno.writeTextFile(`${dir}/a/z.json`, `1`);
+  await Deno.mkdir(`${dir}/a/s1/s2`, { recursive: true });
+  await Deno.writeTextFile(`${dir}/a/s1/s2/n.json`, `1`);
+  await Deno.mkdir(`${dir}/a/s3`);
+  await Deno.mkdir(`${dir}/a/t1`);
+  // A file a tag leaves out, a package behind a link, and a folder with a tab in its name.
+  await Deno.writeTextFile(`${dir}/a/l1.cue`, `@if(l1)\npackage a\ny: 1\n`);
+  await Deno.mkdir(`${dir}/real`);
+  await Deno.writeTextFile(`${dir}/real/r.cue`, `package real\nr: 1\n`);
+  await Deno.symlink("real", `${dir}/pk`);
+  await Deno.writeTextFile(`${dir}/real/d.json`, `{"d": 1}`);
+  await Deno.symlink("real/d.json", `${dir}/lnk.json`);
+  await Deno.writeTextFile(`${dir}/o.cue`, `package other\no: 1\n`);
+  await Deno.mkdir(`${dir}/a\tb`);
+  await Deno.writeTextFile(`${dir}/a\tb/t.cue`, `package t\nt: 1\n`);
+  // A cue that prints how many times it ran, and does what the case says in the middle of its run.
+  await Deno.writeTextFile(`${root}/bin/cue`, `#!/bin/sh
+n=$(($(cat "${root}/n" 2>/dev/null || echo 0) + 1)); echo $n > "${root}/n"; echo "run $n"
+if [ -n "$FAKE_DURING" ]; then eval "$FAKE_DURING"; fi
+`);
+  await Deno.chmod(`${root}/bin/cue`, 0o755);
+  const env: Record<string, string> = path === "claimed"
+    ? { CUE_DIRECT_GB: "0", CUE_UNKNOWN_GB: "0.1", ...stores }
+    : { CUE_UNKNOWN_GB: "0", CUE_REPLAY_MIN_S: "0", ...stores };
+  const args = verb === "export" ? ["export", arg ?? "./a", "--out", "json"] : arg ? ["vet", "-c", arg] : ["vet", "-c", "./..."];
+  const go = (more: Record<string, string> = {}) => run(root, args, { ...env, ...more }, undefined, dir);
+  const kept = async () => {
+    const names: string[] = [];
+    for (const d of [stores.CUE_EXPORTED_DIR, stores.CUE_VETTED_DIR]) {
+      try {
+        names.push(...(await Array.fromAsync(Deno.readDir(d))).map((e) => e.name));
+      } catch { /* never made */ }
+    }
+    return names;
+  };
+  const runs = async () => Number((await Deno.readTextFile(`${root}/n`)).trim());
+  const changed = await go({ FAKE_DURING: change });
+  assertEquals([changed.code, changed.stdout], [0, "run 1\n"], "the run itself passed");
+  return { go, kept, runs, root, dir };
+};
+const hitRe = /not evaluated again|passed before with these same inputs/;
+const cases: [string, string, string?][] = [
+  ["a file edited and edited back, the same size", "b=$(mktemp); cp a/a.cue \"$b\"; sed 's/x: 1/x: 2/' \"$b\" > a/a.cue; sleep 0.1; cp \"$b\" a/a.cue; rm -f \"$b\""],
+  [
+    "an edit undone with the file's modification time put back",
+    "b=$(mktemp); ref=$(mktemp); cp a/a.cue \"$b\"; touch -r a/a.cue \"$ref\"; sed 's/x: 1/x: 2/' \"$b\" > a/a.cue; sleep 0.1; cp \"$b\" a/a.cue; touch -r \"$ref\" a/a.cue; rm -f \"$b\" \"$ref\"",
+  ],
+  ["a file added and removed", "printf 'package a\\ny: 9\\n' > a/new.cue; sleep 0.1; rm a/new.cue"],
+  ["a file removed and put back", "mv a/z.json a/z.bak; sleep 0.1; mv a/z.bak a/z.json"],
+  ["an embedded file edited and edited back", "printf 2 > a/z.json; sleep 0.1; printf 1 > a/z.json"],
+  ["a file made and removed that no key reads, in a folder it reads (it could have been an input)", "printf x > a/scratch.tmp; sleep 0.1; rm a/scratch.tmp"],
+  // PRONTO-5357 review: what the key reads without hashing, what stat says of a link, a name with a tab in it.
+  ["a file a tag leaves out, its guard taken off and put back", "b=$(mktemp); cp a/l1.cue \"$b\"; sed 1d \"$b\" > a/l1.cue; sleep 0.1; cp \"$b\" a/l1.cue; rm -f \"$b\""],
+  ["a file of another package in a parent folder, its package clause changed and changed back", "b=$(mktemp); cp o.cue \"$b\"; sed 's/package other/package a/' \"$b\" > o.cue; sleep 0.1; cp \"$b\" o.cue; rm -f \"$b\""],
+  ["a linked data file given as an argument, edited and edited back", "b=$(mktemp); cp real/d.json \"$b\"; printf '{\"d\": 2}' > real/d.json; sleep 0.1; cp \"$b\" real/d.json; rm -f \"$b\"", "./lnk.json"],
+  ["a file added to and removed from a linked folder", "printf 'package real\\n' > real/new.cue; sleep 0.1; rm real/new.cue", "./pk"],
+  ["an embed's middle folder made and removed (the target is not there)", "mkdir a/s3/s4; printf 1 > a/s3/s4/m.json; sleep 0.1; rm -r a/s3/s4"],
+  ["an embed's two missing middle folders made and removed (only the first folder is there)", "mkdir -p a/t1/t2/t3; printf 1 > a/t1/t2/t3/k.json; sleep 0.1; rm -r a/t1/t2"],
+  ["an embed's middle folder swapped and put back", "mv a/s1/s2 a/s1/s2.bak; mkdir a/s1/s2; printf 2 > a/s1/s2/n.json; sleep 0.1; rm -r a/s1/s2; mv a/s1/s2.bak a/s1/s2"],
+  ["a file made and removed in a folder with a tab in its name", "d=$(printf 'a\\tb'); printf 'package t\\n' > \"$d/new.cue\"; sleep 0.1; rm \"$d/new.cue\"", "./a\tb"],
+];
+for (const [what, change, arg] of cases) {
+  for (const [verb, path] of [["export", "claimed"], ["export", "direct"], ["vet", "claimed"]] as const) {
+    Deno.test(`${what} while a ${verb} runs leaves nothing in the cache (${path} path)`, async () => {
+      const { go, kept, runs } = await during(verb, path, change, arg);
+      assertEquals(await kept(), [], "nothing kept");
+      assertEquals((await go()).stdout, "run 2\n", "the changed run left no hit behind: this one evaluates");
+      assertMatch((await go()).stderr, hitRe, "and a tree that then stayed as it was hits");
+      assertEquals(await runs(), 2, "the hit ran no cue");
+    });
+  }
+}
+for (const [what, change] of [
+  ["a file written beside the CUE and left there (an output)", "printf x > a/out.json"],
+  ["a file written in the module's root and left there", "printf x > out.json"],
+  ["a file rewritten in place beside the CUE", "printf x > a/other.json; sleep 0.1; printf y > a/other.json"],
+] as const) {
+  for (const [verb, path] of [["export", "claimed"], ["export", "direct"], ["vet", "claimed"]] as const) {
+    Deno.test(`${what} while a ${verb} runs still keeps the result (${path} path)`, async () => {
+      const { go, runs } = await during(verb, path, change);
+      assertMatch((await go()).stderr, hitRe);
+      assertEquals(await runs(), 1);
+    });
+  }
+}
+
+Deno.test("an export is kept only on the word of the fingerprint written before it ran: none, a cut one or a changed one keeps nothing", async () => {
+  const root = await Deno.makeTempDir();
+  const dir = `${root}/m`;
+  await Deno.mkdir(`${dir}/cue.mod`, { recursive: true });
+  await Deno.mkdir(`${dir}/a`);
+  await Deno.writeTextFile(`${dir}/cue.mod/module.cue`, `module: "t.example/m@v0"\nlanguage: version: "v0.16.0"\n`);
+  await Deno.writeTextFile(`${dir}/a/a.cue`, `package a\nx: 1\n`);
+  await Deno.writeTextFile(`${root}/out`, "printed\n");
+  const vetted = new URL("../vetted.ts", import.meta.url).pathname;
+  const exported = `${root}/exported`;
+  const vt = async (cmd: string[], env: Record<string, string> = {}) => {
+    const o = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-A", "--no-config", "--no-lock", vetted, ...cmd],
+      cwd: dir,
+      env: { CUE_EXPORTED_DIR: exported, CUE_VETTED_DIR: `${root}/vetted`, PATH: "/usr/bin:/bin", HOME: root, ...env },
+      clearEnv: true,
+      stdout: "piped",
+      stderr: "null",
+    }).output();
+    return { code: o.code, stdout: new TextDecoder().decode(o.stdout) };
+  };
+  const keep = async (name: string, inputs: (before: string) => Promise<string | undefined>) => {
+    const file = `${root}/inputs-${name}`;
+    const key = await vt(["export-key", `${root}/out`, "export", "./a"], { CUE_INPUTS_FILE: file });
+    assertEquals(key.code, 1, "a miss");
+    const path = key.stdout.trim();
+    const mine = await inputs(file);
+    await vt(["export-store", `${root}/out`, path, `${root}/out`, "export", "./a"], mine === undefined ? {} : { CUE_INPUTS_FILE: mine });
+    return await Deno.stat(path).then(() => true, () => false);
+  };
+  // the control: the file as export-key wrote it
+  assertEquals(await keep("whole", (f) => Promise.resolve(f)), true);
+  await Deno.remove(exported, { recursive: true });
+  assertEquals(await keep("none", () => Promise.resolve(undefined)), false, "no file named");
+  assertEquals(await keep("missing", () => Promise.resolve(`${root}/nowhere`)), false, "a file that is not there");
+  assertEquals(await keep("cut", async (f) => {
+    const lines = (await Deno.readTextFile(f)).trim().split("\n");
+    await Deno.writeTextFile(f, lines.slice(0, -1).join("\n") + "\n");
+    return f;
+  }), false, "the last line gone");
+  assertEquals(await keep("changed", async (f) => {
+    await Deno.writeTextFile(f, (await Deno.readTextFile(f)).replace(/files [0-9a-f]/, "files z"));
+    return f;
+  }), false, "a line changed");
+  assertEquals(await keep("empty", async (f) => {
+    await Deno.writeTextFile(f, "");
+    return f;
+  }), false, "empty");
+});
+
+// A module for the cases that call vetted.ts or the wrapper themselves.
+const module5357 = async () => {
+  const root = await Deno.makeTempDir();
+  const dir = `${root}/m`;
+  await Deno.mkdir(`${dir}/cue.mod`, { recursive: true });
+  await Deno.mkdir(`${dir}/a`);
+  await Deno.writeTextFile(`${dir}/cue.mod/module.cue`, `module: "t.example/m@v0"\nlanguage: version: "v0.16.0"\n`);
+  await Deno.writeTextFile(`${dir}/a/a.cue`, `package a\nx: 1\n`);
+  await Deno.writeTextFile(`${root}/out`, "printed\n");
+  const vetted = new URL("../vetted.ts", import.meta.url).pathname;
+  const vt = async (cmd: string[], env: Record<string, string> = {}, file = vetted) => {
+    const o = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-A", "--no-config", "--no-lock", file, ...cmd],
+      cwd: dir,
+      env: { CUE_EXPORTED_DIR: `${root}/exported`, CUE_VETTED_DIR: `${root}/vetted`, PATH: "/usr/bin:/bin", HOME: root, ...env },
+      clearEnv: true,
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    const text = (b: Uint8Array) => new TextDecoder().decode(b);
+    return { code: o.code, stdout: text(o.stdout), stderr: text(o.stderr) };
+  };
+  // export-key on a miss, then export-store; whether the entry is there.
+  const exportKept = async (file = vetted) => {
+    const inputs = `${root}/inputs`;
+    await Deno.remove(`${root}/exported`, { recursive: true }).catch(() => {});
+    const key = await vt(["export-key", `${root}/out`, "export", "./a"], { CUE_INPUTS_FILE: inputs }, file);
+    await vt(["export-store", `${root}/out`, key.stdout.trim(), `${root}/out`, "export", "./a"], { CUE_INPUTS_FILE: inputs }, file);
+    return await Deno.stat(key.stdout.trim()).then(() => true, () => false);
+  };
+  // vetted.ts with its stat replaced by a program of the case's: a copy, so no environment can do it.
+  const withStat = async (name: string, body: string) => {
+    await Deno.writeTextFile(`${root}/${name}`, `#!/bin/sh\n${body}\n`);
+    await Deno.chmod(`${root}/${name}`, 0o755);
+    const text = await Deno.readTextFile(vetted);
+    const from = `[Deno.build.os === "darwin" ? "/usr/bin/stat" : "stat"]`;
+    assert.ok(text.includes(from), "vetted.ts names its stat as the case expects");
+    await Deno.writeTextFile(`${root}/vetted-${name}.ts`, text.replace(from, JSON.stringify([`${root}/${name}`])));
+    return `${root}/vetted-${name}.ts`;
+  };
+  return { root, dir, vt, exportKept, withStat };
+};
+
+Deno.test("a stat that gives no usable answer for a file that is there keeps nothing", async () => {
+  const { exportKept, withStat: fake } = await module5357();
+  assertEquals(await exportKept(), true, "the system's stat: kept");
+  assertEquals(await exportKept(await fake("s1", "exit 0")), false, "prints nothing");
+  assertEquals(await exportKept(await fake("s2", "echo 'not a stat line'")), false, "another format");
+  assertEquals(await exportKept(await fake("s3", "exit 1")), false, "fails");
+  assertEquals(await exportKept(await fake("s4", `/usr/bin/stat "$@" | head -n 1`)), false, "leaves out all but one file");
+  // whole seconds (no fraction) or a decimal comma are no answer either
+  assertEquals(await exportKept(await fake("s5", `/usr/bin/stat "$@" | sed -E 's/([0-9]+)\\.[0-9]+/\\1/g'`)), false, "times in whole seconds");
+  assertEquals(await exportKept(await fake("s6", `/usr/bin/stat "$@" | sed -E 's/([0-9]+)\\.([0-9]+)/\\1,\\2/g'`)), false, "a decimal comma");
+  // stat runs in the C locale: this stand-in prints a comma unless LC_ALL=C
+  assertEquals(await exportKept(await fake("s7", `[ "$LC_ALL" = C ] && exec /usr/bin/stat "$@"; /usr/bin/stat "$@" | sed -E 's/([0-9]+)\\.([0-9]+)/\\1,\\2/g'`)), true, "LC_ALL=C is set");
+});
+
+Deno.test("a file with a newline in its name keeps nothing: stat's lines cannot name it", async () => {
+  const { dir, exportKept } = await module5357();
+  await Deno.writeTextFile(`${dir}/a/n\nl.cue`, `package a\n`);
+  assertEquals(await exportKept(), false);
+});
+
+Deno.test("the wrapper never removes a file named in the caller's environment", async () => {
+  const dir = await Deno.makeTempDir();
+  await fake(dir);
+  const victim = `${dir}/victim`;
+  await Deno.writeTextFile(victim, "mine");
+  for (const args of [["eval", "./spec"], ["export", "./spec"], ["vet", "-c", "./spec"]]) {
+    await run(dir, args, { CUE_UNKNOWN_GB: "1", inputsfile: victim });
+    await run(dir, args, { CUE_DIRECT_GB: "9", CUE_UNKNOWN_GB: "0", inputsfile: victim });
+  }
+  assertEquals(await Deno.readTextFile(victim), "mine");
+});
+
+Deno.test("no cue-inputs file is left behind: not when a later mktemp fails, nor after a signal while the key is read", async () => {
+  const root = await Deno.makeTempDir();
+  const tmp = `${root}/tmp`;
+  await Deno.mkdir(tmp);
+  const dir = `${root}/m`;
+  await Deno.mkdir(`${dir}/cue.mod`, { recursive: true });
+  await Deno.mkdir(`${dir}/a`);
+  await Deno.mkdir(`${root}/bin`);
+  await Deno.writeTextFile(`${dir}/cue.mod/module.cue`, `module: "t.example/m@v0"\nlanguage: version: "v0.16.0"\n`);
+  await Deno.writeTextFile(`${dir}/a/a.cue`, `package a\nx: 1\n`);
+  await Deno.writeTextFile(`${root}/bin/cue`, `#!/bin/sh\necho run\n`);
+  // A mktemp that fails for the export's output and the direct path's measure file, and works for the rest.
+  await Deno.writeTextFile(`${root}/bin/mktemp`, `#!/bin/sh\ncase "$*" in *cue-export*|*cue-budget*) exit 1 ;; esac\nexec /usr/bin/mktemp "$@"\n`);
+  await Deno.writeTextFile(`${root}/slowstat`, `#!/bin/sh\nsleep 2\nexec /usr/bin/stat "$@"\n`);
+  for (const f of ["cue", "mktemp"]) await Deno.chmod(`${root}/bin/${f}`, 0o755);
+  await Deno.chmod(`${root}/slowstat`, 0o755);
+  const names = async () => (await Array.fromAsync(Deno.readDir(tmp))).map((e) => e.name).filter((n) => n.startsWith("cue-inputs"));
+  const stores = { CUE_EXPORTED_DIR: `${root}/exported`, CUE_VETTED_DIR: `${root}/vetted`, TMPDIR: tmp };
+  for (const env of [{ CUE_DIRECT_GB: "0", CUE_UNKNOWN_GB: "0.1" }, { CUE_UNKNOWN_GB: "0", CUE_REPLAY_MIN_S: "0" }] as Record<string, string>[]) {
+    const r = await run(root, ["export", "./a"], { ...env, ...stores }, undefined, dir);
+    assertEquals(r.code, 0);
+    assertEquals(await names(), [], "after an export whose later mktemp failed");
+  }
+  // A key read that fails (exit 1 with no path), on the direct path: its file goes too.
+  await Deno.remove(`${root}/bin/mktemp`); // the stand-in that fails would make the wrapper clean up by another path
+  const rt0 = `${root}/rt0`;
+  await Deno.mkdir(rt0);
+  await Deno.copyFile(wrapper, `${rt0}/cue`);
+  await Deno.chmod(`${rt0}/cue`, 0o755);
+  await Deno.copyFile(`${runtime}/slot.ts`, `${rt0}/slot.ts`);
+  await Deno.writeTextFile(`${rt0}/vetted.ts`, "Deno.exit(1);\n");
+  const failed = await new Deno.Command(`${rt0}/cue`, {
+    args: ["export", "./a"],
+    cwd: dir,
+    env: { PATH: `${rt0}:${root}/bin:${deno}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: root, STACK_POOL: `${root}/pool`, CUE_MIN_FREE_PCT: "0", CUE_UNKNOWN_GB: "0", CUE_REPLAY_MIN_S: "0", ...stores },
+    clearEnv: true,
+    stdout: "null",
+    stderr: "null",
+  }).output();
+  assertEquals([failed.code, await names()], [0, []], "after a direct export whose key read failed");
+  // A copy of the runtime whose vetted.ts has a stat that takes 2 s, so a signal can arrive during the key read.
+  const rt = `${root}/rt`;
+  await Deno.mkdir(rt);
+  await Deno.copyFile(wrapper, `${rt}/cue`);
+  await Deno.chmod(`${rt}/cue`, 0o755);
+  await Deno.copyFile(`${runtime}/slot.ts`, `${rt}/slot.ts`);
+  const from = `[Deno.build.os === "darwin" ? "/usr/bin/stat" : "stat"]`;
+  const text = await Deno.readTextFile(`${runtime}/vetted.ts`);
+  assert.ok(text.includes(from));
+  await Deno.writeTextFile(`${rt}/vetted.ts`, text.replace(from, JSON.stringify([`${root}/slowstat`])));
+  for (const args of [["export", "./a"], ["vet", "-c", "./..."]]) {
+    for (const [sig, code] of [["SIGTERM", 143], ["SIGINT", 130], ["SIGHUP", 129]] as const) {
+      const child = new Deno.Command(`${rt}/cue`, {
+        args,
+        cwd: dir,
+        env: { PATH: `${rt}:${root}/bin:${deno}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: root, STACK_POOL: `${root}/pool`, CUE_MIN_FREE_PCT: "0", CUE_DIRECT_GB: "0", CUE_UNKNOWN_GB: "0.1", ...stores },
+        clearEnv: true,
+        stdin: "null",
+        stdout: "null",
+        stderr: "null",
+      }).spawn();
+      for (let i = 0; i < 200 && (await names()).length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+      assertEquals((await names()).length, 1, "the file exists while the key is read");
+      child.kill(sig);
+      const st = await child.status;
+      assertEquals([st.code, await names()], [code, []], `after a ${sig} during the key of ${args[0]}`);
+    }
+  }
+});
+
+Deno.test("a key carries the format of the key, so an entry kept before the fingerprint is never a hit", async () => {
+  const { vt, root } = await module5357();
+  const r = await vt(["export-key", `${root}/out`, "export", "./a"], { CUE_VETTED_LINES: "1" });
+  assertMatch(r.stderr, /^keyversion 2\n/);
+});
+
+Deno.test("a partial vet, with a file of the packages it vets edited and edited back, records none of them", async () => {
+  const root = await Deno.makeTempDir();
+  const dir = `${root}/m`;
+  const stores = { CUE_VETTED_DIR: `${root}/vetted` };
+  await Deno.mkdir(`${root}/bin`);
+  await Deno.mkdir(`${dir}/cue.mod`, { recursive: true });
+  for (const p of ["a", "b", "c"]) await Deno.mkdir(`${dir}/${p}`);
+  await Deno.writeTextFile(`${dir}/cue.mod/module.cue`, `module: "t.example/m@v0"\nlanguage: version: "v0.16.0"\n`);
+  await Deno.writeTextFile(`${dir}/a/a.cue`, `package a\nx: 1\n`);
+  await Deno.writeTextFile(`${dir}/b/b.cue`, `package b\nimport "t.example/m/a"\ny: a.x\n`);
+  await Deno.writeTextFile(`${dir}/c/c.cue`, `package c\nz: 1\n`);
+  await Deno.writeTextFile(`${root}/bin/cue`, `#!/bin/sh
+n=$(($(cat "${root}/n" 2>/dev/null || echo 0) + 1)); echo $n > "${root}/n"; echo "run $n"
+if [ -n "$FAKE_DURING" ]; then eval "$FAKE_DURING"; fi
+`);
+  await Deno.chmod(`${root}/bin/cue`, 0o755);
+  const go = (more: Record<string, string> = {}) =>
+    run(root, ["vet", "-c", "./..."], { CUE_DIRECT_GB: "0", CUE_UNKNOWN_GB: "0.1", ...stores, ...more }, undefined, dir);
+  const count = async () => (await Array.fromAsync(Deno.readDir(stores.CUE_VETTED_DIR))).length;
+  assertEquals((await go()).stdout, "run 1\n");
+  assertEquals(await count(), 3);
+  // a and b are to be vetted again (a changed); c passed before and is skipped
+  await Deno.writeTextFile(`${dir}/a/a.cue`, `package a\nx: 2\n`);
+  const partial = await go({ FAKE_DURING: "b=$(mktemp); cp a/a.cue \"$b\"; sed 's/x: 2/x: 3/' \"$b\" > a/a.cue; sleep 0.1; cp \"$b\" a/a.cue; rm -f \"$b\"" });
+  assertMatch(partial.stderr, /1 packages passed before/);
+  assertEquals(await count(), 3, "a and b were not recorded");
+  assertEquals((await go()).stdout, "run 3\n", "they are vetted again");
+  assertEquals(await count(), 5);
+  assertMatch((await go()).stderr, hitRe);
+});
+
 const sh = async (cwd: string, ...args: string[]) => {
   const o = await new Deno.Command("git", { args, cwd, stdout: "piped", stderr: "piped" }).output();
   assert.equal(o.code, 0, new TextDecoder().decode(o.stderr));

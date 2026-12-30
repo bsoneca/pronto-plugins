@@ -15,7 +15,9 @@
 //     as stored with their keys); when everything passed before, only those two lines (no `key`).
 //   deno run -A vetted.ts record <cue> <args...> < keys
 //     after the vet ran with those arguments and passed: records each key read on stdin that is still
-//     the key of what was vetted (an input changed while it ran records nothing for it). With
+//     the key of what was vetted (an input changed while it ran records nothing for it), and nothing at
+//     all unless the file CUE_INPUTS_FILE holds the fingerprint plan wrote: the files and folders the keys
+//     read were not written to while it ran, even by a change undone (see `print`). With
 //     CUE_RUN_SECS (the seconds the vet took), each key's file holds that divided by the keys it records.
 //
 // A unit is a package when the arguments are `vet`, the flags -c/--concrete/-E/--all-errors, and
@@ -45,21 +47,149 @@
 // days go when a new one is recorded.
 
 import { createHash } from "node:crypto";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 const dir = Deno.env.get("CUE_VETTED_DIR") ??
   join(Deno.env.get("HOME") ?? Deno.env.get("TMPDIR") ?? "/tmp", ".cache/pronto/cue-vetted");
 
 class Unkeyable extends Error {}
 
+// What the key read, as a fingerprint (see `print`). A key is the same when a file changes and changes back
+// while cue runs, though cue read the other one, so the wrapper has `plan` and `export-key` (before cue) write
+// the fingerprint of the inputs they read to the file CUE_INPUTS_FILE, and `record` and `export-store` (after cue)
+// keep nothing unless the same read now gives the same fingerprint. A file's change time moves with every
+// write, rename and chmod, and no tool sets it back. The files and folders are collected as the key reads them;
+// the fingerprint is taken only for a run that may be kept (a miss, a store), so a hit does not pay for it.
+const watched = new Set<string>();
+// The folders listed, and in each which names a reader of it takes for inputs: every name (`any`), else those of
+// .cue files and the `names` an @embed of a file in it, absent now, asks for.
+const listed = new Map<string, { any: boolean; names: Set<string> }>();
+function listing(d: string, any: boolean, name?: string) {
+  const l = listed.get(d) ?? { any: false, names: new Set<string>() };
+  l.any ||= any;
+  if (name !== undefined) l.names.add(name);
+  listed.set(d, l);
+}
+
+const STAT = [Deno.build.os === "darwin" ? "/usr/bin/stat" : "stat"]
+  .concat(Deno.build.os === "darwin" ? ["-f", "%i %z %Fm %Fc %N"] : ["-c", "%i %s %.9Y %.9Z %n"]);
+const sha = (lines: string[]) => createHash("sha256").update(lines.join("\n")).digest("hex");
+
+// `stat` of each path, the link itself (`link` false) or what it points to (`-L`), as a map; the answer is
+// believed only whole: a path that is there and has no line (a stat that prints nothing, another format, fails,
+// or a name with a newline in it) throws, and nothing is kept for the run.
+function statAll(paths: string[], link: boolean): Map<string, string> {
+  const out = new Map<string, string>();
+  const asked = new Set(paths);
+  for (let i = 0; i < paths.length; i += 400) {
+    const o = new Deno.Command(STAT[0], {
+      args: [...STAT.slice(1), ...(link ? [] : ["-L"]), "--", ...paths.slice(i, i + 400)],
+      stdout: "piped",
+      stderr: "null",
+      env: { LC_ALL: "C" }, // a decimal point, whatever the caller's locale (GNU stat prints the locale's)
+    }).outputSync();
+    for (const l of new TextDecoder().decode(o.stdout).split("\n")) {
+      const m = /^(\d+ \d+ \d+\.\d+ \d+\.\d+) (.*)$/.exec(l);
+      if (m && asked.has(m[2])) out.set(m[2], m[1]);
+    }
+  }
+  for (const p of paths) {
+    let there = true;
+    try {
+      link ? Deno.lstatSync(p) : Deno.statSync(p);
+    } catch {
+      there = false;
+    }
+    if (there && !out.has(p)) throw new Error(`no stat for ${p}`);
+  }
+  return out;
+}
+
+// The fingerprint of what the key read: lines `files <sha>` (the inode, size, and modification and change times, to
+// the nanosecond, of every file, from one `stat` for the lot: Deno's own gives the change time to the second; for a
+// link, of the link and of what it points to, and of the real path of each file), then a `dir` line per
+// folder (its encoded name, its times, the digest of every name in it, the digest of those that are inputs), then
+// `end`, the digest of the lines before it. A folder's times move when any file is added to it or taken out, an
+// input or not, so they count only when its names did not change: a file written beside the CUE (an output, an
+// editor's file) that is still there afterwards does not matter, and one made and removed again (which cue may
+// have read) does. Not told apart: an input made and removed again in a folder where another file stayed.
+function print(): string[] {
+  const dirs = [...listed.keys()].sort();
+  const files = [...watched].filter((p) => !listed.has(p)).sort();
+  const real = (p: string) => {
+    try {
+      return Deno.realPathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  const all = [...new Set([...files, ...dirs, ...files.map(real), ...dirs.map(real)])].sort();
+  const own = statAll(all, true), target = statAll(all, false);
+  const of = (p: string) => `${own.get(p) ?? "absent"}|${target.get(p) ?? "absent"}`;
+  const lines = ["inputs 1", `files ${sha(files.flatMap((f) => [`${f} ${of(f)}`, `${real(f)} ${of(real(f))}`]))}`];
+  for (const d of dirs) {
+    let names: string[] = [];
+    try {
+      names = [...Deno.readDirSync(d)].map((e) => e.name).sort();
+    } catch { /* not there */ }
+    const l = listed.get(d)!;
+    const mine = names.filter((n) => l.any || n.endsWith(".cue") || l.names.has(n));
+    const times = [d, real(d)].flatMap((p) => [own.get(p), target.get(p)]).map((v) => (v ?? "absent").split(" ").slice(2).join(" ")).join("|");
+    lines.push(`dir ${encodeURIComponent(d)}\t${times}\t${sha(names)}\t${sha(mine)}`);
+  }
+  lines.push(`end ${sha(lines)}`);
+  return lines;
+}
+
+// Whether the fingerprint in the file `path` and one taken now are of the same inputs. A file that is missing, cut
+// short or changed is not: nothing is kept on its word.
+function unchanged(path: string | undefined): boolean {
+  let before: string[];
+  try {
+    before = Deno.readTextFileSync(path ?? "").split("\n").filter((l) => l);
+  } catch {
+    return false;
+  }
+  const valid = (ls: string[]) => ls[0] === "inputs 1" && ls.at(-1) === `end ${sha(ls.slice(0, -1))}`;
+  let after: string[];
+  try {
+    after = print();
+  } catch {
+    return false;
+  }
+  if (!valid(before) || !valid(after) || before[1] !== after[1] || before.length !== after.length) return false;
+  for (let i = 2; i < before.length - 1; i++) {
+    const [b, a] = [before[i].split("\t"), after[i].split("\t")];
+    // The same folder, with the same inputs in it, and either its times did not move or its names did (the
+    // times of a folder that gained or lost a file that stayed).
+    if (b[0] !== a[0] || b[3] !== a[3] || (b[1] !== a[1] && b[2] === a[2])) return false;
+  }
+  return true;
+}
+
+// Writes the fingerprint to the file the wrapper named; without one, to none: nothing is kept for the run.
+function remember() {
+  const path = Deno.env.get("CUE_INPUTS_FILE");
+  if (path) Deno.writeTextFileSync(path, print().join("\n") + "\n");
+}
+
+function forget() {
+  watched.clear();
+  listed.clear();
+  hashes.clear();
+  sources.clear();
+}
+
 const hashes = new Map<string, string>();
 function sha256(path: string): string {
   let h = hashes.get(path);
   if (h === undefined) {
+    watched.add(path);
     try {
       h = createHash("sha256").update(Deno.readFileSync(path)).digest("hex");
     } catch {
       h = "absent";
+      listing(dirname(path), false, basename(path)); // a file that is not there is told by its folder
     }
     hashes.set(path, h);
   }
@@ -94,6 +224,7 @@ function moduleRoot(from: string): string | undefined {
 // A symlinked folder is passed over, as cue's ./... passes it over.
 function entries(d: string, anyFile = false): Deno.DirEntry[] {
   let all: Deno.DirEntry[];
+  listing(d, anyFile);
   try {
     all = [...Deno.readDirSync(d)];
   } catch {
@@ -179,6 +310,7 @@ const sources = new Map<string, string>();
 function source(file: string): string {
   let s = sources.get(file);
   if (s === undefined) {
+    watched.add(file); // read for @if, package and import even when no key line holds its hash
     s = Deno.readTextFileSync(file);
     sources.set(file, s);
   }
@@ -200,6 +332,8 @@ function embeds(file: string, root: string): string[] {
     }
     const target = resolve(dirname(file), arg[2]);
     if (relative(root, target).startsWith("..")) throw new Unkeyable(`@embed outside the module: ${file}`);
+    // Every folder between this file and the target: one made and removed again, or swapped, is told by the folder above it.
+    for (let f = dirname(target); f !== dirname(file) && f !== root && dirname(f) !== f; f = dirname(f)) listing(dirname(f), false, basename(f));
     if (arg[1] === "file") {
       try {
         if (Deno.lstatSync(target).isSymlink) throw new Unkeyable(`symlink ${target}`);
@@ -245,7 +379,9 @@ function modulePath(root: string): string {
 function finish(lines: string[]): string {
   const files = lines.filter((l) => l.startsWith("file ")).sort();
   const rest = lines.filter((l) => !l.startsWith("file "));
-  const all = [...new Set(files), ...rest];
+  // The first line is the key's format: raising it leaves every kept entry unused (those kept before the fingerprint
+  // could hold the result of a tree changed and changed back).
+  const all = ["keyversion 2", ...new Set(files), ...rest];
   if (Deno.env.get("CUE_VETTED_LINES")) console.error(all.join("\n") + "\n");
   return createHash("sha256").update(all.join("\n")).digest("hex");
 }
@@ -454,6 +590,8 @@ if (cmd === "export-key") {
     console.log(secsIn(`${p}.secs`));
     Deno.exit(0);
   }
+  // A miss writes the fingerprint of its inputs (CUE_INPUTS_FILE), which export-store checks.
+  remember();
   Deno.exit(1);
 } else if (cmd === "export-saved") {
   // export-saved <path>: the seconds the evaluation of the export kept at <path> took (0 when unknown).
@@ -464,6 +602,9 @@ if (cmd === "export-key") {
   const [path, output, ...rest] = args;
   const us = units(cue, rest);
   if (!us || us.length !== 1 || join(exported, us[0].key) !== path) Deno.exit(1);
+  // The key is the same when a file changed and changed back while cue ran: kept only when what the key read is as
+  // export-key found it (see `print`), and not without that.
+  if (!unchanged(Deno.env.get("CUE_INPUTS_FILE"))) Deno.exit(1);
   Deno.mkdirSync(exported, { recursive: true });
   const tmp = `${path}.tmp-${crypto.randomUUID().slice(0, 8)}`;
   Deno.copyFileSync(output, tmp);
@@ -478,14 +619,21 @@ if (cmd === "export-key") {
   if (!us) Deno.exit(1);
   const todo = us.filter((u) => !passed(u.key));
   if (todo.length) {
+    let mine = todo;
     if (todo.some((u) => u.arg === undefined)) {
       for (const a of args) console.log(`run ${a}`);
     } else {
-      console.log("run vet");
-      for (const a of args.slice(1)) if (a.startsWith("-")) console.log(`run ${a}`);
-      for (const u of todo) console.log(`run ${u.arg}`);
+      const run = ["vet", ...args.slice(1).filter((a) => a.startsWith("-")), ...todo.map((u) => u.arg!)];
+      for (const a of run) console.log(`run ${a}`);
+      // `record` reads what these arguments name and no more: the inputs it must find again are those of the same
+      // arguments (a folder walked for `./...` is not one of them), read once more now.
+      forget();
+      const again = units(cue, run);
+      if (!again) Deno.exit(1);
+      mine = again.filter((u) => !passed(u.key));
     }
-    for (const u of todo) console.log(`key ${u.key}`);
+    for (const u of mine) console.log(`key ${u.key}`);
+    remember();
   }
   console.log(`skipped ${us.length - todo.length}`);
   console.log(`saved ${us.filter((u) => passed(u.key)).reduce((a, u) => a + secsIn(join(dir, u.key)), 0).toFixed(2)}`);
@@ -496,6 +644,9 @@ if (cmd === "export-key") {
     ),
   );
   const now = args[0] === "vet" ? units(cue, args) ?? [] : [];
+  // As for export-store: nothing is recorded unless what the keys read is as plan found it, though a key is the
+  // same again when a file changed and changed back.
+  if (!unchanged(Deno.env.get("CUE_INPUTS_FILE"))) Deno.exit(1);
   Deno.mkdirSync(dir, { recursive: true });
   const mine = now.filter((u) => before.has(u.key));
   for (const u of mine) Deno.writeTextFileSync(join(dir, u.key), mine.length && runSecs() ? `${(runSecs() / before.size).toFixed(2)}\n` : "");
