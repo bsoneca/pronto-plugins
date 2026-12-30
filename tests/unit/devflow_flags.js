@@ -4,7 +4,7 @@
 // A call is logged as the command's own name (the cue binary is whatever this machine pins, under an absolute path), then its
 // arguments, then the directory it ran in: that directory is written `dir`, a temp path being this run's own and the same for
 // every call exportOf makes, while a call made anywhere else would log its own path.
-import { appEnv, casesOf, exportOf } from '../../devflow/flags.ts';
+import { appEnv, casesOf, exportOf, watchFlags } from '../../devflow/flags.ts';
 
 /** Exports `flags` from a temporary app under a fake Run, `calls` times over. `modules` writes an empty
  * `modules/build.nu` into it; `fail` is the stderr that build answers with, so the build fails; the cue calls answer
@@ -101,4 +101,52 @@ export async function casesRead(out, names, ok = true) {
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+}
+
+/** Runs `watchFlags(flow, now, true)` (`--new`) once per round, on stand-ins and a temporary state folder (never the real one):
+ * a fake Run for git and cue, and a fake fetch for production's OFREP. A round maps each app to `null` (it cannot be read) or to
+ * its flags, each `pending` (default false, live false) or `drift` (default false, live true), or to `{flags, status}`: the app's
+ * CUE reads and its flags are known, but its own address answers `status` (502), the outage that is production's. Each app has its
+ * own address, and a flag is looked up by app as well as by name. Returns, per round, what it reported
+ * as new, `pending:app/flag` and `drift:app/flag`, in order. */
+export async function newRounds(rounds) {
+  const cache = await Deno.makeTempDir({ prefix: 'pronto-flags-watch-' });
+  const keep = { cache: Deno.env.get('XDG_CACHE_HOME'), fetch: globalThis.fetch };
+  const repo = 'demo/plugins';
+  const clone = `${cache}/pronto-devflow/flags-demo-plugins`;
+  const flow = { flagsRepo: repo, flagsHeld: [], board: { workspace: 'demo', project: { identifier: 'DEMO' } } };
+  const reported = [];
+  try {
+    Deno.env.set('XDG_CACHE_HOME', cache);
+    await Deno.mkdir(`${clone}/.git`, { recursive: true });
+    for (const round of rounds) {
+      const apps = Object.keys(round);
+      const flagsIn = (app) => (round[app]?.status ? round[app].flags : round[app]);
+      const flagsOf = (dir) => Object.fromEntries(Object.keys(flagsIn(dir.split('/').pop())).map((f) => [f, { default: false }]));
+      for (const app of apps) {
+        await Deno.mkdir(`${clone}/apps/${app}`, { recursive: true });
+        await Deno.writeTextFile(`${clone}/apps/${app}/flags_spec.cue`, 'flags: {}\n');
+      }
+      const run = (c, args, cwd) => {
+        if (c === 'git' && args.includes('ls-tree')) return { ok: true, out: apps.map((a) => `apps/${a}/flags_spec.cue`).join('\n'), err: '' };
+        if (c === 'git') return { ok: true, out: '', err: '' };
+        if (round[cwd.split('/').pop()] === null) return { ok: false, out: '', err: 'cue: the app cannot be evaluated' };
+        return { ok: true, out: JSON.stringify({ f: flagsOf(cwd), url: `https://${cwd.split('/').pop()}.example` }), err: '' };
+      };
+      globalThis.fetch = (url) => {
+        const u = new URL(String(url));
+        const app = u.hostname.split('.')[0];
+        if (round[app]?.status) return Promise.resolve(new Response('', { status: round[app].status }));
+        const state = flagsIn(app)?.[u.pathname.split('/').pop()];
+        return Promise.resolve(new Response(JSON.stringify({ value: state === 'drift' }), { status: 200 }));
+      };
+      const w = await watchFlags(flow, new Date('2030-01-15T12:00:00Z'), true, run);
+      reported.push([...w.list.map((f) => `pending:${f.app}/${f.flag}`), ...w.drift.map((f) => `drift:${f.app}/${f.flag}`)]);
+    }
+  } finally {
+    globalThis.fetch = keep.fetch;
+    if (keep.cache === undefined) Deno.env.delete('XDG_CACHE_HOME'); else Deno.env.set('XDG_CACHE_HOME', keep.cache);
+    await Deno.remove(cache, { recursive: true });
+  }
+  return { reported };
 }

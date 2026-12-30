@@ -264,7 +264,7 @@ export function keptKeys(file: string) {
 }
 
 /** The pending flags and the line to print. With `fresh` (`--new`) the list is only those not reported before, and what is
- * pending now is kept as reported; a flag that leaves and returns is reported again. */
+ * pending now is kept as reported, with what was known of an app that could not be read; a flag that leaves an app that was read, and returns, is reported again. */
 export async function watchFlags(flow: DevFlow, now: Date, fresh = false, run?: Run) {
   const { pending, drift, unavailable } = await pendingNow(flow, now, run);
   const down = unavailableLines(unavailable);
@@ -274,6 +274,8 @@ export async function watchFlags(flow: DevFlow, now: Date, fresh = false, run?: 
   const was = seen.read();
   const list = newPending(pending, was);
   const newDrift = newPending(drift, was, "drift");
-  seen.write([...pending.map((f) => `pending:${f.app}/${f.flag}`), ...drift.map((f) => `drift:${f.app}/${f.flag}`)]);
+  // An app that could not be read this run keeps what was known of it, as watchAlerts keeps a project's: its flags are still pending or drifting, only unseen, and would all be reported as new the run it is back.
+  const kept = was.filter((k) => unavailable.some((u) => k.startsWith(`pending:${u.app}/`) || k.startsWith(`drift:${u.app}/`)));
+  seen.write([...pending.map((f) => `pending:${f.app}/${f.flag}`), ...drift.map((f) => `drift:${f.app}/${f.flag}`), ...kept]);
   return { list, drift: newDrift, unavailable, line: line(pendingLine(list, true, newDrift)) };
 }
