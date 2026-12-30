@@ -987,6 +987,20 @@ cases: {
 		{value: "$", expect: [{type: "wrap_content", constrained: true}]},
 	]}
 
+	"a bridge to the app's own native code answers once, says things on the way, and is closed by its signal": {suite: "android", steps: [
+		{call: "android.bridges", args: []},
+		{value: "$", expect: {
+			asked: [
+				["open", {name: "camera", message: {session: "s"}}, 1],
+				["open", {name: "camera", message: {}}, 2],
+				["open", {name: "camera", message: {}}, 3],
+				["close", {}, 3],
+			]
+			says: [["first says", {kind: "shown"}]]
+			ends: [["first", {outcome: "finished"}], ["fourth", "AbortError", null], ["second", "BridgeDenied", true], ["third", "AbortError", null]]
+		}},
+	]}
+
 	"an image says what became of its source: complete, its own size, and load or error, once for each source set": {suite: "android", steps: [
 		{call: "android.images", args: []},
 		{value: "$", expect: {
