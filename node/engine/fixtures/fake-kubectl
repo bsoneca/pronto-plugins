@@ -1028,6 +1028,11 @@ if verb == "get":
         # what a release's cleanup waits to be gone (the airlock's, a bridge's): none
         if "pronto.dev/probe!=wall" in sel:
             out({"items": []})
+        # Electric's pods (PRONTO-5348): electric_pods (a JSON list of pods, one live pod `aprende-electric-x` by default); electric_pods_fail (the read fails as an API error does)
+        if sel.endswith("app.kubernetes.io/component=electric"):
+            if exists("electric_pods_fail"):
+                fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+            out({"items": json.loads(read("electric_pods")) if exists("electric_pods") else [{"metadata": {"name": "aprende-electric-x"}}]})
         # the daprd check
         cs = [{"name": "app"}] + ([] if exists("bare") else [{"name": "daprd"}])
         out({"items": [{"metadata": {"name": "p1"}, "spec": {"containers": cs}}]})
@@ -1180,6 +1185,25 @@ if verb == "exec":
     if wrapped:
         rest = rest[4:]
     cmd = " ".join(rest)
+    # Electric's health (PRONTO-5348), read in the pod under the remote shell: electric_health is one answer a line (`active`, `waiting`, or any other text as it is; the last line stays
+    # once it is the only one left), electric_health_<pod> the same for one pod; electric_exec_fail (a count, as counted: the exec fails as an API error does), electric_short (a count:
+    # the call loses its end, the closing line included, as kubectl exec does), electric_hang (seconds: the call never answers in time)
+    if "localhost:3000/v1/health" in cmd:
+        import time
+        pod = args[args.index("-n") + 2]
+        if exists("electric_hang"):
+            time.sleep(int(read("electric_hang")))
+        if counted("electric_exec_fail"):
+            fail('error: unable to upgrade connection: container not found ("electric")')
+        f = "electric_health_" + pod if exists("electric_health_" + pod) else "electric_health"
+        lines = read(f, "active").split("\n")
+        if len(lines) > 1:
+            open(d + "/" + f, "w").write("\n".join(lines[1:]))
+        word = lines[0]
+        sys.stdout.write({"active": '{"status":"active"}', "waiting": '{"status":"waiting"}'}.get(word, word))
+        if not counted("electric_short"):
+            sys.stdout.write("\npronto-db-exec-done 0\n")
+        sys.exit(0)
     # psql and pg_dump in a database pod: logged with the namespace they ran in and the SQL they were given
     ro = "env PGOPTIONS=-c default_transaction_read_only=on "
     read_only = cmd.startswith(ro)
@@ -1372,6 +1396,10 @@ if verb == "exec":
     sys.exit(0)
 
 if verb == "logs":
+    # electric_log (PRONTO-5348): what Electric's pods log, one text for all
+    if "-c" in args and args[args.index("-c") + 1] == "electric" and exists("electric_log"):
+        print(read("electric_log"))
+        sys.exit(0)
     if "-c" in args and args[args.index("-c") + 1] == "wait-database":
         print("database:5432 - no response")
         sys.exit(0)
