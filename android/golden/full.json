@@ -1,6 +1,6 @@
 {
   ".config/mise/conf.d/android.toml": "71a8a4182ee65fe6b28195e94a79f2cb8d54126ed58afb6b7b4ec8c5ac57d045",
-  ".say.json": "6c33f6130844922c8c3d3fbb7aed747ed09c9781bd8f5edfe85dc7ecdaeeb104 merge",
+  ".say.json": "c63331a3d1f7bb03942c0712b9d0bbfdfa9114ab147212c4e856a3523e5c5d42 merge",
   "android/.gitignore": "d010c63b31ab924e9fa34a396c0e27e42bcf398bdd727ab64a7639c7add0dc8c",
   "android/android.json": "a7351ba72655cde4c780c8b0fd36fa8e9e538c5ebed914d19ebaf3c87dd55c49 seed",
   "android/app/build.gradle.kts": "5dbc426f1e70509b73ed17ea980ad726642fe61b8e5bd8228654bf6b59c335f4",
@@ -42,6 +42,7 @@
   "android/app/src/test/kotlin/dev/pronto/pass_vault/UnlockTest.kt": "25fa8ef8f30d3ad22f0ff6559a48cecda37399efac665bf3e47ff6a5f1444f25",
   "android/app/src/test/resources/android_cases.json": "a2bc9772008cd0fa2ba7d516cf18fead28828dd379151a0831ea4fc0c70aa318",
   "android/build.gradle.kts": "6749b91704cd87e83f19518decb4b889d6f879c36f2d2a145fe8610f6149074d",
+  "android/device.sh": "803f54903fb726ba5354bada02a43df380e4c263145361fc4e8e660123e0580e",
   "android/gradle.properties": "8b60c3ad6f99f448bda8afb0e7e3b2f9f967624262f2ca123e5e5dcf159f5b46",
   "android/settings.gradle.kts": "9cb092a27a445d558de7b39392306c0a40079514b65e528299aac89e7d308e50",
   "android/sign-release.sh": "071fa518d9146af43c414f029c7cc0fa567e5f369391032c68c8b0d25836b1f8",

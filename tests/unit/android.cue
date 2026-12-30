@@ -409,6 +409,15 @@ cases: {
 		{call: "android.reported", args: ["$"], expect: ["an SVG background of a box with no fixed size | p.a", "mask | p.b"]},
 	]}
 
+	"launch@android runs on the device named, or on the only one there is, and refuses to choose": {suite: "android", steps: [
+		{call: "android.device", args: [["emulator-5554 device"]], expect: "ok"},
+		{call: "android.device", args: [["0A1B device", "emulator-5554 device"], "emulator-5554"], expect: "ok"},
+		{call: "android.device", args: [["0A1B unauthorized", "emulator-5554 device"]], expect: "ok", why: "one that is not ready cannot be meant"},
+		{call: "android.device", args: [["0A1B device", "emulator-5554 device"]], expect: "launch@android: several devices are connected. Name one: ANDROID_SERIAL=<serial> ./saytw launch@android\nConnected: 0A1B emulator-5554"},
+		{call: "android.device", args: [["emulator-5554 device"], "emulator-555"], expect: "launch@android: ANDROID_SERIAL is emulator-555, which is not a connected device that is ready.\nConnected: emulator-5554"},
+		{call: "android.device", args: [[]], expect: "launch@android: no device is connected. Start an emulator or connect a phone."},
+	]}
+
 	"the colour behind the system bars is the page's own": {suite: "android", steps: [
 		{call: "android.canvases", args: [["body { background: #fafafa }", "html { background: linear-gradient(red, blue), #102030 } body { background: #ffffff }", ""]]},
 		{value: "$", expect: ["#FFFAFAFA", "#FF102030", "#FFFFFFFF"]},

@@ -45,6 +45,7 @@ _template: {
 	"app/src/test/kotlin/FillTest.kt":     _ @embed(file="template/app/src/test/kotlin/FillTest.kt", type=text)
 	"app/src/test/kotlin/AskTest.kt":      _ @embed(file="template/app/src/test/kotlin/AskTest.kt", type=text)
 	"app/src/test/kotlin/Cases.kt":        _ @embed(file="template/app/src/test/kotlin/Cases.kt", type=text)
+	"device.sh":                           _ @embed(file="template/device.sh", type=text)
 	"sign-release.sh":                     _ @embed(file="template/sign-release.sh", type=text)
 	// The JVM tests' cases, as data (cases.cue); the Kotlin tests are loops over it.
 	"app/src/test/resources/android_cases.json": json.Indent(json.Marshal(_cases), "", "  ") + "\n"
@@ -66,6 +67,7 @@ _terminal: {
 	"build.gradle.kts":                    _template["build.gradle.kts"]
 	"gradle.properties":                   _template["gradle.properties"]
 	".gitignore":                          _template[".gitignore"]
+	"device.sh":                           _template["device.sh"]
 	"sign-release.sh":                     _template["sign-release.sh"]
 	"app/build.gradle.kts":                _ @embed(file="template/terminal/app/build.gradle.kts", type=text)
 	"app/src/main/AndroidManifest.xml":    _ @embed(file="template/terminal/app/src/main/AndroidManifest.xml", type=text)
@@ -350,7 +352,8 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 			}
 			launch: android: {
 				platform: "android"
-				cmds: list.Concat([H._bundle, [
+				// Before the build, so a wrong device costs no wait.
+				cmds: list.Concat([[{do: "\(H._adb) \"sh android/device.sh\""}], H._bundle, [
 					{do: "\(H._gradle) :app:assembleDebug"},
 					{do: "\(H._adb) \"$ANDROID_HOME/platform-tools/adb install -r \(H._apk)\""},
 					{do: "\(H._adb) \"$ANDROID_HOME/platform-tools/adb shell am start -S -n \(H.applicationId)/\(H._startActivity)\(H._startExtras)\""},

@@ -183,6 +183,8 @@ From a bootstrapped pronto app whose four verbs are green:
 
 `bin/pronto-android` exports [`host.cue`](host.cue)'s files with this repo's pinned CUE and writes them. The mise steps between are in the [root README](../README.md#pronto-android). The [`pronto-android` skill](../skills/pronto-android/SKILL.md) adds or refreshes the host. Use `./saytw build@android` to build without launching.
 
+`launch@android` runs on the one device connected. With several it refuses and lists them; name one with `ANDROID_SERIAL=<serial> ./saytw launch@android`.
+
 ## Tests
 
 - [`tests.cue`](tests.cue): the host's exported files, checked with `cue vet`.
