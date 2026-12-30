@@ -30,6 +30,7 @@
 #  12  the Deployments (crud always rolls; each one that names a Dapr Configuration carries its live uid and generation), their rollouts; a clock's Deployment is
 #      waited for too, held at 0 while an earlier engine's CronJob still pokes (PRONTO-3841)
 #  13  the Dapr sidecar of every pod
+#  13a Electric answers `active` on /v1/health, for `waits.rollout` at most (PRONTO-5348; not a tenant's release)
 #  14  retire                                                                                     (engine)
 #  14b the handover of a clock from an earlier engine's CronJob: suspend, scale the pod up, wait, delete    (engine); a clock back on its CronJob: its Deployment at 0 deleted
 #  15  the ConfigMap pronto-release                                                               (engine)
@@ -2098,6 +2099,103 @@ export const db_exec_pack_script = "for c in gzip base64 tr; do command -v $c >/
 # INT and TERM, so a cancelled release leaves no dump on the runner.
 export const db_dump_client = "d=$(mktemp -d \"${TMPDIR:-/tmp}/pronto-dump.XXXXXX\") || exit 1; trap 'p=$(cat \"$d/pid\" 2>/dev/null); [ -e \"$d/fin\" ] || [ -z \"$p\" ] || kill \"$p\" 2>/dev/null; rm -rf \"$d\"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; out=$d/out; err=$d/err; fin=$d/fin; ns=$1; pod=$2; script=$3; lim=$4; grace=$5; shift 5; { n=0; while [ ! -e \"$fin\" ] && [ -d \"$d\" ] && [ $n -lt $lim ] && ! tail -c 64 \"$out\" 2>/dev/null | grep -q 'pronto-db-exec-done [0-9]'; do sleep 0.2; n=$((n+1)); done; : > \"$d/closed\"; } | { exec 5<&0; kubectl exec -i -n \"$ns\" \"$pod\" -c postgres -- sh -c \"$script\" sh \"$@\" <&5 5<&- >\"$out\" 2>\"$err\" & echo $! >\"$d/pid\"; wait $!; { echo $? >\"$fin\"; } 2>/dev/null; } & pipe=$!; ( while [ ! -e \"$fin\" ] && [ -d \"$d\" ] && [ ! -e \"$d/closed\" ]; do sleep 0.2; done; n=0; while [ ! -e \"$fin\" ] && [ -d \"$d\" ] && [ $n -lt $grace ]; do sleep 0.2; n=$((n+1)); done; [ -d \"$d\" ] && [ ! -e \"$fin\" ] || exit 0; p=$(cat \"$d/pid\" 2>/dev/null); kill \"$p\" 2>/dev/null; n=0; while [ ! -e \"$fin\" ] && kill -0 \"$p\" 2>/dev/null && [ $n -lt 10 ]; do sleep 0.2; n=$((n+1)); done; [ -e \"$fin\" ] || kill -9 \"$p\" 2>/dev/null ) & wait $pipe; rc=$(cat \"$fin\") || exit 1; cat \"$out\"; cat \"$err\" >&2; exit \"$rc\""
 
+# PRONTO-5348: a pod of Electric 1.8.1 whose database login is refused stays Ready (its probe takes any answer from 200 to 399, and Electric answers 202 {"status":"waiting"} until it
+# is connected), so `rollout status` passes while players get no live updates. Step 13a asks Electric itself; pronto's probe is left alone, since a stricter one would take Electric out
+# of its Service at each short database break. The calls are bounded like the evidence's reads (python3 kills a kubectl that hangs; without it kubectl's own --request-timeout is all
+# there is), and a call whose answer is not whole (kubectl exec loses the end of a stream with exit 0, see db_exec_script) is an answer not read.
+def --wrapped electric-kubectl [deadline: datetime, ...args: string]: nothing -> record {
+	let r = (bounded-kubectl $deadline ...$args)
+	if $r.exit_code == 127 { ^kubectl ...$args | complete } else { $r }
+}
+
+def --wrapped electric-json [deadline: datetime, ...args: string]: nothing -> any {
+	let r = (electric-kubectl $deadline ...$args -o json)
+	if $r.exit_code != 0 { error make {msg: $"kubectl ($args | first 3 | str join ' '): (evidence-why $r)"} }
+	$r.stdout | from json
+}
+
+# One Electric pod's answer: {pod, active, said}. Only a whole answer (the remote shell's closing line with status 0 after it) whose JSON has the status `active` is active.
+def electric-ask [pod: string, namespace: string, deadline: datetime]: nothing -> record {
+	let r = (electric-kubectl $deadline exec -n $namespace $pod -c electric --request-timeout=20s -- sh -c $db_exec_script sh curl -s -m 5 localhost:3000/v1/health)
+	if $r.exit_code != 0 { return {pod: $pod, active: false, said: $"the read of the pod failed: (evidence-why $r)"} }
+	let out = $r.stdout
+	let done = $"\n($db_exec_done) 0\n"
+	if not ($out | str ends-with $done) {
+		let n = ($out | lines | where {|l| $l | str starts-with $"($db_exec_done) " } | last 1 | get -o 0 | default "")
+		return {pod: $pod, active: false, said: (if $n == "" { "the answer was not whole (kubectl exec lost its end), so it was not read" } else { $"curl failed in the pod \(($n | str replace $"($db_exec_done) " 'status ')\)" })}
+	}
+	let body = ($out | str substring 0..<(($out | str length) - ($done | str length)))
+	let status = (try { $body | from json | get status } catch { null })
+	if $status == "active" { {pod: $pod, active: true, said: "active"} } else if ($status | describe) == "string" {
+		{pod: $pod, active: false, said: $"status '(mask-message $status | str substring 0..<([($status | str length) 40] | math min))'"}
+	} else { {pod: $pod, active: false, said: $"an answer that is not a status: '(mask-message $body | str substring 0..<([($body | str length) 80] | math min))'"} }
+}
+
+# One poll: {done, fatal, paused, said, pods}. `pods` are the ones not active. A Deployment at 0 replicas has no pod to ask: it passes only where nothing stopped it and nobody
+# asked for a pod (the render asks for none, `asked`); one that carries the quiesce record, or that the render asks to run, was stopped by a release and not put back, which is the fault
+# this step is for (`fatal`: waiting does not mend it). Otherwise the pods that are Running and not ending are asked (an old pod still ending beside the new one never is), and
+# one active pod is enough: with a second replica Electric 1.8.1 answers `waiting` for as long as the first holds the database's advisory lock, by design (status_monitor.ex).
+def electric-poll [name: string, namespace: string, app: string, asked: int, deadline: datetime]: nothing -> record {
+	let d = (electric-json $deadline get deployment $name -n $namespace --request-timeout=20s)
+	if ($d.spec?.replicas? | default 1) == 0 {
+		let held = ($d.metadata?.annotations? | default {} | get -o $quiesced_annotation)
+		if $held != null { return {done: false, fatal: true, paused: false, said: $"it is at 0 replicas and still carries ($quiesced_annotation)=($held): a release stopped it and did not put it back, `release.nu --unquiesce` does", pods: []} }
+		if $asked > 0 { return {done: false, fatal: true, paused: false, said: $"it is at 0 replicas but the render asks for ($asked): something stopped it that this release did not put back", pods: []} }
+		return {done: true, fatal: false, paused: true, said: "0 replicas", pods: []}
+	}
+	let pods = (electric-json $deadline get pods -n $namespace -l $"app.kubernetes.io/name=($app),app.kubernetes.io/component=electric" --field-selector=status.phase=Running --request-timeout=20s | get items
+		| where {|p| $p.metadata.deletionTimestamp? == null } | get metadata.name)
+	if ($pods | is-empty) { return {done: false, fatal: false, paused: false, said: "no running pod of it that is not ending", pods: []} }
+	let answers = ($pods | each {|p| electric-ask $p $namespace $deadline })
+	{done: ($answers | any {|a| $a.active }), fatal: false, paused: false, said: ($answers | each {|a| $"($a.pod): ($a.said)" } | str join "; "), pods: ($answers | where {|a| not $a.active } | get pod)}
+}
+
+# What Electric's log says when it is the login that is refused, for the failure's message: the last lines (masked in a bounded child process, as every app text is, and cut after
+# the masking), and whether the 20 lines read show a refused login. Where evidence is off the log is not read at all, as everywhere.
+def electric-log [pod: string, namespace: string, deadline: datetime, evidence: record]: nothing -> record {
+	if $evidence.keep == "" { return {text: "its log was not read: the evidence is off or this release has nowhere lasting to write", refused: false} }
+	let r = (electric-kubectl $deadline logs $pod -n $namespace -c electric --tail=20 --request-timeout=20s)
+	if $r.exit_code != 0 { return {text: $"its log could not be read: (evidence-why $r)", refused: false} }
+	let lines = ($r.stdout | lines | where {|l| $l | str trim | is-not-empty })
+	let refused = ($lines | any {|l| $l =~ '(?i)not permitted to log in|password authentication failed|\b28000\b|\b28P01\b' })
+	let m = (mask-child ($lines | str join "\n") "log" ((date now) + 20sec))
+	if not $m.ok { return {text: $"its log was not shown: ($m.why)", refused: $refused} }
+	{text: $"last log lines: ($m.text | lines | last 5 | each {|l| $l | str substring 0..<([($l | str length) 240] | math min) } | str join ' / ')", refused: $refused}
+}
+
+# Step 13a, after the rollouts: Electric answers `active` on /v1/health, for `seconds` at most (polled every 3 s). Otherwise the release fails, naming Electric's last status and the
+# last lines of its log, and the failure path undoes the Deployments and puts the quiesced ones back as it does for a rollout that did not finish: it does not repair a login, which is
+# the Cluster's, and the message says so when the log shows one refused. A tenant's release is not asked (its publisher has no known right to exec in a pod, and is not widened). The
+# Lease is renewed before and after; it lasts at least 2 * (5 * waits.rollout) + 300 s (nslease duration-for), so the wait fits in it.
+export def check-electric [app: string, namespace: string, seconds: int, lease: string, evidence: record, deployments: list] {
+	let name = $"($app)-electric"
+	# an app whose render has no Electric: nothing is asked, no call is made
+	let rendered = ($deployments | where {|d| $d.metadata.name == $name })
+	if ($rendered | is-empty) { return }
+	let asked = ($rendered | first | get -o spec.replicas | default 1)
+	if $evidence.tenant { print $"node: (stamp) ($name): not asked whether it is active: a tenant's publisher has no right to read inside a pod"; return }
+	if $lease != "" { nslease renew $namespace $lease }
+	print $"node: (stamp) waiting for ($name) to answer active on /v1/health"
+	let started = (date now)
+	let deadline = ($started + ($seconds * 1sec))
+	mut last = {done: false, fatal: false, paused: false, said: "not asked", pods: []}
+	loop {
+		# a call may start up to the limit and still has its own bound (`evidence_call_seconds`), so the wait ends at the limit, a poll and a sleep at most after it
+		$last = (try { electric-poll $name $namespace $app $asked ($deadline + (evidence-bound PRONTO_EVIDENCE_CALL_SECONDS $evidence_call_seconds) * 1sec) } catch {|e| {done: false, fatal: false, paused: false, said: $"could not be read: (mask-message $e.msg | str substring 0..<([($e.msg | str length) 200] | math min))", pods: []} })
+		if $last.done { break }
+		if $last.fatal { error make {msg: $"($name) is not running: ($last.said)"} }
+		sleep 3sec
+		if (date now) > $deadline {
+			let log = if ($last.pods | is-empty) { {text: "no pod to read a log of", refused: false} } else { electric-log ($last.pods | first) $namespace ((date now) + 20sec) $evidence }
+			let hint = if $log.refused { "; its log shows a refused database login: the login must be repaired (it is the database Cluster's, which a rollback does not touch), and releasing again alone will not help" } else { "" }
+			error make {msg: $"($name) did not answer active on /v1/health within ($seconds) s \(a pod that is Ready is not enough\): last status: ($last.said); ($log.text)($hint)"}
+		}
+	}
+	let took = (((date now) - $started) / 1sec | math round | into int)
+	if $last.paused { print $"node: (stamp) ($name) has 0 replicas and nothing asks for one: there is no pod to ask" } else { print $"node: (stamp) ($name) answers active after ($took) s \(($last.said)\)" }
+	if $lease != "" { nslease renew $namespace $lease }
+}
+
 # What an external command printed, as text: `complete` hands back binary for output that is not UTF-8, which the transport's
 # own noise can be. Bytes that are not text read as nothing.
 def text-of []: any -> string {
@@ -2854,6 +2952,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			if ($quiesced | is-not-empty) { print $"node: (stamp) quiesced ($quiesced | str join ', ') for (((date now) - $quiesced_at) / 1sec | math round | into int) s" }
 			# 13. the mesh is intrinsic: a pod without its sidecar is a failed release
 			check-daprd $app $ns $components
+			# 13a. Electric answers `active`, where the render has one (PRONTO-5348)
+			check-electric $app $ns $node.waits.rollout $ns_lease $evidence $deployments
 			# 13b. the public door must not answer the Dapr sidecar's own API
 			let gateways = (of-kind $objects Gateway)
 			if ($gateways | is-empty) { error make {msg: "the render has no Gateway, so the door cannot be checked"} }
