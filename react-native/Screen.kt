@@ -12,6 +12,7 @@ import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import com.facebook.common.executors.UiThreadImmediateExecutorService
 import com.facebook.common.references.CloseableReference
 import com.facebook.datasource.BaseDataSubscriber
@@ -20,6 +21,7 @@ import com.facebook.drawee.backends.pipeline.Fresco
 import com.facebook.imagepipeline.image.CloseableImage
 import com.facebook.imagepipeline.request.ImageRequest
 import com.facebook.react.ReactPackage
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
@@ -33,6 +35,9 @@ import com.facebook.react.uimanager.ThemedReactContext
 import com.facebook.react.uimanager.annotations.ReactProp
 import com.facebook.react.views.scroll.ReactScrollView
 import com.facebook.soloader.SoLoader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 private fun fonts(context: android.content.Context) =
@@ -135,6 +140,11 @@ class Screen(
         }, UiThreadImmediateExecutorService.getInstance())
     }
 
+    // The file of a picture drawn for a box (Drawn.kt), or null.
+    fun drawing(url: String, answer: (String?) -> Unit) {
+        activity.lifecycleScope.launch { answer(withContext(Dispatchers.IO) { Drawn.file(activity, base, url) }?.let { Uri.fromFile(it).toString() }) }
+    }
+
     fun gesture(url: String) = onGesture(Uri.parse(url))
 
     fun input(variable: String, value: String) = onInput(variable.removePrefix("v_"), value)
@@ -154,6 +164,9 @@ private class TerminalPackage : ReactPackage {
 class TerminalModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     override fun getName() = "ProntoTerminal"
     private fun screen(act: (Screen?) -> Unit) = reactApplicationContext.runOnUiQueueThread { act(Screen.current) }
+    @ReactMethod fun drawing(url: String, answer: Promise) = screen { screen ->
+        screen?.drawing(url) { if (it != null) answer.resolve(it) else answer.reject("pronto", "the picture was not drawn") }
+    }
     @ReactMethod fun ready() = screen { it?.send() }
     @ReactMethod fun drawn(scroll: String) = screen { it?.drawn(JSONObject(scroll)) }
     @ReactMethod fun gesture(url: String) = screen { it?.gesture(url) }
