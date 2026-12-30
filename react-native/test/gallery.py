@@ -207,6 +207,16 @@ def parts():
         assert page[0] - 4 <= b[0] and b[2] <= page[2] + 4 and b[3] - b[1] > 1.5 * line, f'{label!r} at {b} does not break inside {page}'
         print('ok  ', f'{start}... breaks into lines at {b}', flush=True)
 
+    # A link goes to its heading, 40 px under the window's top by its scroll margin; the page's own call centres the foot.
+    frame = lambda bar: list(map(int, re.search(rf'type={bar} frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]', bars).groups()))
+    bars = shell('dumpsys', 'window')
+    top, end = frame('statusBars')[3], frame('navigationBars')[1]
+    tap(shown('To the terms'))
+    until('the link goes to its heading', lambda: (b := find('The terms')) and abs(b[1] - top - 40 * density()) <= 6)
+    shell('input', 'keyevent', 'KEYCODE_BACK')
+    tap(shown('To the foot', down=False))
+    until('the page scrolls its foot to the middle', lambda: (b := find('The foot')) and abs(b[1] + b[3] - top - end) <= 12)
+
 
 def type_in(label, text):
     tap(shown(label, down=False))

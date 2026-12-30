@@ -33,7 +33,6 @@ import com.facebook.react.uimanager.ThemedReactContext
 import com.facebook.react.uimanager.annotations.ReactProp
 import com.facebook.react.views.scroll.ReactScrollView
 import com.facebook.soloader.SoLoader
-import kotlin.math.roundToInt
 import org.json.JSONObject
 
 private fun fonts(context: android.content.Context) =
@@ -105,14 +104,16 @@ class Screen(
     }
 
     // The page asks for a place by number; a redraw with the same number leaves the reader where they are.
-    fun drawn(request: Int, y: Int) {
+    fun drawn(scroll: JSONObject) {
+        val request = scroll.optInt("n")
         if (request == scrollMet) return onDrawn()
         // Once the new page is mounted and laid out, and before it is seen: React Native runs a scroll command from
         // JavaScript ahead of the mount of the same frame, on the page before.
         OneShotPreDrawListener.add(view) {
             view.findViewWithTag<ReactScrollView>("pronto-page")?.run {
                 abortAnimation()
-                scrollTo(0, (y * activity.resources.displayMetrics.density).roundToInt())
+                val y = Place.of(scroll, this)
+                if (scroll.optBoolean("smooth")) reactSmoothScrollTo(0, y) else scrollTo(0, y)
             }
             scrollMet = request
             onDrawn()
@@ -154,7 +155,7 @@ class TerminalModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     override fun getName() = "ProntoTerminal"
     private fun screen(act: (Screen?) -> Unit) = reactApplicationContext.runOnUiQueueThread { act(Screen.current) }
     @ReactMethod fun ready() = screen { it?.send() }
-    @ReactMethod fun drawn(request: Double, y: Double) = screen { it?.drawn(request.toInt(), y.toInt()) }
+    @ReactMethod fun drawn(scroll: String) = screen { it?.drawn(JSONObject(scroll)) }
     @ReactMethod fun gesture(url: String) = screen { it?.gesture(url) }
     @ReactMethod fun input(variable: String, value: String) = screen { it?.input(variable, value) }
 }

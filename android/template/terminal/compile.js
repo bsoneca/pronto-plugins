@@ -1528,11 +1528,27 @@ function checkDiv(el, st, pctx, C, type) {
   return [interact(div, el, C, "container", { type, checked, description: name })];
 }
 
+// ---------------------------------------------------------------- a place on the page
+
+// Where the page asks to be scrolled to an element: the views it may be found at, its own or else the nearest around it
+// (an element inside a line of text has none), and its scroll margins. An element that is not drawn has no place.
+function placeOf(el, C) {
+  const ids = [];
+  for (let a = el; a; a = a.parentElement) {
+    if (!drawn(a, C)) return { ids: [] };
+    if (C.seen.has(idOf(a))) ids.push(idOf(a));
+  }
+  const st = C.style(el);
+  const margin = (side) => round(length(st.p["scroll-margin-" + side] || "0", { fs: st.fs, width: C.width, vh: C.vh }) || 0);
+  return { ids, top: margin("top"), bottom: margin("bottom") };
+}
+
 // ---------------------------------------------------------------- the entry
 
 /**
  * Compiles a document (HTML elements, computed against the sheets) to a DivKit card.
  * opts: {sheets: string[], width: dp, height?: dp, fonts?: Set<string>, scheme?: "light" | "dark"}.
+ * `scrollTo` is an element the page asks to be scrolled to: `place` then says where it is (placeOf).
  * Scrolling pages also have a viewport for vh lengths and height media queries, not a fixed page height.
  */
 export function compile(document, opts) {
@@ -1583,5 +1599,6 @@ export function compile(document, opts) {
   return {
     card: { log_id: "screen", variables: C.vars, states: [{ state_id: 0, div: root }] },
     unsupported,
+    place: opts.scrollTo ? placeOf(opts.scrollTo, C) : null,
   };
 }

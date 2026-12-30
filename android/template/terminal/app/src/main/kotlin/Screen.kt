@@ -34,7 +34,6 @@ import com.yandex.div.json.expressions.ExpressionResolver
 import com.yandex.div2.DivAction
 import com.yandex.div2.DivCustom
 import com.yandex.div2.DivData
-import kotlin.math.roundToInt
 import org.json.JSONObject
 
 // The page's cards, drawn by DivKit. Everything of the host that knows the renderer is here: MainActivity owns the
@@ -120,7 +119,8 @@ class Screen(
             // Once the new page is laid out, and before it is seen.
             OneShotPreDrawListener.add(view) {
                 view.fling(0) // one still under way would carry the new page on
-                view.scrollTo(0, (scroll!!.optInt("y") * activity.resources.displayMetrics.density).roundToInt())
+                val y = Place.of(scroll!!, view)
+                if (scroll.optBoolean("smooth")) view.smoothScrollTo(0, y) else view.scrollTo(0, y)
                 scrollMet = request
             }
             view.invalidate()

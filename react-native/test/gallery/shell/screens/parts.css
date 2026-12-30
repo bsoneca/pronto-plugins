@@ -1,6 +1,9 @@
 .screen { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
 .hero { display: flex; flex-direction: column; align-items: center; text-align: center; }
 .placed { display: grid; justify-items: center; text-align: center; }
+.line { display: flex; gap: 12px; align-items: center; }
+.long { height: 900px; }
+#terms { scroll-margin-top: 40px; }
 .photo { background-color: #d9d9d9; }
 .photo img { opacity: 0; }
 .photo img[data-shown=load] { opacity: 1; }

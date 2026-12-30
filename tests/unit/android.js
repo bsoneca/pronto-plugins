@@ -39,6 +39,13 @@ export function linkTaps() {
   return seen;
 }
 
+/** Where the page is told an element is, its views named by their elements' ids. */
+export function place(body, css, selector, opts) {
+  const { document } = pageOf(body);
+  const { place: { ids, ...margins } } = compile(document, { sheets: asSheets(css), width: 411, ...opts, scrollTo: document.querySelector(selector) });
+  return { at: ids.map((id) => elementOf(id).id || elementOf(id).localName), ...margins };
+}
+
 /** Which details are open after each click or change, and the toggles heard: `do` is a selector to click, or a function's name. */
 export async function details(body, steps) {
   const { document, HTMLElement, Event, CustomEvent, MutationObserver } = pageOf(body);

@@ -12,5 +12,6 @@ export default function mount(screen) {
     img.src = name === "late" ? "/shell/img/wide.png" : "/shell/img/none.png";
   }
   for (const id of ["q1", "q2"]) at(id).addEventListener("toggle", () => { at("log").textContent = `q1 ${at("q1").open}, q2 ${at("q2").open}`; });
+  at("to-foot").addEventListener("click", () => at("foot").scrollIntoView({ block: "center", behavior: "smooth" }));
   return () => {};
 }

@@ -201,7 +201,7 @@ function Terminal({base, fonts}) {
     terminal.ready();
     return () => frames.remove();
   }, []);
-  useEffect(() => { if (page) terminal.drawn(page.scroll.n, page.scroll.y); }, [page]);
+  useEffect(() => { if (page) terminal.drawn(JSON.stringify(page.scroll)); }, [page]);
   // Strict: a box that wraps its content has no free room to share, as in CSS, in height or in width. By default React
   // Native gives a growing child all the room available, and the page can grow with it.
   return page && <Page.Provider value={page}>
