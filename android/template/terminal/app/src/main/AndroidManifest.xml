@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
 <!--__HEALTH_PERMISSIONS__-->
+<!--__BRIDGE_PERMISSIONS__-->
     <application
         android:label="__LABEL__"
         android:allowBackup="false"

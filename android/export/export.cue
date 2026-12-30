@@ -19,6 +19,7 @@ _signing: [if json.Unmarshal(_config).signing != _|_ {json.Unmarshal(_config).si
 _release: [if json.Unmarshal(_config).release != _|_ {json.Unmarshal(_config).release}, null][0]
 _unlock:  [if json.Unmarshal(_config).unlock != _|_ {json.Unmarshal(_config).unlock}, "none"][0]
 _health: [if json.Unmarshal(_config).health != _|_ {json.Unmarshal(_config).health}, null][0]
+_bridges: [if json.Unmarshal(_config).bridges != _|_ {json.Unmarshal(_config).bridges}, {}][0]
 _autofill: [if json.Unmarshal(_config).autofill != _|_ {json.Unmarshal(_config).autofill}, false][0]
 
-files: (android.#Host & {app: _app, label: _label, mode: _mode, base: _base, package: _package, signing: _signing, release: _release, unlock: _unlock, autofill: _autofill, health: _health}).files
+files: (android.#Host & {app: _app, label: _label, mode: _mode, base: _base, package: _package, signing: _signing, release: _release, unlock: _unlock, autofill: _autofill, health: _health, bridges: _bridges}).files

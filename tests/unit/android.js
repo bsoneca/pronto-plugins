@@ -8,6 +8,7 @@ import { inlineImports, length, parseColor } from "../../android/template/termin
 import { windowEvents } from "../../android/template/terminal/events.js";
 import { keepSelectors } from "../../android/template/terminal/selectors.js";
 import { installDetails } from "../../android/template/terminal/details.js";
+import { openBridges } from "../../android/template/terminal/bridges.js";
 import { installImages } from "../../android/template/terminal/images.js";
 import { sortOnce } from "../../android/template/terminal/sort.js";
 import { atobOf, b64u, btoaOf, credentialOf, errorOf, optionsToJson, unb64u } from "../../native/passkeys.js";
@@ -119,6 +120,29 @@ export function images() {
   const again = says(written);
   answer(asked[3].id, 300, 100);
   return { asked: asked.map((a) => a.url), before, loaded, stale, broken, again, heard };
+}
+
+/** What a page hears of its bridges: one that answers, one refused, one closed midway, whose late answer is not heard, and one closed before it opened. */
+export async function bridges() {
+  const asked = [], heard = [];
+  const { bridges, answer } = openBridges((op, json, id) => asked.push([op, JSON.parse(json), id]));
+  const hear = (name, p) => p.then((v) => heard.push([name, v]), (e) => heard.push([name, e.name, e.permanent ?? null]));
+  const closer = new AbortController(), done = new AbortController();
+  const all = [
+    hear("first", bridges.open("camera", { session: "s" }, { onMessage: (m) => heard.push(["first says", m]), signal: done.signal })),
+    hear("second", bridges.open("camera")),
+    hear("third", bridges.open("camera", {}, { signal: closer.signal, onMessage: (m) => heard.push(["third says", m]) })),
+    hear("fourth", bridges.open("camera", {}, { signal: AbortSignal.abort() })),
+  ];
+  closer.abort();
+  answer(3, "message", { kind: "late" });
+  answer(3, "answer", { outcome: "late" });
+  answer(2, "error", { name: "BridgeDenied", message: "not allowed", permanent: true });
+  answer(1, "message", { kind: "shown" });
+  answer(1, "answer", { outcome: "finished" });
+  done.abort(); // after the answer, so nothing is left to close
+  await Promise.all(all);
+  return { asked, says: heard.filter(([n]) => n.endsWith("says")), ends: heard.filter(([n]) => !n.endsWith("says")).sort((a, b) => a[0] < b[0] ? -1 : 1) };
 }
 
 /** What each selector matches and is closest to, element by element: linkedom's own answers, and those of selectors kept
