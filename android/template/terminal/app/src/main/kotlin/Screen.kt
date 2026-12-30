@@ -14,6 +14,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.children
 import androidx.core.widget.NestedScrollView
+import androidx.lifecycle.lifecycleScope
 import com.bumptech.glide.Glide
 import com.bumptech.glide.request.RequestOptions
 import com.bumptech.glide.signature.ObjectKey
@@ -40,6 +41,9 @@ import com.yandex.div2.DivAction
 import com.yandex.div2.DivCustom
 import com.yandex.div2.DivData
 import kotlin.math.hypot
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 // The page's cards, drawn by DivKit. Everything of the host that knows the renderer is here: MainActivity owns the
@@ -178,23 +182,31 @@ private class Still(context: Context) : FrameLayout(context) {
 
 // A picture the program ships is read from the APK, with no network; any other, or one the APK lacks, from its address.
 // Each method is written out: `by` does not delegate a Java interface's default methods.
-private class Pictures(private val context: Context, private val base: String) : DivImageLoader {
-    private val glide = GlideDivImageLoader(context)
+private class Pictures(private val activity: AppCompatActivity, private val base: String) : DivImageLoader {
+    private val glide = GlideDivImageLoader(activity)
 
     init {
         // Glide keeps what it decoded across an update, and a packaged picture's address does not say its bytes changed.
-        val installed = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
-        Glide.with(context).applyDefaultRequestOptions(RequestOptions().signature(ObjectKey(installed)))
+        val installed = activity.packageManager.getPackageInfo(activity.packageName, 0).lastUpdateTime
+        Glide.with(activity).applyDefaultRequestOptions(RequestOptions().signature(ObjectKey(installed)))
     }
 
     private fun source(url: String): String {
         val asset = Uri.decode(shippedAsset(base, url) ?: return url)
-        return if (runCatching { context.assets.open(asset).close() }.isSuccess) "file:///android_asset/$asset" else url
+        return if (runCatching { activity.assets.open(asset).close() }.isSuccess) "file:///android_asset/$asset" else url
     }
 
     override fun hasSvgSupport() = glide.hasSvgSupport()
     override fun needLimitBitmapSize() = glide.needLimitBitmapSize()
-    override fun loadImage(url: String, callback: DivImageDownloadCallback): LoadReference = glide.loadImage(source(url), callback)
+    override fun loadImage(url: String, callback: DivImageDownloadCallback): LoadReference {
+        if (!Drawn.asked(url)) return glide.loadImage(source(url), callback)
+        var load: LoadReference? = null
+        val drawing = activity.lifecycleScope.launch {
+            val file = withContext(Dispatchers.IO) { Drawn.file(activity, base, url) }
+            if (file == null) callback.onError(null) else load = glide.loadImage(Uri.fromFile(file).toString(), callback)
+        }
+        return LoadReference { drawing.cancel(); load?.cancel() }
+    }
     override fun loadImage(url: String, view: ImageView): LoadReference = glide.loadImage(source(url), view)
     override fun loadAnimatedImage(url: String, callback: DivImageDownloadCallback): LoadReference = glide.loadAnimatedImage(source(url), callback)
 }

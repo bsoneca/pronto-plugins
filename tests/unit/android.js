@@ -39,6 +39,17 @@ export function linkTaps() {
   return seen;
 }
 
+/** What is asked of the host for each picture drawn for a box, in the page's order. */
+export function pictures(body, css, opts) {
+  const found = [];
+  const look = (d) => {
+    for (const b of d.background ?? []) if (b.image_url?.startsWith("pronto-draw:")) found.push(Object.fromEntries(new URL(b.image_url).searchParams));
+    (d.items ?? []).forEach(look);
+  };
+  look(render(body, css, opts).root);
+  return found;
+}
+
 /** Where the page is told an element is, its views named by their elements' ids. */
 export function place(body, css, selector, opts) {
   const { document } = pageOf(body);

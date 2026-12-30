@@ -25,13 +25,23 @@ function useImage(url) {
   const {base} = useContext(Page);
   const shell = `${base}/shell/`;
   const [missing, setMissing] = useState(null);
+  // A picture the host draws for a box (Drawn.kt) is a file once it has; until then there is none to show.
+  const [drawn, setDrawn] = useState(null);
+  const asked = url.startsWith('pronto-draw:');
+  useEffect(() => {
+    if (!asked) return;
+    let live = true;
+    terminal.drawing(url).then(uri => live && setDrawn(uri), () => {});
+    return () => { live = false; };
+  }, [url]);
+  if (asked) return [drawn, () => {}];
   const shipped = url.startsWith(shell) && missing !== url;
   return [shipped ? 'asset:///' + url.slice(shell.length).replace(/[?#].*/, '') : url, () => shipped && setMissing(url)];
 }
 
 function Backdrop({layer}) {
   const [uri, onError] = useImage(layer.image);
-  return <Image source={{uri}} onError={onError} resizeMode={resize[layer.scale]} style={StyleSheet.absoluteFill} />;
+  return uri && <Image source={{uri}} onError={onError} resizeMode={resize[layer.scale]} style={StyleSheet.absoluteFill} />;
 }
 
 // The element's box: its paint, its gestures and what a screen reader hears. The id is the view's tag,

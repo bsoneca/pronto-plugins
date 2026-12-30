@@ -91,6 +91,8 @@ function newState(document, opts, styler, rules) {
     bevels: new Map(),
     // position: fixed elements drawn as a layer over the screen (overlays), and the ones being placed there
     overlays: [],
+    // the style of each ::before and ::after drawn as a box, by its view's id
+    boxes: new Map(),
     depth: new Map(),
     pinned: new Set(),
     fullscreen: !!opts.fullscreen,
@@ -424,24 +426,65 @@ function gradientOf(str, st, C, el) {
   return { type: "gradient", angle, color_map: stops.map((s) => ({ color: s.color, position: Math.max(0, Math.min(1, s.pos)) })) };
 }
 
-function backgroundOf(el, st, C) {
-  const out = [];
-  const color = colorProp(st, "background-color");
-  if (opaque(color)) out.push({ type: "solid", color });
-  const img = st.p["background-image"];
-  if (img && img !== "none") {
-    const layers = splitTop(img, ",").map((s) => s.trim()).reverse();
-    for (const l of layers) {
-      const u = /^url\(\s*(["']?)([\s\S]*?)\1\s*\)$/i.exec(l);
-      if (u) {
-        const bs = (st.p["background-size"] || "").toLowerCase();
-        out.push({ type: "image", image_url: resolveUrl(u[2], C.base), scale: bs === "cover" ? "fill" : bs === "contain" ? "fit" : "no_scale" });
-      } else {
-        const g = gradientOf(l, st, C, el);
-        if (g) out.push(g);
-      }
-    }
+// The address in a url() or in the first choice of an image-set(), or null.
+function urlOf(image) {
+  const set = /^image-set\(([\s\S]*)\)$/i.exec(image);
+  const first = set ? splitWs(splitTop(set[1], ",")[0].trim())[0] || "" : image;
+  const u = /^url\(\s*(["']?)([\s\S]*?)\1\s*\)$/i.exec(first) || (set && /^(["'])([\s\S]*)\1$/.exec(first));
+  return u ? u[2] : null;
+}
+const isSvg = (url) => /^data:image\/svg/i.test(url) || (!/^data:/i.test(url) && /\.svg$/i.test(url.split(/[?#]/)[0]));
+
+// A picture the host draws for one box (Drawn.kt): an SVG, which no renderer decodes, or a mask's shape in one colour.
+// `at` and `sized` are CSS's position and size; a place is in dp, or with a p the percent of the room left.
+function drawing(src, { w, h }, at, sized, color, lctx) {
+  const words = splitWs(at.toLowerCase());
+  if (words.length === 1) words.push("center");
+  if (/^(top|bottom)$/.test(words[0]) || /^(left|right)$/.test(words[1])) words.reverse();
+  const place = words.map((t) => ({ left: "0p", top: "0p", center: "50p", right: "100p", bottom: "100p" })[t] ?? (/^-?[\d.]+%$/.test(t) ? t.slice(0, -1) + "p" : length(t, lctx)));
+  let sizes = sized.toLowerCase();
+  if (!/^(contain|cover)$/.test(sizes)) {
+    const [a, b = "auto"] = splitWs(sizes);
+    sizes = [[a, w], [b, h]].map(([v, basis]) => v === "auto" ? 0 : length(v, { ...lctx, basis })).join("x");
   }
+  if (words.length !== 2 || place.includes(null) || /null/.test(sizes)) return null;
+  const query = { w: round(w), h: round(h), x: place[0], y: place[1], size: sizes, ...(color && { color }), src };
+  return "pronto-draw://box?" + Object.entries(query).map(([k, v]) => k + "=" + encodeURIComponent(v)).join("&");
+}
+
+// `box` is the element's width and height, where they are known.
+function backgroundOf(el, st, C, box) {
+  const out = [];
+  const p = st.p;
+  const color = colorProp(st, "background-color");
+  const lctx = { fs: st.fs, width: C.width, vh: C.vh };
+  const nth = (name, i) => { const all = splitTop(p[name] || "", ",").map((s) => s.trim()).filter(Boolean); return all.length ? all[i % all.length] : null; };
+  const sized = box && box.w > 0 && box.h > 0;
+  const hasImage = p["background-image"] && p["background-image"] !== "none";
+  if (p["mask-image"] && p["mask-image"] !== "none") {
+    const src = urlOf(p["mask-image"].trim());
+    const url = src !== null && sized && !hasImage && drawing(resolveUrl(src, C.base), box, nth("mask-position", 0) || "0% 0%", nth("mask-size", 0) || "auto", color, lctx);
+    if (url) return opaque(color) ? [{ type: "image", image_url: url, scale: "stretch" }] : [];
+    C.rep("mask", desc(el));
+  }
+  if (hasImage) {
+    // CSS lists the top one first, a card the bottom one
+    splitTop(p["background-image"], ",").map((s) => s.trim()).forEach((l, i) => {
+      const src = urlOf(l);
+      if (src === null) {
+        const g = gradientOf(l, st, C, el);
+        if (g) out.unshift(g);
+        return;
+      }
+      const url = resolveUrl(src, C.base), bs = (nth("background-size", i) || "auto").toLowerCase();
+      if (isSvg(url)) {
+        const drawn = sized && drawing(url, box, nth("background-position", i) || "0% 0%", bs, null, lctx);
+        if (drawn) out.unshift({ type: "image", image_url: drawn, scale: "stretch" });
+        else C.rep("an SVG background of a box with no fixed size", desc(el));
+      } else out.unshift({ type: "image", image_url: url, scale: bs === "cover" ? "fill" : bs === "contain" ? "fit" : "no_scale" });
+    });
+  }
+  if (opaque(color)) out.unshift({ type: "solid", color });
   return out;
 }
 
@@ -655,7 +698,7 @@ function outerBox(el, st, pctx, C, type, hint) {
       capped = false;
     }
   }
-  const background = C.noBg === el ? [] : backgroundOf(el, st, C);
+  const background = C.noBg === el ? [] : backgroundOf(el, st, C, { w: wpx !== null ? wpx : stretch && weight === null ? availW : 0, h: hpx !== null ? hpx : 0 });
   const aself = p["align-self"] && p["align-self"] !== "auto" ? p["align-self"] : null;
   const alignV = crossAlign(kind === "row" ? aself || pctx.ai : kind === "grid" ? aself || pctx.ai : null);
   if (hpx !== null) fields.height = { type: "fixed", value: round(hMin !== null ? Math.max(hpx, hMin) : hpx) };
@@ -787,7 +830,7 @@ function checkProps(el, st, C, par) {
   const pos = p.position;
   if ((pos === "absolute" || pos === "fixed" || pos === "sticky") && !C.pinned.has(el)) C.rep("position: " + pos, sel);
   if (p.float === "left" || p.float === "right") C.rep("float", sel);
-  for (const name of ["transform", "filter", "backdrop-filter", "clip-path", "mix-blend-mode", "text-shadow", "column-count", "columns", "mask", "mask-image"]) {
+  for (const name of ["transform", "filter", "backdrop-filter", "clip-path", "mix-blend-mode", "text-shadow", "column-count", "columns"]) {
     const v = p[name];
     if (v !== undefined && v !== "none" && v !== "normal" && v !== "auto") C.rep(name, sel);
   }
@@ -975,7 +1018,27 @@ function convertOne(el, pctx, C) {
   return containerElement(el, st, pctx, C, kind);
 }
 
+// The style of a ::before or ::after that is a box and no text: empty, with a size, and placed as a child is.
+function boxStyle(el, which, flexish, C) {
+  const st = C.styler.box(el, which);
+  const p = st?.p;
+  if (!p || !/^(["'])\1$/.test((p.content || "").trim()) || p.display === "none" || p.visibility === "hidden") return null;
+  if (!(p.width || p.height) || (!flexish && inlineLevel(st))) return null;
+  if (p.position === "absolute" || p.position === "fixed") { C.rep("position: " + p.position, desc(el) + "::" + which); return null; }
+  return st;
+}
+
+function boxDiv(el, which, pctx, C) {
+  const st = boxStyle(el, which, pctx.kind !== "block", C);
+  if (!st) return null;
+  const { fields, visible } = outerBox(C.document.createElement("span"), st, pctx, C, "container");
+  const id = idOf(el) + (which === "before" ? "_b" : "_a");
+  C.boxes.set(id, st);
+  return visible ? { type: "container", id, orientation: "vertical", items: [], ...fields } : null;
+}
+
 function textOnly(el, flexish, C) {
+  if (boxStyle(el, "before", flexish, C) || boxStyle(el, "after", flexish, C)) return false;
   if (!flexish && loneTapChild(el, C)) return false;
   for (const n of el.childNodes) {
     if (n.nodeType !== 1 || !drawn(n, C)) continue;
@@ -1323,10 +1386,14 @@ function containerElement(el, st, pctx, C, kind) {
     collapseMargins(items);
   }
 
-  // ::before and ::after content is a text item before and after the rest
-  const before = pseudoText(el, "before", C), after = pseudoText(el, "after", C);
-  if (before) items.unshift(anonText({ text: before, ranges: [] }, st, childCtx, C, id + "_b"));
-  if (after) items.push(anonText({ text: after, ranges: [] }, st, childCtx, C, id + "_a"));
+  // ::before and ::after are a text or a box before and after the rest
+  const generated = (which, key) => {
+    const text = pseudoText(el, which, C);
+    return text ? anonText({ text, ranges: [] }, st, childCtx, C, id + key) : boxDiv(el, which, childCtx, C);
+  };
+  const before = generated("before", "_b"), after = generated("after", "_a");
+  if (before) items.unshift(before);
+  if (after) items.push(after);
 
   if (reverse) items.reverse();
   if (kind === "flex") items = autoMarginSpacers(el, items, childCtx.kind === "row", C, id);
@@ -1400,9 +1467,9 @@ function autoMarginSpacers(el, items, row, C, parentId) {
   let k = 0;
   for (const d of items) {
     // A child with a border, a bevel or unseen text lies in a wrapper (decorate, bevel, unhush).
-    const n = byId.get(bareId(d));
-    if (n) {
-      const p = C.style(n).p;
+    const n = byId.get(bareId(d)), st = n ? C.style(n) : C.boxes.get(d.id);
+    if (st) {
+      const p = st.p;
       // Flex growth takes the free space first. A spacer would compete with
       // the growing child for that space and introduce another gap.
       if (d[row ? "width" : "height"]?.weight && parseFloat(p["flex-grow"]) > 0) return items;

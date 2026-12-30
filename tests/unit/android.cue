@@ -395,6 +395,20 @@ cases: {
 		{call: "android.reported", args: ["$"], expect: ["position: fixed | p.n"], why: "no horizontal inset: where it would stand is unknown, so not drawn as a layer"},
 	]}
 
+	"an SVG background and a mask's shape are pictures drawn for their box, of an element and of a ::before or ::after": {suite: "android", steps: [
+		{call: "android.pictures", args: [#"<header>a</header><i class="icon"></i>"#, ".icon { display: block; width: 24px; height: 20px; color: #112233; background: currentColor; mask: url(tick.svg) center / contain no-repeat } header { height: 52px; box-sizing: border-box; background: image-set(\"/logo.svg\" 1x) no-repeat 16px center / auto 26px, #000000 }", {width: 400, base: "https://app.invalid/shell/"}]},
+		{value: "$", expect: [
+			{w: "384", h: "52", x: "16", y: "50p", size: "0x26", src: "https://app.invalid/logo.svg"},
+			{w: "24", h: "20", x: "50p", y: "50p", size: "contain", color: "#FF112233", src: "https://app.invalid/shell/tick.svg"},
+		]},
+		{call: "android.render", args: [#"<div><details><summary>Q</summary></details></div>"#, "summary { display: flex } summary::after { content: \"\"; margin-left: auto; width: 1em; height: 1em; background: #ff0000; mask: url(\"data:image/svg+xml,%3Csvg/%3E\") right top / 50% 8px }"]},
+		{get: "items.0.items.0.items.0.items"},
+		{map: {pick: ["type", "text", "width.value", "width.weight", "background.0.type"]}},
+		{value: "$", expect: [["text", "Q", null, null, null], ["container", null, null, 1, null], ["container", null, 16, null, "image"]], why: "the automatic margin before the mark takes the free room"},
+		{call: "android.render", args: [#"<p class="a">a</p><p class="b">b</p>"#, ".a { background: url(x.svg) } .b { background: url(x.png) center / contain; mask: linear-gradient(#000, #fff) }"]},
+		{call: "android.reported", args: ["$"], expect: ["an SVG background of a box with no fixed size | p.a", "mask | p.b"]},
+	]}
+
 	"on a page that scrolls the fixed elements are a card of their own, by z-index, without the ones put away": {suite: "android", steps: [
 		{call: "android.render", args: [#"<p>page</p><dialog class="sheet" role="group"><p>filters</p></dialog><div class="scrim"></div><div class="clear"></div><div class="off">off</div>"#, _sheet]},
 		{keep: "page"},
