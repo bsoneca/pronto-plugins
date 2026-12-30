@@ -201,3 +201,21 @@ healthBridged: strings.Contains(_healthy.files["android/app/src/main/kotlin/dev/
 healthDeclared: strings.Contains(_healthy.files["android/app/src/main/kotlin/dev/pronto/emit/Health.kt"].text, "listOf<String>(\"SleepSession\", \"Distance\")") & strings.Contains(_healthy.files["android/app/src/main/kotlin/dev/pronto/emit/Health.kt"].text, "listOf<String>(\"com.example.watch\")") & true
 healthNeedsOrigins: [if (#Host & {app: "emit", health: {read: ["SleepSession"], origins: []}}).health == _|_ {"refused"}, "accepted"][0] & "refused"
 healthUnknownTypeRefused: [if (#Host & {app: "emit", health: {read: ["Nope"], origins: ["com.example.watch"]}}).health == _|_ {"refused"}, "accepted"][0] & "refused"
+
+// The app's own native code (Bridges.kt): declared in android.json, the build compiles android/bridges/, asks for the
+// permissions and takes each library from the one repository named for its group; declared by nobody, nothing.
+_bridgePaths: ["settings.gradle.kts", "app/src/main/AndroidManifest.xml", "app/src/main/kotlin/dev/pronto/emit/TerminalEngine.kt", "app/build.gradle.kts"]
+bridgeNoneShips: [for p, _ in _term.files if strings.HasSuffix(p, "/Bridges.kt") {p}] & []
+bridgeNoneSaysNothing: [for p in _bridgePaths if strings.Contains(_term.files["android/\(p)"].text, "BRIDGE") || strings.Contains(_term.files["android/\(p)"].text, "__native_bridge") || strings.Contains(_term.files["android/\(p)"].text, "../bridges") {p}] & []
+bridgeVaultSaysNothing: strings.Contains(_t.files["android/settings.gradle.kts"].text, "BRIDGE") & false
+_camera: {permissions: ["android.permission.CAMERA"], dependencies: ["com.example:camera:1.2.3"], repositories: [{url: "https://maven.example.com/sdk", groups: ["com.example"]}]}
+_bridging: #Host & {app: "emit", bridges: {camera: _camera & {class: "CameraBridge"}, selfie: _camera & {class: "SelfieBridge"}}}
+_bridgingText: {for p in _bridgePaths {(p): _bridging.files["android/\(p)"].text}}
+bridgeDeclares: strings.Contains(_bridging.files["android/app/src/main/kotlin/dev/pronto/emit/Bridges.kt"].text, "\"camera\" to Declared(listOf(\"android.permission.CAMERA\"), ::CameraBridge),\n        \"selfie\" to Declared(listOf(\"android.permission.CAMERA\"), ::SelfieBridge),") & true
+bridgeSharedOnce: strings.Count(_bridgingText["app/src/main/AndroidManifest.xml"], "android.permission.CAMERA") & strings.Count(_bridgingText["app/build.gradle.kts"], "implementation(\"com.example:camera:1.2.3\")") & strings.Count(_bridgingText["settings.gradle.kts"], "maven(\"https://maven.example.com/sdk\")") & 1
+bridgeOnlyItsGroups: strings.Contains(_bridgingText["settings.gradle.kts"], "exclusiveContent {") & strings.Contains(_bridgingText["settings.gradle.kts"], "includeGroupAndSubgroups(\"com.example\")") & true
+bridgeSources: strings.Contains(_bridgingText["app/build.gradle.kts"], "kotlin.directories.add(\"../bridges\")") & strings.Contains(_bridgingText["app/src/main/kotlin/dev/pronto/emit/TerminalEngine.kt"], "__native_bridge") & true
+bridgeNoTokenLeft: [for p, f in _bridging.files if strings.Contains(f.text, "__BRIDGE") {p}] & []
+bridgeCodeIsTheApps: [for p, _ in _bridging.files if strings.HasPrefix(p, "android/bridges/") {p}] & []
+bridgeHttpRefused: [if (#Host & {app: "emit", bridges: camera: {class: "C", repositories: [{url: "http://maven.example.com", groups: ["com.example"]}]}}).bridges == _|_ {"refused"}, "accepted"][0] & "refused"
+bridgeFloatingRefused: [if (#Host & {app: "emit", bridges: camera: {class: "C", dependencies: ["com.example:camera:+"]}}).bridges == _|_ {"refused"}, "accepted"][0] & "refused"

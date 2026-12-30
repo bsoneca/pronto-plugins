@@ -1,10 +1,10 @@
 # android
 
-A native Android host for a pronto app: no WebView. The program's own handlers run under SES in QuickJS, screens are drawn by DivKit, and the toolchain is pinned through mise.
+A native Android host for a pronto app. The host contains no WebView; a [bridge](#bridges-to-the-apps-own-native-code) an app declares may bring a library with its own. The program's own handlers run under SES in QuickJS, screens are drawn by DivKit, and the toolchain is pinned through mise.
 
 ## Zero-code Android portability contract
 
-**An app using supported Mecha views ships one implementation.** Start with the working web app and run [the generator and build](#use). The app supplies no Kotlin, Android layouts, DivKit cards, alternate HTML, or phone-only handlers. The plugin owns the entire native renderer and runtime. App identity, service URL, signing, optional capabilities and test scenarios are configuration.
+**An app using supported Mecha views ships one implementation.** Start with the working web app and run [the generator and build](#use). The app supplies no Kotlin (except in a declared [bridge](#bridges-to-the-apps-own-native-code)), Android layouts, DivKit cards, alternate HTML, or phone-only handlers. The plugin owns the entire native renderer and runtime. App identity, service URL, signing, optional capabilities and test scenarios are configuration.
 
 - Generate and refresh must leave the web program, screens, styles, messages and handlers untouched. A change to a shared view reaches the next Android build without a second edit. The build may inline CSS imports, convert fonts and assemble the split shell in its output directory.
 - The same user actions must reach the same handlers and produce the same navigation, validation and state changes. Verify a representative web journey on Android, including a state change and its visible result. Native typography and controls may differ; clipped content or an unreachable action is a failure.
@@ -116,6 +116,58 @@ A debug or rehearsal build takes other origins from the start extra `health_orig
 
 [`test/health`](test/health) runs it on an Android 14 or later emulator: `run.sh <scratch-dir> <omnishell-dir>` (`ANDROID_SERIAL` names the emulator) has two writer packages insert made-up records, then grants through the system's dialog, reads, checks that the other package's records are not given, and checks both refusals.
 
+### Bridges to the app's own native code
+
+A step that only a native library can do, such as a vendor's camera or identity SDK, is a bridge the app declares by name in `android/android.json`:
+
+```json
+{"bridges": {"identity": {
+  "class": "IdentityBridge",
+  "permissions": ["android.permission.CAMERA"],
+  "dependencies": ["com.example.sdk:capture:1.2.3"],
+  "repositories": [{"url": "https://maven.example.com/releases", "groups": ["com.example.sdk"]}]
+}}}
+```
+
+- `class`: a Kotlin class in `android/bridges/`, in the application id's package. The folder is the app's: a refresh never writes it.
+- `permissions`: added to the manifest, and asked for when the bridge opens.
+- `dependencies`: Maven coordinates, each at one version. A library's own manifest is merged into the app's, so it may add permissions this list does not name: `aapt2 dump permissions <apk>` shows them all.
+- `repositories`: where a library that is not on Google's repository or Maven Central comes from. A repository gives only its `groups` (and their subgroups), and those come from nowhere else.
+- Without `bridges` (the default) the app gets no bridge, permission or library.
+
+The class implements one function of `Bridges.kt`. It runs on the main thread, on a new object for each opening:
+
+```kotlin
+class IdentityBridge : Bridge {
+    override suspend fun open(activity: ComponentActivity, message: JSONObject, say: (JSONObject) -> Unit): JSONObject =
+        suspendCancellableCoroutine { waiting ->
+            val capture = Capture(activity, message.getString("token"))
+            waiting.invokeOnCancellation { capture.close() }
+            capture.start(
+                onShown = { say(JSONObject().put("kind", "shown")) },
+                onEnd = { waiting.resume(JSONObject().put("outcome", "finished")) },
+                onClosed = { waiting.resume(JSONObject().put("outcome", "abandoned")) },
+            )
+        }
+}
+```
+
+A host-DOM hatch opens it through `navigator.bridges`, which is absent on any other host, so the same hatch keeps its web path:
+
+```js
+const { outcome } = await navigator.bridges.open("identity", { token }, { onMessage, signal });
+```
+
+- **The answer** is what `open` returns, as JSON. The bridge itself says that the person closed its screen, and sets its own time limit (`withTimeout`).
+- **`onMessage`** hears what the bridge `say`s on the way.
+- **`signal`** closes the bridge: the coroutine is cancelled and the promise rejects with the signal's reason. Pass the hatch's own, so leaving the screen takes the camera down. The host cancels it too when the activity goes.
+- **A refusal rejects.** The error's `name` is `BridgeDenied` (a permission refused; `permanent` is true when Android will not ask again, and `navigator.bridges.settings()` opens the app's page in the system's settings), `BridgeUndeclared`, or `BridgeError` (the class threw, or its time passed).
+- **Who can open one:** only the app's own code, by a declared name. The bridge loads no page and has no origin.
+- **The log** holds names, never a message, which may carry a session's token. An exception's own message is not logged or passed on either.
+- **If Android ends the app or recreates its activity** while the bridge is open, as a rotation does, the page starts again and hears no answer, so it asks the backend how the attempt ended.
+
+[`test/bridge`](test/bridge) runs it on an emulator with a stand-in that takes a picture with the emulated camera: `run.sh <new-scratch-dir> <omnishell-dir>` (`ANDROID_SERIAL` names the emulator) allows and refuses the camera through the system's dialog, reads the answer, and checks that a bridge past its time or left by the page is taken down.
+
 ### Hatches
 
 A host-DOM module that uses supported APIs runs unchanged, including playback of packaged MP3s. A hatch that needs an unsupported renderer can use the Unity host's binding contract (pronto-csharp `docs/pronto-unity-hatch-contract.md`, v2). That binding is the app's `binding.json` and its pure module (`init`, `view`, `gesture`, `tick`, `ad`), and Unity runs the same files.
@@ -193,6 +245,7 @@ From a bootstrapped pronto app whose four verbs are green:
 - [`test/bound_test.ts`](test/bound_test.ts): Deno tests of the hatch driver `bound.js` over linkedom.
 - [`test/autofill`](test/autofill): the terminal autofill scenario on an emulator (see Autofill); the runner's pure parts (`nativeNodes`, `findNative`, `nativeHolds`) are cases in `tests/unit/android_scenarios.cue`.
 - [`test/health`](test/health): the Health Connect scenario on an emulator (see Health Connect).
+- [`test/bridge`](test/bridge): the scenarios of an app's own native code on an emulator (see Bridges).
 - `test@android` in an app runs the template's JVM tests ([`FillTest.kt`](template/app/src/test/kotlin/FillTest.kt)).
 
 ```sh

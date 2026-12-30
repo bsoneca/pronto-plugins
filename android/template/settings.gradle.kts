@@ -20,6 +20,7 @@ dependencyResolutionManagement {
         // (org.jetbrains:annotations:13.0, kotlin-stdlib), failing android-terminal; Gradle asks the next
         // repository on a miss, so this one answers then.
         maven("https://maven-central.storage-download.googleapis.com/maven2/")
+//__BRIDGE_REPOSITORIES__
     }
 }
 

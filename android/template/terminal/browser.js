@@ -12,6 +12,7 @@ import { windowEvents } from "./events.js";
 import { keepSelectors } from "./selectors.js";
 import { installAudio } from "./audio.js";
 import { installDetails } from "./details.js";
+import { openBridges } from "./bridges.js";
 import { installImages } from "./images.js";
 import { sortOnce } from "./sort.js";
 
@@ -200,7 +201,10 @@ const health = typeof __native_health === "function" ? (() => {
     changes: (token) => ask("changes", { token }),
   });
 })() : undefined;
-const navigator = { ...(health ? { health } : {}), userAgent: "pronto-android", language: __native_locale(), languages: [__native_locale()], onLine: true, credentials, serviceWorker: undefined, locks };
+// The app's own native code, for an app that declares some (android.json's `bridges`, Bridges.kt).
+const native = typeof __native_bridge === "function" ? openBridges(__native_bridge) : null;
+g.__onBridge = (id, kind, json) => native?.answer(id, kind, JSON.parse(json));
+const navigator = { ...(health ? { health } : {}), ...(native ? { bridges: native.bridges } : {}), userAgent: "pronto-android", language: __native_locale(), languages: [__native_locale()], onLine: true, credentials, serviceWorker: undefined, locks };
 
 // fetch: one bridge call, one whole answer. A live read is a long poll, so
 // nothing the interpreter asks needs a body as a stream.
