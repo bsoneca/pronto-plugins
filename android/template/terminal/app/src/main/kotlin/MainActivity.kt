@@ -89,7 +89,8 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun startTerminal(path: String, actor: String, key: SecretKey?) {
-        val started = TerminalEngine(this, base, "$base$path", actor, { runOnUiThread { recreate() } }, { runOnUiThread { finish() } }, { url -> runOnUiThread { open(url) } }, key)
+        val started = TerminalEngine(this, base, "$base$path", actor, { runOnUiThread { recreate() } }, { runOnUiThread { finish() } }, { url -> runOnUiThread { open(url) } },
+            { url, answer -> runOnUiThread { if (!isDestroyed) screen.image(url, answer) } }, key)
         engine = started
         lifecycleScope.launch { started.tree.collect { if (it.isNotEmpty()) show(JSONObject(it)) } }
         lifecycleScope.launch { started.failure.collect { if (it != null) Log.e("pronto", "the terminal stopped", it) } }

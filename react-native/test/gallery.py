@@ -185,6 +185,13 @@ def centred():
     print('ok  ', f'Growing is {grows}, the label {long}', flush=True)
 
 
+def parts():
+    """What an app's page does with a picture: it is shown once it loads, and a missing one is heard of too."""
+    tap(shown('Parts page'))
+    heard('late load true 60x20, lost error true 0x0')
+    painted('parts', [('Late', 0.5, 0.5, (255, 200, 0))])
+
+
 def type_in(label, text):
     tap(shown(label, down=False))
     time.sleep(1.5)
@@ -198,6 +205,7 @@ shapes()
 stops()
 columns()
 places()
+parts()
 shell('am', 'start', '-S', '-W', '-n', 'dev.pronto.gallery/.MainActivity')
 heard('ready')
 views = shell('dumpsys', 'activity', 'top')

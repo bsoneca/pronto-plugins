@@ -108,6 +108,7 @@ _terminal: {
 	"terminal/scenarios.ts":               _ @embed(file="template/terminal/scenarios.ts", type=text)
 	"terminal/emulator.ts":                _ @embed(file="template/terminal/emulator.ts", type=text)
 	"terminal/selectors.js":               _ @embed(file="template/terminal/selectors.js", type=text)
+	"terminal/images.js":                  _ @embed(file="template/terminal/images.js", type=text)
 	"terminal/sort.js":                    _ @embed(file="template/terminal/sort.js", type=text)
 	"terminal/trust.ts":                   _ @embed(file="template/terminal/trust.ts", type=text)
 }

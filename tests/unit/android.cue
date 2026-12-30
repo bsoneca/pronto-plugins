@@ -876,6 +876,19 @@ cases: {
 		{call: "android.sceneFault", args: [[{tag: "audio", key: "u", attrs: {clip: "x", volume: 2}}]], matches: "volume is 0..1"},
 	]}
 
+	"an image says what became of its source: complete, its own size, and load or error, once for each source set": {suite: "android", steps: [
+		{call: "android.images", args: []},
+		{value: "$", expect: {
+			asked: ["https://app.invalid/shell/a.png", "https://app.invalid/shell/b.png", "https://app.invalid/shell/c.png", "https://app.invalid/shell/a.png"]
+			before: [[false, 0, 0], [true, 0, 0]]
+			loaded: [true, 300, 100]
+			stale: [false, 0, 0]
+			broken: [true, 0, 0]
+			again: [false, 0, 0]
+			heard: ["written load", "empty error", "written load"]
+		}, why: "an image with no source is complete, and an answer for a source replaced since is not the image's"},
+	]}
+
 	"a ticked hatch's input is a pad of held controls, in the binding's order, and each tick gets those held": {suite: "android", steps: [
 		{call: "android.held", args: [["left", "right", "fire"], 30, ["tick", "down fire", "tick", "down left", "tick", "up fire", "tick", "cancel left", "tick"]]},
 		{pick: ["controls", "inputs", "faults", "padAfterStop"], expect: [["left", "right", "fire"], [[], ["fire"], ["left", "fire"], ["left"], []], [], false]},
