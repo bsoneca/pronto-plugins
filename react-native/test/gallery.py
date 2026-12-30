@@ -213,6 +213,31 @@ def parts():
     heading = find('Prices')
     assert heading and heading[2] - heading[0] <= 8 and heading[3] - heading[1] <= 8, f'the heading for a screen reader is at {heading}'
     print('ok  ', f'the price at {price} is drawn once, the heading at {heading}', flush=True)
+    # The panel opens at the window's foot over a scrim that dims the page and stays when the page would scroll; its
+    # button and the scrim both shut it, and what was typed in it is the page's.
+    shown('Filter')
+    clear = pixels(shot('panel-closed'))(30, 300)
+    for shut in ('Show results', 'scrim'):
+        tap(find('Filter'))
+        until('the panel opens', lambda: find('Filter by colour'))
+        time.sleep(1)
+        done, at = find('Show results'), pixels(shot('panel-open'))
+        end = int(re.search(r'type=navigationBars frame=\[\d+,(\d+)\]', shell('dumpsys', 'window')).group(1))
+        assert not find('Filter') and abs(end - done[3] - 20 * density()) <= 6, f'the panel ends at {done}, not at {end}'
+        dim = at(30, 300)
+        assert near(at(30, done[3] + 20), (255, 255, 255), 4) and near(dim, [v / 2 for v in clear], 8), f'the page is {dim} behind the panel, {clear} without'
+        shell('input', 'swipe', 540, 1000, 540, 400, 300)
+        assert find('Show results') == done, 'the panel moved with the page'
+        if shut == 'scrim':
+            shell('input', 'tap', 540, 400)
+        else:
+            tap(find('Word'))
+            time.sleep(1.5)
+            shell('input', 'text', 'blue')
+            shell('input', 'keyevent', 'KEYCODE_BACK')
+            time.sleep(1)
+            tap(find(shut))
+        until(f'the {shut} shuts the panel', lambda: find('Filter') and not find('Filter by colour'))
     # A link goes to its heading, 40 px under the window's top by its scroll margin; the page's own call centres the foot.
     frame = lambda bar: list(map(int, re.search(rf'type={bar} frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]', bars).groups()))
     bars = shell('dumpsys', 'window')

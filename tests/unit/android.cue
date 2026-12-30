@@ -7,6 +7,14 @@ package unit
 // The usual rule for text that only a screen reader is given.
 _only: ".only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }"
 
+// A sheet at the foot of the window over a scrim, and two layers put away: one clear, one moved off the window.
+_sheet: """
+	.sheet { display: flex; flex-direction: column; position: fixed; inset: auto 0 0 0; z-index: 20; width: 100%; box-sizing: border-box; margin: 0; border: 0; padding: 20px; max-height: 300px; overflow-y: auto; background: #ffffff }
+	.scrim, .clear { position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .5) }
+	.clear { opacity: 0; pointer-events: none }
+	.off { position: fixed; inset: auto 0 0 0; transform: translateY(100%) }
+	"""
+
 cases: {
 	"a URL binding cleared by the shell matches an empty href guard, not an ordinary placeholder": {suite: "android", steps: [
 		{call: "android.render", args: [#"<p><a href="{url}">bound</a></p><p><a href="">empty</a></p><p><a>plain</a></p><p><a href="/page">open</a></p>"#, #"p:has(a[href=""]) { display: none }"#, {emptyHref: true}]},
@@ -369,7 +377,7 @@ cases: {
 		{call: "android.reported", args: ["$"], expect: ["display: contents inside a weighted grid | div"]},
 	]}
 
-	"on a fullscreen page, position: fixed with every inset is a layer over the screen; one edge pinned is pinned; the rest is reported": {suite: "android", steps: [
+	"on a fullscreen page, position: fixed with every inset is a layer over the screen; one edge pinned is pinned; one with no place is reported": {suite: "android", steps: [
 		{call: "android.render", args: [#"<p>page</p><div class="m"><p>modal</p></div>"#, ".m { position: fixed; inset: 0; background: #000000 }", {fullscreen: true}]},
 		{keep: "page"},
 		{pick: ["root.orientation", "root.items.length", "root.items.0.id", "root.items.0.items.0.items.0.text", "root.items.1.width", "root.items.1.height", "root.items.1.margins", "root.items.1.items.0.text"], expect: ["overlap", 2, "page", "page", {type: "match_parent"}, {type: "match_parent"}, null, "modal"]},
@@ -385,11 +393,19 @@ cases: {
 		{pick: ["root.orientation", "root.items.length"], expect: ["vertical", 1]},
 		{use: "page"},
 		{call: "android.reported", args: ["$"], expect: ["position: fixed | p.n"], why: "no horizontal inset: where it would stand is unknown, so not drawn as a layer"},
-		{call: "android.render", args: [#"<p>page</p><div class="m"><p>modal</p></div>"#, ".m { position: fixed; inset: 0 }"]},
+	]}
+
+	"on a page that scrolls the fixed elements are a card of their own, by z-index, without the ones put away": {suite: "android", steps: [
+		{call: "android.render", args: [#"<p>page</p><dialog class="sheet" role="group"><p>filters</p></dialog><div class="scrim"></div><div class="clear"></div><div class="off">off</div>"#, _sheet]},
 		{keep: "page"},
-		{pick: ["root.orientation", "root.items.length"], expect: ["vertical", 1]},
+		{pick: ["root.orientation", "root.items.length", "items.length", "items.0.text"], expect: ["vertical", 1, 1, "page"], why: "nothing of a layer is left in the page's flow"},
 		{use: "page"},
-		{call: "android.reported", args: ["$"], expect: ["position: fixed | div.m"], why: "a page that is not fullscreen scrolls: a layer drawn with it would scroll too, so it is not drawn"},
+		{get: "card.pronto_layers.states.0.div"},
+		{pick: ["orientation", "items.length", "items.0.height", "items.0.actions.length", "items.1.actions.length", "items.1.items.0.type", "items.1.alignment_vertical", "items.1.width", "items.1.height.max_size.value", "items.1.items.0.items.0.items.0.text"], expect: ["overlap", 2, {type: "match_parent"}, 1, 1, "gallery", "bottom", {type: "match_parent"}, 300, "filters"], why: "the scrim comes later in the page and lies under the sheet; it takes a tap; the sheet scrolls what is higher than it"},
+		{use: "page"},
+		{call: "android.reported", args: ["$"], expect: []},
+		{call: "android.render", args: [#"<p>page</p><dialog><p>shut</p></dialog>"#, ""]},
+		{pick: ["items.length", "card.pronto_layers"], expect: [1, null], why: "a dialog the page does not show itself is hidden until it is open"},
 	]}
 
 	"a fixed element inside a fixed one lies over it": {suite: "android", steps: [
