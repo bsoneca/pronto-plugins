@@ -91,6 +91,7 @@ function newState(document, opts, styler, rules) {
     bevels: new Map(),
     // position: fixed elements drawn as a layer over the screen (overlays), and the ones being placed there
     overlays: [],
+    depth: new Map(),
     pinned: new Set(),
     fullscreen: !!opts.fullscreen,
   };
@@ -108,7 +109,6 @@ function computeDrawn(el, C) {
   const tag = lname(el);
   if (SKIP_TAGS.has(tag) || has(el, "hidden")) return false;
   if (tag === "input" && (attr(el, "type") || "").toLowerCase() === "hidden") return false;
-  if (tag === "dialog" && !has(el, "open")) return false;
   if (has(el, "popover") && !has(el, "data-popover-open")) return false;
   const par = el.parentElement;
   if (par && lname(par) === "details" && !has(par, "open") && tag !== "summary") return false;
@@ -793,7 +793,7 @@ function checkProps(el, st, C, par) {
   }
   if (p["writing-mode"] && p["writing-mode"] !== "horizontal-tb") C.rep("writing-mode", sel);
   for (const axis of ["overflow-x", "overflow-y"]) {
-    if (p[axis] === "auto" || p[axis] === "scroll") C.rep("overflow: " + p[axis] + " (no inner scrolling)", sel);
+    if ((p[axis] === "auto" || p[axis] === "scroll") && !(C.pinned.has(el) && p["max-height"])) C.rep("overflow: " + p[axis] + " (no inner scrolling)", sel);
   }
   if (p["grid-template-areas"] && p["grid-template-areas"] !== "none") C.rep("grid-template-areas", sel);
   const fstyle = p["font-style"];
@@ -862,8 +862,7 @@ function bevel(el, divs, C) {
 // (and stretched, when its size is auto), the insets a and z in dp. Null for one that is not: no
 // inset on an axis leaves it where it would have stood, and an inset it cannot measure is no inset.
 function fixedLayer(st, C) {
-  // only a fullscreen page is the screen: elsewhere the page scrolls, and a layer drawn with it would scroll too
-  if (st.p.position !== "fixed" || !C.fullscreen) return null;
+  if (st.p.position !== "fixed") return null;
   let bad = false;
   const inset = (name, basis) => {
     const v = st.p[name];
@@ -874,8 +873,8 @@ function fixedLayer(st, C) {
   };
   const axis = (first, last, basis, dim) => {
     const a = inset(first, basis), z = inset(last, basis);
-    const auto = !st.p[dim] || st.p[dim] === "auto";
-    if (a !== null && z !== null) return { from: "start", both: auto, a, z };
+    const auto = !st.p[dim] || st.p[dim] === "auto", full = st.p[dim] === "100%";
+    if (a !== null && z !== null) return { from: "start", both: auto || full, a, z };
     if (a !== null) return { from: "start", both: false, a, z: 0 };
     if (z !== null) return { from: "end", both: false, a: 0, z };
     return null;
@@ -884,19 +883,42 @@ function fixedLayer(st, C) {
   return h && v && !bad ? { h, v } : null;
 }
 
+// Whether a layer is put away, as a closed sheet or its scrim is: clear and taking no touch, or moved off by its whole size.
+function away({ p }) {
+  if (parseFloat(p.opacity) === 0 && p["pointer-events"] === "none") return true;
+  return [...(p.transform || "").matchAll(/(-?[\d.]+)%/g)].some((m) => /^translate/.test(p.transform) && Math.abs(parseFloat(m[1])) >= 100);
+}
+
+// A layer that scrolls what is higher than it: its own box, holding DivKit's gallery with the content as the one item.
+function scrolling(d) {
+  const { orientation, items, item_spacing, content_alignment_horizontal, content_alignment_vertical, ...box } = d;
+  const item = { type: "container", id: d.id + "_g", width: { type: "match_parent" }, height: { type: "wrap_content" }, orientation, items, item_spacing, content_alignment_horizontal, content_alignment_vertical };
+  for (const k of Object.keys(item)) if (item[k] === undefined) delete item[k];
+  return { ...box, orientation: "vertical", items: [{ type: "gallery", orientation: "vertical", width: { type: "match_parent" }, height: { type: "wrap_content", constrained: true }, items: [item] }] };
+}
+
 function convert(el, pctx, C) {
   if (!C.pinned.has(el) && drawn(el, C)) {
-    const layer = fixedLayer(C.style(el), C);
+    const st = C.style(el);
+    const layer = fixedLayer(st, C);
+    if (layer && away(st)) return [];
     if (layer) {
       C.pinned.add(el);
       // its slot is taken before its children are converted: a fixed element inside it lies over it
       const slot = C.overlays.length;
       C.overlays.push(null);
       const placed = [];
+      const z = parseInt(st.p["z-index"], 10) || 0;
       // the slot is given up (or filled) even when the conversion throws, so no hole is left in the layers
       try {
         const divs = convertAt(el, { kind: "block", avail: C.width, ta: undefined }, C);
-        for (const d of divs) {
+        for (let d of divs) {
+          // It takes every touch on it, so none reaches the page below, and tells the page of a tap as a browser does.
+          if (!d.actions && !/^(input|select)$/.test(d.type) && st.p["pointer-events"] !== "none") {
+            const id = C.reg(el);
+            Object.assign(d, { actions: [{ log_id: id, url: "pronto://tap/" + id }], action_animation: { name: "no_animation", duration: 0 } });
+          }
+          if (d.type === "container" && d.orientation === "vertical" && /^(auto|scroll)$/.test(st.p["overflow-y"] || "") && d.height?.max_size) d = scrolling(d);
           const mg = Object.assign({}, d.margins);
           const place = (ax, side, size, lo, hi, align) => {
             if (ax.both) d[size] = { type: "match_parent" };
@@ -911,6 +933,7 @@ function convert(el, pctx, C) {
           if (Object.keys(mg).length) d.margins = mg;
           // what lies under its unseen text fills the layer as the wrapper does
           if (d.id?.endsWith("_u")) for (const k of ["width", "height"]) if (d[k]?.type === "match_parent") d.items[0][k] = { type: "match_parent" };
+          C.depth.set(d, z);
           placed.push(d);
         }
       } finally {
@@ -1608,11 +1631,12 @@ function checkDiv(el, st, pctx, C, type) {
 // ---------------------------------------------------------------- a place on the page
 
 // Where the page asks to be scrolled to an element: the views it may be found at, its own or else the nearest around it
-// (an element inside a line of text has none), and its scroll margins. An element that is not drawn has no place.
+// (an element inside a line of text has none), and its scroll margins. An element that is not drawn, or lies over the
+// page, has no place on it.
 function placeOf(el, C) {
   const ids = [];
   for (let a = el; a; a = a.parentElement) {
-    if (!drawn(a, C)) return { ids: [] };
+    if (!drawn(a, C) || C.pinned.has(a)) return { ids: [] };
     if (C.seen.has(idOf(a))) ids.push(idOf(a));
   }
   const st = C.style(el);
@@ -1639,6 +1663,7 @@ export function compile(document, opts) {
   const fullscreen = !!html && html.getAttribute("data-display") === "fullscreen";
   const C = newState(document, { width, height, scheme, fullscreen }, styler, rules);
   const root = { type: "container", orientation: "vertical", width: { type: "match_parent" }, height: { type: "match_parent" }, items: [] };
+  let layers = null;
   if (html && body) {
     const hs = C.style(html), bs = C.style(body);
     const hasHtmlBg = backgroundOf(html, hs, C).length > 0;
@@ -1657,7 +1682,12 @@ export function compile(document, opts) {
     try { items = convert(body, { kind: "block", avail, ta: undefined }, C); } catch (e) { C.rep("compile error: " + (e && e.message), "body"); }
     for (const d of items) d.width = { type: "match_parent" };
     root.items = items;
-    if (C.overlays.length) {
+    // by z-index, and in the page's order where that is the same
+    C.overlays.sort((a, b) => (C.depth.get(a) || 0) - (C.depth.get(b) || 0));
+    if (C.overlays.length && !C.fullscreen) {
+      // the page scrolls, and its layers do not: the host draws them over it (Screen.kt)
+      layers = { type: "container", orientation: "overlap", width: { type: "match_parent" }, height: { type: "match_parent" }, items: C.overlays };
+    } else if (C.overlays.length) {
       // position: fixed layers lie over the screen, whole: the page keeps the html element's margin and padding in a view of its own
       const page = { type: "container", id: "page", orientation: "vertical", width: { type: "match_parent" }, height: { type: "match_parent" }, items };
       if (root.paddings) { page.paddings = root.paddings; delete root.paddings; }
@@ -1674,7 +1704,7 @@ export function compile(document, opts) {
     if (!dedupe.has(k)) { dedupe.add(k); unsupported.push({ what: r.what, selector: r.selector }); }
   }
   return {
-    card: { log_id: "screen", variables: C.vars, states: [{ state_id: 0, div: root }] },
+    card: { log_id: "screen", variables: C.vars, states: [{ state_id: 0, div: root }], ...(layers && { pronto_layers: { log_id: "layers", states: [{ state_id: 0, div: layers }] } }) },
     unsupported,
     place: opts.scrollTo ? placeOf(opts.scrollTo, C) : null,
   };

@@ -46,8 +46,15 @@ function Box({node, style, children}) {
     {layers.map((l, i) => l.image ? <Backdrop key={i} layer={l} /> : <View key={i} style={[StyleSheet.absoluteFill, l]} />)}
     {children}
   </>;
+  // A finger that moved is no tap, also on a layer, which nothing scrolls.
+  const from = useRef(null);
+  const tap = ({nativeEvent: {pageX, pageY}}) => {
+    if (from.current && Math.hypot(pageX - from.current.pageX, pageY - from.current.pageY) >= 10) return;
+    terminal.gesture(node.actions[0].url);
+  };
   if (!node.actions && !node.longtap_actions && !node.press_start_actions) return <View {...props}>{inside}</View>;
-  return <Pressable {...props} onPress={send(node.actions)} onLongPress={send(node.longtap_actions)}
+  return <Pressable {...props} onPress={node.actions && tap} onLongPress={send(node.longtap_actions)}
+    onTouchStart={({nativeEvent}) => { from.current = nativeEvent; }}
     onPressIn={send(node.press_start_actions)} onPressOut={send(node.press_end_actions)}>{inside}</Pressable>;
 }
 
@@ -156,6 +163,7 @@ function Select({node, style}) {
 }
 
 const styles = StyleSheet.create({
+  scrolls: {flexGrow: 0, flexShrink: 1},
   scrim: {flex: 1, justifyContent: 'center', padding: 32, backgroundColor: '#00000080'},
   menu: {flexGrow: 0, borderRadius: 8, backgroundColor: '#ffffff'},
   option: {minHeight: 48, justifyContent: 'center', paddingHorizontal: 16},
@@ -172,6 +180,7 @@ function Card({node, parent, over}) {
     case 'select': return <Select node={node} style={style} />;
     case 'separator': return <View testID={node.id} style={[style, {backgroundColor: color(node.delimiter_style.color)}]} />;
     case 'custom': return <Scene testID={node.id} style={style} scene={JSON.stringify(node.custom_props)} />;
+    case 'gallery': return <ScrollView style={[style, styles.scrolls]} keyboardShouldPersistTaps="handled">{node.items.map(d => child(d, d.id))}</ScrollView>;
     case 'grid': return <Box node={node} style={[style, {flexDirection: 'row', flexWrap: 'wrap'}]}>
       {node.items.map((d, i) => <View key={d.id ?? i} style={{width: `${100 * (d.column_span ?? 1) / node.column_count}%`}}>{child(d, i)}</View>)}
     </Box>;
@@ -194,7 +203,7 @@ function Terminal({base, fonts}) {
     const frames = DeviceEventEmitter.addListener('prontoFrame', json => {
       const card = JSON.parse(json);
       pageSays(card.variables ?? [], card.pronto_heard);
-      setPage({base, fonts, root: card.states[0].div, scroll: card.pronto_scroll});
+      setPage({base, fonts, root: card.states[0].div, layers: card.pronto_layers?.states[0].div, scroll: card.pronto_scroll});
     });
     fields.clear();
     sent = 0;
@@ -210,6 +219,9 @@ function Terminal({base, fonts}) {
         style={{backgroundColor: color(page.root.background?.find(b => b.type === 'solid')?.color)}}>
         <Card node={page.root} />
       </ScrollView>
+      {page.layers && <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+        {page.layers.items.map(d => <Card key={d.id} node={d} parent={page.layers} over />)}
+      </View>}
     </LayoutConformance>
   </Page.Provider>;
 }
