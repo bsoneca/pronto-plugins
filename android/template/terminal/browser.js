@@ -11,6 +11,7 @@ import { atobOf, btoaOf, optionsToJson, credentialOf, errorOf } from "./passkeys
 import { windowEvents } from "./events.js";
 import { keepSelectors } from "./selectors.js";
 import { installAudio } from "./audio.js";
+import { installDetails } from "./details.js";
 import { installImages } from "./images.js";
 import { sortOnce } from "./sort.js";
 
@@ -404,6 +405,7 @@ if (HTMLStyleElement) {
     return listen.call(this, type, fn, opts);
   };
 }
+installDetails(document, HTMLElement ?? Element, Event, MutationObserver);
 // A click on a submit button submits its form; a link stays with the interpreter.
 document.addEventListener("click", (ev) => {
   if (ev.defaultPrevented) return;

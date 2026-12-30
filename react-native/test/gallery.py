@@ -190,8 +190,17 @@ def parts():
     tap(shown('Parts page'))
     heard('late load true 60x20, lost error true 0x0')
     painted('parts', [('Late', 0.5, 0.5, (255, 200, 0))])
+    # A question opens by its summary, and the one of its name that was open closes.
+    tap(find('▸ First question'))
+    heard('q1 true, q2 false')
+    assert find('First answer') and not find('Second answer')
+    tap(shown('▸ Second question'))
+    heard('q1 false, q2 true')
+    assert find('Second answer') and not find('First answer')
+    tap(shown('▾ Second question'))
+    heard('q1 false, q2 false')
     # Centred text breaks into lines inside the page, which is 12 px in from each side.
-    page, line = find('parts'), find('parts')[3] - find('parts')[1]
+    page, line = find('▸ First question'), find('▸ First question')[3] - find('▸ First question')[1]
     for start in ('A long centred', 'A second long', 'A third long'):
         label = next(n.get('text') for n in nodes() if n.get('text', '').startswith(start))
         b = find(label)

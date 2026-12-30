@@ -101,6 +101,7 @@ _terminal: {
 	"terminal/bundle.ts":                  strings.Replace(_bundleTs, "../../../common/layout.ts", "../../pronto/layout.ts", 1)
 	"terminal/compile.js":                 _ @embed(file="template/terminal/compile.js", type=text)
 	"terminal/css.js":                     _ @embed(file="template/terminal/css.js", type=text)
+	"terminal/details.js":                 _ @embed(file="template/terminal/details.js", type=text)
 	"terminal/display.js":                 _ @embed(file="template/terminal/display.js", type=text)
 	"terminal/events.js":                  _ @embed(file="template/terminal/events.js", type=text)
 	"terminal/main.js":                    _ @embed(file="template/terminal/main.js", type=text)
