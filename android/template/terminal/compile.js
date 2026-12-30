@@ -1793,7 +1793,7 @@ export function compile(document, opts) {
     if (!dedupe.has(k)) { dedupe.add(k); unsupported.push({ what: r.what, selector: r.selector }); }
   }
   return {
-    card: { log_id: "screen", variables: C.vars, states: [{ state_id: 0, div: root }], ...(C.sticky.length && { pronto_sticky: C.sticky }), ...(layers && { pronto_layers: { log_id: "layers", states: [{ state_id: 0, div: layers }] } }) },
+    card: { log_id: "screen", variables: C.vars, states: [{ state_id: 0, div: root }], pronto_canvas: root.background?.find((b) => b.type === "solid")?.color || (scheme === "dark" ? "#FF121212" : "#FFFFFFFF"), ...(C.sticky.length && { pronto_sticky: C.sticky }), ...(layers && { pronto_layers: { log_id: "layers", states: [{ state_id: 0, div: layers }] } }) },
     unsupported,
     place: opts.scrollTo ? placeOf(opts.scrollTo, C) : null,
   };

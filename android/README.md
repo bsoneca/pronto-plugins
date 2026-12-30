@@ -45,7 +45,7 @@ An `<img>` or a CSS `background-image` under `/shell/` is read from the APK, so 
 
 ### The whole screen
 
-A page requests edge-to-edge display with `<html data-display="fullscreen">`. `MainActivity` hides the system bars and keeps the cutout and keyboard clear. Other pages scroll inside the bars. Both modes resolve viewport units and height media queries against the available space and update on resize. A fullscreen scenario can assert `{fills: {of: selector, within?: 0.1}}` to check that the element spans at least 90% of one screen axis.
+A page requests edge-to-edge display with `<html data-display="fullscreen">`. `MainActivity` hides the system bars and keeps the cutout and keyboard clear. Other pages scroll inside the bars, which take the page's background colour, with dark icons over a light one. Both modes resolve viewport units and height media queries against the available space and update on resize. A fullscreen scenario can assert `{fills: {of: selector, within?: 0.1}}` to check that the element spans at least 90% of one screen axis.
 
 ### The rehearsal build, versions and production (PRONTO-488)
 
