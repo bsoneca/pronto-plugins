@@ -851,6 +851,13 @@ exit 1
 		chmod 755 ($dir | path join bin stat)
 		let msg = (try { read-file fake $file; "no error" } catch {|e| $e.msg })
 		assert str contains $msg "reading"
+		# A cat that fails half way, and an ssh that fails (255), are errors too.
+		rm -f ($dir | path join bin stat)
+		"#!/bin/sh\nprintf part\nexit 1\n" | save --raw --force ($dir | path join bin cat)
+		chmod 755 ($dir | path join bin cat)
+		assert str contains (try { read-file fake $file; "no error" } catch {|e| $e.msg }) "reading"
+		"#!/bin/sh\nexit 255\n" | save --raw --force ($dir | path join bin ssh)
+		assert str contains (try { read-file fake $file; "no error" } catch {|e| $e.msg }) "reading"
 	}
 	rm -rf $dir
 }
