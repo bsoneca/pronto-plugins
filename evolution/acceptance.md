@@ -69,3 +69,12 @@
 - FAUD-8: An expired study loses its findings and results and stays shut if the clock goes back. A damaged study does not stop the others from expiring. Its digests, spent families and report stay.
 - FAUD-9: Spectron accepts the recorded openings and verdicts, and rejects a bug loss passed as a review, a changed reviewer admitted and a changed size judged.
 - FAUD-10: The recursion gate reads a findings verdict only when it earned review with every condition met. It still refuses every run, because nothing can prove a live origin.
+
+## Run one engineer attempt
+
+- ENG-1: An edit comes back as a patch that applies to the start. No edit, or only an ignored file, is `unchanged`. A crash, a deadline, a process left behind or a spent cap is `stopped`, without a patch.
+- ENG-2: The engineer sees one commit, no remote and no file of the owner. It reaches the proxy and no other address, and the owner's credential appears in nothing it sees or returns.
+- ENG-3: The proxy passes only a streamed message to the pinned model. Another model, path or token, an unknown field, a tool on the model's side, a context edit that runs the model again and content behind an address are refused before anything is sent. So are a body over the limit and a fifth call at once. Every upstream outside the Mac is refused.
+- ENG-4: Tokens add up from the model's own answers. The call after the cap is refused. Unknown use, which includes any extra pass of the model, is never counted as zero, and ends the calls. An attempt that breaks still reports what it used.
+- ENG-5: Nothing the engineer does to its Git data or home folder changes the patch. A link, a nested repository, a binary file, hidden characters and a patch over 1 MiB are refused.
+- ENG-6: The real Claude Code edits a file under the sandbox, with the request, the instruction and the app's written rules in its first call, and no hook or MCP server of the app runs.

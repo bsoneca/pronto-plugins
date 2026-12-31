@@ -293,6 +293,20 @@ Bugs are independent, so each can run by itself between other jobs. One copy get
 
 `bugs-check.js` runs from `verify.nu` on a synthetic app. The real bugs, their tests and the known fixes stay private, and no engineer is wired in to propose patches.
 
+### Run one engineer attempt
+
+[`engineer.js`](engineer.js) runs Claude Code once on one starting tree, under one instruction, and returns its patch and usage. **It refuses every live model today**, so only the fixtures use it.
+
+- **The engineer is treated as hostile.** It runs through the [hostile runner](#run-a-proposed-patch-as-hostile-code) as the patch account, in a copy with one commit and no remote. The app's hooks and MCP servers stay off, and its written rules still load.
+- **It never holds the owner's credential.** [`engineer-proxy.js`](engineer-proxy.js) runs as the owner and is the only address the sandbox adds. The engineer gets a token that works for this run alone.
+- **The proxy passes one kind of call**: a streamed message to the pinned model. It refuses other paths and models, fields and beta features it does not know, tools that run on the model's side, context edits such as compaction that run the model again, and content the model would fetch from an address or a stored file.
+- **The proxy counts the tokens, not the engineer.** It passes one call at a time, lets a few wait, and refuses the next once the cap is reached, so the last call can pass the cap. A call whose use is unknown also ends the run's calls, and the attempt then reports no token count.
+- **The patch comes from a fresh Git directory**, so nothing the engineer did to its own changes what the diff shows. The patch then passes the checks of any proposed patch. It is the result, whatever the engineer's folder holds: files it told Git to ignore are left out.
+
+An attempt ends as `revised`, `unchanged`, `refused` or `stopped`, with a reason for the last two. A patch over 1 MiB is refused, so an engineer that rebuilds a large generated file loses its revision. Each result carries a `pin`, the digest of the program that ran, its flags and settings, the prompt's frame and the runner's files. The caller records the limits and the case's own tools.
+
+`engineer-check.js` runs from `verify.nu`. A stand-in answers for the model, shell scripts play dishonest engineers, and then the installed Claude Code makes one edit. Without the patch account it checks only the proxy, and without Claude Code only the scripts.
+
 ## Build the pinned reviewer's input
 
 [`reviewer.sh`](reviewer.sh) builds the exact input the practices reviewer of an app repository would get for one change, as a full first round, and stops before the model call. It holds the reviewer still as the [design](../docs/pronto-evolution.md) asks: one commit of the app repository gives the prompt, the schema, the app's rules, the model, the reasoning effort, the tool versions and the scripts that build the diff, and a private folder gives upstream's rules. It runs no model and posts nothing.
