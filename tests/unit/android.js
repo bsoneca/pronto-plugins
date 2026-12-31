@@ -10,6 +10,7 @@ import { keepSelectors } from "../../android/template/terminal/selectors.js";
 import { installDetails } from "../../android/template/terminal/details.js";
 import { openBridges } from "../../android/template/terminal/bridges.js";
 import { installImages } from "../../android/template/terminal/images.js";
+import { patternOf } from "../../android/template/terminal/pattern.js";
 import { sortOnce } from "../../android/template/terminal/sort.js";
 import { atobOf, b64u, btoaOf, credentialOf, errorOf, optionsToJson, unb64u } from "../../native/passkeys.js";
 
@@ -90,6 +91,21 @@ export function sentTwice() {
   globalThis.setTimeout = (fn) => { try { fn(); } catch (e) { later.push(e.message); } };
   try { a.dispatchEvent(event); a.dispatchEvent(event); } finally { globalThis.setTimeout = real; }
   return { seen, later };
+}
+
+/** Whether each value fits the pattern; `engine` is one that refuses every pattern with the v flag, as QuickJS does some. */
+export function fits(pattern, values, { engine = false } = {}) {
+  const real = globalThis.RegExp;
+  if (engine) globalThis.RegExp = function (source, flags) {
+    if (flags === "v") throw new SyntaxError("invalid character in class in regular expression");
+    return new real(source, flags);
+  };
+  try {
+    const p = patternOf(pattern);
+    return p && values.map((v) => p.test(v));
+  } finally {
+    globalThis.RegExp = real;
+  }
 }
 
 /** What device.sh says with these devices connected (`serial state`) and ANDROID_SERIAL set: "ok" or the refusal. */

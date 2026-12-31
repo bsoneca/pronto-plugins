@@ -66,6 +66,14 @@ _cases: {
 	// RandomPolicy.bytes(count, random) (TerminalEngine.kt): how many bytes __native_random gives; the one list is native/bridges.cue's.
 	random: native.random.cases
 
+	// BodyText.of(body) (TerminalEngine.kt): a response's body as text; null, so it goes to the page as base64, when it is not UTF-8.
+	bodies: [
+		{why: "text is text, accents and all", body: "7b22c3a9227d", want: "{\"é\"}"},
+		{why: "no body is empty text", body: "", want: ""},
+		{why: "a PDF's binary comment is not text", body: "255044460ae2e3cfd3", want: null},
+		{why: "a character cut short is not text", body: "61c3", want: null},
+	]
+
 	// Signer.tokens(current, past): the current signer first, then each certificate it rotated from.
 	signer: [
 		{why: "the current signer first, then each it rotated from", current: ["02"], past: ["01"], want: [_sha["02"], _sha["01"]]},

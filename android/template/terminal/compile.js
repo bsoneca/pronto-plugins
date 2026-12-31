@@ -958,6 +958,8 @@ function scrolling(d) {
 }
 
 function convert(el, pctx, C) {
+  // no box of its own, so no place either: a closed sheet with display: contents leaves what it holds in the page
+  if (layoutKind(C.style(el)) === "contents") return convertAt(el, pctx, C);
   if (!C.pinned.has(el) && drawn(el, C)) {
     const st = C.style(el);
     const layer = fixedLayer(st, C);

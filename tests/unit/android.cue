@@ -329,6 +329,12 @@ cases: {
 		{call: "android.sentTwice", args: [], expect: {seen: ["link", "link", "main"], later: ["first"]}},
 	]}
 
+	"a field's pattern holds its whole value; one the engine refuses with the v flag is read with u, and one no flag takes is ignored": {suite: "android", steps: [
+		{call: "android.fits", args: ["[^@ ]+@[^@ ]+", ["a@b", "a b@c", "a@b "]], expect: [true, false, false]},
+		{call: "android.fits", args: ["[^@ ]+@[^@ ]+", ["a@b", "a b@c", "a@b "], {engine: true}], expect: [true, false, false]},
+		{call: "android.fits", args: ["(", ["a"]], expect: null, why: "a browser sends such a form"},
+	]}
+
 	"a selector compiled once answers as linkedom does, also after the page changed": {suite: "android", steps: [
 		{call: "android.selectors", args: [
 			#"<div id="a" class="on"><p>1</p><p class="x" lang="pt">2</p><section><p>3</p></section></div><div id="b"><p>4</p><i></i></div>"#,
@@ -408,6 +414,15 @@ cases: {
 		{pick: ["root.orientation", "root.items.length"], expect: ["vertical", 1]},
 		{use: "page"},
 		{call: "android.reported", args: ["$"], expect: ["position: fixed | p.n"], why: "no horizontal inset: where it would stand is unknown, so not drawn as a layer"},
+	]}
+
+	"a display: contents element has no box, so its position is nothing: what it holds stands in the flow": {suite: "android", steps: [
+		{call: "android.render", args: [#"<p>before</p><dialog class="s"><section>card</section></dialog><header><b>bar</b></header><p>after</p>"#, ".s { position: fixed; inset: auto 0 0 } .s:not([open]) { display: contents } header { display: contents; position: sticky; top: 0 }"]},
+		{keep: "page"},
+		{pick: ["card.pronto_layers", "card.pronto_sticky"], expect: [null, null]},
+		{use: "page"},
+		{get: "root"},
+		{call: "android.texts", args: ["$"], expect: ["before", "card", "bar", "after"]},
 	]}
 
 	"an SVG background and a mask's shape are pictures drawn for their box, of an element and of a ::before or ::after": {suite: "android", steps: [

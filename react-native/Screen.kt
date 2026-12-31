@@ -78,6 +78,9 @@ class Screen(
     // The number of the page's last scroll request met.
     var scrollMet = 0
         private set
+    // The number of the last card mounted, not only sent.
+    @Volatile var shown = 0
+        private set
     private var card = ""
     private val sticky = Sticky(view) { view.findViewWithTag("pronto-page") }
 
@@ -108,10 +111,10 @@ class Screen(
 
     // A card is mounted: what sticks in it, and the place it asks for by number; a redraw with the same number leaves
     // the reader where they are.
-    fun drawn(scroll: JSONObject, stuck: JSONArray) {
+    fun drawn(number: Int, scroll: JSONObject, stuck: JSONArray) {
         sticky.show(stuck)
         val request = scroll.optInt("n")
-        if (request == scrollMet) return onDrawn()
+        if (request == scrollMet) { shown = number; return onDrawn() }
         // Once the new page is mounted and laid out, and before it is seen: React Native runs a scroll command from
         // JavaScript ahead of the mount of the same frame, on the page before.
         OneShotPreDrawListener.add(view) {
@@ -121,6 +124,7 @@ class Screen(
                 if (scroll.optBoolean("smooth")) reactSmoothScrollTo(0, y) else scrollTo(0, y)
             }
             scrollMet = request
+            shown = number
             onDrawn()
         }
         view.invalidate()
@@ -168,7 +172,7 @@ class TerminalModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
         screen?.drawing(url) { if (it != null) answer.resolve(it) else answer.reject("pronto", "the picture was not drawn") }
     }
     @ReactMethod fun ready() = screen { it?.send() }
-    @ReactMethod fun drawn(scroll: String, stuck: String) = screen { it?.drawn(JSONObject(scroll), JSONArray(stuck)) }
+    @ReactMethod fun drawn(number: Int, scroll: String, stuck: String) = screen { it?.drawn(number, JSONObject(scroll), JSONArray(stuck)) }
     @ReactMethod fun gesture(url: String) = screen { it?.gesture(url) }
     @ReactMethod fun input(variable: String, value: String) = screen { it?.input(variable, value) }
 }

@@ -43,6 +43,7 @@ bridges: {
 	"__native_reload": {group: "app", result: "void", why: "the page asked to reload: the host restarts the engine"}
 	"__native_exit": {group: "app", result: "void", why: "the page went back past its first entry: the host leaves"}
 	"__native_open": {group: "app", args: ["string"], why: "an address the page left for: the system opens it"}
+	"__native_pdf": {group: "app", args: ["string"], why: "a PDF the page opened, as base64url: the system's viewer shows it"}
 	"__native_asset": {group: "assets", args: ["string"], result: "string", why: "a file the app ships, by its path"}
 	"__native_audio": {
 		group: "assets", args: ["int", "string", "int", "int"]
@@ -72,7 +73,7 @@ bridges: {
 	"__native_kv_keys": {group: "storage", args: ["string"], result: "json", why: "a namespace's keys as a JSON list of text"}
 	"__native_fetch": {
 		group: "network", args: ["int", "string", "string", "json", "string"], nullable: [4]
-		answers: {name: "__onFetch", args: ["int", "int", "json", "string"]}
+		answers: {name: "__onFetch", args: ["int", "int", "json", "string", "bool"]}
 		why: "a request (id, url, method, headers, body or null): answered by __onFetch, or by __onFetchFailed(id, message)"
 	}
 	"__native_fetch_abort": {group: "network", args: ["int"], why: "stop a request by id; no answer follows"}
@@ -97,7 +98,7 @@ callbacks: {
 	"__onTimer": {args: ["int"], why: "a timer fired"}
 	"__onAudio": {args: ["int", "string"], why: "a clip's id and playback state: playing, ended, stopped or error"}
 	"__onImage": {args: ["int", "int", "int"], why: "an image's id and its own width and height in pixels, 0 by 0 when it could not be loaded"}
-	"__onFetch": {args: ["int", "int", "json", "string"], why: "a response (id, status, headers, body)"}
+	"__onFetch": {args: ["int", "int", "json", "string", "bool"], why: "a response (id, status, headers, body, whether the body is base64: one that is not UTF-8 text)"}
 	"__onFetchFailed": {args: ["int", "string"], why: "a request failed (id, message)"}
 	"__onPasskey": {args: ["int", "bool", "json"], why: "a ceremony ended (id, whether it worked, the response or the error)"}
 }

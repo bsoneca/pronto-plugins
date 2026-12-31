@@ -16,5 +16,9 @@ export default function mount(screen) {
   const panel = (to) => () => { screen.querySelector(".layout").setAttribute("data-panel", to); at("log").textContent = `panel ${to}, word ${at("word").value}`; };
   at("filter").addEventListener("click", panel("open"));
   for (const shuts of [at("done"), screen.querySelector(".scrim")]) shuts.addEventListener("click", panel("closed"));
+  // A document read with fetch is a link to its bytes, as one that needs the reader's session is.
+  fetch("/shell/img/paper.pdf").then((res) => res.arrayBuffer()).then((bytes) => {
+    at("paper").href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+  });
   return () => {};
 }

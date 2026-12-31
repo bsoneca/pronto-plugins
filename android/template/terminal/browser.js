@@ -7,13 +7,15 @@ import URLImpl from "npm:core-js-pure@3.45.1/actual/url/index.js";
 import URLSearchParamsImpl from "npm:core-js-pure@3.45.1/actual/url-search-params/index.js";
 import { TextEncoder as TE, TextDecoder as TD } from "npm:fastestsmallesttextencoderdecoder@1.0.22";
 
-import { atobOf, btoaOf, optionsToJson, credentialOf, errorOf } from "./passkeys.js";
+import { atobOf, b64u, btoaOf, optionsToJson, credentialOf, errorOf, unb64u } from "./passkeys.js";
 import { windowEvents } from "./events.js";
 import { keepSelectors } from "./selectors.js";
 import { installAudio } from "./audio.js";
+import { installBlobs, pdfOf } from "./blobs.js";
 import { installDetails } from "./details.js";
 import { openBridges } from "./bridges.js";
 import { installImages } from "./images.js";
+import { patternOf } from "./pattern.js";
 import { sortOnce } from "./sort.js";
 
 const g = globalThis;
@@ -87,6 +89,7 @@ let at = 0;
 const own = (u) => u.origin === new URL(base).origin && !/^\/(auth|fake)\//.test(u.pathname);
 const leave = (v) => {
   const u = new URL(v, here);
+  if (u.protocol === "blob:") { openBlob(u.href); return true; }
   if (own(u)) return false;
   __native_open(u.href);
   return true;
@@ -218,17 +221,27 @@ class Headers {
   entries() { return this.m.entries(); } keys() { return this.m.keys(); } values() { return this.m.values(); }
   [Symbol.iterator]() { return this.m.entries(); }
 }
-const audioClip = typeof __native_audio === "function" ? installAudio(g, __native_audio) : null;
+const blobs = installBlobs(g);
+// A blob the page opens has no address outside it: the host shows a PDF in the system's viewer, and nothing else.
+const openBlob = (href) => {
+  const blob = blobs.get(href), pdf = pdfOf(blob);
+  if (pdf) __native_pdf(b64u(pdf));
+  else console.warn("unsupported on Android:", `opening a blob of type "${blob?.type ?? ""}"`);
+};
+const audioClip = typeof __native_audio === "function" ? installAudio(g, __native_audio, blobs) : null;
 class Response {
   constructor(body, init = {}) {
     this._body = body ?? ""; this.status = init.status ?? 200; this.statusText = init.statusText ?? ""; this.headers = new Headers(init.headers); this.url = init.url ?? ""; this.ok = this.status >= 200 && this.status < 300; this.redirected = false; this.type = "basic"; this.body = null; this.bodyUsed = false;
   }
-  text() { return Promise.resolve(this._body); }
+  async text() { return typeof this._body === "string" ? this._body : new Blob([this._body]).text(); }
   async blob() {
-    if (audioClip && this.headers.get("content-type") === "audio/mpeg") return audioClip(this.url, Number(this.headers.get("content-length")));
-    throw new TypeError("Only packaged audio blobs are supported");
+    const type = this.headers.get("content-type") ?? "";
+    if (audioClip && type === "audio/mpeg" && this._body === "") return audioClip(this.url, Number(this.headers.get("content-length")));
+    return new Blob([this._body], { type });
   }
-  json() { return Promise.resolve().then(() => JSON.parse(this._body)); }
+  // A packaged clip has no bytes here, and its blob refuses to give them.
+  async arrayBuffer() { return (await this.blob()).arrayBuffer(); }
+  json() { return this.text().then((t) => JSON.parse(t)); }
   clone() { return new Response(this._body, this); }
 }
 class Request {
@@ -258,7 +271,7 @@ g.AbortController = AbortController;
 g.AbortSignal = AbortSignalImpl;
 const pending = new Map();
 let nextFetch = 1;
-g.__onFetch = (id, status, headers, body) => { const p = pending.get(id); if (!p) return; pending.delete(id); p.resolve(new Response(body, { status, headers: JSON.parse(headers), url: p.url })); };
+g.__onFetch = (id, status, headers, body, binary) => { const p = pending.get(id); if (!p) return; pending.delete(id); p.resolve(new Response(binary ? unb64u(body) : body, { status, headers: JSON.parse(headers), url: p.url })); };
 g.__onFetchFailed = (id, message) => { const p = pending.get(id); if (!p) return; pending.delete(id); p.reject(new TypeError(`fetch failed: ${message}`)); };
 g.fetch = (input, init = {}) => new Promise((resolve, reject) => {
   const req = new Request(input, init);
@@ -336,7 +349,7 @@ const fieldProto = (P) => {
     const size = [...v].length;
     if (a("maxlength") !== null && size > +a("maxlength")) return { tooLong: true };
     if (a("minlength") !== null && size < +a("minlength")) return { tooShort: true };
-    if (a("pattern") !== null && !new RegExp(`^(?:${a("pattern")})$`, "v").test(v)) return { patternMismatch: true };
+    if (a("pattern") !== null && patternOf(a("pattern"))?.test(v) === false) return { patternMismatch: true };
     if (t === "email" && !/^[^\s@]+@[^\s@]+$/.test(v)) return { typeMismatch: true };
     if (t === "url" && !URL.canParse?.(v)) return { typeMismatch: true };
     if (t === "number") {

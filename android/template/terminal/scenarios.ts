@@ -571,18 +571,27 @@ class Phone {
     throw new Fail(`${selector} cannot be scrolled onto the screen`);
   }
 
-  /** A tap on what is drawn, once it is stable (Playwright's word): no redraw and the same box over
-   * a short while, since a tap across a redraw lands on a view that is gone. */
+  /** Why the screen is not still, or null: it is once nothing redrew it for a short while and it shows the page as it is
+   * now. A card may take longer than that to be made, and until it is drawn a button the page has enabled is not one. */
+  private async moving(): Promise<string | null> {
+    const before = await ask({ frames: true });
+    await sleep(250 * slow());
+    const settled = await ask({ settled: true });
+    const after = await ask({ frames: true });
+    if (before === undefined || before !== after) return `the screen keeps redrawing (${before} then ${after} draws)`;
+    return settled ? null : "the page has changed since the screen was drawn";
+  }
+
+  /** A tap on what is drawn, once it is stable (Playwright's word): a still screen and the same box,
+   * since a tap across a redraw lands on a view that is gone. */
   async tap(el: Probed & { box?: Box }) {
     let box = el.box!;
     await until("a stable screen", 15, async () => {
-      const before = await ask({ frames: true });
-      await new Promise((r) => setTimeout(r, 250 * slow()));
-      const after = await ask({ frames: true });
+      const why = await this.moving();
       const now = el.id ? await ask({ bounds: el.id }) : box;
-      const still = before !== undefined && before === after && now && now.x === box.x && now.y === box.y && now.w === box.w && now.h === box.h;
+      const still = !why && now && now.x === box.x && now.y === box.y && now.w === box.w && now.h === box.h;
       if (now) box = now;
-      return [still ? true : null, `the screen keeps redrawing (${before} then ${after} draws)`];
+      return [still ? true : null, why ?? "what is tapped keeps moving"];
     });
     const { x, y } = centre(box);
     await sh(`input tap ${x} ${y}`);
@@ -609,10 +618,8 @@ class Phone {
     await this.tap(el);
     // The keyboard coming up resizes and redraws the page: typing across that redraw loses keys, so it waits for it.
     await until(`fill ${selector}`, seconds, async () => {
-      const before = await ask({ frames: true });
-      await sleep(250 * slow());
-      const after = await ask({ frames: true });
-      return [before !== undefined && before === after ? true : null, `the screen keeps redrawing (${before} then ${after} draws)`];
+      const why = await this.moving();
+      return [why ? null : true, why ?? ""];
     });
     const cur = (el.value ?? "").length;
     // The end of the text, then as many deletes as it holds: a select-all that every Android keeps.

@@ -10,9 +10,13 @@ import android.os.Bundle
 import android.util.Log
 import android.view.WindowManager
 import android.widget.TextView
+import java.io.File
+import java.io.IOException
+import java.util.UUID
 import javax.crypto.SecretKey
 import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.FileProvider
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -20,7 +24,11 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 // Only the permission-protected debug/rehearsal subclass accepts scenario options.
@@ -31,6 +39,8 @@ open class MainActivity : AppCompatActivity() {
     // since a tap across a redraw lands on a view that is gone.
     @Volatile var frames = 0
         private set
+    // Whether the screen shows the page as it is now: a card still being made or drawn may enable the button a driver is about to tap.
+    suspend fun settled(): Boolean = engine?.card()?.let { it == screen.shown } ?: false
     // A debug build started with `browser standin` hands no page to a real browser: it keeps the
     // addresses for its driver, whose scenario runner plays the browser and sends the link back.
     private var standIn = false
@@ -44,6 +54,9 @@ open class MainActivity : AppCompatActivity() {
     // only the cutout and the keyboard are kept clear. A page that does not ask is drawn inside the bars.
     private var fullscreen = false
     private var canvas: Int? = null
+    private val documents by lazy { File(cacheDir, "documents") }
+    // One PDF at a time, from clearing the folder to handing the file over: a second must not clear it under the first.
+    private val showing = Mutex()
     // The page's viewport last sent to the terminal, in dp: what the screen leaves it once the insets are clear.
     private var viewport = Pair(0, 0)
 
@@ -62,8 +75,9 @@ open class MainActivity : AppCompatActivity() {
         screen = Screen(this, base, ::gesture, { id, value -> tellScroll(); engine?.input(id, value) }, { frames++ })
         WindowCompat.setDecorFitsSystemWindows(window, false)
         ViewCompat.setOnApplyWindowInsetsListener(screen.view) { view, insets ->
-            val kept = if (fullscreen) WindowInsetsCompat.Type.displayCutout() else WindowInsetsCompat.Type.systemBars()
-            val clear = insets.getInsets(kept or WindowInsetsCompat.Type.ime())
+            // The cutout too: the status bar can be shorter than it, and on its side a phone has no bar over it.
+            val bars = if (fullscreen) 0 else WindowInsetsCompat.Type.systemBars()
+            val clear = insets.getInsets(bars or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
             view.setPadding(clear.left, clear.top, clear.right, clear.bottom)
             WindowInsetsCompat.CONSUMED
         }
@@ -92,7 +106,9 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun startTerminal(path: String, actor: String, key: SecretKey?) {
+        documents.deleteRecursively()
         val started = TerminalEngine(this, base, "$base$path", actor, { runOnUiThread { recreate() } }, { runOnUiThread { finish() } }, { url -> runOnUiThread { open(url) } },
+            { pdf -> runOnUiThread { showPdf(pdf) } },
             { url, answer -> runOnUiThread { if (!isDestroyed) screen.image(url, answer) } }, key)
         engine = started
         lifecycleScope.launch { started.tree.collect { if (it.isNotEmpty()) show(JSONObject(it)) } }
@@ -155,6 +171,28 @@ open class MainActivity : AppCompatActivity() {
         } catch (e: ActivityNotFoundException) {
             Log.e("pronto", "no browser takes $url", e)
         }
+    }
+
+    // The viewer is another app, which reads the file through the provider; the file lasts until the next one or the next start.
+    private fun showPdf(pdf: ByteArray) {
+        val file = File(documents, "${UUID.randomUUID()}.pdf")
+        lifecycleScope.launch { showing.withLock {
+            try {
+                withContext(Dispatchers.IO) { documents.deleteRecursively(); documents.mkdirs(); file.writeBytes(pdf) }
+            } catch (e: IOException) {
+                Log.e("pronto", "the PDF could not be written", e)
+                return@launch
+            }
+            val view = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(FileProvider.getUriForFile(this@MainActivity, "$packageName.documents", file), "application/pdf")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            try {
+                startActivity(view)
+            } catch (e: ActivityNotFoundException) {
+                Log.w("pronto", "no app shows a PDF", e)
+                startActivity(Intent.createChooser(view, null)) // the system says so, in the device's language
+            }
+        } }
     }
 
     // A path of the app's own origin, or null: a link of any other origin is not the app's to open.

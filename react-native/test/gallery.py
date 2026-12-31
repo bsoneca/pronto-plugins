@@ -50,11 +50,19 @@ def find(label):
     return bounds(found[0]) if found else None
 
 
+def window():
+    """Where the window is the page's: under the status bar and the cutout, whichever reaches lower, and over the navigation bar."""
+    frames = re.findall(r'type=(\w+) frame=\[\d+,(\d+)\]\[\d+,(\d+)\]', shell('dumpsys', 'window'))
+    top = max(int(foot) for kind, head, foot in frames if kind == 'statusBars' or kind == 'displayCutout' and int(head) == 0)
+    return top, next(int(head) for kind, head, _ in frames if kind == 'navigationBars')
+
+
 def shown(label, down=True):
-    """The label's box, scrolled onto the screen whole."""
+    """The label's box, scrolled onto the screen whole: one the window cuts starts at the clear part's own top."""
+    top, _ = window()
     for _ in range(12):
         b = find(label)
-        if b and b[3] - b[1] > 8 and b[3] < 2250 and b[1] > 140:
+        if b and b[3] - b[1] > 8 and b[3] < 2250 and b[1] > top:
             return b
         shell('input', 'swipe', 1060, 1500, 1060, 1000 if down else 2000, 500)
         time.sleep(0.5)
@@ -243,7 +251,7 @@ def parts():
         until('the panel opens', lambda: find('Filter by colour'))
         time.sleep(1)
         done, at = find('Show results'), pixels(shot('panel-open'))
-        end = int(re.search(r'type=navigationBars frame=\[\d+,(\d+)\]', shell('dumpsys', 'window')).group(1))
+        _, end = window()
         assert not find('Filter') and abs(end - done[3] - 20 * density()) <= 6, f'the panel ends at {done}, not at {end}'
         dim = at(30, 300)
         assert near(at(30, done[3] + 20), (255, 255, 255), 4) and near(dim, [v / 2 for v in clear], 8), f'the page is {dim} behind the panel, {clear} without'
@@ -260,9 +268,7 @@ def parts():
             tap(find(shut))
         until(f'the {shut} shuts the panel', lambda: find('Filter') and not find('Filter by colour'))
     # A link goes to its heading, 40 px under the window's top by its scroll margin; the page's own call centres the foot.
-    frame = lambda bar: list(map(int, re.search(rf'type={bar} frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]', bars).groups()))
-    bars = shell('dumpsys', 'window')
-    top, end = frame('statusBars')[3], frame('navigationBars')[1]
+    top, end = window()
     tap(shown('To the terms'))
     until('the link goes to its heading', lambda: (b := find('The terms')) and abs(b[1] - top - 40 * density()) <= 6)
     # The bar holds to the window's top over what scrolls under it, and the note to its foot.
@@ -274,6 +280,15 @@ def parts():
     shell('input', 'keyevent', 'KEYCODE_BACK')
     tap(shown('To the foot'))
     until('the page scrolls its foot to the middle', lambda: (b := find('The foot')) and abs(b[1] + b[3] - top - end) <= 12)
+    # A PDF the page read opens in the system's viewer (or the system says there is none), byte for byte.
+    tap(shown('Read the paper'))
+    until('the PDF is handed to the system', lambda: re.search(r'dat=content://dev\.pronto\.gallery\.documents/\S* typ=application/pdf|ChooserActivity', shell('dumpsys', 'activity', 'activities')))
+    time.sleep(2)
+    shot('pdf')
+    kept = adb('exec-out', 'run-as', 'dev.pronto.gallery', 'find', 'cache/documents', '-type', 'f', '-exec', 'cat', '{}', '+')
+    paper = (Path(__file__).parent / 'gallery/shell/img/paper.pdf').read_bytes()
+    assert kept == paper, f'the viewer was given {len(kept)} bytes, not the {len(paper)} of the page'
+    print('ok   the PDF has every byte', flush=True)
 
 
 def type_in(label, text):

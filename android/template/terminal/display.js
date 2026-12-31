@@ -32,10 +32,12 @@ const readSheets = () => {
 let heard = 0;
 let waiting = false;
 let lastCard = "";
+let cards = 0; // how many were sent to the host
+let made = false; // whether the last draw ended in a card: one that fails leaves the screen behind the page
 // The last scroll the page asked for, not where the reader is since: that alone must not make a new card.
 let asked = { y: 0, n: 0 };
 const draw = () => {
-  waiting = false;
+  waiting = made = false;
   loadImages();
   const live = [...document.querySelectorAll('link[rel~="stylesheet"], style')]
     .map((s) => s.localName === "style" ? s.textContent : assetOf(s.getAttribute("href") || "")).filter((s) => s !== null);
@@ -50,7 +52,9 @@ const draw = () => {
   card.pronto_scroll = { y: asked.y, n: asked.n, ...asked.at };
   const json = JSON.stringify(card);
   for (const u of unsupported) reported.has(u) || (reported.add(u), console.warn("unsupported on Android:", u));
-  if (json !== lastCard) { lastCard = json; __native_emit(json); }
+  // The host says by its number which card is on the screen (Screen.kt), so a redraw that changes nothing keeps it.
+  if (json !== lastCard) { lastCard = json; __native_emit(`{"pronto_card":${++cards},${json.slice(1)}`); }
+  made = true;
 };
 const reported = new Set();
 const soon = () => { if (!waiting) { waiting = true; setTimeout(draw, 16); } };
@@ -96,6 +100,8 @@ globalThis.__probe = (selector) => {
 // (omnishell keeps the token in sessionStorage "pronto-token"; a guest's claims say guest), and a
 // click on a selector as a script's own element.click(), which needs nothing drawn on the screen.
 globalThis.__where = () => location.href;
+// The number of the last card when it holds everything the page has changed so far, else empty.
+globalThis.__card = () => made && !waiting ? String(cards) : "";
 globalThis.__session = () => {
   let token = null;
   try { token = JSON.parse(sessionStorage.getItem("pronto-token") || "null")?.token ?? null; } catch { /* none */ }

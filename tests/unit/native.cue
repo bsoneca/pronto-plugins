@@ -10,7 +10,7 @@ _fp: "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB
 cases: {
 	"the contract names the bridges the terminal bundle calls": {suite: "native", steps: [
 		{call: "native.exportOf", args: ["./native", "[for n, b in bridges if b.group == \"storage\" {n}]"], expect: ["__native_kv_get", "__native_kv_set", "__native_kv_del", "__native_kv_clear", "__native_kv_keys"], why: "storage is five bridges over a namespace and a key"},
-		{call: "native.exportOf", args: ["./native", "bridges.\"__native_fetch\".answers"], expect: {name: "__onFetch", args: ["int", "int", "json", "string"]}, why: "a request is answered later, by a callback of the shape the callbacks list gives"},
+		{call: "native.exportOf", args: ["./native", "bridges.\"__native_fetch\".answers"], expect: {name: "__onFetch", args: ["int", "int", "json", "string", "bool"]}, why: "a request is answered later, by a callback of the shape the callbacks list gives"},
 		{call: "native.exportOf", args: ["./native", "bridges.\"__native_kv_get\""]},
 		{pick: ["result", "resultNullable"], expect: ["string", true], why: "a key with no value reads as null, never as an empty text"},
 	]}
@@ -28,6 +28,18 @@ cases: {
 	]}
 	"a sliced clip replays without accepting a stale completion, a revoked blob or a foreign address": {suite: "native", steps: [
 		{call: "native.playClips", args: [], expect: {calls: [["voice.mp3", 165, 75], ["", 0, 0], ["voice.mp3", 165, 75]], ended: 1, revoked: true, external: true}},
+	]}
+
+	"a blob keeps every byte it is given, whole and sliced, and a packaged clip's bytes are not the page's to read": {suite: "native", steps: [
+		{call: "native.blobBytes", args: [[[37, 80, 68, 70, 0, 255, 200], "é"], 4, -1], expect: {
+			whole: [37, 80, 68, 70, 0, 255, 200, 195, 169], size: 9, type: "application/pdf"
+			sliced: [0, 255, 200, 195], text: "é", clip: "TypeError", revoked: true
+		}},
+	]}
+
+	"a blob is a PDF whatever parameters follow its type": {suite: "native", steps: [
+		{call: "native.pdfTypes", args: [["application/pdf", "Application/PDF;charset=UTF-8", "application/pdf ; x=1", "application/pdfx", "text/plain;a=application/pdf", ""]],
+			expect: ["application/pdf", "Application/PDF;charset=UTF-8", "application/pdf ; x=1"]},
 	]}
 
 	"the host battery passes on the headless engine, every case": {suite: "native", steps: [
@@ -51,7 +63,7 @@ cases: {
 	]}
 
 	"iOS defines no bridge outside the contract and lacks network, passkeys and audio": {suite: "native", steps: [
-		{call: "native.iosBridges", expect: {missing: ["__native_answer", "__native_audio", "__native_fetch", "__native_fetch_abort", "__native_image", "__native_passkey", "__native_passkeys"], extra: []}},
+		{call: "native.iosBridges", expect: {missing: ["__native_answer", "__native_audio", "__native_fetch", "__native_fetch_abort", "__native_image", "__native_passkey", "__native_passkeys", "__native_pdf"], extra: []}},
 	]}
 
 	"iOS's bridges take the arguments the contract names, by count, type and null": {suite: "native", steps: [
