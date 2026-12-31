@@ -262,7 +262,6 @@ def test_a_log_that_raises_an_error_leaves_the_real_reason_and_a_preview_is_aske
 	let r = (electric-check $w 4 $"[($electric | to nuon)]" --keep-raw "5")
 	assert ($r.exit_code != 0) $r.stdout
 	assert (has $r.stderr "last status: aprende-electric-x: status 'waiting'; its log could not be read") $r.stderr
-	let rc = (electric-check $w 30 $"[($electric | to nuon)]" --ns aprende-rc)
 	"active" | save -f ($w.state | path join electric_health)
 	let rc = (electric-check $w 30 $"[($electric | to nuon)]" --ns aprende-rc)
 	assert equal $rc.exit_code 0 $"($rc.stdout)\n($rc.stderr)"
