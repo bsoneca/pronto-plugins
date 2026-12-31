@@ -1,9 +1,11 @@
 // The Android host, the native terminal's first plugin (docs/native-terminal.md):
 // a QuickJS+SES engine drawing DivKit, with the storage, Keystore and autofill
 // bridges the doc names, the `device` tables sealed behind a biometric unlock.
-// what an app that targets android needs beside the web terminal. Unmodified
-// pronto writes .say.yaml and owns no .say.json, and sayt merges every .say.*
-// file, so the host's rules reach an app through a .say.json it generates.
+// what an app that targets android needs beside the web terminal. Pronto owns
+// .say.json and rewrites it whole, so the host's rules reach an app through
+// .say.yml, which sayt reads over it, beside the app's own .say.yaml. The file
+// is JSON, which YAML holds, so hosts can merge into it. Not .say.nu: sayt loads
+// that with the PATH's own nu, and stops every verb on a machine that has none.
 @extern(embed)
 
 package android
@@ -119,6 +121,9 @@ _terminal: {
 	"terminal/emulator.ts":                _ @embed(file="template/terminal/emulator.ts", type=text)
 	"terminal/selectors.js":               _ @embed(file="template/terminal/selectors.js", type=text)
 	"terminal/images.js":                  _ @embed(file="template/terminal/images.js", type=text)
+	"terminal/inputs.ts":                  _ @embed(file="template/terminal/inputs.ts", type=text)
+	"terminal/gradle.ts":                  _ @embed(file="template/terminal/gradle.ts", type=text)
+	"bayt.cue":                            _ @embed(file="template/terminal/bayt.cue", type=text)
 	"terminal/sort.js":                    _ @embed(file="template/terminal/sort.js", type=text)
 	"terminal/trust.ts":                   _ @embed(file="template/terminal/trust.ts", type=text)
 }
@@ -345,6 +350,19 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 	_bundle: [
 		if H.mode == "terminal" {{do: "use tools.nu [run-mise]; run-mise exec -- deno run -A --no-lock android/terminal/bundle.ts (run-mise where github:bonisoft3/omnishell | str trim)"}},
 	]
+	// What draws the terminal's cards (android.json): DivKit, or React Native (react-native/apply.cjs puts it in place).
+	renderer: *"divkit" | "react-native"
+	if renderer == "react-native" {mode: "terminal"}
+	_ndk: [if H.renderer == "react-native" {" \"ndk;27.1.12297006\" \"cmake;3.22.1\""}, ""][0]
+	// Whether the app's CUE module holds bayt (bin/pronto-android reads it): then the debug APK and the JVM
+	// tests are bayt targets (android/bayt.cue), which an unchanged app skips; else Gradle is called each time.
+	bayt:  *false | bool
+	_bayt: H.bayt && H.mode == "terminal"
+	_target: [string]: {use: "./bayt-task.nu", do: string}
+	_target: {for t in ["apk", "unit-test"] {(t): do: "cd android; bayt-task \(t)"}}
+	_inputs: {do: "use tools.nu [run-mise]; run-mise exec -- deno run -A --no-lock android/terminal/inputs.ts"}
+	_digest: list.Concat([H._bundle, [H._inputs]])
+	_assemble: [if H._bayt {list.Concat([H._digest, [H._target.apk]])}, list.Concat([H._bundle, [{do: "\(H._gradle) :app:assembleDebug"}]])][0]
 	// PRONTO_BASE names a local stack; the emulator reaches the host at 10.0.2.2.
 	_startActivity: [if H.mode == "terminal" && H.activity == ".MainActivity" {".ScenarioActivity"}, H.activity][0]
 	_startExtras: [if H.mode == "terminal" {"${PRONTO_BASE:+ --es base $PRONTO_BASE}"}, ""][0]
@@ -375,22 +393,21 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 				platform: "android"
 				cmds: [
 					{do: "use tools.nu [run-mise]; 1..30 | each { \"y\" } | str join \"\\n\" | run-mise exec -- sdkmanager --licenses | ignore"},
-					{do: "use tools.nu [run-mise]; let extra = (if $nu.os-info.name == \"macos\" { [\"emulator\" \"\(_image)\"] } else { [] }); run-mise exec -- sdkmanager --install \"platform-tools\" \"platforms;android-36\" \"build-tools;36.0.0\" ...$extra"},
+					{do: "use tools.nu [run-mise]; let extra = (if $nu.os-info.name == \"macos\" { [\"emulator\" \"\(_image)\"] } else { [] }); run-mise exec -- sdkmanager --install \"platform-tools\" \"platforms;android-36\" \"build-tools;36.0.0\"\(H._ndk) ...$extra"},
 				]
 			}
 			build: android: {
 				platform: "android"
-				cmds: list.Concat([H._bundle, [{do: "\(H._gradle) :app:assembleDebug"}]])
+				cmds: H._assemble
 			}
 			test: android: {
 				platform: "android"
-				cmds: [{do: "\(H._gradle) :app:testDebugUnitTest"}]
+				cmds: [if H._bayt {list.Concat([H._digest, [H._target."unit-test"]])}, [{do: "\(H._gradle) :app:testDebugUnitTest"}]][0]
 			}
 			launch: android: {
 				platform: "android"
 				// Before the build, so a wrong device costs no wait.
-				cmds: list.Concat([[{do: "\(H._adb) \"sh android/device.sh\""}], H._bundle, [
-					{do: "\(H._gradle) :app:assembleDebug"},
+				cmds: list.Concat([[{do: "\(H._adb) \"sh android/device.sh\""}], H._assemble, [
 					{do: "\(H._adb) \"$ANDROID_HOME/platform-tools/adb install -r \(H._apk)\""},
 					{do: "\(H._adb) \"$ANDROID_HOME/platform-tools/adb shell am start -S -n \(H.applicationId)/\(H._startActivity)\(H._startExtras)\""},
 				]])
@@ -432,7 +449,7 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 	// Gradle project under android/ takes the program's shell/ as its assets.
 	// A seeded file is written only where none exists.
 	files: {
-		".say.json": {
+		".say.yml": {
 			seed:  false
 			merge: true
 			text:  json.Indent(json.Marshal({say: {for verb, rs in H.surface.rules {(verb): rulemap: rs}}}), "", "  ") + "\n"
@@ -448,7 +465,7 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 		if H.mode == "terminal" && H.package != "" {
 			"android_surface.cue": {seed: false, text: H._surface}
 		}
-		for path, tmpl in [if H.mode == "terminal" {{_terminal, if H.autofill {_terminalFill}, if H._health.on {_terminalHealth}, if H._bridged.on {_terminalBridges}}}, _template][0] if path != "sign-release.sh" || H.release != null {
+		for path, tmpl in [if H.mode == "terminal" {{_terminal, if H.autofill {_terminalFill}, if H._health.on {_terminalHealth}, if H._bridged.on {_terminalBridges}}}, _template][0] if path != "sign-release.sh" || H.release != null if path != "bayt.cue" || H._bayt {
 			let source = [if path == "sign-release.sh" && H._sops {_signSops}, tmpl][0]
 			let permissions = strings.Join([for t in H._health.read {"    <uses-permission android:name=\"android.permission.health.\(_healthPermissions[t])\" />\n"}], "")
 			let bridged = strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(source,

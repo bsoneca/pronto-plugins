@@ -40,7 +40,7 @@ and the app does not change.
    verbs never run them. Built for Android in this module:
    [`android/host.cue`](../android/host.cue) declares the toolchain, the
    `setup`, `build`, `test` and `launch` rules and the Gradle project, and
-   `bin/pronto-android` writes them into an app: a generated `.say.json`,
+   `bin/pronto-android` writes them into an app: a generated `.say.yml`,
    which sayt merges with the `.say.yaml` pronto writes, a mise drop-in pronto
    does not own, and `android/`, whose screen is seeded once and then the
    app's. In pronto, `#emit`

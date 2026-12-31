@@ -1,6 +1,6 @@
 #!/bin/sh
 # Writes the gallery, a plain web page with one element per thing the card can hold, into a scratch app,
-# builds it with the React Native host and checks it on one emulator (ANDROID_SERIAL). Needs `npm run bundle`
+# builds it with the React Native host and checks it on one emulator (ANDROID_SERIAL). Needs Node 22.11 or newer
 # and the app toolchain on PATH (JDK, Android SDK, Gradle, Node, Deno, cue, python3).
 #   react-native/test/gallery.sh <new-scratch-dir> <omnishell-dir> [divkit]
 # With `divkit` it builds the default Android host, needs no bundle, and checks only the layout and that the packaged pictures are drawn.

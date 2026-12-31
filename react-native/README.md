@@ -1,18 +1,28 @@
 # React Native terminal experiment
 
-This is an ARM64 Android host for a generated Mecha web app, drawn by React Native. The app supplies no React components, Kotlin or replacement screens. It follows the [shared Android portability contract](../android/README.md#zero-code-android-portability-contract). It does not change `build@android`.
+This is an ARM64 Android host for a generated Mecha web app, drawn by React Native. The app supplies no React components, Kotlin or replacement screens. It follows the [shared Android portability contract](../android/README.md#zero-code-android-portability-contract). An app asks for it with `"renderer": "react-native"` in `android/android.json`; the default stays DivKit.
 
 QuickJS runs the app's pinned Omnishell, DOM and handlers. The Android compiler turns that DOM and CSS into the same card JSON as the default host. Hermes runs React, which turns the card into Fabric views instead of mounting DivKit or a WebView. Gestures and typing return to QuickJS by element ID.
 
-The two hosts differ in one Kotlin file. [`prepare.cjs`](prepare.cjs) generates the default Android project, then puts [`Screen.kt`](Screen.kt) in place of the template's DivKit one. The activity, links, full screen, unlock, storage, audio, passkeys, autofill, Health Connect, the bridges to an app's own native code and the scenario driver are the template's own.
+The two hosts differ in one Kotlin file. `bin/pronto-android` writes the default Android project, then [`apply.cjs`](apply.cjs) puts [`Screen.kt`](Screen.kt) in place of the template's DivKit one. The activity, links, full screen, unlock, storage, audio, passkeys, autofill, Health Connect, the bridges to an app's own native code and the scenario driver are the template's own.
+
+## Build in an app
+
+Add the setting to `android/android.json`, then from the app's root:
+
+```sh
+<this repo>/bin/pronto-android . [name] [label]
+./saytw setup@android
+./saytw launch@android
+```
+
+`setup@android` installs the NDK and CMake too. The first run of `pronto-android` installs React Native's packages here with `npm ci`.
 
 ## Build in a fresh directory
 
-Use the [Android prerequisites](../android/README.md#use), Node 22.11 or newer, Android NDK 27.1.12297006 and CMake 3.22.1. Set `APP` to the absolute path of the generated web app and `OMNISHELL` to its installed Omnishell directory. From `react-native/`:
+[`prepare.cjs`](prepare.cjs) does the same in a copy, for an app that keeps the default renderer. Use the [Android prerequisites](../android/README.md#use), Node 22.11 or newer, Android NDK 27.1.12297006 and CMake 3.22.1. Set `APP` to the absolute path of the generated web app and `OMNISHELL` to its installed Omnishell directory. From `react-native/`:
 
 ```sh
-npm ci
-npm run bundle
 out=$(mktemp -d)/app
 node prepare.cjs "$APP" "$out" aprende Aprende
 cd "$out"

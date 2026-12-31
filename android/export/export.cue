@@ -15,6 +15,8 @@ _mode:  *"terminal" | "vault" @tag(mode)
 _base:  string | *"https://\(_app).invalid" @tag(base)
 _package: *"" | string @tag(package)
 _config:  *"{}" | string @tag(config)
+_bayt:    *false | bool @tag(bayt,type=bool)
+_renderer: [if json.Unmarshal(_config).renderer != _|_ {json.Unmarshal(_config).renderer}, "divkit"][0]
 _signing: [if json.Unmarshal(_config).signing != _|_ {json.Unmarshal(_config).signing}, []][0]
 _release: [if json.Unmarshal(_config).release != _|_ {json.Unmarshal(_config).release}, null][0]
 _unlock:  [if json.Unmarshal(_config).unlock != _|_ {json.Unmarshal(_config).unlock}, "none"][0]
@@ -22,4 +24,4 @@ _health: [if json.Unmarshal(_config).health != _|_ {json.Unmarshal(_config).heal
 _bridges: [if json.Unmarshal(_config).bridges != _|_ {json.Unmarshal(_config).bridges}, {}][0]
 _autofill: [if json.Unmarshal(_config).autofill != _|_ {json.Unmarshal(_config).autofill}, false][0]
 
-files: (android.#Host & {app: _app, label: _label, mode: _mode, base: _base, package: _package, signing: _signing, release: _release, unlock: _unlock, autofill: _autofill, health: _health, bridges: _bridges}).files
+files: (android.#Host & {app: _app, label: _label, mode: _mode, base: _base, package: _package, signing: _signing, release: _release, unlock: _unlock, autofill: _autofill, health: _health, bridges: _bridges, bayt: _bayt, renderer: _renderer}).files
