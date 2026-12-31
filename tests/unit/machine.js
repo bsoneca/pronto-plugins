@@ -1235,7 +1235,7 @@ export async function backfill() {
   // The memory veto's head flag as the claim computes it: no heavy holder and nothing older in the cores' line.
   const vetoed = (coresOlder) => slot.memVetoed(5, 20, null, 0, coresOlder === 0);
   // A release claim's head flag as the claim computes it: only older release tickets are ahead of it.
-  const releaseVetoed = (older) => slot.memVetoed(5, 20, null, 0, !older.some((o) => o.release));
+  const releaseVetoed = (older) => slot.memVetoed(5, 20, null, 0, slot.memHeadOf(true, older, []));
   const sh = async (script) => new TextDecoder().decode((await new Deno.Command("sh", { args: ["-c", script], stdout: "piped" }).output()).stdout).trim();
   return {
     incident: admitted(10, 10, [young(10)], 1),
@@ -1260,7 +1260,8 @@ export async function backfill() {
     releaseBehindOrdinaryVetoed: releaseVetoed([{ release: false }, { release: false }]),
     releaseBehindReleaseVetoed: releaseVetoed([{ release: true }]),
     releaseTicketAhead: ahead(5, 0, [{ weight: 3, release: true, young: true }, young(10), young(1)]),
-    shadowCountsReserve: admitted(8, 0, [young(3), aged(10), young(2)], 3),
+    shadowCountsReserve: ahead(4, 0, [young(3), aged(10), young(1)]),
+    releaseAheadAgedNote: slot.backfillOf(tickets([{ weight: 10, release: true, young: true }]), 10, 10, 15, now, wait).aged,
     // The claim end to end (slot.ts as the gate runs it): a pool where a live release holds 10 of 15 and a weight-10 ticket waits,
     // then the same with no release, the head aged (STACK_HEAD_WAIT=1).
     ...await (async () => {
