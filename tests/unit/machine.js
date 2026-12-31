@@ -1232,8 +1232,8 @@ export async function backfill() {
   const ahead = (used, releaseHeld, older) => slot.backfillAhead(tickets(older), used, releaseHeld, 15, now, wait);
   const admitted = (used, releaseHeld, older, w) => slot.admits(used, w, ahead(used, releaseHeld, older), 15);
   const young = (weight) => ({ weight, young: true }), aged = (weight) => ({ weight });
-  // The memory veto's head flag as the claim computes it: no heavy holder and nothing older in the cores' line.
-  const vetoed = (coresOlder) => slot.memVetoed(5, 20, null, 0, coresOlder === 0);
+  // The memory veto's head flag as the claim computes it (memHeadOf): no heavy holder and nothing older in the cores' line.
+  const vetoed = (coresOlder) => slot.memVetoed(5, 20, null, 0, slot.memHeadOf(false, Array(coresOlder).fill({ release: false }), []));
   // A release claim's head flag as the claim computes it: only older release tickets are ahead of it.
   const releaseVetoed = (older) => slot.memVetoed(5, 20, null, 0, slot.memHeadOf(true, older, []));
   const sh = async (script) => new TextDecoder().decode((await new Deno.Command("sh", { args: ["-c", script], stdout: "piped" }).output()).stdout).trim();
@@ -1261,7 +1261,8 @@ export async function backfill() {
     releaseBehindReleaseVetoed: releaseVetoed([{ release: true }]),
     releaseTicketAhead: ahead(5, 0, [{ weight: 3, release: true, young: true }, young(10), young(1)]),
     shadowCountsReserve: ahead(4, 0, [young(3), aged(10), young(1)]),
-    releaseAheadAgedNote: slot.backfillOf(tickets([{ weight: 10, release: true, young: true }]), 10, 10, 15, now, wait).aged,
+    releaseAheadFitsAgedHead: ((r) => r.aged && r.head.weight === 10 && !r.head.release)(slot.backfillOf(tickets([{ weight: 3, release: true, young: true }, aged(10)]), 5, 0, 15, now, wait)),
+    releaseHeadYoungNotAged: slot.backfillOf(tickets([{ weight: 10, release: true, young: true }]), 10, 10, 15, now, wait).aged,
     // The claim end to end (slot.ts as the gate runs it): a pool where a live release holds 10 of 15 and a weight-10 ticket waits,
     // then the same with no release, the head aged (STACK_HEAD_WAIT=1).
     ...await (async () => {

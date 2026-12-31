@@ -1082,9 +1082,10 @@ export const backfillOf = <T extends { weight: number; release: boolean; queued:
       reserved += o.weight; passed += o.weight;
     }
   }
-  const aged = head !== undefined && !young(head, now, headWaitMs);
+  // Aged: the head really waited `headWaitMs` since it asked, a release's too (the loop's `young` is false for any release, to decide who passes).
+  const aged = head !== undefined && now - head.queued >= headWaitMs;
   // A release ticket ahead keeps the line first come first served: nothing passes it, so the claim waits behind every older weight.
-  // The head and its age are still the loop's, for the note.
+  // The head and whether it waited that long are still the loop's, for the note: the first ticket that does not fit, release or not.
   if (older.some((o) => o.release)) return { ahead: older.reduce((n, o) => n + o.weight, 0), aged, head };
   return { ahead: aged ? Math.max(reserved, before + passed + head!.weight - releaseHeld) : reserved, aged, head };
 };
