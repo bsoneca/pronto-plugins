@@ -1261,7 +1261,8 @@ export async function backfill() {
     releaseBehindReleaseVetoed: releaseVetoed([{ release: true }]),
     releaseTicketAhead: ahead(5, 0, [{ weight: 3, release: true, young: true }, young(10), young(1)]),
     shadowCountsReserve: ahead(4, 0, [young(3), aged(10), young(1)]),
-    releaseAheadFitsAgedHead: ((r) => r.aged && r.head.weight === 10 && !r.head.release)(slot.backfillOf(tickets([{ weight: 3, release: true, young: true }, aged(10)]), 5, 0, 15, now, wait)),
+    releaseAheadAgedHead: ((r) => r.aged && r.head.weight === 6 && !r.head.release)(slot.backfillOf(tickets([aged(6), { weight: 10, release: true, young: true }]), 10, 10, 15, now, wait)),
+    memHeadHeavyHolder: slot.memHeadOf(false, [], [{ weight: 10 }]),
     releaseHeadYoungNotAged: slot.backfillOf(tickets([{ weight: 10, release: true, young: true }]), 10, 10, 15, now, wait).aged,
     // The claim end to end (slot.ts as the gate runs it): a pool where a live release holds 10 of 15 and a weight-10 ticket waits,
     // then the same with no release, the head aged (STACK_HEAD_WAIT=1).

@@ -1083,7 +1083,7 @@ export const backfillOf = <T extends { weight: number; release: boolean; queued:
     }
   }
   // Aged: the head really waited `headWaitMs` since it asked, a release's too (the loop's `young` is false for any release, to decide who passes).
-  const aged = head !== undefined && now - head.queued >= headWaitMs;
+  const aged = head !== undefined && !(now - head.queued < headWaitMs);
   // A release ticket ahead keeps the line first come first served: nothing passes it, so the claim waits behind every older weight.
   // The head and whether it waited that long are still the loop's, for the note: the first ticket that does not fit, release or not.
   if (older.some((o) => o.release)) return { ahead: older.reduce((n, o) => n + o.weight, 0), aged, head };
@@ -1769,7 +1769,10 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       const usedAdm = used + other.held;
       const ahead0 = backfill ? backfill.ahead : aheadOf(coresOlder, release, hold && !beside);
       const ahead = ahead0 + other.ahead;
-      const agedNote = backfill?.aged ? `, behind ${backfill.head!.what}: waited over ${Math.round(stackHeadWaitMs / 1000)} s (STACK_HEAD_WAIT), the line drains for it` : "";
+      // An aged head that is no release, with a release ahead of the claim: the release lets nothing pass, so the line does not drain for the head.
+      const agedNote = backfill?.aged
+        ? `, behind ${backfill.head!.what}: waited over ${Math.round(stackHeadWaitMs / 1000)} s (STACK_HEAD_WAIT)${coresOlder.some((t) => t.release) && !backfill.head!.release ? ", but a release ahead lets nothing pass" : ", the line drains for it"}`
+        : "";
       // `ahead` counts the lock's line, `coresAhead` the cores': a weighted cue ticket at the lock's head still
       // moves while the cores' line drains (PRONTO-837).
       // Not the live load: the line is said again whenever it changes, and the load changes every poll.
