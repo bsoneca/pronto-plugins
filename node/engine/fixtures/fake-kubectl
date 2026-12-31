@@ -1031,8 +1031,11 @@ if verb == "get":
         # Electric's pods (PRONTO-5348): electric_pods (a JSON list of pods, one live pod `aprende-electric-x` by default); electric_pods_fail (the read fails as an API error does)
         if "component=electric" in sel and " in " not in sel:
             # the question must be the one the release asks: this app's, by name and component
-            if sel != "app.kubernetes.io/name=aprende,app.kubernetes.io/component=electric":
+            # the app's own name is the namespace's, less the `-rc` of a preview (`aprende-rc` is asked as `aprende`); the namespace is kept for the exec that follows
+            app_name = (ns or "")[:-3] if (ns or "").endswith("-rc") else (ns or "")
+            if sel != f"app.kubernetes.io/name={app_name},app.kubernetes.io/component=electric":
                 fail("fake kubectl: Electric's pods were asked with the wrong selector: " + sel)
+            open(d + "/electric_listed_ns", "w").write(ns or "")
             if exists("electric_pods_fail"):
                 fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
             out({"items": json.loads(read("electric_pods")) if exists("electric_pods") else [{"metadata": {"name": "aprende-electric-x"}}]})
@@ -1194,7 +1197,7 @@ if verb == "exec":
     if "localhost:3000/v1/health" in cmd:
         import time
         pod = args[args.index("-n") + 2]
-        if "-c" not in args or args[args.index("-c") + 1] != "electric" or ns not in ("aprende", "aprende-rc"):
+        if "-c" not in args or args[args.index("-c") + 1] != "electric" or ns != read("electric_listed_ns"):
             fail("fake kubectl: the health was asked of the wrong container or namespace")
         if exists("electric_hang"):
             time.sleep(int(read("electric_hang")))

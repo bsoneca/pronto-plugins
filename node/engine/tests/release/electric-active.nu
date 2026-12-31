@@ -32,6 +32,15 @@ def electric-check [w: record, seconds: int, deployments: string, --tenant, --ca
 	$r | insert took ((date now) - $started)
 }
 
+# The listing of Electric's pods and where it was asked, exactly: [namespace, selector].
+def pod-listings [w: record]: nothing -> list<list<string>> {
+	calls $w | where {|c| ($c | str starts-with "get pods ") and ($c | str contains "component=electric") } | each {|c|
+		let p = ($c | split row " ")
+		let at = {|flag| $p | enumerate | where item == $flag | get index | first }
+		[($p | get ((do $at "-n") + 1)) ($p | get ((do $at "-l") + 1))]
+	} | uniq
+}
+
 def exec-calls [w: record]: nothing -> list<string> {
 	calls $w | where {|c| ($c | str starts-with "exec ") and ($c | str contains "localhost:3000/v1/health") }
 }
@@ -80,6 +89,7 @@ def test_an_electric_that_needs_some_seconds_to_become_active_passes_and_says_ho
 	assert (released $r) $"($r.stdout)\n($r.stderr)"
 	assert (has $r.stdout "aprende-electric answers active after") $r.stdout
 	assert equal ((exec-calls $w) | length) 3 "asked until it answered active, no more"
+	assert equal (pod-listings $w) [["aprende" "app.kubernetes.io/name=aprende,app.kubernetes.io/component=electric"]] "the app's name and namespace, exactly"
 	rm -rf $w.dir
 }
 
@@ -257,6 +267,7 @@ def test_a_log_that_raises_an_error_leaves_the_real_reason_and_a_preview_is_aske
 	let rc = (electric-check $w 30 $"[($electric | to nuon)]" --ns aprende-rc)
 	assert equal $rc.exit_code 0 $"($rc.stdout)\n($rc.stderr)"
 	assert (exec-calls $w | any {|c| $c | str contains "-n aprende-rc aprende-electric-x -c electric" }) "asked in the preview's namespace"
+	assert equal (pod-listings $w) [["aprende" "app.kubernetes.io/name=aprende,app.kubernetes.io/component=electric"] ["aprende-rc" "app.kubernetes.io/name=aprende,app.kubernetes.io/component=electric"]] "the first check in aprende, the preview's in aprende-rc, both with the app's name"
 	rm -rf $w.dir
 }
 
