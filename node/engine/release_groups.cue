@@ -302,7 +302,8 @@ groups: {
 		"test_an_app_with_no_electric_and_a_tenants_release_make_no_call",
 		"test_a_failure_that_is_not_a_refused_login_says_only_what_it_saw",
 		"test_a_refusal_code_counts_only_beside_its_label_and_a_log_that_cannot_be_kept_prints_none",
-		"test_an_answer_that_comes_after_the_deadline_is_not_taken_where_python_is_absent",
+		"test_without_python_the_step_fails_at_once_and_asks_nothing",
+		"test_a_log_that_raises_an_error_leaves_the_real_reason_and_a_preview_is_asked_by_its_app_name",
 		"test_the_wait_renews_the_lease_before_and_after",
 	]
 	"lease-rollout": cases: [

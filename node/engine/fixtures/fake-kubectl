@@ -1031,7 +1031,7 @@ if verb == "get":
         # Electric's pods (PRONTO-5348): electric_pods (a JSON list of pods, one live pod `aprende-electric-x` by default); electric_pods_fail (the read fails as an API error does)
         if "component=electric" in sel and " in " not in sel:
             # the question must be the one the release asks: this app's, by name and component
-            if sel != f"app.kubernetes.io/name={ns},app.kubernetes.io/component=electric":
+            if sel != "app.kubernetes.io/name=aprende,app.kubernetes.io/component=electric":
                 fail("fake kubectl: Electric's pods were asked with the wrong selector: " + sel)
             if exists("electric_pods_fail"):
                 fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
@@ -1194,12 +1194,12 @@ if verb == "exec":
     if "localhost:3000/v1/health" in cmd:
         import time
         pod = args[args.index("-n") + 2]
-        if "-c" not in args or args[args.index("-c") + 1] != "electric" or ns != "aprende":
+        if "-c" not in args or args[args.index("-c") + 1] != "electric" or ns not in ("aprende", "aprende-rc"):
             fail("fake kubectl: the health was asked of the wrong container or namespace")
         if exists("electric_hang"):
             time.sleep(int(read("electric_hang")))
         if counted("electric_exec_fail"):
-            fail('error: unable to upgrade connection: container not found ("electric")')
+            fail(read("electric_exec_stderr", 'error: unable to upgrade connection: container not found ("electric")'))
         f = "electric_health_" + pod if exists("electric_health_" + pod) else "electric_health"
         lines = read(f, "active").split("\n")
         if len(lines) > 1:

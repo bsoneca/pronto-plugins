@@ -22,12 +22,12 @@ def electric-release [w: record, rollout: int]: nothing -> record {
 }
 
 # `check-electric` alone: what it prints, how long it took.
-def electric-check [w: record, seconds: int, deployments: string, --tenant, --call-seconds: int = 10, --no-log, --lease: string = "", --python: string = ""]: nothing -> record {
-	let keep = if $no_log { '""' } else { $"'($w.dir | path join evidence)'" }
+def electric-check [w: record, seconds: int, deployments: string, --tenant, --call-seconds: int = 10, --no-log, --lease: string = "", --python: string = "", --ns: string = "aprende", --keep-raw: string = ""]: nothing -> record {
+	let keep = if $keep_raw != "" { $keep_raw } else if $no_log { '""' } else { $"'($w.dir | path join evidence)'" }
 	let started = (date now)
 	let python = if $python == "" { {} } else { {PRONTO_EVIDENCE_PYTHON: $python} }
 	let r = (with-env ({PRONTO_EVIDENCE_CALL_SECONDS: ($call_seconds | into string)} | merge $python) {
-		in-world $w -c (script $w $"check-electric aprende aprende ($seconds) '($lease)' {keep: ($keep), tenant: ($tenant)} ($deployments)")
+		in-world $w -c (script $w $"check-electric aprende ($ns) ($seconds) '($lease)' {keep: ($keep), tenant: ($tenant)} ($deployments)")
 	})
 	$r | insert took ((date now) - $started)
 }
@@ -90,7 +90,8 @@ def test_an_answer_that_cannot_be_read_is_never_taken_as_active [] {
 		{name: "a status Electric does not name", setup: {|w| '{"status":"zz-status-9913"}' | save -f ($w.state | path join electric_health) }, says: "a status of 14 characters that is not one Electric names"}
 		{name: "JSON without a status", setup: {|w| '{"ok":true}' | save -f ($w.state | path join electric_health) }, says: "an answer of 11 characters that is not a status"}
 		{name: "cut", setup: {|w| "always" | save -f ($w.state | path join electric_short) }, says: "the answer was not whole (kubectl exec lost its end), so it was not read"}
-		{name: "exec fails", setup: {|w| "always" | save -f ($w.state | path join electric_exec_fail) }, says: "the read of the pod failed:"}
+		{name: "exec fails", setup: {|w| "always" | save -f ($w.state | path join electric_exec_fail) }, says: "the read of the pod failed (exit 1: container not found, the connection could not be upgraded)"}
+		{name: "exec writes to stderr", setup: {|w| "always" | save -f ($w.state | path join electric_exec_fail); "zq-stderr-3388 boom" | save -f ($w.state | path join electric_exec_stderr) }, says: "the read of the pod failed (exit 1)"}
 		{name: "pods unreadable", setup: {|w| "" | save -f ($w.state | path join electric_pods_fail) }, says: "could not be read: kubectl get pods"}
 		{name: "Deployment unreadable", setup: {|w| "aprende-electric" | save -f ($w.state | path join read_fail_deployment) }, says: "could not be read: kubectl get deployment"}
 	]
@@ -101,7 +102,7 @@ def test_an_answer_that_cannot_be_read_is_never_taken_as_active [] {
 		assert ($r.exit_code != 0) $"($c.name): passed: ($r.stdout)"
 		assert (has $r.stderr "did not answer active") $"($c.name): ($r.stderr)"
 		assert (has $r.stderr $c.says) $"($c.name): ($r.stderr)"
-		for m in [zz-body-5521 zz-status-9913] { assert (not ($"($r.stdout)\n($r.stderr)" | str contains $m)) $"($c.name): the answer's text was printed: ($r.stderr)" }
+		for m in [zz-body-5521 zz-status-9913 zq-stderr-3388] { assert (not ($"($r.stdout)\n($r.stderr)" | str contains $m)) $"($c.name): the answer's text was printed: ($r.stderr)" }
 		rm -rf $w.dir
 	}
 }
@@ -124,7 +125,7 @@ def test_a_kubectl_that_hangs_ends_the_wait_near_its_limit [] {
 	"60" | save -f ($w.state | path join electric_hang)
 	let r = (electric-check $w 8 $"[($electric | to nuon)]" --call-seconds 2)
 	assert ($r.exit_code != 0) $r.stdout
-	assert (has $r.stderr "no answer in 2 s: killed") $r.stderr
+	assert (has $r.stderr "the read of the pod failed (exit 124)") $r.stderr
 	assert ($r.took < 25sec) $"the wait took ($r.took) for a limit of 8 s"
 	rm -rf $w.dir
 }
@@ -217,6 +218,11 @@ def test_a_refusal_code_counts_only_beside_its_label_and_a_log_that_cannot_be_ke
 	"12:00:01 [error] zq-marker-6621 SQLSTATE 28P01" | save -f ($w.state | path join electric_log)
 	let code = (electric-check $w 4 $"[($electric | to nuon)]")
 	assert (has $code.stderr "(masked, mode 0600); its log shows a refused database login") $code.stderr
+	for line in ["12:00:02 [error] zq-marker-6622 (PG code: 28P01, severity FATAL)" "12:00:02 [error] zq-marker-6623 no pg_hba.conf entry for host 10.0.0.1"] {
+		$line | save -f ($w.state | path join electric_log)
+		let more = (electric-check $w 4 $"[($electric | to nuon)]")
+		assert (has $more.stderr "(masked, mode 0600); its log shows a refused database login") $"($line): ($more.stderr)"
+	}
 	# a folder that is not one the release can write to: the log is read, nothing is kept, nothing is printed
 	rm -rf ($w.dir | path join evidence)
 	"x" | save -f ($w.dir | path join evidence)
@@ -227,13 +233,30 @@ def test_a_refusal_code_counts_only_beside_its_label_and_a_log_that_cannot_be_ke
 	rm -rf $w.dir
 }
 
-def test_an_answer_that_comes_after_the_deadline_is_not_taken_where_python_is_absent [] {
-	print "test with no python3 (kubectl unbounded) a health answer that arrives after the deadline, though active, is not a pass..."
+def test_without_python_the_step_fails_at_once_and_asks_nothing [] {
+	print "test with no python3 no call to the pod can be bounded, so the step fails at once before any call..."
 	let w = (electric-world)
-	"12" | save -f ($w.state | path join electric_hang)
-	let r = (electric-check $w 4 $"[($electric | to nuon)]" --call-seconds 2 --python /nonexistent/python3)
-	assert ($r.exit_code != 0) $"a late answer passed: ($r.stdout)"
-	assert (has $r.stderr "the answers came after the deadline, so they were not taken") $r.stderr
+	let r = (electric-check $w 30 $"[($electric | to nuon)]" --python /nonexistent/python3)
+	assert ($r.exit_code != 0) $r.stdout
+	assert (has $r.stderr "is missing, so no call to the pod can be bounded") $r.stderr
+	assert equal (calls $w) [] "no call"
+	assert ($r.took < 20sec) $"failed at once: ($r.took)"
+	rm -rf $w.dir
+}
+
+def test_a_log_that_raises_an_error_leaves_the_real_reason_and_a_preview_is_asked_by_its_app_name [] {
+	print "test an error inside the log read does not replace the status, and a preview's namespace (aprende-rc) is asked with the app's own selector..."
+	let w = (electric-world)
+	"waiting" | save -f ($w.state | path join electric_health)
+	"12:00:01 [info] x" | save -f ($w.state | path join electric_log)
+	let r = (electric-check $w 4 $"[($electric | to nuon)]" --keep-raw "5")
+	assert ($r.exit_code != 0) $r.stdout
+	assert (has $r.stderr "last status: aprende-electric-x: status 'waiting'; its log could not be read") $r.stderr
+	let rc = (electric-check $w 30 $"[($electric | to nuon)]" --ns aprende-rc)
+	"active" | save -f ($w.state | path join electric_health)
+	let rc = (electric-check $w 30 $"[($electric | to nuon)]" --ns aprende-rc)
+	assert equal $rc.exit_code 0 $"($rc.stdout)\n($rc.stderr)"
+	assert (exec-calls $w | any {|c| $c | str contains "-n aprende-rc aprende-electric-x -c electric" }) "asked in the preview's namespace"
 	rm -rf $w.dir
 }
 
