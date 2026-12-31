@@ -47,7 +47,7 @@ export async function hold() {
   for (const name of as('/bin/ls', BASE).stdout.split('\n')) if (/^run\.[0-9a-f]{8}$/.test(name)) discard(`${BASE}/${name}`);
   for (const { name, isDirectory } of Deno.readDirSync('/private/tmp')) if (isDirectory && name.startsWith('hostile.')) scrap(`/private/tmp/${name}`);
 }
-function scrap(folder) {
+export function scrap(folder) {
   spawnSync('/bin/chmod', ['-R', 'u+rwx', folder]);
   try { Deno.removeSync(folder, { recursive: true }); } catch (error) { console.error(`hostile: ${folder} left behind: ${error.message}`); }
 }
@@ -182,7 +182,7 @@ export function profile({ tools, ports, rules = [] }) {
 // so a connection to loopback finds wildcard and loopback listeners, and a
 // bind to each other address finds one on that address. Some tunnel
 // addresses never answer a connection, but all of them can be bound.
-async function free({ base, count }) {
+export async function free({ base, count }) {
   const others = new Set(Deno.networkInterfaces().map(({ address }) => address)
     .filter(address => !['127.0.0.1', '::1'].includes(address) && !/^fe80:/i.test(address)));
   for (let port = base; port < base + count; port++) {
