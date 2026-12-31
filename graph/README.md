@@ -23,7 +23,7 @@ and a block comment that is never closed strips nothing). A reference is a path 
 
 - `../` paths, resolved against the file's folder and each folder above it (a script runs from its
   app's root): `../../plugins/money/money.nu`, `../../docs/remote-configurations.md`;
-- `plugins/<x>` and `apps/<x>`, after any prefix: `${root}/plugins/ume/values.sh`.
+- `plugins/<x>` and `apps/<x>`, after any prefix: `${root}/plugins/acme/values.sh`.
 
 A page (`*.html`) also refers to the paths of its `src`, `href` and `import`. A tracked symlink in a
 node refers to what it points at, a file or a whole folder (one that points outside the tree, or at an
