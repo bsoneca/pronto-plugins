@@ -5,7 +5,7 @@
 # systemctl, and docker-gc.sh run by bash against a stand-in docker. Nothing here touches a node.
 
 use std/assert
-use host.nu [render apply system-slice-weight-drift mode-and-owner-match files-owner]
+use host.nu [render apply read-file system-slice-weight-drift mode-and-owner-match files-owner]
 
 const here = path self | path dirname
 
@@ -22,6 +22,7 @@ def main [] {
 	test_a_failed_reload_query_is_an_error_not_no_reload
 	test_the_cleanup_stops_on_a_pattern_bash_cannot_compile
 	test_a_login_that_fails_is_an_error_not_an_answer
+	test_a_file_is_read_in_one_login
 	test_the_settings_are_written_before_the_script
 	test_a_world_writable_or_foreign_file_is_drift
 	test_the_folders_the_files_go_into_are_checked_too
@@ -816,6 +817,40 @@ exec "$@"
 		assert str contains $msg "asking whether"
 		# What it wrote before asking is whole: the files are as #Host says.
 		for f in (render (defaults)) { assert equal (open --raw ($root + $f.path)) $f.text }
+	}
+	rm -rf $dir
+}
+
+def test_a_file_is_read_in_one_login [] {
+	print "test a file's content, mode and owner are read in one ssh login, and a failed login is an error, never an absent file..."
+	let dir = (tmp)
+	fake-who $dir "root"
+	# A stand-in ssh that logs each login, then runs the remote command here; its stat fails when told to.
+	'#!/bin/bash
+echo login >> "$(dirname "$0")/../logins.log"
+while [ "$1" = -o ]; do shift 2; done
+shift
+exec bash -c "$1"
+' | save --raw --force ($dir | path join bin ssh)
+	chmod 755 ($dir | path join bin ssh)
+	let file = ($dir | path join f.txt)
+	"a\n\nb" | save --raw $file
+	chmod 640 $file
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		let r = (read-file fake $file)
+		assert equal $r.text "a\n\nb" "content kept exactly, without a trailing newline"
+		assert ($r.meta | str starts-with "640 ")
+		assert equal (open --raw ($dir | path join logins.log) | lines | length) 1 "one login for the file"
+		"" | save --raw --force $file
+		assert equal (read-file fake $file | get text) "" "an empty file"
+		assert equal (read-file fake ($dir | path join nope) | values) ["" ""] "absent reads as empty"
+		# A stat that fails is an error, not an absent file.
+		'#!/bin/sh
+exit 1
+' | save --raw --force ($dir | path join bin stat)
+		chmod 755 ($dir | path join bin stat)
+		let msg = (try { read-file fake $file; "no error" } catch {|e| $e.msg })
+		assert str contains $msg "reading"
 	}
 	rm -rf $dir
 }
