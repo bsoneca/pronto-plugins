@@ -113,7 +113,7 @@ class SceneView(context: Context) : GLSurfaceView(context) {
                 player.prepareAsync()
                 players.add(player)
             } catch (e: Exception) {
-                Log.w("pronto", "PRONTO SCENE audio $clip failed", e)
+                Log.w("pronto", DeviceLog.failure(LaunchPolicy.driven(context), "PRONTO SCENE audio $clip failed", e))
                 player.release()
             }
             return

@@ -75,7 +75,7 @@ class SealedStore(
             if (!c.moveToFirst()) return null
             val plain = Seal.open(key, Seal.address(actor, ns, k), c.getBlob(0))
             if (plain == null) {
-                Log.w("pronto", "PRONTO STORE refused $ns/$k")
+                Log.w("pronto", "PRONTO STORE refused ${if (LaunchPolicy.driven(context)) "$ns/$k" else ns}")
                 throw IllegalStateException("the sealed value $ns/$k cannot be opened")
             }
             return String(plain, Charsets.UTF_8)

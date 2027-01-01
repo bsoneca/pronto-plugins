@@ -66,7 +66,7 @@ _cases: {
 	// RandomPolicy.bytes(count, random) (TerminalEngine.kt): how many bytes __native_random gives; the one list is native/bridges.cue's.
 	random: native.random.cases
 
-	// DeviceLog.line(driven, level, text) (TerminalEngine.kt): what the device's log holds of a console line, null for nothing.
+	// DeviceLog.line(driven, level, text) (DeviceLog.kt): what the device's log holds of a console line, null for nothing.
 	deviceLog: [
 		{why: "a debug or rehearsal build has the page's words", driven: true, level: "warn", text: "a b", want: "warn: a b"},
 		{why: "a release says an error was logged, never its text", driven: false, level: "error", text: "409 PATCH /crud/note: typed by a person", want: "error: the page logged one (a debug build shows its text)"},

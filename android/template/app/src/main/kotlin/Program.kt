@@ -1,6 +1,7 @@
 package __APPLICATION_ID__
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import org.json.JSONObject
 
 // The program as the app's assets carry it: the shell/ pronto checked and
@@ -31,6 +32,7 @@ class Program(private val context: Context) {
         deviceTables.associateWith(store::load),
         store,
         { Signer.of(context.packageManager, it) },
+        context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
     )
 
     private fun asset(name: String) = assets.open(name).bufferedReader().use { it.readText() }

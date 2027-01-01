@@ -439,6 +439,14 @@ cases: {
 		{call: "android.reported", args: ["$"], expect: ["an SVG background of a box with no fixed size | p.a", "mask | p.b"]},
 	]}
 
+	"an exception reaches the device's log through DeviceLog alone, which keeps its text out of a release": {suite: "android", steps: [
+		{call: "android.looseLogs", args: [], expect: []},
+		{call: "android.loose", args: ["Log.e(\"pronto\", \"it failed (again, twice)\", e)"], expect: true},
+		{call: "android.loose", args: ["Log.w(\"pronto\", \"refused: ${e.message}\")"], expect: true},
+		{call: "android.loose", args: ["Log.w(\"pronto\", \"refused: $e\")"], expect: true},
+		{call: "android.loose", args: ["Log.e(\"pronto\", DeviceLog.failure(driven, \"it failed\", e))"], expect: false},
+		{call: "android.loose", args: ["Log.i(\"pronto\", \"read ${types.size}, ${page.length()} records\")"], expect: false},
+	]}
 	"launch@android runs on the device named, or on the only one there is, and refuses to choose": {suite: "android", steps: [
 		{call: "android.device", args: [["emulator-5554 device"]], expect: "ok"},
 		{call: "android.device", args: [["0A1B device", "emulator-5554 device"], "emulator-5554"], expect: "ok"},

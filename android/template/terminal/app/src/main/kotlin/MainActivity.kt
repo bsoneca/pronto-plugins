@@ -90,7 +90,7 @@ open class MainActivity : AppCompatActivity() {
                 val key = try {
                     Unlock.open(this@MainActivity, applicationInfo.loadLabel(packageManager).toString())
                 } catch (e: Locked) {
-                    Log.w("pronto", "PRONTO UNLOCK ${if (e.lost) "lost" else if (e.canceled) "canceled" else "refused"}: ${e.message}")
+                    Log.w("pronto", DeviceLog.failure(LaunchPolicy.driven(this@MainActivity), "PRONTO UNLOCK ${if (e.lost) "lost" else if (e.canceled) "canceled" else "refused"}", e))
                     setContentView(TextView(this@MainActivity).apply { text = e.message; setPadding(48, 48, 48, 48) })
                     return@launch
                 }
@@ -177,7 +177,7 @@ open class MainActivity : AppCompatActivity() {
             try {
                 withContext(Dispatchers.IO) { documents.deleteRecursively(); documents.mkdirs(); file.writeBytes(pdf) }
             } catch (e: IOException) {
-                Log.e("pronto", "the PDF could not be written", e)
+                Log.e("pronto", DeviceLog.failure(LaunchPolicy.driven(this@MainActivity), "the PDF could not be written", e))
                 return@launch
             }
             val view = Intent(Intent.ACTION_VIEW)
@@ -186,7 +186,7 @@ open class MainActivity : AppCompatActivity() {
             try {
                 startActivity(view)
             } catch (e: ActivityNotFoundException) {
-                Log.w("pronto", "no app shows a PDF", e)
+                Log.w("pronto", DeviceLog.failure(LaunchPolicy.driven(this@MainActivity), "no app shows a PDF", e))
                 startActivity(Intent.createChooser(view, null)) // the system says so, in the device's language
             }
         } }

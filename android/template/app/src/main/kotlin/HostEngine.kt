@@ -32,6 +32,8 @@ class HostEngine(
     private val persisted: Map<String, List<String>>,
     private val store: RowStore?,
     private val signers: (String) -> List<String>,
+    // Whether the device's log may hold the handlers' words (DeviceLog): a debug build's.
+    private val driven: Boolean,
 ) : AutoCloseable {
     private val executor = Executors.newSingleThreadExecutor { Thread(it, "pronto-quickjs").apply { isDaemon = true } }
     private val dispatcher = executor.asCoroutineDispatcher()
@@ -42,7 +44,7 @@ class HostEngine(
     private val _failure = MutableStateFlow<Throwable?>(null)
     val failure: StateFlow<Throwable?> = _failure
     private val scope = CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, e ->
-        Log.e("pronto", "engine failed", e)
+        Log.e("pronto", DeviceLog.failure(driven, "engine failed", e))
         _failure.value = e
     })
     private lateinit var qjs: QuickJs
@@ -50,7 +52,7 @@ class HostEngine(
     fun start(): Job = scope.launch {
         qjs = QuickJs.create(dispatcher)
         qjs.function("__emitUiAst") { args -> _tree.value = args[0] as String }
-        qjs.function("__log") { args -> Log.i("pronto", args.joinToString(" ")) }
+        qjs.function("__log") { args -> DeviceLog.line(driven, args[0] as String, args.drop(1).joinToString(" "))?.let { Log.i("pronto", it) } }
         qjs.function("__storePut") { args -> requireNotNull(store).put(args[0] as String, args[1] as String, args[2] as String) }
         qjs.function("__storeDrop") { args -> requireNotNull(store).drop(args[0] as String, args[1] as String) }
         qjs.function("__signers") { args -> signers(args[0] as String).joinToString(",") }

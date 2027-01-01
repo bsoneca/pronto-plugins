@@ -180,8 +180,8 @@ rehearsalBuild: strings.Contains(_gradleTerm, "create(\"rehearsal\")") & strings
 rehearsalDriverOn: strings.Contains(_gradleTerm, "resValue(\"string\", \"pronto_driver\", \"on\")") & true
 releaseDriverOff: strings.Contains(_gradleTerm, "resValue(\"string\", \"pronto_driver\", \"off\")") & true
 _activity: _term.files["android/app/src/main/kotlin/dev/pronto/emit/MainActivity.kt"].text
-activityTakesTheGate: strings.Contains(_activity, "getString(R.string.pronto_driver) == \"on\"") & true
-scenarioExtrasOnly: strings.Contains(_activity, "intent.takeIf { debug && scenario }") & true
+activityTakesTheGate: strings.Contains(_term.files["android/app/src/main/kotlin/dev/pronto/emit/TerminalEngine.kt"].text, "getString(R.string.pronto_driver) == \"on\"") & true
+scenarioExtrasOnly: strings.Contains(_activity, "intent.takeIf { LaunchPolicy.driven(this) && scenario }") & true
 scenarioDriverOnly: strings.Contains(_activity, "if (scenario) Driver.attach") & true
 scenarioProtected: strings.Contains(_term.files["android/app/src/debug/AndroidManifest.xml"].text, "android:permission=\"android.permission.DUMP\"") & true
 scenarioAbsentFromRelease: strings.Contains(_term.files["android/app/src/main/AndroidManifest.xml"].text, "ScenarioActivity") & false

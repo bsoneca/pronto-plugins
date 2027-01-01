@@ -108,6 +108,37 @@ export function fits(pattern, values, { engine = false } = {}) {
   }
 }
 
+/** The templates' Log calls that hand over an exception, or its message, past DeviceLog, as `file: call`. */
+export function looseLogs(root = new URL("../../android/template", import.meta.url).pathname) {
+  const found = [];
+  const look = (dir) => {
+    for (const e of Deno.readDirSync(dir)) {
+      if (e.isDirectory) look(`${dir}/${e.name}`);
+      else if (e.name.endsWith(".kt")) for (const call of logCalls(Deno.readTextFileSync(`${dir}/${e.name}`))) if (loose(call)) found.push(`${e.name}: ${call}`);
+    }
+  };
+  look(root);
+  return found.sort();
+}
+/** Whether one Log call is such a call: a third argument is a Throwable. */
+export function loose(call) {
+  if (call.includes("DeviceLog.")) return false;
+  let depth = 0, args = 1, text = false;
+  for (const c of call.slice(call.indexOf("(") + 1, -1)) {
+    if (c === '"') text = !text;
+    if (text) continue;
+    if ("({[".includes(c)) depth++;
+    else if (")}]".includes(c)) depth--;
+    else if (c === "," && depth === 0) args++;
+  }
+  return args > 2 || /\b(message|localizedMessage|stackTraceToString|getStackTraceString|cause)\b|\$(e|it)\b|\$\{(e|it)\}/.test(call);
+}
+const logCalls = (kotlin) => [...kotlin.matchAll(/\bLog\.[a-z]+\(/g)].map((m) => {
+  let depth = 0, at = m.index + m[0].length - 1;
+  do { if (kotlin[at] === "(") depth++; else if (kotlin[at] === ")") depth--; at++; } while (depth && at < kotlin.length);
+  return kotlin.slice(m.index, at);
+});
+
 /** What device.sh says with these devices connected (`serial state`; null: adb fails) and ANDROID_SERIAL set: "ok" or the refusal. */
 export async function device(connected, serial) {
   const home = await Deno.makeTempDir();
