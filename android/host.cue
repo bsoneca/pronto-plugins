@@ -106,7 +106,9 @@ _terminal: {
 	"app/src/release/kotlin/Passkeys.kt":  _ @embed(file="template/terminal/app/src/release/kotlin/Passkeys.kt", type=text)
 	"app/src/main/assets/prelude.js":      _ @embed(file="template/terminal/app/src/main/assets/prelude.js", type=text)
 	"terminal/bound.js":                   _ @embed(file="template/terminal/bound.js", type=text)
+	"app/src/main/res/xml/documents.xml": _ @embed(file="template/terminal/app/src/main/res/xml/documents.xml", type=text)
 	"terminal/audio.js":                   _ @embed(file="template/terminal/audio.js", type=text)
+	"terminal/blobs.js":                   _ @embed(file="template/terminal/blobs.js", type=text)
 	"terminal/bridges.js":                 _ @embed(file="template/terminal/bridges.js", type=text)
 	"terminal/browser.js":                 _ @embed(file="template/terminal/browser.js", type=text)
 	"terminal/bundle.ts":                  strings.Replace(_bundleTs, "../../../common/layout.ts", "../../pronto/layout.ts", 1)
@@ -124,6 +126,7 @@ _terminal: {
 	"terminal/inputs.ts":                  _ @embed(file="template/terminal/inputs.ts", type=text)
 	"terminal/gradle.ts":                  _ @embed(file="template/terminal/gradle.ts", type=text)
 	"bayt.cue":                            _ @embed(file="template/terminal/bayt.cue", type=text)
+	"terminal/pattern.js":                 _ @embed(file="template/terminal/pattern.js", type=text)
 	"terminal/sort.js":                    _ @embed(file="template/terminal/sort.js", type=text)
 	"terminal/trust.ts":                   _ @embed(file="template/terminal/trust.ts", type=text)
 }

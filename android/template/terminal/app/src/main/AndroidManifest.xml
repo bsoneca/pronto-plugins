@@ -24,6 +24,14 @@
                 <data android:scheme="https" android:host="${prontoHost}" />
             </intent-filter>
         </activity>
+        <!-- The PDF the person opened, for the viewer alone (MainActivity.kt). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.documents"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/documents" />
+        </provider>
 <!--__AUTOFILL__-->
 <!--__HEALTH__-->
     </application>

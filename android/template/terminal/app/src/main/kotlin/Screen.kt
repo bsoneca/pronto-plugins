@@ -70,6 +70,9 @@ class Screen(
     // The number of the page's last scroll request met.
     var scrollMet = 0
         private set
+    // The number of the last card drawn.
+    @Volatile var shown = 0
+        private set
     private val pictures = Pictures(activity, base)
     private val divView: Div2View
     // The page's position: fixed elements, which do not scroll with it. A touch where none of them is goes to the page.
@@ -114,6 +117,7 @@ class Screen(
     // The card names its fields' variables and the page's values; they are this screen's, so a
     // value the page changed (a form's reset) is set here, and one a person typed is already there.
     fun show(card: JSONObject) {
+        val number = card.remove("pronto_card") as Int
         val heard = card.optInt("pronto_heard")
         card.remove("pronto_heard")
         val scroll = card.optJSONObject("pronto_scroll")
@@ -153,6 +157,7 @@ class Screen(
             }
             page.invalidate()
         }
+        shown = number
         onDrawn()
     }
 

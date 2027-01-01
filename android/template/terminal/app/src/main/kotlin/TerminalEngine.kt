@@ -28,8 +28,11 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -110,6 +113,8 @@ class TerminalEngine(
     private val onExit: () -> Unit,
     // A page of another origin: the host takes it to the system browser.
     private val onOpen: (String) -> Unit,
+    // A PDF the page opened: the host shows it in the system's viewer.
+    private val onPdf: (ByteArray) -> Unit,
     // Loads an image and answers with its width and height, 0 by 0 when it cannot (Screen.kt).
     private val onImage: (String, (Int, Int) -> Unit) -> Unit,
     // The data key one biometric prompt opened (Unlock.kt), when the app asks for an unlock.
@@ -148,8 +153,8 @@ class TerminalEngine(
 
     private fun asset(name: String) = context.assets.open(name).bufferedReader().use { it.readText() }
 
-    private fun packaged(url: String): String? =
-        shippedAsset(base, url)?.let { name -> runCatching { asset(name) }.getOrNull() }
+    private fun packaged(url: String): ByteArray? =
+        shippedAsset(base, url)?.let { name -> runCatching { context.assets.open(name).use { it.readBytes() } }.getOrNull() }
 
     private fun hatches(dir: String): List<String> = (context.assets.list(dir) ?: emptyArray()).flatMap { n ->
         val path = "$dir/$n"
@@ -185,6 +190,7 @@ class TerminalEngine(
             if (OpenPolicy.allows(url, ownScheme)) onOpen(url) else Log.w("pronto", "open refused: an address with the scheme \"${url.substringBefore(':', "").take(20)}\"")
             null
         }
+        qjs.function("__native_pdf") { a -> onPdf(Base64.getUrlDecoder().decode(a[0] as String)); null }
         qjs.function("__native_asset") { a -> asset(a[0] as String) }
         qjs.function("__native_timer") { a ->
             val id = (a[0] as Number).toLong()
@@ -249,6 +255,10 @@ class TerminalEngine(
         JSONObject().put("count", fetchedCount).put("items", JSONArray(fetched.filter { it.getInt("n") >= from })).toString()
     }
 
+    // A body that is not text goes to the page as base64, so none of its bytes is lost.
+    private fun answer(id: Long, status: Int, headers: JSONObject, body: ByteArray, text: String? = BodyText.of(body)) =
+        call("__onFetch", "$id", "$status", JSONObject.quote(headers.toString()), JSONObject.quote(text ?: Base64.getEncoder().encodeToString(body)), "${text == null}")
+
     private fun fetch(id: Long, url: String, method: String, headers: JSONObject, body: String?) {
         net.execute {
             try {
@@ -256,13 +266,13 @@ class TerminalEngine(
                     val path = URL(url).path.removePrefix("/shell/")
                     val length = context.assets.openFd(path).use { it.length }
                     val meta = JSONObject().put("content-type", "audio/mpeg").put("content-length", length)
-                    call("__onFetch", "$id", "200", JSONObject.quote(meta.toString()), "null")
+                    call("__onFetch", "$id", "200", JSONObject.quote(meta.toString()), "null", "false")
                     return@execute
                 }
                 val shipped = if (method == "GET") packaged(url) else null
                 if (shipped != null) {
-                    val type = if (url.substringBefore('?').endsWith(".json")) "application/json" else "text/plain"
-                    call("__onFetch", "$id", "200", JSONObject.quote(JSONObject().put("content-type", type).toString()), JSONObject.quote(shipped))
+                    val type = when (URL(url).path.substringAfterLast('.')) { "json" -> "application/json"; "pdf" -> "application/pdf"; else -> "text/plain" }
+                    answer(id, 200, JSONObject().put("content-type", type), shipped)
                     return@execute
                 }
                 val c = URL(url).openConnection() as HttpURLConnection
@@ -277,12 +287,13 @@ class TerminalEngine(
                     c.outputStream.use { it.write(body.toByteArray()) }
                 }
                 val status = c.responseCode
-                val text = (if (status < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+                val bytes = (if (status < 400) c.inputStream else c.errorStream)?.use { it.readBytes() } ?: ByteArray(0)
+                val text = BodyText.of(bytes)
                 val out = JSONObject()
                 for ((k, v) in c.headerFields) if (k != null) out.put(k.lowercase(), v.joinToString(", "))
                 requests.remove(id)
-                note(url, method, status, text)
-                call("__onFetch", "$id", "$status", JSONObject.quote(out.toString()), JSONObject.quote(text))
+                note(url, method, status, text ?: "")
+                answer(id, status, out, bytes, text)
             } catch (e: Exception) {
                 requests.remove(id)
                 call("__onFetchFailed", "$id", JSONObject.quote(e.message ?: e.javaClass.name))
@@ -381,6 +392,8 @@ class TerminalEngine(
     // The driver's question over the live DOM, in a debug build.
     suspend fun probe(selector: String): String = script("__probe(${JSONObject.quote(selector)})")
     suspend fun where(): String = script("JSON.stringify(__where())")
+    // The number of the card that holds the page as it is now, or null when none does yet (display.js).
+    suspend fun card(): Int? = script("__card()").toIntOrNull()
     suspend fun session(): String = script("__session()")
     suspend fun domClick(selector: String): String = script("__domClick(${JSONObject.quote(selector)})")
     // The autofill's questions (FillActivity.kt), each answered once the shell has booted (main.js):
@@ -425,6 +438,12 @@ object OpenPolicy {
         val s = scheme.find(url)?.groupValues?.get(1)?.lowercase() ?: return false
         return s in passed || (!own.isNullOrEmpty() && s == own.lowercase())
     }
+}
+
+/** A response's body as text, or null when its bytes are not UTF-8: a PDF, a picture. */
+object BodyText {
+    fun of(body: ByteArray): String? =
+        try { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString() } catch (_: CharacterCodingException) { null }
 }
 
 /** How many bytes `__native_random` gives (native/bridges.cue `random`): the count the page asks for, held between none and the most, so a page cannot ask for memory the app lacks. */

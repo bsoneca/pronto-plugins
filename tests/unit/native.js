@@ -4,6 +4,7 @@
 // (android/golden/*.json, written when GOLDEN_UPDATE=1).
 import { createHash } from "node:crypto";
 import { installAudio } from "../../android/template/terminal/audio.js";
+import { installBlobs, pdfOf } from "../../android/template/terminal/blobs.js";
 
 const root = new URL("../../", import.meta.url).pathname;
 const decode = (b) => new TextDecoder().decode(b);
@@ -30,7 +31,7 @@ const hostCode = (path) => code(read(path));
 export async function playClips() {
   const g = { URL: class extends URL {}, location: new URL("https://app.invalid/") };
   const calls = [];
-  const clip = installAudio(g, (id, ...args) => calls.push({ id, args }));
+  const clip = installAudio(g, (id, ...args) => calls.push({ id, args }), installBlobs(g));
   const pack = clip("https://app.invalid/shell/voice.mp3", 400);
   const url = g.URL.createObjectURL(new g.Blob([pack.slice(30, 240).slice(-75)], { type: "audio/mpeg" }));
   const audio = new g.Audio(url);
@@ -50,6 +51,30 @@ export async function playClips() {
   audio.src = "https://elsewhere.invalid/shell/voice.mp3";
   const external = await audio.play().then(() => false, () => true);
   return { calls: calls.map((c) => c.args), ended, revoked, external };
+}
+
+/** A blob of these parts (a list is bytes): its bytes, a slice's, and what a packaged clip's say. */
+export async function blobBytes(parts, from, to) {
+  const g = { URL: class extends URL {}, TextEncoder, TextDecoder, location: new URL("https://app.invalid/") };
+  const urls = installBlobs(g);
+  // A view that starts inside its buffer, as a chunk of a larger read does.
+  const view = (list) => new Uint8Array([9, ...list, 9]).subarray(1, list.length + 1);
+  const blob = new g.Blob(parts.map((p) => Array.isArray(p) ? view(p) : p), { type: "application/pdf" });
+  const bytes = async (b) => [...new Uint8Array(await b.arrayBuffer())];
+  const url = g.URL.createObjectURL(blob), held = urls.get(url) === blob;
+  g.URL.revokeObjectURL(url);
+  return {
+    whole: await bytes(blob), size: blob.size, type: blob.type, sliced: await bytes(blob.slice(from, to)), text: await blob.slice(-2).text(),
+    clip: await new g.Blob([{ path: "voice.mp3", offset: 0, size: 4 }]).arrayBuffer().then(() => null, (e) => e.name),
+    revoked: held && !urls.has(url),
+  };
+}
+
+/** Which of these types make a blob the phone's PDF viewer is given. */
+export function pdfTypes(types) {
+  const g = { URL: class extends URL {}, TextEncoder, TextDecoder, location: new URL("https://app.invalid/") };
+  installBlobs(g);
+  return types.filter((type) => pdfOf(new g.Blob(["%PDF"], { type })));
 }
 
 /** The battery run on the headless engine: the cases that failed. */

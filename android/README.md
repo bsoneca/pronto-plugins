@@ -43,6 +43,8 @@ Beyond the basics, four things the app's stylesheets use are drawn, and the rest
 
 An `<img>` or a CSS `background-image` under `/shell/` is read from the APK, so it needs no network. One the APK lacks, and any other, is fetched from its address.
 
+A `fetch` answers with its bytes too (`arrayBuffer`, `blob`). A link or `window.open` to a `Blob` of type `application/pdf` opens in the phone's PDF viewer, which may read that one file and no other; a blob of another type opens nothing and is logged. A script's own `click()` on such a link opens nothing: the person taps it, or the script calls `window.open`. One with a `download` attribute opens nothing when tapped either, and nothing is logged. The file stays in the app's private cache until the next PDF is opened or the app next starts, so also after the person signs out.
+
 ### The whole screen
 
 A page requests edge-to-edge display with `<html data-display="fullscreen">`. `MainActivity` hides the system bars and keeps the cutout and keyboard clear. Other pages scroll inside the bars, which take the page's background colour, with dark icons over a light one. Both modes resolve viewport units and height media queries against the available space and update on resize. A fullscreen scenario can assert `{fills: {of: selector, within?: 0.1}}` to check that the element spans at least 90% of one screen axis.

@@ -1,6 +1,6 @@
 // The page, drawn: on any DOM change the document compiles to a DivKit card and
 // goes to the host; a native gesture comes back as the DOM event it is on the web.
-import { dispatchGesture, jump, loadImages, scroll } from "./browser.js";
+import { jump, loadImages, scroll } from "./browser.js";
 import { compile, elementOf, idOf } from "./compile.js";
 
 // The sheets are the web's: the stylesheets the app's shell/index.html links, in its order, then
@@ -32,10 +32,12 @@ const readSheets = () => {
 let heard = 0;
 let waiting = false;
 let lastCard = "";
+let cards = 0; // how many were sent to the host
+let made = false; // whether the last draw ended in a card: one that fails leaves the screen behind the page
 // The last scroll the page asked for, not where the reader is since: that alone must not make a new card.
 let asked = { y: 0, n: 0 };
 const draw = () => {
-  waiting = false;
+  waiting = made = false;
   loadImages();
   const live = [...document.querySelectorAll('link[rel~="stylesheet"], style')]
     .map((s) => s.localName === "style" ? s.textContent : assetOf(s.getAttribute("href") || "")).filter((s) => s !== null);
@@ -50,7 +52,9 @@ const draw = () => {
   card.pronto_scroll = { y: asked.y, n: asked.n, ...asked.at };
   const json = JSON.stringify(card);
   for (const u of unsupported) reported.has(u) || (reported.add(u), console.warn("unsupported on Android:", u));
-  if (json !== lastCard) { lastCard = json; __native_emit(json); }
+  // The host says by its number which card is on the screen (Screen.kt), so a redraw that changes nothing keeps it.
+  if (json !== lastCard) { lastCard = json; __native_emit(`{"pronto_card":${++cards},${json.slice(1)}`); }
+  made = true;
 };
 const reported = new Set();
 const soon = () => { if (!waiting) { waiting = true; setTimeout(draw, 16); } };
@@ -63,18 +67,18 @@ globalThis.__onInput = (id, value) => {
   const el = elementOf(id);
   if (!el || el.value === value) return;
   el.value = value;
-  dispatchGesture(el, new Event("input", { bubbles: true }));
-  dispatchGesture(el, new Event("change", { bubbles: true }));
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
 };
 const HELD = new Set(["pointerdown", "pointerup"]);
 const press = (kind, el) => {
-  if (el.type === "checkbox") { el.checked = !el.checked; dispatchGesture(el, new Event("input", { bubbles: true })); dispatchGesture(el, new Event("change", { bubbles: true })); }
-  if (el.type === "radio") { el.checked = true; dispatchGesture(el, new Event("change", { bubbles: true })); }
+  if (el.type === "checkbox") { el.checked = !el.checked; el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); }
+  if (el.type === "radio") { el.checked = true; el.dispatchEvent(new Event("change", { bubbles: true })); }
   // A press start and end (a ticked hatch's held control) are pointerdown and pointerup; a long tap a contextmenu.
   const type = HELD.has(kind) || kind === "contextmenu" ? kind : "click";
   const ev = new CustomEvent(type, { bubbles: true, cancelable: true, composed: true });
   ev.button = kind === "contextmenu" ? 2 : 0;
-  dispatchGesture(el, ev);
+  el.dispatchEvent(ev);
   // A link's own action, which no handler took: one to another origin leaves for the system
   // browser; one of the app's is the shell's (its router took it, or it is a route), and one to a place in the page scrolls there.
   const a = type === "click" && !ev.defaultPrevented ? el.closest("a[href]") : null;
@@ -96,6 +100,8 @@ globalThis.__probe = (selector) => {
 // (omnishell keeps the token in sessionStorage "pronto-token"; a guest's claims say guest), and a
 // click on a selector as a script's own element.click(), which needs nothing drawn on the screen.
 globalThis.__where = () => location.href;
+// The number of the last card when it holds everything the page has changed so far, else empty.
+globalThis.__card = () => made && !waiting ? String(cards) : "";
 globalThis.__session = () => {
   let token = null;
   try { token = JSON.parse(sessionStorage.getItem("pronto-token") || "null")?.token ?? null; } catch { /* none */ }

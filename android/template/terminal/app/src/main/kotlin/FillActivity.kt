@@ -37,7 +37,8 @@ class FillActivity : AppCompatActivity() {
             }
             val base = getString(R.string.pronto_base).trimEnd('/')
             // Headless: nothing collects its screens, and it never reloads, exits or opens a page.
-            TerminalEngine(this@FillActivity, base, "$base/", "me", {}, {}, {}, { _, answer -> answer(0, 0) }, key).use { engine ->
+            TerminalEngine(this@FillActivity, base, "$base/", "me", onReload = {}, onExit = {}, onOpen = {}, onPdf = {},
+                onImage = { _, answer -> answer(0, 0) }, unlocked = key).use { engine ->
                 engine.start().join()
                 // A shell that never boots (main.js's bridges wait on it) ends the fill, not hangs it.
                 try { withTimeout(30_000) {

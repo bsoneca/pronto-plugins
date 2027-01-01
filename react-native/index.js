@@ -216,14 +216,14 @@ function Terminal({base, fonts}) {
     const frames = DeviceEventEmitter.addListener('prontoFrame', json => {
       const card = JSON.parse(json);
       pageSays(card.variables ?? [], card.pronto_heard);
-      setPage({base, fonts, root: card.states[0].div, layers: card.pronto_layers?.states[0].div, scroll: card.pronto_scroll, sticky: card.pronto_sticky ?? []});
+      setPage({number: card.pronto_card, base, fonts, root: card.states[0].div, layers: card.pronto_layers?.states[0].div, scroll: card.pronto_scroll, sticky: card.pronto_sticky ?? []});
     });
     fields.clear();
     sent = 0;
     terminal.ready();
     return () => frames.remove();
   }, []);
-  useEffect(() => { if (page) terminal.drawn(JSON.stringify(page.scroll), JSON.stringify(page.sticky)); }, [page]);
+  useEffect(() => { if (page) terminal.drawn(page.number, JSON.stringify(page.scroll), JSON.stringify(page.sticky)); }, [page]);
   // Strict: a box that wraps its content has no free room to share, as in CSS, in height or in width. By default React
   // Native gives a growing child all the room available, and the page can grow with it.
   return page && <Page.Provider value={page}>

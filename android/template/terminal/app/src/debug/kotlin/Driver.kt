@@ -21,7 +21,8 @@ class ScenarioActivity : MainActivity() {
 // {"click": selector} a script's click on the DOM's element, whatever the screen shows;
 // {"fetches": n} the requests the page made from number n on, and what they answered;
 // {"display": true} whether the page has the whole screen (`fullscreen`, the bars hidden, or `standard`), its viewport in dp and the screen in px;
-// {"frames": true} how many times the screen was drawn; {"hideKeyboard": true} puts the keyboard away, as a person would, without a key the app reads.
+// {"frames": true} how many times the screen was drawn; {"settled": true} whether it shows the page as it is now;
+// {"hideKeyboard": true} puts the keyboard away, as a person would, without a key the app reads.
 object Driver {
     @Volatile private var server: LocalServerSocket? = null
     private lateinit var address: LocalSocketAddress
@@ -59,6 +60,7 @@ object Driver {
                             q.has("click") -> runBlocking { engine.domClick(q.getString("click")) }
                             q.has("fetches") -> engine.fetches(q.getInt("fetches"))
                             q.has("frames") -> activity.frames.toString()
+                            q.has("settled") -> runBlocking { activity.settled() }.toString()
                             q.has("display") -> display(activity, root)
                             // The pages the app left for since last asked (a stand-in browser's start).
                             q.has("trips") -> org.json.JSONArray(activity.takeTrips()).toString()
