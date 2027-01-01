@@ -432,7 +432,8 @@ def test_an_unreadable_config_is_never_a_kubelet_that_took_the_file [] {
 	for mode in [noapi empty] {
 		let r = (scenario $mode {live: "old: file\n"})
 		assert equal [$r.code $r.live $r.restarts $r.pending $r.prev $r.leftover] [1 "old: file\n" 0 null null false] $mode
-		assert str contains $r.kubectl "--raw"
+		# A dead API answers neither the node list nor configz: the read that failed is the first one, the list.
+		assert str contains $r.kubectl "get nodes"
 	}
 }
 
