@@ -25,6 +25,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileNotFoundException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -69,11 +70,14 @@ object LaunchPolicy {
     fun pinnedActor(original: String?, scoped: String, actor: String, driven: Boolean, configured: Boolean): String =
         if (!driven && configured && actor == "me" && (original == null || original == scoped)) actor else scoped
 
+    // A debug build is debuggable; the rehearsal build, the release's code, says it answers the driver (build.gradle.kts).
+    fun driven(context: Context): Boolean =
+        context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 || context.getString(R.string.pronto_driver) == "on"
+
     @Synchronized
     fun storageActor(context: Context, base: String, actor: String): String {
         val scoped = partition(base, actor)
-        val driven = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 ||
-            context.getString(R.string.pronto_driver) == "on"
+        val driven = driven(context)
         val prefs = context.getSharedPreferences("pronto-origin", Context.MODE_PRIVATE)
         val original = prefs.getString("original", null)
         val selected = pinnedActor(original, scoped, actor, driven, base == context.getString(R.string.pronto_base).trimEnd('/'))
@@ -123,6 +127,7 @@ class TerminalEngine(
     private val ownScheme: String? = null,
 ) : AutoCloseable {
     private val actor = LaunchPolicy.storageActor(context, base, actorName)
+    private val driven = LaunchPolicy.driven(context)
     private val js = Executors.newSingleThreadExecutor { Thread(null, it, "pronto-quickjs", 16L * 1024 * 1024).apply { isDaemon = true } }
     private val dispatcher = js.asCoroutineDispatcher()
     private val net = Executors.newCachedThreadPool { Thread(it, "pronto-net").apply { isDaemon = true } }
@@ -131,7 +136,7 @@ class TerminalEngine(
     private val _failure = MutableStateFlow<Throwable?>(null)
     val failure: StateFlow<Throwable?> = _failure
     private val scope = CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, e ->
-        Log.e("pronto", "terminal failed", e)
+        Log.e("pronto", DeviceLog.failure(driven, "terminal failed", e))
         _failure.value = e
     })
     private val timers = ConcurrentHashMap<Long, Job>()
@@ -154,7 +159,7 @@ class TerminalEngine(
     private fun asset(name: String) = context.assets.open(name).bufferedReader().use { it.readText() }
 
     private fun packaged(url: String): ByteArray? =
-        shippedAsset(base, url)?.let { name -> runCatching { context.assets.open(name).use { it.readBytes() } }.getOrNull() }
+        shippedAsset(base, url)?.let { name -> try { context.assets.open(name).use { it.readBytes() } } catch (_: FileNotFoundException) { null } }
 
     private fun hatches(dir: String): List<String> = (context.assets.list(dir) ?: emptyArray()).flatMap { n ->
         val path = "$dir/$n"
@@ -166,7 +171,7 @@ class TerminalEngine(
     }
 
     private fun bridge() {
-        qjs.function("__native_log") { a -> Log.i("pronto", "${a[0]}: ${a[1]}") }
+        qjs.function("__native_log") { a -> DeviceLog.line(driven, a[0] as String, a[1] as String)?.let { Log.i("pronto", it) } }
         qjs.function("__native_emit") { a -> _tree.value = a[0] as String }
         qjs.function("__native_audio") { a ->
             audio.request((a[0] as Number).toLong(), a[1] as String, (a[2] as Number).toLong(), (a[3] as Number).toLong())
@@ -236,7 +241,7 @@ class TerminalEngine(
             try {
                 call("__onPasskey", "$id", "true", JSONObject.quote(Passkeys.run(context, actor, base, kind, options)))
             } catch (e: Exception) {
-                Log.w("pronto", "passkey $kind refused", e)
+                Log.w("pronto", DeviceLog.failure(driven, "passkey $kind refused", e))
                 val name = (e as? Passkeys.Refused)?.name ?: "NotAllowedError"
                 call("__onPasskey", "$id", "false", JSONObject.quote(JSONObject().put("name", name).put("message", e.message ?: name).toString()))
             }
@@ -438,6 +443,21 @@ object OpenPolicy {
         val s = scheme.find(url)?.groupValues?.get(1)?.lowercase() ?: return false
         return s in passed || (!own.isNullOrEmpty() && s == own.lowercase())
     }
+}
+
+/**
+ * What the device's log holds. A debug or rehearsal build's (`driven`) has the page's console and each exception whole. A release's has
+ * neither's text: that an error was logged, and an exception's class and place.
+ */
+object DeviceLog {
+    fun line(driven: Boolean, level: String, text: String): String? = when {
+        driven -> "$level: $text"
+        level == "error" -> "error: the page logged one (a debug build shows its text)"
+        else -> null
+    }
+
+    fun failure(driven: Boolean, what: String, e: Throwable): String =
+        if (driven) "$what\n${e.stackTraceToString()}" else "$what: ${e.javaClass.simpleName} at ${e.stackTrace.firstOrNull()}"
 }
 
 /** A response's body as text, or null when its bytes are not UTF-8: a PDF, a picture. */

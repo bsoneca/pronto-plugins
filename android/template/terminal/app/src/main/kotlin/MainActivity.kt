@@ -2,7 +2,6 @@ package __APPLICATION_ID__
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -62,9 +61,7 @@ open class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // The debug build is debuggable; the rehearsal build, the release's code, says it answers the driver (build.gradle.kts).
-        val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 || getString(R.string.pronto_driver) == "on"
-        val options = intent.takeIf { debug && scenario }
+        val options = intent.takeIf { LaunchPolicy.driven(this) && scenario }
         val configured = getString(R.string.pronto_base).trimEnd('/')
         base = LaunchPolicy.base(configured, options?.getStringExtra("base")) ?: run { finish(); return }
         standIn = options?.getStringExtra("browser") == "standin"
@@ -112,7 +109,7 @@ open class MainActivity : AppCompatActivity() {
             { url, answer -> runOnUiThread { if (!isDestroyed) screen.image(url, answer) } }, key)
         engine = started
         lifecycleScope.launch { started.tree.collect { if (it.isNotEmpty()) show(JSONObject(it)) } }
-        lifecycleScope.launch { started.failure.collect { if (it != null) Log.e("pronto", "the terminal stopped", it) } }
+        lifecycleScope.launch { started.failure.collect { if (it != null) Log.e("pronto", DeviceLog.failure(LaunchPolicy.driven(this@MainActivity), "the terminal stopped", it)) } }
         started.start()
         sendViewport()
         onBackPressedDispatcher.addCallback(this) { tellScroll(); started.back() }
@@ -169,7 +166,7 @@ open class MainActivity : AppCompatActivity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
         } catch (e: ActivityNotFoundException) {
-            Log.e("pronto", "no browser takes $url", e)
+            Log.e("pronto", DeviceLog.failure(LaunchPolicy.driven(this), "no browser takes the address", e))
         }
     }
 

@@ -108,13 +108,13 @@ export function fits(pattern, values, { engine = false } = {}) {
   }
 }
 
-/** What device.sh says with these devices connected (`serial state`) and ANDROID_SERIAL set: "ok" or the refusal. */
+/** What device.sh says with these devices connected (`serial state`; null: adb fails) and ANDROID_SERIAL set: "ok" or the refusal. */
 export async function device(connected, serial) {
   const home = await Deno.makeTempDir();
   try {
     await Deno.mkdir(`${home}/platform-tools`);
-    const list = ["List of devices attached", ...connected.map((d) => d.replace(" ", "\t")), ""].join("\n");
-    await Deno.writeTextFile(`${home}/platform-tools/adb`, `#!/bin/sh\n[ "$*" = devices ] && cat <<'END'\n${list}\nEND\n`, { mode: 0o755 });
+    const list = ["List of devices attached", ...(connected ?? []).map((d) => d.replace(" ", "\t")), ""].join("\n");
+    await Deno.writeTextFile(`${home}/platform-tools/adb`, `#!/bin/sh\n${connected ? "" : "echo adb: no server >&2; exit 1\n"}[ "$*" = devices ] && cat <<'END'\n${list}\nEND\n`, { mode: 0o755 });
     const script = new URL("../../android/template/device.sh", import.meta.url).pathname;
     const { success, stderr } = await new Deno.Command("sh", { args: [script], env: { ANDROID_HOME: home, ANDROID_SERIAL: serial ?? "" } }).output();
     return success ? "ok" : new TextDecoder().decode(stderr).trim();

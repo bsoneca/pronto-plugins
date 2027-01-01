@@ -104,6 +104,12 @@ class SceneView(context: Context) : GLSurfaceView(context) {
                 player.isLooping = audio.optBoolean("loop")
                 player.setOnPreparedListener { it.start() }
                 player.setOnCompletionListener { it.release(); players.remove(it) }
+                player.setOnErrorListener { it, what, extra ->
+                    Log.w("pronto", "PRONTO SCENE audio $clip failed ($what, $extra)")
+                    it.release()
+                    players.remove(it)
+                    true
+                }
                 player.prepareAsync()
                 players.add(player)
             } catch (e: Exception) {
@@ -245,12 +251,18 @@ private class SceneRenderer(private val view: GLSurfaceView) : GLSurfaceView.Ren
             val id = GLES20.glCreateShader(type)
             GLES20.glShaderSource(id, source)
             GLES20.glCompileShader(id)
+            val done = IntArray(1)
+            GLES20.glGetShaderiv(id, GLES20.GL_COMPILE_STATUS, done, 0)
+            if (done[0] == 0) Log.e("pronto", "PRONTO SCENE a shader did not compile: ${GLES20.glGetShaderInfoLog(id)}")
             return id
         }
         val id = GLES20.glCreateProgram()
         GLES20.glAttachShader(id, shader(GLES20.GL_VERTEX_SHADER, vertex))
         GLES20.glAttachShader(id, shader(GLES20.GL_FRAGMENT_SHADER, fragment))
         GLES20.glLinkProgram(id)
+        val done = IntArray(1)
+        GLES20.glGetProgramiv(id, GLES20.GL_LINK_STATUS, done, 0)
+        if (done[0] == 0) Log.e("pronto", "PRONTO SCENE the program did not link: ${GLES20.glGetProgramInfoLog(id)}")
         return id
     }
 

@@ -55,7 +55,7 @@ class FillActivity : AppCompatActivity() {
                     if (datasets.isEmpty()) tell("Nothing here fills ${probe.target}.")
                     else done(FillResponse.Builder().apply { datasets.forEach(::addDataset) }.build())
                 } } catch (e: Exception) {
-                    Log.e("pronto", "the fill failed", e)
+                    Log.e("pronto", DeviceLog.failure(LaunchPolicy.driven(this@FillActivity), "the fill failed", e))
                     tell(e.message.orEmpty())
                 }
             }

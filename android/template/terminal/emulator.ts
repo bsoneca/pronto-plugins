@@ -67,7 +67,7 @@ async function main() {
     lock = `${avdHome}/${avdName(port)}.lock`;
     try { Deno.mkdirSync(lock); Deno.writeTextFileSync(`${lock}/pid`, String(Deno.pid)); break; } catch (e) {
       if (!(e instanceof Deno.errors.AlreadyExists)) throw e;
-      const holder = (() => { try { return Number(Deno.readTextFileSync(`${lock}/pid`)); } catch { return 0; } })();
+      const holder = (() => { try { return Number(Deno.readTextFileSync(`${lock}/pid`)); } catch (e) { if (e instanceof Deno.errors.NotFound) return 0; throw e; } })();
       const fresh = Date.now() - Deno.statSync(lock).mtime!.getTime() < 60_000;
       if (holder ? !alive(holder) : !fresh) { Deno.removeSync(lock, { recursive: true }); continue; }
       used.push(port);

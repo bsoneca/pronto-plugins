@@ -445,6 +445,7 @@ cases: {
 		{call: "android.device", args: [["0A1B unauthorized", "emulator-5554 device"]], expect: "ok", why: "one that is not ready cannot be meant"},
 		{call: "android.device", args: [["0A1B device", "emulator-5554 device"]], expect: "launch@android: several devices are connected. Name one: ANDROID_SERIAL=<serial> ./saytw launch@android\nConnected: 0A1B emulator-5554"},
 		{call: "android.device", args: [["emulator-5554 device"], "emulator-555"], expect: "launch@android: ANDROID_SERIAL is emulator-555, which is not a connected device that is ready.\nConnected: emulator-5554"},
+		{call: "android.device", args: [null], expect: "adb: no server", why: "adb that fails is its own error, never an empty list"},
 		{call: "android.device", args: [[]], expect: "launch@android: no device is connected. Start an emulator or connect a phone."},
 	]}
 

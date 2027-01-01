@@ -13,6 +13,7 @@ import android.util.Base64
 import com.caverock.androidsvg.RenderOptions
 import com.caverock.androidsvg.SVG
 import java.io.File
+import java.io.FileNotFoundException
 import java.net.URL
 import java.security.MessageDigest
 import kotlin.math.max
@@ -58,17 +59,17 @@ object Drawn {
         val picture = draw(asked, source(context, base, asked.getQueryParameter("src")!!), context.resources.displayMetrics.density)
         // Two may draw the same one at once: each writes its own file, and the name is given to a whole one.
         val part = File.createTempFile("part", null, folder)
-        part.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        part.renameTo(file)
+        check(part.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }) { "the picture could not be written" }
+        check(part.renameTo(file)) { "the picture could not be kept" }
         file
-    }.onFailure { android.util.Log.w("pronto", "a picture was not drawn: ${url.take(200)}", it) }.getOrNull()
+    }.onFailure { android.util.Log.w("pronto", DeviceLog.failure(LaunchPolicy.driven(context), "a picture was not drawn", it)) }.getOrNull()
 
     private fun source(context: Context, base: String, src: String): ByteArray {
         if (src.startsWith("data:")) {
             val (head, body) = src.split(",", limit = 2)
             return if (head.endsWith(";base64")) Base64.decode(body, Base64.DEFAULT) else Uri.decode(body).toByteArray()
         }
-        val asset = shippedAsset(base, src)?.let { runCatching { context.assets.open(Uri.decode(it)) }.getOrNull() }
+        val asset = shippedAsset(base, src)?.let { try { context.assets.open(Uri.decode(it)) } catch (_: FileNotFoundException) { null } }
         return (asset ?: URL(src).openConnection().apply { connectTimeout = 15_000; readTimeout = 15_000 }.getInputStream()).use { it.readBytes() }
     }
 

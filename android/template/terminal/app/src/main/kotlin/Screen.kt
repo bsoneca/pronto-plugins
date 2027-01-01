@@ -44,6 +44,7 @@ import com.yandex.div2.DivAction
 import com.yandex.div2.DivBase
 import com.yandex.div2.DivCustom
 import com.yandex.div2.DivData
+import java.io.FileNotFoundException
 import kotlin.math.hypot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -217,7 +218,7 @@ private class Pictures(private val activity: AppCompatActivity, private val base
 
     private fun source(url: String): String {
         val asset = Uri.decode(shippedAsset(base, url) ?: return url)
-        return if (runCatching { activity.assets.open(asset).close() }.isSuccess) "file:///android_asset/$asset" else url
+        return try { activity.assets.open(asset).close(); "file:///android_asset/$asset" } catch (_: FileNotFoundException) { url }
     }
 
     override fun hasSvgSupport() = glide.hasSvgSupport()
