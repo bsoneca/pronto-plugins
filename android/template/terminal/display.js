@@ -2,6 +2,7 @@
 // goes to the host; a native gesture comes back as the DOM event it is on the web.
 import { jump, loadImages, scroll } from "./browser.js";
 import { compile, elementOf, idOf } from "./compile.js";
+import { session } from "./session.js";
 
 // The sheets are the web's: the stylesheets the app's shell/index.html links, in its order, then
 // any the shell links or writes into the page as it runs. A file is the asset at its path under
@@ -97,18 +98,12 @@ globalThis.__probe = (selector) => {
 };
 
 // The driver's other eyes and hands in a debug build: where the page is, whose session it holds
-// (omnishell keeps the token in localStorage "pronto-token"; a guest's claims say guest), and a
-// click on a selector as a script's own element.click(), which needs nothing drawn on the screen.
+// (session.js), and a click on a selector as a script's own element.click(), which needs nothing drawn on the screen.
 globalThis.__where = () => location.href;
 // The number of the last card when it holds everything the page has changed so far, else empty.
 globalThis.__card = () => made && !waiting ? String(cards) : "";
 globalThis.__session = () => {
-  try {
-    const token = JSON.parse(localStorage.getItem("pronto-token") || "null")?.token;
-    if (!token) return "null";
-    const claims = JSON.parse(globalThis.atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-    return JSON.stringify({ token, id: claims.sub, guest: claims.guest === true });
-  } catch (e) { console.log("session unreadable", e); return "null"; }
+  try { return JSON.stringify(session()); } catch (e) { console.log("session unreadable", e); return "null"; }
 };
 globalThis.__domClick = (selector) => {
   const el = document.querySelector(selector);

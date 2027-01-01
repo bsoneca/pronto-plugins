@@ -111,6 +111,7 @@ _terminal: {
 	"app/src/main/res/xml/documents.xml": _ @embed(file="template/terminal/app/src/main/res/xml/documents.xml", type=text)
 	"terminal/audio.js":                   _ @embed(file="template/terminal/audio.js", type=text)
 	"terminal/blobs.js":                   _ @embed(file="template/terminal/blobs.js", type=text)
+	"terminal/session.js":                 _ @embed(file="template/terminal/session.js", type=text)
 	"terminal/bridges.js":                 _ @embed(file="template/terminal/bridges.js", type=text)
 	"terminal/browser.js":                 _ @embed(file="template/terminal/browser.js", type=text)
 	"terminal/bundle.ts":                  strings.Replace(_bundleTs, "../../../common/layout.ts", "../../pronto/layout.ts", 1)

@@ -450,8 +450,17 @@ cases: {
 	"a bound hatch's flags are asked as the person signed in, whose session omnishell keeps in localStorage": {suite: "android", steps: [
 		{call: "android.flagsAskedAs", args: [{sub: "u-1"}], expect: "u-1"},
 		{call: "android.flagsAskedAs", args: [{sub: "g-1", guest: true}], expect: "a guest"},
+		{call: "android.flagsAskedAs", args: [{sub: "g-2", acr: "0"}], expect: "a guest", why: "a guest is marked by either claim"},
+		{call: "android.flagsAskedAs", args: [{sub: "u-2", acr: "1"}], expect: "u-2"},
 		{call: "android.flagsAskedAs", args: [null], expect: "a guest", why: "no session"},
 		{call: "android.flagsAskedAs", args: ["not json"], expect: "SyntaxError", why: "a session that cannot be read is a fault, never a guest's"},
+	]}
+	"the session a page holds is a guest's by either claim that marks one": {suite: "android", steps: [
+		{call: "android.sessionOf", args: [{sub: "g-1", guest: true}], expect: {id: "g-1", guest: true}},
+		{call: "android.sessionOf", args: [{sub: "g-2", acr: "0"}], expect: {id: "g-2", guest: true}},
+		{call: "android.sessionOf", args: [{sub: "u-1", acr: "1"}], expect: {id: "u-1", guest: false}},
+		{call: "android.sessionOf", args: [{sub: "u-2"}], expect: {id: "u-2", guest: false}},
+		{call: "android.sessionOf", args: [null], expect: null},
 	]}
 	"launch@android runs on the device named, or on the only one there is, and refuses to choose": {suite: "android", steps: [
 		{call: "android.device", args: [["emulator-5554 device"]], expect: "ok"},

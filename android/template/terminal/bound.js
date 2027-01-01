@@ -20,6 +20,7 @@
 // order, as Unity's keyboard does; a press let go before the tick still counts for that one tick, as the
 // contract's "a tap shorter than a frame still counts" (PRONTO-101).
 // There is no ad network: an outcome's ad ends `none` at once, as the contract's "no ad to show".
+import { session } from "./session.js";
 
 const NODE = new Set(["tag", "key", "class", "attrs", "text", "style", "children"]);
 const STYLE = new Set(["left", "top", "width", "height", "opacity"]);
@@ -48,12 +49,8 @@ const repeat = (fn, ms) => { const t = setInterval(fn, ms); return () => clearIn
 let asked = null;
 export function ofrepFlags() {
   asked ??= (async () => {
-    // omnishell keeps the session in localStorage.
-    let token = JSON.parse(localStorage.getItem("pronto-token") || "null")?.token ?? null;
-    if (token) {
-      const claims = JSON.parse(globalThis.atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-      if (claims.guest === true || !claims.sub) token = null;
-    }
+    const who = session();
+    const token = who && !who.guest && who.id ? who.token : null;
     const r = await fetch("/ofrep/v1/evaluate/flags", {
       method: "POST",
       headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },

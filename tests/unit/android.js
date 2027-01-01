@@ -3,6 +3,7 @@
 // measures of the card (tests/unit/android.cue).
 import { parseHTML } from "npm:linkedom@0.18.4";
 import { bound, checkView, elementOf as viewElement } from "../../android/template/terminal/bound.js";
+import { session } from "../../android/template/terminal/session.js";
 import { compile, elementOf, idOf } from "../../android/template/terminal/compile.js";
 import { inlineImports, length, parseColor } from "../../android/template/terminal/css.js";
 import { windowEvents } from "../../android/template/terminal/events.js";
@@ -138,6 +139,20 @@ const logCalls = (kotlin) => [...kotlin.matchAll(/\bLog\.[a-z]+\(/g)].map((m) =>
   do { if (kotlin[at] === "(") depth++; else if (kotlin[at] === ")") depth--; at++; } while (depth && at < kotlin.length);
   return kotlin.slice(m.index, at);
 });
+
+/** Who session.js, which the driver's `session` question answers from, says holds a token with these claims; null for none kept. */
+export function sessionOf(claims) {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const kept = claims && JSON.stringify({ token: `h.${btoa(JSON.stringify(claims))}.s` });
+  Object.defineProperty(globalThis, "localStorage", { value: { getItem: (k) => (k === "pronto-token" ? kept : null) }, configurable: true });
+  try {
+    const who = session();
+    return who && { id: who.id, guest: who.guest };
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "localStorage", saved);
+    else delete globalThis.localStorage;
+  }
+}
 
 /** The Authorization a bound hatch's flags are asked with, this text kept as the session ({sub, guest} stands for a token's claims); or the refusal. */
 export async function flagsAskedAs(kept) {
