@@ -6,7 +6,7 @@
 # and the stand-in kubectl answers configz for what it runs. Nothing here touches a node.
 
 use std/assert
-use kubelet.nu [apply-kubelet apiserver-args kubelet-args kubelet-config want-configz mem-bytes parse-quantity sum-requests reservations-fit normalize-reservation]
+use kubelet.nu [apply-kubelet own-node-name apiserver-args kubelet-args kubelet-config want-configz mem-bytes parse-quantity sum-requests reservations-fit normalize-reservation]
 
 const here = path self | path dirname
 const live_path = "/etc/rancher/k3s/config.yaml.d/max-pods.yaml"
@@ -70,6 +70,8 @@ def main [] {
 	test_check_changes_nothing
 	test_the_run_has_a_time_limit_and_the_rollback_keeps_its_own
 	test_every_call_has_a_deadline
+	test_the_run_reads_the_node_its_own_kubelet_runs_on
+	test_a_node_that_cannot_be_told_is_refused_before_anything_changes
 	print "\nAll node kubelet tests passed."
 }
 
@@ -214,9 +216,8 @@ def test_a_reservation_past_the_pods_requests_refuses_the_restart [] {
 	# The same node with no pods, or pods inside what is left, restarts.
 	let fits = (scenario ok {live: "old: file\n"} --k ((valid) | merge {kubeReserved: {cpu: "1"}}) --envs {REQS: "3000m	0"})
 	assert equal [$fits.code $fits.restarts] [0 1]
-	# The pods are read by the name the kubelet reads its own node under (the hostname k3s registers), so a node whose hostname
-	# is not its node name fails the capacity read first and is refused, never read as having no pods.
-	let name = (^hostname | str trim)
+	# The pods are read by the name the API server knows this node under (found from its addresses, not its hostname).
+	let name = "node1"
 	assert str contains $fits.kubectl $"get node/($name) --request-timeout=20s"
 	assert str contains $fits.kubectl $"spec.nodeName=($name)"
 	assert str contains $fits.kubectl '{"\t"}'
@@ -335,9 +336,12 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	do $nshim mkdir 'd=$(dirname "$0")/..; if [ "$MODE" = nomkdir ] && [ "$1" = -p ]; then echo "mkdir: Permission denied" >&2; exit 1; fi; exec /bin/mkdir "$@"'
 	# CATFAIL: a read of a pending marker fails once k3s has been restarted (the rollback's timeout reads it to say what is on disk).
 	do $nshim cat 'd=$(dirname "$0")/..; if [ -n "$CATFAIL" ] && grep -q "^restart" "$d/systemctl.log" 2>/dev/null; then case "$*" in *.pending*) echo "cat: Input/output error" >&2; exit 1;; esac; fi; exec /bin/cat "$@"'
+	# The node's own addresses (ip -o addr show prints them with their prefix) and the nodes the API server lists, each with its addresses:
+	# the two answers the run reads to tell which node it is (HOST_IPS and NODES, one per line; the defaults are one node that is this one).
+	do $nshim ip 'printf "%b\n" "${HOST_IPS-1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 10.0.0.1/24 brd 10.0.0.255 scope global eth0}"'
 	do $nshim timeout 'd=$(dirname "$0")/..; echo "$*" >>"$d/timeout.log"; shift; exec "$@"'
 	do $nshim df '[ "$DF_PCT" = -1 ] && exit 0; case "$*" in *-Pi*) p=$DFI_PCT;; *containerd*) p=$DF_IMG_PCT;; *) p=$DF_PCT;; esac; echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/x 100 $p 100 ${p}% /"'
-	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; if [ "$MODE" = slowok ]; then echo $((n+1)) >"$d/kcount"; if [ "$n" -ge 2 ]; then cat "$d/configz.new"; else cat "$d/configz.old"; fi; exit 0; fi; case "$MODE" in noapi|ssh255marker) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ "$MODE" != lostlock ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *status.capacity*) echo "${CAPACITY-4|4294967296}";; *field-selector*) echo "${REQS-}";; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac; true'
+	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; if [ "$MODE" = slowok ]; then echo $((n+1)) >"$d/kcount"; if [ "$n" -ge 2 ]; then cat "$d/configz.new"; else cat "$d/configz.old"; fi; exit 0; fi; case "$MODE" in noapi|ssh255marker) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ "$MODE" != lostlock ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *"get nodes"*) printf "%b\n" "${NODES-node1\t10.0.0.1 node1}";; *status.capacity*) echo "${CAPACITY-4|4294967296}";; *field-selector*) echo "${REQS-}";; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac; true'
 
 	"" | save --raw ($dir | path join systemctl.log)
 	let img = if $df_img == -2 { $df } else { $df_img }
@@ -957,7 +961,65 @@ def test_every_call_has_a_deadline [] {
 	assert str contains $r.ssh_opts "ServerAliveCountMax=2"
 	assert str contains $r.ssh_opts "BatchMode=yes"
 	for line in ($r.kubectl | lines | where {|l| $l starts-with "get "}) { assert ($line =~ '--request-timeout=[0-9]+s') $line }
-	# The target node's own configz by hostname, never the first node listed.
+	# The target node's own configz by the name found for it, never the first node listed.
 	assert (not ($r.kubectl | str contains "get --request-timeout=10s node")) "no node listing"
-	assert str contains $r.kubectl $"/api/v1/nodes/((^hostname | str trim))/proxy/configz"
+	assert str contains $r.kubectl "/api/v1/nodes/node1/proxy/configz"
+}
+
+# PRONTO-2111: the node's name is found from its addresses, not from its hostname.
+def test_the_run_reads_the_node_its_own_kubelet_runs_on [] {
+	print "test the kubelet read is the node's own whatever its hostname or --node-name, and among two nodes..."
+	let ip = {|a| $"2: eth0    inet ($a)/24 scope global eth0"}
+	let host = {|addrs| $addrs | each {|a| do $ip $a } | prepend "1: lo    inet 127.0.0.1/8 scope host lo" | str join "\n" }
+	# Read off what the run asked the API server: the configz, the annotation, the capacity and the pods all name the same node.
+	let names = {|r, n|
+		for part in [$"/api/v1/nodes/($n)/proxy/configz" $"get node/($n) --request-timeout=10s" $"get node/($n) --request-timeout=20s" $"spec.nodeName=($n)"] { assert str contains $r.kubectl $part }
+	}
+	let k = ((valid) | merge {kubeReserved: {cpu: "1"}})
+	# The same name: the node's name is its hostname.
+	let same = (scenario ok {live: "old: file\n"} --k $k --envs {NODES: "pronto-1\t10.0.0.1 pronto-1", HOST_IPS: (do $host ["10.0.0.1"])})
+	assert equal [$same.code $same.restarts] [0 1]
+	do $names $same "pronto-1"
+	# Capital letters: the OS hostname is Pronto-1 (the address list says so), k3s registered pronto-1.
+	let caps = (scenario ok {live: "old: file\n"} --k $k --envs {NODES: "pronto-1\t10.0.0.1 Pronto-1", HOST_IPS: (do $host ["10.0.0.1"])})
+	assert equal [$caps.code $caps.restarts] [0 1]
+	do $names $caps "pronto-1"
+	# --node-name: a name that has nothing to do with the hostname.
+	let named = (scenario ok {live: "old: file\n"} --k $k --envs {NODES: "edge-a\t10.0.0.1 some-host", HOST_IPS: (do $host ["10.0.0.1"])})
+	assert equal [$named.code $named.restarts] [0 1]
+	do $names $named "edge-a"
+	# Two nodes, this one listed second: the first node listed is never taken for it, and neither is the one whose name looks like
+	# this host's (its hostname is this host's, its address is not).
+	let two = (scenario ok {live: "old: file\n"} --k $k --envs {NODES: "some-host\t10.0.0.9 some-host\nedge-b\t10.0.0.2 192.168.1.5 other-name", HOST_IPS: (do $host ["192.168.1.5" "10.0.0.2"])})
+	assert equal [$two.code $two.restarts] [0 1]
+	do $names $two "edge-b"
+	assert (not ($two.kubectl | str contains "some-host"))
+	# The check (which changes nothing) reads the same node.
+	let chk = (scenario ok {live: (kubelet-config $k), running: (kubelet-config $k)} --check --k $k --envs {NODES: "edge-a\t10.0.0.1", HOST_IPS: (do $host ["10.0.0.1"])})
+	assert equal $chk.code 0
+	assert str contains $chk.kubectl "/api/v1/nodes/edge-a/proxy/configz"
+	# The parse on its own: loopback never names a node, and a node's addresses are matched whole, not as a prefix.
+	assert equal (own-node-name "127.0.0.1\n10.0.0.1\n" "a\t127.0.0.1\nb\t10.0.0.1 \n") "b"
+	assert equal (own-node-name "10.0.0.1\n" "a\t10.0.0.11 \nb\t10.0.0.1 \n") "b"
+}
+
+def test_a_node_that_cannot_be_told_is_refused_before_anything_changes [] {
+	print "test a run that cannot tell its node refuses before it reads the kubelet, writes the file or restarts k3s..."
+	let one = "2: eth0    inet 10.0.0.1/24 scope global eth0"
+	let cases = [
+		[what envs said];
+		["no node has its address" {NODES: "a\t10.0.0.7 a", HOST_IPS: $one} "none of the nodes the API server lists has an address this host has"]
+		["two nodes have an address it has" {NODES: "a\t10.0.0.1 a\nb\t10.0.0.1 b", HOST_IPS: $one} "a, b all have an address this host has"]
+		["no node is listed" {NODES: "", HOST_IPS: $one} "nodes: none"]
+		["it has no address" {NODES: "a\t10.0.0.1 a", HOST_IPS: "1: lo    inet 127.0.0.1/8 scope host lo"} "none of the nodes"]
+	]
+	for c in $cases {
+		let r = (scenario ok {live: "old: file\n"} --envs $c.envs)
+		assert equal [$c.what $r.code $r.live $r.restarts $r.pending] [$c.what 99 "old: file\n" 0 null]
+		assert str contains $r.msg "cannot tell which node this kubelet runs on"
+		assert str contains $r.msg $c.said
+		assert str contains $r.msg "nothing changed"
+		assert (not ($r.kubectl | str contains "configz")) $"($c.what): the kubelet was read"
+		assert equal $r.lock false
+	}
 }
