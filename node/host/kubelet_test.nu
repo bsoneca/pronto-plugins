@@ -73,6 +73,7 @@ def main [] {
 	test_the_run_reads_the_node_its_own_kubelet_runs_on
 	test_a_node_that_cannot_be_told_is_refused_before_anything_changes
 	test_a_dead_api_server_is_an_unreadable_read_and_the_name_is_found_when_it_answers
+	test_a_refusal_ends_the_run_only_while_it_has_changed_nothing
 	print "\nAll node kubelet tests passed."
 }
 
@@ -339,10 +340,10 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	do $nshim cat 'd=$(dirname "$0")/..; if [ -n "$CATFAIL" ] && grep -q "^restart" "$d/systemctl.log" 2>/dev/null; then case "$*" in *.pending*) echo "cat: Input/output error" >&2; exit 1;; esac; fi; exec /bin/cat "$@"'
 	# The node's own addresses (ip -o addr show prints them with their prefix) and the nodes the API server lists, each with its addresses:
 	# the two answers the run reads to tell which node it is (HOST_IPS and NODES, one per line; the defaults are one node that is this one).
-	do $nshim ip 'printf "%b\n" "${HOST_IPS-1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 10.0.0.1/24 brd 10.0.0.255 scope global eth0}"'
+	do $nshim ip '[ -z "$IPFAIL" ] || { echo "ip: command failed" >&2; exit 1; }; printf "%b\n" "${HOST_IPS-1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 10.0.0.1/24 brd 10.0.0.255 scope global eth0}"'
 	do $nshim timeout 'd=$(dirname "$0")/..; echo "$*" >>"$d/timeout.log"; shift; exec "$@"'
 	do $nshim df '[ "$DF_PCT" = -1 ] && exit 0; case "$*" in *-Pi*) p=$DFI_PCT;; *containerd*) p=$DF_IMG_PCT;; *) p=$DF_PCT;; esac; echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/x 100 $p 100 ${p}% /"'
-	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = nodesdown ] && ! grep -q "^restart" "$d/systemctl.log" 2>/dev/null; then exit 1; fi; if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; if [ "$MODE" = slowok ]; then echo $((n+1)) >"$d/kcount"; if [ "$n" -ge 2 ]; then cat "$d/configz.new"; else cat "$d/configz.old"; fi; exit 0; fi; case "$MODE" in noapi|ssh255marker) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ "$MODE" != lostlock ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *"get nodes"*) case "$MODE" in noapi|ssh255marker) exit 1;; empty) exit 0;; nodesflaky) n=$(cat "$d/ncount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/ncount"; [ "$n" -ge 1 ] || exit 1;; nodesdown) grep -q "^restart" "$d/systemctl.log" 2>/dev/null || exit 1;; esac; printf "%b\n" "${NODES-node1\t10.0.0.1 node1}";; *status.capacity*) echo "${CAPACITY-4|4294967296}";; *field-selector*) echo "${REQS-}";; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac; true'
+	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; nl="${NODES-node1\\t10.0.0.1 node1}"; if [ -n "$AFTER_NODES" ] && grep -q "^restart" "$d/systemctl.log" 2>/dev/null; then nl="$AFTER_NODES"; fi; case "$MODE" in noapi|ssh255marker) echo "kubectl: connection refused" >&2; exit 1;; esac; for tn in $(case "$*" in *nodes/*/proxy*) echo "$*" | sed -E "s#.*nodes/([^/]+)/proxy.*#\\1#";; *"get node/"*) echo "$*" | sed -E "s#.*get node/([^ ]+).*#\\1#";; *spec.nodeName=*) echo "$*" | sed -E "s#.*spec.nodeName=([^ ]+).*#\\1#";; esac); do printf "%b\n" "$nl" | cut -f1 | grep -qx "$tn" || { echo "Error from server (NotFound): nodes $tn not found" >&2; exit 1; }; done; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = nodesdown ] && ! grep -q "^restart" "$d/systemctl.log" 2>/dev/null; then exit 1; fi; if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; if [ "$MODE" = slowok ]; then echo $((n+1)) >"$d/kcount"; if [ "$n" -ge 2 ]; then cat "$d/configz.new"; else cat "$d/configz.old"; fi; exit 0; fi; case "$MODE" in noapi|ssh255marker) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ "$MODE" != lostlock ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *"get nodes"*) case "$MODE" in empty) exit 0;; nodesflaky) n=$(cat "$d/ncount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/ncount"; [ "$n" -ge 1 ] || exit 1;; nodesdown) grep -q "^restart" "$d/systemctl.log" 2>/dev/null || exit 1;; esac; printf "%b\n" "$nl";; *status.capacity*) echo "${CAPACITY-4|4294967296}";; *field-selector*) echo "${REQS-}";; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac; true'
 
 	"" | save --raw ($dir | path join systemctl.log)
 	let img = if $df_img == -2 { $df } else { $df_img }
@@ -1012,7 +1013,7 @@ def test_a_node_that_cannot_be_told_is_refused_before_anything_changes [] {
 		[what envs said];
 		["no node has its address" {NODES: "a\t10.0.0.7 a", HOST_IPS: $one} "none of the nodes the API server lists has an address this host has"]
 		["two nodes have an address it has" {NODES: "a\t10.0.0.1 a\nb\t10.0.0.1 b", HOST_IPS: $one} "a, b all have an address this host has"]
-		["it has no address" {NODES: "a\t10.0.0.1 a", HOST_IPS: "1: lo    inet 127.0.0.1/8 scope host lo"} "none of the nodes"]
+		["it has no address" {NODES: "a\t10.0.0.1 a", HOST_IPS: "1: lo    inet 127.0.0.1/8 scope host lo"} "this host's addresses could not be read"]
 	]
 	for c in $cases {
 		let r = (scenario ok {live: "old: file\n"} --envs $c.envs)
@@ -1048,4 +1049,41 @@ def test_a_dead_api_server_is_an_unreadable_read_and_the_name_is_found_when_it_a
 	let late = (scenario nodesdown {live: (desired), pending: "had\n", prev: "good: file\n"} --polls 3)
 	assert equal [$late.live $late.restarts $late.pending $late.prev] ["good: file\n" 1 null null]
 	assert str contains $late.kubectl "/api/v1/nodes/node1/proxy/configz"
+}
+
+# PRONTO-2111: a node that cannot be told is a refusal only while this run has written and restarted nothing.
+def test_a_refusal_ends_the_run_only_while_it_has_changed_nothing [] {
+	print "test a node list that names no node (or several) refuses before anything is restarted, and after the run's first change it is one more unreadable read..."
+	let host = "2: eth0    inet 10.0.0.1/24 scope global eth0"
+	let none = "a\\t10.0.0.7 a"
+	let two = "node1\\t10.0.0.1 node1\\nb\\t10.0.0.1 b"
+	# 1. The rollback marker and a healthy API that names no node: refused before the restart, the previous file is not put back.
+	let r1 = (scenario ok {live: "good: file\n", pending: "rollback-had\n", prev: "good: file\n"} --envs {NODES: $none})
+	assert equal [$r1.code $r1.restarts $r1.pending] [99 0 "rollback-had"]
+	assert str contains $r1.msg "this run changed nothing"
+	assert str contains $r1.msg "marker"
+	# 2. Marker "had", the API down until the rollback's restart, then a list that names no node: the rollback goes on (the wait reads
+	# the refusal as unreadable), the previous file is back, and the marker is kept because the kubelet was not seen answering.
+	let r2 = (scenario nodesdown {live: (desired), pending: "had\n", prev: "good: file\n"} --polls 3 --envs {NODES: $none})
+	assert equal [$r2.code $r2.live $r2.restarts $r2.pending] [1 "good: file\n" 1 "rollback-had"]
+	# 3. No marker, the node is found on the first read, the kubelet does not take the file, and the list turns ambiguous after the
+	# restart: the name is kept, the rollback restarts once more and puts the previous file back, with no refusal.
+	let r3 = (scenario stuck {live: "old: file\n"} --envs {AFTER_NODES: $two})
+	assert equal [$r3.code $r3.live $r3.restarts $r3.pending] [1 "old: file\n" 2 null]
+	assert equal ($r3.msg) ""
+	# 4. Marker "had", the file differs, the list turns ambiguous after the restart: the name found before the restart is kept,
+	# so the wait reads the kubelet, which runs the file, and the run ends settled.
+	let r4 = (scenario ok {live: "old: file\n", pending: "had\n", prev: "good: file\n"} --envs {AFTER_NODES: $two})
+	assert equal [$r4.code $r4.live $r4.restarts $r4.pending] [0 (desired) 1 null]
+	# A mismatch with marker "had" before any write refuses until the list is fixed.
+	let r5 = (scenario ok {live: (desired), pending: "had\n", prev: "good: file\n"} --envs {NODES: $none})
+	assert equal [$r5.code $r5.live $r5.restarts $r5.pending] [99 (desired) 0 "had"]
+	assert str contains $r5.msg "this run changed nothing"
+	# ip failing, or printing no address, is a refusal of its own, with a healthy kubelet and marker "had": the good config is not rolled back.
+	for envs in [{IPFAIL: "1"} {HOST_IPS: ""}] {
+		let r = (scenario ok {live: (desired), running: (desired), pending: "had\n", prev: "good: file\n"} --envs $envs)
+		assert equal [$r.code $r.live $r.restarts $r.pending] [99 (desired) 0 "had"] ($envs | to nuon)
+		assert str contains $r.msg "this host's addresses could not be read"
+		assert (not ($r.msg | str contains "API server"))
+	}
 }
