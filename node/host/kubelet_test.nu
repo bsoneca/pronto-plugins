@@ -435,6 +435,8 @@ def test_an_unreadable_config_is_never_a_kubelet_that_took_the_file [] {
 		let r = (scenario $mode {live: "old: file\n"})
 		assert equal [$r.code $r.live $r.restarts $r.pending $r.prev $r.leftover] [1 "old: file\n" 0 null null false] $mode
 		assert str contains $r.kubectl (if $mode in [rawfail rawempty] { "--raw" } else { "get nodes" })
+		# The reason is said: an answer of nothing reads "no answer", not an empty reason (it shows when the read's limit runs out).
+		if $mode == "rawempty" { assert str contains (scenario rawempty {live: "old: file\n"} --limits {read: 2500ms} --polls 50).said "last read said: no answer" }
 	}
 	# The same failed configz, with a marker: the rollback runs (a failed request is never a kubelet that took the file, and never "differs").
 	for mode in [rawfail rawempty] {

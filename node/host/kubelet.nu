@@ -19,7 +19,8 @@
 #   rolls back from the same backup. The marker's existence is what says so; a value other than had or none stops the
 #   rollback with the marker kept;
 # - the node's name is found first, from the host's addresses (find-own-node), and a list of nodes that was read and does not name
-#   exactly one node refuses while this run has written and restarted nothing (an API server that does not answer is an unreadable read);
+#   exactly one node, or host addresses that could not be read, refuse while this run has written and restarted nothing (an API
+#   server that does not answer is an unreadable read);
 # - only a configz that was read and differs restarts k3s: an unreadable one (the request failed, or answered nothing,
 #   or not a kubelet config) is retried, then the run stops without restarting.
 #
@@ -338,7 +339,7 @@ def known-node [node: string, name: string, marked: bool, pending: string]: noth
 }
 
 # The kubelet's config as it reports it: {state: "match" | "differs" | "unreadable" | "refused", said, name}. Refused is the node lookup
-# (find-own-node) naming no single node: read-settled says whether it ends the read. Unreadable is a failed
+# (find-own-node) naming no single node: read-settled, and the wait loop, decide whether it ends the run. Unreadable is a failed
 # request, an empty answer, or one that is not a kubelet config; none of them is a kubelet that took the args. It is
 # the target node's own (by the name find-own-node found for it, on the first read that can), never the first one listed.
 def read-configz [node: string, name: string, want: record]: nothing -> record {
@@ -361,7 +362,7 @@ def read-configz-of [node: string, name: string, want: record]: nothing -> recor
 	if $r.exit_code != 0 { return {state: "unreadable", said: $"the request failed: ($r.stderr | str trim)"} }
 	let parsed = (try { $r.stdout | from json } catch { null })
 	let cfg = (if $parsed == null { null } else { $parsed | get -o kubeletconfig })
-	if ($cfg | describe --detailed).type != "record" { return {state: "unreadable", said: ($r.stdout | str trim | default "no answer")} }
+	if ($cfg | describe --detailed).type != "record" { return {state: "unreadable", said: (if ($r.stdout | str trim) == "" { "no answer" } else { $r.stdout | str trim })} }
 	# A kubeletconfig without the fields that are compared (an empty one, a partial one) says nothing about the args: unreadable,
 	# never "differs" (which allows a restart) and never an answer that passes the rollback's check.
 	# seccompDefault and denyServiceExternalIPs are not read from configz: --seccomp-default is a KubeletFlags field (the kubelet ORs it with
