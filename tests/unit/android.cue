@@ -447,6 +447,12 @@ cases: {
 		{call: "android.loose", args: ["Log.e(\"pronto\", DeviceLog.failure(driven, \"it failed\", e))"], expect: false},
 		{call: "android.loose", args: ["Log.i(\"pronto\", \"read ${types.size}, ${page.length()} records\")"], expect: false},
 	]}
+	"a bound hatch's flags are asked as the person signed in, whose session omnishell keeps in localStorage": {suite: "android", steps: [
+		{call: "android.flagsAskedAs", args: [{sub: "u-1"}], expect: "u-1"},
+		{call: "android.flagsAskedAs", args: [{sub: "g-1", guest: true}], expect: "a guest"},
+		{call: "android.flagsAskedAs", args: [null], expect: "a guest", why: "no session"},
+		{call: "android.flagsAskedAs", args: ["not json"], expect: "SyntaxError", why: "a session that cannot be read is a fault, never a guest's"},
+	]}
 	"launch@android runs on the device named, or on the only one there is, and refuses to choose": {suite: "android", steps: [
 		{call: "android.device", args: [["emulator-5554 device"]], expect: "ok"},
 		{call: "android.device", args: [["0A1B device", "emulator-5554 device"], "emulator-5554"], expect: "ok"},

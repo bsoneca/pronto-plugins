@@ -139,6 +139,29 @@ const logCalls = (kotlin) => [...kotlin.matchAll(/\bLog\.[a-z]+\(/g)].map((m) =>
   return kotlin.slice(m.index, at);
 });
 
+/** The Authorization a bound hatch's flags are asked with, this text kept as the session ({sub, guest} stands for a token's claims); or the refusal. */
+export async function flagsAskedAs(kept) {
+  const names = ["localStorage", "sessionStorage", "fetch"];
+  const saved = names.map((n) => Object.getOwnPropertyDescriptor(globalThis, n));
+  const text = typeof kept === "object" && kept ? JSON.stringify({ token: `h.${btoa(JSON.stringify(kept))}.s` }) : kept;
+  let asked = "never asked";
+  const values = [{ getItem: (k) => (k === "pronto-token" ? text : null) }, { getItem: () => null }, (_url, init) => {
+    const token = init.headers.Authorization;
+    asked = token ? JSON.parse(atob(token.split(".")[1])).sub : "a guest";
+    return Promise.resolve(Response.json({ flags: [] }));
+  }];
+  names.forEach((n, i) => Object.defineProperty(globalThis, n, { value: values[i], configurable: true, writable: true }));
+  try {
+    const { ofrepFlags } = await import(`../../android/template/terminal/bound.js?${crypto.randomUUID()}`);
+    await ofrepFlags();
+    return asked;
+  } catch (e) {
+    return e.name;
+  } finally {
+    names.forEach((n, i) => saved[i] ? Object.defineProperty(globalThis, n, saved[i]) : delete globalThis[n]);
+  }
+}
+
 /** What device.sh says with these devices connected (`serial state`; null: adb fails) and ANDROID_SERIAL set: "ok" or the refusal. */
 export async function device(connected, serial) {
   const home = await Deno.makeTempDir();

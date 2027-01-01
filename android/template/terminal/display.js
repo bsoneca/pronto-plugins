@@ -97,16 +97,15 @@ globalThis.__probe = (selector) => {
 };
 
 // The driver's other eyes and hands in a debug build: where the page is, whose session it holds
-// (omnishell keeps the token in sessionStorage "pronto-token"; a guest's claims say guest), and a
+// (omnishell keeps the token in localStorage "pronto-token"; a guest's claims say guest), and a
 // click on a selector as a script's own element.click(), which needs nothing drawn on the screen.
 globalThis.__where = () => location.href;
 // The number of the last card when it holds everything the page has changed so far, else empty.
 globalThis.__card = () => made && !waiting ? String(cards) : "";
 globalThis.__session = () => {
-  let token = null;
-  try { token = JSON.parse(sessionStorage.getItem("pronto-token") || "null")?.token ?? null; } catch { /* none */ }
-  if (!token) return "null";
   try {
+    const token = JSON.parse(localStorage.getItem("pronto-token") || "null")?.token;
+    if (!token) return "null";
     const claims = JSON.parse(globalThis.atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
     return JSON.stringify({ token, id: claims.sub, guest: claims.guest === true });
   } catch (e) { console.log("session unreadable", e); return "null"; }

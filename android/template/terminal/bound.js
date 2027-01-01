@@ -48,12 +48,12 @@ const repeat = (fn, ms) => { const t = setInterval(fn, ms); return () => clearIn
 let asked = null;
 export function ofrepFlags() {
   asked ??= (async () => {
-    let token = null;
-    try {
-      token = JSON.parse(sessionStorage.getItem("pronto-token") || "null")?.token ?? null;
+    // omnishell keeps the session in localStorage.
+    let token = JSON.parse(localStorage.getItem("pronto-token") || "null")?.token ?? null;
+    if (token) {
       const claims = JSON.parse(globalThis.atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
       if (claims.guest === true || !claims.sub) token = null;
-    } catch { token = null; }
+    }
     const r = await fetch("/ofrep/v1/evaluate/flags", {
       method: "POST",
       headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
