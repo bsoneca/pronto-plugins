@@ -365,7 +365,8 @@ class TerminalEngine(
             val code = (if (kept.exists()) runCatching { kept.readBytes() }.getOrNull() else null)
                 ?: qjs.compile("${asset(name)}\n;undefined", name, false).also { bytes ->
                     context.codeCacheDir.listFiles { f -> f.name.startsWith("$name.") }?.forEach { it.delete() }
-                    runCatching { kept.writeBytes(bytes) }
+                    // Given its name once whole: an app ended midway would leave half a script, which every later start reads.
+                    runCatching { File.createTempFile("$name.", ".part", context.codeCacheDir).run { writeBytes(bytes); check(renameTo(kept)) } }
                 }
             qjs.evaluate<Any?>(code)
             DeviceLog.info("evaluated $name in ${System.currentTimeMillis() - began} ms")
