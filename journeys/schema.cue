@@ -1341,13 +1341,7 @@ _journeysHours: {
 			][0]
 			outputs: [{extract_from: "errors_clean", conditions: [{type: "vrl", source: _check}]}]
 		}],
-		// A page that closes keeps its queue and sends it, so one error can arrive twice: once whole, once as its
-		// restored copy, which carries no message. The first to arrive is the one kept.
 		[{
-			name: "an error and its restored copy without the message count once"
-			inputs: [{insert_at: "errors_once", type: "log", log_fields: {session: "s", t: 1, type: "error", kind: "error", name: "TypeError", message: "x"}}, {insert_at: "errors_once", type: "log", log_fields: {session: "s", t: 1, type: "error", kind: "error", name: "TypeError"}}]
-			outputs: [{extract_from: "errors_once", conditions: [{type: "vrl", source: ".message == \"x\""}]}]
-		}, {
 			name: "errors at another instant or of another name are still two"
 			inputs: [{insert_at: "errors_once", type: "log", log_fields: {session: "s", t: 1, type: "error", kind: "error", name: "TypeError", message: "x"}}, {insert_at: "errors_once", type: "log", log_fields: {session: "s", t: 2, type: "error", kind: "error", name: "TypeError"}}, {insert_at: "errors_once", type: "log", log_fields: {session: "s", t: 1, type: "error", kind: "error", name: "RangeError"}}]
 			outputs: [{extract_from: "errors_once", conditions: [{type: "vrl", source: ".t == 2 && .name == \"TypeError\""}]}, {extract_from: "errors_once", conditions: [{type: "vrl", source: ".t == 1 && .name == \"RangeError\""}]}]

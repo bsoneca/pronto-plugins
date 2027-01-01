@@ -325,6 +325,8 @@ errorsLogged: _j.collector.sinks.errors & {type: "console", inputs: ["errors_log
 errorsCappedPerSession: _j.collector.transforms.errors_per_session & {type: "throttle", key_field: "{{ session }}", threshold: 5, window_secs: 60}
 errorsCappedPerError: _j.collector.transforms.errors_per_error & {type: "throttle", key_field: "{{ fingerprint }}", threshold: 20, window_secs: 60}
 errorsRedactedBeforeCap: _j.collector.transforms.errors_per_error.inputs & ["errors_clean"]
+// An error kept for the next page has no message, so the message is no part of what says two errors are one.
+errorsDeduped: _j.collector.transforms.errors_once & {type: "dedupe", fields: match: ["session", "t", "kind", "name"]}
 errorsOnlyErrors: _j.collector.transforms.errors_in.condition & ".type == \"error\""
 // The reporter sends the name, a trimmed message, the top frame, a few frames, a fixed browser tag and the screen; a page reports a few, once each.
 reporterSendsError: strings.Contains(_h.files["shell/hatches/journeys/telemetry.js"].text, "const event = { type: \"error\", kind, name: nameOf(thrown), message, frame: frames[0] ?? \"\", stack: frames.join(\"\\n\").slice(0, STACK_TEXT), browser: browserOf(), screen: current };") & true
