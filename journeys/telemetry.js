@@ -116,7 +116,9 @@ if (!globalThis.__prontoJourneys) {
 		const kept = JSON.parse(sessionStorage.getItem(UNSENT) ?? "[]");
 		sessionStorage.removeItem(UNSENT);
 		if (kept.length > 0) {
-			queue.push(...kept);
+			// Whether the error-detail flag is still on is not known yet: a kept error goes as its name alone, whichever
+			// page saved it (an older page kept its message and stack too).
+			queue.push(...kept.map((e) => (e?.type === "error" ? { t: e.t, session: e.session, type: e.type, kind: e.kind, name: e.name } : e)));
 			flush();
 		}
 	} catch {
