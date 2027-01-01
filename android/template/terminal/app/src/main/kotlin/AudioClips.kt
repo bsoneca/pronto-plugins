@@ -4,7 +4,6 @@ import android.content.res.AssetManager
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 
 // The main looper owns both MediaPlayer and its callbacks. Never let a range
 // from JS extend outside its asset: the descriptor is for the entire APK.
@@ -21,7 +20,7 @@ class AudioClips(private val assets: AssetManager, private val answer: (Long, St
     private fun finish(id: Long, state: String) {
         val player = players.remove(id) ?: return
         player.release()
-        Log.d("pronto", "audio $id $state")
+        DeviceLog.info("audio $id $state")
         answer(id, state)
     }
 
@@ -40,7 +39,7 @@ class AudioClips(private val assets: AssetManager, private val answer: (Long, St
                     player.setOnPreparedListener {
                         if (players[id] === it) {
                             it.start()
-                            Log.d("pronto", "audio $id playing offset=$offset bytes=$length duration=${it.duration}")
+                            DeviceLog.info("audio $id playing offset=$offset bytes=$length duration=${it.duration}")
                             answer(id, "playing")
                         }
                     }

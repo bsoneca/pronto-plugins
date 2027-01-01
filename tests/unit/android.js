@@ -109,36 +109,21 @@ export function fits(pattern, values, { engine = false } = {}) {
   }
 }
 
-/** The templates' Log calls that hand over an exception, or its message, past DeviceLog, as `file: call`. */
-export function looseLogs(root = new URL("../../android/template", import.meta.url).pathname) {
+/** The lines of a Kotlin source that name Android's log or the process's output, by any name an import could give them. */
+export const logsItself = (kotlin) => kotlin.split("\n").map((l) => l.trim()).filter((l) => /\bandroid\.util\.(Log\b|\*)|\bLog\.|\bprint(ln)?\(|\bprintStackTrace\b|\bSystem\.(out|err)\b/.test(l));
+/** Those lines in every Kotlin source the hosts are made of but DeviceLog.kt, as `file: line`. */
+export function logsPastDeviceLog() {
   const found = [];
   const look = (dir) => {
     for (const e of Deno.readDirSync(dir)) {
+      if (e.name === "node_modules") continue;
       if (e.isDirectory) look(`${dir}/${e.name}`);
-      else if (e.name.endsWith(".kt")) for (const call of logCalls(Deno.readTextFileSync(`${dir}/${e.name}`))) if (loose(call)) found.push(`${e.name}: ${call}`);
+      else if (e.name.endsWith(".kt") && e.name !== "DeviceLog.kt") found.push(...logsItself(Deno.readTextFileSync(`${dir}/${e.name}`)).map((l) => `${e.name}: ${l}`));
     }
   };
-  look(root);
+  for (const root of ["android/template", "react-native"]) look(new URL(`../../${root}`, import.meta.url).pathname);
   return found.sort();
 }
-/** Whether one Log call is such a call: a third argument is a Throwable. */
-export function loose(call) {
-  if (call.includes("DeviceLog.")) return false;
-  let depth = 0, args = 1, text = false;
-  for (const c of call.slice(call.indexOf("(") + 1, -1)) {
-    if (c === '"') text = !text;
-    if (text) continue;
-    if ("({[".includes(c)) depth++;
-    else if (")}]".includes(c)) depth--;
-    else if (c === "," && depth === 0) args++;
-  }
-  return args > 2 || /\b(message|localizedMessage|stackTraceToString|getStackTraceString|cause)\b|\$(e|it)\b|\$\{(e|it)\}/.test(call);
-}
-const logCalls = (kotlin) => [...kotlin.matchAll(/\bLog\.[a-z]+\(/g)].map((m) => {
-  let depth = 0, at = m.index + m[0].length - 1;
-  do { if (kotlin[at] === "(") depth++; else if (kotlin[at] === ")") depth--; at++; } while (depth && at < kotlin.length);
-  return kotlin.slice(m.index, at);
-});
 
 /** Who session.js, which the driver's `session` question answers from, says holds a token with these claims; null for none kept. */
 export function sessionOf(claims) {
@@ -154,24 +139,34 @@ export function sessionOf(claims) {
   }
 }
 
-/** The Authorization a bound hatch's flags are asked with, this text kept as the session ({sub, guest} stands for a token's claims); or the refusal. */
-export async function flagsAskedAs(kept) {
+/**
+ * A bound hatch's flags asked once under each of these sessions ({sub, guest} stands for a token's claims), by a door whose one flag is
+ * named after the person asking: whom the `door` heard, and whose flags each ask `got`, or its refusal. `late`: the door answers only
+ * after the last session is in place.
+ */
+export async function flagsAskedAs(sessions, late = false) {
   const names = ["localStorage", "sessionStorage", "fetch"];
   const saved = names.map((n) => Object.getOwnPropertyDescriptor(globalThis, n));
-  const text = typeof kept === "object" && kept ? JSON.stringify({ token: `h.${btoa(JSON.stringify(kept))}.s` }) : kept;
-  let asked = "never asked";
-  const values = [{ getItem: (k) => (k === "pronto-token" ? text : null) }, { getItem: () => null }, (_url, init) => {
+  const door = [], got = [];
+  let text = null, open;
+  const opened = late ? new Promise((r) => (open = r)) : null;
+  const values = [{ getItem: (k) => (k === "pronto-token" ? text : null) }, { getItem: () => null }, async (_url, init) => {
     const token = init.headers.Authorization;
-    asked = token ? JSON.parse(atob(token.split(".")[1])).sub : "a guest";
-    return Promise.resolve(Response.json({ flags: [] }));
+    const who = token ? JSON.parse(atob(token.split(".")[1])).sub : "a guest";
+    door.push(who);
+    await opened;
+    return Response.json({ flags: [{ key: who, value: true }] });
   }];
   names.forEach((n, i) => Object.defineProperty(globalThis, n, { value: values[i], configurable: true, writable: true }));
   try {
     const { ofrepFlags } = await import(`../../android/template/terminal/bound.js?${crypto.randomUUID()}`);
-    await ofrepFlags();
-    return asked;
-  } catch (e) {
-    return e.name;
+    for (const kept of sessions) {
+      text = typeof kept === "object" && kept ? JSON.stringify({ token: `h.${btoa(JSON.stringify(kept))}.s` }) : kept;
+      got.push(ofrepFlags().then((flags) => Object.keys(flags)[0], (e) => e.name));
+      if (!late) await got.at(-1);
+    }
+    open?.();
+    return { door, got: await Promise.all(got) };
   } finally {
     names.forEach((n, i) => saved[i] ? Object.defineProperty(globalThis, n, saved[i]) : delete globalThis[n]);
   }

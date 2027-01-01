@@ -211,6 +211,7 @@ private class Pictures(private val activity: AppCompatActivity, private val base
     private val glide = GlideDivImageLoader(activity)
 
     init {
+        if (!LaunchPolicy.driven(activity)) quietGlide(activity)
         // Glide keeps what it decoded across an update, and a packaged picture's address does not say its bytes changed.
         val installed = activity.packageManager.getPackageInfo(activity.packageName, 0).lastUpdateTime
         Glide.with(activity).applyDefaultRequestOptions(RequestOptions().signature(ObjectKey(installed)))

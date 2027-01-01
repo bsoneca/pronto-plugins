@@ -37,6 +37,7 @@ _template: {
 	"app/src/main/kotlin/Vault.kt":        _ @embed(file="template/app/src/main/kotlin/Vault.kt", type=text)
 	"app/src/main/kotlin/Fill.kt":         _ @embed(file="template/app/src/main/kotlin/Fill.kt", type=text)
 	"app/src/main/kotlin/DeviceLog.kt":    _ @embed(file="template/app/src/main/kotlin/DeviceLog.kt", type=text)
+	"app/src/main/kotlin/QuietGlide.kt":   _ @embed(file="template/app/src/main/kotlin/QuietGlide.kt", type=text)
 	"app/src/main/kotlin/FillService.kt":  _ @embed(file="template/app/src/main/kotlin/FillService.kt", type=text)
 	"app/src/main/kotlin/FillActivity.kt": _ @embed(file="template/app/src/main/kotlin/FillActivity.kt", type=text)
 	"app/src/main/res/values/themes.xml":  _ @embed(file="template/app/src/main/res/values/themes.xml", type=text)
@@ -98,6 +99,7 @@ _terminal: {
 	// The autofill's pure half, the same file as the vault's: the terminal asks the same handler.
 	"app/src/main/kotlin/Fill.kt":           _template["app/src/main/kotlin/Fill.kt"]
 	"app/src/main/kotlin/DeviceLog.kt":      _template["app/src/main/kotlin/DeviceLog.kt"]
+	"app/src/main/kotlin/QuietGlide.kt":     _template["app/src/main/kotlin/QuietGlide.kt"]
 	"app/src/test/kotlin/FillTest.kt":       _template["app/src/test/kotlin/FillTest.kt"]
 	"app/src/test/kotlin/AskTest.kt":        _template["app/src/test/kotlin/AskTest.kt"]
 	"app/src/test/kotlin/Cases.kt":          _template["app/src/test/kotlin/Cases.kt"]

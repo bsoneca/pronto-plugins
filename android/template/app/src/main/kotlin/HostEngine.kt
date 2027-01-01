@@ -1,6 +1,5 @@
 package __APPLICATION_ID__
 
-import android.util.Log
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -44,7 +43,7 @@ class HostEngine(
     private val _failure = MutableStateFlow<Throwable?>(null)
     val failure: StateFlow<Throwable?> = _failure
     private val scope = CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, e ->
-        Log.e("pronto", DeviceLog.failure(driven, "engine failed", e))
+        DeviceLog.error(driven, "engine failed", e)
         _failure.value = e
     })
     private lateinit var qjs: QuickJs
@@ -52,7 +51,7 @@ class HostEngine(
     fun start(): Job = scope.launch {
         qjs = QuickJs.create(dispatcher)
         qjs.function("__emitUiAst") { args -> _tree.value = args[0] as String }
-        qjs.function("__log") { args -> DeviceLog.line(driven, args[0] as String, args.drop(1).joinToString(" "))?.let { Log.i("pronto", it) } }
+        qjs.function("__log") { args -> DeviceLog.page(driven, args[0] as String, args.drop(1).joinToString(" ")) }
         qjs.function("__storePut") { args -> requireNotNull(store).put(args[0] as String, args[1] as String, args[2] as String) }
         qjs.function("__storeDrop") { args -> requireNotNull(store).drop(args[0] as String, args[1] as String) }
         qjs.function("__signers") { args -> signers(args[0] as String).joinToString(",") }
@@ -68,7 +67,7 @@ class HostEngine(
             if (screen != null) "screen.js" to "$screen\n;undefined"
             else "lockdown.js" to "lockdown({ errorTaming: \"unsafe\" }); undefined",
         )) {
-            Log.i("pronto", "evaluating $name")
+            DeviceLog.info("evaluating $name")
             qjs.evaluate<Any?>(code, name, false)
         }
     }

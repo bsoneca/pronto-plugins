@@ -439,21 +439,30 @@ cases: {
 		{call: "android.reported", args: ["$"], expect: ["an SVG background of a box with no fixed size | p.a", "mask | p.b"]},
 	]}
 
-	"an exception reaches the device's log through DeviceLog alone, which keeps its text out of a release": {suite: "android", steps: [
-		{call: "android.looseLogs", args: [], expect: []},
-		{call: "android.loose", args: ["Log.e(\"pronto\", \"it failed (again, twice)\", e)"], expect: true},
-		{call: "android.loose", args: ["Log.w(\"pronto\", \"refused: ${e.message}\")"], expect: true},
-		{call: "android.loose", args: ["Log.w(\"pronto\", \"refused: $e\")"], expect: true},
-		{call: "android.loose", args: ["Log.e(\"pronto\", DeviceLog.failure(driven, \"it failed\", e))"], expect: false},
-		{call: "android.loose", args: ["Log.i(\"pronto\", \"read ${types.size}, ${page.length()} records\")"], expect: false},
+	"only DeviceLog writes to the device's log, so a release's holds what it lets through": {suite: "android", steps: [
+		{call: "android.logsPastDeviceLog", args: [], expect: []},
+		for line in [
+			#"qjs.function("__native_log") { a -> Log.i("pronto", "${a[0]}: ${a[1]}"); null }"#,
+			#"Log.w("pronto", "PRONTO STORE refused $ns/$k")"#,
+			"import android.util.Log",
+			"import android.util.Log as Trace",
+			"import android.util.*",
+			"android.util.Log.wtf(tag, text)",
+			"println(e)",
+			"e.printStackTrace()",
+			"System.err.write(bytes)",
+		] {call: "android.logsItself", args: [line], expect: [line]},
+		{call: "android.logsItself", args: [#"DeviceLog.warn(driven, "it failed", e)"#], expect: []},
 	]}
-	"a bound hatch's flags are asked as the person signed in, whose session omnishell keeps in localStorage": {suite: "android", steps: [
-		{call: "android.flagsAskedAs", args: [{sub: "u-1"}], expect: "u-1"},
-		{call: "android.flagsAskedAs", args: [{sub: "g-1", guest: true}], expect: "a guest"},
-		{call: "android.flagsAskedAs", args: [{sub: "g-2", acr: "0"}], expect: "a guest", why: "a guest is marked by either claim"},
-		{call: "android.flagsAskedAs", args: [{sub: "u-2", acr: "1"}], expect: "u-2"},
-		{call: "android.flagsAskedAs", args: [null], expect: "a guest", why: "no session"},
-		{call: "android.flagsAskedAs", args: ["not json"], expect: "SyntaxError", why: "a session that cannot be read is a fault, never a guest's"},
+	"a bound hatch's flags are those of the person signed in, whose session omnishell keeps in localStorage": {suite: "android", steps: [
+		{call: "android.flagsAskedAs", args: [[{sub: "u-1"}]], expect: {door: ["u-1"], got: ["u-1"]}},
+		{call: "android.flagsAskedAs", args: [[{sub: "g-1", guest: true}]], expect: {door: ["a guest"], got: ["a guest"]}},
+		{call: "android.flagsAskedAs", args: [[{sub: "g-2", acr: "0"}]], expect: {door: ["a guest"], got: ["a guest"]}, why: "a guest is marked by either claim"},
+		{call: "android.flagsAskedAs", args: [[{sub: "u-2", acr: "1"}]], expect: {door: ["u-2"], got: ["u-2"]}},
+		{call: "android.flagsAskedAs", args: [["not json"]], expect: {door: [], got: ["SyntaxError"]}, why: "a session that cannot be read is a fault, never a guest's"},
+		{call: "android.flagsAskedAs", args: [[{sub: "u-1"}, {sub: "u-1"}, null, {sub: "u-2"}]], expect: {door: ["u-1", "a guest", "u-2"], got: ["u-1", "u-1", "a guest", "u-2"]}, why: "asked once for each: the same person, signed out, then another"},
+		{call: "android.flagsAskedAs", args: [[{sub: "u-1"}, {sub: "u-2"}], true], expect: {door: ["u-1", "u-2"], got: ["u-2", "u-2"]}, why: "an answer that comes after the person changed is not used"},
+		{call: "android.flagsAskedAs", args: [[{sub: "u-1"}, "not json"], true], expect: {door: ["u-1"], got: ["SyntaxError", "SyntaxError"]}},
 	]}
 	"the session a page holds is a guest's by either claim that marks one": {suite: "android", steps: [
 		{call: "android.sessionOf", args: [{sub: "g-1", guest: true}], expect: {id: "g-1", guest: true}},

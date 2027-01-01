@@ -26,13 +26,18 @@ class Program(private val context: Context) {
     val autofill: Autofill? = assets.list("").orEmpty().takeIf { "autofill.json" in it }
         ?.let { Autofill(JSONObject(asset("autofill.json"))) }
 
+    companion object {
+        // A debug build, whose log has the page's text (DeviceLog).
+        fun driven(context: Context) = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+    }
+
     fun engine(store: RowStore, withScreen: Boolean) = HostEngine(
         ses, host, handlers, shell,
         if (withScreen) screen else null,
         deviceTables.associateWith(store::load),
         store,
         { Signer.of(context.packageManager, it) },
-        context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
+        driven(context),
     )
 
     private fun asset(name: String) = assets.open(name).bufferedReader().use { it.readText() }

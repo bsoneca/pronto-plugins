@@ -43,27 +43,35 @@ const repeat = (fn, ms) => { const t = setInterval(fn, ms); return () => clearIn
 /**
  * The door's flags as one `{key: boolean}`, through the remote evaluation protocol at /ofrep/ on the app's own
  * origin (the web's first paint asks the same bulk route), with the account's token when the page holds one.
- * Asked once per process: every bound hatch shares the answer. A door that does not answer, or answers what is
- * not a list of flags, rejects, and the hatch reports it; it is never read as every flag off.
+ * Asked once for each token: every bound hatch shares the answer until the person changes, and one that comes after
+ * that is asked again. A door that does not answer, or answers what is not a list of flags, rejects, and the hatch
+ * reports it; it is never read as every flag off.
  */
 let asked = null;
-export function ofrepFlags() {
-  asked ??= (async () => {
-    const who = session();
-    const token = who && !who.guest && who.id ? who.token : null;
-    const r = await fetch("/ofrep/v1/evaluate/flags", {
-      method: "POST",
-      headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: '{"context":{}}',
-    });
-    if (!r.ok) throw new Error(`flags could not be read: ${r.status}`);
-    const list = (await r.json())?.flags;
-    if (!Array.isArray(list)) throw new Error("flags answered something that is not a list of flags");
-    return Object.fromEntries(list.map((f) => [f.key, f.value === true]));
-  })();
+export async function ofrepFlags() {
+  const token = flagsToken();
+  if (asked?.token !== token) asked = { token, flags: askFlags(token) };
   const mine = asked;
-  mine.catch(() => { if (asked === mine) asked = null; });
-  return mine;
+  const flags = await mine.flags.catch((e) => {
+    if (asked === mine) asked = null;
+    if (flagsToken() === token) throw e;
+  });
+  return flagsToken() === token ? flags : ofrepFlags();
+}
+const flagsToken = () => {
+  const who = session();
+  return who && !who.guest && who.id ? who.token : null;
+};
+async function askFlags(token) {
+  const r = await fetch("/ofrep/v1/evaluate/flags", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: '{"context":{}}',
+  });
+  if (!r.ok) throw new Error(`flags could not be read: ${r.status}`);
+  const list = (await r.json())?.flags;
+  if (!Array.isArray(list)) throw new Error("flags answered something that is not a list of flags");
+  return Object.fromEntries(list.map((f) => [f.key, f.value === true]));
 }
 
 // The Android terminal's navigator says so (the phone hatch asks the same); anywhere else a bound hatch has no door to ask.

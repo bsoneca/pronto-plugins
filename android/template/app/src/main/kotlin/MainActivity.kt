@@ -1,7 +1,6 @@
 package __APPLICATION_ID__
 
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -26,6 +25,7 @@ import com.yandex.div.json.expressions.ExpressionResolver
 import com.yandex.div2.DivAction
 import com.yandex.div2.DivData
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -46,8 +46,9 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         // A vault's screen stays out of screenshots and the recents thumbnail,
         // except in a debug build, whose screenshots are the journal's evidence.
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) {
+        if (!Program.driven(this)) {
             window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+            quietGlide(this)
         }
         val configuration = DivConfiguration.Builder(GlideDivImageLoader(this))
             .actionHandler(object : DivActionHandler() {
@@ -113,8 +114,10 @@ class MainActivity : AppCompatActivity() {
                     started.tree.collect { if (it.isNotEmpty()) show(JSONObject(it)) }
                 }
                 started.start()
-            } catch (e: Locked) {
-                show(locked(e))
+            } catch (e: Exception) {
+                ensureActive()
+                DeviceLog.warn(Program.driven(this@MainActivity), "the vault was not opened", e)
+                show(locked(e as? Locked ?: Locked("The vault could not be opened: ${e.message}")))
             }
         }
     }

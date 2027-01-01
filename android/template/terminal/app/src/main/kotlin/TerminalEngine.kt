@@ -7,7 +7,6 @@ import android.icu.text.NumberFormat
 import android.icu.text.PluralRules
 import android.icu.util.TimeZone
 import android.icu.util.ULocale
-import android.util.Log
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.CompletableDeferred
@@ -136,7 +135,7 @@ class TerminalEngine(
     private val _failure = MutableStateFlow<Throwable?>(null)
     val failure: StateFlow<Throwable?> = _failure
     private val scope = CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, e ->
-        Log.e("pronto", DeviceLog.failure(driven, "terminal failed", e))
+        DeviceLog.error(driven, "terminal failed", e)
         _failure.value = e
     })
     private val timers = ConcurrentHashMap<Long, Job>()
@@ -171,7 +170,7 @@ class TerminalEngine(
     }
 
     private fun bridge() {
-        qjs.function("__native_log") { a -> DeviceLog.line(driven, a[0] as String, a[1] as String)?.let { Log.i("pronto", it) } }
+        qjs.function("__native_log") { a -> DeviceLog.page(driven, a[0] as String, a[1] as String) }
         qjs.function("__native_emit") { a -> _tree.value = a[0] as String }
         qjs.function("__native_audio") { a ->
             audio.request((a[0] as Number).toLong(), a[1] as String, (a[2] as Number).toLong(), (a[3] as Number).toLong())
@@ -192,7 +191,7 @@ class TerminalEngine(
         qjs.function("__native_exit") { _ -> onExit() }
         qjs.function("__native_open") { a ->
             val url = a[0] as String
-            if (OpenPolicy.allows(url, ownScheme)) onOpen(url) else Log.w("pronto", "open refused: an address with the scheme \"${url.substringBefore(':', "").take(20)}\"")
+            if (OpenPolicy.allows(url, ownScheme)) onOpen(url) else DeviceLog.warn("open refused: an address whose scheme the host does not open${DeviceLog.name(driven, "(${url.substringBefore(':', "").take(20)})")}")
             null
         }
         qjs.function("__native_pdf") { a -> onPdf(Base64.getUrlDecoder().decode(a[0] as String)); null }
@@ -241,7 +240,7 @@ class TerminalEngine(
             try {
                 call("__onPasskey", "$id", "true", JSONObject.quote(Passkeys.run(context, actor, base, kind, options)))
             } catch (e: Exception) {
-                Log.w("pronto", DeviceLog.failure(driven, "passkey $kind refused", e))
+                DeviceLog.warn(driven, "passkey $kind refused", e)
                 val name = (e as? Passkeys.Refused)?.name ?: "NotAllowedError"
                 call("__onPasskey", "$id", "false", JSONObject.quote(JSONObject().put("name", name).put("message", e.message ?: name).toString()))
             }
@@ -369,7 +368,7 @@ class TerminalEngine(
                     runCatching { kept.writeBytes(bytes) }
                 }
             qjs.evaluate<Any?>(code)
-            Log.i("pronto", "evaluated $name in ${System.currentTimeMillis() - began} ms")
+            DeviceLog.info("evaluated $name in ${System.currentTimeMillis() - began} ms")
         }
         // The host-DOM hatches the shell declares are modules the interpreter imports by their address
         // on the web (shell/hatches/...): bundle.ts made each one module (modules/hatches/...), its own

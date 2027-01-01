@@ -62,7 +62,7 @@ object Drawn {
         check(part.outputStream().use { picture.compress(Bitmap.CompressFormat.PNG, 100, it) }) { "the picture could not be written" }
         check(part.renameTo(file)) { "the picture could not be kept" }
         file
-    }.onFailure { android.util.Log.w("pronto", DeviceLog.failure(LaunchPolicy.driven(context), "a picture was not drawn", it)) }.getOrNull()
+    }.onFailure { DeviceLog.warn(LaunchPolicy.driven(context), "a picture was not drawn", it) }.getOrNull()
 
     private fun source(context: Context, base: String, src: String): ByteArray {
         if (src.startsWith("data:")) {

@@ -16,6 +16,7 @@ const pkg = `dev.pronto.${name.replaceAll('-', '_')}`;
 const screen = path.join(app, 'src/main/kotlin', pkg.replaceAll('.', '/'), 'Screen.kt');
 if (!fs.existsSync(screen)) throw Error('Only the terminal mode is drawn by React Native');
 fs.writeFileSync(screen, fs.readFileSync(path.join(__dirname, 'Screen.kt'), 'utf8').replace('__APPLICATION_ID__', pkg));
+fs.rmSync(path.join(path.dirname(screen), 'QuietGlide.kt')); // Fresco draws the pictures, and Glide is not in the build
 replace('src/main/AndroidManifest.xml', '<application', '<application android:name=".TerminalApplication"');
 const version = require('./package.json').dependencies['react-native'];
 fs.cpSync(path.join(__dirname, 'jni'), path.join(app, 'src/main/jni'), {recursive: true});
