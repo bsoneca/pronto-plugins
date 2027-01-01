@@ -20,7 +20,7 @@ Walked live on 2026-12-06 against pronto, from #806's branch before #801 and #81
 | FLOW-6 | pass, after a fix | `why <KEY>` threw on #806's branch, which had introduced the fault; fixed there before the merge. |
 | FLOW-7 | pass | "none idle". |
 | FLOW-8 | pass | The role shares add up to 100.0%, the same on the page as in the JSON. |
-| FLOW-9 | pass | Release runs, one app at a time: ume-rental, 0 against 0, says "too few to compare"; studio, 9 against 7, gives a delta. Both were checked with the snapshot's functions on live runs, not through the verb. In the full read the pull request and issue comparisons said "partial data: not compared". |
+| FLOW-9 | pass | Release runs, one app at a time: one with no runs, 0 against 0, says "too few to compare"; studio, 9 against 7, gives a delta. Both were checked with the snapshot's functions on live runs, not through the verb. In the full read the pull request and issue comparisons said "partial data: not compared". |
 | FLOW-10 | fails in part | A missing source is named, the rest is shown and the exit is 1. But "59 of 146 released" did not say that 49 issues' pull requests were unread, and with no board the verdict said "nothing reached Merged, Live or Done", marked partial, though nothing had been read (PRONTO-3132). |
 | FLOW-11 | pass | Markup and control characters put into a live snapshot reached neither the page nor the terminal. |
 | FLOW-12 | pass | One verdict on both, "as of 16:01 BRT". |

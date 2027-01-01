@@ -11,7 +11,7 @@ import "list"
 // Bonk Chess's tables and events the design names (docs/pronto-api.md).
 _apiAppWords: [
 	"aprende", "birosca", "bonk", "brawl", "battlechess", "chess", "giselle", "guestbook", "mamaco", "openfoodfacts",
-	"prontokeep", "prontoweeper", "reclaim", "solitaire", "starfall", "studio", "ume", "rental",
+	"prontokeep", "prontoweeper", "reclaim", "solitaire", "starfall", "studio",
 	"player_card", "player_game", "offer_draw", "accept_draw", "decline_draw", "resign",
 ]
 

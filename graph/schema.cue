@@ -11,7 +11,7 @@ package graph
 }
 
 #Part: {
-	// Paths left out of the closure, with what is under them: plugins/ume, for a part that only reads
+	// Paths left out of the closure, with what is under them: plugins/acme, for a part that only reads
 	// the plugin's file below.
 	except?: [...#Path]
 	// Paths added: a file, a folder, or `.` for the whole tree.
