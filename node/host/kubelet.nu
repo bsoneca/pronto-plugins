@@ -18,11 +18,12 @@
 #   is down after a crash) is the earlier run's to finish: it waits for the kubelet and, if it does not take the file,
 #   rolls back from the same backup. The marker's existence is what says so; a value other than had or none stops the
 #   rollback with the marker kept;
+# - the node's name is found first, from the host's addresses (find-own-node), and a list of nodes that was read and does not name
+#   exactly one node refuses while this run has written and restarted nothing (an API server that does not answer is an unreadable read);
 # - only a configz that was read and differs restarts k3s: an unreadable one (the request failed, or answered nothing,
 #   or not a kubelet config) is retried, then the run stops without restarting.
 #
-# It refuses, before writing, when the kubelet's config cannot be read (a wrong KUBECTL, missing rights or a node-name
-# mismatch would otherwise cost two restarts at every run: it is read first, and nothing is restarted unread), when
+# It refuses, before writing, when the kubelet's config cannot be read (a wrong KUBECTL or missing rights would otherwise cost two restarts at every run: it is read first, and nothing is restarted unread), when
 # another file under /etc/rancher/k3s/config.yaml{,.d}, the k3s unit (systemctl cat k3s) or its environment files holds
 # kubelet-arg (it would replace or be replaced by ours), when another apply holds the node's lock, and when the node's
 # disks or inodes are already past the new eviction line (a restart into eviction). The lock is a directory beside the
@@ -288,7 +289,6 @@ def host-addrs [ips: string]: nothing -> list<string> {
 # the two answers the node gave.
 export def own-node-name [ips: string, nodes: string]: nothing -> string {
 	let mine = (host-addrs $ips)
-	if ($mine | is-empty) { error make {msg: "this host's addresses could not be read: ip printed no address but loopback"} }
 	let rows = ($nodes | lines | where {|l| ($l | str trim) != "" } | each {|l|
 		let p = ($l | split row "\t")
 		{name: ($p | get 0 | str trim), addrs: ($p | get -o 1 | default "" | split row " " | where {|a| $a != "" })}
@@ -337,7 +337,8 @@ def known-node [node: string, name: string, marked: bool, pending: string]: noth
 	$f.name
 }
 
-# The kubelet's config as it reports it: {state: "match" | "differs" | "unreadable", said}. Unreadable is a failed
+# The kubelet's config as it reports it: {state: "match" | "differs" | "unreadable" | "refused", said, name}. Refused is the node lookup
+# (find-own-node) naming no single node: read-settled says whether it ends the read. Unreadable is a failed
 # request, an empty answer, or one that is not a kubelet config; none of them is a kubelet that took the args. It is
 # the target node's own (by the name find-own-node found for it, on the first read that can), never the first one listed.
 def read-configz [node: string, name: string, want: record]: nothing -> record {
@@ -588,21 +589,22 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 	let read_lim = {|what| span $clock $what $limits.read }
 	# The rollback's wait is built for the name the run knows by then ("" when it does not: found by the wait's own reads).
 	let make_rollback = {|nm|
-	let answers = {||
-		let r = (read-settled $node $nm $want $polls $pause $lock (span $clock "rollback" $limits.rollback) false)
-		if ($r | get -o timedout | default false) {
-			# What is on disk depends on whether there was a previous file: the marker says (rollback-had or rollback-none).
-			# A marker read that fails never replaces this message; only ssh failing to start does, because sh throws. ssh's own failure (255)
-			# starts the message as an ssh failure, so the run makes no further login.
-			let m = (sh $node $"cat '($pending)'")
-			let phase = ($m.stdout | str trim)
-			let left = (if $m.exit_code != 0 { $"what is on disk could not be read \(($m.stderr | str trim)\): check ($pending) and ($prev) by hand" } else if $phase == "rollback-had" { $"the previous file is back and ($pending) and ($prev) are kept" } else if $phase == "rollback-none" { $"the new file is removed \(there was no previous file\) and ($pending) is kept" } else { $"the marker holds ($phase | to json --raw), so what is on disk is not known: check ($pending) and ($prev) by hand" })
-			let head = (if $m.exit_code == 255 { "ssh failed, stopping: " } else { "" })
-			error make {msg: $"k3s-kubelet: ($head)the rollback ran out of time \(its limit is ($limits.rollback)\): k3s was restarted, but the kubelet was not seen answering \(($r.said)\); ($left): apply again once k3s is up"}
+		let answers = {||
+			let r = (read-settled $node $nm $want $polls $pause $lock (span $clock "rollback" $limits.rollback) false)
+			if ($r | get -o timedout | default false) {
+				# What is on disk depends on whether there was a previous file: the marker says (rollback-had or rollback-none).
+				# A marker read that fails never replaces this message; only ssh failing to start does, because sh throws. ssh's own failure (255)
+				# starts the message as an ssh failure, so the run makes no further login.
+				let m = (sh $node $"cat '($pending)'")
+				let phase = ($m.stdout | str trim)
+				let left = (if $m.exit_code != 0 { $"what is on disk could not be read \(($m.stderr | str trim)\): check ($pending) and ($prev) by hand" } else if $phase == "rollback-had" { $"the previous file is back and ($pending) and ($prev) are kept" } else if $phase == "rollback-none" { $"the new file is removed \(there was no previous file\) and ($pending) is kept" } else { $"the marker holds ($phase | to json --raw), so what is on disk is not known: check ($pending) and ($prev) by hand" })
+				let head = (if $m.exit_code == 255 { "ssh failed, stopping: " } else { "" })
+				error make {msg: $"k3s-kubelet: ($head)the rollback ran out of time \(its limit is ($limits.rollback)\): k3s was restarted, but the kubelet was not seen answering \(($r.said)\); ($left): apply again once k3s is up"}
+			}
+			if $r.state == "unreadable" { print --stderr $"k3s-kubelet: the kubelet was not seen answering after the rollback's restart: ($r.said)" }
+			$r.state != "unreadable"
 		}
-		$r.state != "unreadable"
-	}
-	k3s-apply roll-backer "k3s-kubelet" "kubelet" $node $live $"($root)($dir)/registries.yaml.pending" "registries.nu" $restart $answers
+		k3s-apply roll-backer "k3s-kubelet" "kubelet" $node $live $"($root)($dir)/registries.yaml.pending" "registries.nu" $restart $answers
 	}
 	# An earlier apply's marker: the node is looked up once before anything is finished. A list that was read and does not name this node
 	# refuses here, before any restart (this run has changed nothing); an API server that does not answer lets the rollback go on.
@@ -643,8 +645,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 			}
 			if $r.state == "differs" {
 				print "the kubelet does not run with it yet"
-				$name = (known-node $node $name $marked $pending)
-		if not (preflight $node $name $k $root) { return {code: 1} }
+				if not (preflight $node $name $k $root) { return {code: 1} }
 				$restarted = (if (do $restart) { "restarted" } else { "failed" })
 			}
 		} else {
@@ -656,8 +657,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 			$name = $r.name
 			if $r.state == "differs" {
 				print "an earlier apply installed the file but the kubelet does not run it: restarting"
-				$name = (known-node $node $name $marked $pending)
-		if not (preflight $node $name $k $root) { return {code: 1} }
+				if not (preflight $node $name $k $root) { return {code: 1} }
 				$restarted = (if (do $restart) { "restarted" } else { "failed" })
 			}
 		}
@@ -736,7 +736,11 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 	for _ in 1..$polls {
 		beat $node $lock
 		$last = (read-configz $node $name $want)
-		if $last.state == "refused" { $last = ($last | update state "unreadable") }
+		# A refusal ends the run while it has written and restarted nothing; after that it is one more unreadable read.
+		if $last.state == "refused" {
+			if not $installed and $restarted == "no" { refusal $last.said $marked $pending }
+			$last = ($last | update state "unreadable")
+		}
 		$name = $last.name
 		if $last.state == "match" {
 			print "the kubelet runs with #Host's args"
