@@ -16,6 +16,7 @@
 // (globalThis.__prontoErrorDetail, set by pronto-errors), also a redacted message, its
 // top script frames, a browser tag and the screen it happened on, which the collector
 // redacts again and writes as a log line (prod-watch).
+// An error restored from the previous page is always sent with its name only.
 
 const ENDPOINT = "__ENDPOINT__";
 const READER = ["click", "dblclick", "change", "submit", "keydown", "drop"];

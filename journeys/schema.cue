@@ -752,7 +752,8 @@ _journeysHours: {
 			// A beacon can be delivered twice: the same session, instant and error. A page that closes sends its queue
 			// and keeps it, and the kept copy of an error carries no message (the page cannot tell yet whether the
 			// detail flag is on), so the message is no part of the match and the first copy to arrive is the one kept.
-			// Two different errors of one name in one millisecond count as one; with the flag off they always did.
+			// Two different errors of one name and kind in one millisecond count as one; with the flag off they always did, and with
+			// it on they now do too: one log line, accepted. If the bare copy arrives first, the message is lost.
 			errors_once: {
 				type:   "dedupe"
 				inputs: ["errors_per_session"]
