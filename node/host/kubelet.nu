@@ -307,7 +307,7 @@ def find-own-node [node: string]: nothing -> record {
 	let script = ("ip -o addr show | awk '{sub(\"/.*\", \"\", $4); print $4}'; echo '--'; " + $kubectl + " get nodes --request-timeout=10s -o jsonpath='{range .items[*]}{.metadata.name}{\"\\t\"}{range .status.addresses[*]}{.address}{\" \"}{end}{\"\\n\"}{end}'")
 	let r = (sh $node $script --plain)
 	if $r.exit_code == 255 { error make {msg: $"k3s-kubelet: ssh failed, stopping: ($r.stderr | str trim)"} }
-	if $r.exit_code != 0 { return {unreadable: $"the nodes could not be listed: ($r.stderr | str trim)"} }
+	if $r.exit_code != 0 { return {unreadable: $"the request failed \(the nodes could not be listed\): ($r.stderr | str trim)"} }
 	let parts = ($r.stdout | split row "\n--\n")
 	if ($parts | length) != 2 or ($parts | get 1 | str trim) == "" { return {unreadable: $"the API server listed no node: ($r.stdout | str trim | to json --raw)"} }
 	{name: (own-node-name ($parts | get 0) ($parts | get 1))}
