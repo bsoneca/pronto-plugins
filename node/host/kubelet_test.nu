@@ -72,6 +72,7 @@ def main [] {
 	test_every_call_has_a_deadline
 	test_the_run_reads_the_node_its_own_kubelet_runs_on
 	test_a_node_that_cannot_be_told_is_refused_before_anything_changes
+	test_a_dead_api_server_is_an_unreadable_read_and_the_name_is_found_when_it_answers
 	print "\nAll node kubelet tests passed."
 }
 
@@ -341,7 +342,7 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	do $nshim ip 'printf "%b\n" "${HOST_IPS-1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 10.0.0.1/24 brd 10.0.0.255 scope global eth0}"'
 	do $nshim timeout 'd=$(dirname "$0")/..; echo "$*" >>"$d/timeout.log"; shift; exec "$@"'
 	do $nshim df '[ "$DF_PCT" = -1 ] && exit 0; case "$*" in *-Pi*) p=$DFI_PCT;; *containerd*) p=$DF_IMG_PCT;; *) p=$DF_PCT;; esac; echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/x 100 $p 100 ${p}% /"'
-	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; if [ "$MODE" = slowok ]; then echo $((n+1)) >"$d/kcount"; if [ "$n" -ge 2 ]; then cat "$d/configz.new"; else cat "$d/configz.old"; fi; exit 0; fi; case "$MODE" in noapi|ssh255marker) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ "$MODE" != lostlock ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *"get nodes"*) printf "%b\n" "${NODES-node1\t10.0.0.1 node1}";; *status.capacity*) echo "${CAPACITY-4|4294967296}";; *field-selector*) echo "${REQS-}";; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac; true'
+	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = nodesdown ] && ! grep -q "^restart" "$d/systemctl.log" 2>/dev/null; then exit 1; fi; if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; if [ "$MODE" = slowok ]; then echo $((n+1)) >"$d/kcount"; if [ "$n" -ge 2 ]; then cat "$d/configz.new"; else cat "$d/configz.old"; fi; exit 0; fi; case "$MODE" in noapi|ssh255marker) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ "$MODE" != lostlock ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *"get nodes"*) case "$MODE" in noapi|ssh255marker) exit 1;; empty) exit 0;; nodesflaky) n=$(cat "$d/ncount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/ncount"; [ "$n" -ge 1 ] || exit 1;; nodesdown) grep -q "^restart" "$d/systemctl.log" 2>/dev/null || exit 1;; esac; printf "%b\n" "${NODES-node1\t10.0.0.1 node1}";; *status.capacity*) echo "${CAPACITY-4|4294967296}";; *field-selector*) echo "${REQS-}";; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac; true'
 
 	"" | save --raw ($dir | path join systemctl.log)
 	let img = if $df_img == -2 { $df } else { $df_img }
@@ -1010,7 +1011,6 @@ def test_a_node_that_cannot_be_told_is_refused_before_anything_changes [] {
 		[what envs said];
 		["no node has its address" {NODES: "a\t10.0.0.7 a", HOST_IPS: $one} "none of the nodes the API server lists has an address this host has"]
 		["two nodes have an address it has" {NODES: "a\t10.0.0.1 a\nb\t10.0.0.1 b", HOST_IPS: $one} "a, b all have an address this host has"]
-		["no node is listed" {NODES: "", HOST_IPS: $one} "nodes: none"]
 		["it has no address" {NODES: "a\t10.0.0.1 a", HOST_IPS: "1: lo    inet 127.0.0.1/8 scope host lo"} "none of the nodes"]
 	]
 	for c in $cases {
@@ -1022,4 +1022,29 @@ def test_a_node_that_cannot_be_told_is_refused_before_anything_changes [] {
 		assert (not ($r.kubectl | str contains "configz")) $"($c.what): the kubelet was read"
 		assert equal $r.lock false
 	}
+}
+
+def test_a_dead_api_server_is_an_unreadable_read_and_the_name_is_found_when_it_answers [] {
+	print "test a dead API server is an unreadable read (no restart without a marker, the rollback with one), and the name is found when it answers..."
+	# No marker: the read is unreadable like a configz that fails, so the run ends with code 1 and nothing changed.
+	for mode in [noapi empty] {
+		let r = (scenario $mode {live: "old: file\n"})
+		assert equal [$r.code $r.live $r.restarts $r.pending] [1 "old: file\n" 0 null] $mode
+	}
+	# A list with no node in it is the same: the API server is not answering yet.
+	let none = (scenario ok {live: "old: file\n"} --envs {NODES: ""})
+	assert equal [$none.code $none.live $none.restarts] [1 "old: file\n" 0]
+	# A failed listing once, then it answers: the next poll reads on and the run restarts k3s once, as with a node that was always there.
+	let flaky = (scenario nodesflaky {live: "old: file\n"})
+	assert equal [$flaky.code $flaky.live $flaky.restarts] [0 (desired) 1]
+	assert str contains $flaky.kubectl "/api/v1/nodes/node1/proxy/configz"
+	# The marker and a dead API: the rollback runs (the same as the run without a name, on either marker).
+	for m in ["had" "rollback-had"] {
+		let r = (scenario noapi {live: (desired), pending: $"($m)\n", prev: "good: file\n"})
+		assert equal [$r.code $r.live $r.restarts] [1 "good: file\n" 1] $m
+	}
+	# The API is down until the rollback's restart: the name is first found after it, and the previous file is back, the marker cleared.
+	let late = (scenario nodesdown {live: (desired), pending: "had\n", prev: "good: file\n"} --polls 3)
+	assert equal [$late.live $late.restarts $late.pending $late.prev] ["good: file\n" 1 null null]
+	assert str contains $late.kubectl "/api/v1/nodes/node1/proxy/configz"
 }

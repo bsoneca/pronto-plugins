@@ -684,8 +684,7 @@ so a bound every node needs is written here once, with defaults, and each reposi
   `had` or `none` stops the rollback with everything kept); an unreadable configz (a failed request, an empty answer) restarts nothing
   unless a marker is waiting; a rollback restarts k3s and checks the kubelet answers, or keeps the marker. `maxPods` has no default: a default
   would write k3s's 110 over a node that runs more. `KUBECTL` (the kubectl the node's shell runs, with its kubeconfig) is set by the caller.
-  It finds its own node first, by the addresses the host has (never by its hostname: k3s lowercases it and `--node-name` sets any name), and refuses
-  (nothing changed) unless exactly one node the API server lists has one. It then reads that node's own configz, and refuses (nothing changed) when it
+  It finds its own node with its first read of the kubelet's config, by the addresses the host has (never by its hostname: k3s lowercases it and `--node-name` sets any name). The API server not answering, or listing no node, is an unreadable read like a configz that fails (retried within the same limits; with an earlier apply's marker the rollback still runs); a list that names no node with an address the host has, or several, refuses (nothing changed). It then reads that node's own configz, and refuses (nothing changed) when it
   cannot: a wrong `KUBECTL` or missing rights would otherwise cost two restarts at every run (worst case an apply restarts k3s twice, for the new file and for a rollback;
   an unreadable kubelet costs none). It takes a lock (a directory holding the node's boot id, touched at every poll and restart; taken over after a
   reboot or when untouched for twice the longest gap), refuses when another file under `/etc/rancher/k3s/config.yaml{,.d}`, the k3s unit or its

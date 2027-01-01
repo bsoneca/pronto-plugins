@@ -299,21 +299,43 @@ export def own-node-name [ips: string, nodes: string]: nothing -> string {
 }
 
 # Asks the node for the two answers own-node-name reads, in one login (the ssh is never retried, and a run makes as few as it can).
-def read-own-node [node: string]: nothing -> string {
+# Returns {name} or, when the API server does not answer (a failed request, no node listed: k3s may be down), {unreadable: why}: that is
+# a read like configz, retried and limited the same way, and a rollback still runs. A list that was read but names no node, or several,
+# is an error (a refusal); so is ssh failing (255), which stops the run.
+def find-own-node [node: string]: nothing -> record {
 	let kubectl = $env.KUBECTL
 	let script = ("ip -o addr show | awk '{sub(\"/.*\", \"\", $4); print $4}'; echo '--'; " + $kubectl + " get nodes --request-timeout=10s -o jsonpath='{range .items[*]}{.metadata.name}{\"\\t\"}{range .status.addresses[*]}{.address}{\" \"}{end}{\"\\n\"}{end}'")
 	let r = (sh $node $script --plain)
 	if $r.exit_code == 255 { error make {msg: $"k3s-kubelet: ssh failed, stopping: ($r.stderr | str trim)"} }
-	if $r.exit_code != 0 { error make {msg: $"k3s-kubelet: cannot tell which node this kubelet runs on: the node's addresses and the API server's nodes could not be read: ($r.stderr | str trim): nothing changed"} }
+	if $r.exit_code != 0 { return {unreadable: $"the nodes could not be listed: ($r.stderr | str trim)"} }
 	let parts = ($r.stdout | split row "\n--\n")
-	if ($parts | length) != 2 { error make {msg: $"k3s-kubelet: cannot tell which node this kubelet runs on: the answer is not the two lists asked for: ($r.stdout | str trim | to json --raw): nothing changed"} }
-	own-node-name ($parts | get 0) ($parts | get 1)
+	if ($parts | length) != 2 or ($parts | get 1 | str trim) == "" { return {unreadable: $"the API server listed no node: ($r.stdout | str trim | to json --raw)"} }
+	{name: (own-node-name ($parts | get 0) ($parts | get 1))}
+}
+
+# The node's name for a call that needs it: the one known, or found now. An error when it cannot be found.
+def known-node [node: string, name: string]: nothing -> string {
+	if $name != "" { return $name }
+	let f = (find-own-node $node)
+	if ($f | get -o name) == null { error make {msg: $"k3s-kubelet: cannot tell which node this kubelet runs on: ($f.unreadable): nothing changed"} }
+	$f.name
 }
 
 # The kubelet's config as it reports it: {state: "match" | "differs" | "unreadable", said}. Unreadable is a failed
 # request, an empty answer, or one that is not a kubelet config; none of them is a kubelet that took the args. It is
-# the target node's own (by the name own-node-name found for it), never the first one listed.
+# the target node's own (by the name find-own-node found for it, on the first read that can), never the first one listed.
 def read-configz [node: string, name: string, want: record]: nothing -> record {
+	# The name is found on the first read that can (`name` is "" until then) and comes back with every answer, for the run to keep.
+	mut n = $name
+	if $n == "" {
+		let f = (find-own-node $node)
+		if ($f | get -o name) == null { return {state: "unreadable", said: $f.unreadable, name: ""} }
+		$n = $f.name
+	}
+	read-configz-of $node $n $want | insert name $n
+}
+
+def read-configz-of [node: string, name: string, want: record]: nothing -> record {
 	let kubectl = $env.KUBECTL
 	let r = (sh $node $"($kubectl) get --request-timeout=10s --raw /api/v1/nodes/($name)/proxy/configz" --plain)
 	# 255 is ssh's own failure, not a kubelet that is still starting: it stops the run instead of opening more logins.
@@ -368,11 +390,11 @@ def beat [node: string, lock: any] { k3s-apply beat "k3s-kubelet" $node $lock }
 # then it is unreadable and says which wait ran out of time ($lim.name, of $lim.limit), why the last read was unreadable, and timedout, before
 # it makes another call.
 def read-settled [node: string, name: string, want: record, polls: int, pause: duration, lock: any, lim: any]: nothing -> record {
-	mut r = {state: "unreadable", said: "no read was made"}
+	mut r = {state: "unreadable", said: "no read was made", name: $name}
 	for _ in 1..$polls {
-		if $lim != null and (do $lim.clock.now) >= $lim.at { return {state: "unreadable", said: $"the ($lim.name) ran out of its limit of ($lim.limit); the last read said: ($r.said)", timedout: true} }
+		if $lim != null and (do $lim.clock.now) >= $lim.at { return {state: "unreadable", said: $"the ($lim.name) ran out of its limit of ($lim.limit); the last read said: ($r.said)", timedout: true, name: $r.name} }
 		beat $node $lock
-		$r = (read-configz $node $name $want)
+		$r = (read-configz $node $r.name $want)
 		if $r.state != "unreadable" { break }
 		if $lim == null { sleep $pause } else { do $lim.clock.nap $pause }
 	}
@@ -437,6 +459,7 @@ def preflight [node: string, name: string, k: record, root: string]: nothing -> 
 # Why the reservations do not fit the node, or "" when they do (the pods on it read from the API server, which is refused
 # as an error rather than read as none: a run that cannot see the pods must not restart the only kubelet blind).
 def reserved-refusal [node: string, name: string, k: record]: nothing -> string {
+	let name = (known-node $node $name)
 	let kubectl = $env.KUBECTL
 	let read = {|what, cmd|
 		let r = (sh $node $cmd --plain)
@@ -492,8 +515,8 @@ export def apply-kubelet [k: record, --check, --node: string = "", --root: strin
 def apply-locked [k: record, config: string, lock: any, --check, --node: string = "", --root: string = "", --polls: int = 60, --pause: duration = 2sec, --limits: record = $limits, --clock: any = null]: nothing -> record {
 	let clock = (if $clock == null { {now: {|| date now}, nap: {|d| sleep $d}} } else { $clock })
 	let want = (want-configz $k)
-	# Before anything is read or written: every call below is about this node.
-	let name = (read-own-node $node)
+	# The node's name, found by the first read of the kubelet's config that can (read-configz) and kept from then on.
+	mut name = ""
 	let live = $root + $file
 	let prev = $"($live).prev"
 	let pending = $"($live).pending"
@@ -545,7 +568,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 	# was left.
 	let read_lim = {|what| span $clock $what $limits.read }
 	let answers = {||
-		let r = (read-settled $node $name $want $polls $pause $lock (span $clock "rollback" $limits.rollback))
+		let r = (read-settled $node "" $want $polls $pause $lock (span $clock "rollback" $limits.rollback))
 		if ($r | get -o timedout | default false) {
 			# What is on disk depends on whether there was a previous file: the marker says (rollback-had or rollback-none).
 			# A marker read that fails never replaces this message; only ssh failing to start does, because sh throws. ssh's own failure (255)
@@ -571,6 +594,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 			if $marked { print $"($pending): an earlier apply was not checked"; return {code: 1} }
 			# The file matching is not the kubelet running it: a file copied in without a restart passes only if configz agrees.
 			let r = (read-settled $node $name $want $polls $pause "" null)
+			$name = $r.name
 			if $r.state != "match" {
 				print --stderr $"k3s-kubelet: the file is as #Host says, but the kubelet does not report #Host's args \(($r.state)\): ($r.said)"
 				return {code: 1}
@@ -581,6 +605,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 		# rename) must reach the rollback below, so there is no early return then.
 		if not $marked {
 			let r = (read-settled $node $name $want $polls $pause $lock (do $read_lim "first read of the kubelet's config"))
+			$name = $r.name
 			if $r.state == "unreadable" {
 				print --stderr $"k3s-kubelet: the kubelet's config could not be read: ($r.said); nothing restarted"
 				return (stopped $r)
@@ -595,6 +620,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 			# (readable, differing), and restarting it is that apply's next step. A kubelet that is down falls through to the wait and
 			# the rollback below.
 			let r = (read-settled $node $name $want $polls $pause $lock (do $read_lim "first read of the kubelet's config"))
+			$name = $r.name
 			if $r.state == "differs" {
 				print "an earlier apply installed the file but the kubelet does not run it: restarting"
 				if not (preflight $node $name $k $root) { return {code: 1} }
@@ -608,6 +634,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 		# mismatch must cost no restart. (With the marker an earlier run's rollback is due, whatever it reads.)
 		if not $marked {
 			let r = (read-settled $node $name $want $polls $pause $lock (do $read_lim "first read of the kubelet's config"))
+			$name = $r.name
 			if $r.state == "unreadable" {
 				print --stderr $"k3s-kubelet: the kubelet's config could not be read: ($r.said); nothing changed"
 				return (stopped $r)
@@ -636,6 +663,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 				return {code: 1}
 			}
 			let again = (read-settled $node $name $want $polls $pause $lock (do $read_lim "read of the kubelet's config after the rewrite"))
+			$name = $again.name
 			if $again.state != "match" {
 				let what = (if $again.state == "unreadable" { "the kubelet's args could not be confirmed" } else { "the kubelet no longer reports #Host's args" })
 				print --stderr $"k3s-kubelet: the file is rewritten, but ($what) \(($again.state)\): ($again.said)"
@@ -672,6 +700,7 @@ def apply-locked [k: record, config: string, lock: any, --check, --node: string 
 	for _ in 1..$polls {
 		beat $node $lock
 		$last = (read-configz $node $name $want)
+		$name = $last.name
 		if $last.state == "match" {
 			print "the kubelet runs with #Host's args"
 			if $changed { kmust (sh $node $settle) $"removing ($pending) and ($prev) \(the kubelet runs the file, but the marker stays: apply again\)" | ignore }
