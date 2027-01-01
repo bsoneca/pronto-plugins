@@ -945,13 +945,17 @@ if (import.meta.main) {
   };
   // A live broker serves a sandbox app only for a tenant it holds in Stripe's sandbox (L1): refused at start, not at the first purchase.
   const sandboxTenants = env("BILLING_SANDBOX_TENANTS"), sandboxKey = env("STRIPE_SANDBOX_SECRET_KEY");
+  const key = env("STRIPE_SECRET_KEY");
   // Off by default: set (by metal.nu --airlock), every Stripe call goes through the airlock's door at
   // this address, which holds the keys, and the broker holds none (PRONTO-135).
   const door = env("STRIPE_DOOR")?.replace(/\/$/, "");
-  // The condition the sandbox broker starts on, and the one checkSandboxApps asks: a tenant pattern alone serves its tenants live.
-  const hasSandbox = Boolean(sandboxKey || (door && sandboxTenants));
+  // A door with no webhook secret on a localhost issuer is the stand-in's (PRONTO-270): the real
+  // Stripe's needs its webhook's secret.
+  const standIn = !key && !env("STRIPE_WEBHOOK_SECRET") && /^https?:\/\/localhost(:\d+)?$/.test(issuer.replace(/\/$/, ""));
+  // The condition the sandbox broker starts on, and the one checkSandboxApps asks: a tenant pattern alone serves its tenants live, and the
+  // stand-in starts one broker and no sandbox whatever the door or the sandbox key say.
+  const hasSandbox = !standIn && Boolean(sandboxKey || (door && sandboxTenants));
   if (settings.appstore) checkSandboxApps(settings.appstore, { issuer, sandboxTenants, hasSandbox, underTest: env("BILLING_UNDER_TEST") });
-  const key = env("STRIPE_SECRET_KEY");
   // While it moves (PRONTO-218): the door beside the broker's own key, each call through the door when
   // its request asked for it (`door`, the tenant's flag for its reader); the key leaves the broker once
   // the flag is on for everyone.
@@ -963,9 +967,6 @@ if (import.meta.main) {
   const asked = <A extends unknown[]>(h: (req: Request, ...rest: A) => Promise<Response>) => doorAsked ? forAccount(h) : tracked(h);
   const client = (k: string | undefined, d: string) =>
     doorAsked ? switched({ direct: stripe({ key: k! }), door: stripe({ door: d }), on: askedDoor }) : door ? stripe({ door: d }) : stripe({ key: k! });
-  // A door with no webhook secret on a localhost issuer is the stand-in's (PRONTO-270): the real
-  // Stripe's needs its webhook's secret.
-  const standIn = !key && !env("STRIPE_WEBHOOK_SECRET") && /^https?:\/\/localhost(:\d+)?$/.test(issuer.replace(/\/$/, ""));
   if (!standIn && (key || door)) {
     const webhookSecret = env("STRIPE_WEBHOOK_SECRET");
     if (!webhookSecret) throw new Error("STRIPE_WEBHOOK_SECRET is required with STRIPE_SECRET_KEY: bin/pronto-billing-broker webhook");

@@ -558,28 +558,40 @@ Deno.test("a sandbox app is served only by a broker that holds its tenant in the
   }
 });
 
-// main.ts started as a process, so what it passes the check as hasSandbox is tested, not only the check. Both exit before they listen: the
-// Deno process may reach no host but the machine's own, and the Stripe and App Store values are made up.
+// main.ts started as a process, so what it passes the check as hasSandbox and underTest is tested, not only the check. Each exits before it
+// listens: the process may reach no host but the machine's own, the Stripe and App Store values are made up, and it is killed after 10 s.
 Deno.test("main.ts refuses a sandbox app with no sandbox broker, and gets past the check with one", async () => {
   const apps = JSON.stringify([{ bundleId: BUNDLE, tenant: A, products: { [PREMIUM]: "analysis" }, sandbox: true }]);
-  const start = async (more: Record<string, string>) => {
+  const start = async (more: Record<string, string | undefined>) => {
+    const env: Record<string, string> = {
+      HOME: Deno.env.get("HOME") ?? "/", PORT: "0", BROKER_ISSUER: "https://broker.invalid", BROKER_SECRET: "s".repeat(32),
+      APPSTORE_APPS: apps, APPSTORE_ROOTS: chain.rootPem, APPSTORE_ISSUER_ID: "i", APPSTORE_KEY_ID: "k", APPSTORE_KEY: key,
+      STRIPE_SECRET_KEY: "sk_test_made_up", STRIPE_WEBHOOK_SECRET: "whsec_made_up", BILLING_SANDBOX_TENANTS: "^https://a\\.example$",
+    };
+    for (const [k, v] of Object.entries(more)) if (v === undefined) delete env[k]; else env[k] = v;
     const out = await new Deno.Command(Deno.execPath(), {
       args: ["run", "--no-config", "--no-prompt", "--allow-env", "--allow-read", "--allow-net=127.0.0.1", new URL("./main.ts", import.meta.url).pathname],
-      clearEnv: true, stdout: "null", stderr: "piped",
-      env: {
-        HOME: Deno.env.get("HOME") ?? "/", PORT: "0", BROKER_ISSUER: "https://broker.invalid", BROKER_SECRET: "s".repeat(32),
-        APPSTORE_APPS: apps, APPSTORE_ROOTS: chain.rootPem, APPSTORE_ISSUER_ID: "i", APPSTORE_KEY_ID: "k", APPSTORE_KEY: key,
-        STRIPE_SECRET_KEY: "sk_test_made_up", STRIPE_WEBHOOK_SECRET: "whsec_made_up", BILLING_SANDBOX_TENANTS: "^https://a\\.example$", ...more,
-      },
+      clearEnv: true, stdout: "null", stderr: "piped", env, signal: AbortSignal.timeout(10_000),
     }).output();
     const said = new TextDecoder().decode(out.stderr);
     if (/Listening on/.test(said)) throw new Error(`the broker listened: ${said}`);
     return { code: out.code, said };
   };
+  const refused = (r: { code: number; said: string }) => r.code !== 0 && /has sandbox: true/.test(r.said);
+  const webhook = (r: { code: number; said: string }) => r.code !== 0 && !/has sandbox: true/.test(r.said) && /needs STRIPE_SANDBOX_WEBHOOK_SECRET/.test(r.said);
   const none = await start({});
-  assertEquals(none.code !== 0 && /sandbox: true/.test(none.said), true, none.said);
+  assertEquals(refused(none), true, none.said);
   const keyed = await start({ STRIPE_SANDBOX_SECRET_KEY: "sk_test_made_up_sandbox" });
-  assertEquals(keyed.code !== 0 && !/sandbox: true/.test(keyed.said) && /needs STRIPE_SANDBOX_WEBHOOK_SECRET/.test(keyed.said), true, keyed.said);
+  assertEquals(webhook(keyed), true, keyed.said);
+  // Through the door with the sandbox's tenants is a sandbox too, though no sandbox key is set.
+  const door = await start({ STRIPE_SECRET_KEY: undefined, STRIPE_DOOR: "http://127.0.0.1:1" });
+  assertEquals(webhook(door), true, door.said);
+  // A localhost issuer is checked unless the harness says it is a test.
+  const local = await start({ BROKER_ISSUER: "http://localhost:28463" });
+  assertEquals(refused(local), true, local.said);
+  // The stand-in (localhost, no key, no webhook secret) starts no sandbox whatever the sandbox key says.
+  const standIn = await start({ BROKER_ISSUER: "http://localhost:28463", STRIPE_SECRET_KEY: undefined, STRIPE_WEBHOOK_SECRET: undefined, STRIPE_SANDBOX_SECRET_KEY: "sk_test_made_up_sandbox" });
+  assertEquals(refused(standIn), true, standIn.said);
 });
 
 Deno.test("the check is skipped only for a localhost issuer under the test harness", () => {
