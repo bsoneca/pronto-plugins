@@ -93,10 +93,17 @@ export async function appstoreConfigFrom(env: (k: string) => string | undefined)
 }
 
 /** A sandbox app (its sandbox purchases count) may be served only by a broker that holds its tenant in Stripe's sandbox too: on a live
- * one, a rehearsal build's free purchases would grant a live tenant's plan. `sandboxTenants` is BILLING_SANDBOX_TENANTS's pattern. */
-export function checkSandboxApps(config: Pick<AppStoreConfig, "apps">, sandboxTenants: RegExp | null): void {
+ * one, a rehearsal build's free purchases would grant a live tenant's plan. `sandboxTenants` is BILLING_SANDBOX_TENANTS's pattern;
+ * a pattern without a sandbox broker (`hasSandbox` false) serves its tenants live, so it holds none. The check is skipped only for a
+ * localhost issuer under the test harness (BILLING_UNDER_TEST is exactly "1"): on any other issuer that variable changes nothing. */
+export function checkSandboxApps(config: Pick<AppStoreConfig, "apps">, o: { issuer: string; sandboxTenants?: string; hasSandbox: boolean; underTest?: string }): void {
+  if (o.underTest === "1" && /^https?:\/\/localhost(:\d+)?$/.test(o.issuer.replace(/\/$/, ""))) return;
+  const pattern = o.sandboxTenants ? new RegExp(o.sandboxTenants) : null;
   for (const a of config.apps) {
-    if (a.sandbox && !(sandboxTenants && sandboxTenants.test(a.tenant))) {
+    if (a.sandbox && pattern && pattern.test(a.tenant) && !o.hasSandbox) {
+      throw new Error(`APPSTORE_APPS ${a.bundleId} has sandbox: true and BILLING_SANDBOX_TENANTS matches its tenant ${a.tenant}, but no sandbox broker starts, so the tenant is served live: set STRIPE_SANDBOX_SECRET_KEY, or STRIPE_DOOR with the sandbox tenants`);
+    }
+    if (a.sandbox && !(pattern && pattern.test(a.tenant))) {
       throw new Error(`APPSTORE_APPS ${a.bundleId} has sandbox: true, but its tenant ${a.tenant} is not one BILLING_SANDBOX_TENANTS holds in the sandbox: a live tenant takes no sandbox purchases`);
     }
   }

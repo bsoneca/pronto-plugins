@@ -944,14 +944,14 @@ if (import.meta.main) {
     appstore: await appstoreConfigFrom(env),
   };
   // A live broker serves a sandbox app only for a tenant it holds in Stripe's sandbox (L1): refused at start, not at the first purchase.
-  if (settings.appstore && !/^https?:\/\/localhost(:\d+)?$/.test(issuer.replace(/\/$/, ""))) {
-    const sandboxed = env("BILLING_SANDBOX_TENANTS");
-    checkSandboxApps(settings.appstore, sandboxed ? new RegExp(sandboxed) : null);
-  }
-  const key = env("STRIPE_SECRET_KEY");
+  const sandboxTenants = env("BILLING_SANDBOX_TENANTS"), sandboxKey = env("STRIPE_SANDBOX_SECRET_KEY");
   // Off by default: set (by metal.nu --airlock), every Stripe call goes through the airlock's door at
   // this address, which holds the keys, and the broker holds none (PRONTO-135).
   const door = env("STRIPE_DOOR")?.replace(/\/$/, "");
+  // The condition the sandbox broker starts on, and the one checkSandboxApps asks: a tenant pattern alone serves its tenants live.
+  const hasSandbox = Boolean(sandboxKey || (door && sandboxTenants));
+  if (settings.appstore) checkSandboxApps(settings.appstore, { issuer, sandboxTenants, hasSandbox, underTest: env("BILLING_UNDER_TEST") });
+  const key = env("STRIPE_SECRET_KEY");
   // While it moves (PRONTO-218): the door beside the broker's own key, each call through the door when
   // its request asked for it (`door`, the tenant's flag for its reader); the key leaves the broker once
   // the flag is on for everyone.
@@ -970,8 +970,6 @@ if (import.meta.main) {
     const webhookSecret = env("STRIPE_WEBHOOK_SECRET");
     if (!webhookSecret) throw new Error("STRIPE_WEBHOOK_SECRET is required with STRIPE_SECRET_KEY: bin/pronto-billing-broker webhook");
     // Which tenants sell in the sandbox, when one is configured: each broker sets aside a notice of the other mode.
-    const sandboxTenants = env("BILLING_SANDBOX_TENANTS"), sandboxKey = env("STRIPE_SANDBOX_SECRET_KEY");
-    const hasSandbox = Boolean(sandboxKey || (door && sandboxTenants));
     let pattern: RegExp;
     const sandboxed = hasSandbox ? (t: string) => pattern.test(t) : undefined;
     const live = await broker({ ...settings, stripe: client(key, `${door}/door/stripe`), webhookSecret, sandboxed });

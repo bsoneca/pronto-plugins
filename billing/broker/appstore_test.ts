@@ -536,17 +536,67 @@ Deno.test("grace is held through the plan's merge and in the read of Apple, and 
 
 Deno.test("a sandbox app is served only by a broker that holds its tenant in the sandbox", () => {
   const app = (sandbox: boolean, tenant = A) => ({ apps: [{ bundleId: BUNDLE, tenant, products: { [PREMIUM]: "analysis" }, sandbox }] });
-  checkSandboxApps(app(false), null); // a live app, on any broker
-  checkSandboxApps(app(true), /^https:\/\/a\.example$/); // a sandboxed tenant's
-  for (const pattern of [null, /^https:\/\/b\.example$/]) {
+  const issuer = "https://broker.example", a = "^https://a\\.example$";
+  checkSandboxApps(app(false), { issuer, hasSandbox: false }); // a live app, on any broker
+  checkSandboxApps(app(true), { issuer, sandboxTenants: a, hasSandbox: true }); // a sandboxed tenant's, on a broker with a sandbox
+  // A pattern that matches the tenant, one that does not, and none; without a sandbox broker (a pattern alone serves its tenants live) none may pass.
+  for (const [sandboxTenants, hasSandbox] of [[undefined, false], [undefined, true], ["^https://b\\.example$", true], [a, false]] as const) {
     try {
-      checkSandboxApps(app(true), pattern);
+      checkSandboxApps(app(true), { issuer, sandboxTenants, hasSandbox });
     } catch (e) {
-      assertEquals(/sandbox: true, but its tenant https:\/\/a\.example is not one BILLING_SANDBOX_TENANTS holds/.test((e as Error).message), true);
+      assertEquals(/has sandbox: true/.test((e as Error).message), true);
+      assertEquals(/is not one BILLING_SANDBOX_TENANTS holds/.test((e as Error).message), sandboxTenants !== a, `${sandboxTenants} ${hasSandbox}`);
       continue;
     }
-    throw new Error(`a sandbox app on a live tenant was accepted (${pattern})`);
+    throw new Error(`a sandbox app on a live tenant was accepted (${sandboxTenants}, sandbox broker ${hasSandbox})`);
   }
+  // A matching pattern with no sandbox broker names what is missing, not the pattern.
+  try {
+    checkSandboxApps(app(true), { issuer, sandboxTenants: a, hasSandbox: false });
+  } catch (e) {
+    assertEquals(/matches its tenant https:\/\/a\.example, but no sandbox broker starts.*STRIPE_SANDBOX_SECRET_KEY/.test((e as Error).message), true);
+  }
+});
+
+// main.ts started as a process, so what it passes the check as hasSandbox is tested, not only the check. Both exit before they listen: the
+// Deno process may reach no host but the machine's own, and the Stripe and App Store values are made up.
+Deno.test("main.ts refuses a sandbox app with no sandbox broker, and gets past the check with one", async () => {
+  const apps = JSON.stringify([{ bundleId: BUNDLE, tenant: A, products: { [PREMIUM]: "analysis" }, sandbox: true }]);
+  const start = async (more: Record<string, string>) => {
+    const out = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "--no-config", "--no-prompt", "--allow-env", "--allow-read", "--allow-net=127.0.0.1", new URL("./main.ts", import.meta.url).pathname],
+      clearEnv: true, stdout: "null", stderr: "piped",
+      env: {
+        HOME: Deno.env.get("HOME") ?? "/", PORT: "0", BROKER_ISSUER: "https://broker.invalid", BROKER_SECRET: "s".repeat(32),
+        APPSTORE_APPS: apps, APPSTORE_ROOTS: chain.rootPem, APPSTORE_ISSUER_ID: "i", APPSTORE_KEY_ID: "k", APPSTORE_KEY: key,
+        STRIPE_SECRET_KEY: "sk_test_made_up", STRIPE_WEBHOOK_SECRET: "whsec_made_up", BILLING_SANDBOX_TENANTS: "^https://a\\.example$", ...more,
+      },
+    }).output();
+    const said = new TextDecoder().decode(out.stderr);
+    if (/Listening on/.test(said)) throw new Error(`the broker listened: ${said}`);
+    return { code: out.code, said };
+  };
+  const none = await start({});
+  assertEquals(none.code !== 0 && /sandbox: true/.test(none.said), true, none.said);
+  const keyed = await start({ STRIPE_SANDBOX_SECRET_KEY: "sk_test_made_up_sandbox" });
+  assertEquals(keyed.code !== 0 && !/sandbox: true/.test(keyed.said) && /needs STRIPE_SANDBOX_WEBHOOK_SECRET/.test(keyed.said), true, keyed.said);
+});
+
+Deno.test("the check is skipped only for a localhost issuer under the test harness", () => {
+  const live = { apps: [{ bundleId: BUNDLE, tenant: A, products: { [PREMIUM]: "analysis" }, sandbox: true }] };
+  const skipped = (issuer: string, underTest?: string) => {
+    try {
+      checkSandboxApps(live, { issuer, sandboxTenants: "^https://a\\.example$", hasSandbox: false, underTest });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  assertEquals(skipped("http://localhost:28463"), false, "a localhost issuer alone is checked");
+  assertEquals(skipped("http://localhost:28463", "1"), true);
+  assertEquals(skipped("http://localhost/", "1"), true);
+  for (const underTest of ["true", "0", ""]) assertEquals(skipped("http://localhost:28463", underTest), false, `BILLING_UNDER_TEST=${underTest}`);
+  for (const issuer of ["https://broker.example", "https://localhost.evil.example", "http://127.0.0.1:1"]) assertEquals(skipped(issuer, "1"), false, `${issuer} is checked though the variable is set`);
 });
 
 // Each link of the chain is verified here with WebCrypto, not by the runtime's X509Certificate (deno 2.5.0, the broker image's, lacks its verify).
