@@ -1373,3 +1373,7 @@ export async function flushOfGone(kind) {
     return { answer, at, quick };
   } finally { release(); await browser.close().catch(() => {}); await server.shutdown(); }
 }
+
+// What an http step's `expect.jsonTypes` finds wrong in an answer (scenarios/answer.ts): the misses, each saying what was wanted and what came back. `json` is the parsed answer, or the text "\u0000none" for an answer that is no JSON.
+import { typeMisses } from "../../harness/files/tests/scenarios/answer.ts";
+export const jsonTypeMisses = (json, want) => typeMisses(json === "\u0000none" ? undefined : json, want);

@@ -31,6 +31,7 @@ import { gpuOutcome, gpuPolicy, PROBE, type GL } from "./scenarios/gpu.ts";
 import { personStrip, signUp, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
 import { whenSession } from "./scenarios/session.ts";
+import { typeMisses } from "./scenarios/answer.ts";
 import { blockedHolds, refuse, type Refused } from "./scenarios/blocked.ts";
 import { follow } from "./scenarios/redirect.ts";
 
@@ -1120,13 +1121,15 @@ export class Run {
     const ask = async (): Promise<[boolean, unknown]> => {
       const res = await send(), text = res.text;
       if (res.away && (h.keep || h.keepText)) return [false, `${res.status} (ended on another origin, whose answer is not kept)`];
-      let json: any = null;
-      try { json = JSON.parse(text); } catch { /* not JSON */ }
+      let json: any = null, isJson = false;
+      try { json = JSON.parse(text); isJson = true; } catch { /* not JSON */ }
       const e = h.expect, s = res.status;
       const texts = Object.entries((h.keepText ?? {}) as Record<string, string>).map(([name, re]) => [name, text.match(new RegExp(re))?.[1]] as const);
+      const misses = e.jsonTypes === undefined ? [] : typeMisses(isJson ? json : undefined, e.jsonTypes);
       const ok = (e.status === undefined || s === e.status) && (!e.refused || s >= 400)
         && (e.length === undefined || (Array.isArray(json) && json.length === e.length))
         && (e.json === undefined || holds(json, await this.fillAll(e.json)))
+        && misses.length === 0
         && (e.has === undefined || (await this.fillAll(e.has) as string[]).every((x) => text.includes(x)))
         && (e.lacks === undefined || (await this.fillAll(e.lacks) as string[]).every((x) => !text.includes(x)))
         && (e.header === undefined || Object.entries(await this.fillAll(e.header) as Record<string, string>).every(([k, v]) => res.headers[k] === v))
@@ -1138,7 +1141,7 @@ export class Run {
       // What a `has` wanted and the answer lacks, and what a `lacks` refused and it holds, said before the text (a failure's first line is what most reports quote): a failure names its own cause (a known gap's `matches` reads it).
       const wanted = e.has === undefined ? [] : (await this.fillAll(e.has) as string[]).filter((x) => !text.includes(x));
       const unwanted = e.lacks === undefined ? [] : (await this.fillAll(e.lacks) as string[]).filter((x) => text.includes(x));
-      const cause = `${wanted.length ? ` [missing: ${wanted.join(", ")}]` : ""}${unwanted.length ? ` [present, refused: ${unwanted.join(", ")}]` : ""}`;
+      const cause = `${wanted.length ? ` [missing: ${wanted.join(", ")}]` : ""}${unwanted.length ? ` [present, refused: ${unwanted.join(", ")}]` : ""}${misses.length ? ` [expected a top-level ${misses.join("; ")}]` : ""}`;
       return [ok, res.away ? `${s} (another origin's answer, not quoted)` : `${s}${cause} ${text.slice(0, e.has || e.lacks ? 1500 : 300)}`];
     };
     if (st.poll) return this.until(`${h.method} ${path}`, t, ask);

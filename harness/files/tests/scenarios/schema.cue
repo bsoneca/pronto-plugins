@@ -357,6 +357,10 @@ _http: {
 			refused?: true // any status from 400 on
 			// What the JSON answer holds, as a subset; for an array, of every element.
 			json?:   _
+			// Top-level fields of the JSON answer that must be there and of this type, whatever their value: a field that is missing,
+			// null, of another type, or only nested is refused. Beside `json`, which compares values, never inside it.
+			jsonTypes?: {[string & !=""]: "string" | "number" | "boolean" | "object" | "array"}
+			if jsonTypes != _|_ {_named: len(jsonTypes) & >=1} // at least one field, enforced without `-c` too
 			length?: int
 			// What the answer's body holds, and what it never does, as text: a crawler's read of a
 			// document, which no script has run.
