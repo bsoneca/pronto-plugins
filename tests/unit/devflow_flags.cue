@@ -98,3 +98,53 @@ cases: "a pending flag takes the verdict of its own app and name": {
 		{call: "flagcases.withVerdicts", args: [[{app: "studio", flag: "a", cases: false}, {app: "studio", flag: "b", cases: true}, {app: "coach", flag: "a", cases: null}, {app: "gone", flag: "x", cases: false}], [{app: "studio", cases: {a: "unit only", b: "production"}}, {app: "coach", cases: {a: "production"}}]], expect: [{app: "studio", flag: "a", cases: "unit only"}, {app: "studio", flag: "b", cases: "production"}, {app: "coach", flag: "a", cases: "production"}, {app: "gone", flag: "x", cases: null}], why: "the same flag name in two apps keeps each app's verdict; one nobody read is unknown"},
 	]
 }
+
+// `flags --new` across runs (devflow/flags.ts watchFlags): what an app could not be read for is still known when it is back.
+// tests/unit/devflow_flags.js newRounds runs the watch once per round on stand-ins and a temporary state folder.
+cases: "an app unavailable for one run reports nothing new when it is back": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.newRounds", args: [[{shop: {a: "pending", b: "drift"}}, {shop: {flags: {a: "pending", b: "drift"}, status: 502}}, {shop: {a: "pending", b: "drift"}}]]},
+		{get: "reported", expect: [["pending:shop/a", "drift:shop/b"], [], []], why: "pending and drift both, the outage being production answering 502: the run it was unavailable reports none, and the run it is back reports none again"},
+	]
+}
+
+cases: "a flag added while the app was unavailable is new when it is back": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.newRounds", args: [[{shop: {a: "pending"}}, {shop: null}, {shop: {a: "pending", c: "pending", d: "drift"}}]]},
+		{get: "reported", expect: [["pending:shop/a"], [], ["pending:shop/c", "drift:shop/d"]], why: "only what the first read never saw"},
+	]
+}
+
+cases: "a flag that leaves a read app and returns is reported again": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.newRounds", args: [[{shop: {a: "pending"}}, {shop: {}}, {shop: {a: "pending"}}]]},
+		{get: "reported", expect: [["pending:shop/a"], [], ["pending:shop/a"]], why: "the app was read in the middle run and had no such flag: leaving is real"},
+	]
+}
+
+cases: "an app unavailable for several runs in a row keeps what was known": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.newRounds", args: [[{shop: {a: "pending", b: "drift"}}, {shop: null}, {shop: null}, {shop: null}, {shop: {a: "pending", b: "drift", e: "pending"}}]]},
+		{get: "reported", expect: [["pending:shop/a", "drift:shop/b"], [], [], [], ["pending:shop/e"]]},
+	]
+}
+
+cases: "one app unavailable changes nothing for the others": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.newRounds", args: [[{shop: {a: "pending"}, blog: {x: "pending"}}, {shop: null, blog: {x: "pending", y: "pending"}}, {shop: {a: "pending"}, blog: {}}, {shop: {a: "pending"}, blog: {x: "pending"}}]]},
+		{get: "reported", expect: [["pending:blog/x", "pending:shop/a"], ["pending:blog/y"], [], ["pending:blog/x"]], why: "blog's own flags are reported by blog's own reads while shop is out; blog leaving and returning is reported; shop's a stays known"},
+	]
+}
+
+cases: "a flag leaves a read app while another app is unavailable": {
+	suite: "devflow"
+	steps: [
+		{call: "flagsexport.newRounds", args: [[{shop: {a: "pending"}, shop2: {x: "pending"}}, {shop: null, shop2: {}}, {shop: {a: "pending"}, shop2: {x: "pending"}}]]},
+		{get: "reported", expect: [["pending:shop/a", "pending:shop2/x"], [], ["pending:shop2/x"]], why: "shop2 was read in the middle run and had no flag: x is reported again, while shop's a, kept for the run it was out, is not (and shop2 is no prefix match of shop)"},
+	]
+}
