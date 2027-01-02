@@ -1738,6 +1738,7 @@ cases: "an http step's jsonTypes holds a top-level field of the answer to a type
 		{call: "harness.jsonTypeMisses", args: [[{value: true}], {value: "boolean"}], expect: ["value: a boolean, but the answer is array, not an object with fields"], why: "a list answer has no top-level field"},
 		{call: "harness.jsonTypeMisses", args: [null, {value: "boolean"}], expect: ["value: a boolean, but the answer is null, not an object with fields"], why: "the JSON `null`"},
 		{call: "harness.jsonTypeMisses", args: ["\u0000none", {value: "boolean"}], expect: ["value: a boolean, but the answer is not JSON"], why: "text that is no JSON has its own sentence"},
+		{call: "harness.jsonTypeMisses", args: [{$parse: "{\"v\":1e999}"}, {v: "string"}], expect: ["v: a string, but it is number Infinity"], why: "a number JSON.stringify would print as null is said as it is"},
 		{call: "harness.jsonTypeMisses", args: [{value: 1, ok: true}, {value: "boolean", ok: "boolean"}], expect: ["value: a boolean, but it is number 1"], why: "each field on its own: only the miss is said"},
 	]
 }
@@ -1770,6 +1771,9 @@ cases: "the runner holds an http step to jsonTypes: what holds passes, and every
 		{call: "harness.declaredRunOutput", args: [["typesMissing"]], holds: {exit: 1}},
 		{keep: "r"},
 		{get: "out", matches: "\\[expected a top-level other: a number, but the answer has no top-level other\\]", why: "only nested"},
+		{call: "harness.declaredRunOutput", args: [["typesAway"]], holds: {exit: 1}, why: "an answer from another origin"},
+		{keep: "r"},
+		{get: "out", matches: "^(?![\\s\\S]*\"value\":false)[\\s\\S]*(another origin's answer, not quoted; wanted jsonTypes value: string)", why: "says what the step wanted, never what the other origin answered"},
 		{call: "harness.declaredRunOutput", args: [["typesNotJson"]], holds: {exit: 1}},
 		{keep: "r"},
 		{get: "out", matches: "\\[expected a top-level value: a boolean, but the answer is not JSON\\]", why: "a text that only says `value: false`"},

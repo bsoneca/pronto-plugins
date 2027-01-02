@@ -6,13 +6,13 @@ export type JsonType = "string" | "number" | "boolean" | "object" | "array";
 const a = (t: string) => `${/^[aeiou]/.test(t) ? "an" : "a"} ${t}`;
 const typeOf = (v: unknown): string => (v === null ? "null" : Array.isArray(v) ? "array" : typeof v);
 
-export function typeMisses(json: unknown, want: Record<string, string>): string[] {
+export function typeMisses(json: unknown, want: Record<string, JsonType>): string[] {
   const top = typeOf(json) === "object";
   return Object.entries(want).flatMap(([field, type]) => {
     if (json === undefined) return [`${field}: ${a(type)}, but the answer is not JSON`];
     if (!top) return [`${field}: ${a(type)}, but the answer is ${typeOf(json)}, not an object with fields`];
     if (!Object.hasOwn(json as object, field)) return [`${field}: ${a(type)}, but the answer has no top-level ${field}`];
     const got = (json as Record<string, unknown>)[field];
-    return typeOf(got) === type ? [] : [`${field}: ${a(type)}, but it is ${typeOf(got)} ${JSON.stringify(got)?.slice(0, 60)}`];
+    return typeOf(got) === type ? [] : [`${field}: ${a(type)}, but it is ${typeOf(got)} ${typeof got === "number" ? String(got) : JSON.stringify(got)?.slice(0, 60)}`];
   });
 }

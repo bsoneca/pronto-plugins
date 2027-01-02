@@ -1177,6 +1177,8 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
       if (flagd && asked) return asked === "f" && flagd === "loaded" ? Response.json({ key: asked, value: true, reason: "STATIC" }) : Response.json({ key: asked, errorCode: "FLAG_NOT_FOUND" }, { status: 404 });
       return page(r);
     });
+    // Another origin (a port of its own) answering as /answer does: an http step asked for its whole address has an answer that is never quoted.
+    const other = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, () => Response.json({ value: false, nested: { other: 1 } }));
     function page(r) { return new Response(
       `<!doctype html><html data-errors><title>x</title><p id=a>x${pages[new URL(r.url).pathname] ?? ""}`, { headers: { "content-type": "text/html" } }); }
     try {
@@ -1219,6 +1221,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         typesJsonHolds: `{accepts: ["accept-x"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/answer", anon: true, expect: {json: {value: false}, jsonTypes: {value: "number"}}}}]}`,
         typesMissing: `{accepts: ["accept-y"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/answer", anon: true, expect: {jsonTypes: {other: "number"}}}}]}`,
         typesNotJson: `{accepts: ["accept-z"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/notjson", anon: true, expect: {jsonTypes: {value: "boolean"}}}}]}`,
+        typesAway: `{accepts: ["accept-aa"], actors: ana: {name: "Ana"}, steps: [{http: {path: "http://127.0.0.1:${other.addr.port}/answer", anon: true, expect: {jsonTypes: {value: "string"}}}}]}`,
         loopEnd: `{accepts: ["accept-h"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/loop"}, {by: "ana", pause: 0.5}]}`,
       };
       await Deno.writeTextFile(`${dir}/app/tests/scenarios/app.cue`, `package scenarios\n#Gestures: {}\nflakes: file: ["true"]\n${appCue}${ids.map((id) => `scenarios: ${id}: ${defs[id]}\n`).join("")}`);
@@ -1256,7 +1259,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         verdict: flagd ? await Deno.readTextFile(`${dir}/verdict.json`).then((t) => JSON.parse(t), () => null) : null,
         records: flagd ? await recordsUnder(`${dir}/home/.cache/pronto/scenarios`) : [],
       };
-    } finally { await server.shutdown(); await Deno.remove(dir, { recursive: true }).catch(() => {}); }
+    } finally { await server.shutdown(); await other.shutdown(); await Deno.remove(dir, { recursive: true }).catch(() => {}); }
   })();
   declaredRuns.set(key, run);
   return run;
@@ -1385,4 +1388,4 @@ export async function flushOfGone(kind) {
 
 // What an http step's `expect.jsonTypes` finds wrong in an answer (scenarios/answer.ts): the misses, each saying what was wanted and what came back. `json` is the parsed answer, or the text "\u0000none" for an answer that is no JSON.
 import { typeMisses } from "../../harness/files/tests/scenarios/answer.ts";
-export const jsonTypeMisses = (json, want) => typeMisses(json === "\u0000none" ? undefined : json, want);
+export const jsonTypeMisses = (json, want) => typeMisses(json === "\u0000none" ? undefined : json?.$parse !== undefined ? JSON.parse(json.$parse) : json, want);

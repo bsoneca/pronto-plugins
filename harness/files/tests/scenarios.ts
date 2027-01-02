@@ -1142,7 +1142,7 @@ export class Run {
       const wanted = e.has === undefined ? [] : (await this.fillAll(e.has) as string[]).filter((x) => !text.includes(x));
       const unwanted = e.lacks === undefined ? [] : (await this.fillAll(e.lacks) as string[]).filter((x) => text.includes(x));
       const cause = `${wanted.length ? ` [missing: ${wanted.join(", ")}]` : ""}${unwanted.length ? ` [present, refused: ${unwanted.join(", ")}]` : ""}${misses.length ? ` [expected a top-level ${misses.join("; ")}]` : ""}`;
-      return [ok, res.away ? `${s} (another origin's answer, not quoted)` : `${s}${cause} ${text.slice(0, e.has || e.lacks ? 1500 : 300)}`];
+      return [ok, res.away ? `${s} (another origin's answer, not quoted${e.jsonTypes ? `; wanted jsonTypes ${Object.entries(e.jsonTypes).map(([k, t]) => `${k}: ${t}`).join(", ")}` : ""})` : `${s}${cause} ${text.slice(0, e.has || e.lacks ? 1500 : 300)}`];
     };
     if (st.poll) return this.until(`${h.method} ${path}`, t, ask);
     const [ok, seen] = await ask();
