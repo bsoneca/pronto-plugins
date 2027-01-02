@@ -291,6 +291,21 @@ groups: {
 		"test_a_tenants_compose_and_bake_see_only_an_allowlisted_environment",
 		"test_a_tenant_whose_role_cannot_hold_the_lease_releases_without_it",
 	]
+	"electric-active": cases: [
+		"test_a_release_whose_electric_stays_waiting_fails_naming_its_status_and_keeps_its_log_in_a_file",
+		"test_an_electric_that_needs_some_seconds_to_become_active_passes_and_says_how_long",
+		"test_an_answer_that_cannot_be_read_is_never_taken_as_active",
+		"test_a_read_that_fails_or_is_cut_a_few_times_is_asked_again",
+		"test_a_kubectl_that_hangs_ends_the_wait_near_its_limit",
+		"test_an_electric_at_zero_replicas_passes_only_where_nothing_stopped_it_and_nothing_asks_for_a_pod",
+		"test_an_old_pod_still_ending_beside_the_new_one_is_never_asked",
+		"test_an_app_with_no_electric_and_a_tenants_release_make_no_call",
+		"test_a_failure_that_is_not_a_refused_login_says_only_what_it_saw",
+		"test_a_refusal_code_counts_only_beside_its_label_and_a_log_that_cannot_be_kept_prints_none",
+		"test_without_python_the_step_fails_at_once_and_asks_nothing",
+		"test_a_log_that_raises_an_error_leaves_the_real_reason_and_a_preview_is_asked_by_its_app_name",
+		"test_the_wait_renews_the_lease_before_and_after",
+	]
 	"lease-rollout": cases: [
 		"test_a_second_release_of_a_namespace_is_refused_before_any_write",
 		"test_an_expired_namespace_lease_is_taken_over",

@@ -48,6 +48,12 @@ def test_quiesce_is_asked_first_and_scaled_after_copy_schema_and_before_the_hook
 	let r = (quiesce-release $w quiesce --preview rc --schema-from aprende)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let log = (calls $w)
+	# step 13a asks the preview's own Electric: the listing of its pods and every health read are in the preview's namespace, never production's
+	let electric_calls = ($log | where {|c| ($c | str contains "component=electric") or ($c | str contains "localhost:3000/v1/health") })
+	assert (($electric_calls | length) >= 2) $"Electric was asked: ($electric_calls)"
+	assert ($electric_calls | any {|c| $c | str starts-with "get pods " }) "its pods were listed"
+	assert ($electric_calls | any {|c| $c | str starts-with "exec " }) "its health was read"
+	assert ($electric_calls | all {|c| $c | str contains " -n aprende-rc " }) $"every call in aprende-rc: ($electric_calls)"
 	let order = [
 		(at $log '^marker-when$')
 		(at $log 'cnpg.io/instanceRole=primary')
