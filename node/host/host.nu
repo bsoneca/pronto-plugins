@@ -263,6 +263,16 @@ export def files-owner [node: string, root: string]: nothing -> string {
 	$who | last
 }
 
+# A file's content and its "<mode> <user>:<group>", read in one login (each login that fails counts against the node's ssh limits).
+# The script says "present" and the stat line before the content, and nothing at all for a file that is not there: absent reads as
+# empty, but a failed ssh, sudo, stat or cat is an error (the script exits non-zero), never "absent".
+export def read-file [node: string, path: string]: nothing -> record<text: string, meta: string> {
+	let out = (must (sh $node $"if [ -e '($path)' ]; then m=$\(stat -c '%a %U:%G' '($path)' 2>/dev/null || stat -f '%Lp %Su:%Sg' '($path)'\) || exit 1; printf 'present\\n%s\\n' \"$m\"; cat '($path)'; fi") $"reading ($path)")
+	if $out == "" { return {text: "", meta: ""} }
+	let parts = ($out | split row --number 3 "\n")
+	{text: ($parts | get 2? | default ""), meta: ($parts | get 1 | str trim)}
+}
+
 # Sets what drifted, or with $check only says; returns the drift said.
 export def apply [host: record, --check, --node: string = "", --root: string = ""]: nothing -> list<string> {
 	mut drift = []
@@ -308,8 +318,9 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 		let path = $root + $f.path
 		# Absent reads as empty; a failed ssh or sudo is an error, never "absent". The mode and owner are the file's too: a
 		# 0666 settings file, or one a user owns, is drift (the script sources it as root).
-		let now = (must (sh $node $"if [ -e '($path)' ]; then cat '($path)'; fi") $"reading ($path)")
-		let meta = (must (sh $node $"if [ -e '($path)' ]; then stat -c '%a %U:%G' '($path)' 2>/dev/null || stat -f '%Lp %Su:%Sg' '($path)'; fi") $"reading the mode of ($path)" | str trim)
+		let read = (read-file $node $path)
+		let now = $read.text
+		let meta = $read.meta
 		if $now == $f.text and (mode-and-owner-match $meta $f.mode $owner $root) { continue }
 		let what = if $now == $f.text { $"has mode and owner ($meta), not ($f.mode) ($owner)" } else { "differs" }
 		$drift = ($drift | append $"($path) ($what)")
