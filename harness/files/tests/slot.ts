@@ -844,6 +844,10 @@ export const vetoed = (freePct: number | null, min: number, headOfEmptyPool: boo
 // An unreadable figure vetoes nothing (a Linux runner).
 export const memVetoed = (freePct: number | null, min: number, availGB: number | null, needGB: number, headOfEmptyPool: boolean) =>
   !headOfEmptyPool && ((freePct !== null && freePct < min) || (availGB !== null && needGB > 0 && availGB < needGB));
+// Whether a heavy claim is the head of the line on a pool holding no other heavy claim, as memVetoed reads it: no holder is heavy, and no
+// ticket is ahead of it in the cores' line (a release claim: no older release ticket).
+export const memHeadOf = (release: boolean, coresOlder: { release: boolean }[], holders: { weight: number }[]) =>
+  !holders.some((h) => h.weight >= memMinWeight()) && (release ? !coresOlder.some((o) => o.release) : coresOlder.length === 0);
 // The memory available (GB) in `vm_stat`'s text: free, inactive and speculative pages, each `pageSize` bytes.
 export const availableFrom = (text: string, pageSize: number) => {
   let pages = 0;
@@ -1070,8 +1074,6 @@ export const aheadOf = (older: { weight: number; release: boolean }[], release: 
 // what fits now and, once the head is aged, the head's room beside what remains after the releases.
 export const backfillOf = <T extends { weight: number; release: boolean; queued: number }>(older: T[], used: number, releaseHeld: number,
   budget: number, now: number, headWaitMs: number) => {
-  // A release ticket ahead keeps the line first come first served: nothing passes it.
-  if (older.some((o) => o.release)) return { ahead: older.reduce((n, o) => n + o.weight, 0), aged: false, head: undefined as T | undefined };
   let reserved = 0, passed = 0, before = 0, head: T | undefined;
   for (const o of older) {
     if (!head) {
@@ -1080,7 +1082,11 @@ export const backfillOf = <T extends { weight: number; release: boolean; queued:
       reserved += o.weight; passed += o.weight;
     }
   }
-  const aged = head !== undefined && !young(head, now, headWaitMs);
+  // Aged: the head really waited `headWaitMs` since it asked, a release's too (the loop's `young` is false for any release, to decide who passes).
+  const aged = head !== undefined && !(now - head.queued < headWaitMs);
+  // A release ticket ahead keeps the line first come first served: nothing passes it, so the claim waits behind every older weight.
+  // The head and whether it waited that long are still the loop's, for the note: the first ticket that does not fit, release or not.
+  if (older.some((o) => o.release)) return { ahead: older.reduce((n, o) => n + o.weight, 0), aged, head };
   return { ahead: aged ? Math.max(reserved, before + passed + head!.weight - releaseHeld) : reserved, aged, head };
 };
 export const backfillAhead = (...a: Parameters<typeof backfillOf<{ weight: number; release: boolean; queued: number }>>) => backfillOf(...a).ahead;
@@ -1763,7 +1769,10 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       const usedAdm = used + other.held;
       const ahead0 = backfill ? backfill.ahead : aheadOf(coresOlder, release, hold && !beside);
       const ahead = ahead0 + other.ahead;
-      const agedNote = backfill?.aged ? `, behind ${backfill.head!.what}: waited over ${Math.round(stackHeadWaitMs / 1000)} s (STACK_HEAD_WAIT), the line drains for it` : "";
+      // An aged head that is no release, with a release ahead of the claim: the release lets nothing pass, so the line does not drain for the head.
+      const agedNote = backfill?.aged
+        ? `, behind ${backfill.head!.what}: waited over ${Math.round(stackHeadWaitMs / 1000)} s (STACK_HEAD_WAIT)${coresOlder.some((t) => t.release) && !backfill.head!.release ? ", but a release ahead lets nothing pass" : ", the line drains for it"}`
+        : "";
       // `ahead` counts the lock's line, `coresAhead` the cores': a weighted cue ticket at the lock's head still
       // moves while the cores' line drains (PRONTO-837).
       // Not the live load: the line is said again whenever it changes, and the load changes every poll.
@@ -1816,7 +1825,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       if (weight >= memMinWeight() && !nested) {
         const min = Number(Deno.env.get("STACK_MIN_FREE_PCT") ?? Deno.env.get("CUE_MIN_FREE_PCT") ?? 20);
         const free = await freeMemoryPct(), avail = await availableMemoryGB();
-        const head = !holders.some((h) => h.weight >= memMinWeight()) && other.held < memMinWeight() && (release ? !coresOlder.some((o) => o.release) : coresOlder.length === 0);
+        const head = memHeadOf(release, coresOlder, holders) && other.held < memMinWeight();
         if (memVetoed(free, min, avail, need, head)) {
           return why(`the machine has ${free}% of its memory free${avail === null ? "" : ` (${round(avail)} GB available${need > 0 ? `, ${round(need)} GB needed` : ""})`}, under ${min}% (STACK_MIN_FREE_PCT)${need > 0 ? " or what this needed last time" : ""}: waiting for it to recover`);
         }
