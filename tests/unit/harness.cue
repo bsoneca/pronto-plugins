@@ -1754,3 +1754,24 @@ cases: "jsonTypes in a scenario's http step is refused unless it names a field a
 		{call: "harness.stepRefused", args: [{http: {path: "/x", expect: {jsonTypes: "boolean"}}}], matches: "jsonTypes", why: "a bare type has no field"},
 	]
 }
+
+// The runner's own use of `expect.jsonTypes` (tests/unit/harness.js declaredRunOutput, a scratch app whose server answers /answer with {value: false, nested: {other: 1}}): a step that
+// holds passes, and each miss fails the step with what was wanted and what came back, even where `expect.json` holds.
+cases: "the runner holds an http step to jsonTypes: what holds passes, and every miss fails saying what was wanted and what came back": {
+	suite: "harness"
+	steps: [
+		{call: "harness.declaredRunOutput", args: [["typesHeld"]], holds: {exit: 0}, why: "json and jsonTypes both hold"},
+		{call: "harness.declaredRunOutput", args: [["typesWrong"]], holds: {exit: 1}},
+		{keep: "r"},
+		{get: "out", matches: "\\[expected a top-level value: a string, but it is boolean false\\]", why: "the type is wrong"},
+		{call: "harness.declaredRunOutput", args: [["typesJsonHolds"]], holds: {exit: 1}, why: "the values `json` names hold and the type does not: still a failure"},
+		{keep: "r"},
+		{get: "out", matches: "\\[expected a top-level value: a number, but it is boolean false\\]"},
+		{call: "harness.declaredRunOutput", args: [["typesMissing"]], holds: {exit: 1}},
+		{keep: "r"},
+		{get: "out", matches: "\\[expected a top-level other: a number, but the answer has no top-level other\\]", why: "only nested"},
+		{call: "harness.declaredRunOutput", args: [["typesNotJson"]], holds: {exit: 1}},
+		{keep: "r"},
+		{get: "out", matches: "\\[expected a top-level value: a boolean, but the answer is not JSON\\]", why: "a text that only says `value: false`"},
+	]
+}

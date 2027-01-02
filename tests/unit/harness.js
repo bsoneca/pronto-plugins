@@ -1170,6 +1170,9 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
       "/throw2": '<script>setTimeout(() => { throw new Error("bang") }, 20)</script>',
     };
     const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => {
+      // What an http step's `expect` reads (jsonTypes): a boolean `value` beside a nested one, and a text that is no JSON.
+      if (new URL(r.url).pathname === "/answer") return Response.json({ value: false, nested: { other: 1 } });
+      if (new URL(r.url).pathname === "/notjson") return new Response("value: false", { headers: { "content-type": "text/plain" } });
       const asked = new URL(r.url).pathname.match(/^\/ofrep\/v1\/evaluate\/flags\/(.+)$/)?.[1];
       if (flagd && asked) return asked === "f" && flagd === "loaded" ? Response.json({ key: asked, value: true, reason: "STATIC" }) : Response.json({ key: asked, errorCode: "FLAG_NOT_FOUND" }, { status: 404 });
       return page(r);
@@ -1210,6 +1213,12 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         // Behind the flag `f`; and for the app as it is with the server-only flag `s` off (`unless`: a flag the client selector never serves answers FLAG_NOT_FOUND).
         gated: `{accepts: ["accept-t"], flags: ["f"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5, flag: "f"}]}`,
         unlessOnly: `{accepts: ["accept-u"], flags: ["s"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5, unless: "s"}]}`,
+        // An http step's `expect.jsonTypes` on an answer {value: false, nested: {other: 1}}: held, wanting the wrong type, the value held by `json` but the type wrong, and a text that is no JSON.
+        typesHeld: `{accepts: ["accept-v"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/answer", anon: true, expect: {json: {value: false}, jsonTypes: {value: "boolean", nested: "object"}}}}]}`,
+        typesWrong: `{accepts: ["accept-w"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/answer", anon: true, expect: {jsonTypes: {value: "string"}}}}]}`,
+        typesJsonHolds: `{accepts: ["accept-x"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/answer", anon: true, expect: {json: {value: false}, jsonTypes: {value: "number"}}}}]}`,
+        typesMissing: `{accepts: ["accept-y"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/answer", anon: true, expect: {jsonTypes: {other: "number"}}}}]}`,
+        typesNotJson: `{accepts: ["accept-z"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/notjson", anon: true, expect: {jsonTypes: {value: "boolean"}}}}]}`,
         loopEnd: `{accepts: ["accept-h"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/loop"}, {by: "ana", pause: 0.5}]}`,
       };
       await Deno.writeTextFile(`${dir}/app/tests/scenarios/app.cue`, `package scenarios\n#Gestures: {}\nflakes: file: ["true"]\n${appCue}${ids.map((id) => `scenarios: ${id}: ${defs[id]}\n`).join("")}`);
@@ -1227,7 +1236,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
       const clean = { PATH: Deno.env.get("PATH") ?? "", HOME: Deno.env.get("HOME") ?? "", CUE: Deno.env.get("CUE") ?? "cue", FLAKES_FILE: "0", ...(Deno.env.get("TMPDIR") ? { TMPDIR: Deno.env.get("TMPDIR") } : {}), ...(Deno.env.get("CI") ? { CHANNEL: "chrome" } : {}), ...env };
       const signal = AbortSignal.timeout(170_000);
       let r;
-      try { r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", ...(flagd ? ["--preload", new URL("./nolookup.js", import.meta.url).pathname] : []), "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, clearEnv: true, env: clean, stdout: "piped", stderr: "piped", signal }).output(); }
+      try { r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", "--preload", new URL("./nolookup.js", import.meta.url).pathname, "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, clearEnv: true, env: clean, stdout: "piped", stderr: "piped", signal }).output(); }
       catch { r = { code: -1, stdout: new Uint8Array(), stderr: new Uint8Array() }; }
       // On abort Deno returns the killed child's status (143), it does not throw.
       const timedOut = signal.aborted;
