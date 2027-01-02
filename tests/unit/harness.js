@@ -1170,10 +1170,15 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
       "/throw2": '<script>setTimeout(() => { throw new Error("bang") }, 20)</script>',
     };
     const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (r) => {
+      // What an http step's `expect` reads (jsonTypes): a boolean `value` beside a nested one, and a text that is no JSON.
+      if (new URL(r.url).pathname === "/answer") return Response.json({ value: false, nested: { other: 1 } });
+      if (new URL(r.url).pathname === "/notjson") return new Response("value: false", { headers: { "content-type": "text/plain" } });
       const asked = new URL(r.url).pathname.match(/^\/ofrep\/v1\/evaluate\/flags\/(.+)$/)?.[1];
       if (flagd && asked) return asked === "f" && flagd === "loaded" ? Response.json({ key: asked, value: true, reason: "STATIC" }) : Response.json({ key: asked, errorCode: "FLAG_NOT_FOUND" }, { status: 404 });
       return page(r);
     });
+    // Another origin (a port of its own) answering as /answer does: an http step asked for its whole address has an answer that is never quoted.
+    const other = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, () => Response.json({ value: false, nested: { other: 1 } }));
     function page(r) { return new Response(
       `<!doctype html><html data-errors><title>x</title><p id=a>x${pages[new URL(r.url).pathname] ?? ""}`, { headers: { "content-type": "text/html" } }); }
     try {
@@ -1200,7 +1205,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         reloadUndeclared: `{accepts: ["accept-o"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", reload: true}]}`,
         reloadDeclared: `{accepts: ["accept-p"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", reload: true}]}`,
         rejectDeclared: `{accepts: ["accept-k"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}]}`,
-        // Ana declares an error and is never used: she never gets a page, and her declared error never comes (Bob opens one; the http step is no option, it fails on CI's deno 2.5.0).
+        // Ana declares an error and is never used: she never gets a page, and her declared error never comes (Bob opens one).
         noPage: `{accepts: ["accept-l"], actors: {ana: ${actor}, bob: {name: "Bob"}}, steps: [{by: "bob", open: "/"}, {by: "bob", see: "#a", timeout: 5}]}`,
         // No declaration: the page throws "boom" (listed in an app's reportOnly) or "bang" (not listed).
         listedThrow: `{accepts: ["accept-q"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/throw"}, {by: "ana", see: "#a", timeout: 5}]}`,
@@ -1210,6 +1215,13 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         // Behind the flag `f`; and for the app as it is with the server-only flag `s` off (`unless`: a flag the client selector never serves answers FLAG_NOT_FOUND).
         gated: `{accepts: ["accept-t"], flags: ["f"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5, flag: "f"}]}`,
         unlessOnly: `{accepts: ["accept-u"], flags: ["s"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/"}, {by: "ana", see: "#a", timeout: 5, unless: "s"}]}`,
+        // An http step's `expect.jsonTypes` on an answer {value: false, nested: {other: 1}}: held, wanting the wrong type, the value held by `json` but the type wrong, and a text that is no JSON.
+        typesHeld: `{accepts: ["accept-v"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/answer", anon: true, expect: {json: {value: false}, jsonTypes: {value: "boolean", nested: "object"}}}}]}`,
+        typesWrong: `{accepts: ["accept-w"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/answer", anon: true, expect: {jsonTypes: {value: "string"}}}}]}`,
+        typesJsonHolds: `{accepts: ["accept-x"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/answer", anon: true, expect: {json: {value: false}, jsonTypes: {value: "number"}}}}]}`,
+        typesMissing: `{accepts: ["accept-y"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/answer", anon: true, expect: {jsonTypes: {other: "number"}}}}]}`,
+        typesNotJson: `{accepts: ["accept-z"], actors: ana: {name: "Ana"}, steps: [{http: {path: "/notjson", anon: true, expect: {jsonTypes: {value: "boolean"}}}}]}`,
+        typesAway: `{accepts: ["accept-aa"], actors: ana: {name: "Ana"}, steps: [{http: {path: "http://127.0.0.1:${other.addr.port}/answer", anon: true, expect: {jsonTypes: {value: "string"}}}}]}`,
         loopEnd: `{accepts: ["accept-h"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/loop"}, {by: "ana", pause: 0.5}]}`,
       };
       await Deno.writeTextFile(`${dir}/app/tests/scenarios/app.cue`, `package scenarios\n#Gestures: {}\nflakes: file: ["true"]\n${appCue}${ids.map((id) => `scenarios: ${id}: ${defs[id]}\n`).join("")}`);
@@ -1227,7 +1239,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
       const clean = { PATH: Deno.env.get("PATH") ?? "", HOME: Deno.env.get("HOME") ?? "", CUE: Deno.env.get("CUE") ?? "cue", FLAKES_FILE: "0", ...(Deno.env.get("TMPDIR") ? { TMPDIR: Deno.env.get("TMPDIR") } : {}), ...(Deno.env.get("CI") ? { CHANNEL: "chrome" } : {}), ...env };
       const signal = AbortSignal.timeout(170_000);
       let r;
-      try { r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", ...(flagd ? ["--preload", new URL("./nolookup.js", import.meta.url).pathname] : []), "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, clearEnv: true, env: clean, stdout: "piped", stderr: "piped", signal }).output(); }
+      try { r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", "--preload", new URL("./nolookup.js", import.meta.url).pathname, "tests/scenarios.ts", `http://127.0.0.1:${server.addr.port}`], cwd: `${dir}/app`, clearEnv: true, env: clean, stdout: "piped", stderr: "piped", signal }).output(); }
       catch { r = { code: -1, stdout: new Uint8Array(), stderr: new Uint8Array() }; }
       // On abort Deno returns the killed child's status (143), it does not throw.
       const timedOut = signal.aborted;
@@ -1247,7 +1259,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         verdict: flagd ? await Deno.readTextFile(`${dir}/verdict.json`).then((t) => JSON.parse(t), () => null) : null,
         records: flagd ? await recordsUnder(`${dir}/home/.cache/pronto/scenarios`) : [],
       };
-    } finally { await server.shutdown(); await Deno.remove(dir, { recursive: true }).catch(() => {}); }
+    } finally { await server.shutdown(); await other.shutdown(); await Deno.remove(dir, { recursive: true }).catch(() => {}); }
   })();
   declaredRuns.set(key, run);
   return run;
@@ -1373,3 +1385,7 @@ export async function flushOfGone(kind) {
     return { answer, at, quick };
   } finally { release(); await browser.close().catch(() => {}); await server.shutdown(); }
 }
+
+// What an http step's `expect.jsonTypes` finds wrong in an answer (scenarios/answer.ts): the misses, each saying what was wanted and what came back. `json` is the parsed answer, or the text "\u0000none" for an answer that is no JSON.
+import { typeMisses } from "../../harness/files/tests/scenarios/answer.ts";
+export const jsonTypeMisses = (json, want) => typeMisses(json === "\u0000none" ? undefined : json?.$parse !== undefined ? JSON.parse(json.$parse) : json, want);

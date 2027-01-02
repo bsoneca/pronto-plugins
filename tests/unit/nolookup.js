@@ -1,4 +1,4 @@
-// Preloaded into the scratch runner of a unit case that needs the runner's own flag request (harness.js declaredRunOutput with a flag server):
+// Preloaded into every scratch runner of harness.js declaredRunOutput, for the runner's own http requests (a flag server's answer, an http step's):
 // playwright's request context hands node:http a `lookup` option, which CI's deno (2.5.0) does not implement ("Not implemented:
 // ClientRequest.options.lookup"). Dropping it leaves the request as it was, to an address that needs no lookup.
 import http from "node:http";

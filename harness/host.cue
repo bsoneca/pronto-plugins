@@ -32,6 +32,7 @@ _gap:        _ @embed(file="files/tests/scenarios/gap.ts", type=text)
 _gpu:        _ @embed(file="files/tests/scenarios/gpu.ts", type=text)
 _session:    _ @embed(file="files/tests/scenarios/session.ts", type=text)
 _blocked:    _ @embed(file="files/tests/scenarios/blocked.ts", type=text)
+_answer:     _ @embed(file="files/tests/scenarios/answer.ts", type=text)
 _redirect:   _ @embed(file="files/tests/scenarios/redirect.ts", type=text)
 _stack:      _ @embed(file="files/tests/scenarios/stack.ts", type=text)
 _migrations: _ @embed(file="files/tests/scenarios/migrations.ts", type=text)
@@ -74,6 +75,7 @@ _say: _ @embed(file="files/.say.cue", type=text)
 			"tests/scenarios/gpu.ts": {seed: false, text: _gpu}
 			"tests/scenarios/session.ts": {seed: false, text: _session}
 			"tests/scenarios/blocked.ts": {seed: false, text: _blocked}
+			"tests/scenarios/answer.ts": {seed: false, text: _answer}
 			"tests/scenarios/redirect.ts": {seed: false, text: _redirect}
 			"tests/scenarios/stack.ts": {seed: false, text: _stack}
 			"tests/scenarios/migrations.ts": {seed: false, text: _migrations}
