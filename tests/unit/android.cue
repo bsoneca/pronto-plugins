@@ -439,12 +439,45 @@ cases: {
 		{call: "android.reported", args: ["$"], expect: ["an SVG background of a box with no fixed size | p.a", "mask | p.b"]},
 	]}
 
+	"only DeviceLog writes to the device's log, so a release's holds what it lets through": {suite: "android", steps: [
+		{call: "android.logsPastDeviceLog", args: [], expect: []},
+		for line in [
+			#"qjs.function("__native_log") { a -> Log.i("pronto", "${a[0]}: ${a[1]}"); null }"#,
+			#"Log.w("pronto", "PRONTO STORE refused $ns/$k")"#,
+			"import android.util.Log",
+			"import android.util.Log as Trace",
+			"import android.util.*",
+			"android.util.Log.wtf(tag, text)",
+			"println(e)",
+			"e.printStackTrace()",
+			"System.err.write(bytes)",
+		] {call: "android.logsItself", args: [line], expect: [line]},
+		{call: "android.logsItself", args: [#"DeviceLog.warn(driven, "it failed", e)"#], expect: []},
+	]}
+	"a bound hatch's flags are those of the person signed in, whose session omnishell keeps in localStorage": {suite: "android", steps: [
+		{call: "android.flagsAskedAs", args: [[{sub: "u-1"}]], expect: {door: ["u-1"], got: ["u-1"]}},
+		{call: "android.flagsAskedAs", args: [[{sub: "g-1", guest: true}]], expect: {door: ["a guest"], got: ["a guest"]}},
+		{call: "android.flagsAskedAs", args: [[{sub: "g-2", acr: "0"}]], expect: {door: ["a guest"], got: ["a guest"]}, why: "a guest is marked by either claim"},
+		{call: "android.flagsAskedAs", args: [[{sub: "u-2", acr: "1"}]], expect: {door: ["u-2"], got: ["u-2"]}},
+		{call: "android.flagsAskedAs", args: [["not json"]], expect: {door: [], got: ["SyntaxError"]}, why: "a session that cannot be read is a fault, never a guest's"},
+		{call: "android.flagsAskedAs", args: [[{sub: "u-1"}, {sub: "u-1"}, null, {sub: "u-2"}]], expect: {door: ["u-1", "a guest", "u-2"], got: ["u-1", "u-1", "a guest", "u-2"]}, why: "asked once for each: the same person, signed out, then another"},
+		{call: "android.flagsAskedAs", args: [[{sub: "u-1"}, {sub: "u-2"}], true], expect: {door: ["u-1", "u-2"], got: ["u-2", "u-2"]}, why: "an answer that comes after the person changed is not used"},
+		{call: "android.flagsAskedAs", args: [[{sub: "u-1"}, "not json"], true], expect: {door: ["u-1"], got: ["SyntaxError", "SyntaxError"]}},
+	]}
+	"the session a page holds is a guest's by either claim that marks one": {suite: "android", steps: [
+		{call: "android.sessionOf", args: [{sub: "g-1", guest: true}], expect: {id: "g-1", guest: true}},
+		{call: "android.sessionOf", args: [{sub: "g-2", acr: "0"}], expect: {id: "g-2", guest: true}},
+		{call: "android.sessionOf", args: [{sub: "u-1", acr: "1"}], expect: {id: "u-1", guest: false}},
+		{call: "android.sessionOf", args: [{sub: "u-2"}], expect: {id: "u-2", guest: false}},
+		{call: "android.sessionOf", args: [null], expect: null},
+	]}
 	"launch@android runs on the device named, or on the only one there is, and refuses to choose": {suite: "android", steps: [
 		{call: "android.device", args: [["emulator-5554 device"]], expect: "ok"},
 		{call: "android.device", args: [["0A1B device", "emulator-5554 device"], "emulator-5554"], expect: "ok"},
 		{call: "android.device", args: [["0A1B unauthorized", "emulator-5554 device"]], expect: "ok", why: "one that is not ready cannot be meant"},
 		{call: "android.device", args: [["0A1B device", "emulator-5554 device"]], expect: "launch@android: several devices are connected. Name one: ANDROID_SERIAL=<serial> ./saytw launch@android\nConnected: 0A1B emulator-5554"},
 		{call: "android.device", args: [["emulator-5554 device"], "emulator-555"], expect: "launch@android: ANDROID_SERIAL is emulator-555, which is not a connected device that is ready.\nConnected: emulator-5554"},
+		{call: "android.device", args: [null], expect: "adb: no server", why: "adb that fails is its own error, never an empty list"},
 		{call: "android.device", args: [[]], expect: "launch@android: no device is connected. Start an emulator or connect a phone."},
 	]}
 

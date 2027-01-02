@@ -96,7 +96,10 @@ await Deno.copyFile(`${omnishell}/interpreter/vendor/ses.umd.min.js`, `${dir}/se
 // directory of the debug, release and rehearsal source sets (not main, whose ../../shell holds the original:
 // one path in two directories of a source set is a duplicate asset AGP refuses), which outrank main.
 const readSheet = (path: string): string | null => {
-  try { return Deno.readTextFileSync(`shell/${path}`); } catch { return null; }
+  try { return Deno.readTextFileSync(`shell/${path}`); } catch (e) {
+    if (e instanceof Deno.errors.NotFound) return null;
+    throw e;
+  }
 };
 const sheetsOf = (sub: string): string[] => {
   const out: string[] = [];

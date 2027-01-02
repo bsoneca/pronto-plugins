@@ -3,6 +3,7 @@
 // measures of the card (tests/unit/android.cue).
 import { parseHTML } from "npm:linkedom@0.18.4";
 import { bound, checkView, elementOf as viewElement } from "../../android/template/terminal/bound.js";
+import { session } from "../../android/template/terminal/session.js";
 import { compile, elementOf, idOf } from "../../android/template/terminal/compile.js";
 import { inlineImports, length, parseColor } from "../../android/template/terminal/css.js";
 import { windowEvents } from "../../android/template/terminal/events.js";
@@ -108,13 +109,76 @@ export function fits(pattern, values, { engine = false } = {}) {
   }
 }
 
-/** What device.sh says with these devices connected (`serial state`) and ANDROID_SERIAL set: "ok" or the refusal. */
+/** The lines of a Kotlin source that name Android's log or the process's output, by any name an import could give them. */
+export const logsItself = (kotlin) => kotlin.split("\n").map((l) => l.trim()).filter((l) => /\bandroid\.util\.(Log\b|\*)|\bLog\.|\bprint(ln)?\(|\bprintStackTrace\b|\bSystem\.(out|err)\b/.test(l));
+/** Those lines in every Kotlin source the hosts are made of but DeviceLog.kt, as `file: line`. */
+export function logsPastDeviceLog() {
+  const found = [];
+  const look = (dir) => {
+    for (const e of Deno.readDirSync(dir)) {
+      if (e.name === "node_modules") continue;
+      if (e.isDirectory) look(`${dir}/${e.name}`);
+      else if (e.name.endsWith(".kt") && e.name !== "DeviceLog.kt") found.push(...logsItself(Deno.readTextFileSync(`${dir}/${e.name}`)).map((l) => `${e.name}: ${l}`));
+    }
+  };
+  for (const root of ["android/template", "react-native"]) look(new URL(`../../${root}`, import.meta.url).pathname);
+  return found.sort();
+}
+
+/** Who session.js, which the driver's `session` question answers from, says holds a token with these claims; null for none kept. */
+export function sessionOf(claims) {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const kept = claims && JSON.stringify({ token: `h.${btoa(JSON.stringify(claims))}.s` });
+  Object.defineProperty(globalThis, "localStorage", { value: { getItem: (k) => (k === "pronto-token" ? kept : null) }, configurable: true });
+  try {
+    const who = session();
+    return who && { id: who.id, guest: who.guest };
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "localStorage", saved);
+    else delete globalThis.localStorage;
+  }
+}
+
+/**
+ * A bound hatch's flags asked once under each of these sessions ({sub, guest} stands for a token's claims), by a door whose one flag is
+ * named after the person asking: whom the `door` heard, and whose flags each ask `got`, or its refusal. `late`: the door answers only
+ * after the last session is in place.
+ */
+export async function flagsAskedAs(sessions, late = false) {
+  const names = ["localStorage", "sessionStorage", "fetch"];
+  const saved = names.map((n) => Object.getOwnPropertyDescriptor(globalThis, n));
+  const door = [], got = [];
+  let text = null, open;
+  const opened = late ? new Promise((r) => (open = r)) : null;
+  const values = [{ getItem: (k) => (k === "pronto-token" ? text : null) }, { getItem: () => null }, async (_url, init) => {
+    const token = init.headers.Authorization;
+    const who = token ? JSON.parse(atob(token.split(".")[1])).sub : "a guest";
+    door.push(who);
+    await opened;
+    return Response.json({ flags: [{ key: who, value: true }] });
+  }];
+  names.forEach((n, i) => Object.defineProperty(globalThis, n, { value: values[i], configurable: true, writable: true }));
+  try {
+    const { ofrepFlags } = await import(`../../android/template/terminal/bound.js?${crypto.randomUUID()}`);
+    for (const kept of sessions) {
+      text = typeof kept === "object" && kept ? JSON.stringify({ token: `h.${btoa(JSON.stringify(kept))}.s` }) : kept;
+      got.push(ofrepFlags().then((flags) => Object.keys(flags)[0], (e) => e.name));
+      if (!late) await got.at(-1);
+    }
+    open?.();
+    return { door, got: await Promise.all(got) };
+  } finally {
+    names.forEach((n, i) => saved[i] ? Object.defineProperty(globalThis, n, saved[i]) : delete globalThis[n]);
+  }
+}
+
+/** What device.sh says with these devices connected (`serial state`; null: adb fails) and ANDROID_SERIAL set: "ok" or the refusal. */
 export async function device(connected, serial) {
   const home = await Deno.makeTempDir();
   try {
     await Deno.mkdir(`${home}/platform-tools`);
-    const list = ["List of devices attached", ...connected.map((d) => d.replace(" ", "\t")), ""].join("\n");
-    await Deno.writeTextFile(`${home}/platform-tools/adb`, `#!/bin/sh\n[ "$*" = devices ] && cat <<'END'\n${list}\nEND\n`, { mode: 0o755 });
+    const list = ["List of devices attached", ...(connected ?? []).map((d) => d.replace(" ", "\t")), ""].join("\n");
+    await Deno.writeTextFile(`${home}/platform-tools/adb`, `#!/bin/sh\n${connected ? "" : "echo adb: no server >&2; exit 1\n"}[ "$*" = devices ] && cat <<'END'\n${list}\nEND\n`, { mode: 0o755 });
     const script = new URL("../../android/template/device.sh", import.meta.url).pathname;
     const { success, stderr } = await new Deno.Command("sh", { args: [script], env: { ANDROID_HOME: home, ANDROID_SERIAL: serial ?? "" } }).output();
     return success ? "ok" : new TextDecoder().decode(stderr).trim();

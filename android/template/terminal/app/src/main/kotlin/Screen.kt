@@ -44,6 +44,7 @@ import com.yandex.div2.DivAction
 import com.yandex.div2.DivBase
 import com.yandex.div2.DivCustom
 import com.yandex.div2.DivData
+import java.io.FileNotFoundException
 import kotlin.math.hypot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -210,6 +211,7 @@ private class Pictures(private val activity: AppCompatActivity, private val base
     private val glide = GlideDivImageLoader(activity)
 
     init {
+        if (!LaunchPolicy.driven(activity)) quietGlide(activity)
         // Glide keeps what it decoded across an update, and a packaged picture's address does not say its bytes changed.
         val installed = activity.packageManager.getPackageInfo(activity.packageName, 0).lastUpdateTime
         Glide.with(activity).applyDefaultRequestOptions(RequestOptions().signature(ObjectKey(installed)))
@@ -217,7 +219,7 @@ private class Pictures(private val activity: AppCompatActivity, private val base
 
     private fun source(url: String): String {
         val asset = Uri.decode(shippedAsset(base, url) ?: return url)
-        return if (runCatching { activity.assets.open(asset).close() }.isSuccess) "file:///android_asset/$asset" else url
+        return try { activity.assets.open(asset).close(); "file:///android_asset/$asset" } catch (_: FileNotFoundException) { url }
     }
 
     override fun hasSvgSupport() = glide.hasSvgSupport()

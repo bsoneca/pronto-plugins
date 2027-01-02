@@ -2,12 +2,10 @@ package __APPLICATION_ID__
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.util.Log
 import android.view.WindowManager
 import android.widget.TextView
 import java.io.File
@@ -25,6 +23,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -62,9 +61,7 @@ open class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // The debug build is debuggable; the rehearsal build, the release's code, says it answers the driver (build.gradle.kts).
-        val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 || getString(R.string.pronto_driver) == "on"
-        val options = intent.takeIf { debug && scenario }
+        val options = intent.takeIf { LaunchPolicy.driven(this) && scenario }
         val configured = getString(R.string.pronto_base).trimEnd('/')
         base = LaunchPolicy.base(configured, options?.getStringExtra("base")) ?: run { finish(); return }
         standIn = options?.getStringExtra("browser") == "standin"
@@ -92,12 +89,14 @@ open class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 val key = try {
                     Unlock.open(this@MainActivity, applicationInfo.loadLabel(packageManager).toString())
-                } catch (e: Locked) {
-                    Log.w("pronto", "PRONTO UNLOCK ${if (e.lost) "lost" else if (e.canceled) "canceled" else "refused"}: ${e.message}")
-                    setContentView(TextView(this@MainActivity).apply { text = e.message; setPadding(48, 48, 48, 48) })
+                } catch (e: Exception) {
+                    ensureActive()
+                    val locked = e as? Locked
+                    DeviceLog.warn(LaunchPolicy.driven(this@MainActivity), "PRONTO UNLOCK ${if (locked?.lost == true) "lost" else if (locked?.canceled == true) "canceled" else "refused"}", e)
+                    setContentView(TextView(this@MainActivity).apply { text = e.message ?: e.javaClass.simpleName; setPadding(48, 48, 48, 48) })
                     return@launch
                 }
-                Log.i("pronto", "PRONTO UNLOCK opened")
+                DeviceLog.info("PRONTO UNLOCK opened")
                 startTerminal(path, actor, key)
             }
         } else {
@@ -112,7 +111,7 @@ open class MainActivity : AppCompatActivity() {
             { url, answer -> runOnUiThread { if (!isDestroyed) screen.image(url, answer) } }, key)
         engine = started
         lifecycleScope.launch { started.tree.collect { if (it.isNotEmpty()) show(JSONObject(it)) } }
-        lifecycleScope.launch { started.failure.collect { if (it != null) Log.e("pronto", "the terminal stopped", it) } }
+        lifecycleScope.launch { started.failure.collect { if (it != null) DeviceLog.error(LaunchPolicy.driven(this@MainActivity), "the terminal stopped", it) } }
         started.start()
         sendViewport()
         onBackPressedDispatcher.addCallback(this) { tellScroll(); started.back() }
@@ -157,7 +156,7 @@ open class MainActivity : AppCompatActivity() {
                 layoutInDisplayCutoutMode = if (full) WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES else WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
             }
         }
-        Log.i("pronto", "PRONTO DISPLAY ${if (full) "fullscreen" else "standard"}")
+        DeviceLog.info("PRONTO DISPLAY ${if (full) "fullscreen" else "standard"}")
         ViewCompat.requestApplyInsets(screen.view)
     }
 
@@ -169,7 +168,7 @@ open class MainActivity : AppCompatActivity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
         } catch (e: ActivityNotFoundException) {
-            Log.e("pronto", "no browser takes $url", e)
+            DeviceLog.error(LaunchPolicy.driven(this), "no browser takes the address", e)
         }
     }
 
@@ -180,7 +179,7 @@ open class MainActivity : AppCompatActivity() {
             try {
                 withContext(Dispatchers.IO) { documents.deleteRecursively(); documents.mkdirs(); file.writeBytes(pdf) }
             } catch (e: IOException) {
-                Log.e("pronto", "the PDF could not be written", e)
+                DeviceLog.error(LaunchPolicy.driven(this@MainActivity), "the PDF could not be written", e)
                 return@launch
             }
             val view = Intent(Intent.ACTION_VIEW)
@@ -189,7 +188,7 @@ open class MainActivity : AppCompatActivity() {
             try {
                 startActivity(view)
             } catch (e: ActivityNotFoundException) {
-                Log.w("pronto", "no app shows a PDF", e)
+                DeviceLog.warn(LaunchPolicy.driven(this@MainActivity), "no app shows a PDF", e)
                 startActivity(Intent.createChooser(view, null)) // the system says so, in the device's language
             }
         } }

@@ -7,7 +7,6 @@ import android.icu.text.NumberFormat
 import android.icu.text.PluralRules
 import android.icu.util.TimeZone
 import android.icu.util.ULocale
-import android.util.Log
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.CompletableDeferred
@@ -25,6 +24,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileNotFoundException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -69,11 +69,14 @@ object LaunchPolicy {
     fun pinnedActor(original: String?, scoped: String, actor: String, driven: Boolean, configured: Boolean): String =
         if (!driven && configured && actor == "me" && (original == null || original == scoped)) actor else scoped
 
+    // A debug build is debuggable; the rehearsal build, the release's code, says it answers the driver (build.gradle.kts).
+    fun driven(context: Context): Boolean =
+        context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 || context.getString(R.string.pronto_driver) == "on"
+
     @Synchronized
     fun storageActor(context: Context, base: String, actor: String): String {
         val scoped = partition(base, actor)
-        val driven = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 ||
-            context.getString(R.string.pronto_driver) == "on"
+        val driven = driven(context)
         val prefs = context.getSharedPreferences("pronto-origin", Context.MODE_PRIVATE)
         val original = prefs.getString("original", null)
         val selected = pinnedActor(original, scoped, actor, driven, base == context.getString(R.string.pronto_base).trimEnd('/'))
@@ -123,6 +126,7 @@ class TerminalEngine(
     private val ownScheme: String? = null,
 ) : AutoCloseable {
     private val actor = LaunchPolicy.storageActor(context, base, actorName)
+    private val driven = LaunchPolicy.driven(context)
     private val js = Executors.newSingleThreadExecutor { Thread(null, it, "pronto-quickjs", 16L * 1024 * 1024).apply { isDaemon = true } }
     private val dispatcher = js.asCoroutineDispatcher()
     private val net = Executors.newCachedThreadPool { Thread(it, "pronto-net").apply { isDaemon = true } }
@@ -131,7 +135,7 @@ class TerminalEngine(
     private val _failure = MutableStateFlow<Throwable?>(null)
     val failure: StateFlow<Throwable?> = _failure
     private val scope = CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, e ->
-        Log.e("pronto", "terminal failed", e)
+        DeviceLog.error(driven, "terminal failed", e)
         _failure.value = e
     })
     private val timers = ConcurrentHashMap<Long, Job>()
@@ -154,7 +158,7 @@ class TerminalEngine(
     private fun asset(name: String) = context.assets.open(name).bufferedReader().use { it.readText() }
 
     private fun packaged(url: String): ByteArray? =
-        shippedAsset(base, url)?.let { name -> runCatching { context.assets.open(name).use { it.readBytes() } }.getOrNull() }
+        shippedAsset(base, url)?.let { name -> try { context.assets.open(name).use { it.readBytes() } } catch (_: FileNotFoundException) { null } }
 
     private fun hatches(dir: String): List<String> = (context.assets.list(dir) ?: emptyArray()).flatMap { n ->
         val path = "$dir/$n"
@@ -166,7 +170,7 @@ class TerminalEngine(
     }
 
     private fun bridge() {
-        qjs.function("__native_log") { a -> Log.i("pronto", "${a[0]}: ${a[1]}") }
+        qjs.function("__native_log") { a -> DeviceLog.page(driven, a[0] as String, a[1] as String) }
         qjs.function("__native_emit") { a -> _tree.value = a[0] as String }
         qjs.function("__native_audio") { a ->
             audio.request((a[0] as Number).toLong(), a[1] as String, (a[2] as Number).toLong(), (a[3] as Number).toLong())
@@ -187,7 +191,7 @@ class TerminalEngine(
         qjs.function("__native_exit") { _ -> onExit() }
         qjs.function("__native_open") { a ->
             val url = a[0] as String
-            if (OpenPolicy.allows(url, ownScheme)) onOpen(url) else Log.w("pronto", "open refused: an address with the scheme \"${url.substringBefore(':', "").take(20)}\"")
+            if (OpenPolicy.allows(url, ownScheme)) onOpen(url) else DeviceLog.warn("open refused: an address whose scheme the host does not open${DeviceLog.name(driven, "(${url.substringBefore(':', "").take(20)})")}")
             null
         }
         qjs.function("__native_pdf") { a -> onPdf(Base64.getUrlDecoder().decode(a[0] as String)); null }
@@ -236,7 +240,7 @@ class TerminalEngine(
             try {
                 call("__onPasskey", "$id", "true", JSONObject.quote(Passkeys.run(context, actor, base, kind, options)))
             } catch (e: Exception) {
-                Log.w("pronto", "passkey $kind refused", e)
+                DeviceLog.warn(driven, "passkey $kind refused", e)
                 val name = (e as? Passkeys.Refused)?.name ?: "NotAllowedError"
                 call("__onPasskey", "$id", "false", JSONObject.quote(JSONObject().put("name", name).put("message", e.message ?: name).toString()))
             }
@@ -361,10 +365,11 @@ class TerminalEngine(
             val code = (if (kept.exists()) runCatching { kept.readBytes() }.getOrNull() else null)
                 ?: qjs.compile("${asset(name)}\n;undefined", name, false).also { bytes ->
                     context.codeCacheDir.listFiles { f -> f.name.startsWith("$name.") }?.forEach { it.delete() }
-                    runCatching { kept.writeBytes(bytes) }
+                    // Given its name once whole: an app ended midway would leave half a script, which every later start reads.
+                    runCatching { File.createTempFile("$name.", ".part", context.codeCacheDir).run { writeBytes(bytes); check(renameTo(kept)) } }
                 }
             qjs.evaluate<Any?>(code)
-            Log.i("pronto", "evaluated $name in ${System.currentTimeMillis() - began} ms")
+            DeviceLog.info("evaluated $name in ${System.currentTimeMillis() - began} ms")
         }
         // The host-DOM hatches the shell declares are modules the interpreter imports by their address
         // on the web (shell/hatches/...): bundle.ts made each one module (modules/hatches/...), its own

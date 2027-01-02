@@ -275,6 +275,8 @@ async function ask(q: object): Promise<any | null> {
   if (!port) return undefined;
   let conn: Deno.Conn;
   try { conn = await Deno.connect({ hostname: "127.0.0.1", port }); } catch { return undefined; }
+  // An app stuck on a question is asked again, so the step that asks ends at its own timeout.
+  const late = setTimeout(() => conn.close(), 10_000 * slow());
   try {
     await conn.write(new TextEncoder().encode(JSON.stringify({ ...q, secret }) + "\n"));
     const buf = new Uint8Array(1 << 20);
@@ -286,7 +288,7 @@ async function ask(q: object): Promise<any | null> {
       if (got.includes("\n")) break;
     }
     return got.trim() === "" ? undefined : JSON.parse(got);
-  } catch { return undefined; } finally { try { conn.close(); } catch { /* closed */ } }
+  } catch { return undefined; } finally { clearTimeout(late); try { conn.close(); } catch { /* closed */ } }
 }
 
 async function until<T>(what: string, seconds: number, probe: () => Promise<[T | null | false, string]>): Promise<T> {
@@ -931,7 +933,10 @@ async function main() {
     const door = running.base.match(/^https:\/\/localhost:(\d+)/);
     if (door) await adb("reverse", `tcp:${door[1]}`, `tcp:${door[1]}`);
     const phone = new Phone(id, running.base);
-    phone.messages = await Deno.readTextFile("messages/en.json").then(JSON.parse).catch(() => ({}));
+    phone.messages = await Deno.readTextFile("messages/en.json").then(JSON.parse).catch((e) => {
+      if (e instanceof Deno.errors.NotFound) return {};
+      throw e;
+    });
     // A rehearsal build is the release's: run-as cannot open its private files, so a scenario that asserts on them is
     // named as skipped, never passed. The debug build runs it.
     const debuggable = (await new Deno.Command(adbPath(), { args: ["shell", `run-as ${id} true`], stdin: "null", stdout: "null", stderr: "null" }).output()).success;

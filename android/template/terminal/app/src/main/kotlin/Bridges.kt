@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
@@ -58,16 +57,16 @@ class Bridges(private val context: Context, private val scope: CoroutineScope, p
                 val bridge = declared[name] ?: throw Refused("BridgeUndeclared", "$name is not in android.json's bridges")
                 val activity = context as? ComponentActivity ?: throw Refused("BridgeError", "a bridge opens from a screen")
                 allow(activity, bridge.permissions)
-                Log.i("pronto", "PRONTO BRIDGE $name opened")
+                DeviceLog.info("PRONTO BRIDGE $name opened")
                 val result = bridge.make().open(activity, message) { answer(id, "message", it) }
-                Log.i("pronto", "PRONTO BRIDGE $name answered")
+                DeviceLog.info("PRONTO BRIDGE $name answered")
                 answer(id, "answer", result)
             } catch (e: Throwable) {
                 // Closed by the page, or its screen gone: nobody waits for an answer. A time limit of the bridge's
                 // own (withTimeout) is a cancellation too, and is a failure the page hears.
                 ensureActive()
                 val refused = e as? Refused
-                Log.w("pronto", "PRONTO BRIDGE $name refused: ${refused?.kind ?: "BridgeError (${e.javaClass.simpleName} at ${e.stackTrace.firstOrNull()})"}")
+                DeviceLog.warn("PRONTO BRIDGE${DeviceLog.name(name in declared || LaunchPolicy.driven(context), name)} refused: ${refused?.kind ?: "BridgeError (${e.javaClass.simpleName} at ${e.stackTrace.firstOrNull()})"}")
                 answer(id, "error", JSONObject()
                     .put("name", refused?.kind ?: "BridgeError")
                     // A library's message may quote what it was given, so only an own refusal's is passed on.

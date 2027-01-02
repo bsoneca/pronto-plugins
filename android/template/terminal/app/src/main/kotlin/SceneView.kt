@@ -6,7 +6,6 @@ import android.media.MediaPlayer
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
-import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -36,7 +35,7 @@ private fun floats(o: JSONObject, vararg names: String) = FloatArray(names.size)
 
 private fun colour(hex: String, otherwise: Int) = if (Regex("#[0-9a-fA-F]{6}").matches(hex)) Color.parseColor(hex) else otherwise
 
-private fun parse(props: JSONObject): SceneData {
+private fun parse(props: JSONObject, driven: Boolean): SceneData {
     val c = props.optJSONObject("camera") ?: JSONObject()
     val camera = Camera(floats(c, "x", "y", "z"), floats(c, "lookX", "lookY", "lookZ"), c.optDouble("fov", 45.0).toFloat())
     val models = ArrayList<Model>()
@@ -44,7 +43,7 @@ private fun parse(props: JSONObject): SceneData {
     for (i in 0 until (ms?.length() ?: 0)) {
         val m = ms!!.getJSONObject(i)
         val prefab = m.optString("prefab")
-        if (prefab.isNotEmpty() && told.add("prefab $prefab")) Log.i("pronto", "PRONTO SCENE prefab $prefab not on Android")
+        if (prefab.isNotEmpty() && told.add("prefab $prefab")) DeviceLog.info("PRONTO SCENE prefab${DeviceLog.name(driven, prefab)} not on Android")
         models.add(Model(m.optString("key"), m.optString("shape").ifEmpty { "cube" }, colour(m.optString("color"), 0xFFCCCCCC.toInt()),
             floats(m, "x", "y", "z"), floats(m, "rx", "ry", "rz"), floats(m, "sx", "sy", "sz")))
     }
@@ -63,6 +62,7 @@ private val told = HashSet<String>()
 
 class SceneView(context: Context) : GLSurfaceView(context) {
     private val renderer = SceneRenderer(this)
+    private val driven = LaunchPolicy.driven(context)
     // The keys of the last bind: a node whose key is not among them has appeared, so its anim runs and its audio plays.
     private var keys = emptySet<String>()
     private val players = ArrayList<MediaPlayer>()
@@ -75,14 +75,14 @@ class SceneView(context: Context) : GLSurfaceView(context) {
     }
 
     fun bind(props: JSONObject) {
-        val scene = parse(props)
+        val scene = parse(props, driven)
         val now = scene.anims.map { it.key }.toSet() + List(scene.audios.size) { scene.audios[it].optString("key") }
         val fresh = now - keys
         keys = now
         queueEvent { renderer.set(scene, scene.anims.filter { it.key in fresh }) }
         requestRender()
         for (a in scene.audios) if (a.optString("key") in fresh) play(a)
-        Log.i("pronto", "PRONTO SCENE drew ${scene.models.size} models")
+        DeviceLog.info("PRONTO SCENE drew ${scene.models.size} models")
     }
 
     // The clip is the APK asset unity/audio/<clip>.wav or .ogg, played once (or looped).
@@ -104,15 +104,21 @@ class SceneView(context: Context) : GLSurfaceView(context) {
                 player.isLooping = audio.optBoolean("loop")
                 player.setOnPreparedListener { it.start() }
                 player.setOnCompletionListener { it.release(); players.remove(it) }
+                player.setOnErrorListener { it, what, extra ->
+                    DeviceLog.warn("PRONTO SCENE audio${DeviceLog.name(driven, clip)} failed ($what, $extra)")
+                    it.release()
+                    players.remove(it)
+                    true
+                }
                 player.prepareAsync()
                 players.add(player)
             } catch (e: Exception) {
-                Log.w("pronto", "PRONTO SCENE audio $clip failed", e)
+                DeviceLog.warn(driven, "PRONTO SCENE audio${DeviceLog.name(driven, clip)} failed", e)
                 player.release()
             }
             return
         }
-        if (told.add("audio $clip")) Log.i("pronto", "PRONTO SCENE audio $clip not shipped")
+        if (told.add("audio $clip")) DeviceLog.info("PRONTO SCENE audio${DeviceLog.name(driven, clip)} not shipped")
     }
 
     fun stopSounds() {
@@ -245,12 +251,18 @@ private class SceneRenderer(private val view: GLSurfaceView) : GLSurfaceView.Ren
             val id = GLES20.glCreateShader(type)
             GLES20.glShaderSource(id, source)
             GLES20.glCompileShader(id)
+            val done = IntArray(1)
+            GLES20.glGetShaderiv(id, GLES20.GL_COMPILE_STATUS, done, 0)
+            if (done[0] == 0) DeviceLog.error("PRONTO SCENE a shader did not compile: ${GLES20.glGetShaderInfoLog(id)}")
             return id
         }
         val id = GLES20.glCreateProgram()
         GLES20.glAttachShader(id, shader(GLES20.GL_VERTEX_SHADER, vertex))
         GLES20.glAttachShader(id, shader(GLES20.GL_FRAGMENT_SHADER, fragment))
         GLES20.glLinkProgram(id)
+        val done = IntArray(1)
+        GLES20.glGetProgramiv(id, GLES20.GL_LINK_STATUS, done, 0)
+        if (done[0] == 0) DeviceLog.error("PRONTO SCENE the program did not link: ${GLES20.glGetProgramInfoLog(id)}")
         return id
     }
 

@@ -5,13 +5,13 @@ import android.content.Intent
 import android.os.Bundle
 import android.service.autofill.Dataset
 import android.service.autofill.FillResponse
-import android.util.Log
 import android.view.autofill.AutofillManager
 import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -30,34 +30,38 @@ class FillActivity : AppCompatActivity() {
         val request = Request.read(structure)
         val probe = request.probe ?: return done(null)
         lifecycleScope.launch {
-            val key = try {
-                Unlock.open(this@FillActivity, "Fill ${probe.target}")
-            } catch (e: Locked) {
-                return@launch if (e.canceled) done(null) else tell(e.message.orEmpty())
+            try {
+                fill(contract, request, probe)
+            } catch (e: Exception) {
+                ensureActive()
+                if (e is Locked && e.canceled) return@launch done(null)
+                DeviceLog.error(LaunchPolicy.driven(this@FillActivity), "the fill failed", e)
+                tell(e.message.orEmpty())
             }
-            val base = getString(R.string.pronto_base).trimEnd('/')
-            // Headless: nothing collects its screens, and it never reloads, exits or opens a page.
-            TerminalEngine(this@FillActivity, base, "$base/", "me", onReload = {}, onExit = {}, onOpen = {}, onPdf = {},
-                onImage = { _, answer -> answer(0, 0) }, unlocked = key).use { engine ->
-                engine.start().join()
-                // A shell that never boots (main.js's bridges wait on it) ends the fill, not hangs it.
-                try { withTimeout(30_000) {
-                    // Only an app has certificates; a site's probe states none.
-                    val signers = if (probe.kind == "app") Signer.of(packageManager, request.packageName) else emptyList()
-                    val reply = engine.ask(contract.handler, contract.reads, Ask.stated(contract, probe, signers), Ask.event())
-                    val logins = engine.rows(contract.vault).associateBy { it.getString("id") }
-                    val chosen = Ask.picks(contract, reply).mapNotNull(logins::get)
-                    // Trust on first use: an app login added before its app was installed is
-                    // pinned now, behind the fingerprint just given, to the app asking.
-                    val pins = Ask.pins(contract, probe, signers, chosen)
-                    if (pins.length() > 0) engine.commit(contract.vault, pins)?.let { error("pinning refused: $it") }
-                    val datasets = chosen.map { dataset(request, contract, it) }
-                    if (datasets.isEmpty()) tell("Nothing here fills ${probe.target}.")
-                    else done(FillResponse.Builder().apply { datasets.forEach(::addDataset) }.build())
-                } } catch (e: Exception) {
-                    Log.e("pronto", "the fill failed", e)
-                    tell(e.message.orEmpty())
-                }
+        }
+    }
+
+    private suspend fun fill(contract: Autofill, request: Request, probe: Probe) {
+        val key = Unlock.open(this, "Fill ${probe.target}")
+        val base = getString(R.string.pronto_base).trimEnd('/')
+        // Headless: nothing collects its screens, and it never reloads, exits or opens a page.
+        TerminalEngine(this, base, "$base/", "me", onReload = {}, onExit = {}, onOpen = {}, onPdf = {},
+            onImage = { _, answer -> answer(0, 0) }, unlocked = key).use { engine ->
+            engine.start().join()
+            // A shell that never boots (main.js's bridges wait on it) ends the fill, not hangs it.
+            withTimeout(30_000) {
+                // Only an app has certificates; a site's probe states none.
+                val signers = if (probe.kind == "app") Signer.of(packageManager, request.packageName) else emptyList()
+                val reply = engine.ask(contract.handler, contract.reads, Ask.stated(contract, probe, signers), Ask.event())
+                val logins = engine.rows(contract.vault).associateBy { it.getString("id") }
+                val chosen = Ask.picks(contract, reply).mapNotNull(logins::get)
+                // Trust on first use: an app login added before its app was installed is
+                // pinned now, behind the fingerprint just given, to the app asking.
+                val pins = Ask.pins(contract, probe, signers, chosen)
+                if (pins.length() > 0) engine.commit(contract.vault, pins)?.let { error("pinning refused: $it") }
+                val datasets = chosen.map { dataset(request, contract, it) }
+                if (datasets.isEmpty()) tell("Nothing here fills ${probe.target}.")
+                else done(FillResponse.Builder().apply { datasets.forEach(::addDataset) }.build())
             }
         }
     }

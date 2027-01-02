@@ -3,7 +3,6 @@ package __APPLICATION_ID__
 import android.app.Activity
 import android.content.Context
 import android.os.Bundle
-import android.util.Log
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.health.connect.client.HealthConnectClient
@@ -53,7 +52,7 @@ object Health {
                 }
                 // The platform's message may quote what it was given, so only an own refusal's is passed on.
                 val message = if (e is Refused) e.message else "$op failed: ${e.javaClass.simpleName}"
-                Log.w("pronto", "PRONTO HEALTH $op refused: $name (${e.javaClass.simpleName})")
+                DeviceLog.warn("PRONTO HEALTH $op refused: $name (${e.javaClass.simpleName})")
                 answer(false, JSONObject().put("name", name).put("message", message).toString())
             }
         }
@@ -141,7 +140,7 @@ object Health {
         }
         val held = client.permissionController.getGrantedPermissions()
         if (types.none { permission(it) in held }) throw Refused("HealthDenied", "not allowed to read ${types.joinToString()}")
-        Log.i("pronto", "PRONTO HEALTH request: ${types.count { permission(it) in held }} of ${types.size} types allowed")
+        DeviceLog.info("PRONTO HEALTH request: ${types.count { permission(it) in held }} of ${types.size} types allowed")
         return granted(held)
     }
 
@@ -159,7 +158,7 @@ object Health {
             ),
         )
         val page = HealthJson.page(response.records.map { it to HealthJson.meta(it) }, response.pageToken, from.map { it.packageName }.toSet())
-        Log.i("pronto", "PRONTO HEALTH read $type: ${page.getJSONArray("records").length()} records")
+        DeviceLog.info("PRONTO HEALTH read $type: ${page.getJSONArray("records").length()} records")
         return page
     }
 
@@ -177,7 +176,7 @@ object Health {
                 changes.put(JSONObject().put("upsert", HealthJson.record(change.record)))
             }
         }
-        Log.i("pronto", "PRONTO HEALTH changes ${types.joinToString()}: ${changes.length()} changes")
+        DeviceLog.info("PRONTO HEALTH changes ${types.joinToString()}: ${changes.length()} changes")
         return JSONObject().put("changes", changes).put("token", HealthJson.token(types, response.nextChangesToken)).put("more", response.hasMore)
     }
 }

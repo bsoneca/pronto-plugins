@@ -11,6 +11,7 @@ import android.widget.RemoteViews
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -29,29 +30,35 @@ class FillActivity : AppCompatActivity() {
         val request = Request.read(structure)
         val probe = request.probe ?: return done(null)
         lifecycleScope.launch {
-            val key = try {
-                Seal.unlock(this@FillActivity, "Fill ${probe.target}")
-            } catch (e: Locked) {
-                return@launch if (e.canceled) done(null) else tell(e.message.orEmpty())
+            try {
+                fill(program, contract, request, probe)
+            } catch (e: Exception) {
+                ensureActive()
+                if (e is Locked && e.canceled) return@launch done(null)
+                DeviceLog.error(Program.driven(this@FillActivity), "the fill failed", e)
+                tell(e.message.orEmpty())
             }
-            RowStore(this@FillActivity, key).use { store ->
-                program.engine(store, withScreen = false).use { engine ->
-                    engine.start().join()
-                    // Only an app has certificates; a site's probe states none.
-                    val signers = if (probe.kind == "app") Signer.of(packageManager, request.packageName) else emptyList()
-                    val reply = engine.ask(contract.handler, contract.reads, Ask.stated(contract, probe, signers), Ask.event())
-                    val picked = Ask.picks(contract, reply)
-                    val logins = store.load(contract.vault).map(::JSONObject).associateBy { it.getString("id") }
-                    val chosen = picked.mapNotNull(logins::get)
-                    // Trust on first use: an app login added before its app was
-                    // installed is pinned now, behind the fingerprint just given,
-                    // to the app asking.
-                    val pins = Ask.pins(contract, probe, signers, chosen)
-                    if (pins.length() > 0) engine.commit(contract.vault, pins)?.let { error("pinning refused: $it") }
-                    val datasets = chosen.map { dataset(request, contract, it) }
-                    if (datasets.isEmpty()) return@launch tell("Nothing in the vault fills ${probe.target}.")
-                    done(FillResponse.Builder().apply { datasets.forEach(::addDataset) }.build())
-                }
+        }
+    }
+
+    private suspend fun fill(program: Program, contract: Autofill, request: Request, probe: Probe) {
+        RowStore(this, Seal.unlock(this, "Fill ${probe.target}")).use { store ->
+            program.engine(store, withScreen = false).use { engine ->
+                engine.start().join()
+                // Only an app has certificates; a site's probe states none.
+                val signers = if (probe.kind == "app") Signer.of(packageManager, request.packageName) else emptyList()
+                val reply = engine.ask(contract.handler, contract.reads, Ask.stated(contract, probe, signers), Ask.event())
+                val picked = Ask.picks(contract, reply)
+                val logins = store.load(contract.vault).map(::JSONObject).associateBy { it.getString("id") }
+                val chosen = picked.mapNotNull(logins::get)
+                // Trust on first use: an app login added before its app was
+                // installed is pinned now, behind the fingerprint just given,
+                // to the app asking.
+                val pins = Ask.pins(contract, probe, signers, chosen)
+                if (pins.length() > 0) engine.commit(contract.vault, pins)?.let { error("pinning refused: $it") }
+                val datasets = chosen.map { dataset(request, contract, it) }
+                if (datasets.isEmpty()) return tell("Nothing in the vault fills ${probe.target}.")
+                done(FillResponse.Builder().apply { datasets.forEach(::addDataset) }.build())
             }
         }
     }
