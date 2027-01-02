@@ -1203,7 +1203,7 @@ export function declaredRunOutput(ids = ["failsFirst", "neverThrows", "throws", 
         reloadUndeclared: `{accepts: ["accept-o"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", reload: true}]}`,
         reloadDeclared: `{accepts: ["accept-p"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}, {by: "ana", reload: true}]}`,
         rejectDeclared: `{accepts: ["accept-k"], actors: ana: ${actor}, steps: [{by: "ana", open: "/reject"}, {by: "ana", click: "#go"}]}`,
-        // Ana declares an error and is never used: she never gets a page, and her declared error never comes (Bob opens one; the http step is no option, it fails on CI's deno 2.5.0).
+        // Ana declares an error and is never used: she never gets a page, and her declared error never comes (Bob opens one).
         noPage: `{accepts: ["accept-l"], actors: {ana: ${actor}, bob: {name: "Bob"}}, steps: [{by: "bob", open: "/"}, {by: "bob", see: "#a", timeout: 5}]}`,
         // No declaration: the page throws "boom" (listed in an app's reportOnly) or "bang" (not listed).
         listedThrow: `{accepts: ["accept-q"], actors: ana: {name: "Ana"}, steps: [{by: "ana", open: "/throw"}, {by: "ana", see: "#a", timeout: 5}]}`,
