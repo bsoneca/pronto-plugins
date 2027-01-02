@@ -992,7 +992,16 @@
     },
     "hostService": "systemd",
     "name": "bsoneca-lenovo",
+    "pf": {
+      "anchor": "com.apple/250.pronto-runners",
+      "file": "/etc/pf.anchors/com.bsoneca.pronto-runners",
+      "label": "com.bsoneca.pronto-runners.pf"
+    },
     "prEnv": {},
+    "probePorts": [
+      11434,
+      5037
+    ],
     "protectedPaths": [
       "/opt/homebrew/bin",
       "/Library/LaunchDaemons"

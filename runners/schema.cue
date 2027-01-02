@@ -63,6 +63,23 @@ setups: [Name=string]: #Setup & {name: Name}
 		// Pins its uid (and gid, which is the same number), for what must name it before the account exists: another
 		// account's pool uid in STACK_HOLD_POOLS. Unpinned, `apply` takes the first free one from 510.
 		uid?: int & >=510 & <1000
+		// A `pr` account's own loopback ports (PRONTO-1093): `portSlots` slots of 100 ports from `portBase`, its stacks' (pronto's tests/slot.ts, STACK_PORT_BASE and STACK_SLOTS, which the
+		// account's daemon gets from these two). The packet filter (host.cue's `pf`) lets the account connect to loopback only inside them, so what the applier listens on is out of its
+		// reach. The base is always written: a default by the account's place in the list would move the ports of the accounts after one that leaves, under a running job.
+		// 41000 and up, because the applier's own slots are 33000 x 80 (to 40999), and up to 48000, so the 1000 ports end below the host's ephemeral ports (49152).
+		if role == "pr" {
+			portBase:  #PortBase
+			portSlots: *10 | (int & >=1 & <=10)
+			// The first of the four ports its hook's listeners try outside its range, whose own connection must not reach them: 49000 and up by 4 per base, above every range (to 48999) and below the host's
+			// ephemeral ports (49152), an account's own window, so the hooks of different accounts do not compete for one.
+			outsidePort: 49000 + 4*div(portBase-41000, 1000)
+		}
+		if role != "pr" {
+			portBase?:    _|_
+			portSlots?:   _|_
+			outsidePort?: _|_
+		}
+
 		// Linux: the account keeps a systemd user manager with no login (loginctl enable-linger), which what its jobs run in the user's session needs, such as rootless podman's socket
 		// (/run/user/<uid>/podman/podman.sock). Every step that stops the account turns it off (the quiesce), so the apply turns it on again with the account's daemons.
 		linger?: bool
@@ -77,6 +94,20 @@ setups: [Name=string]: #Setup & {name: Name}
 	// shared tool store, is written in the setup.
 	forbiddenGroups: *["admin"] | [...#Login]
 	protectedPaths:  *["/opt/homebrew/bin", "/Library/LaunchDaemons"] | [...#Path]
+	// The `pr` accounts' bases, none shared (and so none of their outside ports).
+	_portBasesOnce:    true & list.UniqueItems([for _, a in accounts if a.role == "pr" {a.portBase}])
+	_outsidePortsOnce: true & list.UniqueItems([for _, a in accounts if a.role == "pr" {a.outsidePort}])
+	// The loopback ports a `pr` runner's hook also probes, which must refuse a connection (PRONTO-1093): what the applier listens on that a pull request's code must not reach (Ollama, adb, the
+	// tunnel). The hook proves the filter itself with listeners of its own (host.cue): one on the account's `outsidePort`, which its own connection must not reach, and one at the end of
+	// the account's range, which it must (the last port of the last slot: slot.ts gives a stack at most 100 ports from its slot's first, the door first, and an app's file may not name more).
+	probePorts: *[11434, 5037] | [#Port, ...#Port]
+	// The packet filter anchor that holds the `pr` accounts' rules (host.cue's `pf`) and the file it loads from. macOS's /etc/pf.conf evaluates only `anchor "com.apple/*"`, so an
+	// anchor of another name would load and never match; the file's name is ours.
+	pf: {
+		anchor: *"com.apple/250.pronto-runners" | =~"^com\\.apple/[A-Za-z0-9._-]+$"
+		file:   *"/etc/pf.anchors/com.bsoneca.pronto-runners" | #Path
+		label:  *"com.bsoneca.pronto-runners.pf" | =~"^[A-Za-z0-9._-]+$"
+	}
 	// Where the root-owned hooks and runner folders live. No space in the default: a runner reads its own path through
 	// `import.meta.url`, whose `pathname` keeps a space as `%20`, which breaks a unit gate run from such a folder.
 	// On Linux, /opt/pronto-runners (root's, group root; macOS's group is wheel).
@@ -147,7 +178,11 @@ setups: [Name=string]: #Setup & {name: Name}
 			_role: accounts[user].role & ("pr" | "trusted")
 			if _role == "pr" {
 				admits: []
-				env: {for k, v in prEnv {(k): *strings.Replace(v, "{user}", user, -1) | string}}
+				// Its ports are the account's own (the packet filter's rules and the stacks' are one fact).
+				env: {
+					for k, v in prEnv {(k): *strings.Replace(v, "{user}", user, -1) | string}
+					for k, v in {STACK_PORT_BASE: "\(accounts[user].portBase)", STACK_SLOTS: "\(accounts[user].portSlots)"} {(k): v}
+				}
 			}
 			if _role != "pr" {
 				admits: [#Admit, ...#Admit]
@@ -261,6 +296,9 @@ setups: [Name=string]: #Setup & {name: Name}
 		}
 	}
 }
+
+#Port:     int & >=1 & <=65535
+#PortBase: 41000 | 42000 | 43000 | 44000 | 45000 | 46000 | 47000 | 48000
 
 #DNS: =~"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
 

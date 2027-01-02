@@ -164,8 +164,70 @@ jobs:
     fails the job unless it is that account, in none of `forbiddenGroups`, cannot list any other
     account's home, finds no gh, gcloud, git or ssh credentials and no keychain item for github.com,
     cannot write `protectedPaths` (what other accounts execute) and has no token-like variable in
-    its environment. Its `env` defaults to its own slot pool (`STACK_POOL=/tmp/pronto-stacks-<user>`,
-    reading holds through `STACK_HOLD_POOLS`, a `path:uid` list).
+    its environment, and unless a connection to each of the setup's `probePorts` on 127.0.0.1 (the
+    services the applier listens on: Ollama, adb, the IAP tunnel) is refused (`loopback reachable
+    (PRONTO-1093)`). Its `env` defaults to its own slot pool (`STACK_POOL=/tmp/pronto-stacks-<user>`,
+    reading holds through `STACK_HOLD_POOLS`, a `path:uid` list) and to its own loopback ports, next.
+  - **a `pr` account's loopback is its own ports.** Another account's processes share the machine's
+    loopback, so the applier's services (and local stacks, flagd, tunnels) would answer a pull
+    request's code. Each `pr` account has `portSlots` (10) slots of 100 ports from `portBase` (41000 to 48000, a
+    multiple of 1000, always written, never defaulted: a default by its place in the list would move the ports of the
+    accounts after one that leaves, under a running job; the bases never repeat): its daemon gets them as `STACK_PORT_BASE` and `STACK_SLOTS` (pronto's
+    `tests/slot.ts`), so its stacks listen there. The plan's `pf` is a root-owned anchor file (`pf.file`,
+    `/etc/pf.anchors/com.bsoneca.pronto-runners`) with, for each such account, three rules on `lo0`, matched by
+    the connecting socket's `user`: a `pass out quick on lo0 proto { tcp udp } ... port <range>`, a
+    `block return out quick on lo0 proto tcp ... flags S/SA` (new connections only: a stack's own reply, its SYN-ACK from
+    a port of its range to the client's ephemeral port, also leaves lo0 and must pass) and a
+    `block return out quick on lo0 proto udp`. The first three match the interface, not addresses: traffic to this machine's own
+    addresses (its LAN address, its global IPv6 address, fe80::1%lo0) is delivered on lo0, and a `(self)` address list
+    matches nothing on macOS (xnu's pf maps `self` to the pseudo-interface `ALL`, which has no addresses) and is expanded
+    once, at load, anyway. But a socket can be bound to another interface (`nc -b en1 <the en0 address> <port>`, no privilege),
+    and then the connection leaves on en1 and comes back through the LAN, past those rules: so two rules follow, a
+    `block return out quick on ! lo0 proto { tcp udp }` to 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (VPNs, a VM),
+    169.254.0.0/16, 224.0.0.0/4 and 255.255.255.255, and a `block return out quick on ! lo0 inet6 proto { tcp udp } from any to any`
+    (this Mac's global IPv6 address is in no private range, so a list of ranges would miss it; a pr job keeps IPv6 only on lo0,
+    in its own ports, which the first rule passes). These two apply on every interface but lo0: on lo0 the first three rules decide everything, and a stack's own reply (its SYN-ACK to an ephemeral port, from a port of its range) leaves lo0 too, which a block without `flags S/SA` there would refuse, over ::1 or through the Mac's LAN address. By reading, nothing a pr job needs is IPv6 only or on the LAN:
+    the hosts its jobs reach (GitHub, the registries and package CDNs) answer over IPv4 and the refused IPv6 connection fails at
+    once so the client falls back; DNS goes through root's resolver socket, which no rule matches; a job that reaches a Colima VM
+    or a LAN host (its address is in a private range) fails by design, as one that uses the applier's loopback ports does. Unproven here.
+    Passing traffic by source port would let a job pick its source port and reach Ollama, so UDP replies
+    on loopback outside the range stay blocked: no pr stack may need them. Nothing in this repository opens a UDP
+    socket. In the seven apps the one UDP on loopback is Caddy's HTTP/3 on a stack's door (its `Alt-Svc: h3` header): a client's
+    datagram to the door passes, the door's reply is blocked, and a browser should fall back to TCP as it does for any broken
+    QUIC (unproven here); nothing else listens on or sends UDP there, and DNS and mDNS go through root's socket.
+    No rule names another account, so the applier's traffic matches nothing, **but rules in the anchor have two effects on
+    the whole Mac that nobody has measured here**: per xnu's pf they turn off macOS's user-space network path (skywalk flow
+    switching), and set a flag tied to private proxying, which may turn off iCloud Private Relay. A LaunchDaemon (`pf.label`)
+    loads the file at boot with `pfctl -E -a <anchor> -f <file>`. The anchor is `com.apple/250.pronto-runners`
+    (`pf.anchor`) because /etc/pf.conf, which macOS rewrites and `apply` never edits, evaluates only `anchor "com.apple/*"`;
+    an anchor of another name loads and matches nothing. `apply` installs the rules beside their file and parses them there
+    (`pfctl -n`) before they replace the good one, writes the daemon's plist, loads the rules with a command whose result it
+    checks, looks for each account's uid in the loaded rules (launchctl does not report pfctl's result), then loads the
+    daemon; after every `pr` account exists and before any daemon of one starts. It reads the loaded rules too, so a flush
+    or a failed load is written again rather than judged current by its files. A job that needs a listener of the applier's
+    on loopback now fails; the probe makes it loud.
+  - **the rules name accounts by login**, and an unknown login fails the whole anchor, so they are written again
+    whenever the setup's `pr` accounts change. An account the installed rules name that the plan no longer does is leaving:
+    a runner whose daemon still runs as it (a runner moved to another account, or its account taken out of the setup) is stopped first, as that account, by
+    a `remove-daemon` before the rules are written, and left as it is, with the old rules in place, while it runs a job; any
+    other process of it refuses the apply before it changes anything, saying how to stop it (remove the daemon's plist too, or it comes back at boot). When the
+    last `pr` account leaves the setup the filter is taken off, once none of its accounts has a process. If the pf step is skipped (a runner of a leaving account is
+    busy), no `pr` runner's daemon starts. `remove` refuses in the same way while a leaving account runs. `remove` takes the filter off
+    last, once every `pr` runner's daemon and processes are checked gone (anchor flushed, daemon unloaded, files removed; pf
+    stays enabled), and leaves it on if one cannot be stopped. If a runner's daemon starts at boot before the filter is
+    loaded, its hook refuses the job.
+  - **known limits of the filter** (to accept before the first `pr` account): a job that listens on a random loopback port (port 0) is refused, since only the account's range passes, so a `pr` account can run only what takes its port from `STACK_PORT_BASE`. Several unit suites in bsoneca/pronto and in this repository listen on a random port (aprende `probes.js`, Studio `flags.js`, `play.js`, `repos.js` and `sandbox.js`, coach `garmin.js`, `tools/flags` `launcher.js`, and this repository's `harness.js`, `github.js` and `identity.js`), so no `pr` account takes the `pronto-gate` label until they do (its own issue). UDP from a `pr` account by a shared `*:5353` socket may reach an owner listener one way (root check 22), and UDP replies on loopback outside the range stay blocked.
+  - **the hook proves the filter on every job**, whoever is listening, on each address lo0 delivers: for 127.0.0.1, ::1
+    and fe80::1%lo0 it opens a listener of its own on a port outside the account's range (its `outsidePort`, 49000 and up
+    by four per base, trying four in turn), confirms with `lsof` that it is listening (else it refuses the job), and requires
+    its own connection to it to be refused (`loopback filter not loaded`); it opens one at the end of the range (the last
+    port of the last slot, trying the last four: pronto's `tests/slot.ts` gives a stack ports from its slot's first, the door,
+    up, one each for its `_PORT` variables and literals, and refuses an app of more than 100; the largest of the seven names 30
+    `_PORT` variables, plus its literals) and requires its connection to succeed (`own range blocked`: the filter must not break
+    the account's stacks). It stops only the pids it started, on exit. `probePorts` are checked as well. Two runners on one
+    `pr` account run their hooks at once: in the one test that was made (two `nc` listeners of one user on one port) both
+    bound it, and none was made with two users; each hook's check uses a listener it confirmed itself, tries another port when its own does not
+    open, listens with `nc -k -l` so a connection of another hook does not use the listener up, and kills only its own pids, so one hook's cleanup cannot end the other's check. Not proven on a live pf.
   - a `role: "trusted"` account runs what the runner `admits`: workflow files (at a ref, on
     events). Its hook refuses a `pull_request*` event, anything but a listed (workflow at its ref,
     event) pair of the runner's repository, and a home that is not mode 700. A trusted runner with
@@ -215,6 +277,35 @@ jobs:
   a job left waiting for 24 hours.
 - **Its own profile.** A Colima setup gets a profile of its own (`arc`), so the `default` VM someone
   uses for Docker is left alone. `colima delete -p arc` removes everything `apply` made.
+
+### Proving the packet filter (not proven here: the owner decides)
+
+Nothing above was loaded on a machine. `tests/unit/probes.js`'s `pfVerdict` is a MODEL of pf, not pf: it reads the plan's rules in order, takes the first `quick` rule that matches a packet, and the cases in `tests/unit/runners.cue` pass a pr job's own-stack traffic (the SYN, and the SYN-ACK and data back, over 127.0.0.1, ::1 and the LAN address, and a public host on en0) and refuse the rest; the live version is the list below. After the first `pr` account is applied (`<pr>` its login, `<uid>` its uid, `<base>` its `portBase`, `<end>` the last port of its range), as an administrator, each with its expected result:
+
+1. pf is enabled: `sudo pfctl -s info | head -1` says `Status: Enabled`.
+2. The main ruleset evaluates the anchor and nothing earlier passes lo0 first: `sudo pfctl -sr` lists `anchor "com.apple/*" all`, and no `pass quick` on lo0 (or on all interfaces) before it.
+3. The loaded rules show each account's uid: `sudo pfctl -a com.apple/250.pronto-runners -sr` has, for each `pr` account, a pass rule `on lo0 ... port <base>:<end> user = <uid>` and the two blocks (`flags S/SA`, then udp) with the same uid, and no rule with the applier's uid.
+4. Owner listeners on 0.0.0.0 and on :: answer the owner on every own address, and refuse the pr account on every one. As the applier start `python3 -m http.server 40990 --bind 0.0.0.0` and `python3 -m http.server 40991 --bind ::` (note the pids); `nc -z -G 1 <address> 40990` and `40991` return 0 for 127.0.0.1, `$(ipconfig getifaddr en0)`, ::1, fe80::1%lo0 and the global IPv6 address; the same with `sudo -u <pr>` return 1 at once for every one (also Ollama: `sudo -u <pr> nc -z -G 1 127.0.0.1 11434`, 5037 and 2222).
+5. A source port inside the range is refused: `sudo -u <pr> nc -z -G 1 -p <base+5> 127.0.0.1 40990` returns 1.
+6. The pr account's own listener answers the pr account and the owner: `sudo -u <pr> python3 -m http.server <base> --bind 127.0.0.1` (note the pid); `sudo -u <pr> nc -z -G 1 127.0.0.1 <base>` and, as the applier, `nc -z -G 1 127.0.0.1 <base>` both return 0.
+7. UDP to an owner listener does not arrive: the applier runs `nc -u -l 127.0.0.1 40992`; `echo x | sudo -u <pr> nc -u -w 1 127.0.0.1 40992` shows nothing on the listener.
+8. An address added later to lo0 is covered: `sudo ifconfig lo0 alias 127.0.0.2 up`, repeat 4 for 127.0.0.2 and `sudo ifconfig lo0 -alias 127.0.0.2`.
+9. A background URLSession started as the pr account does not reach an owner listener (a small signed app or `sudo -u <pr> swift` script using `URLSessionConfiguration.background` to `http://127.0.0.1:40990/`): the listener sees no request. If it does, no pr account may be used until that is closed.
+10. A flush refuses the next job and a reload admits it: `sudo pfctl -a com.apple/250.pronto-runners -F rules`, a pr job's hook says `loopback filter not loaded`; `sudo launchctl kickstart -k system/com.bsoneca.pronto-runners.pf` (or apply again), and the next job passes its hook.
+11. A broken file leaves the old rules loaded: apply with an edited rules file in the stage (the `pfctl -n` of the `.new` file fails and the step stops before the `mv`): rules and `/etc/pf.anchors/com.bsoneca.pronto-runners` are as they were.
+12. All of it still holds after a reboot: `sudo launchctl print system/com.bsoneca.pronto-runners.pf | grep -E 'state|last exit'` says last exit code 0, and 1 to 11 repeat (a runner's daemon that starts before the filter has its jobs refused by the hook).
+13. AirDrop, a VPN, a Colima port forward, a local stack and iCloud Private Relay work as before (and Private Relay, Settings, iCloud, shows on).
+14. Bypasses by interface (the two last rules). Each command first as the applier, which must return 0 (the listener answers; else the check proves nothing), then as the pr account (`sudo -u <pr>`), which must return 1: `nc -z -G 1 -b en0 <the en1 address> 40990` and `nc -z -G 1 -b en1 <the en0 address> 40990` (on macOS `nc -b` binds to an interface; each against the other's address), over IPv4 and IPv6, and `-s <the other address>`, all against the owner's listeners on 0.0.0.0 and ::.
+15. A UDP broadcast to the LAN, with a script that sets `SO_BROADCAST` (`nc -b` binds an interface and sends nothing): `python3 -c 'import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1);s.sendto(b"x",("255.255.255.255",9))'`. As the applier first, with `sudo tcpdump -ni en0 udp port 9` running: the packet shows. Then as `sudo -u <pr>`: no packet shows.
+16. The Mac's own VPN address and a VM's address (Colima's, 192.168.5.x) are refused for the pr account, over a listener of the applier's on each.
+17. A leftover process of an old account, through apply and through the printed commands: with a pr account taken out of the setup and a process still running as it, `apply` refuses and changes nothing (the loaded rules are as before); with sudo needing a password, the printed commands stop the account that leaves, wait for its runner to be idle, and the rules are not written before.
+18. `remove` while a leaving account runs refuses and changes nothing.
+19. Two hooks of one account at once, 20 times (two runners of the account started together): both pass, every time.
+20. Before the first apply, by hand: with the rules written to a file by hand and loaded once with `pfctl -a <anchor> -f`, `pfctl -a <anchor> -sr` prints `user = <uid>` and `port <base>:<end>` exactly as apply looks for them (`plan.js`'s `loadedRulesOk` and the step's own check depend on both strings). The seven address ranges of the interface rule may print as a table (`<__automatic_N>`, its members from `pfctl -a <anchor> -sT`) instead of an inline list: both are fine.
+21. A pr account's own listener in its range answers the pr account on 127.0.0.1, on ::1 and on the Mac's LAN address (`$(ipconfig getifaddr en0)`), with the rules loaded: `sudo -u <pr> python3 -m http.server <base> --bind ::` (dual-stack) and `nc -z -G 1` to each address returns 0.
+22. One-way UDP from a pr account by a shared port, a known limit to accept or not before the first pr account: as the pr account, send UDP from a `*:5353` socket with `SO_REUSEPORT` (`python3 -c 'import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEPORT,1);s.bind(("",5353));s.sendto(b"x",("127.0.0.1",40992))'`) to the owner's `nc -u -l 127.0.0.1 40992`. By pf's source the datagram may arrive, because the owner of the older socket on that port is the one the rule matches: the limit is one-way UDP, and no reply comes back to the pr account.
+
+Stop the listeners by the pids noted. To take the filter off: `runners.ts <setup> remove`, or by hand `sudo pfctl -a com.apple/250.pronto-runners -F rules`, `sudo launchctl bootout system/com.bsoneca.pronto-runners.pf`, and remove `/Library/LaunchDaemons/com.bsoneca.pronto-runners.pf.plist` and `/etc/pf.anchors/com.bsoneca.pronto-runners` (pf stays enabled: `sudo pfctl -d` turns it off, which also stops macOS's own anchors).
 
 ## On Linux: a trusted runner
 

@@ -191,3 +191,55 @@ export const runCommand = (argv, opts = {}) => {
     Deno.removeSync(dir, { recursive: true });
   }
 };
+/**
+ * A MODEL of pf's evaluation, not pf (nothing is loaded): the generated anchor's rules read in order, the first `quick` rule that matches the packet decides, and a packet no rule
+ * matches passes (pf's default). A rule is `pass|block [return] out quick [on [!]<iface>] [inet|inet6] proto <p>|{ <p> ... } from any to any|{ <cidr|any> ... } [port <a>:<b>] [flags S/SA] user <login>`;
+ * the port is the destination's. `packet`: `{user, iface, family (4|6), proto, dst, dport, flags}` with `flags` the TCP flags present ("S" a SYN, "SA" a SYN-ACK, "A" data). The real pf
+ * matches the socket's uid where this compares logins. Returns "pass" or "block".
+ */
+export const pfVerdict = (rules, packet) => {
+  const v4 = (a) => a.split('.').reduce((n, x) => n * 256 + Number(x), 0);
+  const inCidr = (addr, cidr) => {
+    if (cidr === 'any') return true;
+    if (packet.family !== 4 || !/^\d+\.\d+\.\d+\.\d+/.test(cidr)) return false;
+    const [net, bits = '32'] = cidr.split('/');
+    const size = 2 ** (32 - Number(bits));
+    return Math.floor(v4(addr) / size) === Math.floor(v4(net) / size);
+  };
+  for (const line of String(rules).split('\n')) {
+    if (!line.trim() || line.startsWith('#')) continue;
+    const words = line.replace(/\{/g, ' { ').replace(/\}/g, ' } ').trim().split(/\s+/);
+    const list = (from) => {
+      if (words[from] !== '{') return [[words[from]], from + 1];
+      const end = words.indexOf('}', from);
+      return [words.slice(from + 1, end), end + 1];
+    };
+    const r = { action: words[0], quick: words.includes('quick'), iface: null, neg: false, family: null, protos: null, to: ['any'], ports: null, flags: null, user: null };
+    for (let i = 1; i < words.length; i++) {
+      const w = words[i];
+      if (w === 'on') { r.neg = words[i + 1] === '!'; r.iface = words[i + 1 + (r.neg ? 1 : 0)]; }
+      else if (w === 'inet') r.family = 4;
+      else if (w === 'inet6') r.family = 6;
+      else if (w === 'proto') { [r.protos, i] = list(i + 1); i--; }
+      else if (w === 'to') { [r.to, i] = list(i + 1); i--; }
+      else if (w === 'port') r.ports = words[i + 1].split(':').map(Number);
+      else if (w === 'flags') r.flags = words[i + 1];
+      else if (w === 'user') r.user = words[i + 1];
+    }
+    if (!r.quick) continue;
+    if (r.iface && (r.iface === packet.iface) === r.neg) continue;
+    if (r.family && r.family !== packet.family) continue;
+    if (r.protos && !r.protos.includes(packet.proto)) continue;
+    if (!r.to.some((c) => inCidr(packet.dst, c))) continue;
+    if (r.ports && (packet.dport < r.ports[0] || packet.dport > r.ports[1])) continue;
+    if (r.flags) {
+      if (packet.proto !== 'tcp') continue;
+      const [want, mask] = r.flags.split('/');
+      const have = packet.flags ?? '';
+      if ([...mask].some((f) => have.includes(f) !== want.includes(f))) continue;
+    }
+    if (r.user && r.user !== packet.user) continue;
+    return r.action;
+  }
+  return 'pass';
+};

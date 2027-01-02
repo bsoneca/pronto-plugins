@@ -85,7 +85,7 @@ def main [] {
 
 	# Accounts: a runner of an account that is not a `pr` account has no policy to run without.
 	let gh = "versions: gh: \"osx-arm64\": {url: \"https://example.invalid/gh.zip\", sha256: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\", member: \"gh\", binary: \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}\n"
-	let acc = $"cluster: host: {}\naccounts: {pr: role: \"pr\", tr: role: \"trusted\"}\n($gh)"
+	let acc = $"cluster: host: {}\naccounts: {pr: {role: \"pr\", portBase: 41000}, tr: role: \"trusted\"}\n($gh)"
 	let ok = "{workflow: \".github/workflows/a.yml\", events: [\"push\"]}"
 	check "a trusted account's runner without admits fails closed" (refused $"($acc)hostRunners: h: {repo: \"r\", user: \"tr\"}")
 	check "a trusted account's runner with an empty admits fails closed" (refused $"($acc)hostRunners: h: {repo: \"r\", user: \"tr\", admits: []}")
@@ -118,5 +118,20 @@ def main [] {
 	check "the applier's own runners may be many" (not (refused $"($acc)hostRunners: {a: {repo: \"r\"}, b: {repo: \"r\"}}"))
 	check "a runner's work folder is a plain name" (refused $"($acc)hostRunners: h: {repo: \"r\", work: \"a b\"}")
 	check "a runner's work folder is not .." (refused $"($acc)hostRunners: h: {repo: \"r\", work: \"..\"}")
+	# A pr account's loopback ports (PRONTO-1093): what the packet filter lets it connect to, and the stacks' range, are one fact.
+	let pr = "cluster: host: {}\naccounts: {a: role: \"pr\", b: role: \"pr\"}\nhostRunners: {x: {repo: \"r\", user: \"a\"}, y: {repo: \"r\", user: \"b\"}}\n"
+	let pins = "accounts: {a: portBase: 41000, b: portBase: 42000}\n"
+	check "pr accounts' ports are fine pinned" (not (refused $"($pr)($pins)"))
+	check "a pr account's port base is always written: a default by its place would move the ports of the accounts after one that leaves" (refused $"($pr)accounts: a: portBase: 41000")
+	check "two pr accounts never share a port base" (refused $"($pr)accounts: {a: portBase: 44000, b: portBase: 44000}")
+	check "a port base is below the applier's own slots (33000 x 80) no more: 41000 at least" (refused $"($pr)accounts: {a: portBase: 40000, b: portBase: 42000}")
+	check "a port base is a multiple of 1000" (refused $"($pr)accounts: {a: portBase: 41500, b: portBase: 42000}")
+	check "a port base ends below the host's ephemeral ports: 48000 at most" (refused $"($pr)accounts: {a: portBase: 49000, b: portBase: 42000}")
+	check "a pr account has no more than 10 slots, so no more than its 1000 ports" (refused $"($pr)($pins)accounts: a: portSlots: 11")
+	check "a trusted account has no port base" (refused "cluster: host: {}\naccounts: t: {role: \"trusted\", portBase: 41000}\nhostRunners: {}")
+	let many = (0..8 | each {|i| $"p($i): {role: \"pr\", portBase: (41000 + 1000 * $i)}"} | str join ", ")
+	check "no more pr accounts than there are ranges (eight)" (refused $"cluster: host: {}\naccounts: {($many)}")
+	check "a hook probes at least one port" (refused $"($pr)($pins)probePorts: []")
+	check "a probe port is a port" (refused $"($pr)($pins)probePorts: [70000]")
 	check "a created account's group is its own" (refused $"($acc)accounts: other: {role: \"pr\", group: \"staff\"}")
 }

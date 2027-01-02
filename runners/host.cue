@@ -31,6 +31,15 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 	// The accounts the apply creates, and the root-owned files it writes (a runner with a `user`).
 	accounts?: [...{login: string, role: string, home: string, mode: string, hidden: bool, group: string, password: bool, uid?: int}]
 	files?: [...{path: string, owner: string, mode: string, what: string, runner: string}]
+	// A Mac's packet filter for its `pr` accounts (PRONTO-1093): the anchor's rules and the LaunchDaemon that loads them at boot, both root's.
+	pf?: {
+		anchor: string
+		accounts: [...string]
+		// Each account's range, as the rules carry it: what apply looks for in the loaded rules.
+		ranges: [string]: {from: int, to: int}
+		rules: {path: string, owner: string, mode: string, text: string, sha256: string}
+		daemon: {label: string, path: string, owner: string, mode: string, plist: {...}, xml: string, sha256: string}
+	}
 	// Where the setup's amd64 images build (schema.cue's amd64), as every runner's jobs read it.
 	env: PRONTO_AMD64: setup.amd64
 
@@ -174,6 +183,76 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 		_files: [for n, r in setup.hostRunners if r.user != "" || len(r.admits) > 0 for f in host[n].files {f & {runner: n}}]
 		if len(_files) > 0 {files: _files}
 
+		// A `pr` account's code shares the machine's loopback with its owner's services (Ollama, adb, a tunnel, local stacks): a separate account is no separate loopback. The packet filter
+		// matches the connecting socket's user, so each `pr` account may connect to loopback and to the machine's own address only on its own stacks' ports (its portBase, portSlots), and
+		// nowhere else on them; its stacks listen there, which nothing else of the machine's does. No rule names an account that is not a runner's `pr`. Loaded under an anchor of
+		// com.apple/*, the only one /etc/pf.conf evaluates, by a LaunchDaemon at boot; /etc/pf.conf is left as macOS has it.
+		_prSet: {for _, r in setup.hostRunners if r.user != "" if setup.accounts[r.user].role == "pr" {(r.user): setup.accounts[r.user]}}
+		_prUsers: list.SortStrings([for l, _ in _prSet {l}])
+		if _os == "macos" && len(_prUsers) > 0 {
+			pf: {
+				anchor:   setup.pf.anchor
+				accounts: _prUsers
+				ranges: {for l in _prUsers {(l): {from: _prSet[l].portBase, to: _prSet[l].portBase + _prSet[l].portSlots*100 - 1}}}
+				rules: {
+					path:  setup.pf.file
+					owner: "root:wheel"
+					mode:  "644"
+					text: strings.Join([
+						"# Generated from the setup (pronto-plugins runners/host.cue), root:wheel 644: do not edit. Loaded into the anchor \(setup.pf.anchor) by \(setup.pf.label) (PRONTO-1093).",
+						"# A pr account opens TCP connections over lo0 (loopback, and this machine's own addresses, which are delivered on lo0) only to its own ports and sends no UDP there outside them; it reaches no private, shared-address or link-local range, and no IPv6 but its own ports on lo0, over any interface.",
+						for l in _prUsers {
+							strings.Join([
+								"pass out quick on lo0 proto { tcp udp } from any to any port \(_prSet[l].portBase):\(_prSet[l].portBase+_prSet[l].portSlots*100-1) user \(l)",
+								// New TCP connections only: a stack's own reply (its SYN-ACK from a port of its range to the client's ephemeral port) goes out of lo0 too, and must pass. A pass for source
+								// ports of the range would let a job choose its source port and reach any listener, so UDP, which has no handshake, is blocked outright.
+								"block return out quick on lo0 proto tcp from any to any flags S/SA user \(l)",
+								"block return out quick on lo0 proto udp from any to any user \(l)",
+								// A socket can be bound to another interface (nc -b en1 <the en0 address>), and then the connection leaves there and comes back through the LAN, past the lo0 rules: so the
+								// private, CGNAT (VPNs, a VM), link-local and multicast ranges are refused too, on every interface but lo0 (on lo0 the three rules above decide everything, and a stack's own reply, its SYN-ACK to an ephemeral port, must not meet these), and all IPv6 (this Mac's global address is in no private range; a pr job keeps IPv6 only on lo0, in its
+								// own ports, which the first rule passes before this one).
+								"block return out quick on ! lo0 proto { tcp udp } from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4 255.255.255.255 } user \(l)",
+								"block return out quick on ! lo0 inet6 proto { tcp udp } from any to any user \(l)",
+							], "\n")
+						},
+						"",
+					], "\n")
+					sha256: hex.Encode(shalib.Sum256(text))
+				}
+				daemon: {
+					label: setup.pf.label
+					path:  "/Library/LaunchDaemons/\(label).plist"
+					owner: "root:wheel"
+					mode:  "644"
+					plist: {
+						Label: label
+						ProgramArguments: ["/sbin/pfctl", "-E", "-a", setup.pf.anchor, "-f", rules.path]
+						RunAtLoad:         true
+						StandardOutPath:   "/var/log/\(label).log"
+						StandardErrorPath: "/var/log/\(label).log"
+					}
+					xml: strings.Join([
+						"<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+						"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
+						"<plist version=\"1.0\">",
+						"<dict>",
+						"\t<key>Label</key><string>\((#Esc & {s: plist.Label}).out)</string>",
+						"\t<key>ProgramArguments</key>",
+						"\t<array>",
+						for a in plist.ProgramArguments {"\t\t<string>\((#Esc & {s: a}).out)</string>"},
+						"\t</array>",
+						"\t<key>RunAtLoad</key><true/>",
+						"\t<key>StandardOutPath</key><string>\((#Esc & {s: plist.StandardOutPath}).out)</string>",
+						"\t<key>StandardErrorPath</key><string>\((#Esc & {s: plist.StandardErrorPath}).out)</string>",
+						"</dict>",
+						"</plist>",
+						"",
+					], "\n")
+					sha256: hex.Encode(shalib.Sum256(xml))
+				}
+			}
+		}
+
 		// Each host runner: its download, what config.sh registers, and its service.
 		host: {for name, r in setup.hostRunners {
 			(name): {
@@ -295,12 +374,48 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 				// other accounts' homes, the credentials, the paths other accounts execute, the token-like
 				// environment. The lists are the setup's, not written here.
 				_others: [for l, a in setup.accounts if l != r.user {a.home}]
+				// The ports its hook's listeners try: four outside its range (its window, 4 each by base) and the last four of its range (offsets 99 to 96 of its last slot).
+				_out: [for i in list.Range(0, 4, 1) {setup.accounts[r.user].outsidePort + i}]
+				_in:  [for i in list.Range(0, 4, 1) {setup.accounts[r.user].portBase + setup.accounts[r.user].portSlots*100 - 1 - i}]
 				_protected: list.Concat([setup.protectedPaths, [P.setup.hookRoot]])
 				_probe: strings.Join([
 					"for g in $(/usr/bin/id -Gn); do",
 					"  case \"$g\" in",
 					"    \(strings.Join(setup.forbiddenGroups, "|"))) fail \"in group $g\";;",
 					"  esac",
+					"done",
+					// The filter is proven on every job, whoever is listening, on each address of this machine that lo0 delivers (127.0.0.1, ::1, fe80::1%lo0): the hook opens a listener of its own on each, on a port outside the
+					// account's range (its own connection must be refused), and one at the end of the range (its connection must succeed: the filter must not break the account's own stacks). A listener that cannot be opened
+					// refuses the job. Each listener tries a few ports in turn, so a second runner of the account running its hook at the same time takes another; a hook stops only the pids it started, on exit.
+					"probe_pids=",
+					"trap '[ -z \"$probe_pids\" ] || kill $probe_pids 2>/dev/null || true' EXIT",
+					"listen() {",
+					"  addr=$1; shift",
+					"  for p in \"$@\"; do",
+					"    /usr/bin/nc -k -l \"$addr\" \"$p\" >/dev/null 2>&1 </dev/null &",
+					"    pid=$!",
+					"    probe_pids=\"$probe_pids $pid\"",
+					"    i=0",
+					"    while [ $i -lt 5 ]; do",
+					"      if /usr/sbin/lsof -nP -a -p \"$pid\" -iTCP:\"$p\" -sTCP:LISTEN >/dev/null 2>&1; then got=$p; return 0; fi",
+					"      kill -0 \"$pid\" 2>/dev/null || break",
+					"      i=$((i+1))",
+					"      /bin/sleep 0.1",
+					"    done",
+					"  done",
+					"  fail \"cannot open a listener on $addr (PRONTO-1093)\"",
+					"}",
+					"for addr in 127.0.0.1 ::1 fe80::1%lo0; do",
+					"  listen \"$addr\" \(_out[0]) \(_out[1]) \(_out[2]) \(_out[3])",
+					"  /usr/bin/nc -z -G 1 \"$addr\" \"$got\" >/dev/null 2>&1 && fail \"loopback filter not loaded (PRONTO-1093): a connection to the account's own listener on $addr:$got was not refused\"",
+					"done",
+					"for addr in 127.0.0.1 ::1; do",
+					"  listen \"$addr\" \(_in[0]) \(_in[1]) \(_in[2]) \(_in[3])",
+					"  /usr/bin/nc -z -G 1 \"$addr\" \"$got\" >/dev/null 2>&1 || fail \"own range blocked (PRONTO-1093): a connection to the account's own listener on $addr:$got was refused\"",
+					"done",
+					// Its code must not reach what the owner listens on (the packet filter's, host.cue's `pf`): a port that answers refuses the job. (Extra to the listeners above: these are the services the owner really runs.)
+					"for p in \(strings.Join([for p in setup.probePorts {"\(p)"}], " ")); do",
+					"  /usr/bin/nc -z -G 1 127.0.0.1 \"$p\" >/dev/null 2>&1 && fail \"loopback reachable (PRONTO-1093): port $p\"",
 					"done",
 					for h in _others {"/bin/ls \"\(h)\" >/dev/null 2>&1 && fail \"can list \(h)\""},
 					"/usr/bin/security find-generic-password -s gh:github.com >/dev/null 2>&1 && fail \"the keychain holds gh:github.com\"",
