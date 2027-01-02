@@ -153,8 +153,10 @@ player), through the `gracePeriodExpiresDate` of its `signedRenewalInfo`, which 
 there, a grace holds nothing. Billing retry, expired and revoked hold nothing. What Apple held for the account is kept (`appstore held`, in the store) so a Stripe event for the same
 account does not lapse it, and the entitlement pushed is the later end of the two. Gold (consumables) is not sold through it yet.
 
-Startup refuses what would be unsafe: a half-set configuration, an `APPSTORE_KEY` that is not a P-256 `.p8`, and (on a broker that is not
-on localhost) an app with `sandbox: true` whose tenant `BILLING_SANDBOX_TENANTS` does not hold in Stripe's sandbox.
+Startup refuses what would be unsafe: a half-set configuration, an `APPSTORE_KEY` that is not a P-256 `.p8`, and an app with `sandbox: true`
+whose tenant is not served by the sandbox broker: `BILLING_SANDBOX_TENANTS` must match it, and the broker must start a sandbox
+(`STRIPE_SANDBOX_SECRET_KEY`, or `STRIPE_DOOR` with the tenants). A pattern alone serves its tenants live. Only the test harness
+skips this, on a localhost issuer with `BILLING_UNDER_TEST=1`; on any other issuer that variable changes nothing. A local broker with a `sandbox: true` app therefore needs `BILLING_UNDER_TEST=1` or a real sandbox.
 
 ## Security model
 
