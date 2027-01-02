@@ -749,11 +749,15 @@ _journeysHours: {
 				threshold:   J_errors.perSession
 				window_secs: J_errors.seconds
 			}
-			// A beacon can be delivered twice: the same session, instant and error.
+			// A beacon can be delivered twice: the same session, instant and error. A page that closes sends its queue
+			// and keeps it, and the kept copy of an error carries no message (the page cannot tell yet whether the
+			// detail flag is on), so the message is no part of the match and the first copy to arrive is the one kept.
+			// Two different errors of one name and kind in one millisecond count as one; with the flag off they always did, and with
+			// it on they now do too: one log line, accepted. If the bare copy arrives first, the message is lost.
 			errors_once: {
 				type:   "dedupe"
 				inputs: ["errors_per_session"]
-				fields: match: ["session", "t", "kind", "name", "message"]
+				fields: match: ["session", "t", "kind", "name"]
 			}
 			errors_clean: {
 				// What separates the digits of one number, spelled out so the page's reporter (journeys/telemetry.js, which
@@ -1337,6 +1341,11 @@ _journeysHours: {
 				".message == \"frontend Error: \(c.out)\"",
 			][0]
 			outputs: [{extract_from: "errors_clean", conditions: [{type: "vrl", source: _check}]}]
+		}],
+		[{
+			name: "errors at another instant or of another name are still two"
+			inputs: [{insert_at: "errors_once", type: "log", log_fields: {session: "s", t: 1, type: "error", kind: "error", name: "TypeError", message: "x"}}, {insert_at: "errors_once", type: "log", log_fields: {session: "s", t: 2, type: "error", kind: "error", name: "TypeError"}}, {insert_at: "errors_once", type: "log", log_fields: {session: "s", t: 1, type: "error", kind: "error", name: "RangeError"}}]
+			outputs: [{extract_from: "errors_once", conditions: [{type: "vrl", source: ".t == 2 && .name == \"TypeError\""}]}, {extract_from: "errors_once", conditions: [{type: "vrl", source: ".t == 1 && .name == \"RangeError\""}]}]
 		}],
 		[{
 			name:            "a run begun past its first moment is no run of a journey that counts no unstarted"

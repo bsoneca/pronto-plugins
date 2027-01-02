@@ -206,6 +206,24 @@ await load();
 Object.defineProperty(globalThis, "sessionStorage", storage);
 check("a kept batch is repaired when it is sent", beacons.length === 1 && beacons[0].screen === "b\uFFFD");
 
+// A batch kept while the error detail was on is sent without it: the flag may be off now, and the page cannot yet tell.
+const detailed = { t: 2, session: "s", type: "error", kind: "error", name: "TypeError", message: "failed for <email>", frame: "f (/a.js:1:2)", stack: "f (/a.js:1:2)", browser: "other", screen: "home" };
+const bare = { t: 2, session: "s", type: "error", kind: "error", name: "TypeError" };
+const moved = { t: 3, session: "s", type: "gesture", screen: "home", gesture: "move", kind: "form", outcome: "ok", ms: 5, trace: "00-a-b-01" };
+const screenEvent = { t: 1, session: "s", type: "screen", screen: "home", state: "ready" };
+const restored = async (batch) => {
+	Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: (key) => (key === "pronto-journeys.unsent" ? JSON.stringify(batch) : null), setItem() {}, removeItem() {} } });
+	beacons.length = 0;
+	globalThis.__prontoErrorDetail = true;
+	await load();
+	Object.defineProperty(globalThis, "sessionStorage", storage);
+	return JSON.parse(JSON.stringify(beacons));
+};
+const only = await restored([detailed]);
+check("a kept error is sent as its timestamp, session, type, kind and name, even with the detail flag on", JSON.stringify(only) === JSON.stringify([bare]));
+const mixed = await restored([screenEvent, detailed, moved, { ...detailed, t: 4, kind: "rejection" }]);
+check("in a mixed kept batch only the errors lose their detail, the order and the other events are unchanged", JSON.stringify(mixed) === JSON.stringify([screenEvent, bare, moved, { ...bare, t: 4, kind: "rejection" }]));
+
 // A valid emoji and an address in one segment: the name is escaped whole, not discarded.
 const emoji = await thrown(withStack("x", ["p (https://x.example/f/\u{1F600}ana@example.com/app.js:1:2)"]), { detail: true });
 check("a valid emoji beside an address is kept, escaped", emoji.stack === "p (/f/%F0%9F%98%80<email>/app.js:1:2)");

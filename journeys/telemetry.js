@@ -16,6 +16,7 @@
 // (globalThis.__prontoErrorDetail, set by pronto-errors), also a redacted message, its
 // top script frames, a browser tag and the screen it happened on, which the collector
 // redacts again and writes as a log line (prod-watch).
+// An error restored from the previous page is always sent with its name only.
 
 const ENDPOINT = "__ENDPOINT__";
 const READER = ["click", "dblclick", "change", "submit", "keydown", "drop"];
@@ -116,7 +117,9 @@ if (!globalThis.__prontoJourneys) {
 		const kept = JSON.parse(sessionStorage.getItem(UNSENT) ?? "[]");
 		sessionStorage.removeItem(UNSENT);
 		if (kept.length > 0) {
-			queue.push(...kept);
+			// Whether the error-detail flag is still on is not known yet: a kept error goes as its name alone, whichever
+			// page saved it (an older page kept its message and stack too).
+			queue.push(...kept.map((e) => (e?.type === "error" ? { t: e.t, session: e.session, type: e.type, kind: e.kind, name: e.name } : e)));
 			flush();
 		}
 	} catch {
