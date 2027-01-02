@@ -1,7 +1,7 @@
 // The hook's removal issues (devflow/hook.ts fileRemovals) on a fake board and a fake production: a temporary git repository
 // holds the app's flags.json history and its flags_spec.cue address, the board is a few in-memory calls, and `fetch` answers
 // production's OFREP. Only the issues it would file, and the lines it says about the flags it leaves out, come back.
-import { fileRemovals } from '../../devflow/hook.ts';
+import { fileRemovals, runOf } from '../../devflow/hook.ts';
 
 const git = async (dir, ...args) => {
   const r = await new Deno.Command('git', { args: ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], stdout: 'null', stderr: 'piped' }).output();
@@ -49,10 +49,12 @@ export async function run({ fetch = 'ok' } = {}) {
     };
     const flow = {
       roles: { done: 'Done', backlog: 'Backlog' },
+      infra: [],
+      design: [],
       flagsHeld: [{ app: 'shop', flag: 'held_one', why: 'waits for the owner' }],
       board: { host: 'plane.example.com', workspace: 'acme', project: { identifier: 'SH' } },
     };
-    await fileRemovals(dir, 'shop', 'HEAD', { board, project: 'p' }, flow, new Date('2026-12-01T00:00:00Z'));
+    await fileRemovals(await runOf(dir, 'shop', 'HEAD', { board, project: 'p' }, flow), new Date('2026-12-01T00:00:00Z'));
   } finally {
     globalThis.fetch = realFetch;
     console.log = realLog;

@@ -17,6 +17,7 @@ import { esc, type Issue } from "./board/board.ts";
 import { addedFlags, backoff, breakerOpen, doneAt, fixReleased, flagNote, flagOf, flipIssueMove, flipIssueOf, flipTitle, keyOf, missingKey, moveFor, nameOf, prEvent, REMOVE_AFTER_DAYS, onSince, removalsDue, removeTitle, roleOf, unwaited, waitsRelease } from "./flow.js";
 import { liveValue } from "./flags.ts";
 import { removalsChecked } from "./removals.js";
+import { type AppBoard, appBoardOf, type Gate, gated, gateOf } from "./released.ts";
 import { boardOf, devflowOf, type DevFlow } from "./spec.ts";
 import { callsDir, downUntil } from "./plane.ts";
 
@@ -330,13 +331,37 @@ async function inStates(b: Conn, names: string[]) {
 /** Whether an issue is the app's: it is in the app's module, or in none. */
 const forApp = (modules: string[], app: string) => modules.length === 0 || modules.includes(app);
 
+type AppIssue = AppBoard["issues"][number];
+
+/** One release told to the board: the app and the commit in the checkout `repo`, the board behind the hook's gate, its states and
+ * the app's issues, read once. */
+interface Run {
+  repo: string;
+  app: string;
+  commit: string;
+  flow: DevFlow;
+  b: Conn;
+  gate: Gate;
+  s: Awaited<ReturnType<typeof stateIds>>;
+  board: AppBoard;
+}
+
+export async function runOf(repo: string, app: string, commit: string, conn: Conn, flow: DevFlow): Promise<Run> {
+  const gate = gateOf();
+  const b = { ...conn, board: gated(conn.board, gate) };
+  // "plugins" as in flow.js doneAt: with the infra and design modules, what decides where a flagless issue ends.
+  const [s, board] = await Promise.all([stateIds(b), appBoardOf(b, app, [...flow.infra, ...flow.design, "plugins"])]);
+  return { repo, app, commit, flow, b, gate, s, board };
+}
+
+const pullsIn = (links: { url: string }[]) => links.map((l) => l.url).filter((u) => /\/pull\/\d+$/.test(u));
+
 /** An issue's linked pull requests, each `{url, merged, held}`: merged when gh gives it a merge commit, held
- * when that commit is in `commit`, the released one, of the checkout `repo`. */
-async function prsOf(repo: string, commit: string, b: Conn, issue: Issue) {
-  const urls = (await b.board.links(b.project, issue.id)).map((l) => l.url).filter((u) => /\/pull\/\d+$/.test(u));
+ * when that commit is in the released one. */
+async function prsOf({ repo, commit, b, gate }: Run, issue: Issue) {
   const out: { url: string; read: boolean; merged: boolean; held: boolean }[] = [];
-  for (const url of urls) {
-    const v = await cmd("gh", ["pr", "view", url, "--json", "mergeCommit", "-q", ".mergeCommit.oid"]);
+  for (const url of pullsIn(await b.board.links(b.project, issue.id))) {
+    const v = await gate(() => cmd("gh", ["pr", "view", url, "--json", "mergeCommit", "-q", ".mergeCommit.oid"]));
     const sha = v.out.trim();
     const merged = v.ok && !!sha;
     out.push({ url, read: v.ok, merged, held: merged && (await cmd("git", ["merge-base", "--is-ancestor", sha, commit], { cwd: repo })).ok });
@@ -344,34 +369,90 @@ async function prsOf(repo: string, commit: string, b: Conn, issue: Issue) {
   return out;
 }
 
-async function released(repo: string, app: string, commit: string, b: Conn, flow: DevFlow) {
-  for (const { issue, modules } of await inStates(b, [flow.roles.merged, flow.roles.live])) {
-    if (modules.length === 0 || !modules.includes(app)) continue;
-    // Live waits only for a release that finishes it: a flagless bug fix (a flagged one waits for its flip).
-    if (issue.state !== (await stateIds(b)).id(flow.roles.merged) && doneAt(flagOf(issue.description_html), modules, [...flow.infra, ...flow.design]) !== "release") continue;
-    // The pull request that merged it: its merge commit is in what was released, or it waits.
-    if ((await prsOf(repo, commit, b, issue)).some((p) => p.held)) console.log(await move(b, issue, "released", `${app} released ${commit.slice(0, 8)}`, flow, modules));
-  }
+/** The issue read again just before it is written, with its comments; throws when anything its move was decided from is no
+ * longer what was read: its state, title, labels, flag, modules or linked pull requests. The next release decides it anew. The issue
+ * itself is read last, since a state is what changes most; a change in the moment before the write is still written over (Plane
+ * has no write that only holds for an unchanged issue). */
+async function readAgain({ b, flow, board }: Run, { issue, modules }: AppIssue, prs: { url: string }[]) {
+  const flag = flagOf(issue.description_html);
+  const [links, comments, mods] = await Promise.all([b.board.links(b.project, issue.id), b.board.comments(b.project, issue.id), board.modulesNow(issue.id, !flag)]);
+  const now = await b.board.issue(`${flow.board.project.identifier}-${issue.sequence_id}`);
+  const same = (x: string[] = [], y: string[] = []) => x.length === y.length && x.every((v) => y.includes(v));
+  const changed = Object.entries({
+    state: now.state === issue.state,
+    title: now.name === issue.name,
+    labels: same(now.labels, issue.labels),
+    flag: flagOf(now.description_html) === flag,
+    // With a flag only the app's own module counts (flow.js doneAt).
+    modules: flag ? mods.length > 0 : same(mods, modules),
+    "pull requests": same(pullsIn(links), prs.map((p) => p.url)),
+  }).filter(([, kept]) => !kept).map(([what]) => what);
+  if (changed.length) throw new Error(`its ${changed.join(" and ")} changed while the board was read`);
+  return { now, comments };
+}
+
+/** Whether a run that was stopped before its write left its comment: one that starts so (up to the space after the app's name; the commit may differ), made since
+ * the issue came to the state it is in. A board that cannot say when that was answers no. */
+async function said({ b }: Run, issue: Issue, comments: { html: string; at: string }[], start: string): Promise<boolean> {
+  const text = (h: string) => h.replace(/\s+/g, " ");
+  const mine = comments.filter((c) => text(c.html).includes(text(`<p>${start}`)));
+  if (!mine.length || !b.board.stateMoves) return false;
+  const since = Math.max(0, ...(await b.board.stateMoves(b.project, issue.id)).filter((m) => m.to === issue.state).map((m) => Date.parse(m.at)));
+  return mine.some((c) => Date.parse(c.at) > since);
+}
+
+/** Tells the board of a release: every read that decides a move comes before the first write, so a board half read moves nothing.
+ * Each step writes last what a later run looks for, so a run stopped anywhere is finished by the next one, with nothing written twice. */
+export async function tellReleased(repo: string, app: string, commit: string, conn: Conn, flow: DevFlow, now = new Date()) {
+  const run = await runOf(repo, app, commit, conn, flow);
+  await released(run, now);
   // Freeing waiting flips never costs the release's other hooks (fileRemovals).
-  await freeWaiting(repo, app, commit, b, flow).catch((e) => console.log(`devflow: WARNING: waiting flips not checked: ${(e as Error).message}`));
+  await freeWaiting(run).catch((e) => console.log(`devflow: WARNING: waiting flips not checked: ${(e as Error).message}`));
+  await fileRemovals(run, now);
+}
+
+async function released(run: Run, now: Date) {
+  const { app, commit, b, flow, s, board } = run;
+  const to = ({ issue, modules }: AppIssue) => moveFor("released", roleOf(flow.roles, s.name(issue.state)), doneAt(flagOf(issue.description_html), modules, [...flow.infra, ...flow.design]));
+  // Merged, or Live and waiting only for a release that finishes it: a flagless bug fix (a flagged one waits for its flip).
+  const due = await Promise.all(board.issues.filter(to).map(async (i) => ({ ...i, prs: await prsOf(run, i.issue) })));
+  for (const { issue, modules, prs } of due) {
+    // The pull request that merged it: its merge commit is in what was released, or it waits.
+    if (!prs.some((p) => p.held)) continue;
+    const from = s.name(issue.state);
+    const next = nameOf(flow.roles, to({ issue, modules })!);
+    const start = `${esc(from)} → ${esc(next)}: ${esc(app)} released `;
+    // An issue that cannot be read again, or whose history cannot, waits for the next release and does not stop the others.
+    const told = await readAgain(run, { issue, modules }, prs).then((again) => said(run, issue, again.comments, start))
+      .catch((e) => (console.log(`devflow: WARNING: #${issue.sequence_id} not moved: ${(e as Error).message.split("\n")[0]}`), null));
+    if (told === null) continue;
+    if (!told) await b.board.comment(b.project, issue.id, `<p>${start}${esc(commit.slice(0, 8))}</p>`);
+    await b.board.moveIssue(b.project, issue.id, s.id(next));
+    // What fileRemovals reads of it, as the board has it now.
+    Object.assign(issue, { state: s.id(next), completed_at: now.toISOString() });
+    console.log(`#${issue.sequence_id} ${from} → ${next}`);
+  }
 }
 
 /** An Implementing flip issue waiting for a release (PRONTO-666) whose fix this release holds loses its
  * label, so it holds a slot again and the flip can run (flow.js fixReleased). */
-async function freeWaiting(repo: string, app: string, commit: string, b: Conn, flow: DevFlow) {
+async function freeWaiting(run: Run) {
+  const { app, commit, b, flow, s, board } = run;
   const waitId = (await b.board.labels(b.project)).find((l) => l.name === flow.waitLabel)?.id ?? null;
   if (!waitId) return;
-  for (const { issue, modules } of await inStates(b, [flow.roles.implementing])) {
-    if (!modules.includes(app) || !waitsRelease("implementing", issue.name, issue.labels, waitId)) continue;
+  for (const { issue, modules } of board.issues) {
+    if (issue.state !== s.id(flow.roles.implementing) || !waitsRelease("implementing", issue.name, issue.labels, waitId)) continue;
     // One issue's failure (gh, the board) leaves its label and does not stop the others.
     try {
-      const prs = await prsOf(repo, commit, b, issue);
+      const prs = await prsOf(run, issue);
       if (prs.some((p) => !p.read)) console.log(`devflow: WARNING: #${issue.sequence_id}: a linked pull request could not be read, so it still waits`);
       if (!fixReleased(prs)) continue;
       if (!b.board.setLabels) throw new Error("this board cannot set an issue's labels");
-      await b.board.setLabels(b.project, issue.id, unwaited(issue.labels, waitId));
       const fixes = prs.filter((p) => p.merged).map((p) => `#${/\d+$/.exec(p.url)![0]}`).join(", ");
-      await b.board.comment(b.project, issue.id, `<p>${esc(fixes)} released in ${esc(app)} ${esc(commit.slice(0, 8))}: the flip can run</p>`);
+      const start = `${esc(fixes)} released in ${esc(app)} `;
+      const again = await readAgain(run, { issue, modules }, prs);
+      if (!(await said(run, issue, again.comments, start))) await b.board.comment(b.project, issue.id, `<p>${start}${esc(commit.slice(0, 8))}: the flip can run</p>`);
+      await b.board.setLabels(b.project, issue.id, unwaited(again.now.labels, waitId));
       console.log(`#${issue.sequence_id} no longer waits for a release (${fixes} released)`);
     } catch (e) {
       console.log(`devflow: WARNING: #${issue.sequence_id} still waits for a release: ${(e as Error).message}`);
@@ -397,15 +478,15 @@ async function flagVersions(repo: string, app: string, commit: string) {
 }
 
 /** What production answers for each of `flags` of the app (its OFREP, with flags.ts's own read and its 15 s limit), `{flag: value|null}`,
- * all asked at once so the slowest request sets the wait (as pendingNow does); null when production could not be read (no address in the
+ * asked together, as many at once as the hook's gate lets; null when production could not be read (no address in the
  * app's flags_spec.cue, or any request failed or timed out), said. Never throws. */
-async function liveOf(repo: string, app: string, flags: string[]): Promise<Record<string, unknown> | null> {
+async function liveOf({ repo, app, gate }: Run, flags: string[]): Promise<Record<string, unknown> | null> {
   if (!flags.length) return {};
   try {
     const spec = await Deno.readTextFile(`${repo}/apps/${app}/flags_spec.cue`);
     const url = /^flagsLive:\s*url:\s*"([^"]+)"/m.exec(spec)?.[1];
     if (!url) throw new Error(`no flagsLive url in apps/${app}/flags_spec.cue`);
-    return Object.fromEntries(await Promise.all(flags.map(async (f) => [f, await liveValue(url, f)] as const)));
+    return Object.fromEntries(await Promise.all(flags.map(async (f) => [f, await gate(() => liveValue(url, f))] as const)));
   } catch (e) {
     console.log(`devflow: WARNING: production's flags were not read, so no removal issues for ${app} this run: ${(e as Error).message.split("\n")[0]}`);
     return null;
@@ -417,29 +498,31 @@ async function liveOf(repo: string, app: string, flags: string[]): Promise<Recor
  * with a Done flip issue (its title names it, alone or with others) counts from the board's completion time
  * (updated_at when it has none) and links the flip issue; one on by default with no Done flip issue counts from
  * the released history of the app's flags.json (`commit` in the checkout `repo`). A removal issue already on the
- * board, in any state, is reused, so a run files only what is missing. A held flag, one gone from the newest flags.json, one production has off or
+ * board, in any state, is reused, so a run files only what is missing: the app's module is asked first, then the whole project for its exact title,
+ * since a run stopped after it made one left it in no module, and that one is only finished. A search that fails files nothing. A held flag, one gone from the newest flags.json, one production has off or
  * not true, and one its OFREP does not know (a server flag) are left out, said (removals.js). `now` is injected. */
-export async function fileRemovals(repo: string, app: string, commit: string, b: Conn, flow: DevFlow, now = new Date()) {
-  const s = await stateIds(b);
-  const modules = await b.board.modulesByIssue(b.project);
-  const issues = (await b.board.issues(b.project)).map((i) => {
-    const t = i as Issue & { completed_at?: string | null; updated_at?: string | null };
-    return { ...i, state: roleOf(flow.roles, s.name(i.state)) as string, modules: modules.get(i.id) ?? [], doneAt: t.completed_at ?? t.updated_at ?? "" };
-  });
+export async function fileRemovals(run: Run, now = new Date()) {
+  const { repo, app, commit, b, flow, s, board } = run;
+  const issues = board.issues.map(({ issue, modules }) => ({ ...issue, state: roleOf(flow.roles, s.name(issue.state)) as string, modules, doneAt: issue.completed_at ?? issue.updated_at ?? "" }));
   // Without the history (no checkout), only the flip issues count: said, never failing the run.
   const versions = await flagVersions(repo, app, commit).catch((e) => (console.log(`devflow: WARNING: no flags.json history, so only flip issues count: ${(e as Error).message}`), []));
   const on = onSince(versions);
   // The flags the newest flags.json still has (null: no history read, so none is judged removed).
   const present = versions.length ? Object.keys((versions[0].flags as { flags?: object })?.flags ?? {}) : null;
-  const mod = (await b.board.modules(b.project)).find((m) => m.name === app);
   const { host, workspace, project } = flow.board;
   const dues = removalsDue(issues, app, now, REMOVE_AFTER_DAYS, on);
   const held = new Set(flow.flagsHeld.filter((h) => h.app === app).map((h) => h.flag));
-  const live = await liveOf(repo, app, dues.map((d) => d.flag).filter((f) => !held.has(f) && (!present || present.includes(f))));
+  const live = await liveOf(run, dues.map((d) => d.flag).filter((f) => !held.has(f) && (!present || present.includes(f))));
   const { file, left } = removalsChecked(dues, app, flow.flagsHeld, live, present);
   for (const l of left) console.log(`${l.flag}: removal left out (${l.why})`);
-  for (const due of file) {
+  const found = await Promise.all(file.map((d) => board.titled(removeTitle(d.flag, app)))).catch((e) => {
+    console.log(`devflow: WARNING: the board could not be searched, so no removal issues for ${app} this run: ${(e as Error).message.split("\n")[0]}`);
+    return null;
+  });
+  if (!found) return;
+  for (const [x, due] of file.entries()) {
     const { flag } = due;
+    const had = found[x];
     const key = "flip" in due ? `${project.identifier}-${due.flip.sequence_id}` : "";
     const since = "flip" in due
       ? `since its flip ${esc(key)} went Done (${esc(due.flip.doneAt)})`
@@ -447,11 +530,12 @@ export async function fileRemovals(repo: string, app: string, commit: string, b:
     const body = `<p>Flag \`${esc(flag)}\` has been on for everyone in ${esc(app)} for ${REMOVE_AFTER_DAYS} days or more, ${since}.</p>` +
       `<p>Done when: the flag and its off-path code are deleted from ${esc(app)} (\`flags_spec.cue\`, \`flags/flags.json\`, the code, the scenarios) and that is shipped through release-cron.</p>` +
       `<p>Flag: ${esc(flag)}</p>`;
-    const made = await b.board.createIssue(b.project, { name: removeTitle(flag, app), description_html: body, priority: "none", state: s.id(nameOf(flow.roles, "backlog")), labels: [] });
-    if (mod) await b.board.addToModule(b.project, mod.id, [made.id]);
-    if ("flip" in due) await b.board.link(b.project, made.id, `https://${host}/${workspace}/browse/${key}/`, `${key} ${due.flip.name}`);
-    issues.push({ ...made, state: "backlog", modules: mod ? [app] : [], doneAt: "" });
-    console.log(`${flag}: filed #${made.sequence_id} ${removeTitle(flag, app)} (${"flip" in due ? `flip ${key} Done ${due.flip.doneAt}` : `on since ${due.since}`})`);
+    const made = had ?? await b.board.createIssue(b.project, { name: removeTitle(flag, app), description_html: body, priority: "none", state: s.id(nameOf(flow.roles, "backlog")), labels: [] });
+    const flip = `https://${host}/${workspace}/browse/${key}/`;
+    if ("flip" in due && !(had && (await b.board.links(b.project, had.id)).some((l) => l.url === flip))) await b.board.link(b.project, made.id, flip, `${key} ${due.flip.name}`);
+    // Last: from here on a run finds it in the module and has nothing left to do.
+    if (board.module) await b.board.addToModule(b.project, board.module.id, [made.id]);
+    console.log(`${flag}: ${had ? "found" : "filed"} #${made.sequence_id} ${removeTitle(flag, app)} (${"flip" in due ? `flip ${key} Done ${due.flip.doneAt}` : `on since ${due.since}`})`);
   }
 }
 
@@ -500,10 +584,9 @@ if (import.meta.main) {
       if (!b) {
         console.log("devflow: no board token (PLANE_TOKEN or Secret Manager): the board was not told");
       } else if (verb === "released") {
-        await released(repo, rest[0], rest[1], b, flow);
-        await fileRemovals(repo, rest[0], rest[1], b, flow);
+        await tellReleased(repo, rest[0], rest[1], b, flow);
       } else if (verb === "removals") {
-        await fileRemovals(repo, rest[0], rest[1] ?? "HEAD", b, flow);
+        await fileRemovals(await runOf(repo, rest[0], rest[1] ?? "HEAD", b, flow));
       } else if (verb === "flipped" || verb === "rolledback") {
         await flip(verb, rest[0], rest.slice(1), b, flow);
       } else {
