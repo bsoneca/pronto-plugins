@@ -99,7 +99,11 @@ export def manifests [
 							# It sends no mail: the owner reads the console.
 							[EMAIL_URL "consolemail://"]
 							[DEFAULT_FROM_EMAIL $"errors@($domain)"]
-							[GLITCHTIP_MAX_EVENT_LIFE_DAYS "30"]
+							# How long error events, their issue tags and aggregates and hourly counts are kept. GlitchTip also
+							# deletes each issue not seen for 7 days longer (37 days), with its comments and user reports. Not
+							# GLITCHTIP_RETENTION_DAYS, which also shortens uploaded files (source maps), transactions,
+							# logs and uptime checks. GlitchTip 7 ignores the old name, GLITCHTIP_MAX_EVENT_LIFE_DAYS.
+							[GLITCHTIP_EVENT_RETENTION_DAYS "30"]
 							[MEDIA_ROOT "/code/uploads/"]
 						] | each {|p| {name: $p.0, value: $p.1} }) ++ [
 							{name: "DATABASE_URL", valueFrom: {secretKeyRef: {name: "glitchtip-db", key: "url"}}}
