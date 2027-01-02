@@ -138,7 +138,7 @@ fi
 export CUE_BUDGET_WRAPPED=1
 orig_args=$*
 # Not inherited from the environment: an exported value would make a passing run look killed.
-timekilled= guardhit= got_sig= sn_claimed=
+timekilled= guardhit= got_sig= sn_claimed= inputsfile=
 
 case "$1" in vet|export|eval|def|cmd|trim) ;; *) exec "$real" "$@" ;; esac
 [ "$CUE_BUDGET" = off ] && exec "$real" "$@"
@@ -362,15 +362,25 @@ if [ "$mem" = 0 ]; then
 fi
 if [ "$1" = export ] && [ "$CUE_EXPORTED" != off ] && [ -f "$vetted" ] && [ "$replay" = 1 ]; then
   logkind='export'
-  keyed=$("$deno" run -A --no-config --no-lock "$vetted" export-key "$real" "$@" 2>/dev/null); erc=$?
+  # The inputs of a run that is not a hit are written to this file (and read again after the run): without one, or with
+  # one that is damaged, nothing is kept for the run (vetted.ts, `print`).
+  # A signal while the key is read leaves no file behind (the traps of the run itself replace these later).
+  trap 'rm -f "$inputsfile"; exit 143' TERM
+  trap 'rm -f "$inputsfile"; exit 130' INT
+  trap 'rm -f "$inputsfile"; exit 129' HUP
+  inputsfile=$(mktemp "${TMPDIR:-/tmp}/cue-inputs.XXXXXX" 2>/dev/null) || inputsfile=
+  keyed=$(CUE_INPUTS_FILE=$inputsfile "$deno" run -A --no-config --no-lock "$vetted" export-key "$real" "$@" 2>/dev/null); erc=$?
+  trap - TERM INT HUP
   exportpath=$(printf '%s\n' "$keyed" | sed -n 1p)
   if [ "$erc" = 0 ] && cat "$exportpath" 2>/dev/null; then
+    rm -f "$inputsfile"
     echo "cue: export of ${folder:-.} ($*) printed from a passing export with these same inputs; not evaluated again" >&2
     saved=$(printf '%s\n' "$keyed" | sed -n 2p)
     cachelog export hit 0 "${saved:-0}"
     exit 0
   fi
   [ "$erc" = 1 ] || exportpath=
+  { [ "$erc" = 1 ] && [ -n "$exportpath" ]; } || { rm -f "$inputsfile"; inputsfile=; }
   [ -n "$exportpath" ] && outcome=miss
   [ -n "$exportpath" ] && exportargs=$(printf '%s\n' "$@")
 fi
@@ -382,10 +392,10 @@ exportstore() {
     set -f; IFS='
 '
     # shellcheck disable=SC2086
-    CUE_RUN_SECS=$2 "$deno" run -A --no-config --no-lock "$vetted" export-store "$real" "$exportpath" "$out" $exportargs 2>/dev/null
+    CUE_INPUTS_FILE=$inputsfile CUE_RUN_SECS=$2 "$deno" run -A --no-config --no-lock "$vetted" export-store "$real" "$exportpath" "$out" $exportargs 2>/dev/null
     unset IFS; set +f
   fi
-  rm -f "$out"
+  rm -f "$out" "$inputsfile"
 }
 
 if [ "$mem" = 0 ]; then
@@ -393,11 +403,11 @@ if [ "$mem" = 0 ]; then
   # the CPU it used; unmeasured without one.
   if [ "$(uname)" = Darwin ]; then measure='-l' scale=1073741824
   elif /usr/bin/time -f '%M %e %U %S' -o /dev/null true 2>/dev/null; then measure='-f %M %e %U %S' scale=1048576
-  elif [ -z "$exportpath" ]; then exec "$real" "$@"
+  elif [ -z "$exportpath" ]; then rm -f "$inputsfile"; exec "$real" "$@"
   else measure=
   fi
-  t=$(mktemp "${TMPDIR:-/tmp}/cue-budget.XXXXXX") || exec "$real" "$@"
-  if [ -n "$exportpath" ]; then out=$(mktemp "${TMPDIR:-/tmp}/cue-export.XXXXXX") || exportpath=; fi
+  t=$(mktemp "${TMPDIR:-/tmp}/cue-budget.XXXXXX") || { rm -f "$inputsfile"; exec "$real" "$@"; }
+  if [ -n "$exportpath" ]; then out=$(mktemp "${TMPDIR:-/tmp}/cue-export.XXXXXX") || { exportpath=; rm -f "$inputsfile"; }; fi
   # In the background, so a signal to this wrapper reaches cue (a foreground child would defer it);
   # its stdin kept, which a background command would lose.
   if { : <&0; } 2>/dev/null; then exec 3<&0; else exec 3</dev/null; fi
@@ -459,9 +469,17 @@ fi
 plan=
 if [ "$1" = vet ] && [ "$CUE_VETTED" != off ] && [ -f "$vetted" ]; then
   logkind=vet
-  if plan=$("$deno" run -A --no-config --no-lock "$vetted" plan "$real" "$@" 2>/dev/null); then
+  # As for an export: the inputs of a run to be kept, written to this file by plan and checked by record.
+  trap 'rm -f "$inputsfile"; exit 143' TERM
+  trap 'rm -f "$inputsfile"; exit 130' INT
+  trap 'rm -f "$inputsfile"; exit 129' HUP
+  inputsfile=$(mktemp "${TMPDIR:-/tmp}/cue-inputs.XXXXXX" 2>/dev/null) || inputsfile=
+  plan=$(CUE_INPUTS_FILE=$inputsfile "$deno" run -A --no-config --no-lock "$vetted" plan "$real" "$@" 2>/dev/null); plrc=$?
+  trap - TERM INT HUP
+  if [ "$plrc" = 0 ]; then
     saved=$(printf '%s\n' "$plan" | sed -n 's/^saved //p'); saved=${saved:-0}
     if ! printf '%s\n' "$plan" | grep -q '^key '; then
+      rm -f "$inputsfile"
       echo "cue: vet of ${folder:-.} passed before with these same inputs; not evaluated again" >&2
       cachelog vet hit 0 "$saved"
       exit 0
@@ -484,6 +502,7 @@ if [ "$1" = vet ] && [ "$CUE_VETTED" != off ] && [ -f "$vetted" ]; then
     fi
   else
     plan=
+    rm -f "$inputsfile"
   fi
 fi
 # Linux's ceiling: the budget (RAM but STACK_MEM_RESERVE, as slot.ts counts it), held by the kernel;
@@ -504,7 +523,7 @@ if { : <&0; } 2>/dev/null; then exec 3<&0; else exec 3</dev/null; fi
 started=$(date +%s)
 if [ -n "$exportpath" ]; then
   # What cue prints, kept to store once it passed, then printed.
-  out=$(mktemp "${TMPDIR:-/tmp}/cue-export.XXXXXX") || { [ "$waitfile" = /dev/null ] || rm -f "$waitfile"; exec "$deno" run -A --no-config --no-lock "$slot" --mem "$mem" --cores-claim "$coresclaim" --mem-learn "$learned" --cores-learn "$cores" --what "cue ${folder:-.}" -- "$run" "$@" <&3; }
+  out=$(mktemp "${TMPDIR:-/tmp}/cue-export.XXXXXX") || { rm -f "$inputsfile"; [ "$waitfile" = /dev/null ] || rm -f "$waitfile"; exec "$deno" run -A --no-config --no-lock "$slot" --mem "$mem" --cores-claim "$coresclaim" --mem-learn "$learned" --cores-learn "$cores" --what "cue ${folder:-.}" -- "$run" "$@" <&3; }
   "$deno" run -A --no-config --no-lock "$slot" --mem "$mem" --cores-claim "$coresclaim" --wait-out "$waitfile" --mem-learn "$learned" --cores-learn "$cores" --what "cue ${folder:-.}" -- "$run" "$@" <&3 >"$out" &
 else
   "$deno" run -A --no-config --no-lock "$slot" --mem "$mem" --cores-claim "$coresclaim" --wait-out "$waitfile" --mem-learn "$learned" --cores-learn "$cores" --what "cue ${folder:-.}" -- "$run" "$@" <&3 &
@@ -528,9 +547,10 @@ elif [ "$code" = 0 ] && [ -n "$plan" ]; then
   set -f; IFS='
 '
   # shellcheck disable=SC2086
-  printf '%s\n' "$keys" | CUE_RUN_SECS=$took "$deno" run -A --no-config --no-lock "$vetted" record "$real" $runargs 2>/dev/null
+  printf '%s\n' "$keys" | CUE_INPUTS_FILE=$inputsfile CUE_RUN_SECS=$took "$deno" run -A --no-config --no-lock "$vetted" record "$real" $runargs 2>/dev/null
   unset IFS; set +f
 fi
+rm -f "$inputsfile"
 # A partial vet saved what the packages it skipped took; a miss or an unkeyed one saved nothing.
 [ "$outcome" = partial ] || saved=0
 [ -n "$logkind" ] && cachelog "$logkind" "$outcome" "$took" "$saved" "$waited"

@@ -69,9 +69,10 @@ done
 mkdir -p "$dest" "$HOME/Library/Logs/pronto" "$(dirname "$mise_config")"
 # Each copied aside and renamed into place: a cue or a pass running from the old one reads it whole.
 put() { cp "$1" "$dest/.$2.new" && chmod "$3" "$dest/.$2.new" && mv "$dest/.$2.new" "$dest/$2"; }
+# vetted.ts first: the wrapper (cue) hands vetted.ts the file its fingerprint goes to, and a new cue must never run beside an older vetted.ts.
+put "$here/vetted.ts" vetted.ts 644
 put "$here/cue" cue 755
 put "$here/watchdog.sh" watchdog.sh 755
-put "$here/vetted.ts" vetted.ts 644
 put "$here/slot.ts" slot.ts 644
 
 # The global mise config: its [env] gets the wrapper's folder on the PATH.

@@ -62,6 +62,17 @@ the same wrapper at its root (`cue`, with `cue-budget/slot.ts`); the two claim o
   (`~/.cache/pronto/cue-vetted`, kept 30 days). So an unchanged tree vets in a tenth of a second, and
   a pull request re-vets only the packages its change reaches. A vet it can't key (stdin, `-T`, an
   `@embed` it does not read) runs as asked; `CUE_VETTED=off` vets every time.
+  Nothing is kept (a vet's keys, an export's output) when a file or folder the key read was written to
+  while cue ran, even by a change undone (the key is read before and after, and is the same again): the
+  wrapper has `vetted.ts` write a fingerprint of those files' change times and folder listings before cue
+  and check it after, and a missing or damaged fingerprint keeps nothing. A file written beside the CUE and
+  left there does not count; a file made and removed again in a folder it reads does.
+  Known gaps: an input made and removed again in a folder where another new file stayed is not told
+  from that file; a folder an `@embed` glob reads loses its hit when an unrelated file is written in it;
+  the middle link of a chain of links switched and switched back is not seen, nor a file argument outside
+  the module that exists only during the run; a signal between the key read and the run's own traps leaves its
+  `cue-inputs.*` file in the temporary folder.
+  `install.sh` puts `vetted.ts` in place before `cue`, so no run has the new wrapper with an older `vetted.ts`.
 - **Only what changed is exported** (`vetted.ts` again). Every `cue export` of one package, claimed or run at once, is
   keyed the same way, plus its `-t` tags (a file an `@if` leaves out is not read), `-e` and `--out`;
   its output is kept in `~/.cache/pronto/cue-exported` (30 days, 8 GB: `CUE_EXPORTED_GB`) and printed

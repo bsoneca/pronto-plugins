@@ -17,21 +17,23 @@ async function vettedRun(args, env, input = "") {
 export async function vetRoundTrip() {
   const store = await sh("mktemp -d");
   try {
-    const env = { CUE_VETTED_DIR: store };
+    // The fingerprint plan writes and record reads, as the wrapper has them share (record keeps nothing without it).
+    const inputs = `${store}.inputs`;
+    const env = { CUE_VETTED_DIR: store, CUE_INPUTS_FILE: inputs };
     const fake = `${fixture}/fake-cue`;
     const first = (await vettedRun(["plan", fake, "vet", "."], env)).out.trim();
     const key = /^key (\w+)$/m.exec(first)?.[1] ?? "";
     await vettedRun(["record", fake, "vet", "."], { ...env, CUE_RUN_SECS: "12" }, `${key}\n`);
     const second = (await vettedRun(["plan", fake, "vet", "."], env)).out.trim();
     return { first, second, entry: await sh(`cat '${store}/${key}'`) };
-  } finally { await sh(`rm -rf '${store}'`); }
+  } finally { await sh(`rm -rf '${store}' '${store}.inputs'`); }
 }
 // export-key (a miss), export-store of a 7 s run twice (the second prunes, after an orphan's seconds file was
 // put there), export-key (a hit) and export-saved, then what the store holds.
 export async function exportRoundTrip() {
   const store = await sh("mktemp -d");
   try {
-    const env = { CUE_EXPORTED_DIR: store };
+    const env = { CUE_EXPORTED_DIR: store, CUE_INPUTS_FILE: `${store}.inputs` }; // export-key writes it, export-store reads it
     const fake = `${fixture}/fake-cue`;
     const key = await vettedRun(["export-key", fake, "export", "."], env);
     const path = key.out.trim();
@@ -42,7 +44,7 @@ export async function exportRoundTrip() {
     const saved = await vettedRun(["export-saved", path], env);
     const files = [...Deno.readDirSync(store)].map((e) => e.name.replace(/^[0-9a-f]{64}/, "entry")).sort();
     return { keyExit: key.code, hitExit: hit.code, saved: saved.out, files };
-  } finally { await sh(`rm -rf '${store}'`); }
+  } finally { await sh(`rm -rf '${store}' '${store}.inputs'`); }
 }
 // PRONTO-4799: the engine's fake-cue, the wrapper (../../machine/cue), a mise shim that starts it, another fake-cue, and plain-cue
 // (machine/cue-plain) with its keg, in the orders a PATH can hold them, all real scripts, with the wrapper's CUE_BUDGET_REAL unset or
